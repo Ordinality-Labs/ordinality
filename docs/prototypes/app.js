@@ -213,9 +213,16 @@
       .map(function (line) {
         var rowClass = 'code-line';
         var prefix = '';
+        var displayText = line.text;
         if (line.diff) {
           if (sideType === 'base') {
             rowClass += ' is-base-diff';
+            prefix = '<span class="diff-marker-base" aria-label="Changed base line">~</span>';
+            if (displayText.charAt(0) === ' ') {
+              displayText = displayText.slice(1);
+            } else {
+              prefix += ' ';
+            }
           } else if (sideType === 'ours') {
             rowClass += ' is-ours-diff';
             prefix = '<span class="diff-marker-ours">+</span>   ';
@@ -233,7 +240,7 @@
           '</span>' +
           '<span class="code-line-text">' +
           prefix +
-          escapeHtml(line.text) +
+          escapeHtml(displayText) +
           '</span>' +
           '</div>'
         );
@@ -742,13 +749,32 @@
       })
       .join('');
 
-    tbody.querySelectorAll('tr').forEach(function (row) {
-      row.addEventListener('click', function (e) {
-        if (e.target.closest('button')) return;
-        state.selectedBridgeId = row.getAttribute('data-change-id');
-        renderGitBridge();
+    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.bindSelectableTable === 'function') {
+      window.OrdKeyboardWidgets.bindSelectableTable(tbody, {
+        rowIdAttr: 'data-change-id',
+        selectedId: selected ? selected.changeId : null,
+        onSelect: function (changeId) {
+          state.selectedBridgeId = changeId;
+          renderGitBridge();
+        },
+        getAnnouncement: function (changeId) {
+          var rev = state.data.bridgeRevisions.find(function (r) {
+            return r.changeId === changeId;
+          });
+          return rev
+            ? 'Selected bridge revision ' + rev.changeId + ', status ' + rev.status + '.'
+            : 'Selected bridge revision ' + changeId + '.';
+        }
       });
-    });
+    } else {
+      tbody.querySelectorAll('tr').forEach(function (row) {
+        row.addEventListener('click', function (e) {
+          if (e.target.closest('button')) return;
+          state.selectedBridgeId = row.getAttribute('data-change-id');
+          renderGitBridge();
+        });
+      });
+    }
 
     tbody.querySelectorAll('[data-row-action]').forEach(function (btn) {
       btn.addEventListener('click', function (e) {
@@ -1369,7 +1395,9 @@
   function navigateToActionLogByChangeId(changeId) {
     state.selectedLogActor = 'all';
     document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (btn) {
-      btn.classList.toggle('is-active', btn.getAttribute('data-actor') === 'all');
+      var isActive = btn.getAttribute('data-actor') === 'all';
+      btn.classList.toggle('is-active', isActive);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
     });
     var match = state.data.actionLog.find(function (op) {
       return op.changeId === changeId;
@@ -1727,13 +1755,33 @@
       })
       .join('');
 
-    tbody.querySelectorAll('tr').forEach(function (row) {
-      row.addEventListener('click', function () {
-        state.selectedOpId = row.getAttribute('data-op-id');
-        document.getElementById('log-undo-feedback').textContent = '';
-        renderActionLog();
+    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.bindSelectableTable === 'function') {
+      window.OrdKeyboardWidgets.bindSelectableTable(tbody, {
+        rowIdAttr: 'data-op-id',
+        selectedId: selected ? selected.opId : null,
+        onSelect: function (opId) {
+          state.selectedOpId = opId;
+          document.getElementById('log-undo-feedback').textContent = '';
+          renderActionLog();
+        },
+        getAnnouncement: function (opId) {
+          var op = state.data.actionLog.find(function (o) {
+            return o.opId === opId;
+          });
+          return op
+            ? 'Selected operation ' + op.opId + ' (' + op.changeId + '), ' + op.status + '.'
+            : 'Selected operation ' + opId + '.';
+        }
       });
-    });
+    } else {
+      tbody.querySelectorAll('tr').forEach(function (row) {
+        row.addEventListener('click', function () {
+          state.selectedOpId = row.getAttribute('data-op-id');
+          document.getElementById('log-undo-feedback').textContent = '';
+          renderActionLog();
+        });
+      });
+    }
 
     if (selected) {
       document.getElementById('log-detail-op').textContent = selected.opId;
@@ -2644,6 +2692,9 @@
 
   function renderCliDrawer() {
     var container = document.getElementById('cli-log-entries');
+    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.enhanceScrollRegion === 'function') {
+      window.OrdKeyboardWidgets.enhanceScrollRegion(container, 'ord CLI command log output');
+    }
     container.innerHTML = state.cliLog
       .map(function (entry) {
         return (
@@ -2967,7 +3018,9 @@
       btn.addEventListener('click', function () {
         state.selectedLogActor = btn.getAttribute('data-actor');
         document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (b) {
-          b.classList.toggle('is-active', b === btn);
+          var isActive = b === btn;
+          b.classList.toggle('is-active', isActive);
+          b.setAttribute('aria-pressed', isActive ? 'true' : 'false');
         });
         renderActionLog();
       });
@@ -3255,26 +3308,74 @@
     /* CLI Drawer & Settings Popover */
     var cliDrawer = document.getElementById('cli-drawer');
     var toggleCliBtn = document.getElementById('toggle-cli-btn');
-    toggleCliBtn.addEventListener('click', function () {
-      var open = cliDrawer.classList.toggle('is-open');
-      toggleCliBtn.setAttribute('aria-expanded', String(open));
-    });
-    document.getElementById('close-cli-btn').addEventListener('click', function () {
-      cliDrawer.classList.remove('is-open');
-      toggleCliBtn.setAttribute('aria-expanded', 'false');
-    });
-
+    var closeCliBtn = document.getElementById('close-cli-btn');
     var settingsPopover = document.getElementById('settings-popover');
     var toggleSettingsBtn = document.getElementById('toggle-settings-btn');
+    var closeSettingsBtn = document.getElementById('close-settings-btn');
+    var resetFixturesBtn = document.getElementById('reset-fixtures-btn');
+
+    function setOverlayOpen(overlay, triggerBtn, isOpen, options) {
+      var opts = options || {};
+      var wasFocusInside = overlay.contains(document.activeElement);
+      overlay.classList.toggle('is-open', isOpen);
+      triggerBtn.setAttribute('aria-expanded', String(isOpen));
+      if (opts.rootClass) {
+        document.documentElement.classList.toggle(opts.rootClass, isOpen);
+      }
+      if (isOpen) {
+        if (opts.initialFocusEl) {
+          opts.initialFocusEl.focus();
+        }
+      } else if (wasFocusInside) {
+        triggerBtn.focus();
+      }
+    }
+
+    function openCliDrawer() {
+      setOverlayOpen(cliDrawer, toggleCliBtn, true, {
+        rootClass: 'cli-drawer-open',
+        initialFocusEl: closeCliBtn
+      });
+    }
+
+    function closeCliDrawer() {
+      setOverlayOpen(cliDrawer, toggleCliBtn, false, {
+        rootClass: 'cli-drawer-open'
+      });
+    }
+
+    function openSettingsPopover() {
+      setOverlayOpen(settingsPopover, toggleSettingsBtn, true, {
+        initialFocusEl: resetFixturesBtn
+      });
+    }
+
+    function closeSettingsPopover() {
+      setOverlayOpen(settingsPopover, toggleSettingsBtn, false);
+    }
+
+    toggleCliBtn.addEventListener('click', function () {
+      if (cliDrawer.classList.contains('is-open')) {
+        closeCliDrawer();
+      } else {
+        openCliDrawer();
+      }
+    });
+    closeCliBtn.addEventListener('click', function () {
+      closeCliDrawer();
+    });
+
     toggleSettingsBtn.addEventListener('click', function () {
-      var open = settingsPopover.classList.toggle('is-open');
-      toggleSettingsBtn.setAttribute('aria-expanded', String(open));
+      if (settingsPopover.classList.contains('is-open')) {
+        closeSettingsPopover();
+      } else {
+        openSettingsPopover();
+      }
     });
-    document.getElementById('close-settings-btn').addEventListener('click', function () {
-      settingsPopover.classList.remove('is-open');
-      toggleSettingsBtn.setAttribute('aria-expanded', 'false');
+    closeSettingsBtn.addEventListener('click', function () {
+      closeSettingsPopover();
     });
-    document.getElementById('reset-fixtures-btn').addEventListener('click', function () {
+    resetFixturesBtn.addEventListener('click', function () {
       var currentView = state.activeView;
       state = createInitialState();
       state.activeView = currentView;
@@ -3293,8 +3394,20 @@
         if (el) el.textContent = '';
       });
       renderAll();
-      settingsPopover.classList.remove('is-open');
-      toggleSettingsBtn.setAttribute('aria-expanded', 'false');
+      closeSettingsPopover();
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      if (settingsPopover.classList.contains('is-open')) {
+        e.preventDefault();
+        closeSettingsPopover();
+        return;
+      }
+      if (cliDrawer.classList.contains('is-open')) {
+        e.preventDefault();
+        closeCliDrawer();
+      }
     });
 
     window.addEventListener('hashchange', function () {

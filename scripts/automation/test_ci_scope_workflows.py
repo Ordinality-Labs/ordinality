@@ -138,17 +138,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
     def test_check_workflow_gates_on_os_scoped_rust_outputs(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
-        def job_block(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
-        scope_block = job_block("scope")
+        scope_block = self._extract_check_workflow_job_body(workflow_text, "scope")
         self.assertIn(
             "linux_rust: ${{ steps.scope.outputs.linux_rust }}",
             scope_block,
@@ -166,7 +156,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             scope_block,
         )
 
-        conformance_static_block = job_block("linux_conformance_static")
+        conformance_static_block = self._extract_check_workflow_job_body(
+            workflow_text, "linux_conformance_static"
+        )
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.conformance_static == 'true' && needs.scope.outputs.linux_rust != 'true'",
             conformance_static_block,
@@ -179,11 +171,11 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             with self.subTest(linux_job=job_name):
                 self.assertIn(
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
-                    job_block(job_name),
+                    self._extract_check_workflow_job_body(workflow_text, job_name),
                 )
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.static_scripts == 'true')",
-            job_block("linux_static"),
+            self._extract_check_workflow_job_body(workflow_text, "linux_static"),
         )
 
         for job_name in (
@@ -194,14 +186,14 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             with self.subTest(windows_job=job_name):
                 self.assertIn(
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'",
-                    job_block(job_name),
+                    self._extract_check_workflow_job_body(workflow_text, job_name),
                 )
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.windows_rust == 'true' || needs.scope.outputs.static_scripts == 'true')",
-            job_block("windows_static"),
+            self._extract_check_workflow_job_body(workflow_text, "windows_static"),
         )
 
-        linux_gate = job_block("linux")
+        linux_gate = self._extract_check_workflow_job_body(workflow_text, "linux")
         self.assertIn(
             "SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}",
             linux_gate,
@@ -220,7 +212,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         )
         self.assertNotIn("needs.scope.outputs.rust", linux_gate)
 
-        windows_gate = job_block("windows")
+        windows_gate = self._extract_check_workflow_job_body(workflow_text, "windows")
         self.assertIn(
             "SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}",
             windows_gate,
@@ -276,17 +268,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "check.yml should not define duplicate linux_scope or windows_scope jobs",
         )
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
-        scope_body = job_body("scope")
+        scope_body = self._extract_check_workflow_job_body(workflow_text, "scope")
         for omitted_step in ("Test worker helpers", "Test M8 lab harness", "Check M4 review risks"):
             self.assertNotIn(omitted_step, scope_body, f"scope must not run {omitted_step!r}")
         self.assertIn("automation: ${{ steps.scope.outputs.automation }}", scope_body)
@@ -297,7 +279,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             scope_body,
         )
 
-        auto_body = job_body("linux_automation")
+        auto_body = self._extract_check_workflow_job_body(workflow_text, "linux_automation")
         auto_lines = {line.strip() for line in auto_body.splitlines()}
         self.assertIn("name: check (linux automation)", auto_lines)
         self.assertIn("needs: [scope]", auto_lines)
@@ -343,7 +325,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             review_lines,
         )
 
-        linux_body = job_body("linux")
+        linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
         self.assertIsNotNone(needs_match, "missing needs list in linux job")
         assert needs_match is not None
@@ -355,7 +337,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("SCOPE_M8_LAB: ${{ needs.scope.outputs.m8_lab }}", linux_lines)
         self.assertIn("LINUX_AUTOMATION_RESULT: ${{ needs.linux_automation.result }}", linux_lines)
 
-        windows_body = job_body("windows")
+        windows_body = self._extract_check_workflow_job_body(workflow_text, "windows")
         self.assertIn(
             "needs: [scope, windows_build, windows_static, windows_secondary, windows_shard]",
             windows_body,
@@ -433,52 +415,25 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             ("rust_ready_pr_fails_when_automation_fails", rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
         ]
 
-        with tempfile.TemporaryDirectory() as tmp:
-            for label, env_overrides, expected_rc, expected_verify in cases:
-                with self.subTest(case=label):
-                    gh_output = Path(tmp) / f"{label}.out"
-                    gh_output.write_text("", encoding="utf-8")
-                    env = os.environ.copy()
-                    env["SCOPE_CONFORMANCE_STATIC"] = "false"
-                    env["LINUX_CONFORMANCE_STATIC_RESULT"] = "skipped"
-                    env.update(env_overrides)
-                    env["GITHUB_OUTPUT"] = str(gh_output)
-                    proc = subprocess.run(
-                        [BASH, "-e", "-c", gate_script],
-                        env=env,
-                        text=True,
-                        capture_output=True,
-                        check=False,
-                    )
-                    self.assertEqual(
-                        proc.returncode,
-                        expected_rc,
-                        f"{label}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
-                    )
-                    output_text = gh_output.read_text(encoding="utf-8").strip()
-                    if expected_verify is None:
-                        self.assertEqual(output_text, "")
-                    else:
-                        self.assertEqual(output_text, expected_verify)
+        self.run_gate_script_cases(
+            gate_script,
+            cases,
+            base_env={
+                "SCOPE_CONFORMANCE_STATIC": "false",
+                "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+            },
+            use_github_output=True,
+            subtest_key="case",
+        )
 
     def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
-        scope_body = job_body("scope")
+        scope_body = self._extract_check_workflow_job_body(workflow_text, "scope")
         self.assertIn("actions: ${{ steps.scope.outputs.actions }}", scope_body)
         self.assertIn("sign_action: ${{ steps.scope.outputs.sign_action }}", scope_body)
 
-        sign_body = job_body("linux_sign_action")
+        sign_body = self._extract_check_workflow_job_body(workflow_text, "linux_sign_action")
         sign_lines = {line.strip() for line in sign_body.splitlines()}
         self.assertIn("runs-on: ubuntu-latest", sign_lines)
         self.assertIn(
@@ -495,7 +450,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             sign_body,
         )
 
-        linux_body = job_body("linux")
+        linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
         self.assertIsNotNone(needs_match, "missing needs list in linux job")
         assert needs_match is not None
@@ -506,17 +461,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
     def test_check_workflow_linux_verify_proof_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
-        verify_body = job_body("linux_verify_proof_action")
+        verify_body = self._extract_check_workflow_job_body(
+            workflow_text, "linux_verify_proof_action"
+        )
         verify_lines = {line.strip() for line in verify_body.splitlines()}
         self.assertIn("runs-on: ubuntu-latest", verify_lines)
         self.assertIn(

@@ -372,6 +372,9 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
         )
 
     def _extract_referenced_repo_paths(self, test_file: Path) -> set[str]:
+        cached = self._referenced_repo_paths_cache.get(test_file)
+        if cached is not None:
+            return set(cached)
         tree = ast.parse(test_file.read_text(encoding="utf-8"), filename=str(test_file))
         root_names: set[str] = {"ROOT"}
         for node in ast.walk(tree):
@@ -379,6 +382,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 isinstance(node, ast.Assign)
                 and len(node.targets) == 1
                 and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, ast.Subscript)
                 and "Path(__file__).resolve().parents[2]" in ast.unparse(node.value)
             ):
                 root_names.add(node.targets[0].id)
@@ -439,6 +443,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 visit(child, loop_vars)
 
         visit(tree, {})
+        self._referenced_repo_paths_cache[test_file] = frozenset(discovered)
         return discovered
 
     def test_automation_suite_referenced_non_rust_paths_classify_as_automation(self) -> None:
@@ -522,7 +527,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             ),
             (
                 [".github/workflows/repro.yml"],
-                ["test_repro_paths", "test_workflow_cache_keys", "test_workflow_concurrency"],
+                ["test_repro_paths", "test_storefront_audit", "test_workflow_cache_keys", "test_workflow_concurrency"],
             ),
             (
                 [".github/workflows/bencher.yml"],
@@ -565,6 +570,10 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage"]),
             (["scripts/check-file-size-ratchet.py"], ["test_file_size_ratchet"]),
             (["scripts/file-size-ratchet-baseline.json"], ["test_file_size_ratchet"]),
+            (
+                ["scripts/guard_git.py"],
+                ["test_githooks", "test_naming_guard", "test_privacy_guard"],
+            ),
             (["scripts/privacy-guard.py"], ["test_githooks", "test_privacy_guard"]),
             (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_prune_target_cache"]),
             (["scripts/prune-gha-target-caches.py"], ["test_prune_gha_target_caches"]),
@@ -582,13 +591,13 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
             ),
             (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
-            (["AGENTS.md"], ["test_stitch_snapshot"]),
+            (["AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
             (
                 ["Cargo.toml"],
                 ["test_ci_scope_workflow_contracts", "test_repro_paths", "test_stitch_snapshot"],
             ),
-            (["README.md", "AGENTS.md"], ["test_stitch_snapshot"]),
+            (["README.md", "AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (
                 ["README.md", ".github/workflows/privacy-guard.yml"],
                 ["test_required_checks", "test_workflow_concurrency"],

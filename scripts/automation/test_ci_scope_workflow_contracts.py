@@ -49,18 +49,8 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
     def test_check_workflow_scoped_cache_pruning_dry_run_contract(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
-        def get_job_body(job_name: str) -> str:
-            job_match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
-            assert job_match is not None
-            return job_match.group(1)
-
         # Scope job must expose cache_pruning.
-        scope_body = get_job_body("scope")
+        scope_body = self._extract_check_workflow_job_body(workflow_text, "scope")
         self.assertIn(
             "cache_pruning: ${{ steps.scope.outputs.cache_pruning }}",
             scope_body,
@@ -79,7 +69,7 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
         )
         for job_name in compile_jobs:
             with self.subTest(compile_job=job_name):
-                body = get_job_body(job_name)
+                body = self._extract_check_workflow_job_body(workflow_text, job_name)
                 pr_clause = (
                     "(github.event_name == 'pull_request' && "
                     "needs.scope.outputs.cache_pruning == 'true')"
@@ -128,7 +118,9 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
                 )
 
         # Read-only PR dry-run cache pruning job must not request actions: write.
-        dry_run_body = get_job_body("prune_target_caches_dry_run")
+        dry_run_body = self._extract_check_workflow_job_body(
+            workflow_text, "prune_target_caches_dry_run"
+        )
         self.assertIn(
             "if: github.event_name == 'pull_request' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.cache_pruning == 'true'",
             dry_run_body,
@@ -154,18 +146,19 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
         )
 
         # Live prune_target_caches job must remain push-to-main only.
-        live_prune_body = get_job_body("prune_target_caches")
+        live_prune_body = self._extract_check_workflow_job_body(
+            workflow_text, "prune_target_caches"
+        )
         self.assertIn(
             "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
             live_prune_body,
         )
 
         # Linux aggregator must depend on and enforce prune_target_caches_dry_run.
-        linux_body = get_job_body("linux")
+        linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         self.assertIn("prune_target_caches_dry_run", linux_body)
 
     def test_check_mode_pr_secondary_lane_closures_against_real_workspace(self) -> None:
-        repo, base = self.init_workspace_repo()
         cases = (
             ("sim_tests_only", ["crates/pqvcs-server-sim/tests/pr545.rs"], False, False, False),
             ("bench_crate_only", ["crates/pqvcs-bench/src/lib.rs"], False, False, False),
@@ -182,37 +175,28 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
             ("sim_tests_plus_readme", ["crates/pqvcs-server-sim/tests/pr545.rs", "README.md"], False, False, False),
             ("sim_tests_plus_ci_scope_fails_closed", ["crates/pqvcs-server-sim/tests/pr545.rs", "scripts/ci-scope.sh"], True, True, True),
         )
-        for idx, (label, rel_paths, exp_fault, exp_no_default, exp_e5) in enumerate(cases):
+        for label, rel_paths, exp_fault, exp_no_default, exp_e5 in cases:
+            expected = expected_check_outputs(
+                True,
+                False,
+                sign_action=any(p.startswith("crates/pqvcs-sign/") for p in rel_paths),
+                fault=exp_fault,
+                no_default=exp_no_default,
+                e5=exp_e5,
+            )
             with self.subTest(case=label):
-                git(repo, "checkout", "-B", f"pr-{idx}", base)
-                for rel_path in rel_paths:
-                    target = repo / rel_path
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(f"// change {label}\n", encoding="utf-8")
-                    git(repo, "add", rel_path)
-                git(repo, "commit", "-m", label)
-                head = git(repo, "rev-parse", "HEAD")
-
-                out = self.run_gha_mode(
-                    repo,
-                    {
-                        "EVENT_NAME": "pull_request",
-                        "BASE_SHA": base,
-                        "HEAD_SHA": head,
-                    },
-                    mode="check",
-                )
-                self.assertEqual(
-                    out,
-                    expected_check_outputs(
-                        True,
-                        False,
-                        sign_action=any(p.startswith("crates/pqvcs-sign/") for p in rel_paths),
-                        fault=exp_fault,
-                        no_default=exp_no_default,
-                        e5=exp_e5,
-                    ),
-                )
+                self.assertEqual(self.evaluate_check_pr_in_process(rel_paths), expected)
+                if label in self._workspace_pr_shas:
+                    out = self.run_gha_mode(
+                        self._workspace_template_repo,
+                        {
+                            "EVENT_NAME": "pull_request",
+                            "BASE_SHA": self._workspace_base_sha,
+                            "HEAD_SHA": self._workspace_pr_shas[label],
+                        },
+                        mode="check",
+                    )
+                    self.assertEqual(out, expected)
 
     def test_check_mode_pr_doctest_enabled_crate_and_dev_dep_trigger_e5(self) -> None:
         repo, _ = self.init_workspace_repo()
@@ -221,46 +205,51 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
             hosted_manifest.read_text(encoding="utf-8").replace("doctest = false\n", ""),
             encoding="utf-8",
         )
-        git(repo, "add", "crates/pqvcs-hosted-service/Cargo.toml")
-        git(repo, "commit", "-m", "enable doctests on pqvcs-hosted-service")
-        base = git(repo, "rev-parse", "HEAD")
+        mutated_graph = self._ci_scope_graph.load_workspace_graph(repo)
 
         cases = (
             ("hosted_service_doctest", "crates/pqvcs-hosted-service/src/lib.rs"),
             ("sim_lib_dev_dep_of_doctest", "crates/pqvcs-server-sim/src/lib.rs"),
         )
-        for idx, (label, rel_path) in enumerate(cases):
+        for label, rel_path in cases:
             with self.subTest(case=label):
-                git(repo, "checkout", "-B", f"doctest-{idx}", base)
-                target = repo / rel_path
-                target.write_text(f"// change {label}\n", encoding="utf-8")
-                git(repo, "add", rel_path)
-                git(repo, "commit", "-m", label)
-                head = git(repo, "rev-parse", "HEAD")
+                lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(
+                    mutated_graph, [rel_path]
+                )
+                self.assertEqual(lanes, {"fault": False, "no_default": False, "e5": True})
 
-                out = self.run_gha_mode(
-                    repo,
-                    {
-                        "EVENT_NAME": "pull_request",
-                        "BASE_SHA": base,
-                        "HEAD_SHA": head,
-                    },
-                    mode="check",
-                )
-                self.assertEqual(
-                    out,
-                    expected_check_outputs(
-                        True,
-                        False,
-                        sign_action=False,
-                        fault=False,
-                        no_default=False,
-                        e5=True,
-                    ),
-                )
+        # Verify end-to-end GHA check mode on the mutated workspace repo.
+        git(repo, "add", "crates/pqvcs-hosted-service/Cargo.toml")
+        git(repo, "commit", "-m", "enable doctests on pqvcs-hosted-service")
+        base = git(repo, "rev-parse", "HEAD")
+        target = repo / "crates/pqvcs-server-sim/src/lib.rs"
+        target.write_text("// change sim_lib_dev_dep_of_doctest\n", encoding="utf-8")
+        git(repo, "add", "crates/pqvcs-server-sim/src/lib.rs")
+        git(repo, "commit", "-m", "sim_lib_dev_dep_of_doctest")
+        head = git(repo, "rev-parse", "HEAD")
+
+        out = self.run_gha_mode(
+            repo,
+            {
+                "EVENT_NAME": "pull_request",
+                "BASE_SHA": base,
+                "HEAD_SHA": head,
+            },
+            mode="check",
+        )
+        self.assertEqual(
+            out,
+            expected_check_outputs(
+                True,
+                False,
+                sign_action=False,
+                fault=False,
+                no_default=False,
+                e5=True,
+            ),
+        )
 
     def test_check_mode_pr_fail_closed_triggers_and_graph_errors(self) -> None:
-        repo, base = self.init_workspace_repo()
         fail_closed_cases = (
             ("root_cargo_toml", "Cargo.toml", False, True, True, False),
             ("cargo_lock", "Cargo.lock", False, True, True, False),
@@ -275,56 +264,65 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
             ("unknown_crate_dir", "crates/pqvcs-unknown/src/lib.rs", False, True, True, False),
             ("unknown_top_level", "new-top-level/file.txt", False, True, True, False),
         )
-        for idx, (label, rel_path, exp_actions, exp_linux_rust, exp_windows_rust, exp_cache_pruning) in enumerate(fail_closed_cases):
+        for label, rel_path, exp_actions, exp_linux_rust, exp_windows_rust, exp_cache_pruning in fail_closed_cases:
+            expected = expected_check_outputs(
+                True,
+                exp_actions,
+                linux_rust=exp_linux_rust,
+                windows_rust=exp_windows_rust,
+                cache_pruning=exp_cache_pruning,
+                sign_action=rel_path in {
+                    "Cargo.toml",
+                    "Cargo.lock",
+                    "rust-toolchain.toml",
+                    ".github/workflows/check.yml",
+                },
+                fault=True,
+                no_default=True,
+                e5=True,
+            )
             with self.subTest(case=label):
-                git(repo, "checkout", "-B", f"fc-{idx}", base)
-                target = repo / rel_path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if rel_path == "Cargo.toml":
-                    target.write_text(target.read_text(encoding="utf-8") + "\n# touch\n", encoding="utf-8")
-                else:
-                    target.write_text(f"# touch {label}\n", encoding="utf-8")
-                git(repo, "add", rel_path)
-                git(repo, "commit", "-m", label)
-                head = git(repo, "rev-parse", "HEAD")
-
-                out = self.run_gha_mode(
-                    repo,
-                    {
-                        "EVENT_NAME": "pull_request",
-                        "BASE_SHA": base,
-                        "HEAD_SHA": head,
-                    },
-                    mode="check",
-                )
-                self.assertEqual(
-                    out,
-                    expected_check_outputs(
-                        True,
-                        exp_actions,
-                        linux_rust=exp_linux_rust,
-                        windows_rust=exp_windows_rust,
-                        cache_pruning=exp_cache_pruning,
-                        sign_action=rel_path in {
-                            "Cargo.toml",
-                            "Cargo.lock",
-                            "rust-toolchain.toml",
-                            ".github/workflows/check.yml",
+                self.assertEqual(self.evaluate_check_pr_in_process([rel_path]), expected)
+                if label in self._workspace_pr_shas:
+                    out = self.run_gha_mode(
+                        self._workspace_template_repo,
+                        {
+                            "EVENT_NAME": "pull_request",
+                            "BASE_SHA": self._workspace_base_sha,
+                            "HEAD_SHA": self._workspace_pr_shas[label],
                         },
-                        fault=True,
-                        no_default=True,
-                        e5=True,
-                    ),
-                )
+                        mode="check",
+                    )
+                    self.assertEqual(out, expected)
+
+        # Explicit subprocess CLI contract checks for scripts/ci-scope-graph.py:
+        # valid invocation stdout format and non-zero exit on invalid CLI / missing manifest.
+        with self.subTest(case="graph_cli_valid"):
+            graph_ok = subprocess.run(
+                [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
+                input="crates/pqvcs-bench/src/lib.rs\nREADME.md\n",
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(
+                parse_kv(graph_ok.stdout),
+                {"fault": "false", "no_default": "false", "e5": "false"},
+            )
+
+        with self.subTest(case="graph_cli_invalid_repo_root"):
+            graph_err = subprocess.run(
+                [sys.executable, str(GRAPH_HELPER), "--repo-root", str(self.tmp_root / "missing")],
+                input="crates/pqvcs-bench/src/lib.rs\n",
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(graph_err.returncode, 0)
 
         # Malformed root Cargo.toml on an isolated crate PR must fail closed.
-        git(repo, "checkout", "-B", "bad-manifest", base)
-        sim_test = repo / "crates" / "pqvcs-server-sim" / "tests" / "case.rs"
-        sim_test.parent.mkdir(parents=True, exist_ok=True)
-        sim_test.write_text("// isolated\n", encoding="utf-8")
-        git(repo, "add", "crates/pqvcs-server-sim/tests/case.rs")
-        git(repo, "commit", "-m", "isolated sim test")
-        head = git(repo, "rev-parse", "HEAD")
+        # Copy the read-only workspace fixture so mutation stays isolated.
+        repo, base = self.init_workspace_repo()
         (repo / "Cargo.toml").write_text("[workspace\nbroken toml\n", encoding="utf-8")
 
         out = self.run_gha_mode(
@@ -332,20 +330,16 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
             {
                 "EVENT_NAME": "pull_request",
                 "BASE_SHA": base,
-                "HEAD_SHA": head,
+                "HEAD_SHA": self._workspace_pr_shas["sim_tests_only"],
             },
             mode="check",
         )
         self.assertEqual(out, expected_check_outputs(True, False, fault=True, no_default=True, e5=True))
 
     def test_check_mode_non_pr_events_always_enable_all_secondary_lanes(self) -> None:
-        repo, base = self.init_workspace_repo()
-        sim_test = repo / "crates" / "pqvcs-server-sim" / "tests" / "pr545.rs"
-        sim_test.parent.mkdir(parents=True, exist_ok=True)
-        sim_test.write_text("// isolated test\n", encoding="utf-8")
-        git(repo, "add", "crates/pqvcs-server-sim/tests/pr545.rs")
-        git(repo, "commit", "-m", "isolated sim test")
-        head = git(repo, "rev-parse", "HEAD")
+        repo = self._workspace_template_repo
+        base = self._workspace_base_sha
+        head = self._workspace_pr_shas["sim_tests_only"]
 
         # Push to main with an isolated crate change still runs all secondary lanes.
         bin_dir, config_path, _ = self.install_gh_json_stub()
@@ -524,15 +518,8 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
         # when paired with a crate-local change that needs no secondary lanes.
         for path in (*non_rust_paths, *static_script_paths):
             with self.subTest(graph_allowlist_path=path):
-                proc = subprocess.run(
-                    [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
-                    input=f"crates/pqvcs-bench/src/lib.rs\n{path}\n",
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
                 self.assertEqual(
-                    parse_kv(proc.stdout),
+                    self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]),
                     {"fault": "false", "no_default": "false", "e5": "false"},
                 )
 
@@ -559,18 +546,12 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
                 self.assertEqual(out["tier"], "high-risk-core")
 
         # Verify GHA check mode emits static_scripts=true on static-script-only and mixed PR diffs.
-        repo, base = self.init_workspace_repo()
-        git(repo, "checkout", "-B", "static-only", base)
-        target = repo / "scripts" / "check_fmt.py"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("# static script edit\n", encoding="utf-8")
-        git(repo, "add", "scripts/check_fmt.py")
-        git(repo, "commit", "-m", "edit static script")
-        static_head = git(repo, "rev-parse", "HEAD")
+        repo = self._workspace_template_repo
+        base = self._workspace_base_sha
 
         static_gha = self.run_gha_mode(
             repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": static_head},
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": self._workspace_pr_shas["static_only"]},
             mode="check",
             include_metadata=True,
         )
@@ -583,17 +564,9 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
         self.assertEqual(static_gha["no_default"], "false")
         self.assertEqual(static_gha["e5"], "false")
 
-        git(repo, "checkout", "-B", "static-plus-crate", base)
-        (repo / "scripts").mkdir(parents=True, exist_ok=True)
-        (repo / "scripts" / "check_fmt.py").write_text("# static script edit\n", encoding="utf-8")
-        (repo / "crates" / "pqvcs-bench" / "src" / "lib.rs").write_text("// bench\n", encoding="utf-8")
-        git(repo, "add", "scripts/check_fmt.py", "crates/pqvcs-bench/src/lib.rs")
-        git(repo, "commit", "-m", "edit static script and bench crate")
-        mixed_head = git(repo, "rev-parse", "HEAD")
-
         mixed_gha = self.run_gha_mode(
             repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": mixed_head},
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": self._workspace_pr_shas["static_plus_crate"]},
             mode="check",
             include_metadata=True,
         )
@@ -607,17 +580,9 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
         self.assertEqual(mixed_gha["e5"], "false")
 
         # Sidecar Cargo.toml in GHA check mode still promotes rust=true and fails closed on secondary lanes.
-        git(repo, "checkout", "-B", "sidecar-cargo", base)
-        sidecar_toml = repo / "sidecars" / "sentry-telemetry" / "Cargo.toml"
-        sidecar_toml.parent.mkdir(parents=True, exist_ok=True)
-        sidecar_toml.write_text("[package]\nname = \"sentry-telemetry\"\n", encoding="utf-8")
-        git(repo, "add", "sidecars/sentry-telemetry/Cargo.toml")
-        git(repo, "commit", "-m", "edit sidecar cargo toml")
-        sidecar_head = git(repo, "rev-parse", "HEAD")
-
         sidecar_gha = self.run_gha_mode(
             repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": sidecar_head},
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": self._workspace_pr_shas["sidecar_cargo"]},
             mode="check",
             include_metadata=True,
         )

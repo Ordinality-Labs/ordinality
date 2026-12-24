@@ -16,17 +16,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
     def test_check_workflow_secondary_lane_gating_and_gate_contracts(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
-        scope_body = job_body("scope")
+        scope_body = self._extract_check_workflow_job_body(workflow_text, "scope")
         for expected in (
             "fault: ${{ steps.scope.outputs.fault }}",
             "no_default: ${{ steps.scope.outputs.no_default }}",
@@ -36,7 +26,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         ):
             self.assertIn(expected, scope_body)
 
-        linux_secondary = job_body("linux_secondary")
+        linux_secondary = self._extract_check_workflow_job_body(workflow_text, "linux_secondary")
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
             linux_secondary,
@@ -46,7 +36,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             linux_secondary,
         )
 
-        windows_build = job_body("windows_build")
+        windows_build = self._extract_check_workflow_job_body(workflow_text, "windows_build")
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
             windows_build,
@@ -66,7 +56,9 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             upload_archive_match.group(1),
         )
 
-        windows_secondary = job_body("windows_secondary")
+        windows_secondary = self._extract_check_workflow_job_body(
+            workflow_text, "windows_secondary"
+        )
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
             windows_secondary,
@@ -81,7 +73,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         # Exercise check (linux) gate script with per-lane combinations.
         linux_gate_match = re.search(
             r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-            job_body("linux"),
+            self._extract_check_workflow_job_body(workflow_text, "linux"),
             flags=re.MULTILINE | re.DOTALL,
         )
         self.assertIsNotNone(linux_gate_match)
@@ -359,36 +351,19 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             ),
         )
 
-        with tempfile.TemporaryDirectory() as tmp:
-            for label, env_overrides, expected_rc, expected_verify in linux_cases:
-                with self.subTest(linux_gate_case=label):
-                    gh_output = Path(tmp) / f"linux_{label}.out"
-                    gh_output.write_text("", encoding="utf-8")
-                    env = os.environ.copy()
-                    env["SCOPE_CONFORMANCE_STATIC"] = "false"
-                    env["LINUX_CONFORMANCE_STATIC_RESULT"] = "skipped"
-                    env.update(env_overrides)
-                    env["GITHUB_OUTPUT"] = str(gh_output)
-                    proc = subprocess.run(
-                        [BASH, "-e", "-c", linux_gate_script],
-                        env=env,
-                        text=True,
-                        capture_output=True,
-                        check=False,
-                    )
-                    self.assertEqual(
-                        proc.returncode,
-                        expected_rc,
-                        f"{label}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
-                    )
-                    output_text = gh_output.read_text(encoding="utf-8").strip()
-                    if expected_verify is None:
-                        self.assertEqual(output_text, "")
-                    else:
-                        self.assertEqual(output_text, expected_verify)
+        self.run_gate_script_cases(
+            linux_gate_script,
+            list(linux_cases),
+            base_env={
+                "SCOPE_CONFORMANCE_STATIC": "false",
+                "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+            },
+            use_github_output=True,
+            subtest_key="linux_gate_case",
+        )
 
         # Exercise check (windows) gate script with per-lane combinations.
-        windows_gate_body = job_body("windows")
+        windows_gate_body = self._extract_check_workflow_job_body(workflow_text, "windows")
         self.assertIn(
             "SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}",
             windows_gate_body,
@@ -740,22 +715,12 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             ),
         )
 
-        for label, env_overrides, expected_rc in windows_cases:
-            with self.subTest(windows_gate_case=label):
-                env = os.environ.copy()
-                env.update(env_overrides)
-                proc = subprocess.run(
-                    [BASH, "-e", "-c", windows_gate_script],
-                    env=env,
-                    text=True,
-                    capture_output=True,
-                    check=False,
-                )
-                self.assertEqual(
-                    proc.returncode,
-                    expected_rc,
-                    f"{label}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
-                )
+        self.run_gate_script_cases(
+            windows_gate_script,
+            [(label, env_overrides, expected_rc, None) for label, env_overrides, expected_rc in windows_cases],
+            use_github_output=False,
+            subtest_key="windows_gate_case",
+        )
 
 
 if __name__ == "__main__":

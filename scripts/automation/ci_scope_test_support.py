@@ -1,13 +1,22 @@
 import ast
+import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
+
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
+
+from harness_helpers import git as _harness_git, write_executable  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
@@ -20,20 +29,39 @@ CODEQL_CONFIG = ROOT / ".github" / "codeql" / "codeql-config.yml"
 ZERO_OID = "0" * 40
 
 
-def write_executable(path: Path, content: str) -> None:
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
-    path.chmod(0o755)
+def _load_ci_scope_graph_module() -> Any:
+    spec = importlib.util.spec_from_file_location("ci_scope_graph", GRAPH_HELPER)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
-def git(repo: Path, *args: str) -> str:
-    result = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout.strip()
+_CLASSIFY_WORKER_SCRIPT = (
+    'source "$1"\n'
+    "while IFS=' ' read -r _req_mode _req_n; do\n"
+    '  mode="$_req_mode"; _input=""; _i=0\n'
+    '  while (( _i < _req_n )); do IFS= read -r _line; (( _i == 0 )) && _input="$_line" || _input+=$'"'"'\\n'"'"'"$_line"; _i=$(( _i + 1 )); done\n'
+    '  classify_paths "$_input"\n'
+    '  printf "rust=%s\\nlinux_rust=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nstatic_scripts=%s\\nconformance_static=%s\\nbinary_replay=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\ntier=%s\\naffected_crates=%s\\n__END__\\n" '
+    '"$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$tier" "$affected_crates"\n'
+    "done\n"
+)
+
+
+def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
+    if env is None and args == ("rev-parse", "HEAD"):
+        head_file = repo / ".git" / "HEAD"
+        if head_file.is_file():
+            head_text = head_file.read_text(encoding="utf-8").strip()
+            if head_text.startswith("ref: "):
+                ref_file = repo / ".git" / head_text[5:].strip()
+                if ref_file.is_file():
+                    return ref_file.read_text(encoding="utf-8").strip()
+            elif len(head_text) in (40, 64) and all(c in "0123456789abcdefABCDEF" for c in head_text):
+                return head_text
+    return _harness_git(repo, *args, env=env)
 
 
 def parse_kv(text: str) -> dict[str, str]:
@@ -111,24 +139,98 @@ class CiScopeTestBase(unittest.TestCase):
     _template_tmp: tempfile.TemporaryDirectory[str]
     _template_repo: Path
     _template_head_sha: str
+    _workspace_template_repo: Path
+    _workspace_base_sha: str
+    _workspace_pr_shas: dict[str, str]
+    _ci_scope_graph: Any
+    _workspace_graph: Any
+    _classify_worker: subprocess.Popen[str]
+
+    def _extract_check_workflow_job_body(self, workflow_text: str, job_name: str) -> str:
+        match = re.search(
+            rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+        assert match is not None
+        return match.group(1)
 
     @classmethod
     def setUpClass(cls) -> None:
+        cls._ci_scope_graph = _load_ci_scope_graph_module()
+        cls._workspace_graph = cls._ci_scope_graph.load_workspace_graph(ROOT)
+        cls._referenced_repo_paths_cache: dict[Path, frozenset[str]] = {}
+        cls._classify_worker = subprocess.Popen(
+            [BASH, "-euo", "pipefail", "-c", _CLASSIFY_WORKER_SCRIPT, "--", SCRIPT.as_posix()],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
         cls._template_tmp = tempfile.TemporaryDirectory()
         cls._template_repo = Path(cls._template_tmp.name) / "repo"
         cls._template_repo.mkdir()
         git(cls._template_repo, "init")
-        git(cls._template_repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(cls._template_repo, "config", "user.name", "Scope Test")
-        git(cls._template_repo, "config", "user.email", "scope-test@example.invalid")
-        git(cls._template_repo, "config", "commit.gpgsign", "false")
+        (cls._template_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        with (cls._template_repo / ".git" / "config").open("a", encoding="utf-8") as cfg:
+            cfg.write(
+                "\n[user]\n\tname = Scope Test\n\temail = scope-test@example.invalid\n"
+                "[commit]\n\tgpgsign = false\n[maintenance]\n\tauto = false\n"
+            )
         (cls._template_repo / "README.md").write_text("init\n", encoding="utf-8")
         git(cls._template_repo, "add", "README.md")
         git(cls._template_repo, "commit", "-m", "initial")
         cls._template_head_sha = git(cls._template_repo, "rev-parse", "HEAD")
 
+        # Read-only workspace git fixture with representative PR commits initialized once per class.
+        ws_repo = Path(cls._template_tmp.name) / "workspace_repo"
+        cls._workspace_template_repo = ws_repo
+        shutil.copytree(cls._template_repo, ws_repo, ignore=shutil.ignore_patterns("*.lock"))
+        root_cargo = ROOT.joinpath("Cargo.toml").read_text(encoding="utf-8")
+        (ws_repo / "Cargo.toml").write_text(root_cargo, encoding="utf-8")
+        for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
+            dest_dir = ws_repo / manifest.parent.relative_to(ROOT)
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(manifest, dest_dir / "Cargo.toml")
+            if (manifest.parent / "src" / "lib.rs").is_file():
+                (dest_dir / "src").mkdir(parents=True, exist_ok=True)
+                (dest_dir / "src" / "lib.rs").write_text("// stub\n", encoding="utf-8")
+        git(ws_repo, "add", "Cargo.toml", "crates")
+        git(ws_repo, "commit", "-m", "workspace manifests")
+        cls._workspace_base_sha = git(ws_repo, "rev-parse", "HEAD")
+
+        cls._workspace_pr_shas = {}
+        pr_fixtures: tuple[tuple[str, dict[str, str]], ...] = (
+            ("sim_tests_only", {"crates/pqvcs-server-sim/tests/pr545.rs": "// change sim_tests_only\n"}),
+            ("sim_tests_plus_ci_scope_fails_closed", {"crates/pqvcs-server-sim/tests/pr545.rs": "// fc\n", "scripts/ci-scope.sh": "# fc\n"}),
+            ("root_cargo_toml", {"Cargo.toml": root_cargo + "\n# touch\n"}),
+            ("static_only", {"scripts/check_fmt.py": "# static script edit\n"}),
+            ("static_plus_crate", {"scripts/check_fmt.py": "# static script edit\n", "crates/pqvcs-bench/src/lib.rs": "// bench\n"}),
+            ("sidecar_cargo", {"sidecars/sentry-telemetry/Cargo.toml": '[package]\nname = "sentry-telemetry"\n'}),
+        )
+        for label, files in pr_fixtures:
+            git(ws_repo, "checkout", "-B", f"pr-{label}", cls._workspace_base_sha)
+            for rel_path, content in files.items():
+                target = ws_repo / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            git(ws_repo, "add", *files.keys())
+            git(ws_repo, "commit", "-m", label)
+            cls._workspace_pr_shas[label] = git(ws_repo, "rev-parse", "HEAD")
+        git(ws_repo, "checkout", "main")
+
     @classmethod
     def tearDownClass(cls) -> None:
+        worker = getattr(cls, "_classify_worker", None)
+        if worker is not None:
+            if worker.stdin is not None:
+                worker.stdin.close()
+            try:
+                worker.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+                worker.wait()
+            for stream in (worker.stdout, worker.stderr):
+                if stream is not None:
+                    stream.close()
         cls._template_tmp.cleanup()
 
     def setUp(self) -> None:
@@ -136,31 +238,75 @@ class CiScopeTestBase(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.tmp_root = Path(self.tmp.name)
 
-    def run_classify_stdin(
-        self,
-        paths: str,
-        mode: str | None = None,
-        include_metadata: bool = False,
-    ) -> dict[str, str]:
-        cmd = [BASH, SCRIPT.as_posix()]
-        if mode is not None:
-            cmd.extend(["--mode", mode])
-        cmd.append("--classify-stdin")
-        result = subprocess.run(
-            cmd,
-            input=paths,
-            capture_output=True,
-            text=True,
-            check=True,
+    def classify_graph_in_process(self, paths: list[str]) -> dict[str, str]:
+        lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(self._workspace_graph, paths)
+        return {k: ("true" if lanes[k] else "false") for k in ("fault", "no_default", "e5")}
+
+    def evaluate_check_pr_in_process(self, rel_paths: list[str]) -> dict[str, str]:
+        s = self.run_classify_stdin("\n".join(rel_paths) + "\n", mode="check", include_metadata=True)
+        deps_on = s["deps"] == "true"
+        gha_rust = s["rust"] == "true" or deps_on
+        lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(self._workspace_graph, rel_paths) if gha_rust else {"fault": False, "no_default": False, "e5": False}
+        return expected_check_outputs(
+            gha_rust, s["actions"] == "true",
+            linux_rust=True if deps_on else s["linux_rust"] == "true",
+            windows_rust=True if deps_on else s["windows_rust"] == "true",
+            cache_pruning=s["cache_pruning"] == "true", sign_action=s["sign_action"] == "true",
+            fault=lanes["fault"], no_default=lanes["no_default"], e5=lanes["e5"],
         )
-        parsed = parse_kv(result.stdout)
+
+    def run_gate_script_cases(
+        self, gate_script: str, cases: list[tuple[str, dict[str, str], int, str | None]],
+        *, base_env: dict[str, str] | None = None, use_github_output: bool = True, subtest_key: str = "case",
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            gate_file = tp / "gate.sh"
+            gate_file.write_text(gate_script + "\n", encoding="utf-8")
+            driver = ["set +e"]
+            for i, (_lbl, env_ov, _rc, _ver) in enumerate(cases):
+                env = dict(base_env or {}, **env_ov)
+                if use_github_output:
+                    (tp / f"{i}.gh").write_text("", encoding="utf-8")
+                    env["GITHUB_OUTPUT"] = str(tp / f"{i}.gh")
+                exports = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
+                driver.append(
+                    f"( set -e; export {exports}; source {shlex.quote(str(gate_file))} ) >{shlex.quote(str(tp / f'{i}.out'))} 2>{shlex.quote(str(tp / f'{i}.err'))}\n"
+                    f"printf '%s\\n' \"$?\" >{shlex.quote(str(tp / f'{i}.rc'))}"
+                )
+            (tp / "driver.sh").write_text("\n".join(driver) + "\n", encoding="utf-8")
+            subprocess.run([BASH, str(tp / "driver.sh")], check=True, capture_output=True, text=True)
+            for i, (label, _env_ov, expected_rc, expected_verify) in enumerate(cases):
+                with self.subTest(**{subtest_key: label}):
+                    rc = int((tp / f"{i}.rc").read_text(encoding="utf-8").strip())
+                    out_s = (tp / f"{i}.out").read_text(encoding="utf-8")
+                    err_s = (tp / f"{i}.err").read_text(encoding="utf-8")
+                    self.assertEqual(rc, expected_rc, f"{label}: stdout={out_s!r} stderr={err_s!r}")
+                    if use_github_output:
+                        gh_txt = (tp / f"{i}.gh").read_text(encoding="utf-8").strip()
+                        self.assertEqual(gh_txt, "" if expected_verify is None else expected_verify)
+
+    def run_classify_stdin(
+        self, paths: str, mode: str | None = None, include_metadata: bool = False, *, use_subprocess: bool = False,
+    ) -> dict[str, str]:
+        if use_subprocess:
+            cmd = [BASH, SCRIPT.as_posix(), *(["--mode", mode] if mode is not None else []), "--classify-stdin"]
+            parsed = parse_kv(subprocess.run(cmd, input=paths, capture_output=True, text=True, check=True).stdout)
+        else:
+            lines = paths.splitlines()
+            w = self._classify_worker
+            assert w.stdin is not None and w.stdout is not None
+            w.stdin.write(f"{mode or 'check'} {len(lines)}\n" + "".join(f"{ln}\n" for ln in lines))
+            w.stdin.flush()
+            out_lines: list[str] = []
+            while (ln := w.stdout.readline()) and ln.rstrip("\r\n") != "__END__":
+                out_lines.append(ln)
+            if not ln:
+                raise RuntimeError(f"classify worker exited unexpectedly: {w.stderr.read() if w.stderr else ''}")
+            parsed = parse_kv("".join(out_lines))
         if include_metadata:
             return parsed
-        return {
-            key: value
-            for key, value in parsed.items()
-            if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab", "cache_pruning", "sign_action"}
-        }
+        return {k: v for k, v in parsed.items() if k in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab", "cache_pruning", "sign_action"}}
 
     def run_gha_mode(
         self,
@@ -324,17 +470,6 @@ elif "files" in payload:
         return bin_dir, config_path, log_path
 
     def init_workspace_repo(self) -> tuple[Path, str]:
-        repo, _ = self.init_repo()
-        shutil.copy2(ROOT.joinpath("Cargo.toml"), repo / "Cargo.toml")
-        for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
-            rel_dir = manifest.parent.relative_to(ROOT)
-            dest_dir = repo / rel_dir
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(manifest, dest_dir / "Cargo.toml")
-            if (manifest.parent / "src" / "lib.rs").is_file():
-                src_dir = dest_dir / "src"
-                src_dir.mkdir(parents=True, exist_ok=True)
-                (src_dir / "lib.rs").write_text("// stub\n", encoding="utf-8")
-        git(repo, "add", "Cargo.toml", "crates")
-        git(repo, "commit", "-m", "workspace manifests")
-        return repo, git(repo, "rev-parse", "HEAD")
+        repo = self.tmp_root / f"workspace_repo_{len(list(self.tmp_root.iterdir()))}"
+        shutil.copytree(self._workspace_template_repo, repo)
+        return repo, self._workspace_base_sha

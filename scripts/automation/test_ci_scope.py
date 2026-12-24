@@ -3,9 +3,11 @@ import sys
 import unittest
 
 from ci_scope_test_support import (
+    BASH,
     CiScopeTestBase,
     GRAPH_HELPER,
     ROOT,
+    SCRIPT,
     git,
     parse_kv,
 )
@@ -14,10 +16,24 @@ from ci_scope_test_support import (
 class CiScopeTest(CiScopeTestBase):
     def test_classify_stdin_emits_tier_and_affected_crates(self) -> None:
         scoped_crate = self.run_classify_stdin(
-            "crates/pqvcs-cli/src/main.rs\n", mode="check", include_metadata=True
+            "crates/pqvcs-cli/src/main.rs\n",
+            mode="check",
+            include_metadata=True,
+            use_subprocess=True,
         )
         self.assertEqual(scoped_crate["tier"], "crate-local")
         self.assertEqual(scoped_crate["affected_crates"], "pqvcs-cli")
+
+        # Explicit CLI contract check: invalid --mode exits 2 with usage on stderr.
+        invalid_mode = subprocess.run(
+            [BASH, SCRIPT.as_posix(), "--mode", "invalid", "--classify-stdin"],
+            input="README.md\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(invalid_mode.returncode, 2)
+        self.assertIn("Usage:", invalid_mode.stderr)
 
         high_risk_crate = self.run_classify_stdin(
             "crates/pqvcs-kernel/src/lib.rs\n", mode="check", include_metadata=True
@@ -46,7 +62,10 @@ class CiScopeTest(CiScopeTestBase):
         }
         for mode in ("check", "codeql"):
             with self.subTest(mode=mode):
-                self.assertEqual(self.run_classify_stdin("", mode=mode), expected)
+                self.assertEqual(
+                    self.run_classify_stdin("", mode=mode, use_subprocess=(mode == "check")),
+                    expected,
+                )
                 self.assertEqual(self.run_classify_stdin("\n  \n", mode=mode), expected)
 
     def test_classify_stdin_codeql_workflow_edit_fails_open(self) -> None:
@@ -315,15 +334,8 @@ class CiScopeTest(CiScopeTestBase):
                         "sign_action": "false",
                     },
                 )
-                graph_proc = subprocess.run(
-                    [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
-                    input=f"{binary_replay_path}\n",
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
                 self.assertEqual(
-                    parse_kv(graph_proc.stdout),
+                    self.classify_graph_in_process([binary_replay_path]),
                     {"fault": "false", "no_default": "false", "e5": "true"},
                 )
 
@@ -542,6 +554,7 @@ class CiScopeTest(CiScopeTestBase):
             ("scripts/diff-pe-summary.py", "false", "false", "true", "false"),
             ("scripts/install-hooks.ps1", "false", "false", "false", "false"),
             ("scripts/install-hooks.sh", "false", "false", "false", "false"),
+            ("scripts/guard_git.py", "false", "false", "true", "false"),
             ("scripts/privacy-guard.py", "false", "false", "true", "false"),
             ("scripts/prune-gha-target-caches.py", "false", "false", "true", "true"),
             ("scripts/update-third-party-notice.py", "false", "false", "false", "false"),
@@ -656,6 +669,7 @@ class CiScopeTest(CiScopeTestBase):
             ".githooks/pre-commit",
             ".githooks/pre-push",
             "scripts/ci-scope.sh",
+            "scripts/guard_git.py",
             "scripts/privacy-guard.py",
             "scripts/check-action-pins.py",
             ".github/codeql/codeql-config.yml",
