@@ -26,7 +26,7 @@ use crate::git::mapping;
 use crate::json::{self, Json};
 use crate::keys::current_signer;
 use crate::ops::record;
-use crate::repo::{LockMode, Repo, DEFAULT_WORKSPACE_NAME};
+use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
 use crate::wc::scan::SnapshotReport;
@@ -299,9 +299,9 @@ fn list(args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut entries: Vec<(String, ObjectId, bool)> =
         Vec::with_capacity(1usize.saturating_add(view.workspaces().len()));
     entries.push((
-        DEFAULT_WORKSPACE_NAME.to_owned(),
+        Repo::DEFAULT_WORKSPACE_NAME.to_owned(),
         view.working_copy.clone(),
-        active_name == DEFAULT_WORKSPACE_NAME,
+        active_name == Repo::DEFAULT_WORKSPACE_NAME,
     ));
     for (name_bytes, rev) in view.workspaces() {
         let name = String::from_utf8_lossy(name_bytes).into_owned();
@@ -345,7 +345,7 @@ fn list(args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> {
-    if args.name == DEFAULT_WORKSPACE_NAME {
+    if args.name == Repo::DEFAULT_WORKSPACE_NAME {
         return Err(CliError::Workspace(
             "cannot forget the default workspace".to_owned(),
         ));

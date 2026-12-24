@@ -307,6 +307,9 @@ impl Repo {
         })
     }
 
+    /// The implicit primary workspace name.
+    pub const DEFAULT_WORKSPACE_NAME: &'static str = DEFAULT_WORKSPACE_NAME;
+
     /// Validates a secondary workspace name.
     pub fn validate_workspace_name(name: &str) -> Result<(), CliError> {
         if name.is_empty() {

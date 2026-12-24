@@ -24,7 +24,7 @@ const MAX_EXCLUDE_BYTES: usize = 1 << 20;
 const MAX_GITFILE_BYTES: u64 = 4096;
 #[cfg(windows)]
 use pqvcs_cli_core::helpers::is_reparse_point;
-pub use pqvcs_cli_core::helpers::{is_real_dir, is_real_dir_metadata, is_real_file};
+pub(crate) use pqvcs_cli_core::helpers::{is_real_dir_metadata, is_real_file};
 
 /// Resolved Git directories for a primary repository or a validated linked Git
 /// worktree.

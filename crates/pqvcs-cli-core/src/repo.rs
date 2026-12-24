@@ -30,7 +30,7 @@ pub(crate) const REPO_DIR: &str = ".ord";
 /// Prefix of the temporary directory `init` builds in.
 const INIT_PREFIX: &str = ".ord-init-";
 /// The implicit primary workspace name.
-pub const DEFAULT_WORKSPACE_NAME: &str = "default";
+pub(crate) const DEFAULT_WORKSPACE_NAME: &str = "default";
 /// The only `format` value this build knows.
 pub(crate) const FORMAT: u64 = 1;
 /// `max_new_file_size` when `ord init` writes the config (Requirement 6.2).
