@@ -22,9 +22,7 @@ use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 use std::io::Write;
 
-use pqvcs_cli_test_support::common::git::{
-    cat_file_batch, git, git_executable, isolate_git, verify_git_version,
-};
+use pqvcs_cli_test_support::common::git::{cat_file_batch, git, git_executable, isolate_git};
 use pqvcs_cli_test_support::common::OrdHarness;
 
 struct ScratchRepo {
@@ -39,7 +37,6 @@ impl ScratchRepo {
             ObjectFormat::Sha1 => "git-objects-sha1",
             ObjectFormat::Sha256 => "git-objects-sha256",
         });
-        verify_git_version();
 
         let format_arg = match format {
             ObjectFormat::Sha1 => "--object-format=sha1",

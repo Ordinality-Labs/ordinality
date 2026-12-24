@@ -1389,6 +1389,7 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
         no_ff: false,
         force: false,
         dry_run: false,
+        json: false,
     };
     merge_with_terminal_for_test(&up_to_date_args, &ctx, &key_store, true).unwrap();
 
@@ -1399,6 +1400,7 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
         no_ff: false,
         force: false,
         dry_run: false,
+        json: false,
     };
     merge_with_terminal_for_test(&ff_args, &ctx, &key_store, true).unwrap();
     assert_eq!(load_view(&ord).branch(b"main"), Some(&ff_id));
@@ -1440,6 +1442,7 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
         no_ff: false,
         force: false,
         dry_run: false,
+        json: false,
     };
     merge_with_terminal_for_test(&real_merge_args, &ctx, &key_store, true).unwrap();
 
@@ -1496,6 +1499,7 @@ fn merge_tty_abort_and_missing_editor_leave_oplog_unchanged() {
         no_ff: false,
         force: false,
         dry_run: false,
+        json: false,
     };
 
     // 1. No editor configured and empty PATH -> actionable error, zero oplog/wc-state mutation.
