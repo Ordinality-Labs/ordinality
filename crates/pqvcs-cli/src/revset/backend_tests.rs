@@ -228,10 +228,44 @@ fn evaluates_new_revset_predicates_and_rejects_bad_args() {
         set(&[&m])
     );
 
-    // files(path) matches both file and directory paths.
+    // files(path) matches both file and directory paths, including Windows backslash separators.
     assert_eq!(
         resolve_set(&f.repo, &f.idx, "files(\"src/a.txt\")", &mut ctx).unwrap(),
         set(&[&a1, &m])
+    );
+    assert_eq!(
+        resolve_set(&f.repo, &f.idx, r#"files("src\\a.txt")"#, &mut ctx).unwrap(),
+        set(&[&a1, &m])
+    );
+    assert_eq!(
+        resolve_set(&f.repo, &f.idx, r"files(src\a.txt)", &mut ctx).unwrap(),
+        set(&[&a1, &m])
+    );
+    assert_eq!(
+        resolve_set(
+            &f.repo,
+            &f.idx,
+            r#"diff_contains("a1", "src\\a.txt")"#,
+            &mut ctx
+        )
+        .unwrap(),
+        resolve_set(
+            &f.repo,
+            &f.idx,
+            r#"diff_contains("a1", "src/a.txt")"#,
+            &mut ctx
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        resolve_set(
+            &f.repo,
+            &f.idx,
+            r#"diff_contains("a1", "src\\a.txt")"#,
+            &mut ctx
+        )
+        .unwrap(),
+        set(&[&a1])
     );
     assert_eq!(
         resolve_set(&f.repo, &f.idx, "files(docs)", &mut ctx).unwrap(),
@@ -310,7 +344,14 @@ fn evaluates_new_revset_predicates_and_rejects_bad_args() {
         "files()",
         "files(\"\")",
         "files(\"../escape\")",
+        r#"files("..\\escape")"#,
         "files(\"/abs/path\")",
+        r#"files("\\abs")"#,
+        r#"files("C:\\abs")"#,
+        r#"files("c:/abs")"#,
+        r#"files("C:rel")"#,
+        r#"diff_contains("a1", "..\\escape")"#,
+        r#"diff_contains("a1", "C:\\abs")"#,
         "agent(\"\")",
         "after()",
         "before()",

@@ -816,19 +816,5 @@ fn smudge_single_with_attributes(
     git.run_in(&scratch.work_tree(), &scratch.index(), &args, &[])
 }
 
-/// Answers [`Smudged::AskGit`] for the checkout, using the path to select Git's filters.
-pub fn smudge_with_git(git: &Git, path: &OsStr, blob: &GitId) -> Result<Vec<u8>, CliError> {
-    git.run(
-        &[
-            "--no-replace-objects".as_ref(),
-            "cat-file".as_ref(),
-            "--filters".as_ref(),
-            &path_arg(path),
-            hex::encode(blob.bytes()).as_ref(),
-        ],
-        &[],
-    )
-}
-
 #[cfg(test)]
 mod tests;

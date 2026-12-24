@@ -259,6 +259,15 @@ impl OrdHarness {
     }
 }
 
+/// Builds a [`pqvcs_cli::commands::RunContext`] targeting `ord.work()` with
+/// `ord`'s isolated device key store.
+#[allow(dead_code)]
+pub fn run_context(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
+    pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
+        .unwrap()
+        .with_key_store_dir(ord.key_dir())
+}
+
 /// Asserts that `output` succeeded for `program` with `args` and returns its
 /// stdout bytes.
 pub fn checked<S: std::fmt::Debug>(output: Output, program: &str, args: &[S]) -> Vec<u8> {
@@ -717,10 +726,11 @@ pub fn workers_from(
 }
 
 /// Threads [`run_parallel`] and property test worker pools use:
-/// `ORD_TEST_WORKERS` when set, else 1 under `cargo-nextest` (matching
-/// `threads-required = 1` in `.config/nextest.toml` so nextest schedules one
-/// shard per CPU slot without internal thread oversubscription), else the
-/// machine's parallelism capped at 8.
+/// `ORD_TEST_WORKERS` when set (e.g. `2` under `[profile.ci-fault]` matching
+/// `threads-required = 2`, or a caller override), else 1 under `cargo-nextest`
+/// (matching `threads-required = 1` in `[profile.default]` and `[profile.ci]`
+/// so nextest schedules one shard per CPU slot without internal thread
+/// oversubscription), else the machine's parallelism capped at 8.
 pub fn workers() -> usize {
     workers_from(
         std::env::var_os("ORD_TEST_WORKERS").as_deref(),

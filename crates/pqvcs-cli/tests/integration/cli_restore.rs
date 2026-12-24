@@ -545,17 +545,17 @@ fn store_snapshot(ord: &OrdHarness) -> StoreSnapshot {
 
 #[test]
 fn restore_dry_run_previews_changes_without_mutation() {
-    let sor = OrdHarness::shared("restore-dry-run");
-    two_save_history(&sor);
+    let ord = OrdHarness::shared("restore-dry-run");
+    two_save_history(&ord);
     // Unsaved edits: modify `a`, add `extra.txt`, delete `b`.
-    write(&sor, "a", b"dirty\n");
-    write(&sor, "extra.txt", b"untracked-edit\n");
-    fs::remove_file(sor.work().join("b")).unwrap();
+    write(&ord, "a", b"dirty\n");
+    write(&ord, "extra.txt", b"untracked-edit\n");
+    fs::remove_file(ord.work().join("b")).unwrap();
 
-    let state_before = store_snapshot(&sor);
+    let state_before = store_snapshot(&ord);
 
     for flag in ["--dry-run", "-n"] {
-        let dry = ok(sor.run(["restore", flag]));
+        let dry = ok(ord.run(["restore", flag]));
         let out = stdout(&dry);
         assert!(out.contains("would restore all paths from @-\n"), "{out}");
         assert!(out.contains("revert a\n"), "{out}");
@@ -565,19 +565,19 @@ fn restore_dry_run_previews_changes_without_mutation() {
             out.contains("3 paths to change: 1 revert, 1 remove, 1 restore\n"),
             "{out}"
         );
-        assert_eq!(store_snapshot(&sor), state_before);
-        assert_eq!(read(&sor, "a"), b"dirty\n");
-        assert!(sor.work().join("extra.txt").exists());
-        assert!(!sor.work().join("b").exists());
+        assert_eq!(store_snapshot(&ord), state_before);
+        assert_eq!(read(&ord, "a"), b"dirty\n");
+        assert!(ord.work().join("extra.txt").exists());
+        assert!(!ord.work().join("b").exists());
     }
 
     // Explicit path preview only shows that path.
-    let single = ok(sor.run(["restore", "--dry-run", "a"]));
+    let single = ok(ord.run(["restore", "--dry-run", "a"]));
     let out = stdout(&single);
     assert!(out.contains("would restore 1 path from @-\n"), "{out}");
     assert!(out.contains("revert a\n"), "{out}");
     assert!(!out.contains("extra.txt"), "{out}");
-    assert_eq!(store_snapshot(&sor), state_before);
+    assert_eq!(store_snapshot(&ord), state_before);
 }
 
 #[test]

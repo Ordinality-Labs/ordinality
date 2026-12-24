@@ -1,4 +1,4 @@
-//! Serialization and parsing for the cached Git configuration file.
+//! Serialization and parsing for `.ord/git/config-cache`.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -10,10 +10,9 @@ use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
-use super::super::MAX_GIT_CONFIG_BYTES;
 use super::{
     io_err, is_filter_command_key, path_from_bytes, AutoCrlf, Cache, CandidateFile, Eol, FileKey,
-    GitConfig, RefStorage,
+    GitConfig, RefStorage, MAX_GIT_CONFIG_BYTES,
 };
 
 pub(super) fn read_cache(path: &Path) -> Option<Cache> {

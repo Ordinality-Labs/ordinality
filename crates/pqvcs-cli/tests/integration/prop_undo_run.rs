@@ -107,7 +107,7 @@ fn edit_work(ord: &OrdHarness, before: &FileState, after: &FileState) {
 }
 
 fn disk_files(root: &Path) -> FileState {
-    read_disk_files(root, DiskSkip::RootSor)
+    read_disk_files(root, DiskSkip::RootOrd)
 }
 
 pub(crate) fn tree_in_view(repo: &Repo, view_id: &ObjectId) -> ResultTree {
