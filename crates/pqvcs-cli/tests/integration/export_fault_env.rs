@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use pqvcs_cli::commands::save::{save_with_terminal_for_test, SaveArgs};
 use pqvcs_cli::commands::verify::verify_repo;
 use pqvcs_cli::commands::{self, RunContext};
-use pqvcs_cli::git::colocate;
 use pqvcs_cli::git::sync::fault::process::{parse, Action};
 use pqvcs_cli::git::sync::fault::Point;
+use pqvcs_cli::git::{colocate, mapping, sync};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
 
@@ -193,7 +193,8 @@ fn head_written_exits_after_undoing_a_git_head_move_with_autocrlf() {
         git_ok(&ord, &["checkout", "-q", "-b", "fault-feature", "HEAD~1"]);
         common::with_write_repo(&ord, |repo, idx, signer| {
             commands::prepare(repo, idx, signer, &key_store, &[]).unwrap();
-            commands::finish_sync(repo, idx, signer).unwrap();
+            let mapping = mapping::load(repo, idx).unwrap();
+            sync::export(repo, idx, signer, &mapping).unwrap();
         });
     }
 
