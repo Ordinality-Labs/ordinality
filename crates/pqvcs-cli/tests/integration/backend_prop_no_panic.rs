@@ -537,7 +537,10 @@ fn input_for(seed: u64, valid: &[u8]) -> Vec<u8> {
 fn instantiate(t: &Template, seed: u64, input: &[u8], target: Target) -> OrdHarness {
     let ord = OrdHarness::sharing_keys("no-panic-case", &t.ord);
     let ord_root = ord.work().join(".ord");
-    pqvcs_cli_test_support::fixture::copy_dir_linking_objects(&t.ord.work().join(".ord"), &ord_root);
+    pqvcs_cli_test_support::fixture::copy_dir_linking_objects(
+        &t.ord.work().join(".ord"),
+        &ord_root,
+    );
     let path = ord_root.join(target.rel(&t.paths));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     match fs::remove_file(&path) {
