@@ -2,7 +2,7 @@
   "max_lines": 1000,
   "allowlist": {
     "crates/pqvcs-bench/src/runner.rs": 1117,
-    "crates/pqvcs-build-firewall/src/firewall.rs": 2275,
+    "crates/pqvcs-build-firewall/src/firewall.rs": 1565,
     "crates/pqvcs-build-firewall/src/qualification.rs": 1260,
     "crates/pqvcs-cli-core/src/ops.rs": 1135,
     "crates/pqvcs-cli-core/src/repo.rs": 1235,
