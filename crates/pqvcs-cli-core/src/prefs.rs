@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::history::ChangeId;
 
+use crate::diag::{closest_match, format_span_diagnostic};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::repo::{bad, flush_dir};
@@ -919,6 +920,32 @@ pub enum TemplateSegment {
     Placeholder(LogPlaceholder),
 }
 
+/// All accepted log template placeholder names (14 canonical + 4 shorthands)
+/// used for Levenshtein typo suggestions.
+pub const ALL_LOG_PLACEHOLDER_NAMES: &[&str] = &[
+    "change_id",
+    "change_id_short",
+    "change",
+    "revision",
+    "commit_id",
+    "revision_short",
+    "rev",
+    "time",
+    "signer",
+    "description",
+    "desc",
+    "branches",
+    "tags",
+    "git",
+    "git_author",
+    "git_committer",
+    "op_tag",
+    "working_copy",
+];
+
+/// Full untruncated list of supported placeholders for diagnostic hints.
+const SUPPORTED_PLACEHOLDERS_SUMMARY: &str = "change_id, change_id_short (change), revision (commit_id), revision_short (rev), time, signer, description (desc), branches, tags, git, git_author, git_committer, op_tag, working_copy";
+
 /// Parsed, validated `ord log` formatting template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogTemplate {
@@ -926,60 +953,118 @@ pub struct LogTemplate {
 }
 
 impl LogTemplate {
-    /// Parses and validates a log template string without panicking.
+    /// Parses and validates a `log.template` preference value without panicking.
+    ///
+    /// Returns [`CliError::Config`] with key `"log.template"` (preserving
+    /// `stable_kind() == "invalid_config"`), safe escaping via
+    /// [`crate::display::escape`], caret underlines, typo hints, and the full
+    /// untruncated placeholder list.
+    pub fn parse(input: &str) -> Result<Self, CliError> {
+        Self::parse_inner(input).map_err(|diag| CliError::Config {
+            key: "log.template".to_owned(),
+            value: diag,
+        })
+    }
+
+    /// Parses and validates a CLI `-T` / `--template` argument without panicking.
+    ///
+    /// Decoupled from `log.template` config errors so CLI diagnostics report
+    /// CLI template context with caret underlines, typo hints, and the full
+    /// untruncated placeholder list.
+    pub fn parse_cli(input: &str) -> Result<Self, CliError> {
+        Self::parse_inner(input).map_err(CliError::InvalidTemplate)
+    }
+
+    /// Parses and validates a log template string, returning a formatted caret
+    /// diagnostic on error.
     ///
     /// Supports `{placeholder}`, `{{` / `}}` for literal braces, and `\n`,
-    /// `\t`, `\\` escape sequences.
-    pub fn parse(input: &str) -> Result<Self, CliError> {
+    /// `\t`, `\\`, `\{`, `\}` escape sequences.
+    fn parse_inner(input: &str) -> Result<Self, String> {
         if input.is_empty() {
-            return Err(bad("log.template", "template cannot be empty"));
+            return Err(format_span_diagnostic(
+                input,
+                0,
+                0,
+                "template cannot be empty",
+                Some(&format!(
+                    "supported placeholders: {SUPPORTED_PLACEHOLDERS_SUMMARY}"
+                )),
+            ));
         }
         let mut segments = Vec::new();
         let mut literal = String::new();
-        let mut chars = input.chars().peekable();
+        let mut chars = input.char_indices().peekable();
 
-        while let Some(ch) = chars.next() {
+        while let Some((idx, ch)) = chars.next() {
             match ch {
                 '\\' => match chars.next() {
-                    Some('n') => literal.push('\n'),
-                    Some('t') => literal.push('\t'),
-                    Some('\\') => literal.push('\\'),
-                    Some('{') => literal.push('{'),
-                    Some('}') => literal.push('}'),
-                    Some(other) => {
+                    Some((_, 'n')) => literal.push('\n'),
+                    Some((_, 't')) => literal.push('\t'),
+                    Some((_, '\\')) => literal.push('\\'),
+                    Some((_, '{')) => literal.push('{'),
+                    Some((_, '}')) => literal.push('}'),
+                    Some((_, other)) => {
                         literal.push('\\');
                         literal.push(other);
                     }
                     None => literal.push('\\'),
                 },
                 '{' => {
-                    if chars.peek() == Some(&'{') {
+                    if chars.peek().is_some_and(|&(_, next)| next == '{') {
                         let _ = chars.next();
                         literal.push('{');
                         continue;
                     }
                     let mut name = String::new();
-                    let mut closed = false;
-                    for next in chars.by_ref() {
+                    let mut close_end: Option<usize> = None;
+                    for (next_idx, next) in chars.by_ref() {
                         if next == '}' {
-                            closed = true;
+                            close_end = Some(next_idx.saturating_add(1));
                             break;
                         }
                         if next == '{' {
-                            return Err(bad("log.template", "unexpected '{' inside placeholder"));
+                            return Err(format_span_diagnostic(
+                                input,
+                                next_idx,
+                                next_idx.saturating_add(1),
+                                "unexpected '{' inside placeholder",
+                                Some(
+                                    "close the placeholder with '}' or escape a literal brace with '{{'",
+                                ),
+                            ));
                         }
                         name.push(next);
                     }
-                    if !closed {
-                        return Err(bad("log.template", "unclosed '{' placeholder"));
-                    }
-                    let placeholder = LogPlaceholder::parse(name.trim()).ok_or_else(|| {
-                        bad(
-                            "log.template",
-                            &format!(
-                                "unknown placeholder '{}'; supported: change_id, change_id_short, revision, revision_short, time, signer, description, branches, tags, git, git_author, git_committer, op_tag, working_copy",
-                                escape(name.as_bytes())
+                    let Some(end_idx) = close_end else {
+                        return Err(format_span_diagnostic(
+                            input,
+                            idx,
+                            input.len(),
+                            "unclosed '{' placeholder",
+                            Some("add a matching '}' or escape a literal brace with '{{'"),
+                        ));
+                    };
+                    let trimmed = name.trim();
+                    let placeholder = LogPlaceholder::parse(trimmed).ok_or_else(|| {
+                        let hint = match closest_match(
+                            trimmed,
+                            ALL_LOG_PLACEHOLDER_NAMES.iter().copied(),
+                            2,
+                        ) {
+                            Some(suggestion) => format!(
+                                "did you mean '{suggestion}'? Supported placeholders: {SUPPORTED_PLACEHOLDERS_SUMMARY}"
                             ),
+                            None => {
+                                format!("supported placeholders: {SUPPORTED_PLACEHOLDERS_SUMMARY}")
+                            }
+                        };
+                        format_span_diagnostic(
+                            input,
+                            idx,
+                            end_idx,
+                            &format!("unknown placeholder '{}'", escape(trimmed.as_bytes())),
+                            Some(&hint),
                         )
                     })?;
                     if !literal.is_empty() {
@@ -988,11 +1073,17 @@ impl LogTemplate {
                     segments.push(TemplateSegment::Placeholder(placeholder));
                 }
                 '}' => {
-                    if chars.peek() == Some(&'}') {
+                    if chars.peek().is_some_and(|&(_, next)| next == '}') {
                         let _ = chars.next();
                         literal.push('}');
                     } else {
-                        return Err(bad("log.template", "unmatched '}' in template"));
+                        return Err(format_span_diagnostic(
+                            input,
+                            idx,
+                            idx.saturating_add(1),
+                            "unmatched '}' in template",
+                            Some("escape a literal closing brace with '}}'"),
+                        ));
                     }
                 }
                 other => literal.push(other),

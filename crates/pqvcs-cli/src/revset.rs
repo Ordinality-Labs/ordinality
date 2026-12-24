@@ -39,6 +39,7 @@ use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use crate::diag::{closest_match, format_span_diagnostic};
 use crate::diff_search::DiffFilter;
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
@@ -48,6 +49,27 @@ use crate::repo::Repo;
 use crate::tree_path::{self, TreeEntry};
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+
+/// All 17 built-in revset function names, used for typo hints and help.
+pub const REVSET_FUNCTIONS: &[&str] = &[
+    "all",
+    "heads",
+    "ancestors",
+    "descendants",
+    "children",
+    "parents",
+    "conflicts",
+    "files",
+    "diff_contains",
+    "empty",
+    "merges",
+    "description",
+    "author",
+    "agent",
+    "mine",
+    "after",
+    "before",
+];
 
 /// Shortest Change_ID prefix accepted.
 pub const MIN_CHANGE_PREFIX: usize = 4;
@@ -174,9 +196,89 @@ fn resolve_with_aliases_cached(
             remaining = prefix;
             continue;
         }
-        let base = resolve_prefix_base(store, hash, idx, view, remaining, expr, cache)?;
+        let base = match resolve_prefix_base(store, hash, idx, view, remaining, expr, cache) {
+            Ok(id) => id,
+            Err(CliError::UnknownRevision(_)) if !remaining.starts_with("run:") => {
+                return Err(unknown_revision_with_suggestion(
+                    remaining, expr, view, remotes, aliases,
+                ));
+            }
+            Err(other) => return Err(other),
+        };
         return walk_parents(store, base, &steps, expr, cache);
     }
+}
+
+/// Formats [`CliError::UnknownRevision`] with a closest-match suggestion from
+/// local branches, remote branches, tags, and revset aliases when one is within
+/// edit distance 2.
+fn unknown_revision_with_suggestion(
+    base: &str,
+    full_expr: &str,
+    view: Option<&View>,
+    remotes: &BTreeMap<Vec<u8>, ObjectId>,
+    aliases: &BTreeMap<String, String>,
+) -> CliError {
+    let Some(suggestion) = suggest_revision_symbol(base, view, remotes, aliases) else {
+        return CliError::UnknownRevision(full_expr.to_owned());
+    };
+    CliError::UnknownRevision(format!(
+        "{} (did you mean '{}'?)",
+        escape(full_expr.as_bytes()),
+        escape(suggestion.as_bytes())
+    ))
+}
+
+fn suggest_revision_symbol(
+    base: &str,
+    view: Option<&View>,
+    remotes: &BTreeMap<Vec<u8>, ObjectId>,
+    aliases: &BTreeMap<String, String>,
+) -> Option<String> {
+    if base.is_empty() || base.contains(['~', '^']) {
+        return None;
+    }
+    if let Some(tag_query) = base.strip_prefix("tag:") {
+        let view = view?;
+        let candidates: Vec<String> = view
+            .tags()
+            .iter()
+            .map(|(name, _)| utf8_or_escape(name).into_owned())
+            .collect();
+        return closest_match(tag_query, candidates.iter().map(String::as_str), 2)
+            .map(|m| format!("tag:{m}"));
+    }
+    if let Some((prefix, remote_query)) = base
+        .strip_prefix("remote:")
+        .map(|q| ("remote:", q))
+        .or_else(|| {
+            base.strip_prefix("refs/remotes/")
+                .map(|q| ("refs/remotes/", q))
+        })
+    {
+        let candidates: Vec<String> = remotes
+            .keys()
+            .map(|name| utf8_or_escape(name).into_owned())
+            .collect();
+        return closest_match(remote_query, candidates.iter().map(String::as_str), 2)
+            .map(|m| format!("{prefix}{m}"));
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(view) = view {
+        for (name, _) in view.branches() {
+            candidates.push(utf8_or_escape(name).into_owned());
+        }
+        for (name, _) in view.tags() {
+            candidates.push(utf8_or_escape(name).into_owned());
+        }
+    }
+    for name in remotes.keys() {
+        candidates.push(utf8_or_escape(name).into_owned());
+    }
+    for name in aliases.keys() {
+        candidates.push(name.clone());
+    }
+    closest_match(base, candidates.iter().map(String::as_str), 2).map(str::to_owned)
 }
 
 /// Resolves `@`, `tag:<name>`, `remote:<name>`, `refs/remotes/<name>`, or an
@@ -1023,9 +1125,13 @@ fn parse_revset_with_aliases(
 ) -> Result<RevsetExpr, CliError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err(CliError::InvalidRevset(
-            "empty revset expression".to_owned(),
-        ));
+        return Err(CliError::InvalidRevset(format_span_diagnostic(
+            input,
+            0,
+            input.len(),
+            "empty revset expression",
+            Some("provide a revision or revset such as '@', 'main', or 'all()'"),
+        )));
     }
     // Exact branch or remote ref name (or offset on one) takes priority over
     // operator ambiguity and revset aliases so names containing `-`, `~`,
@@ -1034,7 +1140,8 @@ fn parse_revset_with_aliases(
         return Ok(RevsetExpr::Symbol(trimmed.to_owned()));
     }
     let mut parser = Parser {
-        rest: trimmed,
+        source: input,
+        offset: 0,
         view,
         remotes,
         aliases,
@@ -1043,11 +1150,16 @@ fn parse_revset_with_aliases(
     };
     let expr = parser.parse_union()?;
     parser.skip_ws();
-    if !parser.rest.is_empty() {
-        return Err(CliError::InvalidRevset(format!(
-            "unexpected trailing token '{}'",
-            escape(parser.rest.as_bytes())
-        )));
+    if !parser.rest().is_empty() {
+        return Err(parser.error_at(
+            parser.offset,
+            parser.source.len(),
+            &format!(
+                "unexpected trailing token '{}'",
+                escape(parser.rest().as_bytes())
+            ),
+            Some("check operators ('|', '&', '~', '..') or run 'ord help revsets'"),
+        ));
     }
     Ok(expr)
 }
@@ -1095,8 +1207,12 @@ fn is_exact_ref_or_offset(
     }
 }
 
+/// A parsed string argument paired with its `[start, end)` byte span in the source.
+type SpannedString = (String, usize, usize);
+
 struct Parser<'a> {
-    rest: &'a str,
+    source: &'a str,
+    offset: usize,
     view: Option<&'a View>,
     remotes: &'a BTreeMap<Vec<u8>, ObjectId>,
     aliases: &'a BTreeMap<String, String>,
@@ -1105,8 +1221,37 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
+    fn rest(&self) -> &'a str {
+        self.source.get(self.offset..).unwrap_or("")
+    }
+
+    fn advance(&mut self, bytes: usize) {
+        self.offset = self.offset.saturating_add(bytes).min(self.source.len());
+    }
+
+    fn eat(&mut self, prefix: &str) -> bool {
+        if self.rest().starts_with(prefix) {
+            self.advance(prefix.len());
+            true
+        } else {
+            false
+        }
+    }
+
     fn skip_ws(&mut self) {
-        self.rest = self.rest.trim_start();
+        let rest = self.rest();
+        let trimmed = rest.trim_start();
+        self.advance(rest.len().saturating_sub(trimmed.len()));
+    }
+
+    fn error_at(&self, start: usize, end: usize, message: &str, hint: Option<&str>) -> CliError {
+        CliError::InvalidRevset(format_span_diagnostic(
+            self.source,
+            start,
+            end,
+            message,
+            hint,
+        ))
     }
 
     /// Precedence 1 (lowest): `a | b | c`
@@ -1114,8 +1259,7 @@ impl<'a> Parser<'a> {
         let mut lhs = self.parse_intersect_diff()?;
         loop {
             self.skip_ws();
-            if let Some(after) = self.rest.strip_prefix('|') {
-                self.rest = after;
+            if self.eat("|") {
                 let rhs = self.parse_intersect_diff()?;
                 lhs = RevsetExpr::Union(Box::new(lhs), Box::new(rhs));
             } else {
@@ -1130,12 +1274,10 @@ impl<'a> Parser<'a> {
         let mut lhs = self.parse_range()?;
         loop {
             self.skip_ws();
-            if let Some(after) = self.rest.strip_prefix('&') {
-                self.rest = after;
+            if self.eat("&") {
                 let rhs = self.parse_range()?;
                 lhs = RevsetExpr::Intersect(Box::new(lhs), Box::new(rhs));
-            } else if let Some(after) = self.rest.strip_prefix('~') {
-                self.rest = after;
+            } else if self.eat("~") {
                 let rhs = self.parse_range()?;
                 lhs = RevsetExpr::Diff(Box::new(lhs), Box::new(rhs));
             } else {
@@ -1148,22 +1290,29 @@ impl<'a> Parser<'a> {
     /// Precedence 3: `a..b`, `..b`, `a..`
     fn parse_range(&mut self) -> Result<RevsetExpr, CliError> {
         self.skip_ws();
-        if let Some(after) = self.rest.strip_prefix("..") {
-            self.rest = after;
+        let op_start = self.offset;
+        if self.eat("..") {
+            let op_end = self.offset;
             self.skip_ws();
-            if self.rest.is_empty()
-                || self.rest.starts_with(['|', '&', '~', ')'])
-                || self.rest.starts_with("..")
+            if self.rest().is_empty()
+                || self.rest().starts_with(['|', '&', '~', ')'])
+                || self.rest().starts_with("..")
             {
-                return Err(CliError::InvalidRevset(
-                    "expected revision after '..'".to_owned(),
+                return Err(self.error_at(
+                    op_start,
+                    op_end,
+                    "expected revision after '..'",
+                    Some("use '..B' for ancestors of B or 'A..B' for a range"),
                 ));
             }
             let to = self.parse_primary()?;
             self.skip_ws();
-            if self.rest.starts_with("..") {
-                return Err(CliError::InvalidRevset(
-                    "chained '..' range operators are not allowed".to_owned(),
+            if self.rest().starts_with("..") {
+                return Err(self.error_at(
+                    self.offset,
+                    self.offset.saturating_add(2),
+                    "chained '..' range operators are not allowed",
+                    Some("group sub-expressions with parentheses or combine ranges with '|' / '&'"),
                 ));
             }
             return Ok(RevsetExpr::Range {
@@ -1174,22 +1323,29 @@ impl<'a> Parser<'a> {
 
         let lhs = self.parse_primary()?;
         self.skip_ws();
-        if let Some(after) = self.rest.strip_prefix("..") {
-            self.rest = after;
+        if self.eat("..") {
             self.skip_ws();
-            if self.rest.starts_with("..") {
-                return Err(CliError::InvalidRevset(
-                    "chained '..' range operators are not allowed".to_owned(),
+            if self.rest().starts_with("..") {
+                return Err(self.error_at(
+                    self.offset,
+                    self.offset.saturating_add(2),
+                    "chained '..' range operators are not allowed",
+                    Some("group sub-expressions with parentheses or combine ranges with '|' / '&'"),
                 ));
             }
-            let to = if self.rest.is_empty() || self.rest.starts_with(['|', '&', '~', ')']) {
+            let to = if self.rest().is_empty() || self.rest().starts_with(['|', '&', '~', ')']) {
                 None
             } else {
                 let rhs = self.parse_primary()?;
                 self.skip_ws();
-                if self.rest.starts_with("..") {
-                    return Err(CliError::InvalidRevset(
-                        "chained '..' range operators are not allowed".to_owned(),
+                if self.rest().starts_with("..") {
+                    return Err(self.error_at(
+                        self.offset,
+                        self.offset.saturating_add(2),
+                        "chained '..' range operators are not allowed",
+                        Some(
+                            "group sub-expressions with parentheses or combine ranges with '|' / '&'",
+                        ),
                     ));
                 }
                 Some(Box::new(rhs))
@@ -1205,42 +1361,64 @@ impl<'a> Parser<'a> {
     /// Precedence 4 (highest): `(expr)`, functions, or single-revision symbols.
     fn parse_primary(&mut self) -> Result<RevsetExpr, CliError> {
         self.skip_ws();
-        if self.rest.is_empty() {
-            return Err(CliError::InvalidRevset(
-                "unexpected end of revset expression".to_owned(),
+        if self.rest().is_empty() {
+            return Err(self.error_at(
+                self.offset,
+                self.offset,
+                "unexpected end of revset expression",
+                Some("expected a revision, function call, or '(...)'"),
             ));
         }
-        if let Some(after) = self.rest.strip_prefix('(') {
-            self.rest = after;
+        if self.rest().starts_with('(') {
+            let lparen = self.offset;
+            self.advance(1);
             let inner = self.parse_union()?;
             self.skip_ws();
-            let Some(after_close) = self.rest.strip_prefix(')') else {
-                return Err(CliError::InvalidRevset("unclosed '('".to_owned()));
-            };
-            self.rest = after_close;
+            if !self.eat(")") {
+                return Err(self.error_at(
+                    lparen,
+                    lparen.saturating_add(1),
+                    "unclosed '('",
+                    Some("add a matching ')' to close the group"),
+                ));
+            }
             return Ok(inner);
         }
-        if self.rest.starts_with(['|', '&', '~', ')']) {
-            let ch = self.rest.chars().next().unwrap_or('?');
-            return Err(CliError::InvalidRevset(format!("unexpected '{ch}'")));
+        if self.rest().starts_with(['|', '&', '~', ')']) {
+            let ch = self.rest().chars().next().unwrap_or('?');
+            let mut utf8_buf = [0u8; 4];
+            let ch_escaped = escape(ch.encode_utf8(&mut utf8_buf).as_bytes());
+            return Err(self.error_at(
+                self.offset,
+                self.offset.saturating_add(ch.len_utf8()),
+                &format!("unexpected '{ch_escaped}'"),
+                Some("expected a revision, function call, or '(...)'"),
+            ));
         }
 
         // Scan up to the next whitespace, delimiter, or `..`.
-        let word_end = find_word_end(self.rest);
-        let word = self
-            .rest
-            .get(..word_end)
-            .ok_or_else(|| CliError::InvalidRevset("malformed revset token".to_owned()))?;
-        let after_word = self.rest.get(word_end..).unwrap_or("");
+        let word_start = self.offset;
+        let word_len = find_word_end(self.rest());
+        let word_end = word_start.saturating_add(word_len);
+        let word = self.source.get(word_start..word_end).ok_or_else(|| {
+            self.error_at(
+                word_start,
+                self.source.len(),
+                "malformed revset token",
+                Some("run 'ord help revsets' for supported syntax"),
+            )
+        })?;
+        let after_word = self.source.get(word_end..).unwrap_or("");
 
-        if let Some(after_lparen) = after_word.strip_prefix('(') {
-            self.rest = after_lparen;
-            return self.parse_function(word);
+        if after_word.starts_with('(') {
+            let lparen = word_end;
+            self.offset = lparen.saturating_add(1);
+            return self.parse_function(word, word_start, word_end, lparen);
         }
 
         // Exact branch or remote ref name (or + parent offset) wins before splitting on `~`.
         if is_exact_ref_or_offset(self.view, self.remotes, word) {
-            self.rest = after_word;
+            self.offset = word_end;
             return Ok(RevsetExpr::Symbol(word.to_owned()));
         }
 
@@ -1248,16 +1426,23 @@ impl<'a> Parser<'a> {
         if resolve_exact_base(self.view, self.remotes, word).is_none() {
             if let Some(target) = self.aliases.get(word) {
                 if !self.seen.insert(word.to_owned()) {
-                    return Err(CliError::InvalidRevset(format!(
-                        "recursive revset alias '{}'",
-                        escape(word.as_bytes())
-                    )));
+                    return Err(self.error_at(
+                        word_start,
+                        word_end,
+                        &format!("recursive revset alias '{}'", escape(word.as_bytes())),
+                        Some("remove the cycle from your revset alias definition"),
+                    ));
                 }
                 if self.depth >= MAX_REVSET_ALIAS_DEPTH {
                     self.seen.remove(word);
-                    return Err(CliError::InvalidRevset(format!(
-                        "revset alias expansion exceeded maximum depth ({MAX_REVSET_ALIAS_DEPTH})"
-                    )));
+                    return Err(self.error_at(
+                        word_start,
+                        word_end,
+                        &format!(
+                            "revset alias expansion exceeded maximum depth ({MAX_REVSET_ALIAS_DEPTH})"
+                        ),
+                        Some("simplify nested revset alias definitions"),
+                    ));
                 }
                 let expanded = parse_revset_with_aliases(
                     target,
@@ -1268,7 +1453,7 @@ impl<'a> Parser<'a> {
                     self.depth.saturating_add(1),
                 );
                 self.seen.remove(word);
-                self.rest = after_word;
+                self.offset = word_end;
                 return expanded;
             }
         }
@@ -1277,46 +1462,68 @@ impl<'a> Parser<'a> {
         if let Some(tilde_pos) = find_diff_tilde(word) {
             let prefix = word.get(..tilde_pos).unwrap_or("");
             if prefix.is_empty() {
-                return Err(CliError::InvalidRevset("unexpected '~'".to_owned()));
+                return Err(self.error_at(
+                    word_start,
+                    word_start.saturating_add(1),
+                    "unexpected '~'",
+                    Some("use 'A ~ B' for set difference or 'A~N' for Nth first-parent"),
+                ));
             }
-            self.rest = self.rest.get(tilde_pos..).unwrap_or("");
+            self.offset = word_start.saturating_add(tilde_pos);
             return Ok(RevsetExpr::Symbol(prefix.to_owned()));
         }
 
-        self.rest = after_word;
+        self.offset = word_end;
         Ok(RevsetExpr::Symbol(word.to_owned()))
     }
 
     fn parse_zero_arg(&mut self, name: &str) -> Result<(), CliError> {
         self.skip_ws();
-        let Some(after) = self.rest.strip_prefix(')') else {
-            return Err(CliError::InvalidRevset(format!(
-                "{name}() does not take arguments"
-            )));
-        };
-        self.rest = after;
-        Ok(())
+        if self.eat(")") {
+            return Ok(());
+        }
+        let end = self
+            .rest()
+            .find(')')
+            .map_or(self.source.len(), |pos| self.offset.saturating_add(pos));
+        Err(self.error_at(
+            self.offset,
+            end.max(self.offset.saturating_add(1)),
+            &format!("{name}() does not take arguments"),
+            Some(&format!("call '{name}()' with empty parentheses")),
+        ))
     }
 
-    fn parse_single_expr_arg(&mut self, name: &str) -> Result<RevsetExpr, CliError> {
+    fn parse_single_expr_arg(&mut self, name: &str, lparen: usize) -> Result<RevsetExpr, CliError> {
         self.skip_ws();
-        if self.rest.starts_with(')') {
-            return Err(CliError::InvalidRevset(format!(
-                "{name}(...) requires an argument"
-            )));
+        if self.rest().starts_with(')') {
+            return Err(self.error_at(
+                self.offset,
+                self.offset.saturating_add(1),
+                &format!("{name}(...) requires an argument"),
+                Some(&format!("pass a revision or revset, e.g. '{name}(@)'")),
+            ));
         }
         let inner = self.parse_union()?;
         self.skip_ws();
-        let Some(after) = self.rest.strip_prefix(')') else {
-            return Err(CliError::InvalidRevset(format!(
-                "expected ')' after {name}(...) argument"
-            )));
-        };
-        self.rest = after;
+        if !self.eat(")") {
+            return Err(self.error_at(
+                lparen,
+                lparen.saturating_add(1),
+                &format!("expected ')' after {name}(...) argument"),
+                Some("add a matching ')' to close the function call"),
+            ));
+        }
         Ok(inner)
     }
 
-    fn parse_function(&mut self, name: &str) -> Result<RevsetExpr, CliError> {
+    fn parse_function(
+        &mut self,
+        name: &str,
+        name_start: usize,
+        name_end: usize,
+        lparen: usize,
+    ) -> Result<RevsetExpr, CliError> {
         match name {
             "all" => {
                 self.parse_zero_arg("all")?;
@@ -1324,44 +1531,71 @@ impl<'a> Parser<'a> {
             }
             "heads" => {
                 self.skip_ws();
-                if let Some(after) = self.rest.strip_prefix(')') {
-                    self.rest = after;
+                if self.eat(")") {
                     return Ok(RevsetExpr::Heads(None));
                 }
                 let inner = self.parse_union()?;
                 self.skip_ws();
-                let Some(after) = self.rest.strip_prefix(')') else {
-                    return Err(CliError::InvalidRevset(
-                        "expected ')' after heads(...) argument".to_owned(),
+                if !self.eat(")") {
+                    return Err(self.error_at(
+                        lparen,
+                        lparen.saturating_add(1),
+                        "expected ')' after heads(...) argument",
+                        Some("add a matching ')' to close heads(...)"),
                     ));
-                };
-                self.rest = after;
+                }
                 Ok(RevsetExpr::Heads(Some(Box::new(inner))))
             }
             "ancestors" => Ok(RevsetExpr::Ancestors(Box::new(
-                self.parse_single_expr_arg("ancestors")?,
+                self.parse_single_expr_arg("ancestors", lparen)?,
             ))),
             "descendants" => Ok(RevsetExpr::Descendants(Box::new(
-                self.parse_single_expr_arg("descendants")?,
+                self.parse_single_expr_arg("descendants", lparen)?,
             ))),
             "children" => Ok(RevsetExpr::Children(Box::new(
-                self.parse_single_expr_arg("children")?,
+                self.parse_single_expr_arg("children", lparen)?,
             ))),
             "parents" => Ok(RevsetExpr::Parents(Box::new(
-                self.parse_single_expr_arg("parents")?,
+                self.parse_single_expr_arg("parents", lparen)?,
             ))),
             "conflicts" => {
                 self.parse_zero_arg("conflicts")?;
                 Ok(RevsetExpr::Conflicts)
             }
             "files" => {
-                let raw = self.parse_string_arg("files")?;
-                let parts = parse_revset_path(&raw)?;
+                let (raw, arg_start, arg_end) = self.parse_string_arg("files", lparen)?;
+                let parts = parse_revset_path(&raw).map_err(|_| {
+                    self.error_at(
+                        arg_start,
+                        arg_end,
+                        &format!(
+                            "invalid path '{}' in files(...)",
+                            escape(raw.trim().as_bytes())
+                        ),
+                        Some("provide a non-empty repository-relative path without '..' or '\\'"),
+                    )
+                })?;
                 Ok(RevsetExpr::Files(parts))
             }
             "diff_contains" => {
-                let (pattern, path_raw) = self.parse_one_or_two_string_args("diff_contains")?;
-                let path = path_raw.as_deref().map(parse_revset_path).transpose()?;
+                let (pattern, path_opt) =
+                    self.parse_one_or_two_string_args("diff_contains", lparen)?;
+                let path = match path_opt {
+                    Some((path_raw, path_start, path_end)) => Some(
+                        parse_revset_path(&path_raw).map_err(|_| {
+                            self.error_at(
+                                path_start,
+                                path_end,
+                                &format!(
+                                    "invalid path '{}' in diff_contains(...)",
+                                    escape(path_raw.trim().as_bytes())
+                                ),
+                                Some("provide a non-empty repository-relative path without '..' or '\\'"),
+                            )
+                        })?,
+                    ),
+                    None => None,
+                };
                 Ok(RevsetExpr::DiffContains { pattern, path })
             }
             "empty" => {
@@ -1373,23 +1607,25 @@ impl<'a> Parser<'a> {
                 Ok(RevsetExpr::Merges)
             }
             "description" => {
-                let text = self.parse_string_arg("description")?;
+                let (text, _, _) = self.parse_string_arg("description", lparen)?;
                 Ok(RevsetExpr::Description(text))
             }
             "author" => {
-                let text = self.parse_string_arg("author")?;
+                let (text, _, _) = self.parse_string_arg("author", lparen)?;
                 Ok(RevsetExpr::Author(text))
             }
             "agent" => {
                 self.skip_ws();
-                if let Some(after) = self.rest.strip_prefix(')') {
-                    self.rest = after;
+                if self.eat(")") {
                     return Ok(RevsetExpr::Agent(None));
                 }
-                let text = self.parse_string_arg("agent")?;
+                let (text, arg_start, arg_end) = self.parse_string_arg("agent", lparen)?;
                 if text.is_empty() {
-                    return Err(CliError::InvalidRevset(
-                        "agent(...) query cannot be empty".to_owned(),
+                    return Err(self.error_at(
+                        arg_start,
+                        arg_end,
+                        "agent(...) query cannot be empty",
+                        Some("call 'agent()' for all agent revisions or pass a non-empty workload/run query"),
                     ));
                 }
                 Ok(RevsetExpr::Agent(Some(text)))
@@ -1399,61 +1635,110 @@ impl<'a> Parser<'a> {
                 Ok(RevsetExpr::Mine)
             }
             "after" => {
-                let raw = self.parse_string_arg("after")?;
-                let spec = parse_date_spec(&raw)?;
+                let (raw, arg_start, arg_end) = self.parse_string_arg("after", lparen)?;
+                let spec = parse_date_spec(&raw).map_err(|_| {
+                    self.error_at(
+                        arg_start,
+                        arg_end,
+                        &format!(
+                            "invalid date or duration '{}'",
+                            escape(raw.trim().as_bytes())
+                        ),
+                        Some("use YYYY-MM-DD, RFC 3339 UTC, relative duration (e.g. '7d', '2h'), or 'today'"),
+                    )
+                })?;
                 Ok(RevsetExpr::After(spec))
             }
             "before" => {
-                let raw = self.parse_string_arg("before")?;
-                let spec = parse_date_spec(&raw)?;
+                let (raw, arg_start, arg_end) = self.parse_string_arg("before", lparen)?;
+                let spec = parse_date_spec(&raw).map_err(|_| {
+                    self.error_at(
+                        arg_start,
+                        arg_end,
+                        &format!(
+                            "invalid date or duration '{}'",
+                            escape(raw.trim().as_bytes())
+                        ),
+                        Some("use YYYY-MM-DD, RFC 3339 UTC, relative duration (e.g. '7d', '2h'), or 'today'"),
+                    )
+                })?;
                 Ok(RevsetExpr::Before(spec))
             }
-            other => Err(CliError::InvalidRevset(format!(
-                "unknown revset function '{}'",
-                escape(other.as_bytes())
-            ))),
+            other => {
+                let hint = match closest_match(other, REVSET_FUNCTIONS.iter().copied(), 2) {
+                    Some(suggestion) => format!("did you mean '{suggestion}'?"),
+                    None => {
+                        "run 'ord help revsets' to see all supported revset functions".to_owned()
+                    }
+                };
+                Err(self.error_at(
+                    name_start,
+                    name_end,
+                    &format!("unknown revset function '{}'", escape(other.as_bytes())),
+                    Some(&hint),
+                ))
+            }
         }
     }
 
-    /// Parses a single quoted or unquoted text argument up to `)`.
-    fn parse_string_arg(&mut self, func_name: &str) -> Result<String, CliError> {
+    /// Parses a single quoted or unquoted text argument up to `)`, returning
+    /// `(value, arg_start, arg_end)`.
+    fn parse_string_arg(
+        &mut self,
+        func_name: &str,
+        lparen: usize,
+    ) -> Result<(String, usize, usize), CliError> {
         self.skip_ws();
-        if let Some(after_quote) = self.rest.strip_prefix('"') {
-            return self.parse_quoted_arg(after_quote, '"', func_name);
+        let arg_start = self.offset;
+        if self.eat("\"") {
+            return self.parse_quoted_arg(arg_start, '"', func_name);
         }
-        if let Some(after_quote) = self.rest.strip_prefix('\'') {
-            return self.parse_quoted_arg(after_quote, '\'', func_name);
+        if self.eat("'") {
+            return self.parse_quoted_arg(arg_start, '\'', func_name);
         }
-        let Some(close_pos) = self.rest.find(')') else {
-            return Err(CliError::InvalidRevset(format!(
-                "unclosed '(' in {func_name}(...)"
-            )));
+        let Some(close_pos) = self.rest().find(')') else {
+            return Err(self.error_at(
+                lparen,
+                lparen.saturating_add(1),
+                &format!("unclosed '(' in {func_name}(...)"),
+                Some("add a matching ')' to close the function call"),
+            ));
         };
-        let raw = self.rest.get(..close_pos).unwrap_or("").trim();
+        let raw_slice = self.rest().get(..close_pos).unwrap_or("");
+        let raw = raw_slice.trim();
+        let arg_end = arg_start.saturating_add(close_pos);
         if raw.is_empty() {
-            return Err(CliError::InvalidRevset(format!(
-                "{func_name}(...) requires a text argument"
-            )));
+            return Err(self.error_at(
+                arg_start,
+                arg_end.max(arg_start.saturating_add(1)),
+                &format!("{func_name}(...) requires a text argument"),
+                Some(&format!("pass a value inside '{func_name}(...)'")),
+            ));
         }
-        self.rest = self.rest.get(close_pos.saturating_add(1)..).unwrap_or("");
-        Ok(raw.to_owned())
+        self.offset = arg_end.saturating_add(1);
+        Ok((raw.to_owned(), arg_start, arg_end))
     }
 
     fn parse_quoted_arg(
         &mut self,
-        src: &'a str,
+        quote_start: usize,
         quote: char,
         func_name: &str,
-    ) -> Result<String, CliError> {
+    ) -> Result<(String, usize, usize), CliError> {
+        let content_start = self.offset;
+        let src = self.rest();
         let mut out = String::new();
         let mut chars = src.char_indices();
         let mut end_idx: Option<usize> = None;
         while let Some((idx, ch)) = chars.next() {
             if ch == '\\' {
                 let Some((_, escaped)) = chars.next() else {
-                    return Err(CliError::InvalidRevset(format!(
-                        "unterminated escape in {func_name}(...)"
-                    )));
+                    return Err(self.error_at(
+                        content_start.saturating_add(idx),
+                        self.source.len(),
+                        &format!("unterminated escape in {func_name}(...)"),
+                        Some("complete the escape sequence and close the string literal"),
+                    ));
                 };
                 out.push(escaped);
             } else if ch == quote {
@@ -1464,19 +1749,25 @@ impl<'a> Parser<'a> {
             }
         }
         let Some(after_quote_idx) = end_idx else {
-            return Err(CliError::InvalidRevset(format!(
-                "unterminated string literal in {func_name}(...)"
-            )));
+            return Err(self.error_at(
+                quote_start,
+                self.source.len(),
+                &format!("unterminated string literal in {func_name}(...)"),
+                Some(&format!("add a closing {quote} to terminate the string")),
+            ));
         };
-        self.rest = src.get(after_quote_idx..).unwrap_or("");
+        let arg_end = content_start.saturating_add(after_quote_idx);
+        self.offset = arg_end;
         self.skip_ws();
-        let Some(after_close) = self.rest.strip_prefix(')') else {
-            return Err(CliError::InvalidRevset(format!(
-                "expected ')' after {func_name}(...) string argument"
-            )));
-        };
-        self.rest = after_close;
-        Ok(out)
+        if !self.eat(")") {
+            return Err(self.error_at(
+                self.offset,
+                self.offset.saturating_add(1),
+                &format!("expected ')' after {func_name}(...) string argument"),
+                Some("add a matching ')' after the closing quote"),
+            ));
+        }
+        Ok((out, quote_start, arg_end))
     }
 
     /// Parses one required string argument and an optional comma-separated
@@ -1484,63 +1775,78 @@ impl<'a> Parser<'a> {
     fn parse_one_or_two_string_args(
         &mut self,
         func_name: &str,
-    ) -> Result<(String, Option<String>), CliError> {
-        let first = self.parse_string_item(func_name)?;
+        lparen: usize,
+    ) -> Result<(String, Option<SpannedString>), CliError> {
+        let first = self.parse_string_item(func_name, lparen)?;
         self.skip_ws();
-        if let Some(after_close) = self.rest.strip_prefix(')') {
-            self.rest = after_close;
+        if self.eat(")") {
             return Ok((first, None));
         }
-        let Some(after_comma) = self.rest.strip_prefix(',') else {
-            return Err(CliError::InvalidRevset(format!(
-                "expected ',' or ')' after {func_name}(...) argument"
-            )));
-        };
-        self.rest = after_comma;
-        let second = self.parse_string_arg(func_name)?;
+        if !self.eat(",") {
+            return Err(self.error_at(
+                self.offset,
+                self.offset.saturating_add(1),
+                &format!("expected ',' or ')' after {func_name}(...) argument"),
+                Some("separate optional arguments with ',' or close with ')'"),
+            ));
+        }
+        let second = self.parse_string_arg(func_name, lparen)?;
         Ok((first, Some(second)))
     }
 
     /// Parses a single quoted or unquoted string argument, stopping before
     /// `,` or `)` without consuming the delimiter.
-    fn parse_string_item(&mut self, func_name: &str) -> Result<String, CliError> {
+    fn parse_string_item(&mut self, func_name: &str, lparen: usize) -> Result<String, CliError> {
         self.skip_ws();
-        if let Some(after_quote) = self.rest.strip_prefix('"') {
-            return self.parse_quoted_item(after_quote, '"', func_name);
+        let arg_start = self.offset;
+        if self.eat("\"") {
+            return self.parse_quoted_item(arg_start, '"', func_name);
         }
-        if let Some(after_quote) = self.rest.strip_prefix('\'') {
-            return self.parse_quoted_item(after_quote, '\'', func_name);
+        if self.eat("'") {
+            return self.parse_quoted_item(arg_start, '\'', func_name);
         }
-        let Some(delim_pos) = self.rest.find([',', ')']) else {
-            return Err(CliError::InvalidRevset(format!(
-                "unclosed '(' in {func_name}(...)"
-            )));
+        let Some(delim_pos) = self.rest().find([',', ')']) else {
+            return Err(self.error_at(
+                lparen,
+                lparen.saturating_add(1),
+                &format!("unclosed '(' in {func_name}(...)"),
+                Some("add a matching ')' to close the function call"),
+            ));
         };
-        let raw = self.rest.get(..delim_pos).unwrap_or("").trim();
+        let raw = self.rest().get(..delim_pos).unwrap_or("").trim();
+        let arg_end = arg_start.saturating_add(delim_pos);
         if raw.is_empty() {
-            return Err(CliError::InvalidRevset(format!(
-                "{func_name}(...) requires a text argument"
-            )));
+            return Err(self.error_at(
+                arg_start,
+                arg_end.max(arg_start.saturating_add(1)),
+                &format!("{func_name}(...) requires a text argument"),
+                Some(&format!("pass a value inside '{func_name}(...)'")),
+            ));
         }
-        self.rest = self.rest.get(delim_pos..).unwrap_or("");
+        self.offset = arg_end;
         Ok(raw.to_owned())
     }
 
     fn parse_quoted_item(
         &mut self,
-        src: &'a str,
+        quote_start: usize,
         quote: char,
         func_name: &str,
     ) -> Result<String, CliError> {
+        let content_start = self.offset;
+        let src = self.rest();
         let mut out = String::new();
         let mut chars = src.char_indices();
         let mut end_idx: Option<usize> = None;
         while let Some((idx, ch)) = chars.next() {
             if ch == '\\' {
                 let Some((_, escaped)) = chars.next() else {
-                    return Err(CliError::InvalidRevset(format!(
-                        "unterminated escape in {func_name}(...)"
-                    )));
+                    return Err(self.error_at(
+                        content_start.saturating_add(idx),
+                        self.source.len(),
+                        &format!("unterminated escape in {func_name}(...)"),
+                        Some("complete the escape sequence and close the string literal"),
+                    ));
                 };
                 out.push(escaped);
             } else if ch == quote {
@@ -1551,11 +1857,14 @@ impl<'a> Parser<'a> {
             }
         }
         let Some(after_quote_idx) = end_idx else {
-            return Err(CliError::InvalidRevset(format!(
-                "unterminated string literal in {func_name}(...)"
-            )));
+            return Err(self.error_at(
+                quote_start,
+                self.source.len(),
+                &format!("unterminated string literal in {func_name}(...)"),
+                Some(&format!("add a closing {quote} to terminate the string")),
+            ));
         };
-        self.rest = src.get(after_quote_idx..).unwrap_or("");
+        self.offset = content_start.saturating_add(after_quote_idx);
         Ok(out)
     }
 }

@@ -824,3 +824,101 @@ fn diff_contains_predicate_filters_and_composes_and_validates_args() {
         assert_eq!(err.stable_kind(), "invalid_revset", "expr: {bad_expr}");
     }
 }
+
+#[test]
+fn revset_caret_diagnostics_function_hints_and_symbol_suggestions() {
+    let mut f = fixture();
+    init(&mut f);
+    let empty_t = tree_with_entries(&f.repo, &[]);
+    let r0 = rev_with_tree(&f.repo, vec![], empty_t.clone(), b"root", 100);
+    let r1 = rev_with_tree(&f.repo, vec![r0.clone()], empty_t, b"work", 200);
+    let v = View::new_with_tags(
+        r1.clone(),
+        vec![(b"main".to_vec(), r1.clone())],
+        vec![(b"v1.0.0".to_vec(), r0.clone())],
+    )
+    .unwrap();
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SAVE,
+        &v,
+        &[r0.clone(), r1.clone()],
+        None,
+    )
+    .unwrap();
+
+    // Also configure a revset alias in local preferences.
+    std::fs::write(
+        f.repo.dir().join("preferences"),
+        "revset-alias.my_work = @\n",
+    )
+    .unwrap();
+
+    let mut ctx = FullTestContext {
+        authors: HashMap::new(),
+        mine: HashSet::new(),
+        agents: HashMap::new(),
+    };
+
+    // 1. Unknown function prints caret underline and Levenshtein suggestion across all 17 functions.
+    let err = resolve_set(&f.repo, &f.idx, "ancestrs(@) | mian", &mut ctx).unwrap_err();
+    assert_eq!(err.stable_kind(), "invalid_revset");
+    let msg = err.to_string();
+    assert!(msg.contains("ancestrs(@) | mian"), "{msg}");
+    assert!(msg.contains("  ^~~~~~~~"), "{msg}");
+    assert!(msg.contains("did you mean 'ancestors'?"), "{msg}");
+
+    let err2 = resolve_set(&f.repo, &f.idx, "@ | descrption(foo)", &mut ctx).unwrap_err();
+    let msg2 = err2.to_string();
+    assert!(msg2.contains("did you mean 'description'?"), "{msg2}");
+    assert!(msg2.contains("      ^~~~~~~~~~"), "{msg2}");
+
+    // 2. Syntax error (unclosed paren) points to the unclosed '(' and escapes control bytes.
+    let unclosed = resolve_set(&f.repo, &f.idx, "\x1b | (@", &mut ctx).unwrap_err();
+    let umsg = unclosed.to_string();
+    assert!(!umsg.contains('\x1b'), "{umsg}");
+    assert!(umsg.contains("\\x1b | (@"), "{umsg}");
+    assert!(umsg.contains("         ^"), "{umsg}");
+
+    // 3. UnknownRevision suggests closest matching local branch, tag, and alias.
+    let branch_err = resolve(&f.repo, &f.idx, "mian").unwrap_err();
+    assert_eq!(branch_err.stable_kind(), "unknown_revision");
+    assert!(
+        branch_err.to_string().contains("did you mean 'main'?"),
+        "{branch_err}"
+    );
+
+    let tag_err = resolve(&f.repo, &f.idx, "tag:v1.0.1").unwrap_err();
+    assert_eq!(tag_err.stable_kind(), "unknown_revision");
+    assert!(
+        tag_err.to_string().contains("did you mean 'tag:v1.0.0'?"),
+        "{tag_err}"
+    );
+
+    let alias_err = resolve(&f.repo, &f.idx, "my_wrok").unwrap_err();
+    assert_eq!(alias_err.stable_kind(), "unknown_revision");
+    assert!(
+        alias_err.to_string().contains("did you mean 'my_work'?"),
+        "{alias_err}"
+    );
+
+    // 4. Remote branch suggestions work via suggest_revision_symbol.
+    let mut remotes = BTreeMap::new();
+    remotes.insert(b"origin/main".to_vec(), r1);
+    let remote_err = unknown_revision_with_suggestion(
+        "remote:orgin/main",
+        "remote:orgin/main",
+        Some(&v),
+        &remotes,
+        &BTreeMap::new(),
+    );
+    assert_eq!(remote_err.stable_kind(), "unknown_revision");
+    assert!(
+        remote_err
+            .to_string()
+            .contains("did you mean 'remote:origin/main'?"),
+        "{remote_err}"
+    );
+}

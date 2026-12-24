@@ -200,6 +200,62 @@ fn log_template_parses_placeholders_escapes_and_rejects_unknown() {
 }
 
 #[test]
+fn log_template_diagnostics_include_carets_hints_and_full_placeholder_list() {
+    let err = LogTemplate::parse_cli("{chng} {desc}").unwrap_err();
+    assert_eq!(err.stable_kind(), "invalid_template");
+    let msg = err.to_string();
+    assert!(msg.contains("invalid log template:"), "{msg}");
+    assert!(msg.contains("{chng} {desc}"), "{msg}");
+    assert!(msg.contains("^~~~~~"), "{msg}");
+    assert!(msg.contains("did you mean 'change'?"), "{msg}");
+    for placeholder in [
+        "change_id",
+        "change_id_short",
+        "revision",
+        "revision_short",
+        "time",
+        "signer",
+        "description",
+        "branches",
+        "tags",
+        "git",
+        "git_author",
+        "git_committer",
+        "op_tag",
+        "working_copy",
+    ] {
+        assert!(
+            msg.contains(placeholder),
+            "missing {placeholder} in:\n{msg}"
+        );
+    }
+
+    // Config parse preserves `invalid_config` kind without 64-character truncation.
+    let cfg_err = LogTemplate::parse("{chng} {desc}").unwrap_err();
+    assert_eq!(cfg_err.stable_kind(), "invalid_config");
+    let cfg_msg = cfg_err.to_string();
+    assert!(cfg_msg.contains("working_copy"), "{cfg_msg}");
+    assert!(cfg_msg.contains("^~~~~~"), "{cfg_msg}");
+
+    // Unclosed, nested, and unmatched braces point to the offending span.
+    let unclosed = LogTemplate::parse_cli("hi {change_id")
+        .unwrap_err()
+        .to_string();
+    assert!(unclosed.contains("   ^~~~~~~~~~"), "{unclosed}");
+    let nested = LogTemplate::parse_cli("{a{b}").unwrap_err().to_string();
+    assert!(nested.contains("  ^"), "{nested}");
+    let unmatched = LogTemplate::parse_cli("bad}").unwrap_err().to_string();
+    assert!(unmatched.contains("   ^"), "{unmatched}");
+
+    // Control characters are escaped and never leak raw ANSI bytes.
+    let esc = LogTemplate::parse_cli("\x1b{chng}")
+        .unwrap_err()
+        .to_string();
+    assert!(!esc.contains('\x1b'), "{esc}");
+    assert!(esc.contains("\\x1b{chng}"), "{esc}");
+}
+
+#[test]
 fn agent_guardrail_keys_parse_validate_roundtrip_and_merge_additively() {
     let mut global = Preferences::new();
     global

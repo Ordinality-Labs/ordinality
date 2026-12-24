@@ -42,6 +42,105 @@ use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice};
 use crate::CliError;
 
+const CLI_AFTER_HELP: &str = "\
+Additional help topics:
+  ord help revsets     Complete revset syntax, operators, and all 17 functions
+  ord help templates   Complete log template placeholders, escapes, and styling rules";
+
+const REVSETS_HELP: &str = "\
+Ordinality Revset Syntax Guide
+
+SYMBOLS
+  @                     Working-copy revision in the current view
+  <branch>              Local branch name (exact match takes priority over operators/aliases)
+  tag:<name>            Explicit tag lookup
+  remote:<name>         Explicit remote-tracking branch (also refs/remotes/<name>)
+  <change_id>           Change_ID prefix (letters k-z, at least 4 characters)
+  <revision>            Revision hex digest prefix (at least 6 hex digits, optional <hash>: prefix)
+  run:<prefix>          After-run working-copy revision of an agent run
+  run:<prefix>:before   Pre-run working-copy revision of an agent run
+  <alias>               Revset alias defined under revset-alias.<name>
+
+PARENT OFFSETS
+  rev-                  First parent (repeatable: @--, main-)
+  rev~N                 Walk N first-parents (N >= 1, e.g. @~2, main~3)
+  rev^ / rev^N          1-indexed parent selector (N >= 1, e.g. @^2 for second merge parent)
+
+OPERATORS (highest to lowest precedence)
+  (expr)                Grouping
+  A..B                  Revisions reachable from B that are not ancestors of A
+  ..B                   Ancestors of B (inclusive)
+  A..                   Revisions reachable from any head that are not ancestors of A
+  A & B                 Set intersection
+  A ~ B                 Set difference (in A and not in B)
+  A | B                 Set union
+
+FUNCTIONS (17 built-in)
+  all()                 All revisions reachable from @, branches, tags, and remotes
+  heads([x])            Heads of x (or of all() when omitted)
+  ancestors(x)          x and all of its ancestors
+  descendants(x)        x and all of its descendants
+  children(x)           Direct children of revisions in x
+  parents(x)            Direct parents of revisions in x
+  conflicts()           Revisions whose tree contains conflict entries
+  files(path)           Revisions that changed repository-relative path
+  diff_contains(p[,f])  Revisions whose diff matches regex p (optionally restricted to path f)
+  empty()               Revisions with no tree changes relative to their first parent
+  merges()              Revisions with two or more parents
+  description(text)     Revisions whose description contains text (case-insensitive)
+  author(text)          Revisions whose signer or Git author contains text (case-insensitive)
+  agent([text])         Revisions created by an agent run (optionally matching workload/run text)
+  mine()                Revisions signed by this computer's local device key
+  after(date)           Revisions at or after date (YYYY-MM-DD, RFC 3339 UTC, 7d, 2h, today, yesterday, now)
+  before(date)          Revisions at or before date
+
+EXAMPLES
+  ord log -r 'main..@'
+  ord log -r 'ancestors(@) & author(alice)'
+  ord log -r 'heads() | conflicts()'
+  ord log -r 'after(7d) & files(crates/pqvcs-cli/src/revset.rs)'
+";
+
+const TEMPLATES_HELP: &str = "\
+Ordinality Log Template Syntax Guide
+
+USAGE
+  ord log -T '<TEMPLATE>'
+  ord config set log.template '<TEMPLATE>'
+
+PLACEHOLDERS (14 canonical + 4 shorthands)
+  {change_id}           Full 32-character Change_ID (shortest-unique prefix highlighted)
+  {change_id_short}     Short 8-character Change_ID prefix (shorthand: {change})
+  {revision}            Full hex Revision digest (shorthand: {commit_id})
+  {revision_short}      Short 12-character Revision hex prefix (shorthand: {rev})
+  {time}                Timestamp (relative age on TTY or --time=relative; UTC otherwise)
+  {signer}              Signer label (you / agent / other device)
+  {description}         Escaped revision description (shorthand: {desc})
+  {branches}            Comma-separated escaped local branch names
+  {tags}                Comma-separated escaped tag names
+  {git}                 Mapped 12-character Git commit hex, if colocated
+  {git_author}          Escaped observed Git author, if any
+  {git_committer}       Escaped observed Git committer, if any
+  {op_tag}              Operation tag (rescue / run closed), if any
+  {working_copy}        '@' for the working-copy revision, empty otherwise
+
+ESCAPES
+  {{ / }}               Literal '{' or '}'
+  \\n, \\t, \\\\          Newline, tab, or literal backslash
+  \\{, \\}              Literal '{' or '}'
+
+STYLING & COLOR
+  Custom templates follow the same presentation rules as default 'ord log':
+  - Shortest-unique Change_ID and Revision prefixes are highlighted on TTYs
+  - Branches, tags, timestamps, signers, git hashes, op tags, and '@' use semantic ANSI colors
+  - Pipes, NO_COLOR, TERM=dumb, and --color=never emit zero ANSI escape bytes
+  - All untrusted repository bytes are escaped before rendering
+
+EXAMPLES
+  ord log -T '{working_copy} {change_id_short} {time} {branches} {description}'
+  ord log --no-graph -T '{change} {rev} {signer} {desc}'
+";
+
 /// Local-first signed, undoable version control with Git colocation,
 /// coding-agent attribution, and offline proof verification.
 ///
@@ -49,7 +148,12 @@ use crate::CliError;
 /// or daemon. Every change is recorded as a signed operation, and
 /// `ord undo` takes it back.
 #[derive(Debug, Parser)]
-#[command(name = "ord", version = version::CLAP_VERSION, arg_required_else_help = true)]
+#[command(
+    name = "ord",
+    version = version::CLAP_VERSION,
+    arg_required_else_help = true,
+    after_help = CLI_AFTER_HELP
+)]
 struct Cli {
     /// Run as if ord was started in <PATH> instead of the current directory.
     /// May be repeated; each path is resolved relative to the previous one.
@@ -478,11 +582,31 @@ fn finish_exit(
     }
 }
 
+/// Returns the built-in topic text when `args` (excluding argv[0]) invoke
+/// `ord help revsets` or `ord help templates`.
+fn help_topic_text(args: &[OsString]) -> Option<&'static str> {
+    let [cmd, topic] = args else {
+        return None;
+    };
+    if cmd.as_os_str() != OsStr::new("help") {
+        return None;
+    }
+    match topic.to_str()? {
+        "revsets" => Some(REVSETS_HELP),
+        "templates" => Some(TEMPLATES_HELP),
+        _ => None,
+    }
+}
+
 /// Parse command-line arguments and execute the requested `ord` subcommand,
 /// returning the process exit code (0 success, 1 failure, 2 usage error).
 pub fn run_binary() -> ExitCode {
     let raw_args: Vec<OsString> = std::env::args_os().collect();
     if let Some(rest) = raw_args.get(1..) {
+        if let Some(topic_text) = help_topic_text(rest) {
+            print!("{topic_text}");
+            return ExitCode::SUCCESS;
+        }
         if let Some(fast) = match_fast_path(rest) {
             let (result, json_cmd) = run_fast_path(fast);
             return finish_exit(result, json_cmd, false);
@@ -596,5 +720,31 @@ mod tests {
             match_fast_path(&[OsString::from("config"), OsString::from("list"), bad]),
             None
         );
+    }
+
+    #[test]
+    fn help_topics_cover_all_revset_functions_and_template_placeholders() {
+        let revsets = help_topic_text(&os_args(&["help", "revsets"])).unwrap();
+        for func in crate::revset::REVSET_FUNCTIONS {
+            assert!(
+                revsets.contains(&format!("{func}(")),
+                "ord help revsets missing {func}(...)"
+            );
+        }
+        for op in ["A..B", "..B", "A..", "A & B", "A ~ B", "A | B"] {
+            assert!(revsets.contains(op), "ord help revsets missing {op}");
+        }
+
+        let templates = help_topic_text(&os_args(&["help", "templates"])).unwrap();
+        for name in crate::prefs::ALL_LOG_PLACEHOLDER_NAMES {
+            assert!(
+                templates.contains(&format!("{{{name}}}")),
+                "ord help templates missing {{{name}}}"
+            );
+        }
+
+        assert_eq!(help_topic_text(&os_args(&["help"])), None);
+        assert_eq!(help_topic_text(&os_args(&["help", "log"])), None);
+        assert_eq!(help_topic_text(&os_args(&["help", "unknown"])), None);
     }
 }

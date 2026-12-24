@@ -87,8 +87,27 @@ const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 /// Largest blob read for line-level `--stat` diffing before reporting `Bin`.
 const MAX_STAT_BLOB_BYTES: usize = 1024 * 1024;
 
+/// Concise revset and template quick reference appended to `ord log --help`.
+const LOG_AFTER_HELP: &str = "\
+Revset quick reference (-r / --revision):
+  Symbols:    @, branch, tag:<name>, remote:<name>, Change_ID / Revision prefix, run:<id>[:before]
+  Offsets:    @-, @~N (Nth first-parent), @^ / @^N (Nth parent)
+  Operators:  A..B, ..B, A..  |  A & B  |  A ~ B (diff)  |  A | B (union)  |  (expr)
+  Functions:  all(), heads([x]), ancestors(x), descendants(x), children(x), parents(x),
+              conflicts(), files(path), diff_contains(pat[, path]), empty(), merges(),
+              description(text), author(text), agent([text]), mine(), after(date), before(date)
+
+Template placeholders (-T / --template):
+  {change_id}, {change_id_short} ({change}), {revision} ({commit_id}),
+  {revision_short} ({rev}), {time}, {signer}, {description} ({desc}),
+  {branches}, {tags}, {git}, {git_author}, {git_committer}, {op_tag}, {working_copy}
+  Escapes: {{, }}, \\n, \\t, \\\\
+
+Run 'ord help revsets' or 'ord help templates' for full syntax guides.";
+
 /// Arguments of `ord log`.
 #[derive(Debug, Args)]
+#[command(after_help = LOG_AFTER_HELP)]
 pub struct LogArgs {
     /// Show at most this many entries.
     #[arg(short = 'n')]
@@ -238,9 +257,12 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         let configured_template = prefs
             .configured_get(&PrefKey::LogTemplate)
             .map(|(v, _)| v.to_owned());
-        let template = match args.template.as_deref().or(configured_template.as_deref()) {
-            Some(raw) => Some(LogTemplate::parse(raw)?),
-            None => None,
+        let template = match args.template.as_deref() {
+            Some(raw) => Some(LogTemplate::parse_cli(raw)?),
+            None => match configured_template.as_deref() {
+                Some(raw) => Some(LogTemplate::parse(raw)?),
+                None => None,
+            },
         };
         let query = RevisionQuery {
             limit,
@@ -936,10 +958,22 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     continue;
                 };
                 let is_wc = working_copy == Some(id);
+                let change_u = change_id_strings
+                    .get(id)
+                    .and_then(|s| change_unique.get(s))
+                    .copied()
+                    .unwrap_or(MIN_UNIQUE_PREFIX);
+                let rev_u = rev_hex_strings
+                    .get(id)
+                    .and_then(|s| rev_unique.get(s))
+                    .copied()
+                    .unwrap_or(MIN_UNIQUE_PREFIX);
                 if let Some(template) = query.template {
                     let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
                     let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
-                    let row = self.render_template(template, id, change, branches, tags, is_wc)?;
+                    let row = self.render_template(
+                        template, id, change, branches, tags, is_wc, change_u, rev_u,
+                    )?;
                     let _ = writeln!(out, "{row}");
                 } else {
                     let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
@@ -952,16 +986,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     } else {
                         " ".to_owned()
                     };
-                    let change_u = change_id_strings
-                        .get(id)
-                        .and_then(|s| change_unique.get(s))
-                        .copied()
-                        .unwrap_or(MIN_UNIQUE_PREFIX);
-                    let rev_u = rev_hex_strings
-                        .get(id)
-                        .and_then(|s| rev_unique.get(s))
-                        .copied()
-                        .unwrap_or(MIN_UNIQUE_PREFIX);
                     let row = self.revision_row_with_prefixes(
                         id,
                         change,
@@ -1011,34 +1035,32 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
             let remotes = remote_map.get(id).map_or(&[][..], Vec::as_slice);
             let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
+            let change_u = change_id_strings
+                .get(id)
+                .and_then(|s| change_unique.get(s))
+                .copied()
+                .unwrap_or(MIN_UNIQUE_PREFIX);
+            let rev_u = rev_hex_strings
+                .get(id)
+                .and_then(|s| rev_unique.get(s))
+                .copied()
+                .unwrap_or(MIN_UNIQUE_PREFIX);
             let row = match query.template {
-                Some(template) => {
-                    self.render_template(template, id, change, branches, tags, is_wc)?
-                }
-                None => {
-                    let change_u = change_id_strings
-                        .get(id)
-                        .and_then(|s| change_unique.get(s))
-                        .copied()
-                        .unwrap_or(MIN_UNIQUE_PREFIX);
-                    let rev_u = rev_hex_strings
-                        .get(id)
-                        .and_then(|s| rev_unique.get(s))
-                        .copied()
-                        .unwrap_or(MIN_UNIQUE_PREFIX);
-                    self.revision_row_with_prefixes(
-                        id,
-                        change,
-                        RowDecorations {
-                            branches,
-                            remotes,
-                            tags,
-                            has_conflict,
-                        },
-                        change_u,
-                        rev_u,
-                    )?
-                }
+                Some(template) => self.render_template(
+                    template, id, change, branches, tags, is_wc, change_u, rev_u,
+                )?,
+                None => self.revision_row_with_prefixes(
+                    id,
+                    change,
+                    RowDecorations {
+                        branches,
+                        remotes,
+                        tags,
+                        has_conflict,
+                    },
+                    change_u,
+                    rev_u,
+                )?,
             };
             let parents = if query.reverse {
                 effective_children.get(id).cloned().unwrap_or_default()
@@ -1277,7 +1299,10 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     }
 
     /// Renders a revision using a parsed [`LogTemplate`], escaping all
-    /// untrusted revision fields with [`crate::display::escape`].
+    /// untrusted revision fields with [`crate::display::escape`] before
+    /// applying semantic [`Style`] ANSI SGR formatting and presentation
+    /// timestamp rules.
+    #[allow(clippy::too_many_arguments)]
     fn render_template(
         &mut self,
         template: &LogTemplate,
@@ -1286,8 +1311,13 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         branches: &[String],
         tags: &[String],
         is_working_copy: bool,
+        change_unique_len: usize,
+        rev_unique_len: usize,
     ) -> Result<String, CliError> {
         let (time, signer, raw_tag) = self.revision_origin(id, change);
+        let style = self.presentation.style();
+        let time_mode = self.presentation.time;
+        let now_ms = self.now_ms;
         let change_full = change.id.render();
         let rev_full = hex::encode(id.digest());
         let mut out = String::new();
@@ -1295,23 +1325,57 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             match segment {
                 TemplateSegment::Literal(lit) => out.push_str(lit),
                 TemplateSegment::Placeholder(placeholder) => match placeholder {
-                    LogPlaceholder::ChangeId => out.push_str(&change_full),
+                    LogPlaceholder::ChangeId => {
+                        out.push_str(&style.format_unique_prefix(
+                            &change_full,
+                            change_unique_len,
+                            Style::change_id_unique,
+                        ));
+                    }
                     LogPlaceholder::ChangeIdShort => {
-                        out.push_str(prefix(&change_full, CHANGE_PREFIX));
+                        out.push_str(&style.format_unique_prefix(
+                            prefix(&change_full, CHANGE_PREFIX),
+                            change_unique_len,
+                            Style::change_id_unique,
+                        ));
                     }
-                    LogPlaceholder::Revision => out.push_str(&rev_full),
+                    LogPlaceholder::Revision => {
+                        out.push_str(&style.format_unique_prefix(
+                            &rev_full,
+                            rev_unique_len,
+                            Style::revision_id_unique,
+                        ));
+                    }
                     LogPlaceholder::RevisionShort => {
-                        out.push_str(prefix(&rev_full, HEX_PREFIX));
+                        out.push_str(&style.format_unique_prefix(
+                            prefix(&rev_full, HEX_PREFIX),
+                            rev_unique_len,
+                            Style::revision_id_unique,
+                        ));
                     }
-                    LogPlaceholder::Time => out.push_str(&format_time(time)),
-                    LogPlaceholder::Signer => out.push_str(&escape(signer.as_bytes())),
+                    LogPlaceholder::Time => {
+                        let formatted = format_timestamp(time, time_mode, now_ms);
+                        out.push_str(&style.timestamp(&formatted));
+                    }
+                    LogPlaceholder::Signer => {
+                        let escaped = escape(signer.as_bytes());
+                        out.push_str(&style.signer(&escaped));
+                    }
                     LogPlaceholder::Description => out.push_str(&escape(&change.description)),
-                    LogPlaceholder::Branches => out.push_str(&branches.join(", ")),
-                    LogPlaceholder::Tags => out.push_str(&tags.join(", ")),
+                    LogPlaceholder::Branches => {
+                        if !branches.is_empty() {
+                            out.push_str(&style.branch_badge(&branches.join(", ")));
+                        }
+                    }
+                    LogPlaceholder::Tags => {
+                        if !tags.is_empty() {
+                            out.push_str(&style.branch_badge(&tags.join(", ")));
+                        }
+                    }
                     LogPlaceholder::Git => {
                         if let Some(git) = self.ensure_git_metadata()?.mapping.git_for_revision(id)
                         {
-                            out.push_str(&hex_prefix(git.bytes(), HEX_PREFIX));
+                            out.push_str(&style.dim(&hex_prefix(git.bytes(), HEX_PREFIX)));
                         }
                     }
                     LogPlaceholder::GitAuthor => {
@@ -1326,11 +1390,13 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     }
                     LogPlaceholder::OpTag => {
                         let trimmed = raw_tag.trim().trim_matches(['[', ']']);
-                        out.push_str(trimmed);
+                        if !trimmed.is_empty() {
+                            out.push_str(&style.warning(trimmed));
+                        }
                     }
                     LogPlaceholder::WorkingCopy => {
                         if is_working_copy {
-                            out.push('@');
+                            out.push_str(&style.working_copy("@"));
                         }
                     }
                 },
