@@ -9,13 +9,31 @@ use std::fmt::Write as _;
 
 use pqvcs_wire::change_proof::{
     IncompleteProof, MissingDependency, PccRefusal, ProofDigests, ProofVersion, RefusalCode,
-    WitnessQuorumState,
 };
 use pqvcs_wire::proof_composition::ProofDependency;
 
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json::Json;
+
+/// Verified witness-quorum status for an accepted proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum WitnessQuorumState {
+    /// Policy did not require witness-quorum evidence.
+    NotRequired,
+    /// Required witness-quorum evidence was verified.
+    Verified,
+}
+
+impl WitnessQuorumState {
+    /// Stable snake_case projection used in verifier JSON output.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotRequired => "not_required",
+            Self::Verified => "verified",
+        }
+    }
+}
 
 pub(crate) const CREATE_SCHEMA: &str = "pqvcs/proof-create-result/v1";
 const VERIFY_CONTRACT: &str = "pqvcs/read-only-verifier-contract/v1";
