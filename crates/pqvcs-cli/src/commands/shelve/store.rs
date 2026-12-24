@@ -437,7 +437,7 @@ pub fn load_all_shelves(repo: &Repo) -> Result<Vec<ShelfManifest>, CliError> {
 
 /// Collects all `base_tree` and `shelf_tree` object IDs from every active shelf
 /// manifest under `.ord/shelves/` so `ord gc` preserves their reachability.
-pub fn collect_gc_roots(repo: &Repo) -> Result<Vec<ObjectId>, CliError> {
+pub(crate) fn collect_gc_roots(repo: &Repo) -> Result<Vec<ObjectId>, CliError> {
     let shelves = load_all_shelves(repo)?;
     let mut roots = Vec::with_capacity(shelves.len().saturating_mul(2));
     for shelf in shelves {
