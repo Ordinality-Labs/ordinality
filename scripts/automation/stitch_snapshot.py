@@ -46,46 +46,28 @@ SNAPSHOT_INDEX_DIRS: tuple[tuple[str, str], ...] = (
     ("docsIndex", "docs"), ("artifactsIndex", "artifacts"),
     ("workflowsIndex", ".github/workflows"), ("scriptsIndex", "scripts"),
 )
+CANONICAL_SPANNERCG_REPO = "Ordinality-Labs/ordinality"
+RETIRED_SPANNERCG_REPOS = frozenset({"danielrwhitaker/ordinality"})
+PULUMI_ESC_DEV_REL_PATH = Path("infra/pulumi/esc/ordinality-dev.yaml")
+SPANNERCG_REPO_ID_RE = re.compile(r"^\s*SPANNERCG_REPO_ID\s*:\s*(.*?)\s*$")
 
 ARCH_CRATE_RE = re.compile(r"^\s*-\s+`crates/([A-Za-z0-9_-]+)/`")
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 INLINE_CODE_RE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
 BRACE_GROUP_RE = re.compile(r"\{([^{}]+,[^{}]+)\}")
-REPO_PATH_ROOTS = frozenset(
-    {
-        "crates",
-        "docs",
-        "scripts",
-        "infra",
-        "artifacts",
-        "actions",
-        "examples",
-        "sidecars",
-        "supply-chain",
-        "src",
-        ".github",
-        ".githooks",
-        ".cargo",
-        ".config",
-    }
-)
+REPO_PATH_ROOTS = frozenset({
+    "crates", "docs", "scripts", "infra", "artifacts", "actions", "examples",
+    "sidecars", "supply-chain", "src", ".github", ".githooks", ".cargo", ".config",
+})
 FORBIDDEN_SPANNERCG_KEYS = frozenset(
     {"token", "api_key", "apikey", "secret", "password", "authorization", "credentials"}
 )
 UNHEALTHY_SPANNERCG_STATUSES = frozenset({"error", "failed", "missing", "unavailable"})
 TOP_DOC_CANDIDATES = (
-    "README.md",
-    "AGENTS.md",
-    "CLAUDE.md",
-    "SECURITY.md",
-    "M8_AUTONOMOUS_EXECUTION_PLAN.md",
+    "README.md", "AGENTS.md", "CLAUDE.md", "SECURITY.md", "M8_AUTONOMOUS_EXECUTION_PLAN.md",
 )
 REQUIRED_STATUS_DATA_KEYS = (
-    "working_copy",
-    "changes",
-    "conflicts",
-    "rescues",
-    "portability_warnings",
+    "working_copy", "changes", "conflicts", "rescues", "portability_warnings",
 )
 
 
@@ -323,6 +305,13 @@ def validate_spannercg_block(spannercg: Any) -> list[str]:
         value = spannercg.get(field)
         if not isinstance(value, str) or not value.strip():
             errors.append(f"spannercg.{field} must be a non-empty string")
+
+    repo = spannercg.get("repo")
+    if isinstance(repo, str) and repo.strip().lower() in RETIRED_SPANNERCG_REPOS:
+        errors.append(
+            f"spannercg.repo uses retired repository slug {repo.strip()!r}; "
+            f"use {CANONICAL_SPANNERCG_REPO!r}"
+        )
 
     status = spannercg.get("status")
     if isinstance(status, str) and status.strip().lower() in UNHEALTHY_SPANNERCG_STATUSES:
@@ -753,8 +742,52 @@ def build_snapshot(
     return payload
 
 
+def _parse_yaml_scalar(raw: str) -> str:
+    value = raw.strip()
+    if value and value[0] in ('"', "'"):
+        quote = value[0]
+        end = value.find(quote, 1)
+        if end != -1:
+            return value[1:end].strip()
+    if "#" in value:
+        value = value.split("#", 1)[0].strip()
+    return value
+
+
+def check_pulumi_esc_spannercg_repo(repo_root: Path) -> list[str]:
+    """Validate `SPANNERCG_REPO_ID` in `infra/pulumi/esc/ordinality-dev.yaml` when present."""
+    esc_path = repo_root / PULUMI_ESC_DEV_REL_PATH
+    if not esc_path.is_file():
+        return []
+
+    rel = PULUMI_ESC_DEV_REL_PATH.as_posix()
+    repo_id: str | None = None
+    for line in esc_path.read_text(encoding="utf-8").splitlines():
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = SPANNERCG_REPO_ID_RE.match(line)
+        if match:
+            repo_id = _parse_yaml_scalar(match.group(1))
+            break
+
+    if not repo_id:
+        return [f"{rel}: missing or empty SPANNERCG_REPO_ID"]
+    if repo_id.lower() in RETIRED_SPANNERCG_REPOS:
+        return [
+            f"{rel}: SPANNERCG_REPO_ID uses retired repository slug {repo_id!r}; "
+            f"use {CANONICAL_SPANNERCG_REPO!r}"
+        ]
+    if repo_id != CANONICAL_SPANNERCG_REPO:
+        return [
+            f"{rel}: SPANNERCG_REPO_ID must be {CANONICAL_SPANNERCG_REPO!r}, got {repo_id!r}"
+        ]
+    return []
+
+
 def run_offline_check(repo_root: Path) -> list[str]:
     """Run offline context-doc drift and snapshot contract checks (no network calls)."""
+    errors = check_pulumi_esc_spannercg_repo(repo_root)
     crates = parse_workspace_crates(repo_root)
     doc_hashes = collect_doc_hashes(repo_root)
     fixture_payload = {
@@ -807,7 +840,7 @@ def run_offline_check(repo_root: Path) -> list[str]:
             },
         },
         "spannercg": {
-            "repo": "danielrwhitaker/ordinality",
+            "repo": CANONICAL_SPANNERCG_REPO,
             "project": "ordinality-spannercg",
             "instance": "spannercg-free",
             "status": "ready",
@@ -817,12 +850,15 @@ def run_offline_check(repo_root: Path) -> list[str]:
             "references_resolved_pct": 99.2,
         },
     }
-    return validate_snapshot(
-        fixture_payload,
-        repo_root=repo_root,
-        workspace_crates=crates,
-        doc_hashes=doc_hashes,
+    errors.extend(
+        validate_snapshot(
+            fixture_payload,
+            repo_root=repo_root,
+            workspace_crates=crates,
+            doc_hashes=doc_hashes,
+        )
     )
+    return errors
 
 
 def main(argv: list[str] | None = None) -> int:
