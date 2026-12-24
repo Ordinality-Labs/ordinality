@@ -377,25 +377,25 @@ fn corrupt_packed_entry(packs_dir: &Path, target_digest: &[u8]) {
 
 #[test]
 fn gc_skips_packed_chunk_reads_by_default_and_verify_catches_corrupted_chunk() {
-    let sor = OrdHarness::new("gc-packed-chunk-verify");
-    assert_ok(&sor.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::new("gc-packed-chunk-verify");
+    assert_ok(&ord.run(["init", "--no-git"]), "init");
     assert_ok(
-        &sor.run(["config", "set", "max_new_file_size", "0"]),
+        &ord.run(["config", "set", "max_new_file_size", "0"]),
         "config set max_new_file_size",
     );
 
-    let large_path = sor.work().join("large.bin");
+    let large_path = ord.work().join("large.bin");
     let large_len = usize::try_from(CHUNK_THRESHOLD).unwrap() + 256 * 1024;
     let mut large_data = Vec::with_capacity(large_len);
     for i in 0..large_len {
         large_data.push(((i * 37 + (i >> 7)) & 0xFF) as u8);
     }
     fs::write(&large_path, &large_data).unwrap();
-    assert_ok(&sor.run(["save", "-m", "large file"]), "save");
+    assert_ok(&ord.run(["save", "-m", "large file"]), "save");
 
     // Find one chunk ID from the FileManifest before packing.
     let chunk_id = {
-        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
         let view = common::current_view(&repo, &idx);
         let change = common::load_change(&repo, &view.working_copy);
@@ -409,22 +409,22 @@ fn gc_skips_packed_chunk_reads_by_default_and_verify_catches_corrupted_chunk() {
     };
 
     // Pack everything via `ord gc`.
-    assert_ok(&sor.run(["gc"]), "initial gc");
+    assert_ok(&ord.run(["gc"]), "initial gc");
 
     // Corrupt only the packed chunk payload in `.pack` (leaving `.idx` and all
     // metadata entries intact).
-    let packs_dir = sor.work().join(".ord/objects/packs");
+    let packs_dir = ord.work().join(".ord/objects/packs");
     corrupt_packed_entry(&packs_dir, chunk_id.digest());
 
     // Default `ord gc` checks chunk existence in PackIndexSnapshot without
     // reading packed chunk payloads, so it succeeds.
-    let gc_default = sor.run(["gc", "--json"]);
+    let gc_default = ord.run(["gc", "--json"]);
     assert_ok(&gc_default, "default gc skips packed chunk payload read");
     let stdout = String::from_utf8(gc_default.stdout).unwrap();
     assert!(stdout.contains("\"dry_run\":false"), "{stdout}");
 
     // `ord gc --verify` reads and verifies chunk payloads, catching the corruption.
-    let gc_verify = sor.run(["gc", "--verify"]);
+    let gc_verify = ord.run(["gc", "--verify"]);
     assert_ne!(
         gc_verify.status.code(),
         Some(0),
@@ -434,22 +434,22 @@ fn gc_skips_packed_chunk_reads_by_default_and_verify_catches_corrupted_chunk() {
 
 #[test]
 fn gc_fails_cleanly_when_referenced_chunk_is_missing_without_deleting_anything() {
-    let sor = OrdHarness::new("gc-missing-chunk");
-    assert_ok(&sor.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::new("gc-missing-chunk");
+    assert_ok(&ord.run(["init", "--no-git"]), "init");
     assert_ok(
-        &sor.run(["config", "set", "max_new_file_size", "0"]),
+        &ord.run(["config", "set", "max_new_file_size", "0"]),
         "config set max_new_file_size",
     );
 
-    let large_path = sor.work().join("large.bin");
+    let large_path = ord.work().join("large.bin");
     let large_len = usize::try_from(CHUNK_THRESHOLD).unwrap() + 128 * 1024;
     let large_data: Vec<u8> = (0..large_len).map(|i| ((i * 17) & 0xFF) as u8).collect();
     fs::write(&large_path, &large_data).unwrap();
-    assert_ok(&sor.run(["save", "-m", "large file"]), "save");
+    assert_ok(&ord.run(["save", "-m", "large file"]), "save");
 
     // Plant an unreachable loose object and delete one referenced loose chunk.
     let orphan_path = {
-        let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
         let orphan_blob = Blob {
             content: b"must not be deleted on failed gc".to_vec(),
         }
@@ -472,7 +472,7 @@ fn gc_fails_cleanly_when_referenced_chunk_is_missing_without_deleting_anything()
         orphan_path
     };
 
-    let gc_out = sor.run(["gc"]);
+    let gc_out = ord.run(["gc"]);
     assert_ne!(
         gc_out.status.code(),
         Some(0),
