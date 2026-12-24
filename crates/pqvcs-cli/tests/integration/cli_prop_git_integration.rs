@@ -1,5 +1,6 @@
 //! Git bridge property-based integration tests for `pqvcs-cli`.
 
+mod in_process_helpers;
 mod prop_git_agent;
 mod prop_git_clean;
 mod prop_git_drift;
