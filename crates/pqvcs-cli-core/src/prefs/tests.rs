@@ -29,6 +29,12 @@ fn preferences_parse_render_and_roundtrip() {
     prefs
         .set(PrefKey::CoreEditor, "code --wait".to_owned())
         .unwrap();
+    prefs
+        .set(PrefKey::UserName, "Ada Lovelace".to_owned())
+        .unwrap();
+    prefs
+        .set(PrefKey::UserEmail, "ada@example.com".to_owned())
+        .unwrap();
     prefs.set(PrefKey::MergeTool, "meld".to_owned()).unwrap();
     prefs
         .set(PrefKey::LogDefaultRevset, "@-".to_owned())
