@@ -1,7 +1,12 @@
 {
   "schema_version": 1,
   "description": "Ratchet baseline for remaining post-migration legacy naming references. Counts may only decrease as legacy files are cleaned up.",
-  "brand_exemptions": {},
+  "brand_exemptions": {
+    "crates/pqvcs-sign/tests/fixtures/cross-platform.txt": {
+      "count": 1,
+      "reason": "Signed cross-platform test fixture verified against committed .pqsig signatures; bytes cannot be modified."
+    }
+  },
   "legacy_exemptions": {
     "crates/pqvcs-cli-git/src/git/index/lock.rs": {
       "count": 5,
