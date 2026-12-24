@@ -18,7 +18,7 @@ use pqvcs_kernel::git::{
 };
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
-use pqvcs_kernel::record::{op_type, LocalOperationRecord};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -1502,10 +1502,8 @@ fn import_interference_if_needed(
 }
 
 fn export_operation_sync(idx: &OpIndex, position: usize) -> Option<ObjectId> {
-    idx.records()
-        .get(position)
-        .and_then(|stored| stored.to_signed::<LocalOperationRecord>().ok())
-        .and_then(|signed| signed.decode_record().ok())
+    idx.operation(position)
+        .ok()
         .and_then(|operation| operation.outputs.get(1).cloned())
 }
 
