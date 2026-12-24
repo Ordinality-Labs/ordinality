@@ -203,5 +203,106 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
                         self.assertIn(expected_output, output_text)
 
 
+@unittest.skipUnless(
+    shutil.which("git") and shutil.which("sh"),
+    "pre-push hook tests require git and sh",
+)
+class DocsStaticPrePushHookTest(unittest.TestCase):
+    def test_pre_push_runs_docs_guardrails_and_blocks_on_violation_without_rust(self) -> None:
+        import sys
+
+        automation_dir = str(Path(__file__).resolve().parent)
+        if automation_dir not in sys.path:
+            sys.path.insert(0, automation_dir)
+        import test_githooks
+
+        test_githooks.GitHooksTest.setUpClass()
+        self.addCleanup(test_githooks.GitHooksTest.tearDownClass)
+        harness = test_githooks.GitHooksTest("test_pre_commit_and_pre_push_block_legacy_naming_tokens")
+        harness.setUp()
+        self.addCleanup(harness.doCleanups)
+
+        base_sha = harness.init_hook_repo()
+        bin_dir = harness.tmp_root / "docs_guard_bin"
+        bin_dir.mkdir()
+        test_githooks.write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        check_log = harness.tmp_root / "check.log"
+        docs_log = harness.tmp_root / "docs_guard.log"
+        env = harness.hook_env(
+            bin_dir,
+            HOOK_TEST_CHECK_LOG=check_log,
+            HOOK_TEST_DOCS_LOG=docs_log,
+        )
+
+        test_githooks.write_text(
+            harness.repo / "scripts" / "test_doc_honesty.py",
+            "import os, unittest\n\n\n"
+            "class DocHonestyStub(unittest.TestCase):\n"
+            "    def test_ok(self):\n"
+            "        with open(os.environ['HOOK_TEST_DOCS_LOG'], 'a', encoding='utf-8') as f:\n"
+            "            f.write('test_doc_honesty\\n')\n"
+            "        if os.environ.get('HOOK_FAIL_STEP') == 'doc_honesty':\n"
+            "            self.fail('synthetic doc honesty violation')\n",
+        )
+        for rel, marker, fail_key in (
+            ("scripts/check-cli-docs-coverage.py", "cli_docs", "cli_docs"),
+            ("docs/prototypes/prototype_audit.py", "prototype_audit", "prototype_audit"),
+            ("docs/prototypes/action-log-workbench/prototype_audit.py", "workbench_audit", "workbench_audit"),
+        ):
+            test_githooks.write_text(
+                harness.repo / rel,
+                "import os, sys\n"
+                "with open(os.environ['HOOK_TEST_DOCS_LOG'], 'a', encoding='utf-8') as f:\n"
+                f"    f.write('{marker}\\n')\n"
+                f"if os.environ.get('HOOK_FAIL_STEP') == '{fail_key}':\n"
+                f"    sys.stderr.write('synthetic {marker} violation\\n')\n"
+                "    sys.exit(1)\n",
+            )
+        test_githooks.git(harness.repo, "add", ".")
+        test_githooks.git(harness.repo, "commit", "-m", "instrument docs guards")
+        base_sha = test_githooks.git(harness.repo, "rev-parse", "HEAD")
+
+        test_githooks.git(harness.repo, "checkout", "-b", "docs-only-guard", base_sha)
+        test_githooks.write_text(harness.repo / "docs" / "guides" / "sample.md", "# Sample guide\n")
+        test_githooks.git(harness.repo, "add", "docs/guides/sample.md")
+        test_githooks.git(harness.repo, "commit", "-m", "docs update")
+        docs_sha = test_githooks.git(harness.repo, "rev-parse", "HEAD")
+
+        ok_res = harness.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/docs-only-guard {docs_sha} refs/heads/docs-only-guard {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+        self.assertFalse(check_log.exists(), "docs-only push must not invoke Rust check script")
+        self.assertEqual(
+            docs_log.read_text(encoding="utf-8").splitlines(),
+            ["test_doc_honesty", "cli_docs", "prototype_audit", "workbench_audit"],
+        )
+
+        for fail_key, expected_step in (
+            ("doc_honesty", "documentation honesty check"),
+            ("cli_docs", "CLI user-guide documentation coverage"),
+            ("prototype_audit", "prototype suite audit"),
+            ("workbench_audit", "action-log workbench prototype audit"),
+        ):
+            with self.subTest(fail_step=fail_key):
+                fail_env = env.copy()
+                fail_env["HOOK_FAIL_STEP"] = fail_key
+                fail_res = harness.run_hook(
+                    ".githooks/pre-push",
+                    fail_env,
+                    f"refs/heads/docs-only-guard {docs_sha} refs/heads/docs-only-guard {base_sha}\n",
+                    "origin",
+                )
+                self.assertNotEqual(fail_res.returncode, 0)
+                self.assertIn(f"FAILED [pre-push]: {expected_step}", fail_res.stderr)
+                self.assertFalse(check_log.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

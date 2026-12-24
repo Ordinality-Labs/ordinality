@@ -1,0 +1,170 @@
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def write_executable(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8", newline="\n")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8", newline="\n")
+
+
+def shell_path(path: Path) -> str:
+    return path.resolve().as_posix()
+
+
+@unittest.skipUnless(
+    shutil.which("sh"),
+    "cargo-env regression tests need sh",
+)
+class CargoEnvWindowsLinkerTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tmp_root = Path(self.tmp.name)
+        self.sh = shutil.which("sh")
+
+    def make_stub_bin(
+        self,
+        name: str,
+        *,
+        uname_s: str = "MINGW64_NT-10.0",
+        with_lld_link: bool = False,
+        rustc_script: str | None = None,
+    ) -> Path:
+        bin_dir = self.tmp_root / name
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        write_executable(
+            bin_dir / "uname",
+            f"#!/bin/sh\nif [ \"${{1:-}}\" = \"-m\" ]; then\n  printf 'x86_64\\n'\nelse\n  printf '{uname_s}\\n'\nfi\n",
+        )
+        if with_lld_link:
+            write_executable(bin_dir / "lld-link", "#!/bin/sh\nexit 0\n")
+        if rustc_script is not None:
+            write_executable(bin_dir / "rustc", rustc_script)
+        return bin_dir
+
+    def make_sysroot(
+        self, name: str, *, with_gcc_ld: bool = False, with_rust_lld: bool = False
+    ) -> Path:
+        sysroot = self.tmp_root / name
+        bin_dir = sysroot / "lib" / "rustlib" / "x86_64-pc-windows-msvc" / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        if with_gcc_ld:
+            write_text(bin_dir / "gcc-ld" / "lld-link.exe", "stub")
+        if with_rust_lld:
+            write_text(bin_dir / "rust-lld.exe", "stub")
+        return sysroot
+
+    def source_cargo_env(self, bin_dir: Path, *, preset_linker: str | None = None) -> str | None:
+        env = {"PATH": str(bin_dir)}
+        if preset_linker is not None:
+            env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"] = preset_linker
+        script = (
+            "set -eu\n"
+            f'. "{shell_path(ROOT / "scripts" / "cargo-env.sh")}"\n'
+            'printf \'LINKER=%s\\n\' "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER-<unset>}"\n'
+            "if command -v _cargo_env_mold_link_works >/dev/null 2>&1; then\n"
+            "  printf 'LEAKED_FN=_cargo_env_mold_link_works\\n'\n"
+            "fi\n"
+            "printf '===VARS===\\n'\n"
+            "set\n"
+        )
+        result = subprocess.run(
+            [self.sh, "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        header, _, vars_dump = result.stdout.partition("===VARS===\n")
+        linker = None
+        for line in header.splitlines():
+            if line.startswith("LINKER="):
+                linker = line.split("=", 1)[1]
+            self.assertFalse(line.startswith("LEAKED_FN="), f"leaked helper function: {line}")
+        leaked_vars = [
+            line.split("=", 1)[0]
+            for line in vars_dump.splitlines()
+            if line.startswith("_cargo_env_")
+        ]
+        self.assertEqual(leaked_vars, [], f"leaked temporary variables: {leaked_vars}")
+        return linker
+
+    def test_preserves_caller_override(self) -> None:
+        sysroot = self.make_sysroot("sysroot_override", with_gcc_ld=True, with_rust_lld=True)
+        bin_dir = self.make_stub_bin(
+            "bin_override",
+            with_lld_link=True,
+            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
+        )
+        linker = self.source_cargo_env(bin_dir, preset_linker="custom-linker.exe")
+        self.assertEqual(linker, "custom-linker.exe")
+
+    def test_prefers_path_lld_link_over_sysroot(self) -> None:
+        sysroot = self.make_sysroot("sysroot_path_first", with_gcc_ld=True, with_rust_lld=True)
+        bin_dir = self.make_stub_bin(
+            "bin_path_first",
+            with_lld_link=True,
+            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
+        )
+        linker = self.source_cargo_env(bin_dir)
+        self.assertEqual(linker, "lld-link")
+
+    def test_falls_back_to_sysroot_gcc_ld_lld_link_with_crlf_output(self) -> None:
+        sysroot = self.make_sysroot("sysroot_gcc_ld", with_gcc_ld=True, with_rust_lld=True)
+        bin_dir = self.make_stub_bin(
+            "bin_gcc_ld",
+            with_lld_link=False,
+            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
+        )
+        linker = self.source_cargo_env(bin_dir)
+        self.assertEqual(
+            linker,
+            f"{shell_path(sysroot)}/lib/rustlib/x86_64-pc-windows-msvc/bin/gcc-ld/lld-link.exe",
+        )
+
+    def test_falls_back_to_sysroot_rust_lld_when_gcc_ld_is_absent(self) -> None:
+        sysroot = self.make_sysroot("sysroot_rust_lld", with_gcc_ld=False, with_rust_lld=True)
+        bin_dir = self.make_stub_bin(
+            "bin_rust_lld",
+            with_lld_link=False,
+            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
+        )
+        linker = self.source_cargo_env(bin_dir)
+        self.assertEqual(
+            linker,
+            f"{shell_path(sysroot)}/lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe",
+        )
+
+    def test_noop_when_sysroot_binaries_and_rustc_are_absent_or_failing(self) -> None:
+        empty_sysroot = self.make_sysroot("sysroot_empty", with_gcc_ld=False, with_rust_lld=False)
+        cases = (
+            ("missing_binaries", f"#!/bin/sh\nprintf '{shell_path(empty_sysroot)}\\r\\n'\n"),
+            ("failing_rustc", "#!/bin/sh\nexit 1\n"),
+            ("missing_rustc", None),
+        )
+        for name, rustc_script in cases:
+            with self.subTest(case=name):
+                bin_dir = self.make_stub_bin(
+                    f"bin_{name}",
+                    with_lld_link=False,
+                    rustc_script=rustc_script,
+                )
+                linker = self.source_cargo_env(bin_dir)
+                self.assertEqual(linker, "<unset>")
+
+
+if __name__ == "__main__":
+    unittest.main()
