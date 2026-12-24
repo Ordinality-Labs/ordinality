@@ -9,7 +9,9 @@ use std::time::Duration;
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand};
 
+mod alias;
 mod dispatch;
+mod help;
 #[cfg(test)]
 mod tests;
 
@@ -54,113 +56,15 @@ use crate::commands::undo::{self, UndoArgs};
 use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
+use crate::commands::workspace::{self, WorkspaceCommand};
 use crate::commands::{undo_revision, undo_run, verify, RunContext};
-use crate::prefs::{self, LayeredPreferences};
-use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 
-const CLI_AFTER_HELP: &str = "\
-Additional help topics:
-  ord help revsets     Complete revset syntax, operators, and all 17 functions
-  ord help templates   Complete log template placeholders, escapes, and styling rules
-
-Experimental preview commands (hidden from the default list):
-  Run `ord hosted --help` (local-only offline pins/policies; no remote server) or `ord rehearse --help` (unstable candidate rehearsal preview) to opt in.";
-
-const REVSETS_HELP: &str = "\
-Ordinality Revset Syntax Guide
-
-SYMBOLS
-  @                     Working-copy revision in the current view
-  <branch>              Local branch name (exact match takes priority over operators/aliases)
-  tag:<name>            Explicit tag lookup
-  remote:<name>         Explicit remote-tracking branch (also refs/remotes/<name>)
-  <change_id>           Change_ID prefix (letters k-z, at least 4 characters)
-  <revision>            Revision hex digest prefix (at least 6 hex digits, optional <hash>: prefix)
-  run:<prefix>          After-run working-copy revision of an agent run
-  run:<prefix>:before   Pre-run working-copy revision of an agent run
-  <alias>               Revset alias defined under revset-alias.<name>
-
-PARENT OFFSETS
-  rev-                  First parent (repeatable: @--, main-)
-  rev~N                 Walk N first-parents (N >= 1, e.g. @~2, main~3)
-  rev^ / rev^N          1-indexed parent selector (N >= 1, e.g. @^2 for second merge parent)
-
-OPERATORS (highest to lowest precedence)
-  (expr)                Grouping
-  A..B                  Revisions reachable from B that are not ancestors of A
-  ..B                   Ancestors of B (inclusive)
-  A..                   Revisions reachable from any head that are not ancestors of A
-  A & B                 Set intersection
-  A ~ B                 Set difference (in A and not in B)
-  A | B                 Set union
-
-FUNCTIONS (17 built-in)
-  all()                 All revisions reachable from @, branches, tags, and remotes
-  heads([x])            Heads of x (or of all() when omitted)
-  ancestors(x)          x and all of its ancestors
-  descendants(x)        x and all of its descendants
-  children(x)           Direct children of revisions in x
-  parents(x)            Direct parents of revisions in x
-  conflicts()           Revisions whose tree contains conflict entries
-  files(path)           Revisions that changed repository-relative path
-  diff_contains(p[,f])  Revisions whose diff matches regex p (optionally restricted to path f)
-  empty()               Revisions with no tree changes relative to their first parent
-  merges()              Revisions with two or more parents
-  description(text)     Revisions whose description contains text (case-insensitive)
-  author(text)          Revisions whose signer or Git author contains text (case-insensitive)
-  agent([text])         Revisions created by an agent run (optionally matching workload/run text)
-  mine()                Revisions signed by this computer's local device key
-  after(date)           Revisions at or after date (YYYY-MM-DD, RFC 3339 UTC, 7d, 2h, today, yesterday, now)
-  before(date)          Revisions at or before date
-
-EXAMPLES
-  ord log -r 'main..@'
-  ord log -r 'ancestors(@) & author(alice)'
-  ord log -r 'heads() | conflicts()'
-  ord log -r 'after(7d) & files(crates/pqvcs-cli/src/revset.rs)'
-";
-
-const TEMPLATES_HELP: &str = "\
-Ordinality Log Template Syntax Guide
-
-USAGE
-  ord log -T '<TEMPLATE>'
-  ord config set log.template '<TEMPLATE>'
-
-PLACEHOLDERS (14 canonical + 4 shorthands)
-  {change_id}           Full 32-character Change_ID (shortest-unique prefix highlighted)
-  {change_id_short}     Short 8-character Change_ID prefix (shorthand: {change})
-  {revision}            Full hex Revision digest (shorthand: {commit_id})
-  {revision_short}      Short 12-character Revision hex prefix (shorthand: {rev})
-  {time}                Timestamp (relative age on TTY or --time=relative; UTC otherwise)
-  {signer}              Signer label (you / agent / other device)
-  {description}         Escaped revision description (shorthand: {desc})
-  {branches}            Comma-separated escaped local branch names
-  {tags}                Comma-separated escaped tag names
-  {git}                 Mapped 12-character Git commit hex, if colocated
-  {git_author}          Escaped observed Git author, if any
-  {git_committer}       Escaped observed Git committer, if any
-  {op_tag}              Operation tag (rescue / run closed), if any
-  {working_copy}        '@' for the working-copy revision, empty otherwise
-
-ESCAPES
-  {{ / }}               Literal '{' or '}'
-  \\n, \\t, \\\\          Newline, tab, or literal backslash
-  \\{, \\}              Literal '{' or '}'
-
-STYLING & COLOR
-  Custom templates follow the same presentation rules as default 'ord log':
-  - Shortest-unique Change_ID and Revision prefixes are highlighted on TTYs
-  - Branches, tags, timestamps, signers, git hashes, op tags, and '@' use semantic ANSI colors
-  - Pipes, NO_COLOR, TERM=dumb, and --color=never emit zero ANSI escape bytes
-  - All untrusted repository bytes are escaped before rendering
-
-EXAMPLES
-  ord log -T '{working_copy} {change_id_short} {time} {branches} {description}'
-  ord log --no-graph -T '{change} {rev} {signer} {desc}'
-";
+use self::alias::expand_cli_aliases;
+#[cfg(test)]
+use self::alias::scan_leading_for_alias;
+use self::help::{help_topic_text, CLI_AFTER_HELP};
 
 /// Global options accepted before or after any `ord` subcommand.
 #[derive(Debug, Default, PartialEq, Eq, Args)]
@@ -390,6 +294,9 @@ enum Command {
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand, hide = true)]
     Rehearse(RehearseCommand),
+    /// Add, list, forget, or update linked workspaces sharing this repository.
+    #[command(subcommand)]
+    Workspace(WorkspaceCommand),
     /// Generate shell completion scripts for bash, zsh, fish, or powershell.
     Completions(CompletionsArgs),
     /// Generate a sanitized diagnostic bundle for bug reports (read-only).
@@ -632,6 +539,12 @@ fn command_name(command: &Command) -> &'static str {
             RehearseCommand::Package(_) => "rehearse package",
             RehearseCommand::Pr(_) => "rehearse pr",
         },
+        Command::Workspace(cmd) => match cmd {
+            WorkspaceCommand::Add(_) => "workspace add",
+            WorkspaceCommand::List(_) => "workspace list",
+            WorkspaceCommand::Forget(_) => "workspace forget",
+            WorkspaceCommand::UpdateStale(_) => "workspace update-stale",
+        },
         Command::Completions(_) => "completions",
         Command::Bugreport(_) => "bugreport",
     }
@@ -744,6 +657,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
+        Command::Workspace(command) => workspace::workspace(command, &ctx),
         Command::Completions(a) => completions::completions(a, &ctx),
         Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
     }
@@ -789,6 +703,7 @@ fn command_label(command: &Command) -> &'static str {
         Command::Tag(_) => "tag",
         Command::Key(_) => "key",
         Command::Rehearse(_) => "rehearse",
+        Command::Workspace(_) => "workspace",
         Command::Shelve(_) => "shelve",
         Command::Doctor(_) => "doctor",
         Command::Completions(_) => "completions",
@@ -798,135 +713,6 @@ fn command_label(command: &Command) -> &'static str {
 
 fn json_command(cli: &Cli) -> Option<&'static str> {
     is_json_mode(cli).then(|| command_name(&cli.command))
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct AliasScan {
-    candidate_idx: usize,
-    change_dir: Vec<PathBuf>,
-    repository: Option<PathBuf>,
-}
-
-fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan> {
-    let mut change_dir: Vec<PathBuf> = Vec::new();
-    let mut repository: Option<PathBuf> = None;
-    let mut idx: usize = 1;
-
-    while let Some(arg) = raw_args.get(idx) {
-        let text = arg.to_str()?;
-        if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
-            return None;
-        }
-        if text == "-C" {
-            if let Some(dir) = raw_args.get(idx.saturating_add(1)) {
-                change_dir.push(PathBuf::from(dir));
-                idx = idx.saturating_add(2);
-                continue;
-            }
-            return None;
-        }
-        if let Some(rest) = text.strip_prefix("-C") {
-            if !rest.is_empty() {
-                change_dir.push(PathBuf::from(rest));
-                idx = idx.saturating_add(1);
-                continue;
-            }
-        }
-        if text == "-R" || text == "--repository" {
-            if let Some(dir) = raw_args.get(idx.saturating_add(1)) {
-                repository = Some(PathBuf::from(dir));
-                idx = idx.saturating_add(2);
-                continue;
-            }
-            return None;
-        }
-        if let Some(rest) = text.strip_prefix("--repository=") {
-            repository = Some(PathBuf::from(rest));
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if let Some(rest) = text.strip_prefix("-R") {
-            if !rest.is_empty() {
-                repository = Some(PathBuf::from(rest));
-                idx = idx.saturating_add(1);
-                continue;
-            }
-        }
-        if matches!(
-            text,
-            "--json" | "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose"
-        ) {
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text == "--color" || text == "--time" || text == "--lock-timeout" {
-            if raw_args.get(idx.saturating_add(1)).is_some() {
-                idx = idx.saturating_add(2);
-                continue;
-            }
-            return None;
-        }
-        if text.starts_with("--color=")
-            || text.starts_with("--time=")
-            || text.starts_with("--lock-timeout=")
-        {
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text.starts_with('-') {
-            return None;
-        }
-        return Some(AliasScan {
-            candidate_idx: idx,
-            change_dir,
-            repository,
-        });
-    }
-
-    None
-}
-
-fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
-    let Some(scan) = scan_leading_for_alias(&raw_args) else {
-        return Ok(raw_args);
-    };
-    let idx = scan.candidate_idx;
-    let Some(text) = raw_args.get(idx).and_then(|arg| arg.to_str()) else {
-        return Ok(raw_args);
-    };
-    // Found candidate subcommand token at `idx`.
-    if prefs::is_builtin_command(text) {
-        return Ok(raw_args);
-    }
-    let repo_dir = if !scan.change_dir.is_empty() && scan.repository.is_some() {
-        // Let clap report the conflict between -C and -R.
-        return Ok(raw_args);
-    } else {
-        match RunContext::resolve(&scan.change_dir, scan.repository.as_deref()) {
-            Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
-            Err(_) => None,
-        }
-    };
-    let layered = LayeredPreferences::load(repo_dir.as_deref())?;
-    let aliases = layered.command_aliases();
-    let Some(expanded) = prefs::expand_command_alias(text, &aliases)? else {
-        return Ok(raw_args);
-    };
-
-    let mut out = Vec::with_capacity(
-        raw_args
-            .len()
-            .saturating_sub(1)
-            .saturating_add(expanded.len()),
-    );
-    if let Some(head) = raw_args.get(..idx) {
-        out.extend_from_slice(head);
-    }
-    out.extend(expanded.into_iter().map(OsString::from));
-    if let Some(tail) = raw_args.get(idx.saturating_add(1)..) {
-        out.extend_from_slice(tail);
-    }
-    Ok(out)
 }
 
 fn finish_exit(
@@ -969,22 +755,6 @@ fn finish_exit(
             eprintln!("{}", e.diagnostic().render_terminal());
             ExitCode::FAILURE
         }
-    }
-}
-
-/// Returns the built-in topic text when `args` (excluding argv[0]) invoke
-/// `ord help revsets` or `ord help templates`.
-fn help_topic_text(args: &[OsString]) -> Option<&'static str> {
-    let [cmd, topic] = args else {
-        return None;
-    };
-    if cmd.as_os_str() != OsStr::new("help") {
-        return None;
-    }
-    match topic.to_str()? {
-        "revsets" => Some(REVSETS_HELP),
-        "templates" => Some(TEMPLATES_HELP),
-        _ => None,
     }
 }
 

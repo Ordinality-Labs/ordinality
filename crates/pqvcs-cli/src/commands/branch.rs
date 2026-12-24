@@ -144,7 +144,7 @@ pub(crate) fn effective_active_branch(
             return Ok(None);
         }
     }
-    let wc = load_change(store, &view.working_copy)?;
+    let wc = load_change(store, repo.workspace_working_copy(view)?)?;
     if !wc.parents.is_empty() && view.branch(b"main") == wc.parents.first() {
         return Ok(Some(b"main".to_vec()));
     }
@@ -242,7 +242,7 @@ fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
 
         let rev_expr = args.revision.as_deref().unwrap_or("@-");
         let target = revset::resolve(&repo, &idx, rev_expr)?;
-        if target == view.working_copy {
+        if target == *repo.workspace_working_copy(&view)? {
             return Err(CliError::Branch(
                 "cannot point a branch at the working-copy change '@'; save it first or target a saved revision such as '@-'"
                     .to_owned(),
@@ -269,10 +269,11 @@ fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         let mut branches = view.branches().to_vec();
         branches.retain(|(existing, _)| existing.as_slice() != name_bytes);
         branches.push((name_bytes.to_vec(), target.clone()));
-        let next_view = View::new_with_tags(
+        let next_view = View::new_with_workspaces(
             view.working_copy.clone(),
             branches,
             view.tags().to_vec(),
+            view.workspaces().to_vec(),
         )?;
         let target_change = load_change(repo.store(), &target)?;
         Ok((target, target_change, previous, next_view))
@@ -285,7 +286,7 @@ fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         signer.resolve()?,
         op_type::RESTORE,
         &next_view,
-        std::slice::from_ref(&next_view.working_copy),
+        std::slice::from_ref(repo.workspace_working_copy(&next_view)?),
         None,
     )?;
 
@@ -364,10 +365,11 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
 
         let mut branches = view.branches().to_vec();
         branches.retain(|(existing, _)| existing.as_slice() != name_bytes);
-        let next_view = View::new_with_tags(
+        let next_view = View::new_with_workspaces(
             view.working_copy.clone(),
             branches,
             view.tags().to_vec(),
+            view.workspaces().to_vec(),
         )?;
         Ok((previous, was_active, before_head, next_view))
     })()
@@ -379,7 +381,7 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
         signer.resolve()?,
         op_type::RESTORE,
         &next_view,
-        std::slice::from_ref(&next_view.working_copy),
+        std::slice::from_ref(repo.workspace_working_copy(&next_view)?),
         None,
     )?;
 

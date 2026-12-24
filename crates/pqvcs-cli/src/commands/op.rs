@@ -480,8 +480,8 @@ fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "op restore needs the init operation first",
             ))?;
         let current_view = load_view(repo.store(), &current)?;
-        let from = working_copy_tree(repo.store(), &current_view)?;
-        let to = working_copy_tree(repo.store(), &view)?;
+        let from = working_copy_tree(&repo, repo.store(), &current_view)?;
+        let to = working_copy_tree(&repo, repo.store(), &view)?;
         checkout::begin(&repo, &from, &to)?;
         Ok((target, view, from, to))
     })()
@@ -521,8 +521,8 @@ fn op_restore_dry_run(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliE
         let target = resolve_op_or_latest(state.idx, &args.op)?;
         let target_view = load_view(state.overlay, &target.output_view)?;
         let current_view = state.effective_view()?;
-        let from = working_copy_tree(state.overlay, &current_view)?;
-        let to = working_copy_tree(state.overlay, &target_view)?;
+        let from = working_copy_tree(state.repo, state.overlay, &current_view)?;
+        let to = working_copy_tree(state.repo, state.overlay, &target_view)?;
         let branches = diff_branches(Some(&current_view), &target_view);
 
         let mut out = String::new();
