@@ -200,7 +200,7 @@ fn a_run_ending_after_expiry_records_nothing_and_keeps_wc_state() {
     let state = WcState::load(&f.repo).unwrap();
     let before = f.idx.ops().len();
 
-    end_run(&f.repo, &mut f.idx, &agent).unwrap();
+    end_run(&f.repo, &mut f.idx, &agent, false).unwrap();
     assert_eq!(f.idx.ops().len(), before, "nothing was recorded");
     assert_eq!(WcState::load(&f.repo).unwrap(), state, "WC_State unsaved");
 }
@@ -276,7 +276,7 @@ fn changed_by_run_skips_untouched_sibling_directories() {
         fs::write(f.repo.root().join("touched/target.txt"), format!("v{i}\n")).unwrap();
         wc::scan::snapshot(&f.repo, &mut f.idx, &agent).unwrap();
     }
-    end_run(&f.repo, &mut f.idx, &agent).unwrap();
+    end_run(&f.repo, &mut f.idx, &agent, false).unwrap();
 
     let start = f
         .idx
@@ -1241,7 +1241,7 @@ fn expired_delegation_retains_metadata_exit_code_in_run_summary() {
     write_run_metadata(&f.repo, &run, &meta).unwrap();
 
     // Delegation already expired, so end_run records nothing.
-    end_run(&f.repo, &mut idx, &agent).unwrap();
+    end_run(&f.repo, &mut idx, &agent, false).unwrap();
     assert!(idx.run_is_open(&start_id));
 
     let start = idx

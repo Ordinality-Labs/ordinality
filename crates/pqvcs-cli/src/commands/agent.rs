@@ -46,7 +46,7 @@ pub use policy::AgentPolicyArgs;
 use policy::{agent_policy, check_args, resolve_agent_policy};
 use scope::{
     append_scope_json, build_delegation_patterns, delegation_scope_patterns,
-    enforce_view_diff_scope, write_scope_lines,
+    enforce_view_diff_scope, take_reported_scope_violation, write_scope_lines,
 };
 pub(crate) use scope::{enforce_agent_scope, uncovered_paths};
 
@@ -368,7 +368,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     write_run_metadata(&repo, &run, &run_metadata)?;
     let mut idx = super::open_index_write(&repo)?;
     if SystemClock.now() < expiry {
-        end_run(&repo, &mut idx, &agent)?;
+        end_run(&repo, &mut idx, &agent, !status.success())?;
     } else {
         delegation_expired();
     }
@@ -439,8 +439,14 @@ fn import_git_before_end_snapshot(
 /// rejected snapshot is not recorded, `RUN_END` is still recorded at the last
 /// valid view so the run is not left dead, and the [`CliError::AgentScopeViolation`]
 /// error (with its `ord restore <path>` hint) is returned.
-fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
-    let scope_violation = match import_git_before_end_snapshot(repo, idx, agent) {
+fn end_run(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    agent: &Signer,
+    child_failed: bool,
+) -> Result<(), CliError> {
+    let reported_scope_paths = take_reported_scope_violation(repo, agent);
+    let mut scope_violation = match import_git_before_end_snapshot(repo, idx, agent) {
         Ok(()) => {
             let scan = wc::scan::scan_revision(repo, idx, &[])?;
             let scope_check = if let Some((ref new_view, _)) = scan.changed {
@@ -476,6 +482,17 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
         }
         Err(error) => return Err(error),
     };
+
+    if child_failed {
+        if let (Some(reported), Some(CliError::AgentScopeViolation { paths, .. })) =
+            (&reported_scope_paths, &scope_violation)
+        {
+            let current_rejected: BTreeSet<String> = paths.iter().cloned().collect();
+            if *reported == current_rejected {
+                scope_violation = None;
+            }
+        }
+    }
 
     let view = current_view(repo, idx)?;
     match record(repo, idx, agent, op_type::RUN_END, &view, &[], None) {

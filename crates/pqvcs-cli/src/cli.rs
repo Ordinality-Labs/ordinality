@@ -58,6 +58,7 @@ struct Cli {
         short = 'C',
         value_name = "PATH",
         global = true,
+        help_heading = "Global Options",
         action = ArgAction::Append,
         conflicts_with = "repository"
     )]
@@ -68,6 +69,7 @@ struct Cli {
         long = "repository",
         value_name = "PATH",
         global = true,
+        help_heading = "Global Options",
         conflicts_with = "change_dir"
     )]
     repository: Option<PathBuf>,
@@ -77,14 +79,21 @@ struct Cli {
         value_enum,
         default_value_t = ColorChoice::Auto,
         value_name = "WHEN",
-        global = true
+        global = true,
+        help_heading = "Global Options"
     )]
     color: ColorChoice,
     /// Write output directly to standard output without spawning a pager.
-    #[arg(long = "no-pager", global = true)]
+    #[arg(long = "no-pager", global = true, help_heading = "Global Options")]
     no_pager: bool,
     /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
-    #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
+    #[arg(
+        long = "time",
+        value_enum,
+        value_name = "FORMAT",
+        global = true,
+        help_heading = "Global Options"
+    )]
     time: Option<TimeChoice>,
     #[command(subcommand)]
     command: Command,

@@ -670,3 +670,44 @@ fn restore_from_working_copy_fails_on_deleted_symlink_with_parent_hint() {
         std::path::PathBuf::from("target.txt")
     );
 }
+
+#[test]
+fn restore_on_fresh_repo_falls_back_to_empty_tree_while_explicit_parent_still_fails() {
+    let ord = OrdHarness::new("restore-fresh-repo-empty-tree");
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    write(&ord, "secret.txt", b"out-of-scope\n");
+    write(&ord, "keep.txt", b"keep\n");
+
+    let state_before = store_snapshot(&ord);
+
+    // Dry-run previews removing the file from the empty tree without mutating the store.
+    let dry = ok(ord.run(["restore", "--dry-run", "secret.txt"]));
+    let dry_out = stdout(&dry);
+    assert!(
+        dry_out.contains("would restore 1 path from empty tree\n"),
+        "{dry_out}"
+    );
+    assert!(dry_out.contains("remove secret.txt\n"), "{dry_out}");
+    assert_eq!(store_snapshot(&ord), state_before);
+    assert!(ord.work().join("secret.txt").exists());
+
+    // Explicit `--from @-` on a fresh repository must still return UnknownRevision.
+    let explicit_parent = ord.run(["restore", "--from", "@-", "secret.txt"]);
+    assert_eq!(explicit_parent.status.code(), Some(1));
+    let explicit_err = String::from_utf8_lossy(&explicit_parent.stderr);
+    assert!(
+        explicit_err.contains("unknown revision @-"),
+        "expected unknown revision @-, got: {explicit_err}"
+    );
+
+    // Default `ord restore <file>` removes the file on a fresh repository.
+    let one = ok(ord.run(["restore", "secret.txt"]));
+    assert_eq!(stdout(&one), "restored secret.txt\n");
+    assert!(!ord.work().join("secret.txt").exists());
+    assert_eq!(read(&ord, "keep.txt"), b"keep\n");
+
+    // Default `ord restore` removes remaining working-copy files.
+    let all = ok(ord.run(["restore"]));
+    assert_eq!(stdout(&all), "restored all paths\n");
+    assert!(!ord.work().join("keep.txt").exists());
+}
