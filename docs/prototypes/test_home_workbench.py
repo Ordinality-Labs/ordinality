@@ -149,22 +149,97 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
     )
     page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
     assert_live_regions_mounted(page, "index.html")
-    assert page.locator("#sync-rail-feedback").get_attribute("role") == "status"
-    assert page.locator("#sync-rail-feedback").get_attribute("aria-live") == "polite"
+    # Initial page load must not announce status or alert messages
+    page.wait_for_timeout(100)
+    assert (page.locator("#ord-live-status").text_content() or "") == ""
+    assert (page.locator("#ord-live-alert").text_content() or "") == ""
 
+    # Visual feedback banners must not declare inline aria-live or role="status" (no double announcements)
+    for banner_id in (
+        "resolver-save-feedback",
+        "sync-rail-feedback",
+        "scope-test-result",
+        "proof-verify-feedback",
+        "log-undo-feedback",
+    ):
+        banner = page.locator(f"#{banner_id}")
+        assert banner.get_attribute("aria-live") is None, f"#{banner_id} must not declare aria-live"
+        assert banner.get_attribute("role") != "status", f"#{banner_id} must not declare role=status"
+
+    # Conflict Resolver: repeat validation refusal on pending hunks announces distinctly via #ord-live-alert without moving focus
+    save_btn = page.locator("#mark-resolved-save-btn")
+    save_btn.click()
+    first_alert = wait_for_live_text(page, "#ord-live-alert", "Refused:")
+    assert page.evaluate("document.activeElement && document.activeElement.id") == "mark-resolved-save-btn"
+    save_btn.click()
+    page.wait_for_function(
+        "(prev) => { const t = document.querySelector('#ord-live-alert').textContent || ''; return t.includes('Refused:') && t !== prev; }",
+        arg=first_alert,
+        timeout=3000,
+    )
+    second_alert = page.locator("#ord-live-alert").text_content() or ""
+    assert second_alert != first_alert, "Repeat refusal must produce distinct DOM mutation in #ord-live-alert"
+    assert page.evaluate("document.activeElement && document.activeElement.id") == "mark-resolved-save-btn"
+
+    # Conflict Resolver: hunk navigation, resolution, and save confirmation announce via #ord-live-status
+    page.locator("#next-hunk-btn").click()
+    wait_for_live_text(page, "#ord-live-status", "Selected Hunk 2 of 2")
+    page.locator('#hunk-actions button[data-choice="ours"]').click()
+    wait_for_live_text(page, "#ord-live-status", "Resolved Hunk 2")
+    page.locator("#prev-hunk-btn").click()
+    wait_for_live_text(page, "#ord-live-status", "Selected Hunk 1 of 2")
+    page.locator('#hunk-actions button[data-choice="theirs"]').click()
+    wait_for_live_text(page, "#ord-live-status", "Resolved Hunk 1")
+    save_btn.click()
+    wait_for_live_text(page, "#ord-live-status", "Saved src/auth/token.rs via ord save")
+
+    # Git Bridge: centralized sync + repeat sync + row actions announce via #ord-live-status
     page.locator('button.nav-tab[data-view="git-bridge"]').click()
+    page.locator('button[data-row-action="preview-import"][data-change-id="ord-change-7c1b"]').click()
+    wait_for_live_text(page, "#ord-live-status", "Loaded import dry-run preview for ord-change-7c1b.")
+    page.locator('button[data-row-action="re-park"][data-change-id="ord-change-3e90"]').click()
+    wait_for_live_text(page, "#ord-live-status", "Re-parked ord-change-3e90")
     page.locator("#run-sync-btn").click()
     assert "Synced just now via ord git sync" in (page.locator("#sync-rail-feedback").text_content() or "")
-    # First sync updates #sync-rail-feedback directly without double-speaking via #ord-live-status
-    page.wait_for_timeout(100)
-    assert (page.locator("#ord-live-status").text_content() or "") == "", (
-        "index.html: first sync should not double-speak in #ord-live-status"
-    )
-    # Repeated sync announces cleanly via #ord-live-status
+    first_sync = wait_for_live_text(page, "#ord-live-status", "Synced just now via ord git sync.")
     page.locator("#run-sync-btn").click()
-    wait_for_live_text(page, "#ord-live-status", "Synced just now via ord git sync.")
+    page.wait_for_function(
+        "(prev) => { const t = document.querySelector('#ord-live-status').textContent || ''; return t.includes('Synced just now via ord git sync.') && t !== prev; }",
+        arg=first_sync,
+        timeout=3000,
+    )
     page.locator("#apply-sync-btn").click()
     wait_for_live_text(page, "#ord-live-status", "via ord git sync.")
+
+    # Offline Proofs: clicking Re-verify Offline twice produces distinct #ord-live-status mutations
+    page.locator('button.nav-tab[data-view="offline-proofs"]').click()
+    page.locator("#rerun-proof-verify-btn").click()
+    first_proof = wait_for_live_text(page, "#ord-live-status", "ACCEPTED (exit 0)")
+    page.locator("#rerun-proof-verify-btn").click()
+    page.wait_for_function(
+        "(prev) => { const t = document.querySelector('#ord-live-status').textContent || ''; return t.includes('ACCEPTED (exit 0)') && t !== prev; }",
+        arg=first_proof,
+        timeout=3000,
+    )
+
+    # Action Log: actor filter counts + repeat Preview ord undo announce via #ord-live-status
+    page.locator('button.nav-tab[data-view="action-log"]').click()
+    page.locator('#log-filter-list .filter-btn[data-actor="agent"]').click()
+    wait_for_live_text(page, "#ord-live-status", "Showing 1 operation for Agent Runs.")
+    page.locator("#log-undo-preview-btn").click()
+    first_undo = wait_for_live_text(page, "#ord-live-status", "Dry-run: ord undo")
+    page.locator("#log-undo-preview-btn").click()
+    page.wait_for_function(
+        "(prev) => { const t = document.querySelector('#ord-live-status').textContent || ''; return t.includes('Dry-run: ord undo') && t !== prev; }",
+        arg=first_undo,
+        timeout=3000,
+    )
+
+    # Fixture reset announces via #ord-live-status
+    page.locator("#toggle-settings-btn").click()
+    page.locator("#reset-fixtures-btn").click()
+    wait_for_live_text(page, "#ord-live-status", "Prototype fixtures reset to initial state.")
+
     assert not console_errors, f"index.html console errors: {console_errors}"
     assert not page_errors, f"index.html page errors: {page_errors}"
     page.close()

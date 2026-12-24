@@ -181,6 +181,19 @@
     filterByWarrantBtn: document.getElementById('filter-by-warrant-btn'),
   };
 
+  function announceStatus(message) {
+    if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
+      window.OrdLiveAnnouncer.announceStatus(message);
+    }
+  }
+
+  function formatStreamAnnouncement(visibleCount) {
+    if (visibleCount === 0) {
+      return 'No action log events match the current filter.';
+    }
+    return `Showing ${visibleCount} action log event${visibleCount === 1 ? '' : 's'}.`;
+  }
+
   function renderFilters() {
     el.filterPills.forEach((pill) => {
       const active = pill.dataset.filter === state.filter;
@@ -222,6 +235,8 @@
         selectBtn.setAttribute('aria-pressed', String(selected));
       }
     });
+
+    return visibleIds.length;
   }
 
   function renderUndoPanel() {
@@ -330,16 +345,18 @@
 
   function renderAll() {
     renderFilters();
-    renderStream();
+    const visibleCount = renderStream();
     renderUndoPanel();
     renderInspector();
+    return visibleCount;
   }
 
   // Event bindings
   el.filterPills.forEach((pill) => {
     pill.addEventListener('click', () => {
       state.filter = pill.dataset.filter;
-      renderAll();
+      const visibleCount = renderAll();
+      announceStatus(formatStreamAnnouncement(visibleCount));
     });
   });
 
@@ -347,7 +364,8 @@
     nodeBtn.addEventListener('click', () => {
       const targetNode = nodeBtn.dataset.node;
       state.node = state.node === targetNode ? 'all' : targetNode;
-      renderAll();
+      const visibleCount = renderAll();
+      announceStatus(formatStreamAnnouncement(visibleCount));
     });
   });
 
@@ -395,27 +413,31 @@
     state.undoConfirmed = true;
     state.dryRunOpen = true;
     renderAll();
+    announceStatus(el.undoFeedback.textContent.trim());
   });
 
   el.reverifyProofBtn.addEventListener('click', () => {
     state.verifyCount += 1;
     const action = ACTIONS[state.selectedId];
-    el.proofRunStatus.textContent =
-      `✓ Local check #${state.verifyCount} passed: ${action.proof.cliCmd} -> VERIFIED (0 network calls)`;
+    const msg = `✓ Local check #${state.verifyCount} passed: ${action.proof.cliCmd} -> VERIFIED (0 network calls)`;
+    el.proofRunStatus.textContent = msg;
     el.proofRunStatus.classList.remove('is-hidden');
+    announceStatus(msg);
   });
 
   el.filterByWarrantBtn.addEventListener('click', () => {
     const action = ACTIONS[state.selectedId];
     state.node = action.node;
     state.filter = 'all';
-    renderAll();
+    const visibleCount = renderAll();
+    announceStatus(formatStreamAnnouncement(visibleCount));
   });
 
   el.resetFiltersBtn.addEventListener('click', () => {
     state.filter = 'all';
     state.node = 'all';
-    renderAll();
+    const visibleCount = renderAll();
+    announceStatus(`Filters reset. ${formatStreamAnnouncement(visibleCount)}`);
   });
 
   renderAll();

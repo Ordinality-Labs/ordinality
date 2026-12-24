@@ -184,7 +184,7 @@
                     Dismiss
                   </button>
                 </div>
-                <div class="undo-feedback is-hidden" id="undo-feedback" role="status" aria-live="polite">
+                <div class="undo-feedback is-hidden" id="undo-feedback">
                   ✓ Executed: ord undo --run 8f2a (2 files restored, #4092 preserved)
                 </div>
               </div>
@@ -341,7 +341,7 @@
               </div>
             </dl>
 
-            <div class="proof-run-status is-hidden" id="proof-run-status" role="status" aria-live="polite"></div>
+            <div class="proof-run-status is-hidden" id="proof-run-status"></div>
           </div>
         </div>
 
@@ -384,6 +384,7 @@
     </main>
   </div>
 
+  <script src="../live-announcer.js"></script>
   <script src="workbench.js"></script>
 </body>
 </html>
