@@ -2017,12 +2017,9 @@ fn restore_sync_point(
     signer: &(impl SignerProvider + ?Sized),
     sync_id: Option<&ObjectId>,
 ) -> Result<(), CliError> {
-    let Some(sync_id) = sync_id else {
+    let Some(sync_id) = sync_id.filter(|id| idx.git_syncs().last() != Some(*id)) else {
         return Ok(());
     };
-    if idx.git_syncs().last() == Some(sync_id) {
-        return Ok(());
-    }
     let view = current_view(repo, idx)?;
     record(
         repo,
