@@ -2,6 +2,8 @@
 
 use std::io::{self, BufRead, IsTerminal, Write};
 
+use crate::term::Style;
+
 use super::*;
 
 pub(super) fn resolve_interactive(
@@ -50,16 +52,7 @@ pub(super) fn wizard_prompt(summary: &conflict::ConflictSummary) -> String {
     }
 }
 
-fn parse_wizard_take_choice(choice: &str) -> Option<ConflictSideArg> {
-    match choice {
-        "o" | "c" => Some(ConflictSideArg::Current),
-        "b" | "a" => Some(ConflictSideArg::After),
-        "t" | "other" => Some(ConflictSideArg::Before),
-        _ => ConflictSideArg::from_str(choice).ok(),
-    }
-}
-
-fn unrecognized_action_hint(summary: &conflict::ConflictSummary) -> String {
+fn unrecognized_action_message(summary: &conflict::ConflictSummary) -> String {
     if summary.is_multi_sided() {
         let base_opt = match summary.bases.len() {
             0 => String::new(),
@@ -74,6 +67,14 @@ fn unrecognized_action_hint(summary: &conflict::ConflictSummary) -> String {
     "unrecognized action; enter p, o/c, b/a, t, m, r, s, or q\n".to_owned()
 }
 
+fn parse_wizard_side(choice: &str) -> Option<ConflictSideArg> {
+    match choice {
+        "o" | "c" => Some(ConflictSideArg::Current),
+        "b" | "a" => Some(ConflictSideArg::After),
+        "t" | "other" => Some(ConflictSideArg::Before),
+        _ => ConflictSideArg::from_str(choice).ok(),
+    }
+}
 struct WizardFileSnapshot {
     conflict_id: ObjectId,
     summary: conflict::ConflictSummary,
@@ -110,7 +111,8 @@ fn load_wizard_preview(ctx: &RunContext, path: &[u8]) -> Result<String, CliError
         return Ok(format!("{} is no longer conflicted\n", escape(path)));
     };
     let conflict = load_conflict(&repo, &entry.target)?;
-    conflict::render_preview_multi(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)
+    let plain = conflict::render_preview_multi(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)?;
+    Ok(style_preview(&plain, ctx.presentation().style()))
 }
 
 pub(super) fn resolve_interactive_in(
@@ -153,6 +155,7 @@ pub(super) fn resolve_interactive_in(
         }
     };
 
+    let style = ctx.presentation().style();
     let total = target_paths.len();
     let mut resolved_count = 0usize;
     let mut skipped_count = 0usize;
@@ -166,10 +169,10 @@ pub(super) fn resolve_interactive_in(
             continue;
         };
 
+        let progress = format!("[{}/{}]", index.saturating_add(1), total);
         let header = format!(
-            "[{}/{}] {}",
-            index.saturating_add(1),
-            total,
+            "{} {}",
+            style.header(&progress),
             format_conflict_entry(path, &snapshot.summary, snapshot.modified),
         );
         write_out(output, &header)?;
@@ -185,7 +188,10 @@ pub(super) fn resolve_interactive_in(
             if read_bytes == 0 {
                 write_out(
                     output,
-                    &format!("\nquit: {resolved_count} resolved, {skipped_count} skipped\n"),
+                    &format!(
+                        "\n{} {resolved_count} resolved, {skipped_count} skipped\n",
+                        style.warning("quit:"),
+                    ),
                 )?;
                 return Ok(());
             }
@@ -216,7 +222,7 @@ pub(super) fn resolve_interactive_in(
                             if is_conflict_changed_error(&err) {
                                 return Err(err);
                             }
-                            write_out(output, &format!("error: {err}\n"))?;
+                            write_out(output, &format!("{} {err}\n", style.conflict("error:")))?;
                         }
                     }
                 }
@@ -232,7 +238,7 @@ pub(super) fn resolve_interactive_in(
                             if is_conflict_changed_error(&err) {
                                 return Err(err);
                             }
-                            write_out(output, &format!("error: {err}\n"))?;
+                            write_out(output, &format!("{} {err}\n", style.conflict("error:")))?;
                         }
                     }
                 }
@@ -244,12 +250,15 @@ pub(super) fn resolve_interactive_in(
                 "q" | "quit" => {
                     write_out(
                         output,
-                        &format!("quit: {resolved_count} resolved, {skipped_count} skipped\n"),
+                        &format!(
+                            "{} {resolved_count} resolved, {skipped_count} skipped\n",
+                            style.warning("quit:"),
+                        ),
                     )?;
                     return Ok(());
                 }
                 other => {
-                    if let Some(side_arg) = parse_wizard_take_choice(other) {
+                    if let Some(side_arg) = parse_wizard_side(other) {
                         match commit_wizard_resolution(
                             ctx,
                             force,
@@ -268,18 +277,31 @@ pub(super) fn resolve_interactive_in(
                                 if is_conflict_changed_error(&err) {
                                     return Err(err);
                                 }
-                                write_out(output, &format!("error: {err}\n"))?;
+                                if matches!(err, CliError::Resolve(_)) {
+                                    write_out(
+                                        output,
+                                        &format!("{} {err}\n", style.conflict("error:")),
+                                    )?;
+                                } else {
+                                    return Err(err);
+                                }
                             }
                         }
                     } else {
-                        let hint = unrecognized_action_hint(&snapshot.summary);
-                        write_out(output, &hint)?;
+                        write_out(output, &unrecognized_action_message(&snapshot.summary))?;
                     }
                 }
             }
         }
     }
 
+    write_out(
+        output,
+        &format!(
+            "{} {resolved_count} resolved, {skipped_count} skipped\n",
+            style.ok("done:"),
+        ),
+    )?;
     Ok(())
 }
 
@@ -359,7 +381,7 @@ fn commit_wizard_resolution(
     match mode {
         ResolutionMode::Take(side_arg) => {
             let pre_conflict = load_conflict(&repo, &pre_entry.target)?;
-            let _ = select_side(&pre_conflict, side_arg, path)?;
+            select_side(&pre_conflict, side_arg, path)?;
         }
         ResolutionMode::MarkResolved {
             allow_markers: false,
@@ -533,6 +555,7 @@ pub(super) fn show_conflicts(
         out
     };
 
+    let style = ctx.presentation().style();
     let mut out = String::new();
     for (idx, path) in target_paths.iter().enumerate() {
         let entry = conflicts
@@ -552,13 +575,140 @@ pub(super) fn show_conflicts(
         if idx > 0 {
             out.push('\n');
         }
-        out.push_str(&format!(
-            "=== {} [{kind_desc}{hunk_desc}] ===\n",
-            escape(path)
-        ));
+        out.push_str(&format_show_header(path, &kind_desc, &hunk_desc, style));
         let preview =
             conflict::render_preview_multi(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)?;
-        out.push_str(&preview);
+        out.push_str(&style_preview(&preview, style));
     }
     write_stdout(&out)
+}
+
+pub(super) fn format_show_header(
+    path: &[u8],
+    kind_desc: &str,
+    hunk_desc: &str,
+    style: Style,
+) -> String {
+    let escaped_path = escape(path);
+    let meta = format!("[{kind_desc}{hunk_desc}] ===");
+    format!(
+        "{} {} {}\n",
+        style.header("==="),
+        style.path(&escaped_path),
+        style.header(&meta),
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreviewSection {
+    Context,
+    Current,
+    Base,
+    Other,
+    MultiSide,
+    MultiBase,
+}
+
+/// Applies semantic ANSI styles to an already-escaped inline conflict preview.
+///
+/// When `style` is disabled, returns `plain` unchanged. When enabled, wraps
+/// only exact substrings of `plain` so `strip_ansi(colored) == plain` holds
+/// byte-for-byte.
+pub(super) fn style_preview(plain: &str, style: Style) -> String {
+    if !style.is_enabled() {
+        return plain.to_owned();
+    }
+    let mut out = String::with_capacity(plain.len());
+    let mut section = PreviewSection::Context;
+    for raw_line in plain.split_inclusive('\n') {
+        let (line, newline) = match raw_line.strip_suffix('\n') {
+            Some(stripped) => (stripped, "\n"),
+            None => (raw_line, ""),
+        };
+        if line.starts_with("@@ ") && line.ends_with(" @@") {
+            out.push_str(&style.branch_badge(line));
+            out.push_str(newline);
+            continue;
+        }
+        if line.starts_with("...") {
+            out.push_str(&style.dim(line));
+            out.push_str(newline);
+            continue;
+        }
+        if line.starts_with('(') && line.ends_with(": inline text preview unavailable)") {
+            out.push_str(&style.warning(line));
+            out.push_str(newline);
+            continue;
+        }
+
+        let (gutter, content) = split_line_number_gutter(line);
+        if let Some(num_part) = gutter {
+            out.push_str(&style.line_number(num_part));
+            out.push_str(&style.dim(" | "));
+        }
+
+        if is_open_marker(content) {
+            section = if content.starts_with("<<<<<<< conflict (") {
+                PreviewSection::Context
+            } else {
+                PreviewSection::Current
+            };
+            out.push_str(&style.conflict(content));
+        } else if is_close_marker(content) {
+            section = PreviewSection::Context;
+            out.push_str(&style.conflict(content));
+        } else if is_base_marker(content) {
+            section = PreviewSection::Base;
+            out.push_str(&style.warning(content));
+        } else if content == "=======" {
+            section = PreviewSection::Other;
+            out.push_str(&style.warning(content));
+        } else if content.starts_with("+++++++ side ") {
+            section = PreviewSection::MultiSide;
+            out.push_str(&style.branch_badge(content));
+        } else if content.starts_with("------- base ") {
+            section = PreviewSection::MultiBase;
+            out.push_str(&style.warning(content));
+        } else {
+            let styled_content = match section {
+                PreviewSection::Context => content.to_owned(),
+                PreviewSection::Current | PreviewSection::MultiSide => style.added(content),
+                PreviewSection::Base | PreviewSection::MultiBase => style.dim(content),
+                PreviewSection::Other => style.timestamp(content),
+            };
+            out.push_str(&styled_content);
+        }
+        out.push_str(newline);
+    }
+    out
+}
+
+fn split_line_number_gutter(line: &str) -> (Option<&str>, &str) {
+    if let Some((num_part, rest)) = line.split_once(" | ") {
+        if !num_part.is_empty()
+            && num_part.bytes().all(|b| b == b' ' || b.is_ascii_digit())
+            && num_part.bytes().any(|b| b.is_ascii_digit())
+        {
+            return (Some(num_part), rest);
+        }
+    }
+    (None, line)
+}
+
+fn is_open_marker(line: &str) -> bool {
+    line == "<<<<<<< current"
+        || line == "<<<<<<< ours"
+        || line == "<<<<<<< ours (destination)"
+        || (line.starts_with("<<<<<<< conflict (") && line.ends_with(" sides)"))
+}
+
+fn is_base_marker(line: &str) -> bool {
+    line == "||||||| after agent run" || line == "||||||| base"
+}
+
+fn is_close_marker(line: &str) -> bool {
+    line == ">>>>>>> before agent run"
+        || line == ">>>>>>> theirs"
+        || line == ">>>>>>> theirs (rebased)"
+        || line == ">>>>>>> conflict ends"
 }
