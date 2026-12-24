@@ -666,6 +666,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             "crates/pqvcs-cli-git",
             "crates/pqvcs-kernel",
             "crates/pqvcs-keystore",
+            "crates/pqvcs-path-guard",
             "crates/pqvcs-wire",
             "crates/pqvcs-wire-proofs",
             "crates/pqvcs-server-error",

@@ -54,7 +54,7 @@ to `ADAPTERS` in `docs/m9/corpus_tool.py`. `RehearsalAdapter` runs `ord rehearse
 reason, are pinned in `KNOWN_DISAGREEMENTS` and `TRAIL_REHEARSAL_PIN` in `corpus_tool.py`:
 
 - Synthetic: `rename-vs-edit`, `rename-rename-divergent` (ord has no rename detection),
-  `mode-vs-edit` (ord conflicts on a mode change plus an edit), `criss-cross` (no single base).
+  `criss-cross` (no single base).
 - Trail: 780 pairs as published. 30 conflict (Git: 29) and 73 share a path (Git: 72).
   1 pair conflicts in ord and merges in Git: a modify/delete on `m8_adapter/protected.rs`.
   The extra shared path is a Git rename that `diff --name-only` lists under its new name only.
