@@ -63,6 +63,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/workflows/bencher.yml": (
+        "test_required_checks",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
@@ -80,6 +81,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks", "test_naming_guard"),
     "scripts/ci-scope-graph.py": ("test_ci_scope", "test_repro_paths"),
     "scripts/sccache-probe.sh": ("test_ci_runner",),
+    "Dockerfile": ("test_ci_runner",),
     "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks"),
     "scripts/check.sh": (
         "test_check_static_workers",
@@ -255,16 +257,48 @@ def _run_batch(start_dir: str, test_ids: list[str]) -> dict[str, Any]:
     return result.to_payload()
 
 
-def _batch_priority(batch: list[str]) -> tuple[int, int, str]:
-    first = batch[0]
-    lower = first.lower()
-    if "cargo" in lower:
-        return (0, -len(batch), first)
-    if "test_githooks" in lower:
-        return (1, -len(batch), first)
-    if "test_ci_scope" in lower:
-        return (2, -len(batch), first)
-    return (3, -len(batch), first)
+_DEFAULT_TEST_WEIGHT: float = 1.0
+_CARGO_TEST_WEIGHT: float = 25.0
+_MAX_BATCH_CHUNK: int = 4
+
+_MODULE_TEST_WEIGHTS: dict[str, float] = {
+    "test_prune_nextest_archive": 8.0,
+    "test_ci_runner": 6.0,
+    "test_check_static_workers": 5.0,
+    "test_githooks": 4.0,
+    "test_ci_scope": 3.0,
+    "test_naming_guard": 3.0,
+}
+
+_SLOW_METHOD_WEIGHTS: dict[str, float] = {
+    "test_idle_container_stops_for_refresh_while_busy_container_finishes": 60.0,
+    "test_non_rust_paths_and_static_scripts_scope_and_allowlist": 40.0,
+}
+
+
+def _test_weight(test_id: str) -> float:
+    module_name = test_id.split(".", 1)[0]
+    method_name = test_id.rsplit(".", 1)[-1]
+    weight = _MODULE_TEST_WEIGHTS.get(module_name, _DEFAULT_TEST_WEIGHT)
+    slow_override = _SLOW_METHOD_WEIGHTS.get(method_name)
+    if slow_override is not None and slow_override > weight:
+        weight = slow_override
+    if "cargo" in test_id.lower() and _CARGO_TEST_WEIGHT > weight:
+        weight = _CARGO_TEST_WEIGHT
+    return weight
+
+
+def _is_singleton_test(test_id: str) -> bool:
+    method_name = test_id.rsplit(".", 1)[-1]
+    return "cargo" in test_id.lower() or method_name in _SLOW_METHOD_WEIGHTS
+
+
+def _batch_weight(batch: Sequence[str]) -> float:
+    return sum(_test_weight(test_id) for test_id in batch)
+
+
+def _batch_priority(batch: list[str]) -> tuple[float, int, str]:
+    return (-_batch_weight(batch), -len(batch), batch[0])
 
 
 def _build_batches(test_ids: list[str], workers: int) -> list[list[str]]:
@@ -272,7 +306,7 @@ def _build_batches(test_ids: list[str], workers: int) -> list[list[str]]:
     singleton_batches: list[list[str]] = []
 
     for test_id in sorted(test_ids):
-        if "cargo" in test_id.lower():
+        if _is_singleton_test(test_id):
             singleton_batches.append([test_id])
             continue
         class_key = test_id.rsplit(".", 1)[0]
@@ -284,8 +318,7 @@ def _build_batches(test_ids: list[str], workers: int) -> list[list[str]]:
         if len(ids) <= 1 or workers <= 1:
             batches.append(ids)
             continue
-        max_chunk = 2 if "test_githooks" in class_key else 4
-        chunk_size = max(1, min(max_chunk, math.ceil(len(ids) / workers)))
+        chunk_size = max(1, min(_MAX_BATCH_CHUNK, math.ceil(len(ids) / workers)))
         for idx in range(0, len(ids), chunk_size):
             batches.append(ids[idx : idx + chunk_size])
 

@@ -66,33 +66,132 @@ def wait_for_live_text(page, selector: str, expected_substring: str) -> str:
     return page.locator(selector).text_content() or ""
 
 
+def assert_aria_state_api_mounted(page, label: str) -> None:
+    has_api = page.evaluate(
+        """() => Boolean(
+            window.OrdAriaState &&
+            typeof window.OrdAriaState.syncPressedGroup === 'function' &&
+            typeof window.OrdAriaState.syncCurrentGroup === 'function' &&
+            typeof window.OrdAriaState.syncDisclosure === 'function' &&
+            typeof window.OrdAriaState.syncRangeValueText === 'function'
+        )"""
+    )
+    assert has_api, f"{label}: missing window.OrdAriaState helper API"
+
+
 def verify_other_prototypes_live_regions(browser, port: int) -> None:
     # A. HowItWorks.html
     page = browser.new_page(viewport={"width": 1280, "height": 800})
     page_errors: list[str] = []
+    console_errors: list[str] = []
     page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.on(
+        "console",
+        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+    )
     page.goto(f"http://127.0.0.1:{port}/HowItWorks.html", wait_until="domcontentloaded")
     assert_live_regions_mounted(page, "HowItWorks.html")
+    assert_aria_state_api_mounted(page, "HowItWorks.html")
 
+    # Active desktop & mobile navigation links expose aria-current="page"
+    assert (
+        page.locator('nav[aria-label="Primary Navigation"] a[href="HowItWorks.html"]').get_attribute("aria-current")
+        == "page"
+    )
+    assert (
+        page.locator('nav[aria-label="Mobile Navigation"] a[href="HowItWorks.html"]').get_attribute("aria-current")
+        == "page"
+    )
+
+    # Mobile menu disclosure attributes
+    mobile_btn = page.locator("#mobile-menu-btn")
+    assert mobile_btn.get_attribute("aria-expanded") == "false"
+    assert mobile_btn.get_attribute("aria-controls") == "mobile-menu"
+    assert page.locator("#mobile-menu").count() == 1
+
+    # Stage cards initial and clicked aria-pressed state
+    assert page.locator('.stage-card[data-stage="1"]').get_attribute("aria-pressed") == "true"
+    assert page.locator('.stage-card[data-stage="2"]').get_attribute("aria-pressed") == "false"
     page.locator('.stage-card[data-stage="2"]').click()
+    assert page.locator('.stage-card[data-stage="1"]').get_attribute("aria-pressed") == "false"
+    assert page.locator('.stage-card[data-stage="2"]').get_attribute("aria-pressed") == "true"
     wait_for_live_text(page, "#ord-live-status", "Stage 02:")
 
+    # Log filter buttons initial and clicked aria-pressed state
+    assert page.locator('.filter-btn[data-filter="all"]').get_attribute("aria-pressed") == "true"
+    assert page.locator('.filter-btn[data-filter="agent"]').get_attribute("aria-pressed") == "false"
     page.locator('.filter-btn[data-filter="agent"]').click()
+    assert page.locator('.filter-btn[data-filter="all"]').get_attribute("aria-pressed") == "false"
+    assert page.locator('.filter-btn[data-filter="agent"]').get_attribute("aria-pressed") == "true"
     wait_for_live_text(page, "#ord-live-status", "Showing 1 action for Agent Runs.")
 
-    page.locator("#verify-offline-btn").click()
+    # Verify offline drawer disclosure attributes
+    verify_btn = page.locator("#verify-offline-btn")
+    assert verify_btn.get_attribute("aria-expanded") == "false"
+    assert verify_btn.get_attribute("aria-controls") == "verify-drawer"
+    verify_btn.click()
     assert not page.locator("#verify-drawer").evaluate("el => el.classList.contains('hidden')")
+    assert verify_btn.get_attribute("aria-expanded") == "true"
     wait_for_live_text(page, "#ord-live-status", "Offline receipt verified")
+    verify_btn.click()
+    assert page.locator("#verify-drawer").evaluate("el => el.classList.contains('hidden')")
+    assert verify_btn.get_attribute("aria-expanded") == "false"
+    assert not console_errors, f"HowItWorks.html console errors: {console_errors}"
     assert not page_errors, f"HowItWorks.html page errors: {page_errors}"
     page.close()
 
     # B. TryIt.html
     page = browser.new_page(viewport={"width": 1280, "height": 800})
     page_errors = []
+    console_errors = []
     page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.on(
+        "console",
+        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+    )
     page.goto(f"http://127.0.0.1:{port}/TryIt.html", wait_until="domcontentloaded")
     assert_live_regions_mounted(page, "TryIt.html")
+    assert_aria_state_api_mounted(page, "TryIt.html")
     assert page.locator("#qs-copy-btn").get_attribute("aria-label") == "Copy commands"
+
+    # Active desktop & mobile navigation links expose aria-current="page"
+    assert (
+        page.locator('nav[aria-label="Primary Navigation"] a[href="TryIt.html"]').get_attribute("aria-current")
+        == "page"
+    )
+    assert (
+        page.locator('nav[aria-label="Mobile Navigation"] a[href="TryIt.html"]').get_attribute("aria-current")
+        == "page"
+    )
+
+    # Mobile menu disclosure attributes
+    assert page.locator("#mobile-menu-btn").get_attribute("aria-expanded") == "false"
+    assert page.locator("#mobile-menu-btn").get_attribute("aria-controls") == "mobile-menu"
+
+    # Quickstart buttons aria-pressed on load and click
+    assert page.locator('.qs-tab[data-qs="install"]').get_attribute("aria-pressed") == "true"
+    assert page.locator('.qs-tab[data-qs="cli"]').get_attribute("aria-pressed") == "false"
+    page.locator('.qs-tab[data-qs="cli"]').click()
+    assert page.locator('.qs-tab[data-qs="install"]').get_attribute("aria-pressed") == "false"
+    assert page.locator('.qs-tab[data-qs="cli"]').get_attribute("aria-pressed") == "true"
+    page.locator('.qs-tab[data-qs="install"]').click()
+    assert page.locator('.qs-tab[data-qs="install"]').get_attribute("aria-pressed") == "true"
+
+    # FAQ accordion triggers expose aria-expanded and valid aria-controls panel IDs
+    acc_triggers = page.locator(".accordion-trigger")
+    assert acc_triggers.count() == 2
+    first_controls = acc_triggers.nth(0).get_attribute("aria-controls")
+    second_controls = acc_triggers.nth(1).get_attribute("aria-controls")
+    assert first_controls and page.locator(f"#{first_controls}").count() == 1
+    assert second_controls and page.locator(f"#{second_controls}").count() == 1
+    assert first_controls != second_controls
+    assert acc_triggers.nth(0).get_attribute("aria-expanded") == "true"
+    assert acc_triggers.nth(1).get_attribute("aria-expanded") == "false"
+    acc_triggers.nth(1).click()
+    assert acc_triggers.nth(1).get_attribute("aria-expanded") == "true"
+    assert not page.locator(f"#{second_controls}").evaluate("el => el.classList.contains('hidden')")
+    acc_triggers.nth(1).click()
+    assert acc_triggers.nth(1).get_attribute("aria-expanded") == "false"
 
     page.evaluate(
         """() => {
@@ -135,13 +234,14 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
     )
     page.locator("#qs-copy-btn").click()
     wait_for_live_text(page, "#ord-live-alert", "Unable to copy commands to clipboard.")
+    assert not console_errors, f"TryIt.html console errors: {console_errors}"
     assert not page_errors, f"TryIt.html page errors: {page_errors}"
     page.close()
 
     # C. index.html
     page = browser.new_page(viewport={"width": 1280, "height": 800})
     page_errors = []
-    console_errors: list[str] = []
+    console_errors = []
     page.on("pageerror", lambda err: page_errors.append(str(err)))
     page.on(
         "console",
@@ -149,8 +249,45 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
     )
     page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
     assert_live_regions_mounted(page, "index.html")
+    assert_aria_state_api_mounted(page, "index.html")
     assert page.locator("#sync-rail-feedback").get_attribute("role") == "status"
     assert page.locator("#sync-rail-feedback").get_attribute("aria-live") == "polite"
+
+    # Conflict queue aria-current="true" on active item, omitted on inactive items
+    conflict_btns = page.locator("#conflict-queue-list .queue-item-btn")
+    assert conflict_btns.count() >= 2
+    assert conflict_btns.nth(0).get_attribute("aria-current") == "true"
+    assert conflict_btns.nth(1).get_attribute("aria-current") is None
+    conflict_btns.nth(1).click()
+    assert conflict_btns.nth(0).get_attribute("aria-current") is None
+    assert conflict_btns.nth(1).get_attribute("aria-current") == "true"
+    conflict_btns.nth(0).click()
+    assert conflict_btns.nth(0).get_attribute("aria-current") == "true"
+
+    # Hunk choice buttons aria-pressed on load and click
+    assert page.locator('#hunk-actions button[data-choice="ours"]').get_attribute("aria-pressed") == "true"
+    assert page.locator('#hunk-actions button[data-choice="theirs"]').get_attribute("aria-pressed") == "false"
+    page.locator('#hunk-actions button[data-choice="theirs"]').click()
+    assert page.locator('#hunk-actions button[data-choice="ours"]').get_attribute("aria-pressed") == "false"
+    assert page.locator('#hunk-actions button[data-choice="theirs"]').get_attribute("aria-pressed") == "true"
+
+    # Proof bundle queue aria-current="true" on active item, omitted on inactive items
+    page.locator('button.nav-tab[data-view="offline-proofs"]').click()
+    proof_btns = page.locator("#proof-bundles-list .queue-item-btn")
+    assert proof_btns.count() >= 2
+    assert proof_btns.nth(0).get_attribute("aria-current") == "true"
+    assert proof_btns.nth(1).get_attribute("aria-current") is None
+    proof_btns.nth(1).click()
+    assert proof_btns.nth(0).get_attribute("aria-current") is None
+    assert proof_btns.nth(1).get_attribute("aria-current") == "true"
+
+    # Action Log actor filter buttons aria-pressed on load and click
+    page.locator('button.nav-tab[data-view="action-log"]').click()
+    assert page.locator('#log-filter-list .filter-btn[data-actor="all"]').get_attribute("aria-pressed") == "true"
+    assert page.locator('#log-filter-list .filter-btn[data-actor="agent"]').get_attribute("aria-pressed") == "false"
+    page.locator('#log-filter-list .filter-btn[data-actor="agent"]').click()
+    assert page.locator('#log-filter-list .filter-btn[data-actor="all"]').get_attribute("aria-pressed") == "false"
+    assert page.locator('#log-filter-list .filter-btn[data-actor="agent"]').get_attribute("aria-pressed") == "true"
 
     page.locator('button.nav-tab[data-view="git-bridge"]').click()
     page.locator("#run-sync-btn").click()
@@ -462,6 +599,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
 
             # 1. Verify zero horizontal overflow at 1280x800 and two-tier geometry
             assert_live_regions_mounted(page, "Home.html")
+            assert_aria_state_api_mounted(page, "Home.html")
             output_in_live = page.evaluate(
                 """() => Boolean(document.querySelector('#command-output-pre').closest('[aria-live], [role="status"], [role="alert"]'))"""
             )
@@ -491,6 +629,10 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
             assert "#4091 Agent Run #8f2a" in (page.locator("#selected-revision-summary").text_content() or "")
             assert page.locator("#scrubber-readout").text_content() == "Rev 3 / 4 (#4091)"
+            assert (
+                page.locator("#timeline-scrubber").get_attribute("aria-valuetext")
+                == "Rev 3 of 4, #4091 Agent Run #8f2a"
+            )
             initial_json = json.loads(page.locator("#command-output-pre").text_content() or "{}")
             assert initial_json["head"] == "#4091"
             assert initial_json["staged"] == ["src/auth/token.rs"]
@@ -624,6 +766,10 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.locator(".dag-node[data-id='#4092']").click()
             assert "#4092 Human Checkpoint" in (page.locator("#selected-revision-summary").text_content() or "")
             assert page.locator("#scrubber-readout").text_content() == "Rev 4 / 4 (#4092)"
+            assert (
+                page.locator("#timeline-scrubber").get_attribute("aria-valuetext")
+                == "Rev 4 of 4, #4092 Human Checkpoint"
+            )
             assert page.locator("#wc-head-label").text_content() == "HEAD: #4092"
             assert page.locator("#active-file-label").text_content() == "src/auth/session.rs"
             assert "require_same_site_strict" in (page.locator("#diff-lines").text_content() or "")
@@ -633,6 +779,10 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.locator("#timeline-scrubber").dispatch_event("input")
             assert "#4090 .git Sync" in (page.locator("#selected-revision-summary").text_content() or "")
             assert page.locator("#scrubber-readout").text_content() == "Rev 2 / 4 (#4090)"
+            assert (
+                page.locator("#timeline-scrubber").get_attribute("aria-valuetext")
+                == "Rev 2 of 4, #4090 .git Sync"
+            )
             assert page.locator("#wc-head-label").text_content() == "HEAD: #4090"
 
             if screenshots_dir is not None:
@@ -641,6 +791,10 @@ def run_verification(screenshots_dir: Path | None) -> None:
             # Click #4091 node to return to Agent Run #8f2a
             page.locator(".dag-node[data-id='#4091']").click()
             assert "#4091 Agent Run #8f2a" in (page.locator("#selected-revision-summary").text_content() or "")
+            assert (
+                page.locator("#timeline-scrubber").get_attribute("aria-valuetext")
+                == "Rev 3 of 4, #4091 Agent Run #8f2a"
+            )
             assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
             assert "Duration::seconds(15)" in (page.locator("#diff-lines").text_content() or "")
 
