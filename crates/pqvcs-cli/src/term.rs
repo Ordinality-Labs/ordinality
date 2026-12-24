@@ -58,6 +58,43 @@ pub enum TimeFormat {
     Utc,
 }
 
+/// Resolved diagnostic verbosity level from global `-q`/`--quiet` and
+/// `-v`/`--verbose` flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Verbosity {
+    /// Suppress non-error advisory output and warnings.
+    Quiet,
+    /// Standard output and warnings.
+    #[default]
+    Normal,
+    /// Emit additional diagnostic context on standard error.
+    Verbose,
+}
+
+impl Verbosity {
+    /// Resolves a verbosity level from the mutually exclusive `--quiet` and
+    /// `--verbose` CLI flags.
+    pub const fn from_flags(quiet: bool, verbose: bool) -> Self {
+        if quiet {
+            Self::Quiet
+        } else if verbose {
+            Self::Verbose
+        } else {
+            Self::Normal
+        }
+    }
+
+    /// Whether non-error advisory output and warnings should be suppressed.
+    pub const fn is_quiet(self) -> bool {
+        matches!(self, Self::Quiet)
+    }
+
+    /// Whether additional diagnostic context should be emitted on standard error.
+    pub const fn is_verbose(self) -> bool {
+        matches!(self, Self::Verbose)
+    }
+}
+
 /// Resolved terminal presentation settings carried through [`crate::commands::RunContext`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Presentation {
@@ -67,6 +104,8 @@ pub struct Presentation {
     pub pager: bool,
     /// How timestamps are formatted in human-readable output.
     pub time: TimeFormat,
+    /// Diagnostic verbosity level (`quiet`, `normal`, or `verbose`).
+    pub verbosity: Verbosity,
 }
 
 impl Presentation {
@@ -76,6 +115,7 @@ impl Presentation {
             color: false,
             pager: false,
             time: TimeFormat::Utc,
+            verbosity: Verbosity::Normal,
         }
     }
 
@@ -86,8 +126,16 @@ impl Presentation {
         no_pager: bool,
         time: Option<TimeChoice>,
         is_json: bool,
+        verbosity: Verbosity,
     ) -> Self {
-        Self::resolve_with_tty(color, no_pager, time, is_json, io::stdout().is_terminal())
+        Self::resolve_with_tty(
+            color,
+            no_pager,
+            time,
+            is_json,
+            verbosity,
+            io::stdout().is_terminal(),
+        )
     }
 
     /// Resolves presentation settings with an explicit `stdout_is_tty` flag for testing.
@@ -96,10 +144,14 @@ impl Presentation {
         no_pager: bool,
         time: Option<TimeChoice>,
         is_json: bool,
+        verbosity: Verbosity,
         stdout_is_tty: bool,
     ) -> Self {
         if is_json {
-            return Self::plain();
+            return Self {
+                verbosity,
+                ..Self::plain()
+            };
         }
         let color_enabled = resolve_color(color, stdout_is_tty);
         let pager_enabled = stdout_is_tty && !no_pager;
@@ -113,6 +165,7 @@ impl Presentation {
             color: color_enabled,
             pager: pager_enabled,
             time: time_format,
+            verbosity,
         }
     }
 
@@ -120,6 +173,31 @@ impl Presentation {
     pub const fn style(self) -> Style {
         Style {
             enabled: self.color,
+        }
+    }
+
+    /// Whether non-error advisory output and warnings should be suppressed.
+    pub const fn is_quiet(self) -> bool {
+        self.verbosity.is_quiet()
+    }
+
+    /// Whether diagnostic context should be emitted on standard error.
+    pub const fn is_verbose(self) -> bool {
+        self.verbosity.is_verbose()
+    }
+
+    /// Emits a warning to standard error unless [`Verbosity::Quiet`] is active.
+    pub fn warn(self, text: &str) {
+        if !self.is_quiet() {
+            crate::helpers::write_warning(text);
+        }
+    }
+
+    /// Emits a diagnostic line to standard error when [`Verbosity::Verbose`] is active.
+    pub fn verbose(self, text: &str) {
+        if self.is_verbose() {
+            let mut err = io::stderr().lock();
+            let _ = writeln!(err, "ord: verbose: {text}");
         }
     }
 }
@@ -603,71 +681,179 @@ mod tests {
         env.remove("CLICOLOR_FORCE");
 
         // Auto follows TTY when no env vars are set.
-        assert!(Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, true).color);
         assert!(
-            !Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, false).color
+            Presentation::resolve_with_tty(
+                ColorChoice::Auto,
+                false,
+                None,
+                false,
+                Verbosity::Normal,
+                true
+            )
+            .color
+        );
+        assert!(
+            !Presentation::resolve_with_tty(
+                ColorChoice::Auto,
+                false,
+                None,
+                false,
+                Verbosity::Normal,
+                false
+            )
+            .color
         );
 
         // CLICOLOR_FORCE enables color on non-TTY when NO_COLOR/TERM=dumb are unset.
         env.set("CLICOLOR_FORCE", "1");
-        assert!(Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, false).color);
         assert!(
-            !Presentation::resolve_with_tty(ColorChoice::Never, false, None, false, true).color
+            Presentation::resolve_with_tty(
+                ColorChoice::Auto,
+                false,
+                None,
+                false,
+                Verbosity::Normal,
+                false
+            )
+            .color
+        );
+        assert!(
+            !Presentation::resolve_with_tty(
+                ColorChoice::Never,
+                false,
+                None,
+                false,
+                Verbosity::Normal,
+                true
+            )
+            .color
         );
 
         // NO_COLOR overrides CLICOLOR_FORCE and TTY, but explicit --color=always overrides NO_COLOR.
         env.set("NO_COLOR", "1");
-        assert!(!Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, true).color);
         assert!(
-            Presentation::resolve_with_tty(ColorChoice::Always, false, None, false, false).color
+            !Presentation::resolve_with_tty(
+                ColorChoice::Auto,
+                false,
+                None,
+                false,
+                Verbosity::Normal,
+                true
+            )
+            .color
+        );
+        assert!(
+            Presentation::resolve_with_tty(
+                ColorChoice::Always,
+                false,
+                None,
+                false,
+                Verbosity::Normal,
+                false
+            )
+            .color
         );
 
         // TERM=dumb disables auto color even with CLICOLOR_FORCE.
         env.remove("NO_COLOR");
         env.set("TERM", "dumb");
-        assert!(!Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, true).color);
+        assert!(
+            !Presentation::resolve_with_tty(
+                ColorChoice::Auto,
+                false,
+                None,
+                false,
+                Verbosity::Normal,
+                true
+            )
+            .color
+        );
 
         // Empty NO_COLOR does not disable color.
         env.remove("TERM");
         env.set("NO_COLOR", "");
-        assert!(Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, true).color);
+        assert!(
+            Presentation::resolve_with_tty(
+                ColorChoice::Auto,
+                false,
+                None,
+                false,
+                Verbosity::Normal,
+                true
+            )
+            .color
+        );
 
-        // --json forces color off, pager off, and UTC time regardless of flags/env/TTY.
+        // --json forces color off, pager off, and UTC time regardless of flags/env/TTY,
+        // while preserving the requested verbosity.
         let json_pres = Presentation::resolve_with_tty(
             ColorChoice::Always,
             false,
             Some(TimeChoice::Relative),
             true,
+            Verbosity::Normal,
             true,
         );
         assert_eq!(json_pres, Presentation::plain());
+
+        let json_verbose = Presentation::resolve_with_tty(
+            ColorChoice::Always,
+            false,
+            Some(TimeChoice::Relative),
+            true,
+            Verbosity::Verbose,
+            true,
+        );
+        assert!(!json_verbose.color);
+        assert!(!json_verbose.pager);
+        assert_eq!(json_verbose.time, TimeFormat::Utc);
+        assert_eq!(json_verbose.verbosity, Verbosity::Verbose);
     }
 
     #[test]
     fn time_and_pager_resolution_adapt_to_tty_and_flags() {
-        let tty = Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, true);
+        let tty = Presentation::resolve_with_tty(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            Verbosity::Normal,
+            true,
+        );
         assert!(tty.pager);
         assert_eq!(tty.time, TimeFormat::Relative);
+        assert_eq!(tty.verbosity, Verbosity::Normal);
 
         let tty_no_pager = Presentation::resolve_with_tty(
             ColorChoice::Auto,
             true,
             Some(TimeChoice::Utc),
             false,
+            Verbosity::Quiet,
             true,
         );
         assert!(!tty_no_pager.pager);
         assert_eq!(tty_no_pager.time, TimeFormat::Utc);
+        assert!(tty_no_pager.is_quiet());
 
-        let piped = Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, false);
+        let piped = Presentation::resolve_with_tty(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            Verbosity::Verbose,
+            false,
+        );
         assert!(!piped.pager);
         assert_eq!(piped.time, TimeFormat::Utc);
+        assert!(piped.is_verbose());
 
         let piped_rel = Presentation::resolve_with_tty(
             ColorChoice::Auto,
             false,
             Some(TimeChoice::Relative),
             false,
+            Verbosity::Normal,
             false,
         );
         assert!(!piped_rel.pager);

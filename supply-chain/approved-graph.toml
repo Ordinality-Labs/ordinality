@@ -141,7 +141,7 @@ version = "4.6.10"
 kind = "registry"
 checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 license = "MIT OR Apache-2.0"
-features = ["derive", "error-context", "help", "std", "usage"]
+features = ["derive", "error-context", "help", "std", "suggestions", "usage"]
 
 [[package]]
 name = "clap_builder"
@@ -149,7 +149,15 @@ version = "4.6.10"
 kind = "registry"
 checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 license = "MIT OR Apache-2.0"
-features = ["error-context", "help", "std", "usage"]
+features = ["error-context", "help", "std", "suggestions", "usage"]
+
+[[package]]
+name = "clap_complete"
+version = "4.6.10"
+kind = "registry"
+checksum = "78ab9a1a7094014a0d0813f8e7c5a0058ad8fe6cf7475b9151364259f5a35d0f"
+license = "MIT OR Apache-2.0"
+features = ["default"]
 
 [[package]]
 name = "clap_derive"
@@ -1133,6 +1141,14 @@ version = "0.1.5"
 kind = "registry"
 checksum = "7b4df3d392d81bd458a8a621b8bffbd2302a12ffe288a9d931670948749463b1"
 license = "MIT/Apache-2.0"
+features = []
+
+[[package]]
+name = "strsim"
+version = "0.11.1"
+kind = "registry"
+checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+license = "MIT"
 features = []
 
 [[package]]

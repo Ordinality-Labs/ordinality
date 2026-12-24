@@ -14,10 +14,12 @@ use clap::{Args, Command as ClapCommand, FromArgMatches, Parser, Subcommand};
 use super::{Cli, Command, GlobalArgs};
 use crate::commands::agent::AgentArgs;
 use crate::commands::apply::ApplyArgs;
+use crate::commands::completions::CompletionsArgs;
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
 use crate::commands::diff::DiffArgs;
+use crate::commands::doctor::DoctorArgs;
 use crate::commands::duplicate::DuplicateArgs;
 use crate::commands::evolog::EvologArgs;
 use crate::commands::file::{
@@ -86,6 +88,8 @@ pub(super) enum TopCommand {
     Tag,
     Key,
     Rehearse,
+    Completions,
+    Doctor,
 }
 
 impl TopCommand {
@@ -121,6 +125,8 @@ impl TopCommand {
             "tag" => Some(Self::Tag),
             "key" => Some(Self::Key),
             "rehearse" => Some(Self::Rehearse),
+            "completions" => Some(Self::Completions),
+            "doctor" => Some(Self::Doctor),
             _ => None,
         }
     }
@@ -157,6 +163,8 @@ impl TopCommand {
             Self::Tag => "tag",
             Self::Key => "key",
             Self::Rehearse => "rehearse",
+            Self::Completions => "completions",
+            Self::Doctor => "doctor",
         }
     }
 
@@ -264,6 +272,12 @@ impl TopCommand {
                 .long_about(None),
             Self::Rehearse => cmd
                 .about("Rehearse integrating several candidates without changing anything")
+                .long_about(None),
+            Self::Completions => cmd
+                .about("Generate shell completion scripts for bash, zsh, fish, or powershell")
+                .long_about(None),
+            Self::Doctor => cmd
+                .about("Check local environment, key store, preferences, Git, and repository health")
                 .long_about(None),
         }
     }
@@ -536,7 +550,7 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
         if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
             return None;
         }
-        if text == "--no-pager" {
+        if matches!(text, "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose") {
             idx = idx.saturating_add(1);
             continue;
         }
@@ -662,6 +676,8 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Rehearse => RehearseCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
+            TopCommand::Completions => CompletionsArgs::augment_args(base),
+            TopCommand::Doctor => DoctorArgs::augment_args(base),
         }
     };
     top.apply_about(cmd)
@@ -726,6 +742,10 @@ fn extract_top_command(
         TopCommand::Tag => Command::Tag(TagCommand::from_arg_matches(sub_matches)?),
         TopCommand::Key => Command::Key(KeyCommand::from_arg_matches(sub_matches)?),
         TopCommand::Rehearse => Command::Rehearse(RehearseCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Completions => {
+            Command::Completions(CompletionsArgs::from_arg_matches(sub_matches)?)
+        }
+        TopCommand::Doctor => Command::Doctor(DoctorArgs::from_arg_matches(sub_matches)?),
     };
     Ok(Some(command))
 }

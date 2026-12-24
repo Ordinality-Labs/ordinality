@@ -20,11 +20,15 @@ use super::save::id_prefix;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::helpers::write_warning;
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
 use crate::ops::{record, OpIndex};
+use crate::prefs::{
+    local_preferences_path, read_preferences_if_exists, validate_raw_value, write_preferences,
+    LayeredPreferences, PrefKey,
+};
 use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
 use crate::temp_name;
+use crate::term::Presentation;
 use crate::wc::scan;
 use crate::wc::tree::{flatten, EmptyDirs};
 
@@ -104,7 +108,13 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
-        finish_snapshot(&root, &key_store, !args.no_git, preflight)
+        finish_snapshot(
+            &root,
+            &key_store,
+            !args.no_git,
+            preflight,
+            ctx.presentation(),
+        )
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -180,6 +190,7 @@ fn finish_snapshot(
     key_store: &KeyStore,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
+    presentation: Presentation,
 ) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -187,7 +198,8 @@ fn finish_snapshot(
     let signer = device_signer(&repo, key_store, &mut stderr)?;
     let mut bridge = super::BridgeContext::default();
     if colocate {
-        if let Some((git, config)) = colocate_after_init(&repo, preflight)? {
+        if let Some((git, config)) = colocate_after_init(&repo, preflight, presentation)? {
+            import_git_identity(&repo, &config, presentation)?;
             bridge.set_git(git);
             bridge.set_config(config);
         }
@@ -200,7 +212,7 @@ fn finish_snapshot(
     }
     let report = scan::snapshot_with_context(&repo, &mut idx, &signer, &[], &mut bridge)?;
     for warning in &report.warnings {
-        write_warning(&warning.to_string());
+        presentation.warn(&warning.to_string());
     }
     let git_status = if !colocate {
         "off (skipped with --no-git)"
@@ -219,16 +231,73 @@ fn finish_snapshot(
         .collect();
     let tracked_files = count_tracked_files(&repo, &idx)?;
     let root_shown = escape(repo.root().as_os_str().as_encoded_bytes());
-    let text = format!(
-        "initialized ord repository at {root_shown}\n\
-         \x20 git colocation: {git_status}\n\
-         \x20 signing profile: {profile}\n\
-         \x20 device key: {key_prefix}\n\
-         \x20 tracked files: {tracked_files}\n\
-         next: ord status, ord save -m \"<message>\", ord verify\n"
-    );
-    write_stdout(&text)?;
+    if !presentation.is_quiet() {
+        let text = format!(
+            "initialized ord repository at {root_shown}\n\
+             \x20 git colocation: {git_status}\n\
+             \x20 signing profile: {profile}\n\
+             \x20 device key: {key_prefix}\n\
+             \x20 tracked files: {tracked_files}\n\
+             next: ord status, ord save -m \"<message>\", ord verify\n"
+        );
+        write_stdout(&text)?;
+    }
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+}
+
+/// Imports Git `user.name` and `user.email` into repository-local preferences
+/// when neither user-global nor repository-local preferences already define
+/// them. Non-UTF-8 or invalid single-line values are skipped with a warning so
+/// initialization still succeeds.
+fn import_git_identity(
+    repo: &Repo,
+    config: &crate::git::config::GitConfig,
+    presentation: Presentation,
+) -> Result<(), CliError> {
+    let layered = LayeredPreferences::load(Some(repo.dir()))?;
+    let local_path = local_preferences_path(repo.dir());
+    let mut local_prefs = read_preferences_if_exists(&local_path)?;
+    let mut imported = Vec::new();
+
+    for (key, raw_opt) in [
+        (PrefKey::UserName, config.name.as_deref()),
+        (PrefKey::UserEmail, config.email.as_deref()),
+    ] {
+        if layered.configured_get(&key).is_some() {
+            continue;
+        }
+        let Some(raw) = raw_opt else {
+            continue;
+        };
+        if raw.is_empty() {
+            continue;
+        }
+        let key_str = key.as_key_string();
+        let Ok(text) = std::str::from_utf8(raw) else {
+            presentation.warn(&format!(
+                "skipped importing Git {key_str}: value is not valid UTF-8"
+            ));
+            continue;
+        };
+        if text.trim().is_empty() || validate_raw_value(&key_str, text).is_err() {
+            presentation.warn(&format!(
+                "skipped importing Git {key_str}: value is not a valid single-line preference"
+            ));
+            continue;
+        }
+        if local_prefs.set(key, text.to_owned()).is_ok() {
+            imported.push(key_str);
+        }
+    }
+
+    if !imported.is_empty() {
+        write_preferences(&local_path, &local_prefs)?;
+        presentation.verbose(&format!(
+            "imported Git identity into repository preferences: {}",
+            imported.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 fn count_tracked_files(repo: &Repo, idx: &OpIndex) -> Result<usize, CliError> {
@@ -249,10 +318,11 @@ fn count_tracked_files(repo: &Repo, idx: &OpIndex) -> Result<usize, CliError> {
 fn colocate_after_init(
     repo: &Repo,
     preflight: Option<crate::git::colocate::PreflightGit>,
+    presentation: Presentation,
 ) -> Result<Option<(crate::git::binary::Git, crate::git::config::GitConfig)>, CliError> {
     if preflight.is_none() {
         if let Err(unavailable) = crate::git::binary::Git::find(repo.root()) {
-            write_warning(&format!(
+            presentation.warn(&format!(
                 "Git colocation is off: {}; run `ord git colocate` after installing or repairing Git",
                 unavailable.0
             ));

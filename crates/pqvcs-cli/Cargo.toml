@@ -92,6 +92,7 @@ pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-wire.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 thiserror.workspace = true

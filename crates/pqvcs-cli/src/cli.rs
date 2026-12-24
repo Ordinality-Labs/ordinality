@@ -5,7 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{ArgAction, Args, Parser, Subcommand};
+use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand};
 
 mod dispatch;
 #[cfg(test)]
@@ -13,8 +13,10 @@ mod tests;
 
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
+use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::diff::{self, DiffArgs};
+use crate::commands::doctor::{self, DoctorArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
@@ -43,7 +45,7 @@ use crate::commands::who::{self, WhoArgs};
 use crate::commands::{undo_run, verify, RunContext};
 use crate::prefs::{self, LayeredPreferences};
 use crate::repo::Repo;
-use crate::term::{ColorChoice, Presentation, TimeChoice};
+use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 
 #[derive(Debug, Args)]
@@ -82,6 +84,12 @@ struct GlobalArgs {
     /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
     #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
     time: Option<TimeChoice>,
+    /// Suppress non-error advisory output and warnings.
+    #[arg(short = 'q', long = "quiet", global = true, conflicts_with = "verbose")]
+    quiet: bool,
+    /// Emit additional diagnostic context on standard error.
+    #[arg(short = 'v', long = "verbose", global = true, conflicts_with = "quiet")]
+    verbose: bool,
 }
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -173,6 +181,15 @@ enum Command {
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand)]
     Rehearse(RehearseCommand),
+    /// Generate shell completion scripts for bash, zsh, fish, or powershell.
+    Completions(CompletionsArgs),
+    /// Check local environment, key store, preferences, Git, and repository health.
+    Doctor(DoctorArgs),
+}
+
+/// Builds the full `clap::Command` definition for `ord` (used by `ord completions`).
+pub(crate) fn build_cli_command() -> clap::Command {
+    Cli::command()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,7 +246,8 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
         ),
         FastPath::Status => (
             RunContext::current().and_then(|ctx| {
-                let presentation = Presentation::resolve(ColorChoice::Auto, false, None, false);
+                let presentation =
+                    Presentation::resolve(ColorChoice::Auto, false, None, false, Verbosity::Normal);
                 status::status(&StatusArgs::default(), &ctx.with_presentation(presentation))
             }),
             None,
@@ -264,19 +282,26 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
-    if let Command::Version(a) = &cli.command {
-        if cli.global.change_dir.is_empty() && cli.global.repository.is_none() {
-            return version::version(a);
-        }
-    }
+    let verbosity = Verbosity::from_flags(cli.global.quiet, cli.global.verbose);
     let presentation = Presentation::resolve(
         cli.global.color,
         cli.global.no_pager,
         cli.global.time,
         json_command(&cli.command).is_some(),
+        verbosity,
     );
+    if let Command::Version(a) = &cli.command {
+        if cli.global.change_dir.is_empty() && cli.global.repository.is_none() {
+            presentation.verbose("running command: version");
+            return version::version(a);
+        }
+    }
     let ctx = RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
         .with_presentation(presentation);
+    presentation.verbose(&format!(
+        "working directory: {}",
+        crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
+    ));
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
@@ -309,6 +334,8 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
+        Command::Completions(a) => completions::completions(a, &ctx),
+        Command::Doctor(a) => doctor::doctor(a, &ctx),
     }
 }
 
@@ -360,6 +387,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
             Some("rehearse inventory")
         }
         Command::Rehearse(RehearseCommand::Pairs(args)) if args.json => Some("rehearse pairs"),
+        Command::Doctor(args) if args.json => Some("doctor"),
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),

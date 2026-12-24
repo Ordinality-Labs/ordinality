@@ -3,8 +3,10 @@
 
 pub mod agent;
 pub mod apply;
+pub mod completions;
 pub mod config;
 pub mod diff;
+pub mod doctor;
 pub(crate) mod dry_run;
 pub mod duplicate;
 pub(crate) mod editor;

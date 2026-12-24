@@ -26,7 +26,7 @@ use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
 use crate::git::{colocate, index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
-use crate::helpers::{load_view, write_warning};
+use crate::helpers::load_view;
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
@@ -58,7 +58,7 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
         if args.json {
             warnings.push(warning);
         } else {
-            write_warning(&warning);
+            ctx.presentation().warn(&warning);
         }
     }
     let key_store = KeyStore::device_default()?;
@@ -89,7 +89,7 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
                 if args.json {
                     warnings.push(message);
                 } else {
-                    write_warning(&message);
+                    ctx.presentation().warn(&message);
                 }
             }
         }
