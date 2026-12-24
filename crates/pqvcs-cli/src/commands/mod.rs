@@ -35,6 +35,7 @@ pub(crate) mod proof_trust;
 pub mod proof_verify;
 pub(crate) mod proof_verify_decode;
 pub mod provenance;
+pub(crate) mod range_diff;
 pub mod rebase;
 pub mod redo;
 pub mod rehearse;

@@ -131,11 +131,16 @@ store-success-output = false
 store-failure-output = true
 
 # Dedicated CI profile for the Windows FaultTests lane and the feature
-# qualification adapter FaultInjection lane; inherits `threads-required = 1`
-# from `profile.ci` and reports per-shard pass lines.
+# qualification adapter FaultInjection lane; pairs bounded intra-shard workers
+# (default ORD_TEST_WORKERS=2) with `threads-required = 2` for the sharded
+# fault property modules and reports per-shard pass lines.
 [profile.ci-fault]
 inherits = "ci"
 status-level = "pass"
+
+[[profile.ci-fault.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_checkout_safety)::/)'
+threads-required = 2
 
 [test-groups]
 windows-subprocess-heavy = { max-threads = 3 }

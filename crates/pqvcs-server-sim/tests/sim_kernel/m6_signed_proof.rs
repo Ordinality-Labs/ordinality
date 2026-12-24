@@ -583,10 +583,9 @@ pub fn forge_zeroed_expired_proof(base_proof: &[u8]) -> Vec<u8> {
     encode(&env).expect("forged proof encodes")
 }
 
-/// Loads all enrolled device signer public keys from `<repo>/.ord/signers/*`.
-/// When `use_kernel_verifier` is true, attaches a `pqvcs-kernel` signature verifier
-/// so default-profile (`id-MLDSA87-ECDSA-P384-SHA512`) proofs verify end-to-end.
-pub fn load_repo_trust_anchors(repo_dir: &Path, use_kernel_verifier: bool) -> ProofTrustAnchors {
+/// Loads all enrolled device signer `(algorithm_id, encoded_public_key)` pairs
+/// from `<repo>/.ord/signers/*` in deterministic sorted order.
+pub fn load_repo_signer_keys(repo_dir: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
     let signers_dir = repo_dir.join(".ord/signers");
     let mut keys = Vec::new();
     for entry in fs::read_dir(&signers_dir).expect("read .ord/signers") {
@@ -596,19 +595,65 @@ pub fn load_repo_trust_anchors(repo_dir: &Path, use_kernel_verifier: bool) -> Pr
         }
         let bytes = fs::read(entry.path()).expect("read signer public key file");
         let pk_file = PublicKeyFile::decode(&bytes).expect("decode PublicKeyFile");
-        keys.push(
-            TrustedProofKey::new(pk_file.key.alg().id().to_vec(), pk_file.key.encode())
-                .expect("trusted proof key"),
-        );
+        keys.push((pk_file.key.alg().id().to_vec(), pk_file.key.encode()));
     }
+    keys.sort();
     assert!(
         !keys.is_empty(),
         "expected at least one enrolled signer key"
     );
-    let anchors = ProofTrustAnchors::new(keys).expect("trust anchors");
-    if use_kernel_verifier {
+    keys
+}
+
+/// Builds `ProofTrustAnchors` from `(algorithm_id, encoded_public_key)` pairs.
+/// Returns `None` if `keys` is empty or any key is malformed.
+pub fn trust_anchors_from_signer_keys(
+    keys: &[(Vec<u8>, Vec<u8>)],
+    use_kernel_verifier: bool,
+) -> Option<ProofTrustAnchors> {
+    let trusted = keys
+        .iter()
+        .map(|(alg, encoded)| TrustedProofKey::new(alg.clone(), encoded.clone()).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let anchors = ProofTrustAnchors::new(trusted).ok()?;
+    Some(if use_kernel_verifier {
         anchors.with_verifier(Arc::new(KernelProofSignatureVerifier))
     } else {
         anchors
+    })
+}
+
+/// Loads all enrolled device signer public keys from `<repo>/.ord/signers/*`.
+/// When `use_kernel_verifier` is true, attaches a `pqvcs-kernel` signature verifier
+/// so default-profile (`id-MLDSA87-ECDSA-P384-SHA512`) proofs verify end-to-end.
+pub fn load_repo_trust_anchors(repo_dir: &Path, use_kernel_verifier: bool) -> ProofTrustAnchors {
+    let keys = load_repo_signer_keys(repo_dir);
+    trust_anchors_from_signer_keys(&keys, use_kernel_verifier).expect("trust anchors")
+}
+
+/// Loads raw `(filename, bytes)` entries from `<repo>/.ord/signers/*` in sorted order.
+pub fn load_repo_signer_files(work: &Path) -> Vec<(String, Vec<u8>)> {
+    let signers_dir = work.join(".ord/signers");
+    let mut files = Vec::new();
+    if signers_dir.is_dir() {
+        for entry in fs::read_dir(&signers_dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let bytes = fs::read(entry.path()).unwrap();
+                files.push((name, bytes));
+            }
+        }
+    }
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    files
+}
+
+/// Writes exported signer public-key files into `<directory>/signers/`.
+pub fn materialize_signers(signer_files: &[(String, Vec<u8>)], directory: &Path) {
+    let signers_dir = directory.join("signers");
+    fs::create_dir_all(&signers_dir).unwrap();
+    for (name, bytes) in signer_files {
+        fs::write(signers_dir.join(name), bytes).unwrap();
     }
 }
