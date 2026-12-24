@@ -5,18 +5,21 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
+use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 
+use crate::wc::ignore::{git_excludes, ExcludeSource};
 use crate::wc::portable::Problem;
 use crate::wc::state::{WcRecord, WcState, WcStateDelta};
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
 
-use super::os_bytes;
+use super::{os_bytes, shown_path, Scan};
 
 /// Something a Snapshot skipped or kept, named for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -264,4 +267,71 @@ pub(super) fn finalize_state_delta(
         None
     };
     (save_state, state_delta)
+}
+
+impl<'a> Scan<'a> {
+    /// Adds the Repository's Git exclude files, when it has a Colocated_Git
+    /// (Requirement 5.1): `.git/info/exclude` and the file `core.excludesFile`
+    /// names, below every `.gitignore`. A Repository that isn't colocated has
+    /// none, and its Snapshot reads no Git file at all.
+    ///
+    /// Returns `false` when one of them can't be read: its patterns are
+    /// missing, so the files it would keep out could come in, and the caller
+    /// keeps the whole working copy as it was instead, as for an unreadable
+    /// `.gitignore`.
+    pub(super) fn add_excludes(
+        &mut self,
+        root: &Path,
+        ord_dir: &Path,
+        pre_resolved: Option<&[(ExcludeSource, PathBuf)]>,
+    ) -> bool {
+        let fallback;
+        let files: &[(ExcludeSource, PathBuf)] = match pre_resolved {
+            Some(files) => files,
+            None => match git_excludes(root, ord_dir) {
+                Some(files) => {
+                    fallback = files;
+                    &fallback
+                }
+                None => return true,
+            },
+        };
+        for (source, path) in files {
+            let read = match source {
+                ExcludeSource::InfoExclude => read_bounded(path, MAX_EXCLUDE_FILE_BYTES),
+                ExcludeSource::ExcludesFile => {
+                    read_bounded_following_symlinks(path, MAX_EXCLUDE_FILE_BYTES)
+                }
+            };
+            match read {
+                Ok(BoundedFile::Bytes(contents)) => self.rules.add_exclude_file(*source, &contents),
+                Ok(BoundedFile::NotFound) => {}
+                Ok(BoundedFile::NotRegular) => {
+                    self.kept.push(Vec::new());
+                    self.warn(Warning::Unreadable {
+                        path: shown_path(root, path, self.folding.case),
+                        error: "expected a regular file".to_string(),
+                    });
+                    return false;
+                }
+                Ok(BoundedFile::TooLarge) => {
+                    self.kept.push(Vec::new());
+                    self.warn(Warning::Unreadable {
+                        path: shown_path(root, path, self.folding.case),
+                        error: format!("exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"),
+                    });
+                    return false;
+                }
+                Err(e) => {
+                    self.kept.push(Vec::new());
+                    self.warn(Warning::Unreadable {
+                        path: shown_path(root, path, self.folding.case),
+                        error: e.to_string(),
+                    });
+                    return false;
+                }
+            }
+        }
+        true
+    }
 }
