@@ -857,16 +857,20 @@ impl<'a> Ctx<'a> {
         abs: &Path,
         target: &ObjectId,
         exec: bool,
-    ) -> Result<Result<(PathBuf, File), io::Error>, CliError> {
+    ) -> Result<Result<(PathBuf, File, usize), io::Error>, CliError> {
         struct TrackedWriter<'a> {
             file: &'a mut File,
+            written: usize,
             write_err: Option<io::Error>,
         }
 
         impl Write for TrackedWriter<'_> {
             fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
                 match self.file.write(buf) {
-                    Ok(n) => Ok(n),
+                    Ok(n) => {
+                        self.written = self.written.saturating_add(n);
+                        Ok(n)
+                    }
                     Err(e) => {
                         let kind = e.kind();
                         let msg = e.to_string();
@@ -954,9 +958,11 @@ impl<'a> Ctx<'a> {
 
         let mut writer = TrackedWriter {
             file: &mut file,
+            written: 0,
             write_err: None,
         };
         let stream_res = read_file_to_writer(self.store(), target, &mut writer);
+        let written = writer.written;
         let write_err = writer.write_err;
         if let Err(err) = stream_res {
             drop(file);
@@ -976,6 +982,6 @@ impl<'a> Ctx<'a> {
             cleanup(self);
             return Ok(Err(e));
         }
-        Ok(Ok((temp, file)))
+        Ok(Ok((temp, file, written)))
     }
 }

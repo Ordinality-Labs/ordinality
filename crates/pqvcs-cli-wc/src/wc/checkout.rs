@@ -2564,7 +2564,7 @@ impl<'a> Ctx<'a> {
         use_syncfs: bool,
     ) -> io::Result<(PathBuf, PendingSync)> {
         let (temp, file) = self.stage_file(path, abs, bytes, exec)?;
-        Self::finalize_pending_sync(temp, file, use_syncfs, Some(bytes.len()))
+        self.finalize_pending_sync(path, temp, file, use_syncfs, bytes.len())
     }
 
     fn stage_object_regular_file(
@@ -2575,38 +2575,49 @@ impl<'a> Ctx<'a> {
         exec: bool,
         use_syncfs: bool,
     ) -> Result<io::Result<(PathBuf, PendingSync)>, CliError> {
-        let (temp, file) = match self.stage_object_file(path, abs, target, exec)? {
+        let (temp, file, written) = match self.stage_object_file(path, abs, target, exec)? {
             Ok(staged) => staged,
             Err(err) => return Ok(Err(err)),
         };
-        Ok(Self::finalize_pending_sync(temp, file, use_syncfs, None))
+        Ok(self.finalize_pending_sync(path, temp, file, use_syncfs, written))
     }
 
     fn finalize_pending_sync(
+        &mut self,
+        path: &[u8],
         temp: PathBuf,
         file: File,
         use_syncfs: bool,
-        bytes_hint: Option<usize>,
+        bytes: usize,
     ) -> io::Result<(PathBuf, PendingSync)> {
         #[cfg(target_os = "linux")]
         if use_syncfs {
-            use std::os::unix::fs::MetadataExt;
-            let meta = match file.metadata() {
-                Ok(m) => m,
+            let (parent, _) = split_last(path);
+            let dev = match self.dir_cache.cached_dev(parent) {
+                Ok(Some(dev)) => dev,
+                Ok(None) => {
+                    use std::os::unix::fs::MetadataExt;
+                    note_staged_file_fstat();
+                    match file.metadata() {
+                        Ok(m) => m.dev(),
+                        Err(err) => {
+                            drop(file);
+                            let _ = fs::remove_file(&temp);
+                            return Err(err);
+                        }
+                    }
+                }
                 Err(err) => {
                     drop(file);
                     let _ = fs::remove_file(&temp);
                     return Err(err);
                 }
             };
-            let dev = meta.dev();
-            let bytes =
-                bytes_hint.unwrap_or_else(|| usize::try_from(meta.len()).unwrap_or(usize::MAX));
             drop(file);
             return Ok((temp, PendingSync::SyncFs { dev, bytes }));
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (use_syncfs, bytes_hint);
+        let _ = (path, use_syncfs, bytes);
         Ok((temp, PendingSync::File(file)))
     }
 
@@ -3246,9 +3257,7 @@ fn run(
             ctx.note_listing(dir, false);
         }
     }
-    for same_depth in writes.chunk_by(|a, b| depth(&a.0) == depth(&b.0)) {
-        ctx.write_same_depth(same_depth, &actions)?;
-    }
+    ctx.write_entries(&writes, &actions)?;
 
     // Step 5: WC_State and the marker.
     for (path, (entry, why)) in &plan.unmat {

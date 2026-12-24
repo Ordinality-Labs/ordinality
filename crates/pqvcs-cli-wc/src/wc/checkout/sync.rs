@@ -1,12 +1,15 @@
 //! Durability barriers and reusable fallback sync worker pool for working-copy
 //! checkout.
 //!
-//! On Linux, checkout stages same-depth writes in byte-bounded waves up to
-//! [`SYNCFS_WAVE_MAX_BYTES`] and issues one `syncfs(2)` barrier per unique
+//! On Linux, checkout batches shallowest-first writes across directory depths
+//! into waves bounded by [`SYNCFS_WAVE_MAX_BYTES`] and
+//! [`SYNCFS_WAVE_MAX_FILES`] (flushing early before any path whose ancestor is
+//! already in the current wave), issuing one `syncfs(2)` barrier per unique
 //! filesystem device (`st_dev`) before renaming and one per unique surviving
 //! dirty directory device at the end of Step 4. If `syncfs(2)` returns
-//! `ENOSYS` or `EPERM`, checkout falls back cleanly to per-file
-//! `File::sync_all()` and per-directory `flush_dir_raw()` via [`SyncPool`].
+//! `ENOSYS` or `EPERM`, checkout builds fallback temp paths lazily from the
+//! staged wave and falls back cleanly to per-file `File::sync_all()` and
+//! per-directory `flush_dir_raw()` via [`SyncPool`].
 
 #[cfg(target_os = "linux")]
 use std::collections::HashSet;
@@ -19,11 +22,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
 use crate::wc::state::Entry;
+#[cfg(target_os = "linux")]
+use crate::wc::state::PathState;
 use pqvcs_cli_core::error::CliError;
+#[cfg(target_os = "linux")]
+use pqvcs_kernel::history::EntryKind;
 
 #[cfg(target_os = "linux")]
-use super::Staged;
-use super::{io_err, is_real_dir, Action, BatchGuard, Ctx, PreparedWrite};
+use super::{ancestors, NameFolding, Staged};
+use super::{depth, io_err, is_real_dir, Action, BatchGuard, Ctx, PreparedWrite};
 
 /// Maximum number of same-depth write entries staged before running parallel
 /// `File::sync_all()` calls on the fallback / non-Linux path, capping open file
@@ -39,6 +46,22 @@ pub(super) const SYNC_WORKERS: usize = 16;
 /// bounded during large checkouts.
 #[cfg(target_os = "linux")]
 pub(super) const SYNCFS_WAVE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// Maximum number of staged temporary files per Linux `syncfs` wave before
+/// issuing pre-rename `syncfs` barriers and committing renames, limiting
+/// temporary file fanout during large checkouts.
+#[cfg(target_os = "linux")]
+pub(super) const SYNCFS_WAVE_MAX_FILES: usize = 1_024;
+
+#[cfg(all(test, target_os = "linux"))]
+fn configured_syncfs_wave_limits() -> (usize, usize) {
+    syncfs_hook::wave_limits().unwrap_or((SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES))
+}
+
+#[cfg(all(not(test), target_os = "linux"))]
+fn configured_syncfs_wave_limits() -> (usize, usize) {
+    (SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES)
+}
 
 /// Flushes the filesystem containing an already-open directory handle via
 /// `syncfs(2)` on Linux.
@@ -60,6 +83,7 @@ pub(super) mod syncfs_hook {
     struct State {
         calls: usize,
         fail_on_call: Option<(usize, Option<i32>)>,
+        wave_limits: Option<(usize, usize)>,
     }
 
     thread_local! {
@@ -68,6 +92,16 @@ pub(super) mod syncfs_hook {
 
     pub(crate) fn reset() {
         STATE.with(|s| *s.borrow_mut() = State::default());
+    }
+
+    pub(crate) fn set_wave_limits(limits: Option<(usize, usize)>) {
+        STATE.with(|s| {
+            s.borrow_mut().wave_limits = limits;
+        });
+    }
+
+    pub(super) fn wave_limits() -> Option<(usize, usize)> {
+        STATE.with(|s| s.borrow().wave_limits)
     }
 
     pub(crate) fn fail_on_call(call_index: usize) {
@@ -344,6 +378,46 @@ impl Drop for SyncPool {
     }
 }
 
+/// Tracks paths already included in the active Linux `syncfs` wave so any
+/// descendant (or name-folding alias) flushes the wave before staging.
+#[cfg(target_os = "linux")]
+enum WavePaths<'w> {
+    Exact(HashSet<&'w [u8]>),
+    Folded(HashSet<Vec<u8>>),
+}
+
+#[cfg(target_os = "linux")]
+impl<'w> WavePaths<'w> {
+    fn new(folding: NameFolding) -> Self {
+        if folding.any() {
+            Self::Folded(HashSet::new())
+        } else {
+            Self::Exact(HashSet::new())
+        }
+    }
+
+    fn conflicts_with(&self, path: &[u8], folding: NameFolding) -> bool {
+        match self {
+            Self::Exact(set) => ancestors(path).any(|anc| set.contains(anc)),
+            Self::Folded(set) => {
+                ancestors(path).any(|anc| set.contains(&folding.key(anc)))
+                    || set.contains(&folding.key(path))
+            }
+        }
+    }
+
+    fn insert(&mut self, path: &'w [u8], folding: NameFolding) {
+        match self {
+            Self::Exact(set) => {
+                set.insert(path);
+            }
+            Self::Folded(set) => {
+                set.insert(folding.key(path));
+            }
+        }
+    }
+}
+
 impl<'a> Ctx<'a> {
     /// Flushes every working-copy directory whose entries changed. Until this
     /// barrier and the WC_State write both succeed, the checkout marker stays
@@ -419,58 +493,84 @@ impl<'a> Ctx<'a> {
         Ok(SyncFsOutcome::Synced)
     }
 
-    /// Writes a slice of same-depth entries.
+    /// Writes shallowest-first target entries.
     ///
-    /// On Linux (while `syncfs` is enabled), stages entries in byte-bounded
-    /// waves up to [`SYNCFS_WAVE_MAX_BYTES`], issues one pre-rename `syncfs`
-    /// barrier per unique filesystem `st_dev`, and commits renames in
-    /// deterministic order. On `ENOSYS` or `EPERM`, falls back cleanly to the
-    /// reusable sync pool for the current wave and all remaining waves.
+    /// On Linux (while `syncfs` is enabled), batches writes across directory
+    /// depths into waves bounded by [`SYNCFS_WAVE_MAX_BYTES`] and
+    /// [`SYNCFS_WAVE_MAX_FILES`], flushing early before any path whose ancestor
+    /// (or folded alias) is already in the current wave. Issues one pre-rename
+    /// `syncfs` barrier per unique filesystem `st_dev` and commits renames in
+    /// shallowest-first order. On `ENOSYS` or `EPERM`, builds fallback temp
+    /// paths lazily from the staged wave, syncs them via [`SyncPool`], and
+    /// switches remaining writes to per-depth [`WRITE_BATCH_SIZE`] fallback
+    /// batches.
     ///
-    /// On non-Linux platforms (and the Linux fallback path), chunks entries by
-    /// [`WRITE_BATCH_SIZE`] and flushes staged `File` handles concurrently via
-    /// the reusable [`SyncPool`].
+    /// On non-Linux platforms (and the Linux fallback path), partitions writes
+    /// by depth, chunks each depth slice by [`WRITE_BATCH_SIZE`], and flushes
+    /// staged `File` handles concurrently via the reusable [`SyncPool`].
+    pub(super) fn write_entries(
+        &mut self,
+        writes: &[(Vec<u8>, Entry)],
+        actions: &HashMap<Vec<u8>, Action>,
+    ) -> Result<(), CliError> {
+        #[cfg(target_os = "linux")]
+        if self.syncfs_enabled {
+            return self.write_entries_syncfs(writes, actions);
+        }
+        self.write_entries_fallback(writes, actions)
+    }
+
+    /// Writes a slice of same-depth entries (used by unit tests and callers
+    /// that already hold a single-depth slice).
+    #[cfg(test)]
     pub(super) fn write_same_depth(
         &mut self,
         same_depth: &[(Vec<u8>, Entry)],
         actions: &HashMap<Vec<u8>, Action>,
     ) -> Result<(), CliError> {
-        #[cfg(target_os = "linux")]
-        if self.syncfs_enabled {
-            return self.write_same_depth_syncfs(same_depth, actions);
-        }
-        for batch in same_depth.chunks(WRITE_BATCH_SIZE) {
-            self.write_batch_fallback(batch, actions)?;
+        self.write_entries(same_depth, actions)
+    }
+
+    fn write_entries_fallback(
+        &mut self,
+        writes: &[(Vec<u8>, Entry)],
+        actions: &HashMap<Vec<u8>, Action>,
+    ) -> Result<(), CliError> {
+        for same_depth in writes.chunk_by(|a, b| depth(&a.0) == depth(&b.0)) {
+            for batch in same_depth.chunks(WRITE_BATCH_SIZE) {
+                self.write_batch_fallback(batch, actions)?;
+            }
         }
         Ok(())
     }
 
     #[cfg(target_os = "linux")]
-    fn write_same_depth_syncfs(
+    fn write_entries_syncfs(
         &mut self,
-        same_depth: &[(Vec<u8>, Entry)],
+        writes: &[(Vec<u8>, Entry)],
         actions: &HashMap<Vec<u8>, Action>,
     ) -> Result<(), CliError> {
-        let mut remaining = same_depth;
+        let (max_bytes, max_files) = configured_syncfs_wave_limits();
+        let mut remaining = writes;
         while !remaining.is_empty() {
             if !self.syncfs_enabled {
-                for batch in remaining.chunks(WRITE_BATCH_SIZE) {
-                    self.write_batch_fallback(batch, actions)?;
-                }
-                return Ok(());
+                return self.write_entries_fallback(remaining, actions);
             }
 
             let mut guard = BatchGuard(VecDeque::new());
             let mut wave_items: Vec<&(Vec<u8>, Entry)> = Vec::new();
+            let mut wave_paths = WavePaths::new(self.folding);
             let mut wave_bytes: usize = 0;
+            let mut wave_files: usize = 0;
             let mut syncfs_devs: HashSet<u64> = HashSet::new();
             let mut syncfs_dirs: Vec<PathBuf> = Vec::new();
-            let mut fallback_temps: Vec<(usize, PathBuf, PathBuf)> = Vec::new();
 
             while let Some((item, rest)) = remaining.split_first() {
-                remaining = rest;
                 let (path, e) = item;
-                let wave_idx = wave_items.len();
+                if !wave_items.is_empty() && wave_paths.conflicts_with(path, self.folding) {
+                    break;
+                }
+                remaining = rest;
                 let mut prepared = match actions.get(path) {
                     Some(Action::Proceed) => self.stage_write_with_mode(path, e, true)?,
                     Some(Action::Left) => PreparedWrite::Leave,
@@ -482,6 +582,9 @@ impl<'a> Ctx<'a> {
                     pending_sync,
                 } = &mut prepared
                 {
+                    if matches!(staged, Staged::Temp { .. }) {
+                        wave_files = wave_files.saturating_add(1);
+                    }
                     if let PendingSync::SyncFs { dev, bytes } = std::mem::take(pending_sync) {
                         wave_bytes = wave_bytes.saturating_add(bytes);
                         if syncfs_devs.insert(dev) {
@@ -491,14 +594,12 @@ impl<'a> Ctx<'a> {
                                 .unwrap_or_else(|| self.root().to_path_buf());
                             syncfs_dirs.push(dir);
                         }
-                        if let Staged::Temp { temp, .. } = staged {
-                            fallback_temps.push((wave_idx, abs.clone(), temp.clone()));
-                        }
                     }
                 }
+                wave_paths.insert(path, self.folding);
                 guard.0.push_back(prepared);
                 wave_items.push(item);
-                if wave_bytes >= SYNCFS_WAVE_MAX_BYTES {
+                if wave_bytes >= max_bytes || wave_files >= max_files {
                     break;
                 }
             }
@@ -507,6 +608,28 @@ impl<'a> Ctx<'a> {
                 match self.syncfs_barrier(&syncfs_dirs)? {
                     SyncFsOutcome::Synced => {}
                     SyncFsOutcome::Unsupported => {
+                        let fallback_temps = guard
+                            .0
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(wave_idx, prepared)| match prepared {
+                                PreparedWrite::Staged {
+                                    abs,
+                                    staged: Staged::Temp { temp, state, .. },
+                                    ..
+                                } if !matches!(
+                                    state,
+                                    PathState::Normal(Entry {
+                                        kind: EntryKind::Symlink,
+                                        ..
+                                    })
+                                ) =>
+                                {
+                                    Some((wave_idx, abs.clone(), temp.clone()))
+                                }
+                                _ => None,
+                            })
+                            .collect();
                         self.sync_pool.sync_temp_paths(fallback_temps)?;
                     }
                 }
