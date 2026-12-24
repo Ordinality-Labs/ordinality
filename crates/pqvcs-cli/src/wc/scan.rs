@@ -14,7 +14,7 @@ pub(crate) use pqvcs_cli_wc::wc::scan::record_scan;
 pub use pqvcs_cli_wc::wc::scan::{file_open_count, reset_file_open_count};
 use pqvcs_cli_wc::wc::scan::{
     scan_revision_with_rules, scan_revision_with_store_and_rules, snapshot_with_rules,
-    verify_wc_matches_state,
+    snapshot_with_rules_and_options, verify_wc_matches_state,
 };
 pub use pqvcs_cli_wc::wc::scan::{RevisionScan, SnapshotReport, Warning};
 
@@ -48,7 +48,8 @@ pub fn snapshot_with(
 }
 
 /// Same as [`snapshot_with`], reusing cached Git config/state from `ctx` and
-/// storing the saved [`WcState`](pqvcs_cli_core::wc::state::WcState) into `ctx`
+/// storing the saved [`WcState`](pqvcs_cli_core::wc::state::WcState) and
+/// [`SnapshotTreeState`](pqvcs_cli_core::wc::tree::SnapshotTreeState) into `ctx`
 /// for downstream reuse in the same command.
 pub(crate) fn snapshot_with_context(
     repo: &Repo,
@@ -57,11 +58,36 @@ pub(crate) fn snapshot_with_context(
     include: &[Vec<u8>],
     ctx: &mut BridgeContext,
 ) -> Result<SnapshotReport, CliError> {
+    snapshot_with_context_options(repo, idx, signer, include, ctx, true)
+}
+
+/// Same as [`snapshot_with_context`], with explicit control over whether Step 6
+/// runs `portability_warnings` (skipped by `ord status`, which runs
+/// `portability_warnings` once over the full tree in `collect_status`).
+pub(crate) fn snapshot_with_context_options(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    include: &[Vec<u8>],
+    ctx: &mut BridgeContext,
+    check_portability: bool,
+) -> Result<SnapshotReport, CliError> {
     let cached_wc_state = ctx.take_wc_state();
     let rules = git_wc_rules(repo, Some(ctx))?;
-    let (report, state) =
-        snapshot_with_rules(repo, idx, signer, include, &[], rules, cached_wc_state)?;
+    let (report, state, snapshot_tree) = snapshot_with_rules_and_options(
+        repo,
+        idx,
+        signer,
+        include,
+        &[],
+        rules,
+        cached_wc_state,
+        check_portability,
+    )?;
     ctx.set_wc_state(state);
+    if let Some(tree) = snapshot_tree {
+        ctx.set_snapshot_tree(tree);
+    }
     Ok(report)
 }
 
@@ -91,7 +117,7 @@ pub(crate) fn snapshot_preserving_conflicts_with_context(
 ) -> Result<SnapshotReport, CliError> {
     let cached_wc_state = ctx.take_wc_state();
     let rules = git_wc_rules(repo, Some(ctx))?;
-    let (report, state) = snapshot_with_rules(
+    let (report, state, snapshot_tree) = snapshot_with_rules_and_options(
         repo,
         idx,
         signer,
@@ -99,8 +125,12 @@ pub(crate) fn snapshot_preserving_conflicts_with_context(
         preserve_conflicts,
         rules,
         cached_wc_state,
+        true,
     )?;
     ctx.set_wc_state(state);
+    if let Some(tree) = snapshot_tree {
+        ctx.set_snapshot_tree(tree);
+    }
     Ok(report)
 }
 
