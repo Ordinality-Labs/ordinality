@@ -14,7 +14,9 @@ if _AUTOMATION_DIR not in sys.path:
 from githooks_binary_replay_test import BinaryReplayHooksMixin  # noqa: E402
 from githooks_test_support import (  # noqa: E402
     assert_shared_deps_metadata,
+    cleanup_template_cache as _cleanup_template_cache,
     copy_hook_support_into,
+    get_template_fixture,
     git,
     link_tool,
     shell_path,
@@ -33,6 +35,10 @@ LEGACY_DOT = "." + LEGACY_WORD
 LEGACY_BRAND = "successor-" + "ordinal"
 
 
+def _get_template_fixture():
+    return get_template_fixture(NOREPLY_EMAIL, PINNED_SHA)
+
+
 @unittest.skipUnless(
     shutil.which("git") and shutil.which("sh") and shutil.which("bash"),
     "hook regression tests need git, sh, and bash",
@@ -42,59 +48,13 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls._template_tmp = tempfile.TemporaryDirectory()
-        template_root = Path(cls._template_tmp.name)
-
-        rename_repo = template_root / "rename_repo"
-        rename_repo.mkdir()
-        git(rename_repo, "init")
-        git(rename_repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(rename_repo, "config", "user.name", "Hook Test")
-        git(rename_repo, "config", "user.email", NOREPLY_EMAIL)
-        git(rename_repo, "config", "commit.gpgsign", "false")
-        git(rename_repo, "config", "diff.renames", "true")
-        with open(rename_repo / "deny.toml", "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("[graph]\nall-features = true\n")
-        git(rename_repo, "add", "deny.toml")
-        git(rename_repo, "commit", "-m", "initial policy")
-        cls._template_rename_old_sha = git(rename_repo, "rev-parse", "HEAD")
-        (rename_repo / "docs").mkdir()
-        git(rename_repo, "mv", "deny.toml", "docs/deny.md")
-        cls._template_rename_repo = rename_repo
-
-        hook_repo = template_root / "hook_repo"
-        hook_repo.mkdir()
-        git(hook_repo, "init")
-        git(hook_repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(hook_repo, "config", "user.name", "Hook Test")
-        git(hook_repo, "config", "user.email", NOREPLY_EMAIL)
-        git(hook_repo, "config", "commit.gpgsign", "false")
-        cls._copy_hook_support_into(hook_repo)
-        write_text(
-            hook_repo / ".github" / "workflows" / "sample.yml",
-            f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
-        )
-        write_text(
-            hook_repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
-        )
-        write_executable(
-            hook_repo / "scripts" / "check.sh",
-            "#!/usr/bin/env bash\n"
-            "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
-            "  printf 'git environment leaked\\n' >&2\n"
-            "  exit 99\n"
-            "fi\n"
-            "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
-        )
-        git(hook_repo, "add", ".")
-        git(hook_repo, "commit", "-m", "initial")
-        cls._template_hook_head_sha = git(hook_repo, "rev-parse", "HEAD")
-        cls._template_hook_repo = hook_repo
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._template_tmp.cleanup()
+        (
+            cls._template_tmp,
+            cls._template_rename_repo,
+            cls._template_rename_old_sha,
+            cls._template_hook_repo,
+            cls._template_hook_head_sha,
+        ) = _get_template_fixture()
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
