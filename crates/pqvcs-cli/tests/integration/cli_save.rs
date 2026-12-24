@@ -60,7 +60,7 @@ fn tree_entry(
     }
 }
 
-fn saved_description_and_child(ord: &OrdHarness) -> (Change, Change, View) {
+pub(super) fn saved_description_and_child(ord: &OrdHarness) -> (Change, Change, View) {
     inspect(ord, |repo, idx| {
         let created = idx
             .ops()
@@ -796,37 +796,15 @@ fn save_tty_resolves_layered_editor_precedence_and_path_fallback() {
 
 #[cfg(unix)]
 #[test]
-fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
+fn save_tty_reuses_pre_editor_scan_and_falls_back_on_concurrent_edit_or_hook() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("save-tty-draft-persist");
+    let ord = OrdHarness::new("save-tty-scan-reuse");
     init_repo(&ord);
-    write(&ord, "work.txt", b"hello\n");
+    write(&ord, "tracked.txt", b"initial-content\n");
+    ok(ord.run(["save", "-m", "initial"]));
 
-    let helper_dir = crate::common::TestDir::new("save-draft-helpers");
-    let ok_editor = helper_dir.path().join("ok-editor.sh");
-    fs::write(
-        &ok_editor,
-        "#!/bin/sh\nprintf 'important draft message\\n' > \"$1\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&ok_editor, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let empty_editor = helper_dir.path().join("empty-editor.sh");
-    fs::write(
-        &empty_editor,
-        "#!/bin/sh\nprintf '# only comments\\n' > \"$1\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&empty_editor, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let fail_editor = helper_dir.path().join("fail-editor.sh");
-    fs::write(&fail_editor, "#!/bin/sh\nexit 1\n").unwrap();
-    fs::set_permissions(&fail_editor, fs::Permissions::from_mode(0o755)).unwrap();
-
-    // Configure a failing pre-save hook.
-    ok(ord.run(["config", "set", "pre_save_hook", "exit 1"]));
-
+    let helper_dir = crate::common::TestDir::new("save-reuse-helpers");
     let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
     let key_store = KeyStore::file(ord.key_dir());
     let args = SaveArgs {
@@ -837,117 +815,110 @@ fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
         verbose: false,
         paths: Vec::new(),
     };
-    let draft_path = ord.work().join(".ord/LAST_EDITMSG");
 
-    // 1. Failing pre-save hook keeps `.ord/LAST_EDITMSG` with private permissions.
+    // 1. No concurrent edits and no hooks: modified file is opened and hashed once.
+    write(&ord, "tracked.txt", b"edited-once-val\n");
+    let meta = fs::symlink_metadata(ord.work().join("tracked.txt")).unwrap();
+    let has_subsec = !pqvcs_cli::wc::state::mtime_ns(&meta).is_multiple_of(1_000_000_000);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+
+    let noop_editor = helper_dir.path().join("noop-editor.sh");
+    fs::write(
+        &noop_editor,
+        "#!/bin/sh\nprintf 'reused pre-editor scan\\n' > \"$1\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&noop_editor, fs::Permissions::from_mode(0o755)).unwrap();
+
+    pqvcs_cli::wc::scan::reset_file_open_count();
     {
         let mut env = EnvGuard::new();
         env.remove("VISUAL");
-        env.set("EDITOR", ok_editor.as_os_str());
-        let err = save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap_err();
-        assert!(err.to_string().contains("hook"), "{err}");
-    }
-    assert_eq!(
-        fs::read_to_string(&draft_path).unwrap(),
-        "important draft message"
-    );
-    let mode = fs::metadata(&draft_path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
-
-    // 2. Empty or editor-aborted sessions must not overwrite `.ord/LAST_EDITMSG`.
-    for editor in [&empty_editor, &fail_editor] {
-        let mut env = EnvGuard::new();
-        env.remove("VISUAL");
-        env.set("EDITOR", editor.as_os_str());
-        assert!(save_with_terminal_for_test(&args, &ctx, &key_store, true).is_err());
-        assert_eq!(
-            fs::read_to_string(&draft_path).unwrap(),
-            "important draft message"
-        );
-    }
-
-    // 3. Once the hook passes and save succeeds, `.ord/LAST_EDITMSG` is removed.
-    ok(ord.run(["config", "set", "pre_save_hook", "exit 0"]));
-    {
-        let mut env = EnvGuard::new();
-        env.remove("VISUAL");
-        env.set("EDITOR", ok_editor.as_os_str());
+        env.set("EDITOR", noop_editor.as_os_str());
         save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
     }
-    assert!(
-        !draft_path.exists(),
-        ".ord/LAST_EDITMSG must be removed after a successful save"
-    );
+    if has_subsec {
+        assert_eq!(
+            pqvcs_cli::wc::scan::file_open_count(),
+            1,
+            "interactive ord save must open and hash modified file only once when unchanged"
+        );
+    }
     let (described, _, _) = saved_description_and_child(&ord);
-    assert_eq!(described.description, b"important draft message");
-}
+    assert_eq!(described.description, b"reused pre-editor scan");
 
-#[cfg(unix)]
-#[test]
-fn save_tty_verbose_template_includes_headers_and_strips_scissor_diff() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let ord = OrdHarness::new("save-tty-verbose");
-    init_repo(&ord);
-    write(&ord, "note.txt", b"line 1\n");
-    ok(ord.run(["save", "-m", "initial commit"]));
-
-    write(&ord, "note.txt", b"line 1\nline 2\n");
-    write(&ord, "bin.dat", &[0x00, 0x01, 0x02, 0xff]);
-
-    let helper_dir = crate::common::TestDir::new("save-verbose-helpers");
-    let template_dump = helper_dir.path().join("template.txt");
-    let prepend_editor = helper_dir.path().join("prepend-editor.sh");
+    // 2. Concurrent same-size in-place edit while editor is open: must re-scan and save new bytes.
+    write(&ord, "tracked.txt", b"before-editor-1\n");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let edit_during_editor = helper_dir.path().join("edit-during-editor.sh");
     fs::write(
-        &prepend_editor,
+        &edit_during_editor,
         format!(
             "#!/bin/sh\nset -e\n\
-             cp \"$1\" '{}'\n\
-             tmp=\"$1.new\"\n\
-             printf 'Save with verbose diff\\n\\n' > \"$tmp\"\n\
-             cat \"$1\" >> \"$tmp\"\n\
-             mv \"$tmp\" \"$1\"\n",
-            template_dump.display()
+             printf 'during-editor-2\\n' > '{}'\n\
+             printf 'picked up concurrent edit\\n' > \"$1\"\n",
+            ord.work().join("tracked.txt").display()
         ),
     )
     .unwrap();
-    fs::set_permissions(&prepend_editor, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
-    let key_store = KeyStore::file(ord.key_dir());
-    let args = SaveArgs {
-        message: None,
-        include: Vec::new(),
-        allow_empty: false,
-        no_verify: false,
-        verbose: true,
-        paths: Vec::new(),
-    };
+    fs::set_permissions(&edit_during_editor, fs::Permissions::from_mode(0o755)).unwrap();
 
     {
         let mut env = EnvGuard::new();
         env.remove("VISUAL");
-        env.set("EDITOR", prepend_editor.as_os_str());
+        env.set("EDITOR", edit_during_editor.as_os_str());
         save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
     }
-
-    let template = fs::read_to_string(&template_dump).unwrap();
-    assert!(template.contains("# Target branch: main\n"), "{template}");
-    assert!(template.contains("# Parent: "), "{template}");
-    assert!(template.contains("initial commit\n"), "{template}");
-    assert!(
-        template.contains("# ------------------------ >8 ------------------------\n"),
-        "{template}"
-    );
-    assert!(template.contains("+line 2"), "{template}");
-    assert!(template.contains("bin.dat"), "{template}");
-    assert!(
-        !template.contains('\0'),
-        "binary NUL byte must not appear in editor template"
-    );
-
-    // Everything below the scissor line was stripped from the saved description.
     let (described, _, _) = saved_description_and_child(&ord);
-    assert_eq!(described.description, b"Save with verbose diff");
-    assert!(!ord.work().join(".ord/LAST_EDITMSG").exists());
+    assert_eq!(described.description, b"picked up concurrent edit");
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let mut cache = pqvcs_cli::wc::tree::TreeCache::new(repo.store());
+    let mut flat = std::collections::BTreeMap::new();
+    cache
+        .flatten(
+            &described.tree,
+            &mut flat,
+            None,
+            pqvcs_cli::wc::tree::EmptyDirs::Omit,
+        )
+        .unwrap();
+    let saved_bytes =
+        pqvcs_kernel::chunk::read_file(repo.store(), &flat[b"tracked.txt".as_slice()].target)
+            .unwrap();
+    assert_eq!(saved_bytes, b"during-editor-2\n");
+    drop(repo);
+
+    // 3. Pre-save hook modifies file: must discard pre-editor scan and save hook's output.
+    let hook_cmd = format!(
+        "printf 'hook-formatted!\\n' > '{}'",
+        ord.work().join("tracked.txt").display()
+    );
+    ok(ord.run(["config", "set", "pre_save_hook", &hook_cmd]));
+    write(&ord, "tracked.txt", b"raw-unformatted\n");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.set("EDITOR", noop_editor.as_os_str());
+        save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
+    }
+    let (described, _, _) = saved_description_and_child(&ord);
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let mut cache = pqvcs_cli::wc::tree::TreeCache::new(repo.store());
+    let mut flat = std::collections::BTreeMap::new();
+    cache
+        .flatten(
+            &described.tree,
+            &mut flat,
+            None,
+            pqvcs_cli::wc::tree::EmptyDirs::Omit,
+        )
+        .unwrap();
+    let saved_bytes =
+        pqvcs_kernel::chunk::read_file(repo.store(), &flat[b"tracked.txt".as_slice()].target)
+            .unwrap();
+    assert_eq!(saved_bytes, b"hook-formatted!\n");
+    drop(repo);
+    ok(ord.run(["verify"]));
 }
