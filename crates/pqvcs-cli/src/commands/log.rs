@@ -396,7 +396,9 @@ pub(crate) fn warn_unreadable_key(repo: &Repo) -> Option<KeyId> {
     match found {
         Ok(key) => key.map(|(id, _)| id),
         Err(e) => {
-            eprintln!("ord: warning: can't read the device key, so no signer is shown as you: {e}");
+            crate::helpers::write_warning(&format!(
+                "can't read the device key, so no signer is shown as you: {e}"
+            ));
             None
         }
     }

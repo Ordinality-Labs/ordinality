@@ -24,7 +24,7 @@ proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 rand = "=0.10.4"
 syn = { version = "=3.0.10", features = ["visit-mut"] }
 getrandom = "=0.4.3"
-clap = { version = "=4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+clap = { version = "=4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "color"] }
 clap_complete = "=4.6.10"
 # Already in Cargo.lock through aws-lc-rs; pinned to that version (on-ramp Requirement 1.2).
 zeroize = "=1.9.2"

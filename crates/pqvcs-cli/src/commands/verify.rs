@@ -151,8 +151,8 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
             eprintln!("ord: {step}");
         }
     })?;
-    if let Some(w) = tail_warning(&summary.report).filter(|_| !args.json) {
-        eprintln!("ord: warning: {w}");
+    if let Some(warning) = tail_warning(&summary.report).filter(|_| !args.json) {
+        crate::helpers::write_warning(&warning);
     }
     if args.trusted_only {
         enforce_trusted_only(&summary)?;

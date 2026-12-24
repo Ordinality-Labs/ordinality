@@ -7,8 +7,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::error::ErrorKind;
-use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand};
+use clap::{ArgAction, Args, Command as ClapCommand, CommandFactory, Parser, Subcommand};
 
+mod color;
 mod dispatch;
 #[cfg(test)]
 mod tests;
@@ -59,6 +60,7 @@ use crate::prefs::{self, LayeredPreferences};
 use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
+use pqvcs_cli_core::helpers;
 
 const CLI_AFTER_HELP: &str = "\
 Additional help topics:
@@ -381,8 +383,8 @@ enum Command {
     Bugreport(BugreportArgs),
 }
 
-/// Builds the full `clap::Command` definition for `ord` (used by `ord completions`).
-pub(crate) fn build_cli_command() -> clap::Command {
+/// Builds the full top-level `clap::Command` definition for `ord`.
+pub(crate) fn build_cli_command() -> ClapCommand {
     Cli::command()
 }
 
@@ -432,16 +434,23 @@ fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
     }
 }
 
-fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>) {
-    match fast {
+fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>, bool) {
+    let is_json = matches!(
+        fast,
+        FastPath::Version { json: true }
+            | FastPath::ConfigList { json: true }
+            | FastPath::ConfigPath { json: true }
+    );
+    let presentation =
+        Presentation::resolve(ColorChoice::Auto, false, None, is_json, Verbosity::Normal);
+    let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+    let (result, json_cmd) = match fast {
         FastPath::Version { json } => (
             version::version(&VersionArgs { json }),
             json.then_some("version"),
         ),
         FastPath::Status => (
             RunContext::current().and_then(|ctx| {
-                let presentation =
-                    Presentation::resolve(ColorChoice::Auto, false, None, false, Verbosity::Normal);
                 status::status(
                     &StatusArgs::default(),
                     &ctx.with_presentation(presentation)
@@ -458,7 +467,8 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
                         local: false,
                         json,
                     }),
-                    &ctx.with_command_label("config list"),
+                    &ctx.with_presentation(presentation)
+                        .with_command_label("config list"),
                 )
             }),
             json.then_some("config list"),
@@ -471,15 +481,17 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
                         local: false,
                         json,
                     }),
-                    &ctx.with_command_label("config path"),
+                    &ctx.with_presentation(presentation)
+                        .with_command_label("config path"),
                 )
             }),
             json.then_some("config path"),
         ),
-    }
+    };
+    (result, json_cmd, presentation.stderr_color)
 }
 
-fn run(cli: &Cli) -> Result<(), CliError> {
+fn run(cli: &Cli, presentation: Presentation) -> Result<(), CliError> {
     if let Command::Version(a) = &cli.command {
         let presentation = Presentation {
             verbosity: Verbosity::from_flags(cli.global.quiet && !a.json, cli.global.verbose),
@@ -497,15 +509,6 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         }
         return version::version_with_quiet(a, cli.global.quiet && !a.json);
     }
-    let is_json = json_command(&cli.command).is_some();
-    let verbosity = Verbosity::from_flags(cli.global.quiet && !is_json, cli.global.verbose);
-    let presentation = Presentation::resolve(
-        cli.global.color,
-        cli.global.no_pager,
-        cli.global.time,
-        is_json,
-        verbosity,
-    );
     let ctx = RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
         .with_presentation(presentation)
         .with_lock_timeout(cli.global.lock_timeout)
@@ -762,19 +765,16 @@ fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan> {
                 continue;
             }
         }
-        if text == "--no-pager"
-            || text == "-q"
-            || text == "--quiet"
-            || text == "-v"
-            || text == "--verbose"
-        {
+        if matches!(text, "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose") {
             idx = idx.saturating_add(1);
             continue;
         }
         if text == "--color" || text == "--time" || text == "--lock-timeout" {
-            if raw_args.get(idx.saturating_add(1)).is_some() {
-                idx = idx.saturating_add(2);
-                continue;
+            if let Some(next) = raw_args.get(idx.saturating_add(1)) {
+                if !next.as_encoded_bytes().starts_with(b"-") {
+                    idx = idx.saturating_add(2);
+                    continue;
+                }
             }
             return None;
         }
@@ -841,10 +841,16 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
     Ok(out)
 }
 
+fn write_cli_error(e: &CliError) {
+    let rendered = e.diagnostic().render_terminal();
+    helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
+}
+
 fn finish_exit(
     result: Result<(), CliError>,
     json_cmd: Option<&'static str>,
     is_proof_verify: bool,
+    stderr_color: bool,
 ) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -859,14 +865,15 @@ fn finish_exit(
             if let CliError::RehearseExit { exit_code } = &e {
                 return ExitCode::from(*exit_code);
             }
+            let _stderr_guard = helpers::set_stderr_color_guard(stderr_color);
             if is_proof_verify && matches!(e, CliError::Io { .. }) {
-                eprintln!("{}", e.diagnostic().render_terminal());
+                write_cli_error(&e);
                 return ExitCode::from(74);
             }
             if let Some(command) = json_cmd {
                 eprintln!("{}", crate::json::error(command, &e).trim_end());
             } else {
-                eprintln!("{}", e.diagnostic().render_terminal());
+                write_cli_error(&e);
             }
             ExitCode::FAILURE
         }
@@ -899,15 +906,18 @@ pub fn run_binary() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         if let Some(fast) = match_fast_path(rest) {
-            let (result, json_cmd) = run_fast_path(fast);
-            return finish_exit(result, json_cmd, false);
+            let (result, json_cmd, stderr_color) = run_fast_path(fast);
+            return finish_exit(result, json_cmd, false, stderr_color);
         }
     }
 
+    let (early_color, early_json) = color::scan_color_and_json(&raw_args);
     let expanded_args = match expand_cli_aliases(raw_args) {
         Ok(args) => args,
         Err(e) => {
-            eprintln!("{}", e.diagnostic().render_terminal());
+            let stderr_color = Presentation::resolve_stderr_color(early_color, early_json);
+            let _stderr_guard = helpers::set_stderr_color_guard(stderr_color);
+            write_cli_error(&e);
             return ExitCode::FAILURE;
         }
     };
@@ -936,5 +946,20 @@ pub fn run_binary() -> ExitCode {
         )
         .exit();
     }
-    finish_exit(run(&cli), json_cmd, is_proof_verify)
+    let verbosity =
+        Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
+    let presentation = Presentation::resolve(
+        cli.global.color,
+        cli.global.no_pager,
+        cli.global.time,
+        json_cmd.is_some(),
+        verbosity,
+    );
+    let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+    finish_exit(
+        run(&cli, presentation),
+        json_cmd,
+        is_proof_verify,
+        presentation.stderr_color,
+    )
 }

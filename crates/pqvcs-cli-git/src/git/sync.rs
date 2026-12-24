@@ -375,9 +375,7 @@ fn marker_exists(repo: &Repo) -> bool {
     marker_path(repo).is_file()
 }
 
-fn print_warning(message: &str) {
-    eprintln!("ord: warning: {message}");
-}
+use pqvcs_cli_core::helpers::write_warning as print_warning;
 
 fn print_git_unavailable(reason: &str) {
     print_warning(&format!(
