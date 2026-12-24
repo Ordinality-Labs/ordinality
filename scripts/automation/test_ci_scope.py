@@ -4876,6 +4876,13 @@ elif "files" in payload:
                 )
                 self.assertNotIn("cargo nextest --version", job_body)
 
+    def test_secondary_jobs_restore_cargo_nextest_cache_before_probing(self) -> None:
+        automation_dir = str(ROOT / "scripts" / "automation")
+        if automation_dir not in sys.path:
+            sys.path.insert(0, automation_dir)
+        import test_workflow_cache_keys  # noqa: E402
+        test_workflow_cache_keys.assert_secondary_jobs_restore_cargo_nextest_cache(self)
+
     def test_setup_rust_toolchain_action_windows_pwsh_contract(self) -> None:
         action_text = (
             ROOT / "actions" / "setup-rust-toolchain" / "action.yml"
