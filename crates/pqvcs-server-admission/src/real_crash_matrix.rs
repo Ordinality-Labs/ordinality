@@ -17,14 +17,13 @@
 //! durability profile or production authorization.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::error::Error;
-use std::fmt;
 
 use crate::real_os_fault_runner::{
     evaluate_real_os_fault_run_parts, RealOsCanonicalVersion, RealOsCrashOracleReport,
     RealOsFaultError, RealOsFaultRunParts, RealOsFenceEvidence, RealOsReadOnlyEvidence,
     RealOsRecoveredObject, RealOsRecoveryView, RealOsWriteStage, MAX_REAL_OS_CANONICAL_VERSIONS,
 };
+use pqvcs_server_error::define_positioned_error;
 
 /// Stable schema identifier for verified real-crash matrix reports.
 pub const REAL_CRASH_MATRIX_SCHEMA: &str = "pqvcs/real-crash-matrix/v1";
@@ -482,17 +481,38 @@ pub enum RealCrashMatrixErrorKind {
     CrashOracleFailure,
 }
 
-/// Exact matrix refusal with stable field and position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RealCrashMatrixError {
-    /// Failure family.
-    pub kind: RealCrashMatrixErrorKind,
-    /// Responsible evidence field.
-    pub field: &'static str,
-    /// Input row position or canonical requirement ordinal, depending on `field`.
-    pub position: usize,
-    /// Exact task-6.3 oracle refusal when `kind` is [`RealCrashMatrixErrorKind::CrashOracleFailure`].
-    pub oracle: Option<RealOsFaultError>,
+impl RealCrashMatrixErrorKind {
+    /// Stable machine-readable refusal code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::WrongSchemaVersion => "real-crash-matrix/wrong-schema-version",
+            Self::BoundExceeded => "real-crash-matrix/bounds-exceeded",
+            Self::MalformedInput => "real-crash-matrix/malformed-input",
+            Self::MissingRow => "real-crash-matrix/missing-row",
+            Self::DuplicateRow => "real-crash-matrix/duplicate-row",
+            Self::TargetMismatch => "real-crash-matrix/target-mismatch",
+            Self::AdapterEvidenceMissing => "real-crash-matrix/adapter-evidence-missing",
+            Self::EnvironmentMismatch => "real-crash-matrix/environment-mismatch",
+            Self::CrashOracleFailure => "real-crash-matrix/crash-oracle-failure",
+        }
+    }
+}
+
+define_positioned_error! {
+    /// Exact matrix refusal with stable field and position.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct RealCrashMatrixError {
+        /// Failure family.
+        pub kind: RealCrashMatrixErrorKind,
+        /// Responsible evidence field.
+        pub field: &'static str,
+        /// Input row position or canonical requirement ordinal, depending on `field`.
+        pub position: usize,
+        /// Exact task-6.3 oracle refusal when `kind` is [`RealCrashMatrixErrorKind::CrashOracleFailure`].
+        pub oracle: Option<RealOsFaultError>,
+    }
+    format: "{} at {} position {}",
+    optional_suffix: oracle,
 }
 
 impl RealCrashMatrixError {
@@ -513,48 +533,7 @@ impl RealCrashMatrixError {
             oracle: Some(oracle),
         }
     }
-
-    /// Stable machine-readable refusal code.
-    pub const fn code(&self) -> &'static str {
-        match self.kind {
-            RealCrashMatrixErrorKind::WrongSchemaVersion => {
-                "real-crash-matrix/wrong-schema-version"
-            }
-            RealCrashMatrixErrorKind::BoundExceeded => "real-crash-matrix/bounds-exceeded",
-            RealCrashMatrixErrorKind::MalformedInput => "real-crash-matrix/malformed-input",
-            RealCrashMatrixErrorKind::MissingRow => "real-crash-matrix/missing-row",
-            RealCrashMatrixErrorKind::DuplicateRow => "real-crash-matrix/duplicate-row",
-            RealCrashMatrixErrorKind::TargetMismatch => "real-crash-matrix/target-mismatch",
-            RealCrashMatrixErrorKind::AdapterEvidenceMissing => {
-                "real-crash-matrix/adapter-evidence-missing"
-            }
-            RealCrashMatrixErrorKind::EnvironmentMismatch => {
-                "real-crash-matrix/environment-mismatch"
-            }
-            RealCrashMatrixErrorKind::CrashOracleFailure => {
-                "real-crash-matrix/crash-oracle-failure"
-            }
-        }
-    }
 }
-
-impl fmt::Display for RealCrashMatrixError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} at {} position {}",
-            self.code(),
-            self.field,
-            self.position
-        )?;
-        if let Some(oracle) = self.oracle {
-            write!(f, " ({oracle})")?;
-        }
-        Ok(())
-    }
-}
-
-impl Error for RealCrashMatrixError {}
 
 fn matrix_error(
     kind: RealCrashMatrixErrorKind,
