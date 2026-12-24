@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 use pqvcs_nextest_adapter_common::os_args;
 use pqvcs_server_qualification::feature_qualification::{FeatureSelection, PackageScope, RunKind};
@@ -90,15 +90,38 @@ fn nextest_ci_profile(kind: RunKind) -> &'static str {
     }
 }
 
+const FAULT_LANE_DEFAULT_WORKERS: &str = "2";
+
+fn has_positive_worker_override(raw: Option<&OsStr>) -> bool {
+    raw.and_then(|value| value.to_str())
+        .and_then(|text| text.trim().parse::<usize>().ok())
+        .is_some_and(|count| count > 0)
+}
+
+pub(crate) fn lane_run_env_with_override(
+    kind: RunKind,
+    ci_profile: bool,
+    caller_override: Option<&OsStr>,
+) -> &'static [(&'static str, &'static str)] {
+    if ci_profile
+        && kind == RunKind::FaultInjection
+        && !has_positive_worker_override(caller_override)
+    {
+        &[("ORD_TEST_WORKERS", FAULT_LANE_DEFAULT_WORKERS)]
+    } else {
+        &[]
+    }
+}
+
 pub(crate) fn lane_run_env(
     kind: RunKind,
     ci_profile: bool,
 ) -> &'static [(&'static str, &'static str)] {
-    if ci_profile && kind == RunKind::FaultInjection {
-        &[("ORD_TEST_WORKERS", "1")]
-    } else {
-        &[]
-    }
+    lane_run_env_with_override(
+        kind,
+        ci_profile,
+        std::env::var_os("ORD_TEST_WORKERS").as_deref(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
