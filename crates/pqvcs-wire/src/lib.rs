@@ -24,6 +24,7 @@ pub mod capsule;
 pub mod change_proof;
 mod change_proof_verify;
 pub mod config;
+pub mod hosted_bundle;
 pub mod hosted_enrollment;
 pub mod hosted_policy;
 pub mod hosted_witness;

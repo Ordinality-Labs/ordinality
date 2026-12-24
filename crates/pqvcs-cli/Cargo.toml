@@ -77,6 +77,10 @@ mldsa-context = [
 # (design.md, "Testing Strategy"), including the ORD_TEST_FAULT process faults
 # Experiment 2 uses. Off by default; never in a release build.
 fault-injection = ["pqvcs-cli-wc/fault-injection", "pqvcs-cli-git/fault-injection"]
+# Opt-in hosted client transport for `ord hosted` online sync (`policy-pull`,
+# `proof-push`, `sync-status`, and HTTPS enrollment bundle fetch). Off by
+# default so offline `ord` builds remain strictly zero-network.
+hosted-client = ["dep:pqvcs-hosted-client", "dep:pqvcs-hosted-net"]
 
 [dependencies]
 # Lower-level domain crates with features forwarded as above so leaf command
@@ -90,6 +94,8 @@ pqvcs-cli-git = { path = "../pqvcs-cli-git", default-features = false }
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 # Device_Key files (M2 Requirement 1.1), with features passed on as above.
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
+pqvcs-hosted-client = { path = "../pqvcs-hosted-client", optional = true }
+pqvcs-hosted-net = { workspace = true, optional = true }
 pqvcs-wire.workspace = true
 clap.workspace = true
 getrandom.workspace = true

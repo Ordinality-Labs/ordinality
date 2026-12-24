@@ -17,6 +17,8 @@
 
 /// M8 scoped external-admission binding for hosted service operations.
 pub mod admission;
+/// Self-hosted single-tenant appliance bootstrap, policy publish, witness, and export workflows.
+pub mod appliance;
 /// M8-2.3 encrypted intake and fail-closed production dispatch.
 pub mod ingress;
 
@@ -2785,7 +2787,8 @@ pub fn encode_export_artifact(artifact: &ExportArtifact) -> Result<Vec<u8>, Life
     Ok(out)
 }
 
-fn decode_export_artifact(bytes: &[u8]) -> Result<ExportArtifact, LifecycleError> {
+/// Decodes an export artifact result returned by the `export` and `download` operations.
+pub fn decode_export_artifact(bytes: &[u8]) -> Result<ExportArtifact, LifecycleError> {
     let mut reader = Reader::new(bytes);
     reader
         .tag(b"pqvcs/export-artifact-result/v1\0")

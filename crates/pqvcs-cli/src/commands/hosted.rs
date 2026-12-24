@@ -14,10 +14,14 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 
-use pqvcs_kernel::crypto::keys::{KeyId, Profile};
+use pqvcs_kernel::crypto::keys::{KeyId, Profile, SigAlgorithm};
+use pqvcs_kernel::crypto::{verify_signature, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, StoredRecord};
 use pqvcs_kernel::{atomic_rename, regular_file};
+use pqvcs_wire::hosted_bundle::{
+    SignedEnrollmentBundle, MAX_BUNDLE_CERT_BYTES, MAX_BUNDLE_TEXT_BYTES,
+};
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     LocalEnrollmentPin, RetentionTerms, TransferChoices, TransferKind,
@@ -28,6 +32,8 @@ use pqvcs_wire::hosted_policy::{
 };
 use pqvcs_wire::wire::{PROFILE_DEFAULT_ID, PROFILE_STRICT_ID};
 
+#[cfg(feature = "hosted-client")]
+pub use super::hosted_online::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use super::RunContext;
 use crate::error::CliError;
 use crate::json::{self, Json};
@@ -36,6 +42,8 @@ use crate::temp_name;
 
 const PIN_FILE: &str = "hosted-enrollment";
 const POLICY_DIR: &str = "hosted-policy";
+pub(crate) const TRANSPORT_PROFILE_FILE: &str = "hosted-transport";
+const TRANSPORT_PROFILE_SCHEMA: &str = "pqvcs/hosted-transport-profile/v1";
 const MAX_PIN_BYTES: u64 = 16_384;
 const MAX_PREVIEW_BYTES: u64 = 16_384;
 const MAX_SIGNER_BYTES: u64 = 16_384;
@@ -94,14 +102,29 @@ pub enum HostedCommand {
     DisableSync,
     /// Re-enable the offline local transfer gate for the pinned enrollment without contacting a host.
     EnableSync,
+    /// Fetch, verify, and activate the latest signed policy release from the pinned appliance over TLS.
+    #[cfg(feature = "hosted-client")]
+    PolicyPull(PolicyPullArgs),
+    /// Push a local `.ocp` change proof bundle to the pinned appliance over TLS.
+    #[cfg(feature = "hosted-client")]
+    ProofPush(ProofPushArgs),
+    /// Query remote policy sync status from the pinned appliance over TLS.
+    #[cfg(feature = "hosted-client")]
+    SyncStatus(SyncStatusArgs),
 }
 
 /// Arguments for `ord hosted preview`.
 #[derive(Debug, Args)]
 pub struct PreviewArgs {
-    /// Exact enrollment parameters.
+    /// Path or HTTPS URL to a signed enrollment bundle exported by an appliance.
+    #[arg(long)]
+    pub from_bundle: Option<String>,
+    /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL.
+    #[arg(long)]
+    pub bundle_ca: Option<PathBuf>,
+    /// Exact enrollment parameters (mutually exclusive with `--from-bundle`).
     #[command(flatten)]
-    pub enrollment: EnrollmentArgs,
+    pub enrollment: OptionalPreviewEnrollmentArgs,
     /// Optional path to write the canonical `EnrollmentPreview` artifact.
     #[arg(long)]
     pub out: Option<PathBuf>,
@@ -114,9 +137,18 @@ pub struct PreviewArgs {
 #[derive(Debug, Args)]
 pub struct EnrollArgs {
     /// Path to a canonical preview file written by `ord hosted preview --out`.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "from_bundle")]
     pub from_preview: Option<PathBuf>,
-    /// Exact inline enrollment parameters (mutually exclusive with `--from-preview`).
+    /// Path or HTTPS URL to a signed enrollment bundle exported by an appliance.
+    #[arg(long, conflicts_with = "from_preview")]
+    pub from_bundle: Option<String>,
+    /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL.
+    #[arg(long)]
+    pub bundle_ca: Option<PathBuf>,
+    /// Optional path to client mTLS credentials saved alongside the appliance transport profile.
+    #[arg(long)]
+    pub client_credentials: Option<PathBuf>,
+    /// Exact inline enrollment parameters (mutually exclusive with `--from-preview` and `--from-bundle`).
     #[command(flatten)]
     pub enrollment: OptionalEnrollmentArgs,
     /// Hexadecimal digest printed by `ord hosted preview`.
@@ -214,93 +246,203 @@ pub struct EnrollmentArgs {
     pub cancellation_export_ms: u64,
 }
 
-/// Optional inline enrollment input for `ord hosted enroll`, mutually exclusive
-/// with `--from-preview`.
+/// Optional inline enrollment input for `ord hosted preview`, mutually exclusive
+/// with `--from-bundle`.
 #[derive(Debug, Args)]
-pub struct OptionalEnrollmentArgs {
+pub struct OptionalPreviewEnrollmentArgs {
     /// Hexadecimal 16-byte hosted team identifier.
     #[arg(
         long,
         value_parser = parse_hex16,
-        conflicts_with = "from_preview",
-        required_unless_present = "from_preview"
+        conflicts_with = "from_bundle",
+        required_unless_present = "from_bundle"
     )]
     pub team: Option<[u8; 16]>,
     /// Hexadecimal 16-byte authority journal identifier.
     #[arg(
         long,
         value_parser = parse_hex16,
-        conflicts_with = "from_preview",
-        required_unless_present = "from_preview"
+        conflicts_with = "from_bundle",
+        required_unless_present = "from_bundle"
     )]
     pub authority_journal: Option<[u8; 16]>,
     /// Hexadecimal 16-byte target log or ref identifier.
     #[arg(
         long,
         value_parser = parse_hex16,
-        conflicts_with = "from_preview",
-        required_unless_present = "from_preview"
+        conflicts_with = "from_bundle",
+        required_unless_present = "from_bundle"
     )]
     pub target_log: Option<[u8; 16]>,
     /// Exact branch or target-log name bytes pinned for policy activation.
     #[arg(
         long,
-        conflicts_with = "from_preview",
-        required_unless_present = "from_preview"
+        conflicts_with = "from_bundle",
+        required_unless_present = "from_bundle"
     )]
     pub target: Option<String>,
     /// Hexadecimal 48-byte trusted policy publisher key identifier.
     #[arg(
         long,
         value_parser = parse_hex48,
-        conflicts_with = "from_preview",
-        required_unless_present = "from_preview"
+        conflicts_with = "from_bundle",
+        required_unless_present = "from_bundle"
     )]
     pub trusted_policy_publisher: Option<[u8; 48]>,
     /// Hexadecimal 48-byte policy-pinned witness roster digest.
     #[arg(
         long,
         value_parser = parse_hex48,
-        conflicts_with = "from_preview",
-        required_unless_present = "from_preview"
+        conflicts_with = "from_bundle",
+        required_unless_present = "from_bundle"
     )]
     pub witness_roster_digest: Option<[u8; 48]>,
     /// Independent grant to request; repeat for each grant.
     #[arg(
         long = "grant",
         value_parser = parse_grant,
-        conflicts_with = "from_preview",
-        required_unless_present = "from_preview"
+        conflicts_with = "from_bundle",
+        required_unless_present = "from_bundle"
     )]
     pub grants: Vec<HostedGrant>,
     /// Transfer class to opt in; repeat for each independent choice.
     #[arg(
         long = "transfer",
         value_parser = parse_transfer,
-        conflicts_with = "from_preview",
-        required_unless_present = "from_preview"
+        conflicts_with = "from_bundle",
+        required_unless_present = "from_bundle"
     )]
     pub transfers: Vec<TransferKind>,
     /// Evidence class approved for transfer; repeat for each class.
     #[arg(
         long = "evidence",
         value_parser = parse_evidence,
-        conflicts_with = "from_preview",
-        required_unless_present = "from_preview"
+        conflicts_with = "from_bundle",
+        required_unless_present = "from_bundle"
     )]
     pub evidence: Vec<EvidenceClass>,
     /// Evidence retention term in logical milliseconds.
     #[arg(
         long,
-        conflicts_with = "from_preview",
-        required_unless_present = "from_preview"
+        conflicts_with = "from_bundle",
+        required_unless_present = "from_bundle"
     )]
     pub retention_ms: Option<u64>,
     /// Post-cancellation export window in logical milliseconds.
     #[arg(
         long,
-        conflicts_with = "from_preview",
-        required_unless_present = "from_preview"
+        conflicts_with = "from_bundle",
+        required_unless_present = "from_bundle"
+    )]
+    pub cancellation_export_ms: Option<u64>,
+}
+
+impl OptionalPreviewEnrollmentArgs {
+    fn to_enrollment_args(&self) -> Result<EnrollmentArgs, CliError> {
+        let missing = || hosted_error("missing required enrollment parameters");
+        Ok(EnrollmentArgs {
+            team: self.team.ok_or_else(missing)?,
+            authority_journal: self.authority_journal.ok_or_else(missing)?,
+            target_log: self.target_log.ok_or_else(missing)?,
+            target: self.target.clone().ok_or_else(missing)?,
+            trusted_policy_publisher: self.trusted_policy_publisher.ok_or_else(missing)?,
+            witness_roster_digest: self.witness_roster_digest.ok_or_else(missing)?,
+            grants: self.grants.clone(),
+            transfers: self.transfers.clone(),
+            evidence: self.evidence.clone(),
+            retention_ms: self.retention_ms.ok_or_else(missing)?,
+            cancellation_export_ms: self.cancellation_export_ms.ok_or_else(missing)?,
+        })
+    }
+}
+
+/// Optional inline enrollment input for `ord hosted enroll`, mutually exclusive
+/// with `--from-preview` and `--from-bundle`.
+#[derive(Debug, Args)]
+pub struct OptionalEnrollmentArgs {
+    /// Hexadecimal 16-byte hosted team identifier.
+    #[arg(
+        long,
+        value_parser = parse_hex16,
+        conflicts_with_all = ["from_preview", "from_bundle"],
+        required_unless_present_any = ["from_preview", "from_bundle"]
+    )]
+    pub team: Option<[u8; 16]>,
+    /// Hexadecimal 16-byte authority journal identifier.
+    #[arg(
+        long,
+        value_parser = parse_hex16,
+        conflicts_with_all = ["from_preview", "from_bundle"],
+        required_unless_present_any = ["from_preview", "from_bundle"]
+    )]
+    pub authority_journal: Option<[u8; 16]>,
+    /// Hexadecimal 16-byte target log or ref identifier.
+    #[arg(
+        long,
+        value_parser = parse_hex16,
+        conflicts_with_all = ["from_preview", "from_bundle"],
+        required_unless_present_any = ["from_preview", "from_bundle"]
+    )]
+    pub target_log: Option<[u8; 16]>,
+    /// Exact branch or target-log name bytes pinned for policy activation.
+    #[arg(
+        long,
+        conflicts_with_all = ["from_preview", "from_bundle"],
+        required_unless_present_any = ["from_preview", "from_bundle"]
+    )]
+    pub target: Option<String>,
+    /// Hexadecimal 48-byte trusted policy publisher key identifier.
+    #[arg(
+        long,
+        value_parser = parse_hex48,
+        conflicts_with_all = ["from_preview", "from_bundle"],
+        required_unless_present_any = ["from_preview", "from_bundle"]
+    )]
+    pub trusted_policy_publisher: Option<[u8; 48]>,
+    /// Hexadecimal 48-byte policy-pinned witness roster digest.
+    #[arg(
+        long,
+        value_parser = parse_hex48,
+        conflicts_with_all = ["from_preview", "from_bundle"],
+        required_unless_present_any = ["from_preview", "from_bundle"]
+    )]
+    pub witness_roster_digest: Option<[u8; 48]>,
+    /// Independent grant to request; repeat for each grant.
+    #[arg(
+        long = "grant",
+        value_parser = parse_grant,
+        conflicts_with_all = ["from_preview", "from_bundle"],
+        required_unless_present_any = ["from_preview", "from_bundle"]
+    )]
+    pub grants: Vec<HostedGrant>,
+    /// Transfer class to opt in; repeat for each independent choice.
+    #[arg(
+        long = "transfer",
+        value_parser = parse_transfer,
+        conflicts_with_all = ["from_preview", "from_bundle"],
+        required_unless_present_any = ["from_preview", "from_bundle"]
+    )]
+    pub transfers: Vec<TransferKind>,
+    /// Evidence class approved for transfer; repeat for each class.
+    #[arg(
+        long = "evidence",
+        value_parser = parse_evidence,
+        conflicts_with_all = ["from_preview", "from_bundle"],
+        required_unless_present_any = ["from_preview", "from_bundle"]
+    )]
+    pub evidence: Vec<EvidenceClass>,
+    /// Evidence retention term in logical milliseconds.
+    #[arg(
+        long,
+        conflicts_with_all = ["from_preview", "from_bundle"],
+        required_unless_present_any = ["from_preview", "from_bundle"]
+    )]
+    pub retention_ms: Option<u64>,
+    /// Post-cancellation export window in logical milliseconds.
+    #[arg(
+        long,
+        conflicts_with_all = ["from_preview", "from_bundle"],
+        required_unless_present_any = ["from_preview", "from_bundle"]
     )]
     pub cancellation_export_ms: Option<u64>,
 }
@@ -329,12 +471,18 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
     let mode = match command {
         HostedCommand::Preview(_) | HostedCommand::Status(_) => LockMode::Read,
         HostedCommand::PolicyImport(args) if args.dry_run => LockMode::Read,
+        #[cfg(feature = "hosted-client")]
+        HostedCommand::PolicyPull(args) if args.dry_run => LockMode::Read,
+        #[cfg(feature = "hosted-client")]
+        HostedCommand::ProofPush(_) | HostedCommand::SyncStatus(_) => LockMode::Read,
         HostedCommand::Enroll(_)
         | HostedCommand::Unenroll(_)
         | HostedCommand::TrustPublisher(_)
         | HostedCommand::PolicyImport(_)
         | HostedCommand::DisableSync
         | HostedCommand::EnableSync => LockMode::Write,
+        #[cfg(feature = "hosted-client")]
+        HostedCommand::PolicyPull(_) => LockMode::Write,
     };
     let repo = Repo::open(ctx.repo_dir(), mode)?;
     match command {
@@ -346,11 +494,148 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
         HostedCommand::PolicyImport(args) => policy_import(&repo, args, ctx),
         HostedCommand::DisableSync => set_sync(&repo, false),
         HostedCommand::EnableSync => set_sync(&repo, true),
+        #[cfg(feature = "hosted-client")]
+        HostedCommand::PolicyPull(args) => super::hosted_online::policy_pull(&repo, args, ctx),
+        #[cfg(feature = "hosted-client")]
+        HostedCommand::ProofPush(args) => super::hosted_online::proof_push(&repo, args, ctx),
+        #[cfg(feature = "hosted-client")]
+        HostedCommand::SyncStatus(args) => super::hosted_online::sync_status(&repo, args, ctx),
     }
 }
 
+fn load_and_verify_bundle(
+    source: &str,
+    bundle_ca: Option<&PathBuf>,
+    ctx: &RunContext,
+) -> Result<(SignedEnrollmentBundle, PublicKeyFile), CliError> {
+    let raw = if source.starts_with("https://") {
+        fetch_bundle_over_https(source, bundle_ca, ctx)?
+    } else if source.starts_with("http://") {
+        return Err(hosted_error(
+            "plaintext http:// enrollment bundles are refused; use https:// or a local file",
+        ));
+    } else {
+        let path = ctx.resolve_external(Path::new(source));
+        let limit = u64::try_from(MAX_BUNDLE_TEXT_BYTES)
+            .map_err(|_| hosted_error("bundle size limit overflow"))?;
+        read_bounded(&path, limit)?
+    };
+    let text = std::str::from_utf8(&raw)
+        .map_err(|_| hosted_error("enrollment bundle is not valid UTF-8"))?;
+    let bundle = SignedEnrollmentBundle::decode_text(text)
+        .map_err(|error| hosted_error(&format!("invalid enrollment bundle: {error}")))?;
+    let key_file =
+        PublicKeyFile::decode(&bundle.payload.publisher_public_key).map_err(|error| {
+            hosted_error(&format!(
+                "invalid publisher public key in enrollment bundle: {error}"
+            ))
+        })?;
+    if key_file.key.key_id().as_bytes() != &bundle.payload.trusted_policy_publisher {
+        return Err(hosted_error(
+            "enrollment bundle publisher public key does not match trusted_policy_publisher",
+        ));
+    }
+    let alg = SigAlgorithm::from_id(&bundle.signature_algorithm)
+        .ok_or_else(|| hosted_error("unsupported signature algorithm in enrollment bundle"))?;
+    if alg != key_file.key.alg() {
+        return Err(hosted_error(
+            "enrollment bundle signature algorithm does not match publisher key",
+        ));
+    }
+    let canonical = bundle.payload.canonical_bytes().map_err(|error| {
+        hosted_error(&format!("cannot canonicalize enrollment bundle: {error}"))
+    })?;
+    let sig = Signature::new(alg, bundle.signature.clone());
+    verify_signature(&key_file.key, &canonical, &sig).map_err(|error| {
+        hosted_error(&format!(
+            "enrollment bundle signature verification failed: {error}"
+        ))
+    })?;
+    Ok((bundle, key_file))
+}
+
+#[cfg(feature = "hosted-client")]
+fn fetch_bundle_over_https(
+    url: &str,
+    bundle_ca: Option<&PathBuf>,
+    ctx: &RunContext,
+) -> Result<Vec<u8>, CliError> {
+    let ca_bytes = match bundle_ca {
+        Some(path) => {
+            let resolved = ctx.resolve_external(path);
+            let limit = u64::try_from(MAX_BUNDLE_CERT_BYTES)
+                .map_err(|_| hosted_error("CA certificate size limit overflow"))?;
+            Some(read_bounded(&resolved, limit)?)
+        }
+        None => None,
+    };
+    pqvcs_hosted_client::fetch_https_bundle(
+        url,
+        ca_bytes.as_deref(),
+        std::time::Duration::from_secs(15),
+        MAX_BUNDLE_TEXT_BYTES,
+    )
+    .map_err(|error| hosted_error(&format!("HTTPS enrollment bundle fetch failed: {error}")))
+}
+
+#[cfg(not(feature = "hosted-client"))]
+fn fetch_bundle_over_https(
+    _url: &str,
+    _bundle_ca: Option<&PathBuf>,
+    _ctx: &RunContext,
+) -> Result<Vec<u8>, CliError> {
+    let _ = MAX_BUNDLE_CERT_BYTES;
+    Err(hosted_error(
+        "HTTPS enrollment bundle fetch requires building ord with --features hosted-client",
+    ))
+}
+
+fn write_transport_profile(
+    repo: &Repo,
+    bundle: &SignedEnrollmentBundle,
+    credentials_path: Option<&PathBuf>,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
+    let mut out = String::new();
+    out.push_str("schema = ");
+    out.push_str(TRANSPORT_PROFILE_SCHEMA);
+    out.push('\n');
+    out.push_str("endpoint = ");
+    out.push_str(&bundle.payload.endpoint);
+    out.push('\n');
+    out.push_str("service_identity = ");
+    out.push_str(&bundle.payload.service_identity);
+    out.push('\n');
+    out.push_str("ca_cert_der_hex = ");
+    out.push_str(&hex::encode(&bundle.payload.ca_cert_der));
+    out.push('\n');
+    out.push_str("service_leaf_digest = ");
+    out.push_str(&hex::encode(bundle.payload.service_leaf_digest));
+    out.push('\n');
+    if let Some(creds) = credentials_path {
+        let resolved = ctx.resolve_external(creds);
+        let text = resolved
+            .to_str()
+            .ok_or_else(|| hosted_error("client credentials path is not valid UTF-8"))?;
+        out.push_str("credentials_path = ");
+        out.push_str(text);
+        out.push('\n');
+    }
+    write_atomic(&repo.dir().join(TRANSPORT_PROFILE_FILE), out.as_bytes())
+}
+
 fn preview(repo: &Repo, args: &PreviewArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let preview = build_preview(repo, &args.enrollment)?;
+    let preview = if let Some(bundle_source) = &args.from_bundle {
+        let (bundle, _) = load_and_verify_bundle(bundle_source, args.bundle_ca.as_ref(), ctx)?;
+        let identity = expected_repository_identity(repo)?;
+        bundle
+            .payload
+            .to_preview(identity)
+            .map_err(|error| hosted_error(&format!("invalid enrollment bundle scope: {error}")))?
+    } else {
+        let enrollment = args.enrollment.to_enrollment_args()?;
+        build_preview(repo, &enrollment)?
+    };
     let digest = preview
         .digest()
         .map_err(|error| hosted_error(&format!("cannot canonicalize preview: {error}")))?;
@@ -373,6 +658,7 @@ fn preview(repo: &Repo, args: &PreviewArgs, ctx: &RunContext) -> Result<(), CliE
 }
 
 fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let mut verified_bundle: Option<(SignedEnrollmentBundle, PublicKeyFile)> = None;
     let preview = if let Some(preview_path) = &args.from_preview {
         let preview_path = ctx.resolve_external(preview_path);
         let bytes = read_bounded(&preview_path, MAX_PREVIEW_BYTES)?;
@@ -385,6 +671,16 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
             ));
         }
         decoded
+    } else if let Some(bundle_source) = &args.from_bundle {
+        let (bundle, key_file) =
+            load_and_verify_bundle(bundle_source, args.bundle_ca.as_ref(), ctx)?;
+        let expected_identity = expected_repository_identity(repo)?;
+        let decoded = bundle
+            .payload
+            .to_preview(expected_identity)
+            .map_err(|error| hosted_error(&format!("invalid enrollment bundle scope: {error}")))?;
+        verified_bundle = Some((bundle, key_file));
+        decoded
     } else {
         let enrollment = args.enrollment.to_enrollment_args()?;
         build_preview(repo, &enrollment)?
@@ -396,6 +692,7 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
         .encode_vec()
         .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
     let path = pin_path(repo);
+    let mut installed_status = "hosted enrollment pinned; sync enabled";
     if path.exists() {
         let existing_bytes = read_bounded(&path, MAX_PIN_BYTES)?;
         match LocalEnrollmentPin::decode(&existing_bytes) {
@@ -403,13 +700,19 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
                 if existing.preview_digest == pin.preview_digest
                     && existing.preview == pin.preview =>
             {
+                if let Some((bundle, key_file)) = &verified_bundle {
+                    let signers_dir = repo.dir().join("signers");
+                    fs::create_dir_all(&signers_dir)
+                        .map_err(|source| io_error(&signers_dir, source))?;
+                    crate::keys::ensure_signer_file(repo, &key_file.key)?;
+                    write_transport_profile(repo, bundle, args.client_credentials.as_ref(), ctx)?;
+                }
                 println!("hosted enrollment already pinned");
                 return Ok(());
             }
             Ok(_) if args.replace => {
                 write_atomic(&path, &bytes)?;
-                println!("hosted enrollment replaced; sync enabled");
-                return Ok(());
+                installed_status = "hosted enrollment replaced; sync enabled";
             }
             Ok(_) => {
                 return Err(hosted_error(
@@ -418,16 +721,22 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
             }
             Err(_) if args.replace => {
                 write_atomic(&path, &bytes)?;
-                println!("hosted enrollment replaced; sync enabled");
-                return Ok(());
+                installed_status = "hosted enrollment replaced; sync enabled";
             }
             Err(error) => {
                 return Err(hosted_error(&format!("invalid enrollment pin: {error}")));
             }
         }
+    } else {
+        write_atomic(&path, &bytes)?;
     }
-    write_atomic(&path, &bytes)?;
-    println!("hosted enrollment pinned; sync enabled");
+    if let Some((bundle, key_file)) = &verified_bundle {
+        let signers_dir = repo.dir().join("signers");
+        fs::create_dir_all(&signers_dir).map_err(|source| io_error(&signers_dir, source))?;
+        crate::keys::ensure_signer_file(repo, &key_file.key)?;
+        write_transport_profile(repo, bundle, args.client_credentials.as_ref(), ctx)?;
+    }
+    println!("{installed_status}");
     Ok(())
 }
 
@@ -529,6 +838,24 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
     }
     let release_path = ctx.resolve_external(&args.release);
     let release_bytes = read_bounded(&release_path, MAX_RELEASE_BYTES)?;
+    verify_and_activate_policy_bytes(
+        repo,
+        &mut pin,
+        &release_bytes,
+        args.dry_run,
+        args.json,
+        "hosted policy-import",
+    )
+}
+
+pub(crate) fn verify_and_activate_policy_bytes(
+    repo: &Repo,
+    pin: &mut LocalEnrollmentPin,
+    release_bytes: &[u8],
+    dry_run: bool,
+    json_output: bool,
+    command_label: &'static str,
+) -> Result<(), CliError> {
     let key_id = KeyId(pin.preview.trusted_policy_publisher);
     let key_id_hex = hex::encode(key_id.as_bytes());
     let signer_path = repo.dir().join("signers").join(&key_id_hex);
@@ -549,7 +876,7 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
             "trusted publisher signer file does not match the pinned key identifier",
         ));
     }
-    let stored = StoredRecord::decode(&release_bytes)
+    let stored = StoredRecord::decode(release_bytes)
         .map_err(|error| hosted_error(&format!("invalid signed policy release: {error}")))?;
     let signed = stored
         .to_signed::<HostedPolicyRelease>()
@@ -627,12 +954,12 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
         hex::encode(candidate_policy.digest),
         rule_delta,
     );
-    if args.dry_run {
-        if args.json {
+    if dry_run {
+        if json_output {
             print!(
                 "{}",
                 json::success(
-                    "hosted policy-import",
+                    command_label,
                     policy_import_json(candidate_policy, false, true, &rule_delta)
                 )
             );
@@ -654,7 +981,7 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
         }
         return Ok(());
     }
-    stage_policy_release(repo, candidate_policy.digest, &release_bytes)?;
+    stage_policy_release(repo, candidate_policy.digest, release_bytes)?;
     let (activated, policy) = match decision {
         PolicyActivationDecision::AlreadyActive(policy) => (false, policy),
         PolicyActivationDecision::Activate(policy) => {
@@ -667,11 +994,11 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
             (true, policy)
         }
     };
-    if args.json {
+    if json_output {
         print!(
             "{}",
             json::success(
-                "hosted policy-import",
+                command_label,
                 policy_import_json(policy, activated, false, &rule_delta)
             )
         );
@@ -694,7 +1021,7 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
     Ok(())
 }
 
-fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, CliError> {
+pub(crate) fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, CliError> {
     let file = regular_file::open_read_only(path).map_err(|source| io_error(path, source))?;
     if file
         .metadata()
@@ -849,7 +1176,7 @@ fn read_pin_optional(repo: &Repo) -> Result<Option<LocalEnrollmentPin>, CliError
         .map_err(|error| hosted_error(&format!("invalid enrollment pin: {error}")))
 }
 
-fn read_pin(repo: &Repo) -> Result<LocalEnrollmentPin, CliError> {
+pub(crate) fn read_pin(repo: &Repo) -> Result<LocalEnrollmentPin, CliError> {
     read_pin_optional(repo)?
         .ok_or_else(|| hosted_error("no hosted enrollment is pinned for this repository"))
 }
@@ -1136,7 +1463,7 @@ fn parse_hex<const N: usize>(text: &str) -> Result<[u8; N], String> {
     Ok(out)
 }
 
-fn hosted_error(message: &str) -> CliError {
+pub(crate) fn hosted_error(message: &str) -> CliError {
     CliError::HostedEnrollment(message.to_owned())
 }
 

@@ -1770,7 +1770,20 @@ fn load_config(path: &Path) -> Result<(Value, PathBuf), String> {
 
 fn run(config_path: &Path) -> Result<(), String> {
     let (config, base) = load_config(config_path)?;
-    if !boolean(&config, "syntheticOnly")? {
+    let self_hosted_appliance = match config.get("deploymentMode") {
+        None => false,
+        Some(value) => match value.as_str() {
+            Some("m8-local") => false,
+            Some("self-hosted-single-tenant") => true,
+            _ => {
+                return fail(
+                    "ERR_M8_SERVICE_CONFIG",
+                    "deploymentMode must be m8-local or self-hosted-single-tenant",
+                );
+            }
+        },
+    };
+    if !self_hosted_appliance && !boolean(&config, "syntheticOnly")? {
         return fail("ERR_M8_SERVICE_BOUNDARY", "syntheticOnly must remain true");
     }
     if string(&config, "externalRoute")? != "none" {
@@ -1779,7 +1792,7 @@ fn run(config_path: &Path) -> Result<(), String> {
     let bind: SocketAddr = string(&config, "bind")?
         .parse()
         .map_err(|_| "ERR_M8_SERVICE_CONFIG: bind must be a numeric socket address".to_owned())?;
-    if !bind.ip().is_loopback() {
+    if !self_hosted_appliance && !bind.ip().is_loopback() {
         return fail(
             "ERR_M8_SERVICE_BOUNDARY",
             "bind must be loopback in the M8 local boundary",
