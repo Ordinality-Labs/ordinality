@@ -238,9 +238,106 @@ file_manifest_parity() {
             done
     ) > "$tmp/manifest.expected"
     e2e_file_manifest "$dir" > "$tmp/manifest.actual"
-    cmp -s "$tmp/manifest.expected" "$tmp/manifest.actual"
+    cmp -s "$tmp/manifest.expected" "$tmp/manifest.actual" || return 1
+    E2E_FIND_HAS_PRINTF=0 e2e_file_manifest "$dir" > "$tmp/manifest.bsd"
+    cmp -s "$tmp/manifest.expected" "$tmp/manifest.bsd"
 }
 check 'e2e_file_manifest matches per-file baseline byte for byte' file_manifest_parity
+
+capture_state_parity() {
+    local dir="$tmp/state-repo"
+    mkdir -p "$dir"
+
+    # Reference baseline matching the original separate git commands and per-file manifest.
+    baseline_capture_state() {
+        local repo="$1" out="$2"
+        (
+            cd "$repo" || exit 1
+            {
+                printf '[head]\n'
+                git symbolic-ref -q HEAD || printf '<detached-or-unborn>\n'
+                git rev-parse --verify HEAD 2>/dev/null || printf '<no-head>\n'
+                printf '[refs]\n'
+                git for-each-ref --format='%(refname) %(objectname) %(objecttype)' 2>/dev/null | grep -v '^refs/ord/' || true
+                printf '[index]\n'
+                git ls-files --stage || exit 1
+                printf '[index-tags]\n'
+                git ls-files -t || exit 1
+                printf '[files]\n'
+                find . \( -name .git -o -name .ord \) -prune -o -print0 2>/dev/null \
+                    | LC_ALL=C sort -z \
+                    | while IFS= read -r -d '' path; do
+                        local_rel="${path#./}"
+                        [ "$local_rel" = "." ] && continue
+                        if [ -L "$path" ]; then
+                            target="$(readlink "$path")" || exit 1
+                            printf 'L %s -> %s\n' "$local_rel" "$target"
+                        elif [ -f "$path" ]; then
+                            mode="$(stat -c '%a' -- "$path" 2>/dev/null || printf '?')" || exit 1
+                            hash="$(sha256sum -- "$path" 2>/dev/null | awk 'NR == 1 { print $1 }')" || exit 1
+                            printf 'F %s %s %s\n' "$mode" "$hash" "$local_rel"
+                        elif [ -d "$path" ]; then
+                            printf 'D %s\n' "$local_rel"
+                        else
+                            printf 'O %s\n' "$local_rel"
+                        fi
+                    done
+            }
+        ) >"$out" 2>"$out.err"
+    }
+
+    assert_state_matches() {
+        local label="$1"
+        baseline_capture_state "$dir" "$tmp/state-$label.expected" || return 1
+        e2e_capture_state "$dir" "$tmp/state-$label.actual" || return 1
+        cmp -s "$tmp/state-$label.expected" "$tmp/state-$label.actual" || return 1
+        # Verify BSD find fallback and git for-each-ref grep fallback byte-for-byte.
+        E2E_FIND_HAS_PRINTF=0 E2E_GIT_FOR_EACH_REF_EXCLUDE=0 \
+            e2e_capture_state "$dir" "$tmp/state-$label.fallback" || return 1
+        cmp -s "$tmp/state-$label.expected" "$tmp/state-$label.fallback" || return 1
+    }
+
+    (
+        export E2E_GIT_BIN="${ORD_GIT:-git}"
+        export GIT_CONFIG_NOSYSTEM=1
+        export GIT_CONFIG_GLOBAL="$tmp/state-gitconfig"
+        : > "$GIT_CONFIG_GLOBAL"
+        cd "$dir" || exit 1
+        git init -q --template= -b main .
+        git config user.name 'Selftest'
+        git config user.email 'selftest@example.invalid'
+
+        # 1. Unborn HEAD (empty index and working tree, then with staged file)
+        assert_state_matches unborn-empty || exit 1
+
+        mkdir -p sub .ord
+        printf 'hello\n' > README.md
+        printf '#!/bin/sh\necho hi\n' > sub/run.sh
+        chmod +x sub/run.sh 2>/dev/null || true
+        printf 'spaced content\n' > 'sub/a b.txt'
+        printf 'ignored ord\n' > .ord/state
+        ln -s README.md link-to-readme 2>/dev/null || true
+        git add README.md sub/run.sh 'sub/a b.txt'
+        [ ! -L link-to-readme ] || git add link-to-readme
+        assert_state_matches unborn-staged || exit 1
+
+        # 2. Attached HEAD with refs/ord/* exclusion and staged index modifications
+        git commit -q -m 'initial'
+        git update-ref refs/ord/internal HEAD
+        git update-ref refs/heads/feature HEAD
+        printf 'staged update\n' >> README.md
+        git add README.md
+        printf 'untracked\n' > untracked.txt
+        assert_state_matches attached || exit 1
+        ! grep -q '^refs/ord/' "$tmp/state-attached.actual" || exit 1
+
+        # 3. Detached HEAD
+        git checkout -q --detach HEAD
+        assert_state_matches detached || exit 1
+        grep -q '^<detached-or-unborn>$' "$tmp/state-detached.actual" || exit 1
+    )
+}
+check 'e2e_capture_state matches baseline across HEAD states, refs/ord exclusion, and fallbacks' capture_state_parity
 
 file_state_ledger_parity() {
     local dir="$tmp/ledger-repo"
