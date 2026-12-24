@@ -272,22 +272,8 @@ cat "{caches_file.as_posix()}"
 
     def test_dry_run_makes_no_delete_calls_and_404_is_tolerated(self) -> None:
         caches = [
-            {
-                "id": 10,
-                "ref": "refs/heads/main",
-                "key": "rust-target-static-Linux-X64-tc1-lock1-2026-12-17",
-                "created_at": "2026-12-17T01:00:00Z",
-                "last_accessed_at": "2026-12-17T01:00:00Z",
-                "size_in_bytes": 50_000_000,
-            },
-            {
-                "id": 11,
-                "ref": "refs/heads/main",
-                "key": "rust-target-static-Linux-X64-tc1-lock1-2026-12-18",
-                "created_at": "2026-12-18T01:00:00Z",
-                "last_accessed_at": "2026-12-18T01:00:00Z",
-                "size_in_bytes": 50_000_000,
-            },
+            self._cache_entry(10, "refs/heads/main", "rust-target-static-Linux-X64-tc1-lock1-2026-12-17", "2026-12-17T01:00:00Z", "2026-12-17T01:00:00Z", 50_000_000),
+            self._cache_entry(11, "refs/heads/main", "rust-target-static-Linux-X64-tc1-lock1-2026-12-18", "2026-12-18T01:00:00Z", "2026-12-18T01:00:00Z", 50_000_000),
         ]
 
         env, deleted_log = self.make_gh_stub(caches, not_found_ids={10})
@@ -305,46 +291,11 @@ cat "{caches_file.as_posix()}"
 
     def test_keep_two_retains_two_newest_content_hashed_entries_per_lane(self) -> None:
         caches = [
-            {
-                "id": 501,
-                "ref": "refs/heads/main",
-                "key": "rust-target-build-Linux-X64-tc1-lock1-srchash1",
-                "created_at": "2026-12-18T01:00:00Z",
-                "last_accessed_at": "2026-12-18T01:00:00Z",
-                "size_in_bytes": 140_000_000,
-            },
-            {
-                "id": 502,
-                "ref": "refs/heads/main",
-                "key": "rust-target-build-Linux-X64-tc1-lock1-srchash2",
-                "created_at": "2026-12-18T02:00:00Z",
-                "last_accessed_at": "2026-12-18T02:00:00Z",
-                "size_in_bytes": 140_000_000,
-            },
-            {
-                "id": 503,
-                "ref": "refs/heads/main",
-                "key": "rust-target-build-Linux-X64-tc1-lock1-srchash3",
-                "created_at": "2026-12-18T03:00:00Z",
-                "last_accessed_at": "2026-12-18T03:00:00Z",
-                "size_in_bytes": 140_000_000,
-            },
-            {
-                "id": 601,
-                "ref": "refs/heads/main",
-                "key": "rust-target-NoDefaultTests-Windows-X64-tc1-lock1-srchash1",
-                "created_at": "2026-12-18T01:00:00Z",
-                "last_accessed_at": "2026-12-18T01:00:00Z",
-                "size_in_bytes": 120_000_000,
-            },
-            {
-                "id": 602,
-                "ref": "refs/heads/main",
-                "key": "rust-target-NoDefaultTests-Windows-X64-tc1-lock1-srchash2",
-                "created_at": "2026-12-18T02:00:00Z",
-                "last_accessed_at": "2026-12-18T02:00:00Z",
-                "size_in_bytes": 120_000_000,
-            },
+            self._cache_entry(501, "refs/heads/main", "rust-target-build-Linux-X64-tc1-lock1-srchash1", "2026-12-18T01:00:00Z", "2026-12-18T01:00:00Z", 140_000_000),
+            self._cache_entry(502, "refs/heads/main", "rust-target-build-Linux-X64-tc1-lock1-srchash2", "2026-12-18T02:00:00Z", "2026-12-18T02:00:00Z", 140_000_000),
+            self._cache_entry(503, "refs/heads/main", "rust-target-build-Linux-X64-tc1-lock1-srchash3", "2026-12-18T03:00:00Z", "2026-12-18T03:00:00Z", 140_000_000),
+            self._cache_entry(601, "refs/heads/main", "rust-target-NoDefaultTests-Windows-X64-tc1-lock1-srchash1", "2026-12-18T01:00:00Z", "2026-12-18T01:00:00Z", 120_000_000),
+            self._cache_entry(602, "refs/heads/main", "rust-target-NoDefaultTests-Windows-X64-tc1-lock1-srchash2", "2026-12-18T02:00:00Z", "2026-12-18T02:00:00Z", 120_000_000),
         ]
 
         env, deleted_log = self.make_gh_stub(caches)
@@ -990,6 +941,41 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
         deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
         self.assertEqual(set(deleted_ids), {"7001", "7002", "7011", "7021", "7031", "7201"})
+
+    def test_classify_and_prune_cargo_deny_advisory_db_caches(self) -> None:
+        mod = _load_prune_gha_module()
+        for key, expected_group in (
+            ("cargo-deny-advisory-db-Linux-X64-2026-12-22", "cargo-deny-advisory-db-Linux-X64"),
+            ("cargo-deny-advisory-db-Windows-X64-2026-12-23", "cargo-deny-advisory-db-Windows-X64"),
+        ):
+            self.assertEqual(mod.classify_cache_key(key), ("cargo-deny-advisory-db", expected_group))
+        for unmanaged in ("cargo-deny-advisory-db-Linux-X64", "cargo-deny-Linux-X64-0.22.3", "cargo-deny-Windows-X64-0.22.3"):
+            self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
+        self.assertIn("cargo-deny-advisory-db", mod.FAMILY_ORDER)
+
+        caches = [
+            # Linux daily advisory-db caches -> keep newest (8003), delete 8001 and 8002
+            self._cache_entry(8001, "refs/heads/main", "cargo-deny-advisory-db-Linux-X64-2026-12-21", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 22_000_000),
+            self._cache_entry(8002, "refs/heads/main", "cargo-deny-advisory-db-Linux-X64-2026-12-22", "2026-12-22T01:00:00Z", "2026-12-22T01:00:00Z", 22_000_000),
+            self._cache_entry(8003, "refs/heads/main", "cargo-deny-advisory-db-Linux-X64-2026-12-23", "2026-12-23T01:00:00Z", "2026-12-23T01:00:00Z", 22_000_000),
+            # Windows daily advisory-db caches -> keep newest (8012), delete 8011
+            self._cache_entry(8011, "refs/heads/main", "cargo-deny-advisory-db-Windows-X64-2026-12-22", "2026-12-22T01:00:00Z", "2026-12-22T01:00:00Z", 22_000_000),
+            self._cache_entry(8012, "refs/heads/main", "cargo-deny-advisory-db-Windows-X64-2026-12-23", "2026-12-23T01:00:00Z", "2026-12-23T01:00:00Z", 22_000_000),
+            # Pinned cargo-deny binary caches on main -> NEVER deleted (even if old)
+            self._cache_entry(8101, "refs/heads/main", "cargo-deny-Linux-X64-0.22.3", "2026-11-20T01:00:00Z", "2026-11-20T01:00:00Z", 15_000_000),
+            self._cache_entry(8102, "refs/heads/main", "cargo-deny-Windows-X64-0.22.3", "2026-11-20T01:00:00Z", "2026-11-20T01:00:00Z", 15_000_000),
+        ]
+        plan = mod.plan_cache_pruning(caches, target_ref="refs/heads/main", keep=1, now=mod.parse_iso_timestamp("2026-12-23T12:00:00Z"))
+        self.assertEqual([entry["id"] for entry in plan.kept], [8003, 8012])
+        self.assertEqual({action.entry["id"] for action in plan.to_delete}, {8001, 8002, 8011})
+        self.assertTrue(all(action.family == "cargo-deny-advisory-db" for action in plan.to_delete))
+
+        env, deleted_log = self.make_gh_stub(caches)
+        live = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", "2026-12-23T12:00:00Z")
+        self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
+        self.assertIn("family=cargo-deny-advisory-db: keeping 2 (", live.stdout)
+        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(set(deleted_ids), {"8001", "8002", "8011"})
 
 
 if __name__ == "__main__":

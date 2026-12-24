@@ -29,6 +29,7 @@ use crate::commands::merge::{self, MergeArgs};
 use crate::commands::op::{self, OpCommand};
 use crate::commands::proof_show::{self, ProofCommand};
 use crate::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
+use crate::commands::range_diff::{self, RangeDiffArgs};
 use crate::commands::rebase::{self, RebaseArgs};
 use crate::commands::redo::{self, RedoArgs};
 use crate::commands::rehearse::{self, RehearseCommand};
@@ -48,7 +49,8 @@ use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice};
 use crate::CliError;
 
-#[derive(Debug, Args)]
+/// Global options accepted before or after any `ord` subcommand.
+#[derive(Debug, Default, PartialEq, Eq, Args)]
 struct GlobalArgs {
     /// Run as if ord was started in <PATH> instead of the current directory.
     /// May be repeated; each path is resolved relative to the previous one.
@@ -112,6 +114,9 @@ enum Command {
     Diff(DiffArgs),
     /// Show revision metadata, signer provenance, and diff output.
     Show(ShowArgs),
+    /// Compare two revision ranges or a revision against its predecessor using Change_IDs.
+    #[command(name = "range-diff")]
+    RangeDiff(RangeDiffArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
@@ -288,6 +293,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Status(a) => status::status(a, &ctx),
         Command::Diff(a) => diff::diff(a, &ctx),
         Command::Show(a) => show::show(a, &ctx),
+        Command::RangeDiff(a) => range_diff::range_diff(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
@@ -327,6 +333,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Status(args) if args.json => Some("status"),
         Command::Diff(args) if args.json => Some("diff"),
         Command::Show(args) if args.json => Some("show"),
+        Command::RangeDiff(args) if args.json => Some("range-diff"),
         Command::Evolog(args) if args.json => Some("evolog"),
         Command::Op(command) => match command {
             OpCommand::Log(args) if args.json => Some("op log"),
@@ -429,6 +436,21 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 idx = idx.saturating_add(1);
                 continue;
             }
+        }
+        if text == "--no-pager" {
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        if text == "--color" || text == "--time" {
+            if raw_args.get(idx.saturating_add(1)).is_some() {
+                idx = idx.saturating_add(2);
+                continue;
+            }
+            return Ok(raw_args);
+        }
+        if text.starts_with("--color=") || text.starts_with("--time=") {
+            idx = idx.saturating_add(1);
+            continue;
         }
         if text.starts_with('-') {
             return Ok(raw_args);

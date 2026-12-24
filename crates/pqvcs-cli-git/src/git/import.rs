@@ -1973,23 +1973,6 @@ pub fn import_with_summary(
     )?))
 }
 
-/// Imports Git-side changes using the command's signer, populating `ctx` with
-/// any `Mapping`, `Git`, `GitConfig`, and `GitState` read during the import.
-pub fn import_with_context(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    ctx: &mut crate::bridge_context::BridgeContext,
-) -> Result<ImportSummary, CliError> {
-    import_with_context_and_policy(
-        repo,
-        idx,
-        signer,
-        ctx,
-        GitUnavailablePolicy::WarnAndContinue,
-    )
-}
-
 /// Imports Git-side changes using the command's signer and the requested
 /// unavailability policy, populating `ctx` with any cached Git state.
 pub fn import_with_context_and_policy(
