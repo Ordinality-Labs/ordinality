@@ -12,11 +12,13 @@ mod dispatch;
 #[cfg(test)]
 mod tests;
 
+use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
+use crate::commands::describe::{self, DescribeArgs};
 use crate::commands::diff::{self, DiffArgs};
 use crate::commands::doctor::{self, DoctorArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
@@ -40,6 +42,8 @@ use crate::commands::resolve::{self, ResolveArgs};
 use crate::commands::restore::{self, RestoreArgs};
 use crate::commands::save::{self, SaveArgs};
 use crate::commands::show::{self, ShowArgs};
+use crate::commands::split::{self, SplitArgs};
+use crate::commands::squash::{self, SquashArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
@@ -128,6 +132,14 @@ enum Command {
     RangeDiff(RangeDiffArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
+    /// Update the description of a revision.
+    Describe(DescribeArgs),
+    /// Fold changes from one revision into another.
+    Squash(SquashArgs),
+    /// Partition a revision into two sequential revisions by path.
+    Split(SplitArgs),
+    /// Remove revisions from the active history and reparent their children.
+    Abandon(AbandonArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
     Rebase(RebaseArgs),
     /// Merge two or more revisions into a multi-parent change.
@@ -322,6 +334,10 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Show(a) => show::show(a, &ctx),
         Command::RangeDiff(a) => range_diff::range_diff(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
+        Command::Describe(a) => describe::describe(a, &ctx),
+        Command::Squash(a) => squash::squash(a, &ctx),
+        Command::Split(a) => split::split(a, &ctx),
+        Command::Abandon(a) => abandon::abandon(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
