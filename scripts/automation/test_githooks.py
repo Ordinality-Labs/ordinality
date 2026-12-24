@@ -826,9 +826,7 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
         ok_stubs = (
             ("test_required_checks.py", "RequiredChecksStub"),
             ("test_workflow_concurrency.py", "WorkflowConcurrencyStub"),
-            ("test_ci_scope.py", "CiScopeStub"),
-            ("test_gha_sccache_and_scoped_caches.py", "GhaSccacheStub"),
-            ("test_repro_paths.py", "ReproPathsStub"),
+            ("test_ci_scope_workflows.py", "CiScopeStub"),
         )
         for filename, cls_name in ok_stubs:
             write_text(
@@ -886,8 +884,8 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
         assert_targeted(wf_ref, 2, check_no_m8=True)
 
         # Multi-ref push accumulates paths across pushed refs and runs all owning modules.
-        scope_sha = commit_branch("scope-branch", "scripts/ci-scope-graph.py", "GRAPH = True\n", "update ci-scope-graph")
-        assert_targeted(f"{wf_ref}refs/heads/scope-branch {scope_sha} refs/heads/scope-branch {stubs_sha}\n", 5)
+        scope_sha = commit_branch("scope-branch", ".github/codeql/codeql-config.yml", "name: test-codeql\n", "update codeql-config")
+        assert_targeted(f"{wf_ref}refs/heads/scope-branch {scope_sha} refs/heads/scope-branch {stubs_sha}\n", 3)
 
         # Unmapped automation file, ORD_FULL_PREPUSH=1, and empty stdin fail open to the full suite.
         unknown_sha = commit_branch("unknown-branch", "scripts/automation/unknown_helper.py", "VALUE = 1\n", "add unknown automation helper")
@@ -2186,7 +2184,7 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
         ("scripts/check_fmt.py",),
         ("scripts/naming-guard.py",),
         ("scripts/check-no-path-attrs.py",),
-        ("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100"),
+        ("scripts/check-file-size-ratchet.py", "--check-slack"),
         ("scripts/check-wildcard-reexports.py",),
         ("scripts/check-cli-mldsa-cfg.py",),
     }
