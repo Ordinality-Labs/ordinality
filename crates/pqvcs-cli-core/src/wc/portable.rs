@@ -639,10 +639,10 @@ pub fn portability_warnings_for_added<'a, V>(
     for &path in &added {
         for (parent, name, _) in components(path) {
             touched_parents.insert(parent);
-            if checked_names.insert(name) {
-                if let Some(problem) = windows_name_problem(name) {
-                    bad_names.insert(name, problem);
-                }
+            if checked_names.insert(name)
+                && let Some(problem) = windows_name_problem(name)
+            {
+                bad_names.insert(name, problem);
             }
         }
     }
