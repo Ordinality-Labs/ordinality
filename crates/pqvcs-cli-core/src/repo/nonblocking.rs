@@ -78,11 +78,11 @@ impl Repo {
                             continue;
                         }
                         check_owner(&dir, &dir_subject)?;
-                        return Err(CliError::io(config_path, e));
+                        return Err(CliError::io(&config_path, e));
                     }
                     Err(e) => {
                         check_owner(&dir, &dir_subject)?;
-                        return Err(CliError::io(config_path, e));
+                        return Err(CliError::io(&config_path, e));
                     }
                 };
             check_owner(&dir, &dir_subject)?;
@@ -97,11 +97,11 @@ impl Repo {
                     match lock_file.try_lock_shared() {
                         Ok(()) => (Some(lock_file), LockProbeStatus::Available),
                         Err(TryLockError::WouldBlock) => (None, LockProbeStatus::WriterActive),
-                        Err(TryLockError::Error(e)) => return Err(CliError::io(lock_path, e)),
+                        Err(TryLockError::Error(e)) => return Err(CliError::io(&lock_path, e)),
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => (None, LockProbeStatus::Missing),
-                Err(e) => return Err(CliError::io(lock_path, e)),
+                Err(e) => return Err(CliError::io(&lock_path, e)),
             };
             let repo = Self {
                 root: root.to_path_buf(),
