@@ -370,3 +370,85 @@ fn help_describes_network_commands_and_current_flag_contracts() {
         );
     }
 }
+
+#[test]
+fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
+    let ord = OrdHarness::new("help-hidden-preview");
+
+    let top_help = ord.run(["--help"]);
+    assert_eq!(top_help.status.code(), Some(0));
+    let top_text = String::from_utf8_lossy(&top_help.stdout);
+
+    // Extract the `Commands:` block from `ord --help` and verify it lists only
+    // the 28 visible local-ready commands (plus clap's `help` subcommand),
+    // omitting `hosted` and `rehearse`.
+    let commands_section = top_text
+        .split("Commands:\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\nOptions:\n").next())
+        .unwrap_or_else(|| panic!("missing Commands: section in `ord --help`:\n{top_text}"));
+
+    let listed_commands: Vec<&str> = commands_section
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.strip_prefix("  ")?;
+            let name = trimmed.split_whitespace().next()?;
+            if name.starts_with('-') || name == "help" {
+                return None;
+            }
+            Some(name)
+        })
+        .collect();
+
+    assert_eq!(
+        listed_commands.len(),
+        28,
+        "expected 28 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
+    );
+    assert!(
+        !listed_commands.contains(&"hosted"),
+        "expected `hosted` to be hidden from default Commands: list:\n{commands_section}"
+    );
+    assert!(
+        !listed_commands.contains(&"rehearse"),
+        "expected `rehearse` to be hidden from default Commands: list:\n{commands_section}"
+    );
+    for expected in ["diff", "redo", "apply", "gc", "provenance"] {
+        assert!(
+            listed_commands.contains(&expected),
+            "expected `{expected}` in `ord --help` Commands: list:\n{commands_section}"
+        );
+    }
+
+    // Explicit hidden-command notice points opted-in users to the preview commands.
+    assert!(
+        top_text.contains("Experimental preview commands"),
+        "expected experimental preview notice in `ord --help`:\n{top_text}"
+    );
+    assert!(
+        top_text.contains("ord hosted --help") && top_text.contains("ord rehearse --help"),
+        "expected opt-in help pointers in `ord --help`:\n{top_text}"
+    );
+
+    // Hidden preview commands remain fully invocable.
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0));
+
+    let hosted_status = ord.run(["hosted", "status"]);
+    assert_eq!(
+        hosted_status.status.code(),
+        Some(0),
+        "ord hosted status failed: {}",
+        String::from_utf8_lossy(&hosted_status.stderr)
+    );
+
+    let rehearse_help = ord.run(["rehearse", "--help"]);
+    assert_eq!(rehearse_help.status.code(), Some(0));
+    let rehearse_inventory = ord.run(["rehearse", "inventory"]);
+    assert_eq!(
+        rehearse_inventory.status.code(),
+        Some(0),
+        "ord rehearse inventory failed: {}",
+        String::from_utf8_lossy(&rehearse_inventory.stderr)
+    );
+}

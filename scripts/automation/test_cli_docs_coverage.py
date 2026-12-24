@@ -27,10 +27,30 @@ class CliDocsCoverageTests(unittest.TestCase):
     def test_repo_passes_with_full_coverage(self) -> None:
         cli_commands, documented, errors = self.mod.check_coverage()
         self.assertEqual(errors, [], f"unexpected coverage errors: {errors}")
-        self.assertGreaterEqual(len(cli_commands), 21)
+        self.assertEqual(len(cli_commands), 30)
         self.assertIn("tag", cli_commands)
         for cmd in cli_commands:
             self.assertIn(cmd, documented)
+
+        visible_surface, hidden_commands = self.mod.extract_visible_cli_surface(
+            self.mod.CLI_MAIN.read_text(encoding="utf-8"),
+            commands_dir=self.mod.CLI_COMMANDS_DIR,
+        )
+        self.assertEqual(len(visible_surface), 28)
+        self.assertEqual(hidden_commands, {"hosted", "rehearse"})
+        self.assertNotIn("hosted", visible_surface)
+        self.assertNotIn("rehearse", visible_surface)
+        for cmd in ("diff", "redo", "apply", "gc", "provenance"):
+            self.assertIn(cmd, visible_surface)
+        self.assertEqual(
+            visible_surface["agent"], ["list", "show", "diff", "policy", "close"]
+        )
+        self.assertEqual(
+            visible_surface["git"], ["colocate", "sync", "fetch", "push", "mapping"]
+        )
+        self.assertEqual(
+            visible_surface["file"], ["annotate", "show", "list", "search"]
+        )
 
     def test_fails_when_documented_heading_removed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -46,7 +66,16 @@ class CliDocsCoverageTests(unittest.TestCase):
                 encoding="utf-8",
             )
             readme = tmp_root / "README.md"
-            readme.write_text("- [Guide](guide.md)\n", encoding="utf-8")
+            readme.write_text(
+                "## Command reference\n\n"
+                "The `ord` CLI ships 2 local commands.\n\n"
+                "| Command | Description |\n"
+                "| --- | --- |\n"
+                "| `ord init` | Init. |\n"
+                "| `ord status` | Status. |\n\n"
+                "## Docs\n\n- [Guide](guide.md)\n",
+                encoding="utf-8",
+            )
 
             _, _, errors = self.mod.check_coverage(
                 main_rs=main_rs,
@@ -73,7 +102,16 @@ class CliDocsCoverageTests(unittest.TestCase):
             guide = tmp_root / "guide.md"
             guide.write_text("# Guide\n\n### `ord init`\n", encoding="utf-8")
             readme = tmp_root / "README.md"
-            readme.write_text("- [Guide](guide.md)\n", encoding="utf-8")
+            readme.write_text(
+                "## Command reference\n\n"
+                "The `ord` CLI ships 2 local commands.\n\n"
+                "| Command | Description |\n"
+                "| --- | --- |\n"
+                "| `ord init` | Init. |\n"
+                "| `ord future-feature` | Future. |\n\n"
+                "## Docs\n\n- [Guide](guide.md)\n",
+                encoding="utf-8",
+            )
 
             _, _, errors = self.mod.check_coverage(
                 main_rs=main_rs,
@@ -92,7 +130,14 @@ class CliDocsCoverageTests(unittest.TestCase):
             guide = tmp_root / "guide.md"
             guide.write_text("# Guide\n\n### `ord init`\n", encoding="utf-8")
             readme = tmp_root / "README.md"
-            readme.write_text("# Readme without link\n", encoding="utf-8")
+            readme.write_text(
+                "## Command reference\n\n"
+                "The `ord` CLI ships 1 local commands.\n\n"
+                "| Command | Description |\n"
+                "| --- | --- |\n"
+                "| `ord init` | Init. |\n",
+                encoding="utf-8",
+            )
 
             _, _, errors = self.mod.check_coverage(
                 main_rs=main_rs,
@@ -103,6 +148,132 @@ class CliDocsCoverageTests(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertIn("guide.md", errors[0])
             self.assertIn("README.md", errors[0])
+
+    def test_fails_when_readme_omits_visible_command_or_has_stale_count(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text(
+                "enum Command {\n    Init,\n    Diff,\n}\n",
+                encoding="utf-8",
+            )
+            guide = tmp_root / "guide.md"
+            guide.write_text(
+                "# Guide\n\n### `ord init`\n\n### `ord diff`\n",
+                encoding="utf-8",
+            )
+            readme = tmp_root / "README.md"
+            readme.write_text(
+                "## Command reference\n\n"
+                "The `ord` CLI ships 1 local commands.\n\n"
+                "| Command | Description |\n"
+                "| --- | --- |\n"
+                "| `ord init` | Init. |\n\n"
+                "## Docs\n\n- [Guide](guide.md)\n",
+                encoding="utf-8",
+            )
+
+            _, _, errors = self.mod.check_coverage(
+                main_rs=main_rs,
+                guides=(guide,),
+                readme=readme,
+                root=tmp_root,
+            )
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("states 1 local commands" in e for e in errors))
+            self.assertTrue(any("ord diff" in e and "missing" in e for e in errors))
+
+    def test_fails_when_readme_lists_hidden_or_removed_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text(
+                "enum Command {\n"
+                "    Init,\n"
+                "    #[command(subcommand, hide = true)]\n"
+                "    Hosted(Box<HostedCommand>),\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            guide = tmp_root / "guide.md"
+            guide.write_text(
+                "# Guide\n\n### `ord init`\n\n### `ord hosted`\n",
+                encoding="utf-8",
+            )
+            readme = tmp_root / "README.md"
+            readme.write_text(
+                "## Command reference\n\n"
+                "The `ord` CLI ships 1 local commands.\n\n"
+                "| Command | Description |\n"
+                "| --- | --- |\n"
+                "| `ord init` | Init. |\n"
+                "| `ord hosted` | Hidden preview. |\n"
+                "| `ord legacy` | Removed command. |\n\n"
+                "## Docs\n\n- [Guide](guide.md)\n",
+                encoding="utf-8",
+            )
+
+            _, _, errors = self.mod.check_coverage(
+                main_rs=main_rs,
+                guides=(guide,),
+                readme=readme,
+                root=tmp_root,
+            )
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("Hidden preview command `ord hosted`" in e for e in errors))
+            self.assertTrue(any("removed or unknown command `ord legacy`" in e for e in errors))
+
+    def test_fails_when_readme_subcommands_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text(
+                "enum Command {\n"
+                "    #[command(subcommand)]\n"
+                "    Git(GitCommand),\n"
+                "    Agent(AgentArgs),\n"
+                "}\n"
+                "enum GitCommand {\n"
+                "    Sync,\n"
+                "    Fetch(FetchArgs),\n"
+                "}\n"
+                "struct AgentArgs {\n"
+                "    #[command(subcommand)]\n"
+                "    pub subcommand: Option<AgentCommand>,\n"
+                "}\n"
+                "enum AgentCommand {\n"
+                "    List,\n"
+                "    Diff,\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            guide = tmp_root / "guide.md"
+            guide.write_text(
+                "# Guide\n\n### `ord git`\n\n### `ord agent`\n",
+                encoding="utf-8",
+            )
+            readme = tmp_root / "README.md"
+            readme.write_text(
+                "## Command reference\n\n"
+                "The `ord` CLI ships 2 local commands.\n\n"
+                "| Command | Description |\n"
+                "| --- | --- |\n"
+                "| `ord git` | Git bridge (`sync`, `bogus`). |\n"
+                "| `ord agent` | Agent runs (`list`). |\n\n"
+                "## Docs\n\n- [Guide](guide.md)\n",
+                encoding="utf-8",
+            )
+
+            _, _, errors = self.mod.check_coverage(
+                main_rs=main_rs,
+                guides=(guide,),
+                readme=readme,
+                root=tmp_root,
+            )
+            self.assertEqual(len(errors), 3)
+            self.assertTrue(any("ord git fetch" in e and "missing" in e for e in errors))
+            self.assertTrue(any("ord git bogus" in e and "unknown" in e for e in errors))
+            self.assertTrue(any("ord agent diff" in e and "missing" in e for e in errors))
 
 
 if __name__ == "__main__":

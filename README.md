@@ -97,9 +97,8 @@ replace Git, your forge, or your artifact-signing pipeline.
 
 ## Command reference
 
-The `ord` CLI ships 24 local commands covering everyday version control,
-history editing, agent attribution, portable proofs, offline hosted controls,
-and Git colocation.
+The `ord` CLI ships 28 local commands covering everyday version control,
+history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
 
@@ -107,11 +106,15 @@ and Git colocation.
 | --- | --- |
 | `ord init` | Create an Ordinality repository in the current or target directory (colocated with Git by default, or standalone with `--no-git`). |
 | `ord status` | Show what changed in the working copy. |
+| `ord diff` | Show line-level changes in the working copy or between revisions. |
 | `ord save` | Describe the current change and start a new one. |
 | `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
 | `ord restore` | Take files back from another revision. |
+| `ord apply` | Apply unified diff patches to the working copy. |
 | `ord undo` | Take back the last operation—or an entire agent run via `ord undo --run <prefix>`—files included. |
-| `ord config` | Inspect or update repository configuration. |
+| `ord redo` | Redo the last undone operation, files included. |
+| `ord gc` | Pack loose objects into compressed packfiles and clean up stale files. |
+| `ord config` | Inspect or update repository configuration and preferences (`list`, `get`, `set`, `unset`, `path`). |
 | `ord version` | Identify this Ordinality binary (supports `--json`). |
 
 ### History editing and conflict resolution
@@ -127,10 +130,10 @@ and Git colocation.
 
 | Command | Description |
 | --- | --- |
-| `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect recorded runs (`list`, `show`). |
-| `ord proof` | Create, warrant, inspect, or offline-verify portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
-| `ord hosted` | Manage strictly local, offline hosted-enrollment state, publisher trust, and policy/sync controls (never contacts a server). |
+| `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect and manage recorded runs (`list`, `show`, `diff`, `policy`, `close`). |
+| `ord proof` | Create, warrant, verify, protect, or inspect portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
+| `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
 | `ord who` | Show this computer's device key, or who changed a path. |
 | `ord key` | Export, list, label, and manage local trust for signer keys (`export`, `list`, `label`, `trust`, `untrust`). |
 
@@ -141,9 +144,12 @@ and Git colocation.
 | `ord log` | List revisions or signed operations. |
 | `ord evolog` | Trace how a change evolved across rewrites (`save`, `restore`, `rebase`). |
 | `ord op` | Inspect signed operations and compare repository views between operations (`log`, `show`, `diff`). |
-| `ord file` | Inspect files at any revision without modifying the working copy (`list`, `search`, `annotate`). |
+| `ord file` | Inspect files at any revision without modifying the working copy (`annotate`, `show`, `list`, `search`). |
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
-| `ord git` | Set up or sync a colocated Git repository (`colocate`, `sync`, `mapping`, and drift handling). |
+| `ord git` | Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository (`colocate`, `sync`, `fetch`, `push`, `mapping`). |
+
+> **Experimental preview commands (hidden from default `ord --help`):**
+> `ord hosted` (strictly local, offline enrollment pins, signed policies, and sync gates; never contacts a remote server) and `ord rehearse` (read-only candidate integration rehearsal; unstable command name pending product decision D5) remain available for opted-in evaluation and qualification. Run `ord hosted --help` or `ord rehearse --help` to inspect their subcommands.
 
 ## Important limitations
 

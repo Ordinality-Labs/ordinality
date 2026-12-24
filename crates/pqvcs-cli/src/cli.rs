@@ -92,7 +92,12 @@ struct GlobalArgs {
 /// `ord rehearse --github`. Every change is recorded as a signed operation,
 /// and `ord undo` takes it back.
 #[derive(Debug, Parser)]
-#[command(name = "ord", version = version::CLAP_VERSION, arg_required_else_help = true)]
+#[command(
+    name = "ord",
+    version = version::CLAP_VERSION,
+    arg_required_else_help = true,
+    after_help = "Experimental preview commands (hidden from the default list):\n  Run `ord hosted --help` (local-only offline pins/policies; no remote server) or `ord rehearse --help` (unstable candidate rehearsal preview) to opt in."
+)]
 struct Cli {
     #[command(flatten)]
     global: GlobalArgs,
@@ -154,7 +159,7 @@ enum Command {
     /// Manage local-only enrollment pins, signed policies, and sync gates (no remote server).
     ///
     /// These subcommands manage local pins and policy state and never contact a remote host.
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
@@ -171,7 +176,7 @@ enum Command {
     #[command(subcommand)]
     Key(KeyCommand),
     /// Rehearse integrating several candidates without changing anything.
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Rehearse(RehearseCommand),
 }
 
