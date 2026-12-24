@@ -5,6 +5,7 @@
 use crate::common::monitor_f3::{
     bootstrap, key, native_digest, observation, paths, F3Fixture, DOMAIN,
 };
+use pqvcs_server_foundation::rec_codec::TypedId;
 use pqvcs_server_hosted::monitor_f3::{F3AlertStatus, IndependentMonitorF3, MonitorF3Error};
 use pqvcs_server_sim::SimFs;
 
@@ -75,7 +76,7 @@ fn sv02_expected_verified_key_creates_no_alert_and_wrong_evidence_id_is_refused(
     assert!(monitor.active_alerts().is_empty());
 
     let mut wrong_subject = input.clone();
-    wrong_subject.subject = crate::common::monitor_f3::id(0x99);
+    wrong_subject.subject = TypedId::sha384_filled(0x99);
     assert!(matches!(
         monitor.observe_key_use(&wrong_subject, &native_digest),
         Err(MonitorF3Error::Malformed("subject"))
