@@ -5,10 +5,12 @@ pub mod agent;
 pub mod apply;
 pub mod config;
 pub mod diff;
+pub(crate) mod difftool;
 pub(crate) mod dry_run;
 pub mod duplicate;
 pub(crate) mod editor;
 pub mod evolog;
+pub(crate) mod ext_tool;
 pub mod file;
 pub(crate) mod file_diff;
 pub(crate) mod file_search;
@@ -29,6 +31,7 @@ pub(crate) mod proof_output;
 pub mod proof_protect;
 pub mod proof_show;
 pub mod proof_verify;
+pub(crate) mod proof_verify_decode;
 pub mod provenance;
 pub mod rebase;
 pub mod redo;
@@ -36,6 +39,7 @@ pub mod rehearse;
 pub mod resolve;
 pub mod restore;
 pub mod save;
+pub mod show;
 pub mod status;
 pub mod tag;
 pub(crate) use crate::tree_path;
@@ -272,7 +276,7 @@ fn prepare_before_snapshot_with_policy(
         cached_state = None;
     }
     let mut ctx = BridgeContext::default();
-    let colocated = ctx.probe_mut().is_colocated(repo);
+    let colocated = ctx.is_colocated(repo);
     if colocated {
         let ops_before = idx.ops().len();
         match resume_policy {
@@ -303,7 +307,6 @@ fn prepare_before_snapshot_with_policy(
             crate::git::sync::import_before_snapshot_with_context(repo, idx, signer, &mut ctx)?;
         if idx.ops().len() != ops_before || !summary.is_empty() {
             ctx.invalidate_wc_state();
-            ctx.invalidate_probe();
         }
         summary
     } else {
@@ -422,7 +425,7 @@ fn export_needed(
     mut ctx: Option<&mut BridgeContext>,
 ) -> Result<bool, CliError> {
     let has_pending = match ctx.as_deref_mut() {
-        Some(ctx) => ctx.probe_mut().has_pending_export(repo),
+        Some(ctx) => ctx.export_pending(repo),
         None => crate::git::sync::has_pending_export(repo),
     };
     if mapping.sync_point().is_none() || has_pending {
@@ -469,7 +472,7 @@ pub(crate) fn finish_with_context(
     mut ctx: Option<&mut BridgeContext>,
 ) -> Result<(), CliError> {
     let colocated = match ctx.as_deref_mut() {
-        Some(ctx) => ctx.probe_mut().is_colocated(repo),
+        Some(ctx) => ctx.is_colocated(repo),
         None => has_colocated_git(repo),
     };
     if !colocated {
@@ -481,6 +484,9 @@ pub(crate) fn finish_with_context(
         None => mapping::load(repo, idx)?,
     };
     if export_needed(repo, idx, &mapping, ctx.as_deref_mut())? {
+        if let Some(ctx) = ctx.as_deref_mut() {
+            ctx.invalidate_export_pending();
+        }
         let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
         crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
         if let Some(ctx) = ctx {
@@ -511,7 +517,7 @@ pub(crate) fn finish_sync_with_context(
     mut ctx: Option<&mut BridgeContext>,
 ) -> Result<ExportSummary, CliError> {
     let colocated = match ctx.as_deref_mut() {
-        Some(ctx) => ctx.probe_mut().is_colocated(repo),
+        Some(ctx) => ctx.is_colocated(repo),
         None => has_colocated_git(repo),
     };
     if !colocated {
@@ -522,6 +528,9 @@ pub(crate) fn finish_sync_with_context(
         Some(mapping) => mapping,
         None => mapping::load(repo, idx)?,
     };
+    if let Some(ctx) = ctx.as_deref_mut() {
+        ctx.invalidate_export_pending();
+    }
     let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
     let summary = crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
     if let Some(ctx) = ctx {

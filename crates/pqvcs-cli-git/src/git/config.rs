@@ -81,6 +81,12 @@ pub struct GitConfig {
     /// Configured `filter.<name>.clean`, `filter.<name>.smudge`, and
     /// `filter.<name>.process` commands, keyed by the exact config key.
     pub filters: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Configured `lfs.storage` directory, if set.
+    pub lfs_storage: Option<PathBuf>,
+    /// Configured `core.hooksPath` from Git config files (excluding internal
+    /// `-c` overrides). `None` means unset; `Some(empty)` means explicitly
+    /// disabled.
+    pub hooks_path: Option<PathBuf>,
 }
 
 /// Result of finding Git and reading its effective configuration in one
@@ -111,31 +117,25 @@ fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGi
             "repository root unavailable",
         )));
     };
+    let cache_path = repo.dir().join("git").join("config-cache");
+    if let Some((git, config)) = validate_warm_cache(&root, &cache_path, true)? {
+        return Ok(FoundGitConfig::Ready(git, Box::new(config)));
+    }
     let Some(exe) = super::binary::selected_executable() else {
         return Ok(FoundGitConfig::Unavailable(Unavailable("git not found")));
     };
-    let cache_path = repo.dir().join("git").join("config-cache");
     let binary = if write_cache_on_miss {
         Some(stat_key(&exe).map_err(|e| io_err(&exe, e))?)
     } else {
         stat_key(&exe).ok()
     };
-    if let (Some(cache), Some(binary)) = (read_cache(&cache_path), binary.as_ref()) {
-        if cache_key_matches(&cache, binary) {
-            if let Some(git) = Git::from_cached_version(root.clone(), exe.clone(), cache.version) {
-                super::colocate::validate_git_dir(git.git_dir())?;
-                super::colocate::validate_supported_layout(&cache.config)?;
-                return Ok(FoundGitConfig::Ready(git, Box::new(cache.config)));
-            }
-        }
-    }
     let git = match Git::find_without_config_cache(root, exe) {
         Ok(git) => git,
         Err(unavailable) => return Ok(FoundGitConfig::Unavailable(unavailable)),
     };
     super::colocate::validate_git_dir(git.git_dir())?;
     let config = match binary {
-        Some(binary) if write_cache_on_miss => read_fresh(&git, repo, &cache_path, binary)?,
+        Some(binary) if write_cache_on_miss => read_fresh(&git, repo, &cache_path, binary, true)?,
         _ => read_uncached(&git)?,
     };
     Ok(FoundGitConfig::Ready(git, Box::new(config)))
@@ -143,6 +143,21 @@ fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGi
 
 /// Reads the effective Git configuration for the repository.
 pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
+    read_with_discovery(git, repo, true)
+}
+
+/// Reads the effective Git configuration immediately after `ord` created a
+/// fresh local `.git` directory with `git init`, skipping the redundant
+/// `git rev-parse --absolute-git-dir` ownership discovery probe.
+pub(crate) fn read_after_init(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
+    read_with_discovery(git, repo, false)
+}
+
+fn read_with_discovery(
+    git: &Git,
+    repo: &Repo,
+    check_discovery: bool,
+) -> Result<GitConfig, CliError> {
     super::colocate::validate_git_dir(git.git_dir())?;
     let cache_path = repo.dir().join("git").join("config-cache");
     let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
@@ -152,7 +167,7 @@ pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
             return Ok(cache.config);
         }
     }
-    read_fresh(git, repo, &cache_path, binary)
+    read_fresh(git, repo, &cache_path, binary, check_discovery)
 }
 
 /// Reads Git configuration directly from `git` and updates `config-cache`.
@@ -161,8 +176,9 @@ fn read_fresh(
     repo: &Repo,
     cache_path: &Path,
     binary: FileKey,
+    check_discovery: bool,
 ) -> Result<GitConfig, CliError> {
-    let probed = probe_uncached_with_binary(git, repo.root(), binary)?;
+    let probed = probe_uncached_with_binary(git, repo.root(), binary, check_discovery)?;
     write_cache(cache_path, &probed.cache)?;
     Ok(probed.cache.config)
 }
@@ -191,20 +207,23 @@ impl ProbedConfig {
 /// `.ord/git/config-cache`, returning the full cache payload for later reuse.
 pub(crate) fn probe_uncached(git: &Git, root: &Path) -> Result<ProbedConfig, CliError> {
     let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
-    probe_uncached_with_binary(git, root, binary)
+    probe_uncached_with_binary(git, root, binary, true)
 }
 
 fn probe_uncached_with_binary(
     git: &Git,
     root: &Path,
     binary: FileKey,
+    check_discovery: bool,
 ) -> Result<ProbedConfig, CliError> {
     // Refuse non-regular or oversized `.git/config` before invoking Git, which
     // would otherwise block indefinitely on a FIFO or read unbounded config.
     check_repo_config_regular(git.git_dir(), super::colocate::is_colocated_at(root))?;
     // A fresh reading first lets Git discover the repository itself, so its
     // ownership check can refuse a repository owned by someone else.
-    git.check_discovery()?;
+    if check_discovery {
+        git.check_discovery()?;
+    }
     let version = git.version();
     let output = git.run(
         &[
@@ -217,7 +236,7 @@ fn probe_uncached_with_binary(
     )?;
     let entries = parse_config_output(&output)?;
     let files = config_files(&entries, root)?;
-    let candidates = config_candidates(git.exe());
+    let candidates = config_candidates(git.exe(), &files);
     let config = effective_config(&entries)?;
     super::colocate::validate_supported_layout(&config)?;
     Ok(ProbedConfig {
@@ -230,6 +249,10 @@ fn probe_uncached_with_binary(
             xdg_config_home: env_bytes("XDG_CONFIG_HOME"),
             git_config_nosystem: env_bytes("GIT_CONFIG_NOSYSTEM"),
             userprofile: env_bytes("USERPROFILE"),
+            ord_git: env_bytes("ORD_GIT"),
+            path: env_bytes("PATH"),
+            pathext: env_bytes("PATHEXT"),
+            msystem: env_bytes("MSYSTEM"),
             config,
         },
     })
@@ -253,42 +276,46 @@ pub(crate) fn cached_version(root: &Path, exe: &Path) -> Option<(u32, u32, u32)>
     cache_key_matches(&cache, &binary).then_some(cache.version)
 }
 
-/// A validated `.ord/git/config-cache` reading together with the cached Git
-/// executable and version when `selected_executable()` matched the cache's
-/// binary path, so callers can construct [`Git`] without re-reading the cache.
-#[derive(Debug, Clone)]
-pub(crate) struct ValidatedConfigCache {
-    pub(crate) config: GitConfig,
-    pub(crate) git_version: Option<(PathBuf, (u32, u32, u32))>,
-}
-
-/// Reads a still-valid cached configuration without starting Git. The cache
-/// ties its version to the Git binary's file key, so an unchanged binary and
-/// unchanged configuration inputs make the cached version the binary's
-/// version. Returns `Ok(None)` when anything does not match; the caller can
-/// then use [`read`] for a fresh reading. Fails closed if `.git` is invalid or
-/// the cached configuration describes an unsupported layout.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn read_cache_valid(repo: &Repo) -> Result<Option<GitConfig>, CliError> {
+/// Reads a still-valid cached Git handle and configuration without starting
+/// Git or scanning `$PATH`. The cache ties its version and executable path to
+/// the recorded executable-selection environment and binary file key, so an
+/// unchanged environment, binary, and configuration inputs validate both the
+/// binary and its configuration in one pass. Returns `Ok(None)` when anything
+/// does not match; the caller can then fall back to [`find_and_read`] or
+/// [`read`]. Fails closed if `.git` is invalid or the cached configuration
+/// describes an unsupported layout.
+#[cfg(test)]
+pub(crate) fn read_cache_valid(repo: &Repo) -> Result<Option<(Git, GitConfig)>, CliError> {
     super::colocate::validate_dot_git(repo.root())?;
-    Ok(read_cache_valid_validated(repo)?.map(|cached| cached.config))
+    read_cache_valid_after_dot_git_check(repo)
 }
 
-/// Like [`read_cache_valid`], assuming the caller has already validated
-/// `<repo.root()>/.git`, and also returning the cached `(exe, version)` pair
-/// when `selected_executable()` matches the cache's binary path.
-pub(crate) fn read_cache_valid_validated(
+/// Like [`read_cache_valid`], for callers that already validated `.git` via
+/// [`crate::BridgeContext`].
+pub(crate) fn read_cache_valid_after_dot_git_check(
     repo: &Repo,
-) -> Result<Option<ValidatedConfigCache>, CliError> {
-    let cache_path = repo.dir().join("git").join("config-cache");
-    let Some(cache) = read_cache(&cache_path) else {
+) -> Result<Option<(Git, GitConfig)>, CliError> {
+    let Ok(root) = std::path::absolute(repo.root()) else {
         return Ok(None);
     };
-    let selected = super::binary::selected_executable();
-    if let Some(selected) = selected.as_ref() {
-        if *selected != cache.binary.path {
-            return Ok(None);
-        }
+    let cache_path = repo.dir().join("git").join("config-cache");
+    validate_warm_cache(&root, &cache_path, false)
+}
+
+/// Validates a warm `config-cache` directly against `cache.binary.path` and
+/// the recorded executable-selection environment without calling
+/// `binary::selected_executable()`. On a hit, seeds both `VERIFIED_VERSIONS`
+/// and `SELECTED_EXECUTABLES` and returns `(Git, GitConfig)`.
+fn validate_warm_cache(
+    root: &Path,
+    cache_path: &Path,
+    check_git_dir: bool,
+) -> Result<Option<(Git, GitConfig)>, CliError> {
+    let Some(cache) = read_cache(cache_path) else {
+        return Ok(None);
+    };
+    if !executable_env_matches(&cache) {
+        return Ok(None);
     }
     let Ok(binary) = stat_key(&cache.binary.path) else {
         return Ok(None);
@@ -296,17 +323,61 @@ pub(crate) fn read_cache_valid_validated(
     if !cache_key_matches(&cache, &binary) {
         return Ok(None);
     }
+    let Some(git) =
+        Git::from_cached_version(root.to_path_buf(), cache.binary.path.clone(), cache.version)
+    else {
+        return Ok(None);
+    };
+    super::binary::cache_selected_executable(cache.binary.path);
+    if check_git_dir {
+        super::colocate::validate_git_dir(git.git_dir())?;
+    }
     super::colocate::validate_supported_layout(&cache.config)?;
-    let git_version = selected.map(|exe| (exe, cache.version));
-    Ok(Some(ValidatedConfigCache {
-        config: cache.config,
-        git_version,
-    }))
+    Ok(Some((git, cache.config)))
 }
 
-/// Whether the non-version parts of a cache key still match the filesystem
-/// and the environment that chooses Git's configuration files.
-fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
+/// Reads the last cached [`GitConfig`] when Git is currently unavailable
+/// (e.g. `ORD_GIT` points to a missing binary or `git` is not on `PATH`),
+/// provided the previously recorded binary and configuration inputs still
+/// match. This lets working-copy snapshots preserve settings such as
+/// `core.symlinks = false` instead of reinterpreting Git symlink placeholders
+/// as plain files while Git is temporarily unavailable.
+pub(crate) fn read_cached_config_when_git_unavailable(
+    repo: &Repo,
+) -> Result<Option<GitConfig>, CliError> {
+    let cache_path = repo.dir().join("git").join("config-cache");
+    let Some(cache) = read_cache(&cache_path) else {
+        return Ok(None);
+    };
+    let Ok(binary) = stat_key(&cache.binary.path) else {
+        return Ok(None);
+    };
+    if !config_inputs_match(&cache, &binary) {
+        return Ok(None);
+    }
+    super::colocate::validate_supported_layout(&cache.config)?;
+    Ok(Some(cache.config))
+}
+
+/// Whether the environment variables that select the Git executable still
+/// match the values recorded in `cache`.
+fn executable_env_matches(cache: &Cache) -> bool {
+    cache.ord_git == env_bytes("ORD_GIT")
+        && cache.path == env_bytes("PATH")
+        && cache.pathext == env_bytes("PATHEXT")
+        && cache.msystem == env_bytes("MSYSTEM")
+}
+
+/// Whether the recorded binary, configuration files/candidates, and
+/// configuration-selection environment variables still match `cache`.
+fn config_inputs_match(cache: &Cache, binary: &FileKey) -> bool {
+    let environment_matches = cache.home == env_bytes("HOME")
+        && cache.xdg_config_home == env_bytes("XDG_CONFIG_HOME")
+        && cache.git_config_nosystem == env_bytes("GIT_CONFIG_NOSYSTEM")
+        && cache.userprofile == env_bytes("USERPROFILE");
+    if !environment_matches || cache.binary != *binary {
+        return false;
+    }
     let files_match = cache
         .files
         .iter()
@@ -315,11 +386,13 @@ fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
         .candidates
         .iter()
         .all(|expected| stat_key(&expected.path).ok() == expected.key);
-    let environment_matches = cache.home == env_bytes("HOME")
-        && cache.xdg_config_home == env_bytes("XDG_CONFIG_HOME")
-        && cache.git_config_nosystem == env_bytes("GIT_CONFIG_NOSYSTEM")
-        && cache.userprofile == env_bytes("USERPROFILE");
-    cache.binary == *binary && files_match && candidates_match && environment_matches
+    files_match && candidates_match
+}
+
+/// Whether the non-version parts of a cache key still match the filesystem
+/// and the environment that chooses Git's executable and configuration files.
+fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
+    executable_env_matches(cache) && config_inputs_match(cache, binary)
 }
 
 /// Reads the effective Git configuration without a Repository or its cache,
@@ -383,6 +456,10 @@ struct Cache {
     xdg_config_home: Option<Vec<u8>>,
     git_config_nosystem: Option<Vec<u8>>,
     userprofile: Option<Vec<u8>>,
+    ord_git: Option<Vec<u8>>,
+    path: Option<Vec<u8>>,
+    pathext: Option<Vec<u8>>,
+    msystem: Option<Vec<u8>>,
     config: GitConfig,
 }
 
@@ -447,6 +524,8 @@ fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
         worktree: None,
         bare: false,
         filters: BTreeMap::new(),
+        lfs_storage: None,
+        hooks_path: None,
     };
     for entry in entries {
         if is_filter_command_key(&entry.key) {
@@ -493,6 +572,14 @@ fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
             config.worktree = Some(entry.value.clone());
         } else if key == b"core.bare" {
             config.bare = parse_entry_bool(entry)?;
+        } else if key == b"lfs.storage" {
+            config.lfs_storage = optional_config_path(entry)?;
+        } else if key == b"core.hookspath" && entry.origin != b"command line:" {
+            config.hooks_path = if entry.value.is_empty() {
+                Some(PathBuf::new())
+            } else {
+                Some(expand_tilde_path(&entry.value)?)
+            };
         }
     }
     Ok(config)
@@ -527,7 +614,7 @@ fn config_files(entries: &[ConfigEntry], root: &Path) -> Result<Vec<FileKey>, Cl
 /// its stat key or an absent marker. `--show-origin` names only files that
 /// supplied an entry, so a file missing or empty at the reading is invisible
 /// there; keying the candidates makes one appearing later a cache mismatch.
-fn config_candidates(exe: &Path) -> Vec<CandidateFile> {
+fn config_candidates(exe: &Path, existing_files: &[FileKey]) -> Vec<CandidateFile> {
     let mut raw: Vec<PathBuf> = Vec::new();
     if let Some(home) = home_dir() {
         raw.push(home.join(".gitconfig"));
@@ -540,7 +627,9 @@ fn config_candidates(exe: &Path) -> Vec<CandidateFile> {
     }
     let mut candidates = Vec::new();
     for path in raw {
-        if candidates.iter().any(|c: &CandidateFile| c.path == path) {
+        if existing_files.iter().any(|f| f.path == path)
+            || candidates.iter().any(|c: &CandidateFile| c.path == path)
+        {
             continue;
         }
         let key = stat_key(&path).ok();
@@ -796,7 +885,7 @@ fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 /// is printable ASCII even when a path or identity is not.
 fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "3");
+    line(&mut out, "format", "4");
     line(
         &mut out,
         "version",
@@ -870,6 +959,16 @@ fn render_cache(cache: &Cache) -> String {
         &render_option_bytes(&cache.config.worktree),
     );
     line(&mut out, "bare", bool_text(cache.config.bare));
+    line(
+        &mut out,
+        "lfs_storage",
+        &render_option_path(&cache.config.lfs_storage),
+    );
+    line(
+        &mut out,
+        "hooks_path",
+        &render_option_path(&cache.config.hooks_path),
+    );
     for (key, command) in &cache.config.filters {
         line(
             &mut out,
@@ -893,6 +992,10 @@ fn render_cache(cache: &Cache) -> String {
         "userprofile",
         &render_option_bytes(&cache.userprofile),
     );
+    line(&mut out, "ord_git", &render_option_bytes(&cache.ord_git));
+    line(&mut out, "path", &render_option_bytes(&cache.path));
+    line(&mut out, "pathext", &render_option_bytes(&cache.pathext));
+    line(&mut out, "msystem", &render_option_bytes(&cache.msystem));
     for file in &cache.files {
         line(&mut out, "file", &render_file_key(file));
     }
@@ -978,10 +1081,16 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut sparse_checkout = None;
     let mut worktree = None;
     let mut bare = None;
+    let mut lfs_storage = None;
+    let mut hooks_path = None;
     let mut home = None;
     let mut xdg_config_home = None;
     let mut git_config_nosystem = None;
     let mut userprofile = None;
+    let mut ord_git = None;
+    let mut path = None;
+    let mut pathext = None;
+    let mut msystem = None;
     let mut files = Vec::new();
     let mut candidates = Vec::new();
     let mut filters = BTreeMap::new();
@@ -989,7 +1098,7 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     for text_line in body.split('\n') {
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "3")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "4")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "autocrlf" => set_once(&mut autocrlf, parse_cache_autocrlf(value)?)?,
@@ -1006,12 +1115,18 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             "sparse_checkout" => set_once(&mut sparse_checkout, parse_cache_bool(value)?)?,
             "worktree" => set_once(&mut worktree, parse_option_bytes(value)?)?,
             "bare" => set_once(&mut bare, parse_cache_bool(value)?)?,
+            "lfs_storage" => set_once(&mut lfs_storage, parse_option_path(value)?)?,
+            "hooks_path" => set_once(&mut hooks_path, parse_option_path(value)?)?,
             "home" => set_once(&mut home, parse_option_bytes(value)?)?,
             "xdg_config_home" => set_once(&mut xdg_config_home, parse_option_bytes(value)?)?,
             "git_config_nosystem" => {
                 set_once(&mut git_config_nosystem, parse_option_bytes(value)?)?
             }
             "userprofile" => set_once(&mut userprofile, parse_option_bytes(value)?)?,
+            "ord_git" => set_once(&mut ord_git, parse_option_bytes(value)?)?,
+            "path" => set_once(&mut path, parse_option_bytes(value)?)?,
+            "pathext" => set_once(&mut pathext, parse_option_bytes(value)?)?,
+            "msystem" => set_once(&mut msystem, parse_option_bytes(value)?)?,
             "file" => files.push(parse_file_key(value)?),
             "candidate" => candidates.push(parse_candidate(value)?),
             "filter" => {
@@ -1033,6 +1148,10 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
         xdg_config_home: xdg_config_home?,
         git_config_nosystem: git_config_nosystem?,
         userprofile: userprofile?,
+        ord_git: ord_git?,
+        path: path?,
+        pathext: pathext?,
+        msystem: msystem?,
         config: GitConfig {
             autocrlf: autocrlf?,
             eol: eol?,
@@ -1049,6 +1168,8 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             worktree: worktree?,
             bare: bare?,
             filters,
+            lfs_storage: lfs_storage?,
+            hooks_path: hooks_path?,
         },
     })
 }

@@ -102,19 +102,20 @@ pub fn load(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
     load_inner(repo, idx, repo.lock_mode() == LockMode::Write, None)
 }
 
-/// Like [`load`], reusing a previously probed `.ord/git/config` when available.
-pub fn load_with_bridge_config(
-    repo: &Repo,
-    idx: &OpIndex,
-    bridge: Option<colocate::BridgeConfig>,
-) -> Result<Mapping, CliError> {
-    load_inner(repo, idx, repo.lock_mode() == LockMode::Write, Some(bridge))
-}
-
 /// Loads the mapping without ever writing or creating cache files under
 /// `.ord/git/`. Reads a valid on-disk cache if one is already present.
 pub fn load_read_only(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
     load_inner(repo, idx, false, None)
+}
+
+/// Like [`load`], reusing a pre-read `.ord/git/config` [`ObjectFormat`] when
+/// the caller already loaded [`BridgeConfig`](colocate::BridgeConfig).
+pub(crate) fn load_with_format(
+    repo: &Repo,
+    idx: &OpIndex,
+    config_format: Option<ObjectFormat>,
+) -> Result<Mapping, CliError> {
+    load_inner(repo, idx, true, Some(config_format))
 }
 
 /// Loads and validates the first `count` Git sync operations from `idx`.
@@ -189,15 +190,15 @@ fn load_inner(
     repo: &Repo,
     idx: &OpIndex,
     allow_write: bool,
-    cached_bridge: Option<Option<colocate::BridgeConfig>>,
+    known_config_format: Option<Option<ObjectFormat>>,
 ) -> Result<Mapping, CliError> {
     let entries = idx.git_sync_entries();
     let Some((_, last_sync_id)) = entries.last() else {
         return Ok(Mapping::empty());
     };
     let can_write = allow_write && repo.lock_mode() == LockMode::Write;
-    let config_format = match cached_bridge {
-        Some(bridge) => bridge.map(|b| b.object_format),
+    let config_format = match known_config_format {
+        Some(fmt) => fmt,
         None => colocate::read_config(repo)?.map(|bridge| bridge.object_format),
     };
 

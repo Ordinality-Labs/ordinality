@@ -11,18 +11,7 @@ pub(super) enum FastFilesRead {
 
 pub(super) fn fast_files_state_with_mapping(
     repo: &Repo,
-    format: pqvcs_kernel::git::ObjectFormat,
-    mapping: Option<&Mapping>,
-) -> FastFilesRead {
-    let Ok(git_dir) = crate::git::colocate::validate_dot_git(repo.root()) else {
-        return FastFilesRead::Skipped;
-    };
-    fast_files_state_with_validated_git_dir(repo, git_dir, format, mapping)
-}
-
-pub(super) fn fast_files_state_with_validated_git_dir(
-    repo: &Repo,
-    git_dir: std::path::PathBuf,
+    git_dir: &std::path::Path,
     format: pqvcs_kernel::git::ObjectFormat,
     mapping: Option<&Mapping>,
 ) -> FastFilesRead {
@@ -39,9 +28,12 @@ pub(super) fn fast_files_state_with_validated_git_dir(
     {
         return FastFilesRead::Skipped;
     }
-    match refs::read_files_state_fast(&git_dir, format, repo.config().case_insensitive, mapping) {
+    match refs::read_files_state_fast(git_dir, format, repo.config().case_insensitive, mapping) {
         Ok(Some(state)) => FastFilesRead::State(state),
-        Ok(None) => FastFilesRead::Fallback { git_dir, format },
+        Ok(None) => FastFilesRead::Fallback {
+            git_dir: git_dir.to_path_buf(),
+            format,
+        },
         Err(_) => FastFilesRead::Skipped,
     }
 }

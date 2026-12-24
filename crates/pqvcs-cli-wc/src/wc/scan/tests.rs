@@ -604,3 +604,28 @@ fn symlink_fast_path_respects_racy_margin_and_non_symlink_records() {
         (EntryKind::Symlink, b"real_target".to_vec())
     );
 }
+
+#[test]
+fn scan_honors_pre_resolved_excludes_file_from_git_wc_rules() {
+    let mut f = setup();
+    let custom_ignore = f.repo.dir().join("custom-global-ignore");
+    fs::write(&custom_ignore, b"*.secret\n").unwrap();
+    write(&f, "keep.txt", b"visible");
+    write(&f, "hidden.secret", b"ignored");
+
+    // Non-colocated repo: git_excludes() would return None, so ignoring
+    // `hidden.secret` proves scan.rs used GitWcRules.excludes directly.
+    let rules = GitWcRules {
+        excludes: Some(vec![(ExcludeSource::ExcludesFile, custom_ignore)]),
+        ..GitWcRules::default()
+    };
+    let (report, _) =
+        snapshot_with_rules(&f.repo, &mut f.idx, &f.device, &[], &[], rules, None).unwrap();
+    assert!(report.op.is_some());
+    let entries = tree(&f);
+    assert!(entries.contains_key("keep.txt"));
+    assert!(
+        !entries.contains_key("hidden.secret"),
+        "scan should honor ExcludeSource::ExcludesFile passed via GitWcRules"
+    );
+}

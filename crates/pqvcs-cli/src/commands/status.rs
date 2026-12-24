@@ -25,9 +25,7 @@ use crate::git::binary::Git;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
-#[cfg(test)]
-use crate::git::MAX_EXPORT_MARKER_BYTES;
-use crate::git::{index, lfs, submodule};
+use crate::git::{index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
 use crate::helpers::{load_view, write_warning};
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
@@ -321,8 +319,13 @@ fn collect_status(
             path: state.path,
         })
         .collect();
-    let lfs_missing = if matches!(git, Some(GitObservation::Active { .. })) {
-        lfs::missing_objects(repo.store(), &repo.root().join(".git"), &current_entries)?
+    let lfs_missing = if let Some(GitObservation::Active { config, .. }) = &git {
+        let storage_dir = lfs::storage_dir(
+            &repo.root().join(".git"),
+            repo.root(),
+            config.lfs_storage.as_deref(),
+        );
+        lfs::missing_objects_in(repo.store(), &storage_dir, &current_entries)?
             .into_iter()
             .map(|item| LfsMissingItem {
                 oid_prefix: prefix(&item.pointer.oid, 12).to_owned(),
@@ -447,10 +450,10 @@ fn observe_git(
     idx: &OpIndex,
     bridge: &mut BridgeContext,
 ) -> Result<Option<GitObservation>, CliError> {
-    if !bridge.probe_mut().is_colocated(repo) {
+    if !bridge.is_colocated(repo) {
         return Ok(None);
     }
-    bridge.probe_mut().validate_dot_git(repo)?;
+    let dot_git = bridge.validated_dot_git(repo)?;
     let (git, config) = match (bridge.take_git(), bridge.take_config()) {
         (Some(git), Some(config)) => (git, config),
         (Some(git), None) => match config::read(&git, repo) {
@@ -486,8 +489,7 @@ fn observe_git(
         Some(state) => state.clone(),
         None => {
             if bridge.mapping(idx).is_none() {
-                let bridge_cfg = bridge.probe_mut().bridge_config(repo)?;
-                let loaded = crate::git::mapping::load_with_bridge_config(repo, idx, bridge_cfg)?;
+                let loaded = crate::git::mapping::load(repo, idx)?;
                 bridge.set_mapping(idx, loaded);
             }
             let mapping = bridge.mapping(idx);
@@ -498,23 +500,33 @@ fn observe_git(
     };
     let upstream = observe_upstream(&git, &state);
     let operation = index::in_progress(git.git_dir())?;
-    let loaded_marked;
-    let bridge_marked = match bridge.bridge_marked() {
-        Some(marked) => marked,
-        None => {
-            loaded_marked = index::bridge_marked(repo)?;
-            &loaded_marked
+    let sparse_file = bridge.sparse_checkout_exists(&dot_git);
+    let sparse = if !config.sparse_checkout && !sparse_file {
+        Vec::new()
+    } else {
+        let loaded_marked;
+        let bridge_marked = match bridge.bridge_marked() {
+            Some(marked) => marked,
+            None => {
+                loaded_marked = index::bridge_marked(repo)?;
+                &loaded_marked
+            }
+        };
+        let mut sparse: Vec<Vec<u8>> = index::sparse_paths(&git, &config)?
+            .into_iter()
+            .filter(|path| !bridge_marked.contains(path))
+            .collect();
+        sparse.sort();
+        if bridge.bridge_marked().is_none() {
+            bridge.set_bridge_marked(bridge_marked.clone());
         }
+        sparse
     };
-    let mut sparse: Vec<Vec<u8>> = index::sparse_paths(&git, &config)?
-        .into_iter()
-        .filter(|path| !bridge_marked.contains(path))
-        .collect();
-    sparse.sort();
-    if bridge.bridge_marked().is_none() {
-        bridge.set_bridge_marked(bridge_marked.clone());
-    }
-    let pending_index = bridge.probe_mut().pending_index_update(repo)?;
+    let pending_index = if bridge.export_pending(repo) {
+        pending_index_update(repo)?
+    } else {
+        false
+    };
     bridge.set_git(git);
     bridge.set_config(config.clone());
     Ok(Some(GitObservation::Active {
@@ -618,9 +630,22 @@ fn observe_upstream(git: &Git, state: &GitState) -> Option<UpstreamStatus> {
     })
 }
 
-#[cfg(test)]
+/// Whether `.ord/git/export-pending` records a pending Git index update.
 fn pending_index_update(repo: &Repo) -> Result<bool, CliError> {
-    crate::bridge_context::ColocatedProbe::default().pending_index_update(repo)
+    let path = repo.dir().join("git").join("export-pending");
+    match read_bounded(&path, MAX_EXPORT_MARKER_BYTES) {
+        Ok(BoundedFile::Bytes(bytes)) => Ok(bytes
+            .split(|byte| *byte == b'\n')
+            .any(|line| line == b"index = pending")),
+        Ok(BoundedFile::NotFound) => Ok(false),
+        Ok(BoundedFile::NotRegular) => Err(CliError::GitData(
+            ".ord/git/export-pending is not a regular file",
+        )),
+        Ok(BoundedFile::TooLarge) => Err(CliError::GitData(
+            ".ord/git/export-pending exceeds size limit",
+        )),
+        Err(source) => Err(CliError::Io { path, source }),
+    }
 }
 
 /// Writes the `git:` section. Every byte string Git supplied is escaped.
