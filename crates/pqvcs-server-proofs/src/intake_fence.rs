@@ -677,10 +677,41 @@ impl DenyPackage {
         })
     }
 
+    #[cfg(test)]
     fn encode_into(&self, out: &mut Vec<u8>) -> Result<(), RecordError> {
         put_u64(out, self.role);
         write_k(out, &self.signer)?;
         put_b(out, &self.algorithm)?;
+        put_b(out, &self.signature)
+    }
+
+    fn encoded_len(&self) -> usize {
+        add(
+            MIN_DENY_PACKAGE_BYTES,
+            add(self.algorithm.len(), self.signature.len()),
+        )
+    }
+
+    fn encode_validated_into(&self, out: &mut Vec<u8>) -> Result<(), RecordError> {
+        let role_at = out.len();
+        if !((1..=9).contains(&self.role) || self.role == 11) {
+            return Err(invalid(end_u(role_at)));
+        }
+        put_u64(out, self.role);
+        write_k(out, &self.signer)?;
+        let algorithm_start = content_after_prefix(out.len());
+        if self.algorithm.is_empty() {
+            return Err(invalid(algorithm_start));
+        }
+        put_b(out, &self.algorithm)?;
+        let signature_prefix = out.len();
+        let signature_start = content_after_prefix(signature_prefix);
+        if self.signature.len() > MAX_SIGNATURE_BYTES {
+            return Err(malformed(signature_prefix));
+        }
+        if self.signature.is_empty() {
+            return Err(invalid(signature_start));
+        }
         put_b(out, &self.signature)
     }
 }
@@ -785,6 +816,7 @@ impl DenyEntry {
         })
     }
 
+    #[cfg(test)]
     fn build(&self) -> Result<Vec<u8>, RecordError> {
         let mut out = Vec::new();
         write_d(&mut out, &self.domain)?;
@@ -806,10 +838,114 @@ impl DenyEntry {
         Ok(out)
     }
 
+    fn encoded_len(&self) -> usize {
+        // 4 * D (80) + 5 * U (40) + 3 * B-prefix (12) + N(packages) (4) = 136
+        let mut total = add(
+            136,
+            add(
+                self.prev_hash.len(),
+                add(self.old_root.len(), self.stop_payload.len()),
+            ),
+        );
+        for package in &self.packages {
+            total = add(total, package.encoded_len());
+        }
+        total
+    }
+
+    fn encode_into_inner(&self, out: &mut Vec<u8>) -> Result<(), RecordError> {
+        let total_len = self.encoded_len();
+        if total_len > MAX_RECORD_BYTES {
+            return Err(malformed(0));
+        }
+        out.reserve(total_len);
+        write_d(out, &self.domain)?;
+        put_u64(out, self.fence);
+
+        let prev_prefix = out.len();
+        let prev_start = content_after_prefix(prev_prefix);
+        if self.prev_hash.len() > MAX_DIGEST_WIDTH {
+            return Err(malformed(prev_prefix));
+        }
+        if self.fence == 0 {
+            if !self.prev_hash.is_empty() {
+                return Err(invalid(prev_start));
+            }
+        } else if !hash_width_ok(&self.prev_hash) {
+            return Err(invalid(prev_start));
+        }
+        put_b(out, &self.prev_hash)?;
+
+        put_u64(out, self.old_count);
+        put_u64(out, self.old_end);
+
+        let root_prefix = out.len();
+        let root_start = content_after_prefix(root_prefix);
+        if self.old_root.len() > MAX_DIGEST_WIDTH {
+            return Err(malformed(root_prefix));
+        }
+        if !hash_width_ok(&self.old_root) {
+            return Err(invalid(root_start));
+        }
+        put_b(out, &self.old_root)?;
+
+        write_d(out, &self.account)?;
+        write_d(out, &self.issuer)?;
+        write_d(out, &self.target)?;
+        put_u64(out, self.expected);
+
+        let installed_at = out.len();
+        if self.expected.checked_add(1) != Some(self.installed) {
+            return Err(invalid(end_u(installed_at)));
+        }
+        put_u64(out, self.installed);
+
+        let stop_prefix = out.len();
+        let stop_start = content_after_prefix(stop_prefix);
+        if self.stop_payload.len() > MAX_STOP_PAYLOAD_BYTES {
+            return Err(malformed(stop_prefix));
+        }
+        if self.stop_payload.is_empty() {
+            return Err(invalid(stop_start));
+        }
+        put_b(out, &self.stop_payload)?;
+
+        let count_at = out.len();
+        if self.packages.is_empty() {
+            return Err(invalid(count_at));
+        }
+        if self.packages.len() > MAX_DENY_PACKAGES {
+            return Err(malformed(count_at));
+        }
+        put_n(out, self.packages.len())?;
+
+        let mut previous: Option<&DenyPackage> = None;
+        for package in &self.packages {
+            let at = out.len();
+            package.encode_validated_into(out)?;
+            if previous.is_some_and(|prev| prev >= package) {
+                return Err(invalid(at));
+            }
+            previous = Some(package);
+        }
+        Ok(())
+    }
+
+    /// Encodes the canonical immutable entry bytes into `out`, clearing any
+    /// prior contents and refusing a value the decoder would reject.
+    pub fn encode_into(&self, out: &mut Vec<u8>) -> Result<(), RecordError> {
+        out.clear();
+        if let Err(err) = self.encode_into_inner(out) {
+            out.clear();
+            return Err(err);
+        }
+        Ok(())
+    }
+
     /// Encodes the canonical immutable entry bytes, refusing a value the decoder would reject.
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        let out = self.build()?;
-        Self::decode(&out)?;
+        let mut out = Vec::new();
+        self.encode_into(&mut out)?;
         Ok(out)
     }
 }

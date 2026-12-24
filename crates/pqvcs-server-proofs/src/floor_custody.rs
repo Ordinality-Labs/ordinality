@@ -312,20 +312,32 @@ fn native(hash: HashAlg) -> NativeHash {
     }
 }
 
-/// Native digest of the exact canonical deny-entry bytes.
-pub fn deny_entry_digest<D: NativeDigest + ?Sized>(
+/// Native digest of the exact canonical deny-entry bytes, reusing `buf` for encoding.
+pub fn deny_entry_digest_into<D: NativeDigest + ?Sized>(
     digester: &D,
     algorithm: HashAlg,
     entry: &DenyEntry,
+    buf: &mut Vec<u8>,
 ) -> Result<Vec<u8>, FloorCustodyError> {
+    entry.encode_into(buf)?;
     let digest = digester
-        .digest(algorithm.name(), &entry.encode()?)
+        .digest(algorithm.name(), buf)
         .ok_or(crate::intake_fence::VerifyError::HasherUnavailable)?;
     if digest.len() == algorithm.width() {
         Ok(digest)
     } else {
         Err(crate::intake_fence::VerifyError::HasherUnavailable.into())
     }
+}
+
+/// Native digest of the exact canonical deny-entry bytes.
+pub fn deny_entry_digest<D: NativeDigest + ?Sized>(
+    digester: &D,
+    algorithm: HashAlg,
+    entry: &DenyEntry,
+) -> Result<Vec<u8>, FloorCustodyError> {
+    let mut buf = Vec::new();
+    deny_entry_digest_into(digester, algorithm, entry, &mut buf)
 }
 
 fn tuple_shape(entry: &DenyEntry, quorum: &FloorQuorum) -> bool {
@@ -353,6 +365,7 @@ pub fn validate_exact_prefix<D: NativeDigest + ?Sized>(
         return Err(FloorCustodyError::IncompleteChain { fence: 0 });
     }
     let mut previous: Option<&DenyEntry> = None;
+    let mut encode_buf = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         let expected = u64::try_from(index).map_err(|_| FloorCustodyError::Internal)?;
         if entry.fence != expected || entry.domain != quorum.domain || !tuple_shape(entry, quorum) {
@@ -364,7 +377,9 @@ pub fn validate_exact_prefix<D: NativeDigest + ?Sized>(
             }
         } else {
             let previous = previous.ok_or(FloorCustodyError::Internal)?;
-            if entry.prev_hash != deny_entry_digest(digester, quorum.native_hash, previous)? {
+            if entry.prev_hash
+                != deny_entry_digest_into(digester, quorum.native_hash, previous, &mut encode_buf)?
+            {
                 return Err(FloorCustodyError::IncompleteChain { fence: expected });
             }
         }
