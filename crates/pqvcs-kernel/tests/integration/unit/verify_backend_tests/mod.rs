@@ -9,6 +9,7 @@ use pqvcs_kernel::record::{DelegationRecord, LocalOperationRecord, SignedRecord}
 use pqvcs_kernel::verify::*;
 use std::sync::Arc;
 
+mod parallel_tests;
 mod part1;
 mod part2;
 

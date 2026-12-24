@@ -92,7 +92,7 @@ fn gap_after_first_complete() -> (SimFs, Vec<u8>, Vec<u8>, PublicationCut) {
             .expect("deterministic second publication");
     };
     let runs = seed
-        .enumerate_crashes(operation)
+        .enumerate_distinct_crashes(operation)
         .expect("enumerate crashes");
     let anchor_path = paths().leaf_path(2).expect("anchor path");
     let dependent_path = paths().leaf_path(3).expect("dependent path");
@@ -312,9 +312,11 @@ fn at19_crash_matrix_preserves_old_clocks_until_whole_pair_is_durable() {
             .expect("deterministic second publication");
     };
     let runs = seed
-        .enumerate_crashes(operation)
+        .enumerate_distinct_crashes(operation)
         .expect("enumerate crashes");
-    assert!(runs.len() >= 20);
+    assert!(runs.len() >= 2);
+    let mut saw_published = false;
+    let mut saw_duplicate = false;
     for run in runs {
         let plan = run.plan();
         let mut crashed = run.into_fs();
@@ -334,8 +336,13 @@ fn at19_crash_matrix_preserves_old_clocks_until_whole_pair_is_durable() {
         }
         let outcome = publish_second(&mut crashed, &anchor, &dependent, &cut);
         match outcome {
-            PublicationOutcome::Published(report) => assert_eq!(report.head.tree_size, 4),
-            PublicationOutcome::Duplicate => {}
+            PublicationOutcome::Published(report) => {
+                saw_published = true;
+                assert_eq!(report.head.tree_size, 4);
+            }
+            PublicationOutcome::Duplicate => {
+                saw_duplicate = true;
+            }
         }
         let complete = {
             let mut publisher = publisher(&mut crashed);
@@ -349,6 +356,10 @@ fn at19_crash_matrix_preserves_old_clocks_until_whole_pair_is_durable() {
         assert_eq!(complete.clocks.heartbeat_serial, Some(2));
         assert_eq!(leaf_file_count(&crashed), 4, "duplicate leaf at {plan:?}");
     }
+    assert!(
+        saw_published && saw_duplicate,
+        "distinct crash matrix must cover both pre-commit and post-commit states"
+    );
 }
 
 #[test]
@@ -383,7 +394,7 @@ fn at19_reserved_idle_gap_does_not_advance_idle_or_coverage_clocks() {
             .expect("deterministic second idle publication");
     };
     let runs = seed
-        .enumerate_crashes(operation)
+        .enumerate_distinct_crashes(operation)
         .expect("enumerate crashes");
     let anchor_path = paths().leaf_path(2).expect("anchor path");
     let dependent_path = paths().leaf_path(3).expect("dependent path");
@@ -595,7 +606,7 @@ fn at18_ready_head_crash_is_exactly_resumable_and_not_double_advertised() {
             .expect("deterministic second publication");
     };
     let runs = seed
-        .enumerate_crashes(operation)
+        .enumerate_distinct_crashes(operation)
         .expect("enumerate crashes");
     let ready_run = runs
         .into_iter()

@@ -1,3 +1,4 @@
+use std::io;
 use std::sync::{mpsc, Arc};
 
 use super::*;
@@ -364,9 +365,8 @@ fn delegation_cache_populated_on_commit_and_not_on_failed_persist() {
         .unwrap()
         .contains_key(&d3_id));
     assert!(!concurrent
-        .lock_log()
+        .read_state()
         .unwrap()
-        .state
         .delegations
         .contains_key(&d3_id));
 }
@@ -739,9 +739,11 @@ fn close_batch_rejects_wrong_profile_without_locking_log() {
     let concurrent = ConcurrentActionLog::new(repo_log);
     let wrong_key = KeyPair::generate(Profile::Strict).unwrap();
 
-    // Even while `self.log` is held, profile validation fails immediately
-    // without blocking on `self.log` or `self.queue`.
-    let _log_guard = concurrent.log.lock().unwrap();
+    // Even while `self.state`, `self.storage`, and `self.clock` are held,
+    // profile validation fails immediately without blocking on any lock.
+    let _state_guard = concurrent.state.write().unwrap();
+    let _storage_guard = concurrent.storage.lock().unwrap();
+    let _clock_guard = concurrent.clock.lock().unwrap();
     match concurrent.close_batch(&wrong_key) {
         Err(KernelError::ProfileMismatch { expected, found }) => {
             assert_eq!(expected, Profile::Default);
@@ -819,7 +821,7 @@ fn leader_panic_during_commit_batch_wakes_all_waiters_with_poisoned() {
         }
 
         // Also queue an exclusive waiter so we verify it wakes with poisoned.
-        let ex_handle = scope.spawn(move || log.with_exclusive_log(|inner| Ok(inner.len())));
+        let ex_handle = scope.spawn(move || log.with_exclusive_log(|| log.len()));
         loop {
             let ex_len = log.queue.lock().unwrap().exclusive_waiters.len();
             if ex_len == 1 {
@@ -914,7 +916,7 @@ fn leader_panic_during_exclusive_log_wakes_all_waiters_with_poisoned() {
 
         let panicker = scope.spawn(move || {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = log.with_exclusive_log(|_inner| -> Result<(), KernelError> {
+                let _ = log.with_exclusive_log(|| -> Result<(), KernelError> {
                     let _ = entered_tx.send(());
                     let _ = panic_rx.recv();
                     panic!("simulated panic in with_exclusive_log");
@@ -933,7 +935,7 @@ fn leader_panic_during_exclusive_log_wakes_all_waiters_with_poisoned() {
             })
             .collect();
 
-        let ex2 = scope.spawn(move || log.with_exclusive_log(|inner| Ok(inner.len())));
+        let ex2 = scope.spawn(move || log.with_exclusive_log(|| log.len()));
 
         let start = std::time::Instant::now();
         loop {
@@ -980,3 +982,5 @@ fn leader_panic_during_exclusive_log_wakes_all_waiters_with_poisoned() {
         "expected lock_poisoned for exclusive waiter, got {queued_ex_result:?}"
     );
 }
+
+mod concurrency_tests;

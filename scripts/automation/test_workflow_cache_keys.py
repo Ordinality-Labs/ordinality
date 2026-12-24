@@ -293,7 +293,7 @@ def validate_cache_steps(rel_path: str, text: str) -> list[str]:
 
 
 def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
-    """Verify actions/cargo-registry-cache/action.yml and all 11 consumer call sites."""
+    """Verify actions/cargo-registry-cache/action.yml and all 10 consumer call sites."""
     action_path = ROOT / "actions" / "cargo-registry-cache" / "action.yml"
     action_text = action_path.read_text(encoding="utf-8")
 
@@ -329,7 +329,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 7,
+            ".github/workflows/check.yml": 6,
             ".github/workflows/repro.yml": 1,
             ".github/workflows/nightly.yml": 1,
             ".github/workflows/bencher.yml": 1,
@@ -338,12 +338,12 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     )
 
     check_text = texts_by_rel[".github/workflows/check.yml"]
-    save_producers = {"linux_static", "windows_static", "macos"}
+    save_producers = {"linux_static", "macos"}
     readonly_consumers = {
         "linux_build",
         "linux_secondary",
-        "windows_build",
-        "windows_secondary",
+        "linux_sign_action",
+        "linux_verify_proof_action",
     }
     for job_name in sorted(save_producers | readonly_consumers):
         with test_case.subTest(check_job=job_name):
@@ -421,11 +421,119 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertGreaterEqual(rust_cache_steps, 2, "expected Swatinem/rust-cache steps across repo")
         self.assertGreaterEqual(
             cargo_registry_cache_steps,
-            11,
+            8,
             "expected ./actions/cargo-registry-cache steps across repo",
         )
-        self.assertGreaterEqual(actions_cache_steps, 25, "expected actions/cache steps across repo")
+        self.assertGreaterEqual(actions_cache_steps, 30, "expected actions/cache steps across repo")
         self.assertEqual(all_violations, [], "\n".join(all_violations))
+
+    def test_windows_check_jobs_use_packed_cargo_registry_actions_cache(self) -> None:
+        check_path = ROOT / ".github" / "workflows" / "check.yml"
+        text = check_path.read_text(encoding="utf-8")
+
+        for job_name in ("windows_build", "windows_static", "windows_secondary"):
+            with self.subTest(job=job_name):
+                job_match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+                assert job_match is not None
+                job_body = job_match.group(1)
+                self.assertNotIn("Swatinem/rust-cache", job_body)
+                self.assertNotIn(CARGO_REGISTRY_CACHE_ACTION, job_body)
+                steps = extract_steps(job_body)
+                restore_steps = [
+                    s for s in steps if s.name == "Restore packed Cargo registry cache"
+                ]
+                self.assertEqual(len(restore_steps), 1, f"{job_name} missing packed registry restore step")
+                restore_step = restore_steps[0]
+                self.assertTrue(
+                    restore_step.uses_raw and restore_step.uses_raw.startswith("actions/cache/restore@"),
+                    f"{job_name} must use actions/cache/restore",
+                )
+                cache_path = restore_step.with_inputs.get("path", "")
+                self.assertIn("~/.cargo/registry/cache", cache_path)
+                self.assertIn("~/.cargo/registry/index", cache_path)
+                self.assertIn("~/.cargo/git/db", cache_path)
+                self.assertNotIn("~/.cargo/registry/src", cache_path)
+
+                save_steps = [
+                    s for s in steps if s.name == "Save packed Cargo registry cache"
+                ]
+                if job_name == "windows_static":
+                    self.assertEqual(len(save_steps), 1, "windows_static must save packed registry cache on main")
+                    save_path = save_steps[0].with_inputs.get("path", "")
+                    self.assertIn("~/.cargo/registry/cache", save_path)
+                    self.assertIn("~/.cargo/registry/index", save_path)
+                    self.assertIn("~/.cargo/git/db", save_path)
+                    self.assertNotIn("~/.cargo/registry/src", save_path)
+                else:
+                    self.assertEqual(save_steps, [], f"{job_name} must not save packed registry cache")
+
+    def test_secondary_and_windows_jobs_cache_nextest_precompute_list_and_gate_build_cache_save(
+        self,
+    ) -> None:
+        check_path = ROOT / ".github" / "workflows" / "check.yml"
+        workflow_text = check_path.read_text(encoding="utf-8")
+
+        def job_body(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            return match.group(1)
+
+        assert_secondary_jobs_restore_cargo_nextest_cache(self)
+
+        windows_static = job_body("windows_static")
+        cache_pos = windows_static.find("- name: Cache cargo-nextest")
+        check_pos = windows_static.find("- name: Check preinstalled cargo-nextest")
+        self.assertGreater(cache_pos, -1)
+        self.assertGreater(check_pos, cache_pos)
+        self.assertIn("path: ~/.cargo/bin/cargo-nextest*", windows_static)
+        self.assertIn(
+            "key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152",
+            windows_static,
+        )
+
+        windows_build = job_body("windows_build")
+        self.assertIn(
+            '-TestListJson "$env:RUNNER_TEMP\\windows-nextest-list.json"',
+            windows_build,
+        )
+        self.assertIn("${{ runner.temp }}/windows-nextest-list.json", windows_build)
+        self.assertIn("id: prune_target_cache", windows_build)
+        self.assertIn(
+            "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')",
+            windows_build,
+        )
+        self.assertIn(
+            "steps.prune_target_cache.outputs.should_save == 'true'",
+            windows_build,
+        )
+
+        windows_shard = job_body("windows_shard")
+        self.assertIn(
+            '-TestListJson "$env:RUNNER_TEMP\\windows-nextest-list.json"',
+            windows_shard,
+        )
+        self.assertIn(
+            '-JunitOutput "$env:RUNNER_TEMP\\windows-shard-${{ matrix.shard }}-junit.xml"',
+            windows_shard,
+        )
+        self.assertIn(
+            "name: windows-shard-junit-${{ matrix.shard }}",
+            windows_shard,
+        )
+        self.assertIn(
+            "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            windows_shard,
+        )
 
     def test_codeql_prunes_rust_target_cache_and_hashes_prune_script(self) -> None:
         codeql_path = ROOT / ".github" / "workflows" / "codeql.yml"
@@ -544,6 +652,84 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIn("save-if: false", joined)
         self.assertIn("must stay read-only", joined)
         self.assertIn(EXPECTED_ACTIONS_CACHE_SHA, joined)
+
+    def test_verify_proof_action_hashes_pqvcs_cli_closure_and_checks_local_stamp(self) -> None:
+        by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
+        action_path = by_rel["actions/verify-proof/action.yml"]
+        text = action_path.read_text(encoding="utf-8")
+        for crate_dir in (
+            "crates/pqvcs-cli",
+            "crates/pqvcs-cli-core",
+            "crates/pqvcs-cli-wc",
+            "crates/pqvcs-cli-git",
+            "crates/pqvcs-kernel",
+            "crates/pqvcs-keystore",
+            "crates/pqvcs-wire",
+            "crates/pqvcs-server-error",
+        ):
+            self.assertIn(crate_dir, text)
+        self.assertIn("local-bin-hit=", text)
+        self.assertIn("steps.cache_keys.outputs.local-bin-hit != 'true'", text)
+        self.assertIn("ord.cache-stamp", text)
+
+    def test_action_smoke_jobs_configure_caches_mold_and_opt_in_sign_cache(self) -> None:
+        by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
+        check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        for job_name in ("linux_sign_action", "linux_verify_proof_action"):
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                check_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            body = match.group(1)
+            self.assertIn("CARGO_INCREMENTAL: 0", body)
+            self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", body)
+            self.assertNotIn("Swatinem/rust-cache", body)
+            self.assertIn(f"uses: {CARGO_REGISTRY_CACHE_ACTION}", body)
+            self.assertIn("key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0", body)
+            self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold", body)
+            self.assertIn(f"uses: actions/cache/restore@{EXPECTED_ACTIONS_CACHE_SHA}", body)
+            self.assertIn("key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-", body)
+            self.assertIn("python3 scripts/prune-target-cache.py --restore-mtimes --target target", body)
+            self.assertIn('build-from-source: "true"', body)
+            if job_name == "linux_sign_action":
+                self.assertIn('cache: "true"', body)
+
+        sign_action_text = by_rel["actions/sign/action.yml"].read_text(encoding="utf-8")
+        cache_block = re.search(r"  cache:\n(?:    .*\n)+", sign_action_text)
+        self.assertIsNotNone(cache_block)
+        assert cache_block is not None
+        self.assertIn('default: "false"', cache_block.group(0))
+
+
+def assert_secondary_jobs_restore_cargo_nextest_cache(
+    test_case: unittest.TestCase,
+) -> None:
+    check_path = ROOT / ".github" / "workflows" / "check.yml"
+    workflow_text = check_path.read_text(encoding="utf-8")
+    expected_restore_step = (
+        "      - name: Restore cargo-nextest cache\n"
+        "        if: runner.environment == 'github-hosted'\n"
+        f"        uses: actions/cache/restore@{EXPECTED_ACTIONS_CACHE_SHA} # {EXPECTED_ACTIONS_CACHE_VERSION}\n"
+        "        with:\n"
+        "          path: ~/.cargo/bin/cargo-nextest*\n"
+        "          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152\n"
+        "      - name: Check preinstalled cargo-nextest\n"
+    )
+    for job_name in ("linux_secondary", "windows_secondary"):
+        with test_case.subTest(nextest_restore_job=job_name):
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            test_case.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            body = match.group(1)
+            test_case.assertIn(expected_restore_step, body)
+            test_case.assertNotIn("- name: Cache cargo-nextest", body)
 
 
 if __name__ == "__main__":

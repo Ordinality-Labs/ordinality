@@ -30,7 +30,7 @@ fn snapshot(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 
 #[test]
 fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory() {
-    let producer = TestDir::new_on_disk("proof-producer");
+    let producer = TestDir::new("proof-producer");
     let producer_cwd = producer.path().join("producer");
     fs::create_dir(&producer_cwd).unwrap();
     let original = producer.path().join("positive.ocp");
@@ -592,7 +592,7 @@ fn proof_create_post_record_write_failure_returns_recorded_then_failed() {
 
 #[test]
 fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
-    let dir = TestDir::new_on_disk("proof-verify-human-errors");
+    let dir = TestDir::new("proof-verify-human-errors");
     let malformed = dir.path().join("malformed.ocp");
     fs::write(&malformed, b"not a valid proof bundle").unwrap();
 
@@ -746,7 +746,7 @@ fn proof_show_rejects_fifo_and_symlink_without_hanging_and_accepts_regular_file(
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    let dir = TestDir::new_on_disk("proof-show-regular-file");
+    let dir = TestDir::new("proof-show-regular-file");
     let regular = dir.path().join("positive.ocp");
     fs::write(&regular, POSITIVE_BUNDLE).unwrap();
 
@@ -803,7 +803,7 @@ fn proof_show_rejects_fifo_and_symlink_without_hanging_and_accepts_regular_file(
 }
 
 struct ObjectRootFixture {
-    _sor: crate::common::OrdHarness,
+    _ord: crate::common::OrdHarness,
     proof_path: PathBuf,
     objects: Vec<([u8; 48], Vec<u8>)>,
 }
@@ -864,7 +864,7 @@ fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
     }
 
     ObjectRootFixture {
-        _sor: ord,
+        _ord: ord,
         proof_path,
         objects,
     }
@@ -882,7 +882,7 @@ fn verify_with_object_roots(proof: &Path, roots: &[&Path]) -> std::process::Outp
 #[test]
 fn object_root_resolves_flat_and_sharded_layouts() {
     let fixture = create_object_root_fixture("proof-object-root-layouts");
-    let dir = TestDir::new_on_disk("proof-object-root-layouts-store");
+    let dir = TestDir::new("proof-object-root-layouts-store");
 
     let flat_root = dir.path().join("flat");
     let shard1_root = dir.path().join("shard1");
@@ -924,7 +924,7 @@ fn object_root_resolves_flat_and_sharded_layouts() {
 #[test]
 fn object_root_resolves_nested_fallback_layout() {
     let fixture = create_object_root_fixture("proof-object-root-fallback");
-    let dir = TestDir::new_on_disk("proof-object-root-fallback-store");
+    let dir = TestDir::new("proof-object-root-fallback-store");
     let root = dir.path().join("objects");
     let nested = root.join("archive").join("deep");
     fs::create_dir_all(&nested).unwrap();
@@ -953,7 +953,7 @@ fn object_root_resolves_nested_fallback_layout() {
 #[test]
 fn object_root_rejects_symlinks_to_valid_objects() {
     let fixture = create_object_root_fixture("proof-object-root-symlink");
-    let dir = TestDir::new_on_disk("proof-object-root-symlink-store");
+    let dir = TestDir::new("proof-object-root-symlink-store");
     let target_dir = dir.path().join("external");
     let flat_root = dir.path().join("flat-symlinks");
     let nested_root = dir.path().join("nested-symlinks");
@@ -992,7 +992,7 @@ fn object_root_rejects_symlinks_to_valid_objects() {
 #[test]
 fn object_root_corrupted_digest_does_not_block_valid_second_root() {
     let fixture = create_object_root_fixture("proof-object-root-corrupted");
-    let dir = TestDir::new_on_disk("proof-object-root-corrupted-store");
+    let dir = TestDir::new("proof-object-root-corrupted-store");
     let bad_root = dir.path().join("bad");
     let good_root = dir.path().join("good");
     fs::create_dir_all(&bad_root).unwrap();

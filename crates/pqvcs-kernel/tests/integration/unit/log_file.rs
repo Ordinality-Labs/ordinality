@@ -504,3 +504,77 @@ fn get_detects_prefix_crc_and_truncation_corruption_after_open() {
     fs::write(&path, &clean[..clean.len() - 2]).unwrap();
     assert!(matches!(log.get(2), Err(KernelError::Corrupt { index: 2 })));
 }
+
+#[test]
+fn append_batch_writes_exact_length_entry_bytes_and_crc32c_frames() {
+    let dir = TestDir::new("log-batch-frames");
+    let path = log_path(&dir);
+    let (mut log, _) = FileLogStorage::open(&path).unwrap();
+    let entries: Vec<_> = (0..5u8).map(entry).collect();
+    log.append_batch(&entries).unwrap();
+    assert_eq!(log.len(), 5);
+
+    let mut expected = Vec::new();
+    for e in &entries {
+        let body = e.encode().unwrap();
+        expected.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
+        expected.extend_from_slice(&body);
+        expected.extend_from_slice(&crc32c::crc32c(&body).to_be_bytes());
+    }
+    assert_eq!(fs::read(&path).unwrap(), expected);
+
+    drop(log);
+    let (reopened, report) = FileLogStorage::open(&path).unwrap();
+    check_clean(&report, expected.len());
+    assert_eq!(reopened.len(), 5);
+    assert_eq!(read_all(&reopened), entries);
+    for (i, e) in entries.iter().enumerate() {
+        assert_eq!(&reopened.get(i as u64).unwrap(), e);
+    }
+}
+
+#[test]
+fn open_with_entries_matches_open_and_recovers_torn_tail_and_post_open_corruption() {
+    let dir = TestDir::new("log-open-with-entries");
+    let path = log_path(&dir);
+    let (expected, starts) = write_log(&path, 4);
+    let full = fs::read(&path).unwrap();
+
+    // Clean open returns all decoded entries in one pass.
+    let (log, report, entries) = FileLogStorage::open_with_entries(&path).unwrap();
+    check_clean(&report, full.len());
+    assert_eq!(log.len(), 4);
+    assert_eq!(entries, expected);
+    assert_eq!(read_all(&log), expected);
+    drop(log);
+
+    // Torn final frame is moved to a sidecar and only good entries are returned.
+    let last_start = usize::try_from(*starts.last().unwrap()).unwrap();
+    let torn = &full[..last_start + 7];
+    fs::write(&path, torn).unwrap();
+    let (log, report, entries) = FileLogStorage::open_with_entries(&path).unwrap();
+    let sidecar = check_discard(&dir, &report, last_start, &torn[last_start..]);
+    fs::remove_file(sidecar).unwrap();
+    assert_eq!(entries, expected[..3]);
+    assert_eq!(read_all(&log), expected[..3]);
+
+    // Post-open corruption on disk is still detected by both get and iter.
+    let mut damaged = fs::read(&path).unwrap();
+    damaged[usize::try_from(starts[1]).unwrap() + 8] ^= 0x01;
+    fs::write(&path, &damaged).unwrap();
+    assert!(log.get(0).is_ok());
+    assert!(matches!(log.get(1), Err(KernelError::Corrupt { index: 1 })));
+    let items: Vec<_> = log.iter().collect();
+    assert_eq!(items.len(), 2);
+    assert!(items[0].is_ok());
+    assert!(matches!(items[1], Err(KernelError::Corrupt { index: 1 })));
+    drop(log);
+
+    // Middle-frame corruption returns Corrupt without modifying the file or creating a sidecar.
+    assert!(matches!(
+        FileLogStorage::open_with_entries(&path),
+        Err(KernelError::Corrupt { index: 1 })
+    ));
+    assert_eq!(fs::read(&path).unwrap(), damaged);
+    assert!(sidecars(&dir).is_empty());
+}
