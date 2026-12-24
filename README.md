@@ -303,7 +303,7 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ## Command reference
 
-The `ord` CLI ships 42 local commands covering everyday version control,
+The `ord` CLI ships 43 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, offline hosted controls,
 and Git colocation.
 
