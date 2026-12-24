@@ -613,6 +613,10 @@ fn open_file_nofollow(path: &Path, access: FileAccess) -> io::Result<(File, fs::
         FileAccess::ReadWrite => READ_CONTROL | FILE_GENERIC_READ | FILE_GENERIC_WRITE,
         FileAccess::SecurityOnly => READ_CONTROL,
     };
+    #[cfg(test)]
+    if matches!(access, FileAccess::SecurityOnly) {
+        owner_tests::security_handle_log::record();
+    }
     let mut options = OpenOptions::new();
     options.access_mode(access_mode);
     options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
@@ -660,6 +664,8 @@ fn open_dir_handle(path: &Path) -> io::Result<(File, fs::Metadata)> {
     let mut options = OpenOptions::new();
     options.access_mode(READ_CONTROL);
     options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    #[cfg(test)]
+    owner_tests::security_handle_log::record();
     let handle = options.open(path)?;
     let metadata = handle.metadata()?;
     Ok((handle, metadata))
@@ -779,6 +785,8 @@ fn security_handle(path: &Path, access: u32) -> io::Result<File> {
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
 
+    #[cfg(test)]
+    owner_tests::security_handle_log::record();
     let mut options = OpenOptions::new();
     options.access_mode(access);
     options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
@@ -800,73 +808,9 @@ fn owner_is_trusted(
     Ok(false)
 }
 
-#[cfg(any(windows, test))]
-struct LazyAdminCache<S> {
-    administrators: Option<S>,
-    is_admin_member: Option<bool>,
-}
-
-#[cfg(any(windows, test))]
-impl<S: PartialEq> LazyAdminCache<S> {
-    fn new() -> Self {
-        Self {
-            administrators: None,
-            is_admin_member: None,
-        }
-    }
-
-    fn is_trusted(
-        &mut self,
-        owner: &S,
-        user: &S,
-        get_administrators: impl FnOnce() -> io::Result<S>,
-        get_admin_member: impl FnOnce(&S) -> io::Result<bool>,
-    ) -> io::Result<bool> {
-        if owner == user {
-            return Ok(true);
-        }
-        let administrators = match &self.administrators {
-            Some(sid) => sid,
-            None => self.administrators.insert(get_administrators()?),
-        };
-        let is_admin = owner == administrators;
-        if let Some(cached) = self.is_admin_member {
-            return owner_is_trusted(false, is_admin, || Ok(cached));
-        }
-        let mut queried = None;
-        let trusted = owner_is_trusted(false, is_admin, || {
-            let member = get_admin_member(administrators)?;
-            queried = Some(member);
-            Ok(member)
-        })?;
-        if let Some(member) = queried {
-            self.is_admin_member = Some(member);
-        }
-        Ok(trusted)
-    }
-}
-
 #[cfg(windows)]
-fn builtin_administrators_sid() -> io::Result<crate::windows_owner::Sid> {
+fn builtin_administrators_sid() -> io::Result<&'static crate::windows_owner::Sid> {
     crate::windows_owner::builtin_administrators_sid()
-}
-
-#[cfg(all(windows, test))]
-fn current_token_is_admin_member() -> io::Result<bool> {
-    crate::windows_owner::current_token_is_admin_member()
-}
-
-#[cfg(windows)]
-fn read_owner(path: &Path) -> Result<Option<crate::windows_owner::Sid>, CliError> {
-    use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
-
-    let handle = security_handle(path, READ_CONTROL).map_err(|e| CliError::io(path, e))?;
-    crate::windows_owner::file_owner_sid(&handle).map_err(|e| CliError::io(path, e))
-}
-
-#[cfg(windows)]
-fn owner_sid_is(path: &Path, user: &crate::windows_owner::Sid) -> Result<bool, CliError> {
-    Ok(read_owner(path)?.is_some_and(|owner| owner == *user))
 }
 
 #[cfg(windows)]
@@ -894,7 +838,6 @@ impl ExpectedUserSid {
 #[cfg(windows)]
 struct WindowsOwnerChecker {
     user: ExpectedUserSid,
-    admin_cache: LazyAdminCache<crate::windows_owner::Sid>,
 }
 
 #[cfg(windows)]
@@ -902,7 +845,6 @@ impl WindowsOwnerChecker {
     fn current_process() -> Self {
         Self {
             user: ExpectedUserSid::CurrentProcess,
-            admin_cache: LazyAdminCache::new(),
         }
     }
 
@@ -910,7 +852,6 @@ impl WindowsOwnerChecker {
     fn new(user: crate::windows_owner::Sid) -> Self {
         Self {
             user: ExpectedUserSid::Fixed(user),
-            admin_cache: LazyAdminCache::new(),
         }
     }
 
@@ -921,15 +862,18 @@ impl WindowsOwnerChecker {
             return Err(owner_denied(path));
         };
         let user = self.user.resolve().map_err(|e| CliError::io(path, e))?;
-        let trusted = self
-            .admin_cache
-            .is_trusted(
-                &owner,
-                user,
-                builtin_administrators_sid,
-                crate::windows_owner::current_token_is_member_of,
-            )
-            .map_err(|e| CliError::io(path, e))?;
+        let owner_is_user = owner == *user;
+        let owner_is_administrators = if owner_is_user {
+            false
+        } else {
+            owner == *builtin_administrators_sid().map_err(|e| CliError::io(path, e))?
+        };
+        let trusted = owner_is_trusted(
+            owner_is_user,
+            owner_is_administrators,
+            crate::windows_owner::current_token_is_admin_member,
+        )
+        .map_err(|e| CliError::io(path, e))?;
         if !trusted {
             return Err(owner_denied(path));
         }
@@ -937,15 +881,49 @@ impl WindowsOwnerChecker {
     }
 }
 
-#[cfg(windows)]
-fn set_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliError> {
-    use windows_sys::Win32::Storage::FileSystem::WRITE_OWNER;
-
-    if owner_sid_is(path, user)? {
+#[cfg(any(windows, test))]
+fn set_owner_with<H, S: PartialEq>(
+    path: &Path,
+    user: &S,
+    mut open_rw: impl FnMut(&Path) -> io::Result<H>,
+    mut open_read: impl FnMut(&Path) -> io::Result<H>,
+    mut get_owner: impl FnMut(&H) -> io::Result<Option<S>>,
+    mut write_owner: impl FnMut(&H, &S) -> io::Result<()>,
+) -> Result<(), CliError> {
+    let handle = match open_rw(path) {
+        Ok(handle) => handle,
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+            let matched = open_read(path)
+                .and_then(|ro_handle| get_owner(&ro_handle))
+                .is_ok_and(|owner| owner.is_some_and(|sid| sid == *user));
+            if matched {
+                return Ok(());
+            }
+            return Err(CliError::io(path, err));
+        }
+        Err(err) => return Err(CliError::io(path, err)),
+    };
+    if get_owner(&handle)
+        .map_err(|e| CliError::io(path, e))?
+        .is_some_and(|owner| owner == *user)
+    {
         return Ok(());
     }
-    let handle = security_handle(path, WRITE_OWNER).map_err(|e| CliError::io(path, e))?;
-    crate::windows_owner::set_file_owner_sid(&handle, user).map_err(|e| CliError::io(path, e))
+    write_owner(&handle, user).map_err(|e| CliError::io(path, e))
+}
+
+#[cfg(windows)]
+fn set_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliError> {
+    use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_OWNER};
+
+    set_owner_with(
+        path,
+        user,
+        |p| security_handle(p, READ_CONTROL | WRITE_OWNER),
+        |p| security_handle(p, READ_CONTROL),
+        crate::windows_owner::file_owner_sid,
+        crate::windows_owner::set_file_owner_sid,
+    )
 }
 
 /// Performs the OS directory `sync_all` without recording in `dir_flush_log`.
@@ -1218,5 +1196,7 @@ fn random16() -> Result<[u8; 16], CliError> {
     Ok(ChangeId::random()?.0)
 }
 
+#[cfg(test)]
+mod owner_tests;
 #[cfg(test)]
 mod tests;
