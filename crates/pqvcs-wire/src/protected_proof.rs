@@ -27,6 +27,7 @@ use crate::roster_transition::{
     RosterTransition, RosterTransitionCut, RosterTransitionVerifier, VerifiedRosterEpoch,
     GENESIS_TRANSITION_ID,
 };
+use crate::sha384;
 use crate::signer_roster::{Roster, MAX_NOTE_KEY_BYTES};
 use crate::wire::{ALG_COMPOSITE_INTERIM, ALG_COMPOSITE_RFC, ALG_STRICT};
 
@@ -198,13 +199,6 @@ impl ProtectedEvidenceError {
             Self::InvalidSignature => "publication.evidenceDescriptor.signature",
         }
     }
-}
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
 }
 
 struct Cursor<'a> {

@@ -29,7 +29,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use aws_lc_rs::digest;
 use aws_lc_rs::signature::{UnparsedPublicKey, ML_DSA_87};
 
 use crate::authority_event::{AuthorityEvent, Body, EventType, LogKeyLifecycle, TAG as EVENT_TAG};
@@ -45,18 +44,12 @@ use pqvcs_server_foundation::wire::{
     WireError, ALG_COMPOSITE_INTERIM, ALG_COMPOSITE_RFC, ALG_STRICT, PROFILE_DEFAULT_ID,
     PROFILE_STRICT_ID,
 };
+use pqvcs_wire::sha384;
 
 const AUTH_INPUT_PREFIX: &[u8] = b"ord/auth/1\0";
 const ML_DSA87_PUBLIC_KEY_LEN: usize = 2_592;
 const COMPOSITE_PUBLIC_KEY_LEN: usize = 2_689;
 const MAX_PUBLIC_KEY_BYTES: usize = 4_096;
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn push_b(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), LifecycleError> {
     let len = u32::try_from(bytes.len()).map_err(|_| LifecycleError::MalformedInput)?;

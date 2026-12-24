@@ -28,6 +28,7 @@ use pqvcs_wire::protected_proof::{
 };
 use pqvcs_wire::rec_codec::{put_b, put_n, put_u64, Ctx, HashAlg, SignedHeader, TypedId};
 use pqvcs_wire::roster_transition::{RosterTransition, GENESIS_TRANSITION_ID};
+use pqvcs_wire::sha384;
 use pqvcs_wire::signer_roster::{Operator, Roster};
 use pqvcs_wire::wire::ALG_STRICT;
 use pqvcs_wire::witness_intake_reconciliation::TAG as RECONCILIATION_TAG;
@@ -100,13 +101,6 @@ static CACHED_KEYS: OnceLock<CachedKeys> = OnceLock::new();
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     let d = digest::digest(&digest::SHA256, bytes);
     let mut out = [0u8; 32];
-    out.copy_from_slice(d.as_ref());
-    out
-}
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let d = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
     out.copy_from_slice(d.as_ref());
     out
 }

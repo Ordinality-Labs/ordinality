@@ -524,12 +524,7 @@ impl<'a, R: OfflineBundleBytes + ?Sized> SequentialReader<'a, R> {
 }
 
 #[doc(hidden)]
-pub fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
+pub use crate::sha384;
 
 fn strict_section_error(
     profile: Profile,
