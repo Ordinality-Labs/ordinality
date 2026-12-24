@@ -399,6 +399,8 @@ fn json_command(command: &Command) -> Option<&'static str> {
             Some("rehearse inventory")
         }
         Command::Rehearse(RehearseCommand::Pairs(args)) if args.json => Some("rehearse pairs"),
+        Command::Rehearse(RehearseCommand::Plan(args)) if args.json => Some("rehearse plan"),
+        Command::Rehearse(RehearseCommand::Package(args)) if args.json => Some("rehearse package"),
         Command::Rehearse(RehearseCommand::Pr(args)) if args.json => Some("rehearse pr"),
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
@@ -528,6 +530,9 @@ fn finish_exit(
             }
             if let CliError::ProofVerify { output, exit_code } = &e {
                 let _ = crate::term::print_direct(output);
+                return ExitCode::from(*exit_code);
+            }
+            if let CliError::RehearseExit { exit_code } = &e {
                 return ExitCode::from(*exit_code);
             }
             if is_proof_verify && matches!(e, CliError::Io { .. }) {
