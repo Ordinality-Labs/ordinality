@@ -11,6 +11,7 @@ AUTOMATION_DIR = Path(__file__).resolve().parent
 if str(AUTOMATION_DIR) not in sys.path:
     sys.path.insert(0, str(AUTOMATION_DIR))
 
+from harness_helpers import extract_indented_block, strip_yaml_scalar  # noqa: E402
 import ruleset_sync  # noqa: E402
 from ruleset_sync import EXPECTED_REQUIRED_CHECKS  # noqa: E402
 
@@ -20,29 +21,6 @@ CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 GITLEAKS_WORKFLOW = ROOT / ".github" / "workflows" / "gitleaks.yml"
 PRIVACY_GUARD_WORKFLOW = ROOT / ".github" / "workflows" / "privacy-guard.yml"
 RULESET_DRIFT_WORKFLOW = ROOT / ".github" / "workflows" / "ruleset-drift.yml"
-
-
-def strip_yaml_scalar(raw: str) -> str:
-    value = raw.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-        return value[1:-1]
-    if " #" in value:
-        value = value.split(" #", 1)[0].rstrip()
-    return value
-
-
-def extract_indented_block(lines: list[str], header_index: int, header_indent: int) -> list[str]:
-    block: list[str] = []
-    for line in lines[header_index + 1 :]:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            block.append(line)
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if indent <= header_indent:
-            break
-        block.append(line)
-    return block
 
 
 def extract_mergify_conditions(text: str, section_name: str) -> list[str]:
@@ -272,6 +250,24 @@ class RequiredChecksContractTest(unittest.TestCase):
                     extract_job_property(job_block, "if"),
                     f"{workflow_path.name} job {job_id!r} must not have a job-level if condition",
                 )
+
+    def test_gitleaks_workflow_scopes_pull_request_and_push_scans(self) -> None:
+        text = GITLEAKS_WORKFLOW.read_text(encoding="utf-8")
+        job_block = "\n".join(extract_workflow_job_block(text, "gitleaks"))
+
+        self.assertIn("PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}", job_block)
+        self.assertIn("PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}", job_block)
+        self.assertIn("PUSH_BEFORE_SHA: ${{ github.event.before }}", job_block)
+        self.assertIn("PUSH_HEAD_SHA: ${{ github.sha }}", job_block)
+
+        self.assertIn('if [ "${EVENT_NAME}" = "pull_request" ]; then', job_block)
+        self.assertIn('args+=(--log-opts "${PR_BASE_SHA}..${PR_HEAD_SHA}")', job_block)
+
+        self.assertIn('elif [ "${EVENT_NAME}" = "push" ]; then', job_block)
+        self.assertIn("0000000000000000000000000000000000000000", job_block)
+        self.assertIn('git cat-file -e "${PUSH_BEFORE_SHA}^{commit}"', job_block)
+        self.assertIn('args+=(--log-opts "${PUSH_BEFORE_SHA}..${PUSH_HEAD_SHA}")', job_block)
+        self.assertNotIn('EVENT_NAME}" = "workflow_dispatch"', job_block)
 
     def test_target_cache_jobs_with_cache_miss_save_gate_hash_rust_sources(self) -> None:
         check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")

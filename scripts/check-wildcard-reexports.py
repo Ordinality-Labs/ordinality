@@ -19,6 +19,38 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_CFG_RE = re.compile(r"^cfg\s*\(\s*(?:test|all\s*\(\s*test\b)")
+_LINE_WS = r"\s*(?:(?://[^\n]*)\s*)*"
+# Conservative pre-filter: matches `pub [ ( ... ) ] use` across whitespace and
+# line comments, or any block/line comment inside or immediately after `pub` /
+# `pub(...)` (delegating full tokenization to tokenize_rust). Starts with
+# literal `pub` (no leading `\b`) so Python's C regex engine uses fast prefix
+# scanning.
+PUB_USE_CANDIDATE_RE = re.compile(
+    rf"pub\b{_LINE_WS}(?:"
+    rf"(?:\([^)]*\){_LINE_WS})?(?:use\b|/\*)"
+    rf"|\([^)]*(?:/\*|//)"
+    rf")"
+)
+
+
+def has_wildcard_reexport_candidate(source: str) -> bool:
+    """Return True if raw Rust source could contain a wildcard `pub use` re-export."""
+    if "*" not in source or "pub" not in source or "use" not in source:
+        return False
+    for match in PUB_USE_CANDIDATE_RE.finditer(source):
+        if not match.group(0).endswith("use"):
+            return True
+        semi = source.find(";", match.end())
+        stmt = source[match.end() :] if semi == -1 else source[match.end() : semi]
+        if (
+            "*" in stmt
+            or "/*" in stmt
+            or "//" in stmt
+            or '"' in stmt
+            or "'" in stmt
+        ):
+            return True
+    return False
 
 
 def is_test_source(path: Path) -> bool:
@@ -249,6 +281,8 @@ def check_file(path: Path) -> list[str]:
         rel = path
 
     source = path.read_text(encoding="utf-8")
+    if not has_wildcard_reexport_candidate(source):
+        return []
     tokens = tokenize_rust(source)
     errors: list[str] = []
 

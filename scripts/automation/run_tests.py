@@ -39,6 +39,9 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".factory/settings.json": ("test_agent_navigation_hygiene",),
     ".cursor/hooks.json": ("test_agent_navigation_hygiene",),
     ".ignore": ("test_agent_navigation_hygiene",),
+    "CLAUDE.md": ("test_agent_navigation_hygiene",),
+    ".entire/stream-guide.md": ("test_agent_navigation_hygiene",),
+    ".entire/agent-guide.md": ("test_agent_navigation_hygiene",),
     ".github/workflows/gitleaks.yml": (
         "test_required_checks",
         "test_workflow_concurrency",
@@ -48,7 +51,14 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/workflows/ruleset-drift.yml": ("test_required_checks",),
+    ".github/workflows/stitch-loop-sync.yml": (
+        "test_stitch_loop_sync",
+        "test_workflow_concurrency",
+    ),
+    ".github/workflows/storefront-drift.yml": ("test_storefront_audit",),
     ".github/workflows/repro.yml": (
+        "test_repro_paths",
+        "test_storefront_audit",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
@@ -67,14 +77,17 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
+    ".githooks/pre-push": ("test_githooks", "test_naming_guard"),
     "scripts/ci-scope.sh": (
         "test_ci_scope",
         "test_githooks",
+        "test_naming_guard",
         "test_windows_secondary_sharding",
     ),
-    "scripts/ci-scope-graph.py": ("test_ci_scope",),
+    "scripts/ci-scope-graph.py": ("test_ci_scope", "test_repro_paths"),
     "scripts/sccache-probe.sh": ("test_ci_runner",),
-    "scripts/cargo-env.sh": ("test_githooks",),
+    "Dockerfile": ("test_ci_runner",),
+    "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks"),
     "scripts/check.sh": (
         "test_check_static_workers",
         "test_githooks",
@@ -92,8 +105,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),
     "scripts/check-file-size-ratchet.py": ("test_file_size_ratchet",),
     "scripts/file-size-ratchet-baseline.json": ("test_file_size_ratchet",),
+    "scripts/check-no-path-attrs.py": ("test_check_rust_static_guards",),
+    "scripts/check-wildcard-reexports.py": ("test_check_rust_static_guards",),
+    "scripts/guard_git.py": ("test_naming_guard", "test_privacy_guard", "test_githooks"),
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks"),
-    "scripts/naming-guard.py": ("test_naming_guard", "test_githooks", "test_githooks_naming_guard"),
+    "scripts/naming-guard.py": ("test_naming_guard", "test_githooks"),
     "scripts/naming-guard-baseline.json": ("test_naming_guard",),
     "scripts/prune-target-cache.py": ("test_check_ps1", "test_prune_target_cache"),
     "scripts/prune-gha-target-caches.py": ("test_prune_gha_target_caches",),
@@ -104,20 +120,39 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "actions/verify-proof/action.yml": ("test_workflow_cache_keys",),
     "Cargo.toml": (
         "test_ci_scope",
+        "test_repro_paths",
         "test_stitch_snapshot",
         "test_windows_secondary_sharding",
     ),
-    "AGENTS.md": ("test_stitch_snapshot",),
+    "AGENTS.md": ("test_agent_navigation_hygiene", "test_stitch_snapshot"),
+    "CODE_OF_CONDUCT.md": ("test_storefront_audit",),
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/review_check.py": ("test_preflight",),
     "scripts/automation/repair_worker.py": ("test_repair_worker",),
     "scripts/automation/installed_tool.py": ("test_repair_worker",),
     "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
     "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
+    "scripts/stitch_loop_sync.py": ("test_stitch_loop_sync",),
+    "scripts/automation/storefront_audit.py": ("test_storefront_audit",),
+    "scripts/automation/githooks_binary_replay_test.py": ("test_githooks",),
+    "scripts/automation/githooks_test_support.py": ("test_githooks",),
+    "scripts/automation/harness_helpers.py": (
+        "test_check_action_pins",
+        "test_check_ps1",
+        "test_check_static_workers",
+        "test_ci_runner",
+        "test_ci_scope",
+        "test_githooks",
+        "test_naming_guard",
+        "test_privacy_guard",
+        "test_prune_gha_target_caches",
+        "test_required_checks",
+        "test_workflow_concurrency",
+    ),
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (".githooks/", ("test_githooks", "test_githooks_naming_guard")),
+    (".githooks/", ("test_githooks",)),
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),
 )
@@ -159,6 +194,9 @@ def select_modules_for_paths(
                 if path.startswith(prefix):
                     mapped = modules
                     break
+
+        if mapped is None and path.startswith("crates/") and path.endswith("/Cargo.toml"):
+            mapped = ("test_ci_scope", "test_repro_paths")
 
         if mapped is None and path.startswith("scripts/automation/"):
             rel = path[len("scripts/automation/") :]
@@ -229,16 +267,48 @@ def _run_batch(start_dir: str, test_ids: list[str]) -> dict[str, Any]:
     return result.to_payload()
 
 
-def _batch_priority(batch: list[str]) -> tuple[int, int, str]:
-    first = batch[0]
-    lower = first.lower()
-    if "cargo" in lower:
-        return (0, -len(batch), first)
-    if "test_githooks" in lower:
-        return (1, -len(batch), first)
-    if "test_ci_scope" in lower:
-        return (2, -len(batch), first)
-    return (3, -len(batch), first)
+_DEFAULT_TEST_WEIGHT: float = 1.0
+_CARGO_TEST_WEIGHT: float = 25.0
+_MAX_BATCH_CHUNK: int = 4
+
+_MODULE_TEST_WEIGHTS: dict[str, float] = {
+    "test_prune_nextest_archive": 8.0,
+    "test_ci_runner": 6.0,
+    "test_check_static_workers": 5.0,
+    "test_githooks": 4.0,
+    "test_ci_scope": 3.0,
+    "test_naming_guard": 3.0,
+}
+
+_SLOW_METHOD_WEIGHTS: dict[str, float] = {
+    "test_idle_container_stops_for_refresh_while_busy_container_finishes": 60.0,
+    "test_non_rust_paths_and_static_scripts_scope_and_allowlist": 40.0,
+}
+
+
+def _test_weight(test_id: str) -> float:
+    module_name = test_id.split(".", 1)[0]
+    method_name = test_id.rsplit(".", 1)[-1]
+    weight = _MODULE_TEST_WEIGHTS.get(module_name, _DEFAULT_TEST_WEIGHT)
+    slow_override = _SLOW_METHOD_WEIGHTS.get(method_name)
+    if slow_override is not None and slow_override > weight:
+        weight = slow_override
+    if "cargo" in test_id.lower() and _CARGO_TEST_WEIGHT > weight:
+        weight = _CARGO_TEST_WEIGHT
+    return weight
+
+
+def _is_singleton_test(test_id: str) -> bool:
+    method_name = test_id.rsplit(".", 1)[-1]
+    return "cargo" in test_id.lower() or method_name in _SLOW_METHOD_WEIGHTS
+
+
+def _batch_weight(batch: Sequence[str]) -> float:
+    return sum(_test_weight(test_id) for test_id in batch)
+
+
+def _batch_priority(batch: list[str]) -> tuple[float, int, str]:
+    return (-_batch_weight(batch), -len(batch), batch[0])
 
 
 def _build_batches(test_ids: list[str], workers: int) -> list[list[str]]:
@@ -246,7 +316,7 @@ def _build_batches(test_ids: list[str], workers: int) -> list[list[str]]:
     singleton_batches: list[list[str]] = []
 
     for test_id in sorted(test_ids):
-        if "cargo" in test_id.lower():
+        if _is_singleton_test(test_id):
             singleton_batches.append([test_id])
             continue
         class_key = test_id.rsplit(".", 1)[0]
@@ -258,8 +328,7 @@ def _build_batches(test_ids: list[str], workers: int) -> list[list[str]]:
         if len(ids) <= 1 or workers <= 1:
             batches.append(ids)
             continue
-        max_chunk = 2 if "test_githooks" in class_key else 4
-        chunk_size = max(1, min(max_chunk, math.ceil(len(ids) / workers)))
+        chunk_size = max(1, min(_MAX_BATCH_CHUNK, math.ceil(len(ids) / workers)))
         for idx in range(0, len(ids), chunk_size):
             batches.append(ids[idx : idx + chunk_size])
 
