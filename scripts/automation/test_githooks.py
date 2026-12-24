@@ -247,6 +247,12 @@ class GitHooksTest(unittest.TestCase):
             env[key] = shell_path(value)
         return env
 
+    def commit_file(self, rel, content, msg):
+        write_text(self.repo / rel, content)
+        git(self.repo, "add", rel)
+        git(self.repo, "commit", "-m", msg)
+        return git(self.repo, "rev-parse", "HEAD")
+
     def run_hook(self, hook, env, input_text="", *hook_args):
         return subprocess.run(
             [self.sh, hook, *hook_args],
@@ -767,61 +773,40 @@ class GitHooksTest(unittest.TestCase):
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
 
         # Standalone pinned workflow push runs action-pin check and skips check.sh.
-        write_text(
-            self.repo / ".github" / "workflows" / "sample.yml",
+        wf_sha = self.commit_file(
+            ".github/workflows/sample.yml",
             f"name: wf-pinned\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+            "update pinned workflow",
         )
-        git(self.repo, "add", ".github/workflows/sample.yml")
-        git(self.repo, "commit", "-m", "update pinned workflow")
-        wf_sha = git(self.repo, "rev-parse", "HEAD")
-        res = self.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {wf_sha} refs/heads/main {base_sha}\n",
-        )
+        res = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {wf_sha} refs/heads/main {base_sha}\n")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("GitHub Actions SHA pinning", res.stdout)
         self.assertIn("skipping full check suite", res.stdout)
         self.assertFalse(check_log.exists())
 
         # Standalone unpinned workflow push fails and skips check.sh.
-        write_text(
-            self.repo / ".github" / "workflows" / "sample.yml",
+        bad_wf_sha = self.commit_file(
+            ".github/workflows/sample.yml",
             "name: wf-unpinned\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4\n",
+            "unpin workflow",
         )
-        git(self.repo, "add", ".github/workflows/sample.yml")
-        git(self.repo, "commit", "-m", "unpin workflow")
-        bad_wf_sha = git(self.repo, "rev-parse", "HEAD")
-        res_bad_wf = self.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {bad_wf_sha} refs/heads/main {wf_sha}\n",
-        )
+        res_bad_wf = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {bad_wf_sha} refs/heads/main {wf_sha}\n")
         self.assertNotEqual(res_bad_wf.returncode, 0)
         self.assertIn("FAILED [pre-push]: GitHub Actions SHA pinning", res_bad_wf.stderr)
         self.assertFalse(check_log.exists())
 
         # Restore valid workflow and test standalone automation-only push.
-        write_text(
-            self.repo / ".github" / "workflows" / "sample.yml",
+        clean_sha = self.commit_file(
+            ".github/workflows/sample.yml",
             f"name: wf-pinned\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+            "restore pinned workflow",
         )
-        git(self.repo, "add", ".github/workflows/sample.yml")
-        git(self.repo, "commit", "-m", "restore pinned workflow")
-        clean_sha = git(self.repo, "rev-parse", "HEAD")
-
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
+        auto_sha = self.commit_file(
+            "scripts/automation/test_sample.py",
             "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
+            "update automation test",
         )
-        git(self.repo, "add", "scripts/automation/test_sample.py")
-        git(self.repo, "commit", "-m", "update automation test")
-        auto_sha = git(self.repo, "rev-parse", "HEAD")
-        res_auto = self.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {auto_sha} refs/heads/main {clean_sha}\n",
-        )
+        res_auto = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {auto_sha} refs/heads/main {clean_sha}\n")
         self.assertEqual(res_auto.returncode, 0, res_auto.stdout + res_auto.stderr)
         self.assertIn("automation unit tests", res_auto.stdout)
         self.assertNotIn("M8 lab unit tests", res_auto.stdout)
@@ -830,43 +815,28 @@ class GitHooksTest(unittest.TestCase):
         self.assertFalse(check_log.exists())
 
         # Failing automation test fails pre-push without invoking check.sh.
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
+        bad_auto_sha = self.commit_file(
+            "scripts/automation/test_sample.py",
             "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_fail(self):\n        self.assertTrue(False)\n",
+            "break automation test",
         )
-        git(self.repo, "add", "scripts/automation/test_sample.py")
-        git(self.repo, "commit", "-m", "break automation test")
-        bad_auto_sha = git(self.repo, "rev-parse", "HEAD")
-        res_bad_auto = self.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {bad_auto_sha} refs/heads/main {auto_sha}\n",
-        )
+        res_bad_auto = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {bad_auto_sha} refs/heads/main {auto_sha}\n")
         self.assertNotEqual(res_bad_auto.returncode, 0)
         self.assertIn("FAILED [pre-push]: automation unit tests", res_bad_auto.stderr)
         self.assertFalse(check_log.exists())
 
         # Restore automation test and verify standalone m8-lab-only push passes and fails without check.sh.
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
+        restored_sha = self.commit_file(
+            "scripts/automation/test_sample.py",
             "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
+            "restore automation test",
         )
-        git(self.repo, "add", "scripts/automation/test_sample.py")
-        git(self.repo, "commit", "-m", "restore automation test")
-        restored_sha = git(self.repo, "rev-parse", "HEAD")
-
-        write_text(
-            self.repo / "scripts" / "m8-lab" / "test_sample.py",
+        m8_lab_sha = self.commit_file(
+            "scripts/m8-lab/test_sample.py",
             "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(3 + 3, 6)\n",
+            "update m8-lab test",
         )
-        git(self.repo, "add", "scripts/m8-lab/test_sample.py")
-        git(self.repo, "commit", "-m", "update m8-lab test")
-        m8_lab_sha = git(self.repo, "rev-parse", "HEAD")
-        res_m8_lab = self.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {m8_lab_sha} refs/heads/main {restored_sha}\n",
-        )
+        res_m8_lab = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {m8_lab_sha} refs/heads/main {restored_sha}\n")
         self.assertEqual(res_m8_lab.returncode, 0, res_m8_lab.stdout + res_m8_lab.stderr)
         self.assertNotIn("automation unit tests", res_m8_lab.stdout)
         self.assertIn("M8 lab unit tests", res_m8_lab.stdout)
@@ -874,18 +844,12 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("skipping full check suite", res_m8_lab.stdout)
         self.assertFalse(check_log.exists())
 
-        write_text(
-            self.repo / "scripts" / "m8-lab" / "test_sample.py",
+        bad_m8_lab_sha = self.commit_file(
+            "scripts/m8-lab/test_sample.py",
             "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_fail(self):\n        self.assertTrue(False)\n",
+            "break m8-lab test",
         )
-        git(self.repo, "add", "scripts/m8-lab/test_sample.py")
-        git(self.repo, "commit", "-m", "break m8-lab test")
-        bad_m8_lab_sha = git(self.repo, "rev-parse", "HEAD")
-        res_bad_m8_lab = self.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {bad_m8_lab_sha} refs/heads/main {m8_lab_sha}\n",
-        )
+        res_bad_m8_lab = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {bad_m8_lab_sha} refs/heads/main {m8_lab_sha}\n")
         self.assertNotEqual(res_bad_m8_lab.returncode, 0)
         self.assertIn("FAILED [pre-push]: M8 lab unit tests", res_bad_m8_lab.stderr)
         self.assertFalse(check_log.exists())
@@ -901,13 +865,11 @@ class GitHooksTest(unittest.TestCase):
         check_log = self.tmp_root / "check.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
 
-        write_text(
-            self.repo / "scripts" / "ci-runner" / "runner_staleness.py",
+        runner_sha = self.commit_file(
+            "scripts/ci-runner/runner_staleness.py",
             "# runner staleness push\n",
+            "update ci-runner script",
         )
-        git(self.repo, "add", "scripts/ci-runner/runner_staleness.py")
-        git(self.repo, "commit", "-m", "update ci-runner script")
-        runner_sha = git(self.repo, "rev-parse", "HEAD")
 
         res = self.run_hook(
             ".githooks/pre-push",
@@ -1122,13 +1084,11 @@ class GitHooksTest(unittest.TestCase):
 
         # Targeted workflow push runs only owning modules (not test_other) and passes.
         git(self.repo, "checkout", "-b", "workflow-branch", stubs_sha)
-        write_text(
-            self.repo / ".github" / "workflows" / "privacy-guard.yml",
+        workflow_sha = self.commit_file(
+            ".github/workflows/privacy-guard.yml",
             f"name: privacy-guard\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+            "update privacy-guard workflow",
         )
-        git(self.repo, "add", ".github/workflows/privacy-guard.yml")
-        git(self.repo, "commit", "-m", "update privacy-guard workflow")
-        workflow_sha = git(self.repo, "rev-parse", "HEAD")
 
         targeted = self.run_hook(
             ".githooks/pre-push",
@@ -1148,13 +1108,7 @@ class GitHooksTest(unittest.TestCase):
 
         # Multi-ref push accumulates paths across pushed refs and runs all owning modules.
         git(self.repo, "checkout", "-b", "scope-branch", stubs_sha)
-        write_text(
-            self.repo / "scripts" / "ci-scope-graph.py",
-            "GRAPH = True\n",
-        )
-        git(self.repo, "add", "scripts/ci-scope-graph.py")
-        git(self.repo, "commit", "-m", "update ci-scope-graph")
-        scope_sha = git(self.repo, "rev-parse", "HEAD")
+        scope_sha = self.commit_file("scripts/ci-scope-graph.py", "GRAPH = True\n", "update ci-scope-graph")
 
         multi_ref = self.run_hook(
             ".githooks/pre-push",
@@ -1176,13 +1130,7 @@ class GitHooksTest(unittest.TestCase):
 
         # Unmapped automation file fails open and runs all automation modules (including test_other).
         git(self.repo, "checkout", "-b", "unknown-branch", stubs_sha)
-        write_text(
-            self.repo / "scripts" / "automation" / "unknown_helper.py",
-            "VALUE = 1\n",
-        )
-        git(self.repo, "add", "scripts/automation/unknown_helper.py")
-        git(self.repo, "commit", "-m", "add unknown automation helper")
-        unknown_sha = git(self.repo, "rev-parse", "HEAD")
+        unknown_sha = self.commit_file("scripts/automation/unknown_helper.py", "VALUE = 1\n", "add unknown automation helper")
 
         unknown_fail_open = self.run_hook(
             ".githooks/pre-push",
@@ -1422,12 +1370,6 @@ class GitHooksTest(unittest.TestCase):
         check_log, args_log = self.tmp_root / "check.log", self.tmp_root / "naming_args.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log, HOOK_TEST_NAMING_ARGS_LOG=args_log)
 
-        def commit(rel, content, msg):
-            write_text(self.repo / rel, content)
-            git(self.repo, "add", rel)
-            git(self.repo, "commit", "-m", msg)
-            return git(self.repo, "rev-parse", "HEAD")
-
         def run_and_pop_args(stdin_text, hook_env=env):
             res = self.run_hook(".githooks/pre-push", hook_env, stdin_text, "origin")
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -1440,10 +1382,10 @@ class GitHooksTest(unittest.TestCase):
             "with open(os.environ['HOOK_TEST_NAMING_ARGS_LOG'], 'a', encoding='utf-8') as f:\n"
             "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
         )
-        base_sha = commit("scripts/naming-guard.py", stub, "install arg stub")
-        doc_sha = commit("docs/doc-only.md", "clean docs\n", "docs update")
+        base_sha = self.commit_file("scripts/naming-guard.py", stub, "install arg stub")
+        doc_sha = self.commit_file("docs/doc-only.md", "clean docs\n", "docs update")
         git(self.repo, "checkout", "-b", "side-docs", base_sha)
-        side_sha = commit("docs/side-doc.md", "clean side\n", "side docs")
+        side_sha = self.commit_file("docs/side-doc.md", "clean side\n", "side docs")
         git(self.repo, "checkout", "main")
 
         # Docs-only and multi-ref pushes pass repeatable --rev-range args.
@@ -1466,9 +1408,9 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "checkout", "--detach", doc_sha)
         self.assertEqual(run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n"), ["[]"])
         git(self.repo, "checkout", "main")
-        base_edit = commit("scripts/naming-guard-baseline.json", '{"schema_version": 1, "brand_exemptions": {}, "files": {}}\n', "baseline")
+        base_edit = self.commit_file("scripts/naming-guard-baseline.json", '{"schema_version": 1, "brand_exemptions": {}, "files": {}}\n', "baseline")
         self.assertEqual(run_and_pop_args(f"refs/heads/main {base_edit} refs/heads/main {doc_sha}\n"), ["[]"])
-        script_edit = commit("scripts/naming-guard.py", stub + "# touch\n", "script")
+        script_edit = self.commit_file("scripts/naming-guard.py", stub + "# touch\n", "script")
         self.assertEqual(run_and_pop_args(f"refs/heads/main {script_edit} refs/heads/main {base_edit}\n"), ["[]"])
 
         # End-to-end with real naming-guard.py: untouched legacy file is skipped on docs-only push,
@@ -1478,19 +1420,19 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/naming-guard.py", "docs/preexisting.md")
         git(self.repo, "commit", "-m", "real guard and preexisting legacy")
         real_base = git(self.repo, "rev-parse", "HEAD")
-        real_clean = commit("docs/clean-push.md", "clean .ord doc\n", "clean doc")
+        real_clean = self.commit_file("docs/clean-push.md", "clean .ord doc\n", "clean doc")
 
         scoped_pass = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {real_clean} refs/heads/main {real_base}\n", "origin")
         self.assertEqual(scoped_pass.returncode, 0, scoped_pass.stdout + scoped_pass.stderr)
         self.assertIn("Naming guard passed (1 changed files checked).", scoped_pass.stdout)
 
-        real_bad = commit("docs/new-legacy.md", f"introduced: {LEGACY_DOT}\n", "introduce legacy")
+        real_bad = self.commit_file("docs/new-legacy.md", f"introduced: {LEGACY_DOT}\n", "introduce legacy")
         scoped_fail = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {real_bad} refs/heads/main {real_clean}\n", "origin")
         self.assertNotEqual(scoped_fail.returncode, 0)
         self.assertIn("docs/new-legacy.md:1:", scoped_fail.stderr)
 
         git(self.repo, "reset", "--hard", real_clean)
-        real_bl = commit("scripts/naming-guard-baseline.json", '{"schema_version": 1, "brand_exemptions": {}, "files": {"docs/other.md": 1}}\n', "edit baseline")
+        real_bl = self.commit_file("scripts/naming-guard-baseline.json", '{"schema_version": 1, "brand_exemptions": {}, "files": {"docs/other.md": 1}}\n', "edit baseline")
         bl_fail = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {real_bl} refs/heads/main {real_clean}\n", "origin")
         self.assertNotEqual(bl_fail.returncode, 0)
         self.assertIn("docs/preexisting.md:1:", bl_fail.stderr)
