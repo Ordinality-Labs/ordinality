@@ -79,29 +79,25 @@ def assert_aria_state_api_mounted(page, label: str) -> None:
     assert has_api, f"{label}: missing window.OrdAriaState helper API"
 
 
-def verify_other_prototypes_live_regions(browser, port: int) -> None:
-    # A. HowItWorks.html
+def _new_tracked_page(browser):
     page = browser.new_page(viewport={"width": 1280, "height": 800})
     page_errors: list[str] = []
     console_errors: list[str] = []
     page.on("pageerror", lambda err: page_errors.append(str(err)))
-    page.on(
-        "console",
-        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
-    )
+    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+    return page, page_errors, console_errors
+
+
+def verify_other_prototypes_live_regions(browser, port: int) -> None:
+    # A. HowItWorks.html
+    page, page_errors, console_errors = _new_tracked_page(browser)
     page.goto(f"http://127.0.0.1:{port}/HowItWorks.html", wait_until="domcontentloaded")
     assert_live_regions_mounted(page, "HowItWorks.html")
     assert_aria_state_api_mounted(page, "HowItWorks.html")
 
     # Active desktop & mobile navigation links expose aria-current="page"
-    assert (
-        page.locator('nav[aria-label="Primary Navigation"] a[href="HowItWorks.html"]').get_attribute("aria-current")
-        == "page"
-    )
-    assert (
-        page.locator('nav[aria-label="Mobile Navigation"] a[href="HowItWorks.html"]').get_attribute("aria-current")
-        == "page"
-    )
+    assert page.locator('nav[aria-label="Primary Navigation"] a[href="HowItWorks.html"]').get_attribute("aria-current") == "page"
+    assert page.locator('nav[aria-label="Mobile Navigation"] a[href="HowItWorks.html"]').get_attribute("aria-current") == "page"
 
     # Mobile menu disclosure attributes
     mobile_btn = page.locator("#mobile-menu-btn")
@@ -141,28 +137,15 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
     page.close()
 
     # B. TryIt.html
-    page = browser.new_page(viewport={"width": 1280, "height": 800})
-    page_errors = []
-    console_errors = []
-    page.on("pageerror", lambda err: page_errors.append(str(err)))
-    page.on(
-        "console",
-        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
-    )
+    page, page_errors, console_errors = _new_tracked_page(browser)
     page.goto(f"http://127.0.0.1:{port}/TryIt.html", wait_until="domcontentloaded")
     assert_live_regions_mounted(page, "TryIt.html")
     assert_aria_state_api_mounted(page, "TryIt.html")
     assert page.locator("#qs-copy-btn").get_attribute("aria-label") == "Copy commands"
 
     # Active desktop & mobile navigation links expose aria-current="page"
-    assert (
-        page.locator('nav[aria-label="Primary Navigation"] a[href="TryIt.html"]').get_attribute("aria-current")
-        == "page"
-    )
-    assert (
-        page.locator('nav[aria-label="Mobile Navigation"] a[href="TryIt.html"]').get_attribute("aria-current")
-        == "page"
-    )
+    assert page.locator('nav[aria-label="Primary Navigation"] a[href="TryIt.html"]').get_attribute("aria-current") == "page"
+    assert page.locator('nav[aria-label="Mobile Navigation"] a[href="TryIt.html"]').get_attribute("aria-current") == "page"
 
     # Mobile menu disclosure attributes
     assert page.locator("#mobile-menu-btn").get_attribute("aria-expanded") == "false"
@@ -239,14 +222,7 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
     page.close()
 
     # C. index.html
-    page = browser.new_page(viewport={"width": 1280, "height": 800})
-    page_errors = []
-    console_errors = []
-    page.on("pageerror", lambda err: page_errors.append(str(err)))
-    page.on(
-        "console",
-        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
-    )
+    page, page_errors, console_errors = _new_tracked_page(browser)
     page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
     assert_live_regions_mounted(page, "index.html")
     assert_aria_state_api_mounted(page, "index.html")
