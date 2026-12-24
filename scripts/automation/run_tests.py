@@ -75,6 +75,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/codeql/codeql-config.yml": ("test_ci_scope",),
     ".github/workflows/check.yml": (
         "test_ci_scope",
+        "test_configure_windows_lld_link",
         "test_docs_static_scope",
         "test_required_checks",
         "test_workflow_cache_keys",
@@ -126,6 +127,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),
     "actions/cargo-registry-cache/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),
+    "actions/configure-windows-lld-link/action.yml": ("test_configure_windows_lld_link",),
     "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),
     "actions/sign/action.yml": ("test_workflow_cache_keys",),
     "actions/verify-proof/action.yml": ("test_workflow_cache_keys",),
