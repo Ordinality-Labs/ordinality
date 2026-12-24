@@ -13,6 +13,8 @@ on:
       - '.cargo/**'
       - 'crates/pqvcs-cli/**'
       - 'crates/pqvcs-cli-core/**'
+      - 'crates/pqvcs-cli-git/**'
+      - 'crates/pqvcs-cli-wc/**'
       - 'crates/pqvcs-kernel/**'
       - 'crates/pqvcs-keystore/**'
       - 'crates/pqvcs-sign/**'
@@ -21,6 +23,7 @@ on:
       - 'scripts/repro-record.ps1'
       - 'scripts/diff-pe-summary.py'
       - 'actions/setup-rust-toolchain/**'
+      - 'actions/cargo-registry-cache/**'
       - 'actions/compare-repro-records/**'
       - '.github/workflows/repro.yml'
       - 'crates/pqvcs-build-firewall/src/repro.rs'
@@ -29,7 +32,7 @@ on:
       - '!crates/*/benches/**'
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -37,6 +40,8 @@ on:
       - '.cargo/**'
       - 'crates/pqvcs-cli/**'
       - 'crates/pqvcs-cli-core/**'
+      - 'crates/pqvcs-cli-git/**'
+      - 'crates/pqvcs-cli-wc/**'
       - 'crates/pqvcs-kernel/**'
       - 'crates/pqvcs-keystore/**'
       - 'crates/pqvcs-sign/**'
@@ -45,6 +50,7 @@ on:
       - 'scripts/repro-record.ps1'
       - 'scripts/diff-pe-summary.py'
       - 'actions/setup-rust-toolchain/**'
+      - 'actions/cargo-registry-cache/**'
       - 'actions/compare-repro-records/**'
       - '.github/workflows/repro.yml'
       - 'crates/pqvcs-build-firewall/src/repro.rs'
@@ -59,13 +65,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: repro-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: repro-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'run-repro')) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     name: build record (${{ matrix.env }})
-    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'run-repro'))
+    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && ((github.event.action == 'labeled' && github.event.label.name == 'run-repro') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'run-repro'))))
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -110,14 +116,7 @@ jobs:
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
       - name: Restore Cargo registry cache
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by windows_static on main.
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
+        uses: ./actions/cargo-registry-cache
       - name: Record build
         shell: pwsh
         run: |
