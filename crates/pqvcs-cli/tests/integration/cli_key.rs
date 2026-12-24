@@ -11,8 +11,8 @@ use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::{ChangeId, EntryKind};
 use pqvcs_kernel::record::{op_type, PublicKeyFile};
 
-use crate::common::fixture::{Built, By, Hist, Item};
-use crate::common::{ok_output as ok, stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::common::fixture::{Built, By, Hist, Item};
+use pqvcs_cli_test_support::common::{ok_output as ok, stderr, stdout, OrdHarness};
 
 #[test]
 fn export_and_trust_across_two_devices_installs_signer_and_lists_json() {

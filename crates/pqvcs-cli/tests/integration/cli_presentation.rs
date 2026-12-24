@@ -4,7 +4,7 @@
 use std::fs;
 use std::process::Stdio;
 
-use crate::common::{stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::common::{stderr, stdout, OrdHarness};
 
 /// Strips ANSI CSI SGR sequences (`\x1b[...m`) so styled output can be compared
 /// against plain output for byte-exact text equivalence.
@@ -57,7 +57,7 @@ fn color_always_emits_ansi_and_never_or_no_color_emits_zero_escapes() {
     let ord = setup_repo("presentation-color");
 
     // Record an agent run so `agent list` and `agent show` have output (cross-platform).
-    let bin = crate::common::binary();
+    let bin = pqvcs_cli_test_support::common::binary();
     let bin_str = bin.to_str().unwrap();
     let agent = ord.run(["agent", "--", bin_str, "version"]);
     assert_eq!(agent.status.code(), Some(0), "{}", stderr(&agent));

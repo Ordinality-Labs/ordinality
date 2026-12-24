@@ -13,7 +13,7 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::{
+use pqvcs_cli_test_support::common::{
     agent_signer as build_agent_signer, current_view, init_repo, with_write_repo, OrdHarness,
 };
 

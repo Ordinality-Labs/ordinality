@@ -15,12 +15,12 @@ use pqvcs_kernel::record::op_type;
 use proptest::prelude::*;
 
 #[cfg(feature = "fault-injection")]
-use crate::common::checked;
-use crate::common::git::{git_ok, ord_ok};
-use crate::common::{self, inspect_read_only_clean, load, OrdHarness};
+use pqvcs_cli_test_support::common::checked;
 #[cfg(feature = "fault-injection")]
-use crate::git_common::isolate_git;
-use crate::git_common::{git, init_git, RepoTemplate};
+use pqvcs_cli_test_support::common::git::isolate_git;
+use pqvcs_cli_test_support::common::git::{git, init_git, RepoTemplate};
+use pqvcs_cli_test_support::common::git::{git_ok, ord_ok};
+use pqvcs_cli_test_support::common::{self, inspect_read_only_clean, load, OrdHarness};
 
 const EDIT: &str = "edit.txt";
 const REMOVE: &str = "remove.txt";
@@ -515,10 +515,11 @@ fn rescue_order_child() {
             "-t",
             "-z",
         ];
-        let output = std::process::Command::new(crate::git_common::git_executable())
-            .args(args)
-            .output()
-            .unwrap();
+        let output =
+            std::process::Command::new(pqvcs_cli_test_support::common::git::git_executable())
+                .args(args)
+                .output()
+                .unwrap();
         checked(output, "git", &args)
     };
     let before = index();

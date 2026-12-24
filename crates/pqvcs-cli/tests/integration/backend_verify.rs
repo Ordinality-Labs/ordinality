@@ -18,9 +18,9 @@ use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, SignedRecord, StoredRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::{frames, write_frames, Hist, Item};
-use crate::common::{OrdHarness, TestDir};
 use crate::verify_helpers::VerifyExt as _;
+use pqvcs_cli_test_support::common::fixture::{frames, write_frames, Hist, Item};
+use pqvcs_cli_test_support::common::{OrdHarness, TestDir};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 

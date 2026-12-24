@@ -1,7 +1,7 @@
 //! Isolated scratch Git repositories for bridge integration tests.
 
 #[allow(unused_imports)]
-pub(super) use crate::common::git::{
+pub(super) use pqvcs_cli_test_support::common::git::{
     append_git_config, cat_file_batch, cat_file_batch_all, colocated_repo,
     colocated_with_save_repo, format_git_filter_command, git, git_executable, init_git,
     init_git_on_branch, isolate_git, parse_cat_file_batch, test_git_shim, verify_git_version,
@@ -13,8 +13,8 @@ mod tests {
     use std::process::Output;
 
     use super::*;
-    use crate::common::{op_types, OrdHarness};
     use ::pqvcs_kernel::record::op_type;
+    use pqvcs_cli_test_support::common::{op_types, OrdHarness};
     use std::fs;
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {

@@ -28,7 +28,7 @@ use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::RngSeed;
 
-use crate::common::TestDir;
+use pqvcs_cli_test_support::common::TestDir;
 
 /// A file entry without directories: its kind and bytes (a symlink's bytes are
 /// its target). Paths are `/`-separated bytes, as in the Tree format.
@@ -779,11 +779,11 @@ const ROUNDTRIP_SHARD_SEEDS: [u64; 8] = [
 ];
 
 fn shard_case_count(shard: usize) -> u32 {
-    crate::common::shard_case_count(
+    pqvcs_cli_test_support::common::shard_case_count(
         ROUNDTRIP_CASES,
         shard,
         ROUNDTRIP_SHARD_SEEDS.len(),
-        crate::common::shard_offset("prop_roundtrip"),
+        pqvcs_cli_test_support::common::shard_offset("prop_roundtrip"),
     )
 }
 
@@ -970,7 +970,7 @@ fn snapshot_and_checkout_round_trip_shard(shard: usize) {
     // passing because they vanished from the distribution. The thresholds
     // assume the full count, so a quick run (PROPTEST_CASES below it) skips
     // them; CI and checkpoint runs use the full count.
-    if crate::common::cases(ROUNDTRIP_CASES) == ROUNDTRIP_CASES {
+    if pqvcs_cli_test_support::common::cases(ROUNDTRIP_CASES) == ROUNDTRIP_CASES {
         coverage.assert_shard_thresholds(shard);
     }
 }

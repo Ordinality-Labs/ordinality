@@ -10,9 +10,9 @@ mod tests {
     use std::sync::OnceLock;
 
     use crate::cli_git_colocate::{ok, ord_command};
-    use crate::common::git::{colocated_repo, RepoTemplate};
-    use crate::common::{shared_keys, stdout, OrdHarness};
     use crate::git_common::{git, git_executable, init_git, isolate_git};
+    use pqvcs_cli_test_support::common::git::{colocated_repo, RepoTemplate};
+    use pqvcs_cli_test_support::common::{shared_keys, stdout, OrdHarness};
 
     fn git_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> String {
         let mut command = Command::new(git_executable());
@@ -324,7 +324,7 @@ mod tests {
         let fake_bin = ord.dir().join("fake-bin");
         fs::create_dir_all(&fake_bin).unwrap();
         let args_log = ord.dir().join("git-lfs-args.log");
-        let ord_bin = crate::common::binary();
+        let ord_bin = pqvcs_cli_test_support::common::binary();
         let script = format!(
             "#!/bin/sh\nset -e\n\
              printf '%s\\n' \"$*\" >> '{}'\n\

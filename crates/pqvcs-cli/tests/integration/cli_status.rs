@@ -20,7 +20,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use crate::common::{load_change, load_view, text, OrdHarness};
+use pqvcs_cli_test_support::common::{load_change, load_view, text, OrdHarness};
 
 fn init(ord: &OrdHarness) {
     let out = ord.run(["init", "--no-git"]);

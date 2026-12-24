@@ -33,10 +33,10 @@ use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload, SignedHeader, StoredRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture;
-use crate::common::git::git_ok;
-use crate::common::{checked_args, OrdHarness, Rng};
-use crate::git_common::{git_executable, init_git, isolate_git, test_git_shim};
+use pqvcs_cli_test_support::common::fixture;
+use pqvcs_cli_test_support::common::git::git_ok;
+use pqvcs_cli_test_support::common::git::{git_executable, init_git, isolate_git, test_git_shim};
+use pqvcs_cli_test_support::common::{checked_args, OrdHarness, Rng};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -209,7 +209,7 @@ fn no_panic<T>(seed: u64, target: &'static str, input: &[u8], f: impl FnOnce() -
         Ok(value) => value,
         Err(payload) => panic!(
             "seed {seed}: {target} panicked: {}; input hex {}",
-            crate::common::panic_text(payload.as_ref()),
+            pqvcs_cli_test_support::common::panic_text(payload.as_ref()),
             hex::encode(input)
         ),
     }
@@ -700,11 +700,11 @@ fn run_case(seed: u64, template: &Template, helper: &Path) {
 const GIT_NO_PANIC_SHARDS: usize = 8;
 
 fn run_git_no_panic_shard(shard: usize) {
-    let range = crate::common::shard_range_with_offset(
+    let range = pqvcs_cli_test_support::common::shard_range_with_offset(
         cases(),
         shard,
         GIT_NO_PANIC_SHARDS,
-        crate::common::shard_offset("prop_git_no_panic"),
+        pqvcs_cli_test_support::common::shard_offset("prop_git_no_panic"),
     );
     if range.is_empty() {
         return;
@@ -712,7 +712,9 @@ fn run_git_no_panic_shard(shard: usize) {
     let template = Template::build();
     let helper = fake_git();
     let seeds: Vec<u64> = range.collect();
-    let worker_count = crate::common::workers().min(seeds.len()).max(1);
+    let worker_count = pqvcs_cli_test_support::common::workers()
+        .min(seeds.len())
+        .max(1);
     thread::scope(|scope| {
         let mut workers = Vec::new();
         for worker in 0..worker_count {
@@ -776,5 +778,5 @@ fn arbitrary_git_data_does_not_panic_the_bridge_shard_7() {
 
 /// 100 cases, or fewer under `PROPTEST_CASES` (see `common::cases`).
 fn cases() -> u32 {
-    crate::common::cases(100)
+    pqvcs_cli_test_support::common::cases(100)
 }

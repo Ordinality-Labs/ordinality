@@ -22,7 +22,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
-use crate::common::{self, TestDir};
+use pqvcs_cli_test_support::common::{self, TestDir};
 
 /// Windows-absolute forms. None is a format violation: the danger is the
 /// platform's path parser, so every one must remain just one component or be

@@ -24,7 +24,7 @@ use pqvcs_kernel::store::ObjectStore;
 #[cfg(unix)]
 use pqvcs_kernel::KernelError;
 
-use crate::common::lib_fixture::{
+use pqvcs_cli_test_support::common::lib_fixture::{
     blob, init, isolate_git_env, root, setup, shared_device_signer, snap_report as snap, write,
     EnvGuard, Fixture, GitTestDir, OpsTestDir as TestDir,
 };
@@ -43,7 +43,7 @@ fn flatten(
     _empty_dirs: Option<&mut Vec<Vec<u8>>>,
     _mode: EmptyDirs,
 ) -> Result<(), CliError> {
-    crate::common::lib_fixture::flatten_tree(store, tree, b"", out);
+    pqvcs_cli_test_support::common::lib_fixture::flatten_tree(store, tree, b"", out);
     Ok(())
 }
 

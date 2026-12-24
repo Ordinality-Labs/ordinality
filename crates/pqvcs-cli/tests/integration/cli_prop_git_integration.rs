@@ -1,8 +1,5 @@
 //! Git bridge property-based integration tests for `pqvcs-cli`.
 
-use pqvcs_cli_test_support::common;
-use pqvcs_cli_test_support::common::git as git_common;
-use pqvcs_cli_test_support::reference;
 mod prop_git_agent;
 mod prop_git_clean;
 mod prop_git_drift;

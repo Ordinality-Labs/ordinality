@@ -12,9 +12,11 @@ mod tests {
     use pqvcs_kernel::store::ObjectStore;
 
     use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, ord_command};
-    use crate::common::git::{colocated_repo, colocated_with_save_repo, init_git, RepoTemplate};
-    use crate::common::{shared_keys, stderr, stdout, OrdHarness};
     use crate::git_common::git;
+    use pqvcs_cli_test_support::common::git::{
+        colocated_repo, colocated_with_save_repo, init_git, RepoTemplate,
+    };
+    use pqvcs_cli_test_support::common::{shared_keys, stderr, stdout, OrdHarness};
 
     fn save(ord: &OrdHarness, path: &str, text: &str, message: &str) {
         fs::write(ord.work().join(path), text).unwrap();

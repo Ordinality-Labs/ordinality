@@ -4,7 +4,7 @@ use std::fs;
 
 use pqvcs_wire::change_proof::{self, RecordKind};
 
-use crate::common::{binary, TestDir};
+use pqvcs_cli_test_support::common::{binary, TestDir};
 
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
 
@@ -177,7 +177,7 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
     use pqvcs_kernel::record::{sign_warrant, AgentChangeWarrant, StoredRecord};
     use pqvcs_keystore::KeyStore;
 
-    let ord = crate::common::OrdHarness::new("proof-create-warrant-refusals");
+    let ord = pqvcs_cli_test_support::common::OrdHarness::new("proof-create-warrant-refusals");
     assert!(ord.run(["init", "--no-git"]).status.success());
 
     // Start an agent run that prints its env and leaves an active delegation.

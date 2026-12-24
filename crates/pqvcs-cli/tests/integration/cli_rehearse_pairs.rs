@@ -7,9 +7,9 @@ use std::process::Output;
 use std::sync::OnceLock;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
-use crate::common::git::{init_git, RepoTemplate};
-use crate::common::{shared_keys, OrdHarness};
 use crate::m9_support::{digest_diff, tree_digest};
+use pqvcs_cli_test_support::common::git::{init_git, RepoTemplate};
+use pqvcs_cli_test_support::common::{shared_keys, OrdHarness};
 
 fn stdout(out: &Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()

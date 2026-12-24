@@ -11,5 +11,4 @@ mod backend_prop_no_panic;
 mod backend_revset;
 mod backend_verify;
 mod cli_backend_smoke;
-use pqvcs_cli_test_support::common;
 mod verify_helpers;

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use pqvcs_cli::wc::ignore::IgnoreRules;
 use proptest::prelude::*;
 
-use crate::reference::ignore::{ignored, RefFile};
+use pqvcs_cli_test_support::reference::ignore::{ignored, RefFile};
 
 /// Whole segments, from plain names to every kind of glob.
 const SEGMENTS: &[&str] = &[
@@ -123,7 +123,7 @@ fn ignore_case() -> impl Strategy<Value = (Vec<RefFile>, Vec<(Vec<u8>, bool)>)> 
 }
 
 fn ignore_config() -> ProptestConfig {
-    ProptestConfig::with_cases(crate::common::cases(128))
+    ProptestConfig::with_cases(pqvcs_cli_test_support::common::cases(128))
 }
 
 // Feature: m2-local-daily-driver, Property 8: Ignore matching matches the reference matcher

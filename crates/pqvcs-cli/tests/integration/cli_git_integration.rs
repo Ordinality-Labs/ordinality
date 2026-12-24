@@ -13,7 +13,6 @@ mod cli_rehearse_pairs;
 mod cli_resolve;
 mod cli_submodule;
 mod cli_tag;
-use pqvcs_cli_test_support::common;
 mod git_commands;
 #[allow(dead_code)]
 mod git_common;

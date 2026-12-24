@@ -14,15 +14,16 @@ use std::process::{Command, Output};
 use pqvcs_cli::git::mapping;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_kernel::git::GitId;
-use pqvcs_kernel::history::View;
+use pqvcs_kernel::{git::GitId, history::View};
 use proptest::prelude::*;
 
-use crate::common::fixture::copy_dir_linking_objects;
-use crate::common::git::{git_ok, ord_command, ord_ok};
-use crate::common::{current_view as load_view, trimmed_text as text, OrdHarness};
-use crate::git_common::{init_git, isolate_git, test_git_shim};
-use crate::reference::drift_model::{
+use pqvcs_cli_test_support::common::{
+    self, current_view as load_view,
+    fixture::copy_dir_linking_objects,
+    git::{git_ok, init_git, isolate_git, ord_command, ord_ok, test_git_shim},
+    trimmed_text as text, OrdHarness,
+};
+use pqvcs_cli_test_support::reference::drift_model::{
     self, branch_for_ref, Commit, CommitGraph, Head, Input, State,
 };
 
@@ -206,7 +207,7 @@ fn race_git() -> PathBuf {
 }
 
 fn real_git() -> PathBuf {
-    crate::common::git::git_executable().to_path_buf()
+    pqvcs_cli_test_support::common::git::git_executable().to_path_buf()
 }
 
 struct RaceGit {
@@ -852,11 +853,11 @@ const DRIFT_SHARD_SEEDS: [u64; 8] = [
 
 fn drift_never_loses_a_commit_shard(shard: usize) {
     let count = u32::try_from(
-        crate::common::shard_indices_with_offset(
-            crate::common::cases(CASES),
+        pqvcs_cli_test_support::common::shard_indices_with_offset(
+            pqvcs_cli_test_support::common::cases(CASES),
             shard,
             DRIFT_SHARD_SEEDS.len(),
-            crate::common::shard_offset("prop_git_drift"),
+            pqvcs_cli_test_support::common::shard_offset("prop_git_drift"),
         )
         .len(),
     )
@@ -865,7 +866,7 @@ fn drift_never_loses_a_commit_shard(shard: usize) {
         return;
     }
     let template = template();
-    crate::common::run_property_shard(count, DRIFT_SHARD_SEEDS[shard], case_input, |case| {
+    common::run_property_shard(count, DRIFT_SHARD_SEEDS[shard], case_input, |case| {
         run_case(&template, case)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));

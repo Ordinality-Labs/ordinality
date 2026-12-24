@@ -11,8 +11,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crate::cli_git_colocate::{git_ok, ok, ord_command};
-    use crate::common::{stderr, OrdHarness};
     use crate::git_common::{git, init_git};
+    use pqvcs_cli_test_support::common::{stderr, OrdHarness};
 
     fn save(ord: &OrdHarness, path: &str, bytes: &[u8], message: &str) {
         fs::write(ord.work().join(path), bytes).unwrap();

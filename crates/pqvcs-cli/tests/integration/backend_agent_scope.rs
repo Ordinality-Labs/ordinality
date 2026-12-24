@@ -11,7 +11,7 @@ use pqvcs_kernel::record::op_type;
 use crate::backend_agent::{
     indexed_ops, init_repository, operation_records, ord_with_private_key_dir,
 };
-use crate::common::{binary, OrdHarness};
+use pqvcs_cli_test_support::common::{binary, OrdHarness};
 
 fn scoped_agent_command(
     ord: &OrdHarness,

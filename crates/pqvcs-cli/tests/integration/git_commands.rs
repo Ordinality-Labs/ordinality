@@ -14,9 +14,9 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
-use crate::common::git::{colocated_repo, colocated_with_save_repo};
-use crate::common::{binary, shared_keys, OrdHarness};
 use crate::git_common::{append_git_config, init_git, isolate_git, RepoTemplate};
+use pqvcs_cli_test_support::common::git::{colocated_repo, colocated_with_save_repo};
+use pqvcs_cli_test_support::common::{binary, shared_keys, OrdHarness};
 
 pub(crate) fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
     ord_command(ord, args).output().unwrap()

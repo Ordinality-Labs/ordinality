@@ -14,7 +14,7 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::{
+use pqvcs_cli_test_support::common::{
     agent_signer as build_agent_signer, init_repo, inspect, text, with_write_repo, write_work,
     OrdHarness, TestDir,
 };
@@ -409,7 +409,7 @@ fn resolve_list_reports_no_conflicts_when_clean() {
 
 #[test]
 fn resolve_refuses_while_colocated_git_operation_is_in_progress_without_force() {
-    let ord = crate::common::git::colocated_repo("resolve-git-in-progress");
+    let ord = pqvcs_cli_test_support::common::git::colocated_repo("resolve-git-in-progress");
     write_work(&ord, "blob.bin", b"\x00before");
     with_write_repo(&ord, |repo, idx, device| {
         scan::snapshot(repo, idx, device).unwrap();

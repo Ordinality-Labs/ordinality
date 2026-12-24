@@ -25,7 +25,6 @@ mod cli_undo;
 mod cli_usage;
 mod cli_verify;
 mod cli_verify_scope;
-use pqvcs_cli_test_support::common;
 mod common_tests;
 mod golden_wc_state;
 mod undo_run;

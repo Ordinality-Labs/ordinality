@@ -1,7 +1,5 @@
 //! Core (non-Git) property-based integration tests for `pqvcs-cli`.
 
-use pqvcs_cli_test_support::common;
-use pqvcs_cli_test_support::reference;
 mod prop_display;
 mod prop_ignore;
 mod prop_no_escape;

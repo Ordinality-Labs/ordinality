@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::common::{stderr, stdout, OrdHarness, TestDir};
+use pqvcs_cli_test_support::common::{stderr, stdout, OrdHarness, TestDir};
 
 fn assert_no_pref_temps(dir: &Path) {
     if !dir.is_dir() {
@@ -734,7 +734,7 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
     let ord = OrdHarness::new("prefs-agent-runs");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
 
-    let bin = crate::common::binary();
+    let bin = pqvcs_cli_test_support::common::binary();
     let bin_str = bin.to_string_lossy().into_owned();
 
     // Configure global baseline + local baseline + named profile.

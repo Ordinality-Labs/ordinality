@@ -25,12 +25,14 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::{disk_files as read_disk_files, DiskSkip};
-use crate::common::{
+use pqvcs_cli_test_support::common::fixture::{disk_files as read_disk_files, DiskSkip};
+use pqvcs_cli_test_support::common::{
     self, agent_signer_with_key, inspect_read_only, join, key_store, load_change, load_view,
     with_write_repo, write_work, OrdHarness, Rng,
 };
-use crate::reference::undo_model::{FileState, OpKind, UndoModel};
+use pqvcs_cli_test_support::reference::undo_model::{
+    FileState, ModelOp, OpKind, SaveResult, UndoModel,
+};
 
 const PATHS: &[&str] = &[
     "a.txt",
@@ -248,7 +250,8 @@ fn sync_model(
         assert_eq!(op_ids.len(), model.ops().len());
 
         let flags = model.undone_flags();
-        for (position, (actual, expected)) in idx.ops().iter().zip(model.ops()).enumerate() {
+        let model_ops: &[ModelOp] = model.ops();
+        for (position, (actual, expected)) in idx.ops().iter().zip(model_ops).enumerate() {
             assert_eq!(
                 actual.op_type,
                 expected.kind.code(),
@@ -356,7 +359,7 @@ fn do_save(
     case: u64,
     step: usize,
 ) {
-    let expected = model.save();
+    let expected: SaveResult = model.save();
     let message = format!("case {case} step {step}");
     run_ok(
         ord.run(["save", "--allow-empty", "-m", message.as_str()]),

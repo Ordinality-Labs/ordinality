@@ -9,8 +9,8 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind};
 use pqvcs_kernel::record::op_type;
 
-use crate::common::fixture::{Built, By};
-use crate::common::{stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::common::fixture::{Built, By};
+use pqvcs_cli_test_support::common::{stderr, stdout, OrdHarness};
 
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
 

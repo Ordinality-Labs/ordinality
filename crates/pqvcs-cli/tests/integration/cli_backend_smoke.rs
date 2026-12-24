@@ -8,8 +8,8 @@
 use std::fs;
 use std::process::Output;
 
-use crate::common::git::{git_ok, init_git, ok, ord_command};
-use crate::common::OrdHarness;
+use pqvcs_cli_test_support::common::git::{git_ok, init_git, ok, ord_command};
+use pqvcs_cli_test_support::common::OrdHarness;
 
 fn success(out: Output) -> Output {
     assert_eq!(

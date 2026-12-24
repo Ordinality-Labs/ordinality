@@ -17,8 +17,8 @@ use pqvcs_kernel::history::{Conflict, ConflictOrigin, EntryKind, Tree};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::ord_store_snapshot;
-use crate::common::{
+use pqvcs_cli_test_support::common::fixture::ord_store_snapshot;
+use pqvcs_cli_test_support::common::{
     agent_signer as build_agent_signer, current_view, init_repo, inspect, load_change, read_work,
     with_write_repo, write_work, OrdHarness,
 };
@@ -810,7 +810,7 @@ fn terminal_question_declined_applies_nothing() {
     let command_text = format!(
         "cd {} && {} undo --run {}",
         shell_quote(&ord.work().to_string_lossy()),
-        shell_quote(&crate::common::binary().to_string_lossy()),
+        shell_quote(&pqvcs_cli_test_support::common::binary().to_string_lossy()),
         shell_quote(&run_hex_prefix(&info)),
     );
     let spawned = Command::new("script")
@@ -1256,10 +1256,10 @@ fn undo_run_dry_run_detects_unsaved_conflict_and_collision_without_mutation() {
 #[test]
 fn undo_run_dry_run_refuses_active_git_operation_unless_forced() {
     let ord = OrdHarness::shared("undo-run-dry-run-git-in-progress");
-    crate::common::git::init_git(&ord, "false");
+    pqvcs_cli_test_support::common::git::init_git(&ord, "false");
     let run_isolated = |args: &[&str]| {
         let mut cmd = ord.command(args);
-        crate::common::git::isolate_git(&mut cmd, &ord);
+        pqvcs_cli_test_support::common::git::isolate_git(&mut cmd, &ord);
         cmd.output().unwrap()
     };
 

@@ -16,7 +16,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::{self, OrdHarness};
+use pqvcs_cli_test_support::common::{self, OrdHarness};
 
 fn dir_usage(root: &Path) -> (u64, u64) {
     let mut bytes = 0u64;

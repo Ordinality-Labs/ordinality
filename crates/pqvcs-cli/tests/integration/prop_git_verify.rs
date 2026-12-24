@@ -44,10 +44,10 @@ use pqvcs_kernel::store::FsStore;
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
-use crate::common::fixture::{copy_dir, frames, write_frames};
-use crate::common::{checked_action as git_ok, OrdHarness, TestDir};
-use crate::git_common::{git, git_executable, isolate_git};
 use crate::verify_helpers::verify_at;
+use pqvcs_cli_test_support::common::fixture::{copy_dir, frames, write_frames};
+use pqvcs_cli_test_support::common::git::{git, git_executable, isolate_git};
+use pqvcs_cli_test_support::common::{checked_action as git_ok, OrdHarness, TestDir};
 
 const CASES: u32 = 100;
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
@@ -833,11 +833,11 @@ fn verify_config(shard: usize, cases: u32) -> ProptestConfig {
 
 fn verify_catches_tampered_bridge_records_shard(shard: usize) {
     let cases = u32::try_from(
-        crate::common::shard_indices_with_offset(
-            crate::common::cases(CASES),
+        pqvcs_cli_test_support::common::shard_indices_with_offset(
+            pqvcs_cli_test_support::common::cases(CASES),
             shard,
             VERIFY_SHARD_SEEDS.len(),
-            crate::common::shard_offset("prop_git_verify"),
+            pqvcs_cli_test_support::common::shard_offset("prop_git_verify"),
         )
         .len(),
     )

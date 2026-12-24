@@ -15,7 +15,7 @@ use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::object::{check_object, ObjectKind};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 
-use crate::common::lib_fixture::{isolate_git_env, EnvGuard};
+use pqvcs_cli_test_support::common::lib_fixture::{isolate_git_env, EnvGuard};
 
 struct Scratch(PathBuf);
 
@@ -191,7 +191,7 @@ fn cat_file_reuses_one_batch_for_loose_objects_in_both_formats() {
 #[cfg(unix)]
 #[test]
 fn cat_file_reports_truncated_child_body_as_git_data() {
-    use crate::common::lib_fixture::{fake_git, GitTestDir};
+    use pqvcs_cli_test_support::common::lib_fixture::{fake_git, GitTestDir};
 
     let scratch = Scratch::new();
     let bin_dir = GitTestDir::new_executable("cat-file-truncated");

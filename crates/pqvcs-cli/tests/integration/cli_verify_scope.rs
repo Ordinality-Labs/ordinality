@@ -16,9 +16,9 @@ use pqvcs_kernel::record::{
     StoredRecord,
 };
 
-use crate::common::fixture::{Hist, Item};
-use crate::common::TestDir;
 use crate::verify_helpers::VerifyExt;
+use pqvcs_cli_test_support::common::fixture::{Hist, Item};
+use pqvcs_cli_test_support::common::TestDir;
 
 fn failure(r: Result<Summary, CliError>) -> (u64, String) {
     match r {

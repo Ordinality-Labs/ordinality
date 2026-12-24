@@ -18,8 +18,8 @@ use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::{Built, By};
-use crate::common::{ok_output as ok, stdout as text, OrdHarness};
+use pqvcs_cli_test_support::common::fixture::{Built, By};
+use pqvcs_cli_test_support::common::{ok_output as ok, stdout as text, OrdHarness};
 
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
 

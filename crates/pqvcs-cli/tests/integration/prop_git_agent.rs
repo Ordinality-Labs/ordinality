@@ -20,14 +20,16 @@ use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload};
 
-use crate::common::fixture::{
+use pqvcs_cli_test_support::common::fixture::{
     copy_dir_linking_objects, disk_files as read_disk_files, tree_in_view as read_tree_in_view,
     DiskSkip,
 };
-use crate::common::git::git_ok;
-use crate::common::{binary, checked, inspect_read_only_clean, load, run_ok, OrdHarness, Rng};
-use crate::git_common::{git_executable, init_git, isolate_git};
-use crate::reference::undo_run_model::{
+use pqvcs_cli_test_support::common::git::git_ok;
+use pqvcs_cli_test_support::common::git::{git_executable, init_git, isolate_git};
+use pqvcs_cli_test_support::common::{
+    binary, checked, inspect_read_only_clean, load, run_ok, OrdHarness, Rng,
+};
+use pqvcs_cli_test_support::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
 };
 
@@ -654,11 +656,11 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 fn agent_runs_cover_git_commits_shard(shard: usize) {
-    let cases = crate::common::shard_indices_with_offset(
-        crate::common::cases(100),
+    let cases = pqvcs_cli_test_support::common::shard_indices_with_offset(
+        pqvcs_cli_test_support::common::cases(100),
         shard,
         8,
-        crate::common::shard_offset("prop_git_agent"),
+        pqvcs_cli_test_support::common::shard_offset("prop_git_agent"),
     );
     if cases.is_empty() {
         return;
@@ -666,7 +668,7 @@ fn agent_runs_cover_git_commits_shard(shard: usize) {
     let template_ref = template();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let failures = std::sync::Mutex::new(Vec::new());
-    let worker_count = crate::common::workers().min(cases.len());
+    let worker_count = pqvcs_cli_test_support::common::workers().min(cases.len());
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
             scope.spawn(|| loop {

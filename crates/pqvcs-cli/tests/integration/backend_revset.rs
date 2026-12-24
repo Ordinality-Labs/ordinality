@@ -14,7 +14,7 @@ use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::lib_fixture::*;
+use pqvcs_cli_test_support::common::lib_fixture::*;
 
 fn change_with_prefix(first: u8) -> ChangeId {
     let mut id = ChangeId::random().unwrap();

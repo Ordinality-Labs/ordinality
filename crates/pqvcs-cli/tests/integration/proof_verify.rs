@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use pqvcs_wire::change_proof::{self, missing_dependencies, sha384, MissingDependency, RecordKind};
 use pqvcs_wire::offline_bundle::{read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes};
 
-use crate::common::{binary, TestDir};
+use pqvcs_cli_test_support::common::{binary, TestDir};
 
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
 
@@ -120,7 +120,7 @@ fn decode_publication(path: &Path) -> DecodedPublication {
     }
 }
 
-fn create_colocated_proof(ord: &crate::common::OrdHarness) -> String {
+fn create_colocated_proof(ord: &pqvcs_cli_test_support::common::OrdHarness) -> String {
     let mut command = ord.command(["proof", "create", "--json"]);
     crate::git_common::isolate_git(&mut command, ord);
     let create = command.output().unwrap();
@@ -132,7 +132,7 @@ fn create_colocated_proof(ord: &crate::common::OrdHarness) -> String {
     proof_path(&create.stdout)
 }
 
-fn verify_proof_output(ord: &crate::common::OrdHarness, proof: &str) {
+fn verify_proof_output(ord: &pqvcs_cli_test_support::common::OrdHarness, proof: &str) {
     let verified = ord.run(["proof", "verify", proof, "--json"]);
     assert!(
         verified.status.success(),
@@ -159,7 +159,7 @@ fn assert_human_create_json(output: &[u8], git_present: bool) {
 }
 
 fn copied_verify_matches(
-    ord: &crate::common::OrdHarness,
+    ord: &pqvcs_cli_test_support::common::OrdHarness,
     relative_proof: &str,
     label: &str,
 ) -> (Vec<u8>, Vec<u8>) {
@@ -190,7 +190,7 @@ fn copied_verify_matches(
 
 #[test]
 fn human_proof_create_and_verify_work_in_a_standalone_repository() {
-    let ord = crate::common::OrdHarness::shared("proof-human-standalone");
+    let ord = pqvcs_cli_test_support::common::OrdHarness::shared("proof-human-standalone");
     let init = ord.run(["init", "--no-git"]);
     assert!(
         init.status.success(),
@@ -220,7 +220,7 @@ fn human_proof_create_and_verify_work_in_a_standalone_repository() {
 
 #[test]
 fn human_proof_create_and_verify_work_in_a_colocated_repository() {
-    let ord = crate::common::OrdHarness::shared("proof-human-colocated");
+    let ord = pqvcs_cli_test_support::common::OrdHarness::shared("proof-human-colocated");
     crate::git_common::init_git(&ord, "true");
     let mut init_command = ord.command(["init", "--git"]);
     crate::git_common::isolate_git(&mut init_command, &ord);
@@ -246,7 +246,7 @@ fn human_proof_create_and_verify_work_in_a_colocated_repository() {
 
 #[test]
 fn m7_git_publication_first_and_next_proofs_bind_actual_git_rereads() {
-    let ord = crate::common::OrdHarness::shared("m7-git-publication-rereads");
+    let ord = pqvcs_cli_test_support::common::OrdHarness::shared("m7-git-publication-rereads");
     crate::git_common::init_git(&ord, "true");
     let mut init_command = ord.command(["init", "--git"]);
     crate::git_common::isolate_git(&mut init_command, &ord);
@@ -340,7 +340,7 @@ fn m7_git_publication_first_and_next_proofs_bind_actual_git_rereads() {
 
 #[test]
 fn m7_git_publication_proof_create_succeeds_with_unexported_ancestor() {
-    let ord = crate::common::OrdHarness::shared("m7-git-publication-multi-export");
+    let ord = pqvcs_cli_test_support::common::OrdHarness::shared("m7-git-publication-multi-export");
     let init = ord.run(["init"]);
     assert!(
         init.status.success(),
@@ -382,7 +382,7 @@ fn m7_git_publication_proof_create_succeeds_with_unexported_ancestor() {
 
 #[test]
 fn human_proof_create_rejects_an_agent_warrant_before_mutation() {
-    let ord = crate::common::OrdHarness::shared("proof-human-warrant-rejected");
+    let ord = pqvcs_cli_test_support::common::OrdHarness::shared("proof-human-warrant-rejected");
     let init = ord.run(["init", "--no-git"]);
     assert!(init.status.success());
     fs::write(ord.work().join("human.txt"), b"human proof\n").unwrap();
@@ -404,7 +404,7 @@ fn human_proof_create_rejects_an_agent_warrant_before_mutation() {
 
 #[test]
 fn proof_create_existing_output_fails_before_mutation() {
-    let ord = crate::common::OrdHarness::shared("proof-existing-output");
+    let ord = pqvcs_cli_test_support::common::OrdHarness::shared("proof-existing-output");
     assert!(ord.run(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("file.txt"), b"changed\n").unwrap();
     let existing = ord.dir().join("already-exists.ocp");
@@ -428,7 +428,7 @@ fn proof_create_existing_output_fails_before_mutation() {
 
 #[test]
 fn proof_create_json_reports_custom_output_path() {
-    let ord = crate::common::OrdHarness::shared("proof-custom-output");
+    let ord = pqvcs_cli_test_support::common::OrdHarness::shared("proof-custom-output");
     assert!(ord.run(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("file.txt"), b"custom path\n").unwrap();
     let custom = ord.dir().join("custom-dir").join("my-proof.ocp");
@@ -462,7 +462,7 @@ fn proof_create_json_reports_custom_output_path() {
 
 #[test]
 fn proof_create_clean_tree_exits_with_nothing_to_save() {
-    let ord = crate::common::OrdHarness::shared("proof-clean-tree");
+    let ord = pqvcs_cli_test_support::common::OrdHarness::shared("proof-clean-tree");
     assert!(ord.run(["init", "--no-git"]).status.success());
 
     let create = ord.run(["proof", "create"]);
@@ -486,7 +486,7 @@ fn proof_create_message_advances_colocated_non_main_branch() {
     use pqvcs_kernel::store::ObjectStore;
     use pqvcs_keystore::KeyStore;
 
-    let ord = crate::common::OrdHarness::shared("proof-colocated-branch-msg");
+    let ord = pqvcs_cli_test_support::common::OrdHarness::shared("proof-colocated-branch-msg");
     crate::cli_git_colocate::ok(crate::cli_git_colocate::ord_command(&ord, &["init"]));
     fs::write(ord.work().join("note.txt"), b"one\n").unwrap();
     crate::cli_git_colocate::ok(crate::cli_git_colocate::ord_command(
@@ -561,7 +561,7 @@ fn proof_create_message_advances_colocated_non_main_branch() {
 
 #[test]
 fn proof_create_post_record_write_failure_returns_recorded_then_failed() {
-    let ord = crate::common::OrdHarness::shared("proof-post-record-recovery");
+    let ord = pqvcs_cli_test_support::common::OrdHarness::shared("proof-post-record-recovery");
     assert!(ord.run(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("file.txt"), b"work\n").unwrap();
     // Block .ord/proofs with a regular file so write_atomic fails after op_type::SAVE.
@@ -658,7 +658,7 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
 
 #[test]
 fn proof_verify_repo_resolves_objects_read_only_and_checks_repository_id() {
-    let ord = crate::common::OrdHarness::shared("proof-verify-repo");
+    let ord = pqvcs_cli_test_support::common::OrdHarness::shared("proof-verify-repo");
     assert!(ord.run(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("hello.txt"), b"hello repo verify\n").unwrap();
     let create = ord.run(["proof", "create", "--json"]);
@@ -695,7 +695,7 @@ fn proof_verify_repo_resolves_objects_read_only_and_checks_repository_id() {
     assert_eq!(snapshot(&ord.work()), before);
 
     // Passing a different repository refuses with ERR_PCC_REPOSITORY_MISMATCH.
-    let other = crate::common::OrdHarness::shared("proof-verify-other-repo");
+    let other = pqvcs_cli_test_support::common::OrdHarness::shared("proof-verify-other-repo");
     assert!(other.run(["init", "--no-git"]).status.success());
     let other_before = snapshot(&other.work());
     let mismatch = ord
@@ -803,7 +803,7 @@ fn proof_show_rejects_fifo_and_symlink_without_hanging_and_accepts_regular_file(
 }
 
 struct ObjectRootFixture {
-    _sor: crate::common::OrdHarness,
+    _sor: pqvcs_cli_test_support::common::OrdHarness,
     proof_path: PathBuf,
     objects: Vec<([u8; 48], Vec<u8>)>,
 }
@@ -817,7 +817,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
 }
 
 fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
-    let ord = crate::common::OrdHarness::new(label);
+    let ord = pqvcs_cli_test_support::common::OrdHarness::new(label);
     let init = ord.run(["init", "--no-git"]);
     assert!(
         init.status.success(),
@@ -1090,7 +1090,7 @@ fn object_root_ignores_many_unrelated_objects() {
 
 #[test]
 fn proof_create_multi_file_persists_all_objects_via_batch() {
-    let ord = crate::common::OrdHarness::new("proof-create-batch-persist");
+    let ord = pqvcs_cli_test_support::common::OrdHarness::new("proof-create-batch-persist");
     let init = ord.run(["init", "--no-git"]);
     assert!(
         init.status.success(),
