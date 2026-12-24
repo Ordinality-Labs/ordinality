@@ -77,6 +77,9 @@ def copy_export(source: Path, target: Path) -> None:
     trust_anchors = source / "trust-anchors.bin"
     if trust_anchors.is_file():
         shutil.copy2(trust_anchors, target / "trust-anchors.bin")
+    signers = source / "signers"
+    if signers.is_dir():
+        shutil.copytree(signers, target / "signers")
     objects = source / "objects"
     if objects.is_dir():
         shutil.copytree(objects, target / "objects")
@@ -87,6 +90,8 @@ def verify(binary: Path, cwd: Path, object_root: bool, evaluation_time: int | No
     command = [str(binary), "proof", "verify", "change.ocp"]
     if object_root:
         command += ["--object-root", "objects"]
+    if (cwd / "signers").is_dir():
+        command += ["--trust-anchors", "signers"]
     if (cwd / "trust-anchors.bin").is_file():
         command += ["--witness-trust-anchors", "trust-anchors.bin"]
     if evaluation_time is not None:

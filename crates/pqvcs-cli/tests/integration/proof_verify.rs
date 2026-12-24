@@ -10,6 +10,20 @@ use pqvcs_wire::offline_bundle::{read_change_proof_bundle, OfflineBundleBudget, 
 use crate::common::{binary, TestDir};
 
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
+const TEST_EVALUATION_TIME: &str = "150";
+
+fn copy_dir_recursive(source: &Path, target: &Path) {
+    fs::create_dir_all(target).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap().path();
+        let destination = target.join(entry.file_name().unwrap());
+        if entry.is_dir() {
+            copy_dir_recursive(&entry, &destination);
+        } else {
+            fs::copy(&entry, &destination).unwrap();
+        }
+    }
+}
 
 fn snapshot(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     fn collect(directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
@@ -30,11 +44,18 @@ fn snapshot(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 
 #[test]
 fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory() {
-    let producer = TestDir::new_on_disk("proof-producer");
-    let producer_cwd = producer.path().join("producer");
-    fs::create_dir(&producer_cwd).unwrap();
-    let original = producer.path().join("positive.ocp");
-    fs::write(&original, POSITIVE_BUNDLE).unwrap();
+    let ord = crate::common::OrdHarness::shared("proof-producer");
+    assert!(ord.run(["init", "--no-git"]).status.success());
+    fs::write(ord.work().join("hello.txt"), b"independent verify\n").unwrap();
+    let create = ord.run(["proof", "create", "--json"]);
+    assert!(
+        create.status.success(),
+        "proof create failed: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let rel_proof = proof_path(&create.stdout);
+    let original = ord.work().join(&rel_proof);
+    let producer_anchors = ord.work().join(".ord/signers");
 
     // This process records the producer-side result, then exits before the
     // verifier subprocess is started. The accepted proof's result record and
@@ -42,13 +63,16 @@ fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory()
     let recorded = std::process::Command::new(binary())
         .args(["proof", "verify"])
         .arg(&original)
-        .arg("--json")
-        .current_dir(&producer_cwd)
+        .arg("--trust-anchors")
+        .arg(&producer_anchors)
+        .args(["--evaluation-time", TEST_EVALUATION_TIME, "--json"])
+        .current_dir(ord.work())
         .output()
         .expect("run producer-side proof evaluation");
     assert!(
         recorded.status.success(),
-        "producer-side proof evaluation failed: {}",
+        "producer-side proof evaluation failed: {}{}",
+        String::from_utf8_lossy(&recorded.stdout),
         String::from_utf8_lossy(&recorded.stderr)
     );
     let recorded_result = String::from_utf8(recorded.stdout).unwrap();
@@ -56,27 +80,32 @@ fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory()
     assert!(recorded_result.contains("\"code\":\"OK\""));
     assert!(recorded_result.contains("pqvcs/proof-verify-result/v1"));
 
-    let verifier_dir = producer.path().join("verifier-only");
+    let verifier_dir = ord.dir().join("verifier-only");
     fs::create_dir(&verifier_dir).unwrap();
     let copied = verifier_dir.join("copied-proof.ocp");
     fs::copy(&original, &copied).unwrap();
-    let producer_before = snapshot(producer.path());
+    let copied_anchors = verifier_dir.join("signers");
+    copy_dir_recursive(&producer_anchors, &copied_anchors);
+    let producer_before = snapshot(&ord.work());
     let verifier_before = snapshot(&verifier_dir);
 
     let verified = std::process::Command::new(binary())
         .args(["proof", "verify"])
         .arg(&copied)
-        .arg("--json")
+        .arg("--trust-anchors")
+        .arg(&copied_anchors)
+        .args(["--evaluation-time", TEST_EVALUATION_TIME, "--json"])
         .current_dir(&verifier_dir)
         .output()
         .expect("run independent verifier process");
     assert!(
         verified.status.success(),
-        "independent verifier failed: {}",
+        "independent verifier failed: {}{}",
+        String::from_utf8_lossy(&verified.stdout),
         String::from_utf8_lossy(&verified.stderr)
     );
     assert_eq!(verified.stdout, recorded_result.as_bytes());
-    assert_eq!(snapshot(producer.path()), producer_before);
+    assert_eq!(snapshot(&ord.work()), producer_before);
     assert_eq!(snapshot(&verifier_dir), verifier_before);
 }
 
@@ -133,10 +162,18 @@ fn create_colocated_proof(ord: &crate::common::OrdHarness) -> String {
 }
 
 fn verify_proof_output(ord: &crate::common::OrdHarness, proof: &str) {
-    let verified = ord.run(["proof", "verify", proof, "--json"]);
+    let signers = ord.work().join(".ord/signers");
+    let verified = ord
+        .command(["proof", "verify", proof])
+        .arg("--trust-anchors")
+        .arg(&signers)
+        .args(["--evaluation-time", TEST_EVALUATION_TIME, "--json"])
+        .output()
+        .unwrap();
     assert!(
         verified.status.success(),
-        "proof verify: {}",
+        "proof verify: {}{}",
+        String::from_utf8_lossy(&verified.stdout),
         String::from_utf8_lossy(&verified.stderr)
     );
     assert!(String::from_utf8_lossy(&verified.stdout).contains("\"accepted\":true"));
@@ -163,25 +200,38 @@ fn copied_verify_matches(
     relative_proof: &str,
     label: &str,
 ) -> (Vec<u8>, Vec<u8>) {
-    let original_verify = ord.run(["proof", "verify", relative_proof, "--json"]);
+    let signers = ord.work().join(".ord/signers");
+    let original_verify = ord
+        .command(["proof", "verify", relative_proof])
+        .arg("--trust-anchors")
+        .arg(&signers)
+        .args(["--evaluation-time", TEST_EVALUATION_TIME, "--json"])
+        .output()
+        .unwrap();
     assert!(
         original_verify.status.success(),
-        "{label} original verify: {}",
+        "{label} original verify: {}{}",
+        String::from_utf8_lossy(&original_verify.stdout),
         String::from_utf8_lossy(&original_verify.stderr)
     );
     let outside = ord.dir().join(format!("{label}-verifier"));
     fs::create_dir(&outside).unwrap();
     let copied = outside.join("copied-proof.ocp");
     fs::copy(ord.work().join(relative_proof), &copied).unwrap();
+    let copied_signers = outside.join("signers");
+    copy_dir_recursive(&signers, &copied_signers);
     let copied_verify = ord
         .command_in(&outside, ["proof", "verify"])
         .arg(&copied)
-        .arg("--json")
+        .arg("--trust-anchors")
+        .arg(&copied_signers)
+        .args(["--evaluation-time", TEST_EVALUATION_TIME, "--json"])
         .output()
         .unwrap();
     assert!(
         copied_verify.status.success(),
-        "{label} copied verify: {}",
+        "{label} copied verify: {}{}",
+        String::from_utf8_lossy(&copied_verify.stdout),
         String::from_utf8_lossy(&copied_verify.stderr)
     );
     assert_eq!(copied_verify.stdout, original_verify.stdout);
@@ -450,12 +500,15 @@ fn proof_create_json_reports_custom_output_path() {
     let verified = ord
         .command(["proof", "verify"])
         .arg(&custom)
-        .arg("--json")
+        .arg("--trust-anchors")
+        .arg(ord.work().join(".ord/signers"))
+        .args(["--evaluation-time", TEST_EVALUATION_TIME, "--json"])
         .output()
         .unwrap();
     assert!(
         verified.status.success(),
-        "verify custom output failed: {}",
+        "verify custom output failed: {}{}",
+        String::from_utf8_lossy(&verified.stdout),
         String::from_utf8_lossy(&verified.stderr)
     );
 }
@@ -680,6 +733,7 @@ fn proof_verify_repo_resolves_objects_read_only_and_checks_repository_id() {
         .arg(&copied)
         .arg("--repo")
         .arg(ord.work())
+        .args(["--evaluation-time", TEST_EVALUATION_TIME])
         .output()
         .unwrap();
     assert!(
@@ -870,9 +924,17 @@ fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
     }
 }
 
-fn verify_with_object_roots(proof: &Path, roots: &[&Path]) -> std::process::Output {
+fn verify_with_object_roots(
+    proof: &Path,
+    trust_anchors: &Path,
+    roots: &[&Path],
+) -> std::process::Output {
     let mut cmd = std::process::Command::new(binary());
-    cmd.args(["proof", "verify"]).arg(proof);
+    cmd.args(["proof", "verify"])
+        .arg(proof)
+        .arg("--trust-anchors")
+        .arg(trust_anchors)
+        .args(["--evaluation-time", TEST_EVALUATION_TIME]);
     for root in roots {
         cmd.arg("--object-root").arg(root);
     }
@@ -904,12 +966,13 @@ fn object_root_resolves_flat_and_sharded_layouts() {
         fs::write(level2.join(&hex), bytes).unwrap();
     }
 
+    let trust_anchors = fixture._sor.work().join(".ord/signers");
     for (label, root) in [
         ("flat", flat_root.as_path()),
         ("one-level shard", shard1_root.as_path()),
         ("two-level shard", shard2_root.as_path()),
     ] {
-        let output = verify_with_object_roots(&fixture.proof_path, &[root]);
+        let output = verify_with_object_roots(&fixture.proof_path, &trust_anchors, &[root]);
         assert!(
             output.status.success(),
             "{label} verify failed: stdout={} stderr={}",
@@ -938,7 +1001,8 @@ fn object_root_resolves_nested_fallback_layout() {
         fs::write(nested.join(&hex), bytes).unwrap();
     }
 
-    let output = verify_with_object_roots(&fixture.proof_path, &[&root]);
+    let trust_anchors = fixture._sor.work().join(".ord/signers");
+    let output = verify_with_object_roots(&fixture.proof_path, &trust_anchors, &[&root]);
     assert!(
         output.status.success(),
         "nested fallback verify failed: stdout={} stderr={}",
@@ -969,11 +1033,12 @@ fn object_root_rejects_symlinks_to_valid_objects() {
         std::os::unix::fs::symlink(&real_path, nested_root.join("deep").join(&hex)).unwrap();
     }
 
+    let trust_anchors = fixture._sor.work().join(".ord/signers");
     for (label, root) in [
         ("flat symlink", flat_root.as_path()),
         ("nested symlink", nested_root.as_path()),
     ] {
-        let output = verify_with_object_roots(&fixture.proof_path, &[root]);
+        let output = verify_with_object_roots(&fixture.proof_path, &trust_anchors, &[root]);
         assert_eq!(
             output.status.code(),
             Some(2),
@@ -1004,13 +1069,18 @@ fn object_root_corrupted_digest_does_not_block_valid_second_root() {
         fs::write(good_root.join(&hex), bytes).unwrap();
     }
 
-    let only_bad = verify_with_object_roots(&fixture.proof_path, &[&bad_root]);
+    let trust_anchors = fixture._sor.work().join(".ord/signers");
+    let only_bad = verify_with_object_roots(&fixture.proof_path, &trust_anchors, &[&bad_root]);
     assert_eq!(only_bad.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&only_bad.stdout).contains("\"code\":\"ERR_PCC_MISSING_OBJECT\"")
     );
 
-    let both = verify_with_object_roots(&fixture.proof_path, &[&bad_root, &good_root]);
+    let both = verify_with_object_roots(
+        &fixture.proof_path,
+        &trust_anchors,
+        &[&bad_root, &good_root],
+    );
     assert!(
         both.status.success(),
         "verify with fallback root failed: stdout={} stderr={}",
@@ -1038,7 +1108,8 @@ fn object_root_rejects_oversized_required_file() {
         }
     }
 
-    let output = verify_with_object_roots(&fixture.proof_path, &[&root]);
+    let trust_anchors = fixture._sor.work().join(".ord/signers");
+    let output = verify_with_object_roots(&fixture.proof_path, &trust_anchors, &[&root]);
     assert_eq!(
         output.status.code(),
         Some(74),
@@ -1078,7 +1149,8 @@ fn object_root_ignores_many_unrelated_objects() {
         .set_len((256 << 20) + 1)
         .unwrap();
 
-    let output = verify_with_object_roots(&fixture.proof_path, &[&root]);
+    let trust_anchors = fixture._sor.work().join(".ord/signers");
+    let output = verify_with_object_roots(&fixture.proof_path, &trust_anchors, &[&root]);
     assert!(
         output.status.success(),
         "verify with unrelated objects failed: stdout={} stderr={}",
@@ -1158,7 +1230,13 @@ fn proof_create_multi_file_persists_all_objects_via_batch() {
         );
     }
 
-    let verified = ord.run(["proof", "verify", &relative_proof, "--json"]);
+    let verified = ord
+        .command(["proof", "verify", &relative_proof])
+        .arg("--trust-anchors")
+        .arg(ord.work().join(".ord/signers"))
+        .args(["--evaluation-time", TEST_EVALUATION_TIME, "--json"])
+        .output()
+        .unwrap();
     assert!(
         verified.status.success(),
         "proof verify failed: stdout={} stderr={}",
@@ -1203,5 +1281,331 @@ fn proof_create_multi_file_persists_all_objects_via_batch() {
                 "expected >= 2 batched syncfs calls from FsStoreBatch::finish, got {syncfs_calls}:\n{stderr}"
             );
         }
+    }
+}
+
+fn recompute_and_reencode_envelope(envelope: &mut change_proof::ProofEnvelope) -> Vec<u8> {
+    use change_proof::PccValue;
+
+    let digests = change_proof::recompute_proof_digests(envelope, None).unwrap();
+    if let Some(warrant) = envelope
+        .records
+        .iter_mut()
+        .find(|record| record.kind == RecordKind::Warrant)
+    {
+        if let Some(field) = warrant.fields.iter_mut().find(|field| field.id == 25) {
+            field.value = PccValue::Bytes(digests.warrant.to_vec());
+        }
+    }
+    if let Some(auth) = envelope
+        .records
+        .iter_mut()
+        .find(|record| record.kind == RecordKind::Authorization)
+    {
+        if let Some(field) = auth.fields.iter_mut().find(|field| field.id == 16) {
+            field.value = PccValue::Bytes(digests.authorization.to_vec());
+        }
+    }
+    if let Some(result) = envelope
+        .records
+        .iter_mut()
+        .find(|record| record.kind == RecordKind::Result)
+    {
+        if let Some(field) = result.fields.iter_mut().find(|field| field.id == 9) {
+            field.value = PccValue::Bytes(digests.warrant.to_vec());
+        }
+        if let Some(field) = result.fields.iter_mut().find(|field| field.id == 10) {
+            field.value = PccValue::Bytes(digests.authorization.to_vec());
+        }
+    }
+    let encoded = change_proof::encode(envelope).unwrap();
+    let mut decoded = change_proof::decode(&encoded).unwrap();
+    let env_digest = change_proof::projected_envelope_digest(&decoded).unwrap();
+    if let Some(result) = decoded
+        .records
+        .iter_mut()
+        .find(|record| record.kind == RecordKind::Result)
+    {
+        if let Some(field) = result.fields.iter_mut().find(|field| field.id == 6) {
+            field.value = PccValue::Bytes(env_digest.to_vec());
+        }
+    }
+    change_proof::encode(&decoded).unwrap()
+}
+
+fn flip_record_bytes_field(bytes: &[u8], kind: RecordKind, field_id: u64) -> Vec<u8> {
+    use change_proof::PccValue;
+
+    let mut envelope = change_proof::decode(bytes).unwrap();
+    let record = envelope
+        .records
+        .iter_mut()
+        .find(|record| record.kind == kind)
+        .expect("record present");
+    let field = record
+        .fields
+        .iter_mut()
+        .find(|field| field.id == field_id)
+        .expect("field present");
+    match &mut field.value {
+        PccValue::Bytes(buf) => {
+            assert!(!buf.is_empty(), "field {field_id} must be non-empty");
+            let last = buf.len() - 1;
+            buf[last] ^= 0x01;
+        }
+        other => panic!("expected bytes for field {field_id}, got {other:?}"),
+    }
+    recompute_and_reencode_envelope(&mut envelope)
+}
+
+#[test]
+fn proof_verify_returns_incomplete_when_evaluation_time_or_trust_anchors_missing() {
+    let ord = crate::common::OrdHarness::shared("proof-verify-incomplete-inputs");
+    assert!(ord.run(["init", "--no-git"]).status.success());
+    fs::write(ord.work().join("file.txt"), b"incomplete check\n").unwrap();
+    let create = ord.run(["proof", "create", "--json"]);
+    assert!(
+        create.status.success(),
+        "proof create failed: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let proof_file = ord.work().join(proof_path(&create.stdout));
+    let signers = ord.work().join(".ord/signers");
+
+    // 1. Omitting --evaluation-time returns exit 2 with pqvcs/proof-incomplete/v1.
+    let no_time = std::process::Command::new(binary())
+        .args(["proof", "verify"])
+        .arg(&proof_file)
+        .arg("--trust-anchors")
+        .arg(&signers)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(no_time.status.code(), Some(2), "{no_time:?}");
+    let no_time_json = String::from_utf8(no_time.stdout).unwrap();
+    assert!(
+        no_time_json.contains("\"schema\":\"pqvcs/proof-incomplete/v1\""),
+        "{no_time_json}"
+    );
+    assert!(
+        no_time_json.contains("\"category\":\"warrant-evidence\""),
+        "{no_time_json}"
+    );
+    assert!(
+        no_time_json.contains("\"accepted\":false"),
+        "{no_time_json}"
+    );
+
+    // 2. Omitting --trust-anchors (without --repo) returns exit 2 with pqvcs/proof-incomplete/v1.
+    let no_anchors = std::process::Command::new(binary())
+        .args(["proof", "verify"])
+        .arg(&proof_file)
+        .args(["--evaluation-time", TEST_EVALUATION_TIME, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(no_anchors.status.code(), Some(2), "{no_anchors:?}");
+    let no_anchors_json = String::from_utf8(no_anchors.stdout).unwrap();
+    assert!(
+        no_anchors_json.contains("\"schema\":\"pqvcs/proof-incomplete/v1\""),
+        "{no_anchors_json}"
+    );
+    assert!(
+        no_anchors_json.contains("\"category\":\"authorization-evidence\""),
+        "{no_anchors_json}"
+    );
+    assert!(
+        no_anchors_json.contains("\"code\":\"ERR_PCC_AUTHORIZATION_INCOMPLETE\""),
+        "{no_anchors_json}"
+    );
+
+    // 3. Synthetic-signature legacy bundle is refused (exit 1) when evaluated with real trust anchors.
+    let synthetic_path = ord.dir().join("synthetic.ocp");
+    fs::write(&synthetic_path, POSITIVE_BUNDLE).unwrap();
+    let synthetic_res = std::process::Command::new(binary())
+        .args(["proof", "verify"])
+        .arg(&synthetic_path)
+        .arg("--trust-anchors")
+        .arg(&signers)
+        .args(["--evaluation-time", TEST_EVALUATION_TIME, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(synthetic_res.status.code(), Some(1), "{synthetic_res:?}");
+    let synthetic_json = String::from_utf8(synthetic_res.stdout).unwrap();
+    assert!(
+        synthetic_json.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
+        "{synthetic_json}"
+    );
+}
+
+#[test]
+fn proof_verify_refuses_forged_signatures_untrusted_signers_and_out_of_window_warrants() {
+    let ord = crate::common::OrdHarness::shared("proof-verify-agent-crypto");
+    assert!(ord.run(["init", "--no-git"]).status.success());
+    let other_ord = crate::common::OrdHarness::new("proof-verify-untrusted-signer");
+    assert!(other_ord.run(["init", "--no-git"]).status.success());
+
+    // Create a real agent-warranted v1 proof via `ord agent` + `ord proof warrant` + `ord proof create`.
+    let demo = ord.work().join("demo");
+    fs::create_dir_all(&demo).unwrap();
+    let run_id_file = ord.dir().join("agent-run-id.txt");
+    let proof_path_file = ord.dir().join("agent-proof-path.txt");
+
+    // Start an agent run, write an in-scope file, issue a warrant from outside the run, and create proof.
+    let agent_helper_dir = ord.dir().join("agent-helper");
+    fs::create_dir_all(&agent_helper_dir).unwrap();
+    let warrant_file = ord.dir().join("issued.acw");
+    let script = format!(
+        "set -euo pipefail\n\
+         printf '%s' \"$ORD_AGENT_RUN\" > '{}'\n\
+         printf 'agent verified change\\n' > demo/allowed.txt\n\
+         env -u ORD_AGENT_RUN -u ORD_AGENT_KEY '{}' proof warrant --run \"$ORD_AGENT_RUN\" --output '{}'\n\
+         '{}' proof create --json --warrant '{}' > '{}'\n",
+        run_id_file.display(),
+        binary().display(),
+        warrant_file.display(),
+        binary().display(),
+        warrant_file.display(),
+        proof_path_file.display(),
+    );
+    let agent_out = ord
+        .command(["agent", "--name", "verifier-test", "--", "bash", "-c"])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        agent_out.status.success(),
+        "agent run failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&agent_out.stdout),
+        String::from_utf8_lossy(&agent_out.stderr)
+    );
+
+    let create_json = fs::read(&proof_path_file).unwrap();
+    let rel_proof = proof_path(&create_json);
+    let valid_proof = ord.work().join(&rel_proof);
+    let valid_bytes = fs::read(&valid_proof).unwrap();
+    let signers = ord.work().join(".ord/signers");
+    let wrong_signers = other_ord.work().join(".ord/signers");
+
+    let envelope = change_proof::decode(&valid_bytes).unwrap();
+    let warrant_rec = envelope.record(RecordKind::Warrant).unwrap();
+    let not_before = warrant_rec.uint(19).expect("warrant not_before");
+    let expiry = warrant_rec.uint(20).expect("warrant expiry");
+    assert!(not_before > 0 && expiry >= not_before);
+
+    // 1. Valid agent proof with matching trust anchors and in-window evaluation time exits 0.
+    let ok = std::process::Command::new(binary())
+        .args(["proof", "verify"])
+        .arg(&valid_proof)
+        .arg("--trust-anchors")
+        .arg(&signers)
+        .args(["--evaluation-time", &not_before.to_string(), "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(ok.status.code(), Some(0), "{ok:?}");
+    let ok_json = String::from_utf8(ok.stdout).unwrap();
+    assert!(
+        ok_json.contains("\"schema\":\"pqvcs/proof-verify-result/v1\""),
+        "{ok_json}"
+    );
+    assert!(ok_json.contains("\"accepted\":true"), "{ok_json}");
+
+    // 2. Evaluation time before not_before exits 1 with ERR_ACW_NOT_YET_VALID.
+    let early = std::process::Command::new(binary())
+        .args(["proof", "verify"])
+        .arg(&valid_proof)
+        .arg("--trust-anchors")
+        .arg(&signers)
+        .args([
+            "--evaluation-time",
+            &not_before.saturating_sub(1).to_string(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(early.status.code(), Some(1), "{early:?}");
+    let early_json = String::from_utf8(early.stdout).unwrap();
+    assert!(
+        early_json.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
+        "{early_json}"
+    );
+    assert!(
+        early_json.contains("\"code\":\"ERR_ACW_NOT_YET_VALID\""),
+        "{early_json}"
+    );
+
+    // 3. Evaluation time after expiry exits 1 with ERR_ACW_EXPIRED.
+    let expired = std::process::Command::new(binary())
+        .args(["proof", "verify"])
+        .arg(&valid_proof)
+        .arg("--trust-anchors")
+        .arg(&signers)
+        .args([
+            "--evaluation-time",
+            &expiry.saturating_add(1).to_string(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(expired.status.code(), Some(1), "{expired:?}");
+    let expired_json = String::from_utf8(expired.stdout).unwrap();
+    assert!(
+        expired_json.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
+        "{expired_json}"
+    );
+    assert!(
+        expired_json.contains("\"code\":\"ERR_ACW_EXPIRED\""),
+        "{expired_json}"
+    );
+
+    // 4. Untrusted signer key exits 1 with pqvcs/proof-refusal/v1.
+    let untrusted = std::process::Command::new(binary())
+        .args(["proof", "verify"])
+        .arg(&valid_proof)
+        .arg("--trust-anchors")
+        .arg(&wrong_signers)
+        .args(["--evaluation-time", &not_before.to_string(), "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(untrusted.status.code(), Some(1), "{untrusted:?}");
+    let untrusted_json = String::from_utf8(untrusted.stdout).unwrap();
+    assert!(
+        untrusted_json.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
+        "{untrusted_json}"
+    );
+
+    // 5. Mutating warrant signature (Warrant field 24), delegation bytes (Authorization field 13),
+    //    or action signature (Authorization field 12) exits 1 with pqvcs/proof-refusal/v1.
+    for (label, kind, field_id) in [
+        ("forged-warrant-sig", RecordKind::Warrant, 24u64),
+        ("forged-delegation-sig", RecordKind::Authorization, 13u64),
+        ("forged-action-sig", RecordKind::Authorization, 12u64),
+    ] {
+        let mutated_bytes = flip_record_bytes_field(&valid_bytes, kind, field_id);
+        let mutated_path = ord.dir().join(format!("{label}.ocp"));
+        fs::write(&mutated_path, mutated_bytes).unwrap();
+        let refused = std::process::Command::new(binary())
+            .args(["proof", "verify"])
+            .arg(&mutated_path)
+            .arg("--trust-anchors")
+            .arg(&signers)
+            .args(["--evaluation-time", &not_before.to_string(), "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            refused.status.code(),
+            Some(1),
+            "{label} should be refused: stdout={} stderr={}",
+            String::from_utf8_lossy(&refused.stdout),
+            String::from_utf8_lossy(&refused.stderr)
+        );
+        let refused_json = String::from_utf8(refused.stdout).unwrap();
+        assert!(
+            refused_json.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
+            "{label}: {refused_json}"
+        );
+        assert!(
+            !refused_json.contains("\"accepted\":true"),
+            "{label}: {refused_json}"
+        );
     }
 }

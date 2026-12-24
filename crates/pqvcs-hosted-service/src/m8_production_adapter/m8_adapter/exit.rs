@@ -146,6 +146,7 @@ fn run_git(cwd: &Path, args: &[&str]) -> Result<(), String> {
 struct LiveExportBundles {
     _temp: TempExportDir,
     ord: PathBuf,
+    signers_dir: PathBuf,
     proof_path: PathBuf,
     proof_bytes: Vec<u8>,
     object_root_dir: PathBuf,
@@ -297,8 +298,20 @@ fn build_live_export_bundles(request: &Value, case_id: &str) -> Result<LiveExpor
     let disconnected = temp.path().join("disconnected");
     fs::create_dir_all(&disconnected)
         .map_err(|err| format!("ERR_M8_ADAPTER_CASE: create disconnected dir: {err}"))?;
+    let signers_dir = work.join(".ord").join("signers");
+    let signers_arg = signers_dir.to_string_lossy().into_owned();
+    let eval_time_arg = EXPORT_CUTOFF_MS.to_string();
     let self_verify = Command::new(&ord)
-        .args(["proof", "verify", &proof_arg, "--json"])
+        .args([
+            "proof",
+            "verify",
+            &proof_arg,
+            "--trust-anchors",
+            &signers_arg,
+            "--evaluation-time",
+            &eval_time_arg,
+            "--json",
+        ])
         .current_dir(&disconnected)
         .output()
         .map_err(|err| format!("ERR_M8_ADAPTER_CASE: spawn ord proof verify: {err}"))?;
@@ -324,6 +337,10 @@ fn build_live_export_bundles(request: &Value, case_id: &str) -> Result<LiveExpor
             &obj_proof_arg,
             "--object-root",
             &obj_root_arg,
+            "--trust-anchors",
+            &signers_arg,
+            "--evaluation-time",
+            &eval_time_arg,
             "--json",
         ])
         .current_dir(&disconnected)
@@ -346,6 +363,7 @@ fn build_live_export_bundles(request: &Value, case_id: &str) -> Result<LiveExpor
     Ok(LiveExportBundles {
         _temp: temp,
         ord,
+        signers_dir,
         proof_path,
         proof_bytes,
         object_root_dir: objects_out,
@@ -623,8 +641,19 @@ fn execute_exit_003(
     fs::write(&tampered_path, &tampered_bytes)
         .map_err(|err| format!("ERR_M8_ADAPTER_CASE: write tampered proof: {err}"))?;
     let tampered_arg = tampered_path.to_string_lossy().into_owned();
+    let signers_arg = bundles.signers_dir.to_string_lossy().into_owned();
+    let eval_time_arg = EXPORT_CUTOFF_MS.to_string();
     let tampered_verify = Command::new(&bundles.ord)
-        .args(["proof", "verify", &tampered_arg, "--json"])
+        .args([
+            "proof",
+            "verify",
+            &tampered_arg,
+            "--trust-anchors",
+            &signers_arg,
+            "--evaluation-time",
+            &eval_time_arg,
+            "--json",
+        ])
         .current_dir(bundles._temp.path())
         .output()
         .map_err(|err| format!("ERR_M8_ADAPTER_CASE: spawn tampered ord proof verify: {err}"))?;
@@ -746,8 +775,19 @@ fn execute_exit_004(
 
     // Re-run real `ord proof verify` on the earlier downloaded copy after purge.
     let proof_arg = bundles.proof_path.to_string_lossy().into_owned();
+    let signers_arg = bundles.signers_dir.to_string_lossy().into_owned();
+    let eval_time_arg = EXPORT_CUTOFF_MS.to_string();
     let post_purge_verify = Command::new(&bundles.ord)
-        .args(["proof", "verify", &proof_arg, "--json"])
+        .args([
+            "proof",
+            "verify",
+            &proof_arg,
+            "--trust-anchors",
+            &signers_arg,
+            "--evaluation-time",
+            &eval_time_arg,
+            "--json",
+        ])
         .current_dir(bundles._temp.path())
         .output()
         .map_err(|err| format!("ERR_M8_ADAPTER_CASE: post-purge ord proof verify: {err}"))?;
@@ -768,7 +808,16 @@ fn execute_exit_004(
         .map_err(|err| format!("ERR_M8_ADAPTER_CASE: write rewritten download: {err}"))?;
     let rewritten_arg = rewritten_path.to_string_lossy().into_owned();
     let rewritten_verify = Command::new(&bundles.ord)
-        .args(["proof", "verify", &rewritten_arg, "--json"])
+        .args([
+            "proof",
+            "verify",
+            &rewritten_arg,
+            "--trust-anchors",
+            &signers_arg,
+            "--evaluation-time",
+            &eval_time_arg,
+            "--json",
+        ])
         .current_dir(bundles._temp.path())
         .output()
         .map_err(|err| format!("ERR_M8_ADAPTER_CASE: rewritten ord proof verify: {err}"))?;

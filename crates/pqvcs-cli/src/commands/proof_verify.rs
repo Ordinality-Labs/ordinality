@@ -8,15 +8,14 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire::change_proof::{
-    evaluate_at_with_objects_and_witness, missing_dependencies, sha384, IncompleteProof,
+    evaluate_verified_with_objects, missing_dependencies, sha384, IncompleteProof,
     MissingDependency, PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode,
 };
 use pqvcs_wire::offline_bundle::{read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes};
-use pqvcs_wire::protected_proof::{
-    AwsLcWitnessVerifiers, WitnessTrustAnchors, MAX_TRUST_ANCHORS_BYTES,
-};
+use pqvcs_wire::protected_proof::{WitnessTrustAnchors, MAX_TRUST_ANCHORS_BYTES};
 
 use super::proof_output;
+use super::proof_trust;
 use super::RunContext;
 use crate::error::CliError;
 use crate::repo::Config;
@@ -32,6 +31,9 @@ pub struct ProofVerifyArgs {
     /// Explicit read-only content-addressed object root.
     #[arg(long = "object-root", value_name = "PATH")]
     pub object_roots: Vec<PathBuf>,
+    /// Explicit trusted signer public key file or directory (such as `.ord/signers`); repeatable.
+    #[arg(long = "trust-anchors", value_name = "PATH")]
+    pub trust_anchors: Vec<PathBuf>,
     /// Pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
     #[arg(long = "witness-trust-anchors", value_name = "PATH")]
     pub witness_trust_anchors: Option<PathBuf>,
@@ -578,6 +580,11 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             resolve_objects_from_roots(&effective_roots, &required)?
         }
     };
+    let signer_trust_anchors = proof_trust::load_trust_anchors_optional(
+        &args.trust_anchors,
+        resolved_repo.as_deref(),
+        ctx,
+    )?;
     let loaded_witness_anchors = match &args.witness_trust_anchors {
         Some(path) => {
             let resolved = ctx.resolve_external(path);
@@ -585,18 +592,30 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
         }
         None => None,
     };
-    let witness_verifiers = loaded_witness_anchors
-        .as_ref()
-        .map(AwsLcWitnessVerifiers::new);
-    let witness_context = witness_verifiers
-        .as_ref()
-        .map(AwsLcWitnessVerifiers::context);
-    let mut verdict = evaluate_at_with_objects_and_witness(
-        &bytes,
-        args.evaluation_time,
-        &objects,
-        witness_context.as_ref(),
-    );
+
+    let mut verdict = match (args.evaluation_time, signer_trust_anchors) {
+        (Some(evaluation_time), Some(signer_anchors)) => {
+            let trust_anchors = match loaded_witness_anchors {
+                Some(witness_anchors) => signer_anchors.with_witness_anchors(witness_anchors),
+                None => signer_anchors,
+            };
+            evaluate_verified_with_objects(&bytes, evaluation_time, &objects, &trust_anchors)
+        }
+        (evaluation_time, signer_anchors) => {
+            let mut missing = BTreeSet::new();
+            if resolved_repo.is_some() || !effective_roots.is_empty() {
+                let available = object_ids(&objects);
+                missing.extend(missing_dependencies(&bundle.envelope, &available));
+            }
+            if signer_anchors.is_none() {
+                missing.insert(MissingDependency::AuthorizationEvidence);
+            }
+            if evaluation_time.is_none() {
+                missing.insert(MissingDependency::WarrantEvidence);
+            }
+            ProofVerdict::Incomplete(IncompleteProof { missing })
+        }
+    };
     if matches!(verdict, ProofVerdict::Accepted(_))
         && (resolved_repo.is_some() || !effective_roots.is_empty())
     {

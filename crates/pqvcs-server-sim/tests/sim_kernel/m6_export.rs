@@ -156,10 +156,36 @@ pub(crate) struct ProducedProof {
     pub(crate) proof_bytes: Vec<u8>,
     pub(crate) objects: Vec<ArchiveObjectInput>,
     pub(crate) trust_anchors: ProofTrustAnchors,
+    pub(crate) signer_files: Vec<(String, Vec<u8>)>,
     pub(crate) original_verify_stdout: Vec<u8>,
     pub(crate) create_stdout: Vec<u8>,
     pub(crate) stderr_bytes: Vec<u8>,
     pub(crate) ord_invocations: usize,
+}
+
+pub(crate) fn load_repo_signer_files(work: &Path) -> Vec<(String, Vec<u8>)> {
+    let signers_dir = work.join(".ord/signers");
+    let mut files = Vec::new();
+    if signers_dir.is_dir() {
+        for entry in fs::read_dir(&signers_dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let bytes = fs::read(entry.path()).unwrap();
+                files.push((name, bytes));
+            }
+        }
+    }
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    files
+}
+
+pub(crate) fn materialize_signers(signer_files: &[(String, Vec<u8>)], directory: &Path) {
+    let signers_dir = directory.join("signers");
+    fs::create_dir_all(&signers_dir).unwrap();
+    for (name, bytes) in signer_files {
+        fs::write(signers_dir.join(name), bytes).unwrap();
+    }
 }
 
 fn ord_in(work: &Path, keys: &Path, sign_keys: &Path, args: &[&str]) -> Output {
@@ -292,11 +318,21 @@ pub(crate) fn produce_real_proof() -> ProducedProof {
     );
     let proof_relative = proof_path(&create.stdout);
     let proof_bytes = fs::read(work.join(&proof_relative)).unwrap();
+    let eval_time = evaluation_time_for_proof_bytes(&proof_bytes).to_string();
     let original_verify = ord_in(
         &work,
         &keys,
         &sign_keys,
-        &["proof", "verify", &proof_relative, "--json"],
+        &[
+            "proof",
+            "verify",
+            &proof_relative,
+            "--repo",
+            ".",
+            "--evaluation-time",
+            &eval_time,
+            "--json",
+        ],
     );
     assert!(
         original_verify.status.success(),
@@ -306,6 +342,7 @@ pub(crate) fn produce_real_proof() -> ProducedProof {
     );
     let objects = archive_objects_for_proof(&work, &proof_bytes);
     let trust_anchors = load_repo_trust_anchors(&work, true);
+    let signer_files = load_repo_signer_files(&work);
     let mut stderr_bytes = init.stderr;
     stderr_bytes.extend_from_slice(&create.stderr);
     stderr_bytes.extend_from_slice(&original_verify.stderr);
@@ -313,6 +350,7 @@ pub(crate) fn produce_real_proof() -> ProducedProof {
         proof_bytes,
         objects,
         trust_anchors,
+        signer_files,
         original_verify_stdout: original_verify.stdout,
         create_stdout: create.stdout,
         stderr_bytes,
@@ -473,6 +511,7 @@ struct RetainedExport {
     input: ProofSetInput,
     receipt: ArchiveReceipt,
     original_verify_stdout: Vec<u8>,
+    signer_files: Vec<(String, Vec<u8>)>,
 }
 
 fn retain_and_export() -> RetainedExport {
@@ -502,6 +541,7 @@ fn retain_and_export() -> RetainedExport {
         input,
         receipt,
         original_verify_stdout: produced.original_verify_stdout.clone(),
+        signer_files: produced.signer_files.clone(),
     }
 }
 
@@ -816,7 +856,23 @@ where
     }
 }
 
+pub(crate) fn evaluation_time_for_proof_bytes(proof_bytes: &[u8]) -> u64 {
+    decode_change_proof(proof_bytes)
+        .ok()
+        .and_then(|envelope| {
+            envelope
+                .record(RecordKind::Warrant)
+                .and_then(|warrant| warrant.uint(19))
+        })
+        .unwrap_or(150)
+}
+
 pub(crate) fn verify_in_isolated(directory: &Path, object_root: bool) -> (Output, String, String) {
+    let eval_time = fs::read(directory.join("change.ocp"))
+        .ok()
+        .map(|bytes| evaluation_time_for_proof_bytes(&bytes))
+        .unwrap_or(150)
+        .to_string();
     let mut verifier_command = vec![ord_binary().to_string_lossy().into_owned()];
     verifier_command.extend(
         ["proof", "verify", "change.ocp"]
@@ -826,7 +882,18 @@ pub(crate) fn verify_in_isolated(directory: &Path, object_root: bool) -> (Output
     if object_root {
         verifier_command.extend(["--object-root", "objects"].into_iter().map(str::to_owned));
     }
-    verifier_command.push("--json".to_owned());
+    if directory.join("signers").is_dir() {
+        verifier_command.extend(
+            ["--trust-anchors", "signers"]
+                .into_iter()
+                .map(str::to_owned),
+        );
+    }
+    verifier_command.extend(
+        ["--evaluation-time", &eval_time, "--json"]
+            .into_iter()
+            .map(str::to_owned),
+    );
 
     let (prefix, label) = resolve_offline_prefix_with(
         offline_runner_setting(),
@@ -1046,6 +1113,7 @@ fn m6_export_positive_replays_frozen_export_disconnected_without_writes() {
     let replay = TestDir::new("positive-replay");
     materialize_export(&retained.artifact, replay.path());
     assert!(inventory_mismatches(&retained.artifact, replay.path()).is_empty());
+    materialize_signers(&retained.signer_files, replay.path());
     make_read_only(replay.path());
     let before = snapshot(replay.path());
     let self_contained = verify_in(replay.path(), false);
@@ -1083,6 +1151,7 @@ fn m6_export_missing_or_mutated_object_is_incomplete_in_disconnected_replay() {
             "missing-object-replay"
         });
         materialize_export(&retained.artifact, replay.path());
+        materialize_signers(&retained.signer_files, replay.path());
         let objects = replay.path().join("objects");
         let victim = fs::read_dir(&objects)
             .unwrap()
@@ -1134,6 +1203,7 @@ fn m6_export_mutated_embedded_policy_or_witness_evidence_is_refused() {
     ] {
         let replay = TestDir::new("mutated-evidence-replay");
         materialize_export(&retained.artifact, replay.path());
+        materialize_signers(&retained.signer_files, replay.path());
         let mutated = mutated_embedded_evidence(&retained.input.proof_bytes, kind, field_id);
         fs::write(replay.path().join("change.ocp"), mutated).unwrap();
         let output = verify_in(replay.path(), true);

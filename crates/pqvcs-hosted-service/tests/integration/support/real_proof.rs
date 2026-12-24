@@ -327,7 +327,16 @@ pub(crate) fn produce_real_proof() -> ProducedProof {
         &work,
         &keys,
         &sign_keys,
-        &["proof", "verify", &proof_relative, "--json"],
+        &[
+            "proof",
+            "verify",
+            &proof_relative,
+            "--repo",
+            ".",
+            "--evaluation-time",
+            "150",
+            "--json",
+        ],
     );
     assert!(
         verify.status.success(),

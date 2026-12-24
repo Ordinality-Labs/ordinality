@@ -401,7 +401,16 @@ class BaselineDriver:
                 return resolved
             return [*self._offline_prefix, *command]
 
-    def verify_proof(self, proof: Path, cwd: Path, offline: bool, env: dict[str, str] | None = None) -> dict[str, Any]:
+    def verify_proof(
+        self,
+        proof: Path,
+        cwd: Path,
+        offline: bool,
+        env: dict[str, str] | None = None,
+        *,
+        trust_anchors: Path | None = None,
+        evaluation_time: int | None = None,
+    ) -> dict[str, Any]:
         return harness_common.verify_proof_command(
             self.ord_bin,
             proof,
@@ -413,6 +422,8 @@ class BaselineDriver:
             require_ok=require_success,
             parse_json=parse_json_document,
             validate=validate_verify,
+            trust_anchors=trust_anchors,
+            evaluation_time=evaluation_time,
         )
 
     def run_scenario(self, scenario: dict[str, str]) -> dict[str, Any]:
@@ -429,12 +440,32 @@ class BaselineDriver:
                 "proof evidence does not match the fresh repository ID recorded at initialization",
             )
         proof = relative_output_path(repo, create["proof_path"], f"{scenario['name']}.proof_path")
-        online = self.verify_proof(proof, repo.parent / "verify-fresh", offline=False, env=env)
+        eval_time = int(time.time() * 1000)
+        signers = repo / ".ord" / "signers"
+        online = self.verify_proof(
+            proof,
+            repo.parent / "verify-fresh",
+            offline=False,
+            env=env,
+            trust_anchors=signers,
+            evaluation_time=eval_time,
+        )
         verifier_only = repo.parent / "verifier-only"
         verifier_only.mkdir(parents=True, exist_ok=True)
         copied = verifier_only / "copied-proof.ocp"
         shutil.copyfile(proof, copied)
-        copied_verify = self.verify_proof(copied, verifier_only, offline=True, env=env)
+        copied_signers = verifier_only / "signers"
+        if copied_signers.exists():
+            shutil.rmtree(copied_signers)
+        shutil.copytree(signers, copied_signers)
+        copied_verify = self.verify_proof(
+            copied,
+            verifier_only,
+            offline=True,
+            env=env,
+            trust_anchors=copied_signers,
+            evaluation_time=eval_time,
+        )
         if online != copied_verify:
             fail(
                 "ERR_M6_OFFLINE_RESULT_DIFFERS",

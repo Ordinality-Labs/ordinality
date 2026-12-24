@@ -763,6 +763,7 @@ fn m6_journey_complete_exit_path_rehearsal() {
     let replay = TestDir::new("journey-disconnected-replay");
     materialize_export(&export_artifact, replay.path());
     assert!(inventory_mismatches(&export_artifact, replay.path()).is_empty());
+    crate::m6_export::materialize_signers(&unenrolled.signer_files, replay.path());
     make_read_only(replay.path());
     let before = snapshot(replay.path());
     let self_contained = verify_in(replay.path(), false);

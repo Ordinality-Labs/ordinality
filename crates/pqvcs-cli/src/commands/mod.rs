@@ -28,6 +28,7 @@ pub mod proof_create;
 pub(crate) mod proof_output;
 pub mod proof_protect;
 pub mod proof_show;
+pub(crate) mod proof_trust;
 pub mod proof_verify;
 pub mod provenance;
 pub mod rebase;

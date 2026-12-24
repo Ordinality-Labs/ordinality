@@ -359,11 +359,22 @@ fn produce_agent_pilot_proof() -> PilotProduction {
     let verify_dir = dir.path().join("verify-fresh");
     fs::create_dir_all(&verify_dir).unwrap();
     let proof_input = proof_path.to_string_lossy().into_owned();
+    let repo_input = repo.to_string_lossy().into_owned();
+    let eval_time = crate::m6_export::evaluation_time_for_proof_bytes(&proof_bytes).to_string();
     let original_verify = ord_in(
         &verify_dir,
         &keys,
         &sign_keys,
-        &["proof", "verify", &proof_input, "--json"],
+        &[
+            "proof",
+            "verify",
+            &proof_input,
+            "--repo",
+            &repo_input,
+            "--evaluation-time",
+            &eval_time,
+            "--json",
+        ],
     );
     assert!(
         original_verify.status.success(),
@@ -374,6 +385,7 @@ fn produce_agent_pilot_proof() -> PilotProduction {
     let verify_exit_code = original_verify.status.code().unwrap_or(1);
     let objects = archive_objects_for_proof(&repo, &proof_bytes);
     let trust_anchors = load_repo_trust_anchors(&repo, true);
+    let signer_files = crate::m6_export::load_repo_signer_files(&repo);
 
     let mut stderr_bytes = init.stderr;
     stderr_bytes.extend_from_slice(&agent.stderr);
@@ -383,6 +395,7 @@ fn produce_agent_pilot_proof() -> PilotProduction {
             proof_bytes,
             objects,
             trust_anchors,
+            signer_files,
             original_verify_stdout: original_verify.stdout,
             create_stdout,
             stderr_bytes,
@@ -810,6 +823,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
         mismatches.is_empty(),
         "inventory mismatches: {mismatches:?}"
     );
+    crate::m6_export::materialize_signers(&pilot.produced.signer_files, replay.path());
     make_read_only(replay.path());
     let before = snapshot(replay.path());
     let self_contained = disconnected_verify_in(replay.path(), false);

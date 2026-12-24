@@ -402,8 +402,24 @@ fn proof_scope_child(work: &Path) {
     let proof = json_string_field(&positive_json, "proof_path")
         .expect("positive proof output carries proof_path")
         .to_owned();
+    let proof_envelope = pqvcs_wire::change_proof::decode(&fs::read(work.join(&proof)).unwrap())
+        .expect("decode agent proof envelope");
+    let eval_time = proof_envelope
+        .record(pqvcs_wire::change_proof::RecordKind::Warrant)
+        .and_then(|record| record.uint(19))
+        .expect("warrant not_before")
+        .to_string();
     let verified = Command::new(binary())
-        .args(["proof", "verify", &proof, "--json"])
+        .args([
+            "proof",
+            "verify",
+            &proof,
+            "--repo",
+            ".",
+            "--evaluation-time",
+            &eval_time,
+            "--json",
+        ])
         .current_dir(work)
         .output()
         .unwrap();
