@@ -16,6 +16,7 @@ mod cli_git_import;
 mod cli_git_push;
 mod cli_git_reshape;
 mod cli_git_status_log;
+mod cli_git_sync;
 mod cli_git_verify;
 mod cli_hooks;
 mod cli_hosted;
@@ -90,6 +91,7 @@ mod prop_verify;
 #[allow(dead_code)]
 mod reference;
 mod undo_run;
+mod undo_run_preview;
 mod unit_git_binary;
 mod unit_git_import;
 mod unit_git_objects;

@@ -17,6 +17,8 @@ pub(crate) mod json_parse;
 pub(crate) mod package;
 pub(crate) mod package_render;
 pub(crate) mod pairs;
+pub(crate) mod pairs_export;
+pub(crate) mod pairs_matrix;
 pub(crate) mod pairs_render;
 pub(crate) mod pairs_types;
 pub(crate) mod paths;
