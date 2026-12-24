@@ -180,7 +180,7 @@ pub(crate) fn apply_undo_operation(
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
@@ -218,8 +218,8 @@ pub(crate) fn apply_undo_operation(
         let view = load_view(repo.store(), &before)?;
         let current = idx.current_view().cloned().ok_or(CliError::NothingToUndo)?;
         let current_view = load_view(repo.store(), &current)?;
-        let from = working_copy_tree(repo.store(), &current_view)?;
-        let to = working_copy_tree(repo.store(), &view)?;
+        let from = working_copy_tree(&repo, repo.store(), &current_view)?;
+        let to = working_copy_tree(&repo, repo.store(), &view)?;
         checkout::begin(&repo, &from, &to)?;
         Ok((target, view, from, to))
     })()
@@ -269,6 +269,7 @@ pub(crate) fn apply_undo_operation(
                 } else {
                     ("undo", UNDO_JSON_SCHEMA)
                 };
+                let wc_rev = repo.workspace_working_copy(&view)?;
                 let out = json::success_stream(cmd, 384, |w| {
                     w.object(|obj| {
                         obj.field_str("schema", schema);
@@ -279,7 +280,7 @@ pub(crate) fn apply_undo_operation(
                         obj.field_str("op_id", &op.render());
                         obj.field_str("target_op_id", &target.op_id.render());
                         obj.field_str("target_op_type", &super::log::type_name(target.op_type));
-                        obj.field_str("working_copy", &view.working_copy.render());
+                        obj.field_str("working_copy", &wc_rev.render());
                         obj.field_object("checkout", |co| {
                             co.field_u64("written", checkout_report.written.len() as u64);
                             co.field_u64("removed", checkout_report.removed.len() as u64);
@@ -482,8 +483,8 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
                 }
             };
 
-        let from = working_copy_tree(state.overlay, &from_view)?;
-        let to = working_copy_tree(state.overlay, &to_view)?;
+        let from = working_copy_tree(state.repo, state.overlay, &from_view)?;
+        let to = working_copy_tree(state.repo, state.overlay, &to_view)?;
         if args.json {
             let wc_diff = compute_wc_diff(state.overlay, &from, &to)?;
             let out = json::success_stream("undo", 384, |w| {
@@ -513,10 +514,12 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 pub(crate) fn working_copy_tree(
+    repo: &Repo,
     store: &dyn ObjectStore,
     view: &View,
 ) -> Result<ObjectId, CliError> {
-    let bytes = store.get(&view.working_copy)?;
+    let wc = repo.workspace_working_copy(view)?;
+    let bytes = store.get(wc)?;
     let change = Change::decode(&bytes).map_err(KernelError::from)?;
     Ok(change.tree)
 }

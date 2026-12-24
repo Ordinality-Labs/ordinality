@@ -1209,6 +1209,9 @@ pub(crate) fn read_state_with_known_commits(
     #[cfg(test)]
     READ_STATE_CALLS.with(|count| count.set(count.get().saturating_add(1)));
 
+    if git_dir != git.common_dir() {
+        return read_state_fallback(git_dir, cfg, git);
+    }
     match &cfg.ref_storage {
         RefStorage::Reftable => read_state_fallback(git_dir, cfg, git),
         RefStorage::Files => {
@@ -1324,7 +1327,7 @@ fn reftable_symbolic_ref_present(git: &Git, name: &[u8]) -> Result<bool, CliErro
 
 fn raw_ref_present(cfg: &GitConfig, git: &Git, name: &[u8]) -> Result<bool, CliError> {
     match &cfg.ref_storage {
-        RefStorage::Files => files_ref_present(git.git_dir(), name, cfg.ignorecase),
+        RefStorage::Files => files_ref_present(git.common_dir(), name, cfg.ignorecase),
         RefStorage::Reftable => reftable_symbolic_ref_present(git, name),
     }
 }
