@@ -1,35 +1,30 @@
 //! Concealment ACL for authenticated object probes (task 4.36).
 //!
-//! This module is the sans-I/O authorization boundary between an authenticated
-//! `http-request/v1` request and any object existence, metadata, byte or cache
-//! probe. Its ordering is deliberately type-directed: evaluation produces a
-//! [`ScopePermit`], and the storage/cache probe methods require that permit.
-//! Callers cannot use this module to probe first and authorize later.
+//! This module is the sans-I/O authorization boundary between an authenticated `http-request/v1`
+//! request and any object existence, metadata, byte or cache probe. Its ordering is deliberately
+//! type-directed: evaluation produces a [`ScopePermit`], and the storage/cache probe methods
+//! require that permit. Callers cannot use this module to probe first and authorize later.
 //!
-//! The evaluator consumes only scope facts already established by request
-//! authentication plus an exact replayed roster projection supplied by the
-//! caller. It resolves the authenticated signer to the typed roster Key_ID,
-//! requires that key to be active and to cover the requested purpose and
-//! acceptance interval, binds the request context and signed
-//! policy to the exact server-selected domain/repository/epoch, and applies
-//! the policy grants for the canonical target path. Deny wins and absence of
-//! a grant denies, matching `policy/v1`.
+//! The evaluator consumes only scope facts already established by request authentication plus an
+//! exact replayed roster projection supplied by the caller. It resolves the authenticated signer
+//! to the typed roster Key_ID, requires that key to be active and to cover the requested purpose
+//! and acceptance interval, binds the request context and signed policy to the exact
+//! server-selected domain/repository/epoch, and applies the policy grants for the canonical target
+//! path. Deny wins and absence of a grant denies, matching `policy/v1`.
 //!
-//! A refusal caused by an unknown key, inactive or insufficient key, wrong
-//! scope, missing grant or hard deny is intentionally one closed
-//! [`ConcealmentAclErrorKind::Concealed`] value. A probe of an absent object
-//! (or a backend permission refusal) is mapped to the same value and HTTP
-//! status. Tests therefore compare complete error values, not only codes.
-//! Backend failures other than absence/permission remain distinct because
-//! they are availability facts, not target-existence facts.
+//! A refusal caused by an unknown key, inactive or insufficient key, wrong scope, missing grant or
+//! hard deny is intentionally one closed [`ConcealmentAclErrorKind::Concealed`] value. A probe of
+//! an absent object (or a backend permission refusal) is mapped to the same value and HTTP status.
+//! Tests therefore compare complete error values, not only codes. Backend failures other than
+//! absence/permission remain distinct because they are availability facts, not target-existence
+//! facts.
 //!
-//! [`ScopedExistenceCache`] is optional and deliberately scoped by the full
-//! authority scope, principal, purpose, canonical target and storage path.
-//! It is not a cross-tenant cache. Its only lookup API requires a permit, so
-//! even a cache hit is impossible before authorization. Positive entries are
-//! bounded and must be invalidated by the owning adapter when it mutates the
-//! underlying object; the core does not use wall-clock freshness or infer
-//! invalidation from a cache hit.
+//! [`ScopedExistenceCache`] is optional and deliberately scoped by the full authority scope,
+//! principal, purpose, canonical target and storage path. It is not a cross-tenant cache. Its only
+//! lookup API requires a permit, so even a cache hit is impossible before authorization. Positive
+//! entries are bounded and must be invalidated by the owning adapter when it mutates the
+//! underlying object; the core does not use wall-clock freshness or infer invalidation from a
+//! cache hit.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -968,7 +963,9 @@ pub(crate) mod tests {
 
     #[test]
     fn malformed_target_positions_are_exact() {
-        let (request, roster, policy) = (request(), roster(Some(key_facts())), base_policy());
+        let request = request();
+        let roster = roster(Some(key_facts()));
+        let policy = base_policy();
         for (path, position) in [
             (&b""[..], 0),
             (b"/leading", 0),
@@ -1004,7 +1001,9 @@ pub(crate) mod tests {
 
     #[test]
     fn invalid_policy_error_preserves_canonical_decode_position() {
-        let (request, roster, mut policy) = (request(), roster(Some(key_facts())), base_policy());
+        let request = request();
+        let roster = roster(Some(key_facts()));
+        let mut policy = base_policy();
         policy.update_threshold = 3;
         let encoded = policy.encode().expect("encode malformed typed policy");
         let expected = Policy::decode(&encoded)
@@ -1047,6 +1046,7 @@ pub(crate) mod tests {
     #[test]
     fn replay_permit_enforces_replayed_prestate_purposes_and_keys() {
         use pqvcs_server_identity::governance_test_fixtures as fixtures;
+
         let prestate = fixtures::prestate();
         let voter_account = fixtures::account(fixtures::VOTER1);
         let voter_key = fixtures::key(fixtures::VOTER1);
