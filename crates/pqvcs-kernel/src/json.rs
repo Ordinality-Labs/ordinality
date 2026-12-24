@@ -40,9 +40,29 @@ impl Json {
         }
     }
 
+    /// Fast lower-bound byte estimate for pre-sizing output buffers without
+    /// allocating intermediate strings.
+    pub(crate) fn estimated_len(&self) -> usize {
+        match self {
+            Self::Null | Self::Bool(true) => 4,
+            Self::Bool(false) => 5,
+            Self::Number(_) => 10,
+            Self::Signed(_) => 11,
+            Self::String(s) => s.len().saturating_add(2),
+            Self::Array(values) => values.iter().fold(2usize, |acc, value| {
+                acc.saturating_add(value.estimated_len()).saturating_add(1)
+            }),
+            Self::Object(members) => members.iter().fold(2usize, |acc, (key, value)| {
+                acc.saturating_add(key.len())
+                    .saturating_add(4)
+                    .saturating_add(value.estimated_len())
+            }),
+        }
+    }
+
     /// Serialize exactly as one minified JSON value.
     pub fn render(&self) -> String {
-        let mut out = String::with_capacity(128);
+        let mut out = String::with_capacity(self.estimated_len().max(256));
         self.write_to(&mut out);
         out
     }
@@ -619,7 +639,12 @@ fn write_error_envelope_into<S: JsonSink>(
 
 /// Format one minified, newline-terminated JSON success envelope.
 pub fn success_envelope(schema: &str, command: &str, data: Json) -> String {
-    success_envelope_stream(schema, command, 256, |w| {
+    let capacity = 64usize
+        .saturating_add(schema.len())
+        .saturating_add(command.len())
+        .saturating_add(data.estimated_len())
+        .max(256);
+    success_envelope_stream(schema, command, capacity, |w| {
         w.value(&data);
     })
 }
@@ -682,14 +707,20 @@ pub fn error_envelope(
     message: impl Into<String>,
     extra_fields: Vec<(&'static str, Json)>,
 ) -> String {
-    let msg = message.into();
-    let capacity = 128usize
+    let message = message.into();
+    let extra_len: usize = extra_fields.iter().fold(0usize, |acc, (k, v)| {
+        acc.saturating_add(k.len())
+            .saturating_add(4)
+            .saturating_add(v.estimated_len())
+    });
+    let capacity = 80usize
         .saturating_add(schema.len())
         .saturating_add(command.len())
         .saturating_add(kind.len())
-        .saturating_add(msg.len())
-        .saturating_add(extra_fields.len().saturating_mul(64));
-    error_envelope_stream(schema, command, kind, &msg, capacity, |obj| {
+        .saturating_add(message.len())
+        .saturating_add(extra_len)
+        .max(256);
+    error_envelope_stream(schema, command, kind, &message, capacity, |obj| {
         for (key, value) in &extra_fields {
             obj.field_value(key, value);
         }

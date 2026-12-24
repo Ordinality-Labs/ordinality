@@ -128,6 +128,11 @@ pub fn write_summary_json<S: crate::json::JsonSink>(
         });
         obj.field_u64("objects", summary.objects);
         obj.field_u64("unknown_kind_objects", summary.not_decoded);
+        obj.field_array("warnings", |arr| {
+            if let Some(warning) = tail_warning(&summary.report) {
+                arr.str(&warning);
+            }
+        });
         obj.field_object("operation_log", |op_log| {
             op_log.field_u64(
                 "unrecovered_tail_bytes",
@@ -171,11 +176,16 @@ pub fn summary_json(summary: &Summary) -> Json {
             }
         })
         .collect();
+    let warnings: Vec<Json> = tail_warning(&summary.report)
+        .into_iter()
+        .map(Json::text)
+        .collect();
     Json::Object(vec![
         ("operations", Json::Number(summary.operations)),
         ("signers", Json::Array(signers)),
         ("objects", Json::Number(summary.objects)),
         ("unknown_kind_objects", Json::Number(summary.not_decoded)),
+        ("warnings", Json::Array(warnings)),
         (
             "operation_log",
             Json::Object(vec![

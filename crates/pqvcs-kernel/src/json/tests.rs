@@ -364,3 +364,19 @@ fn io_sink_propagates_broken_pipe_without_panicking() {
         .unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
 }
+
+#[test]
+fn render_presizes_buffer_for_small_envelopes() {
+    let value = Json::Object(vec![
+        ("schema", Json::text("ordinality.test.v1")),
+        ("command", Json::text("version")),
+        ("ok", Json::Bool(true)),
+        ("data", Json::Object(vec![("product", Json::text("ord"))])),
+    ]);
+    let rendered = value.render();
+    assert!(rendered.capacity() >= 256);
+    assert_eq!(
+        rendered,
+        "{\"schema\":\"ordinality.test.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"ord\"}}"
+    );
+}

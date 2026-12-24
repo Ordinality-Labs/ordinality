@@ -147,8 +147,9 @@ pub(crate) fn render_patches(out: &mut String, diffs: &[FileDiff]) {
     }
 }
 
-/// Renders unified patches for human-readable terminal output, escaping all
-/// untrusted content bytes via [`escape`] before applying semantic [`Style`].
+/// Renders unified patches for human-readable terminal output by applying
+/// semantic [`Style`] to already-escaped patch lines (hunk body lines are
+/// escaped by `push_diff_line`, and headers/symlinks by `escape`).
 pub(crate) fn render_patches_styled(out: &mut String, diffs: &[FileDiff], style: Style) {
     render_patches_styled_with_options(out, diffs, style, false);
 }
@@ -206,15 +207,12 @@ pub(crate) fn render_patches_styled_with_options(
                 let _ = writeln!(out, "{}", style.dim(line));
             } else if word_diff {
                 render_word_diff_line_styled(out, line, style);
-            } else if let Some(rest) = line.strip_prefix('+') {
-                let escaped = escape(rest.as_bytes());
-                let _ = writeln!(out, "{}", style.added(&format!("+{escaped}")));
-            } else if let Some(rest) = line.strip_prefix('-') {
-                let escaped = escape(rest.as_bytes());
-                let _ = writeln!(out, "{}", style.deleted(&format!("-{escaped}")));
-            } else if let Some(rest) = line.strip_prefix(' ') {
-                let escaped = escape(rest.as_bytes());
-                let _ = writeln!(out, " {escaped}");
+            } else if line.starts_with('+') {
+                let _ = writeln!(out, "{}", style.added(line));
+            } else if line.starts_with('-') {
+                let _ = writeln!(out, "{}", style.deleted(line));
+            } else if line.starts_with(' ') {
+                let _ = writeln!(out, "{line}");
             } else {
                 let _ = writeln!(out, "{}", escape(line.as_bytes()));
             }

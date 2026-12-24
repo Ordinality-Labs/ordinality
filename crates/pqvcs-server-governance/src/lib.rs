@@ -13,22 +13,30 @@
     )
 )]
 #![forbid(unsafe_code)]
-#![warn(missing_docs, missing_debug_implementations)]
+#![warn(missing_docs, missing_debug_implementations, unreachable_pub)]
 
-pub mod carry_forward;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod carry_forward;
 pub mod client_freshness;
 pub mod closed_run_admission;
-pub mod conflict_resolution;
-pub mod detector_engine;
-pub mod detector_promotion;
-pub mod detector_provider_adapter;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod conflict_resolution;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod detector_engine;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod detector_promotion;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod detector_provider_adapter;
 pub mod differential_harness;
 pub mod earliest_error;
 pub mod enrollment_notices;
 pub mod evidence_operations_checkpoint;
-pub mod hold_lifecycle;
-pub mod intent_binding;
-pub mod legacy_fence;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod hold_lifecycle;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod intent_binding;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod legacy_fence;
 pub mod local_agent_environment;
 pub mod machine;
 pub mod merge_record;
@@ -36,10 +44,13 @@ pub mod merge_resolution;
 pub mod observed_run_recorder;
 pub mod personal_recovery;
 pub mod preseal;
-pub mod quarantine_triggers;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod quarantine_triggers;
 pub mod request_auth;
 pub mod request_index;
-pub mod review_admission;
-pub mod run_terminal;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod review_admission;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod run_terminal;
 pub mod signed_rule_loader;
 pub mod tier2_replay;

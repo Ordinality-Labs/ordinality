@@ -110,9 +110,32 @@ pub fn error_stream(
 /// One runtime-error envelope, terminated by a newline. `message` is a human
 /// diagnostic; `error.kind` is the stable machine-readable field.
 pub fn error(command: &str, error: &ToolError) -> String {
+    let kind = error.stable_kind();
     let message = error.to_string();
-    let capacity = 256usize.saturating_add(message.len());
-    error_stream(command, error.stable_kind(), &message, capacity, |obj| {
+    let extra_capacity = match error {
+        ToolError::BatchSign {
+            signed,
+            uncertain,
+            not_signed,
+            ..
+        } => signed
+            .len()
+            .saturating_add(uncertain.len())
+            .saturating_add(not_signed.len())
+            .saturating_mul(64),
+        ToolError::BatchVerify { verified, failed } => verified
+            .len()
+            .saturating_mul(64)
+            .saturating_add(failed.len().saturating_mul(160)),
+        _ => 0,
+    };
+    let capacity = 128usize
+        .saturating_add(command.len())
+        .saturating_add(kind.len())
+        .saturating_add(message.len())
+        .saturating_add(extra_capacity)
+        .max(256);
+    error_stream(command, kind, &message, capacity, |obj| {
         write_error_extra(obj, error);
     })
 }
@@ -140,13 +163,20 @@ mod tests {
 
     #[test]
     fn success_envelope_is_minified_and_newline_terminated() {
+        let dom = success(
+            "version",
+            Json::Object(vec![("product", Json::text("pqvcs-sign"))]),
+        );
         assert_eq!(
-            success(
-                "version",
-                Json::Object(vec![("product", Json::text("pqvcs-sign"))])
-            ),
+            dom,
             "{\"schema\":\"ordinality.sign.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"pqvcs-sign\"}}\n"
         );
+        let streamed = success_stream("version", 128, |w| {
+            w.object(|obj| {
+                obj.field_str("product", "pqvcs-sign");
+            });
+        });
+        assert_eq!(streamed, dom);
     }
 
     #[test]

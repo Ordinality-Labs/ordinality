@@ -6,6 +6,12 @@ Reads newline-delimited changed repo-relative paths from stdin and emits:
   no_default=<true|false>
   e5=<true|false>
 
+With --worker-plan, also emits worker scoping entries:
+  FAIL_CLOSED=<0|1>
+  CRATE=<crate>        (when FAIL_CLOSED=0)
+  EXISTING=<path>      (when FAIL_CLOSED=0)
+  WILDCARD=<path>      (when FAIL_CLOSED=0)
+
 Exits non-zero on any manifest or workspace graph error so scripts/ci-scope.sh
 fails closed (enabling all secondary lanes).
 """
@@ -14,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import sys
 import tomllib
 from collections.abc import Iterable
@@ -59,6 +66,7 @@ FAIL_CLOSED_PATTERNS = (
     "scripts/check.ps1",
     "scripts/ci-scope.sh",
     "scripts/ci-scope-graph.py",
+    "docs/onramp/format.md",
     ".github/workflows/check.yml",
     "sidecars/*",
 )
@@ -93,6 +101,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "NOTICE",
     ".gitignore",
     ".ignore",
+    ".spannercgignore",
     ".mergify.yml",
     ".githooks/*",
     "scripts/guard_git.py",
@@ -117,7 +126,6 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/evidence-gate.*",
     "scripts/final-unresolved-items-register.*",
     "scripts/independent-acceptance.*",
-    "scripts/onramp-action-test.sh",
     "scripts/public-release-gate.*",
     "scripts/repro-record.ps1",
     "scripts/update-third-party-notice.py",
@@ -135,11 +143,14 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".devcontainer/*",
     "scripts/check_fmt.py",
     "scripts/test_check_fmt.py",
-    "scripts/check-legacy-names.py",
+    "scripts/naming-guard.py",
+    "scripts/naming-guard-baseline.json",
     "scripts/check-no-path-attrs.py",
     "scripts/check-wildcard-reexports.py",
     "scripts/check-file-size-ratchet.py",
     "scripts/file-size-ratchet-baseline.json",
+    "scripts/check-visibility-ratchet.py",
+    "scripts/visibility-ratchet-baseline.json",
     "scripts/check-cli-docs-coverage.py",
     "scripts/prune-target-cache.py",
     "scripts/prune_target_cache_units.py",
@@ -155,6 +166,18 @@ NON_RUST_ALLOWLIST_PATTERNS = (
 # Dependency-only subtrees that Cargo never compiles when a crate is only used
 # as a dependency of another crate.
 NON_LIB_DEP_PREFIXES = ("tests/", "benches/", "examples/")
+
+# Canonical lane-name aliases accepted by `--lane-cache-hash`.
+LANE_ALIASES: dict[str, str] = {
+    "fault": "fault",
+    "FaultInjection": "fault",
+    "FaultTests": "fault",
+    "no_default": "no_default",
+    "NoDefaultBackend": "no_default",
+    "NoDefaultTests": "no_default",
+    "e5": "e5",
+    "E5": "e5",
+}
 
 
 def _matches_any(path: str, patterns: tuple[str, ...]) -> bool:
@@ -439,6 +462,144 @@ def classify_secondary_lanes(
     return classify_secondary_lanes_for_graph(resolved_graph, paths)
 
 
+def resolve_lane_name(lane: str) -> str:
+    canonical = LANE_ALIASES.get(lane.strip())
+    if canonical is None:
+        valid = ", ".join(sorted(LANE_ALIASES))
+        raise ValueError(f"Unknown secondary lane {lane!r} (expected one of: {valid})")
+    return canonical
+
+
+def collect_lane_cache_inputs(repo_root: Path, lane: str) -> list[Path]:
+    """Return sorted repo-relative Cargo/Rust input files in `lane`'s transitive closure."""
+    canonical = resolve_lane_name(lane)
+    member_dir_to_pkg, closures = load_workspace_closures(repo_root)
+    pkg_to_member_dir = {pkg: member_dir for member_dir, pkg in member_dir_to_pkg.items()}
+    roots, non_root_deps = closures[canonical]
+
+    inputs: set[Path] = set()
+    for global_rel in ("Cargo.toml", ".cargo/config.toml"):
+        candidate = repo_root / global_rel
+        if candidate.is_file():
+            inputs.add(Path(global_rel))
+
+    def add_crate_inputs(pkg: str, *, include_non_lib: bool) -> None:
+        member_rel = Path(pkg_to_member_dir[pkg])
+        member_abs = repo_root / member_rel
+        manifest_abs = member_abs / "Cargo.toml"
+        if manifest_abs.is_file():
+            inputs.add(member_rel / "Cargo.toml")
+        for rs_abs in sorted(member_abs.rglob("*.rs")):
+            if not rs_abs.is_file():
+                continue
+            rel_inside = rs_abs.relative_to(member_abs).as_posix()
+            if not include_non_lib and rel_inside.startswith(NON_LIB_DEP_PREFIXES):
+                continue
+            inputs.add(member_rel / rel_inside)
+
+    for pkg in sorted(roots):
+        add_crate_inputs(pkg, include_non_lib=True)
+    for pkg in sorted(non_root_deps):
+        add_crate_inputs(pkg, include_non_lib=False)
+
+    return sorted(inputs, key=lambda p: p.as_posix())
+
+
+def compute_lane_cache_hash(repo_root: Path, lane: str) -> str:
+    """Compute a deterministic SHA-256 content hash over `lane`'s crate dependency closure."""
+    digest = hashlib.sha256()
+    for rel_path in collect_lane_cache_inputs(repo_root, lane):
+        posix_rel = rel_path.as_posix()
+        data = (repo_root / rel_path).read_bytes()
+        file_hash = hashlib.sha256(data).hexdigest()
+        digest.update(f"{posix_rel}\0{file_hash}\n".encode("utf-8"))
+    return digest.hexdigest()
+
+
+class WorkerPlan(NamedTuple):
+    fail_closed: bool
+    crates: tuple[str, ...]
+    existing_files: tuple[str, ...]
+    wildcard_files: tuple[str, ...]
+
+
+def _normalize_unique_paths(paths: Iterable[str]) -> list[str]:
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in paths:
+        norm = raw.strip().replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if norm and norm not in seen:
+            seen.add(norm)
+            cleaned.append(norm)
+    return cleaned
+
+
+def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
+    resolved_root = repo_root.resolve()
+    cleaned = _normalize_unique_paths(paths)
+    if not cleaned:
+        return WorkerPlan(
+            fail_closed=True,
+            crates=(),
+            existing_files=(),
+            wildcard_files=(),
+        )
+
+    fail_closed = False
+    changed_crates: set[str] = set()
+    existing_files: list[str] = []
+    wildcard_files: list[str] = []
+
+    for path in cleaned:
+        if _matches_any(path, FAIL_CLOSED_PATTERNS):
+            fail_closed = True
+            break
+        if _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
+            pass
+        else:
+            parts = path.split("/")
+            if (
+                len(parts) >= 3
+                and parts[0] == "crates"
+                and (resolved_root / "crates" / parts[1] / "Cargo.toml").is_file()
+            ):
+                changed_crates.add(parts[1])
+            else:
+                fail_closed = True
+                break
+
+        candidate = resolved_root / path
+        if candidate.is_file():
+            existing_files.append(path)
+            parts = path.split("/")
+            if (
+                len(parts) >= 4
+                and parts[0] == "crates"
+                and parts[2] == "src"
+                and parts[-1].endswith(".rs")
+                and parts[-1] != "tests.rs"
+                and "tests" not in parts[3:-1]
+            ):
+                wildcard_files.append(path)
+
+    if fail_closed:
+        return WorkerPlan(
+            fail_closed=True,
+            crates=(),
+            existing_files=(),
+            wildcard_files=(),
+        )
+
+    return WorkerPlan(
+        fail_closed=False,
+        crates=tuple(sorted(changed_crates)),
+        existing_files=tuple(sorted(existing_files)),
+        wildcard_files=tuple(sorted(wildcard_files)),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Classify secondary CI lanes from Cargo workspace dependency closures."
@@ -448,12 +609,40 @@ def main(argv: list[str] | None = None) -> int:
         default=".",
         help="Path to the repository root containing Cargo.toml (default: .)",
     )
+    parser.add_argument(
+        "--lane-cache-hash",
+        default="",
+        help=(
+            "Print a SHA-256 content hash over only the specified secondary lane's "
+            "transitive crate dependency closure (e.g. NoDefaultBackend, FaultInjection, E5, "
+            "NoDefaultTests, FaultTests)."
+        ),
+    )
+    parser.add_argument(
+        "--worker-plan",
+        action="store_true",
+        help="Also emit worker scoping plan entries (FAIL_CLOSED, CRATE, EXISTING, WILDCARD).",
+    )
     args = parser.parse_args(argv)
 
+    repo_root = Path(args.repo_root)
+    if args.lane_cache_hash:
+        print(compute_lane_cache_hash(repo_root, args.lane_cache_hash))
+        return 0
     raw_paths = sys.stdin.read().splitlines()
-    lanes = classify_secondary_lanes(Path(args.repo_root), raw_paths)
+    lanes = classify_secondary_lanes(repo_root, raw_paths)
     for key in ("fault", "no_default", "e5"):
         print(f"{key}={'true' if lanes[key] else 'false'}")
+    if args.worker_plan:
+        plan = compute_worker_plan(repo_root, raw_paths)
+        print(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")
+        if not plan.fail_closed:
+            for crate in plan.crates:
+                print(f"CRATE={crate}")
+            for item in plan.existing_files:
+                print(f"EXISTING={item}")
+            for item in plan.wildcard_files:
+                print(f"WILDCARD={item}")
     return 0
 
 
