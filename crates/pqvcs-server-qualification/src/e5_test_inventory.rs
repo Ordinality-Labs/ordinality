@@ -27,8 +27,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::LazyLock;
 
-use crate::decoder_corpus::m4_decoder_corpus;
+use crate::decoder_corpus::m4_decoder_corpus_ref;
 use crate::validation;
 
 /// Schema/version identifier for the feature/test inventory.
@@ -907,7 +908,7 @@ pub fn compile_inventory(
 pub fn validate_decoder_corpus_binding(inventory: &FeatureInventory) -> Result<(), InventoryError> {
     let mut report = InventoryIncomplete::default();
     let mut required = BTreeSet::new();
-    match m4_decoder_corpus() {
+    match m4_decoder_corpus_ref() {
         Ok(corpus) => {
             if let Some(agentrun) = corpus.get("agentrun/v1") {
                 for case in &agentrun.cases {
@@ -1240,11 +1241,22 @@ pub fn e5_feature_graph() -> Vec<FeatureNode> {
     ]
 }
 
+static M4_E5_TEST_INVENTORY: LazyLock<Result<FeatureInventory, InventoryError>> =
+    LazyLock::new(|| {
+        let inventory = compile_inventory(INVENTORY_SCHEMA_VERSION, &e5_feature_graph())?;
+        validate_decoder_corpus_binding(&inventory)?;
+        Ok(inventory)
+    });
+
+/// Borrow the canonical E5 inventory from the process-wide cache without
+/// cloning its internal tables.
+pub fn m4_e5_test_inventory_ref() -> Result<&'static FeatureInventory, &'static InventoryError> {
+    M4_E5_TEST_INVENTORY.as_ref()
+}
+
 /// Compile the canonical E5 inventory and validate its task 1.49 cross-graph edges.
 pub fn m4_e5_test_inventory() -> Result<FeatureInventory, InventoryError> {
-    let inventory = compile_inventory(INVENTORY_SCHEMA_VERSION, &e5_feature_graph())?;
-    validate_decoder_corpus_binding(&inventory)?;
-    Ok(inventory)
+    M4_E5_TEST_INVENTORY.clone()
 }
 
 #[cfg(test)]
@@ -1820,5 +1832,16 @@ mod tests {
         assert!(report
             .missing_evidence_cases
             .contains(&"observed-run-recorder:AT-C19".to_owned()));
+    }
+
+    #[test]
+    fn cached_e5_test_inventory_matches_uncached_compilation() {
+        let uncached = compile_inventory(INVENTORY_SCHEMA_VERSION, &e5_feature_graph()).unwrap();
+        validate_decoder_corpus_binding(&uncached).unwrap();
+        let first = m4_e5_test_inventory_ref().unwrap();
+        let second = m4_e5_test_inventory_ref().unwrap();
+        assert!(std::ptr::eq(first, second));
+        assert_eq!(first, &uncached);
+        assert_eq!(m4_e5_test_inventory().unwrap(), *first);
     }
 }
