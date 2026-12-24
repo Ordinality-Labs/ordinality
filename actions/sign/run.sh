@@ -44,17 +44,52 @@ esac
 
 [ -n "$key" ] || fail "the key input is empty: run \`pqvcs-sign setup-ci --repo <owner/name>\` and pass secrets.PQVCS_SIGNING_KEY"
 
+# Validate Secret_Key_Text structural format (crates/pqvcs-kernel/src/crypto/secret.rs):
+# fixed prefix, optional single trailing \r\n or \n, and a non-empty even number
+# of lowercase ASCII hex digits up to 428 characters (MAX_ENCODED_LEN=214 bytes).
+key_prefix="pqvcs-secret-key-v1:"
+case "$key" in
+"$key_prefix"*)
+    key_rest="${key#"$key_prefix"}"
+    ;;
+*)
+    fail "the key input is malformed: expected prefix '$key_prefix' followed by lowercase hex (run \`pqvcs-sign setup-ci --repo <owner/name>\`)"
+    ;;
+esac
+if [[ "$key_rest" == *$'\r\n' ]]; then
+    key_digits="${key_rest%$'\r\n'}"
+elif [[ "$key_rest" == *$'\n' ]]; then
+    key_digits="${key_rest%$'\n'}"
+else
+    key_digits="$key_rest"
+fi
+case "$key_digits" in
+'' | *[!0123456789abcdef]*)
+    unset key_rest key_digits
+    fail "the key input is malformed: expected a non-empty even number of lowercase hexadecimal characters up to 428 digits after '$key_prefix'"
+    ;;
+esac
+if [ "${#key_digits}" -gt 428 ] || [ $((${#key_digits} % 2)) -ne 0 ]; then
+    unset key_rest key_digits
+    fail "the key input is malformed: expected a non-empty even number of lowercase hexadecimal characters up to 428 digits after '$key_prefix'"
+fi
+unset key_rest key_digits
+
 hash="${INPUT_HASH:-sha384}"
 upload="${INPUT_UPLOAD:-auto}"
 overwrite="${INPUT_OVERWRITE:-false}"
 dry_run="${INPUT_DRY_RUN:-false}"
 cache_mode="${INPUT_CACHE:-false}"
+build_from_source="${INPUT_BUILD_FROM_SOURCE:-false}"
+verify_attestation="${INPUT_VERIFY_ATTESTATION:-true}"
 out_dir="${INPUT_OUTPUT_DIR-}"
 case "$hash" in sha384 | sha512) ;; *) fail "hash must be sha384 or sha512, not '$hash'" ;; esac
 case "$upload" in auto | release | none) ;; *) fail "upload must be auto, release or none, not '$upload'" ;; esac
 case "$overwrite" in true | false) ;; *) fail "overwrite must be true or false, not '$overwrite'" ;; esac
 case "$dry_run" in true | false) ;; *) fail "dry-run must be true or false, not '$dry_run'" ;; esac
 case "$cache_mode" in true | false) ;; *) fail "cache must be true or false, not '$cache_mode'" ;; esac
+case "$build_from_source" in true | false) ;; *) fail "build-from-source must be true or false, not '$build_from_source'" ;; esac
+case "$verify_attestation" in true | false) ;; *) fail "verify-attestation must be true or false, not '$verify_attestation'" ;; esac
 
 # Every gh call: no signing key in its environment.
 run_gh() {
@@ -134,6 +169,41 @@ while IFS= read -r pattern || [ -n "$pattern" ]; do
     [ "$matched" = 1 ] || fail "the pattern '$pattern' matches no regular file"
 done <<< "${INPUT_FILES-}"
 [ "${#files[@]}" -gt 0 ] || fail "the files input is empty"
+
+if [ -n "$out_dir" ]; then
+    check_path="$out_dir"
+    while [[ "$check_path" == */ && "$check_path" != "/" ]]; do
+        check_path="${check_path%/}"
+    done
+    while true; do
+        if [ -d "$check_path" ]; then
+            break
+        fi
+        if [ -e "$check_path" ] || [ -L "$check_path" ]; then
+            fail "output-dir '$out_dir' cannot be created because '$check_path' exists and is not a directory"
+        fi
+        if [[ "$check_path" != */* ]]; then
+            break
+        fi
+        parent="${check_path%/*}"
+        [ -n "$parent" ] || parent="/"
+        if [ "$parent" = "$check_path" ]; then
+            break
+        fi
+        check_path="$parent"
+        while [[ "$check_path" == */ && "$check_path" != "/" ]]; do
+            check_path="${check_path%/}"
+        done
+    done
+fi
+
+command -v jq >/dev/null 2>&1 || fail "required tool 'jq' is not executable on PATH: install jq before running this action"
+
+if [ "$dry_run" = false ] && [ "$attach" != no ]; then
+    command -v gh >/dev/null 2>&1 || fail "required tool 'gh' is not executable on PATH: install GitHub CLI (gh), or set upload: none or dry-run: true"
+    [ -n "${GITHUB_REPOSITORY-}" ] || fail "GITHUB_REPOSITORY is empty: release uploads require GITHUB_REPOSITORY, or set upload: none or dry-run: true"
+    [ -n "${GH_TOKEN-}" ] || fail "GH_TOKEN is empty: pass a non-empty token input (such as \${{ github.token }}) for release uploads, or set upload: none or dry-run: true"
+fi
 
 if [ "$validate_only" = true ]; then
     unset key
