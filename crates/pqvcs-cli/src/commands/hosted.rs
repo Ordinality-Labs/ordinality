@@ -84,7 +84,7 @@ const ALL_EVIDENCE: &[EvidenceClass] = &[
 ///
 /// These subcommands manage local pins and policy state and never contact a remote host.
 #[derive(Debug, Subcommand)]
-pub enum HostedCommand {
+pub(crate) enum HostedCommand {
     /// Preview the exact enrollment scope and pin digest without writing anything.
     Preview(PreviewArgs),
     /// Install the previewed pin after repeating its digest.
@@ -114,7 +114,7 @@ pub enum HostedCommand {
 
 /// Arguments for `ord hosted preview`.
 #[derive(Debug, Args)]
-pub struct PreviewArgs {
+pub(crate) struct PreviewArgs {
     /// Path or HTTPS URL to a signed enrollment bundle exported by an appliance.
     #[arg(long)]
     pub from_bundle: Option<String>,
@@ -125,7 +125,12 @@ pub struct PreviewArgs {
     #[command(flatten)]
     pub enrollment: OptionalPreviewEnrollmentArgs,
     /// Optional path to write the canonical `EnrollmentPreview` artifact.
-    #[arg(long)]
+    #[arg(
+        short = 'o',
+        long = "output",
+        visible_alias = "out",
+        value_name = "PATH"
+    )]
     pub out: Option<PathBuf>,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
@@ -134,7 +139,7 @@ pub struct PreviewArgs {
 
 /// Arguments for `ord hosted enroll`.
 #[derive(Debug, Args)]
-pub struct EnrollArgs {
+pub(crate) struct EnrollArgs {
     /// Path to a canonical preview file written by `ord hosted preview --out`.
     #[arg(long, conflicts_with = "from_bundle")]
     pub from_preview: Option<PathBuf>,
@@ -160,9 +165,10 @@ pub struct EnrollArgs {
 
 /// Arguments for `ord hosted unenroll`.
 #[derive(Debug, Args)]
-pub struct UnenrollArgs {
+pub(crate) struct UnenrollArgs {
     /// Confirm removal of the local enrollment pin without repeating its digest.
     #[arg(
+        short = 'y',
         long,
         conflicts_with = "confirm_digest",
         required_unless_present = "confirm_digest"
@@ -180,7 +186,7 @@ pub struct UnenrollArgs {
 
 /// Arguments for `ord hosted status`.
 #[derive(Debug, Args)]
-pub struct StatusArgs {
+pub(crate) struct StatusArgs {
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
@@ -188,18 +194,18 @@ pub struct StatusArgs {
 
 /// Arguments for `ord hosted trust-publisher`.
 #[derive(Debug, Args)]
-pub struct TrustPublisherArgs {
+pub(crate) struct TrustPublisherArgs {
     /// Path to a `pqvcs/publickey/v1` publisher public key file.
     pub key_file: PathBuf,
 }
 
 /// Arguments for `ord hosted policy-import`.
 #[derive(Debug, Args)]
-pub struct PolicyImportArgs {
+pub(crate) struct PolicyImportArgs {
     /// Path to a `pqvcs/storedrecord/v1` signed hosted policy release.
     pub release: PathBuf,
     /// Verify signature, chain, and rule delta preview without staging or activating.
-    #[arg(long)]
+    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
@@ -209,7 +215,7 @@ pub struct PolicyImportArgs {
 /// Complete enrollment input. Repository identity is read from `.ord/config`;
 /// every hosted identity and opt-in remains explicit on the command line.
 #[derive(Debug, Args)]
-pub struct EnrollmentArgs {
+pub(crate) struct EnrollmentArgs {
     /// Hexadecimal 16-byte hosted team identifier.
     #[arg(long, value_parser = parse_hex16)]
     pub team: [u8; 16],
@@ -246,7 +252,7 @@ pub struct EnrollmentArgs {
 }
 
 /// Dispatches `ord hosted`.
-pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError> {
     let mode = match command {
         HostedCommand::Preview(_) | HostedCommand::Status(_) => LockMode::Read,
         HostedCommand::PolicyImport(args) if args.dry_run => LockMode::Read,
@@ -267,12 +273,12 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
     match command {
         HostedCommand::Preview(args) => preview(&repo, args, ctx),
         HostedCommand::Enroll(args) => enroll(&repo, args, ctx),
-        HostedCommand::Unenroll(args) => unenroll(&repo, args),
-        HostedCommand::Status(args) => status(&repo, args),
+        HostedCommand::Unenroll(args) => unenroll(&repo, args, ctx),
+        HostedCommand::Status(args) => status(&repo, args, ctx),
         HostedCommand::TrustPublisher(args) => trust_publisher(&repo, args, ctx),
         HostedCommand::PolicyImport(args) => policy_import(&repo, args, ctx),
-        HostedCommand::DisableSync => set_sync(&repo, false),
-        HostedCommand::EnableSync => set_sync(&repo, true),
+        HostedCommand::DisableSync => set_sync(&repo, false, ctx),
+        HostedCommand::EnableSync => set_sync(&repo, true, ctx),
         #[cfg(feature = "hosted-client")]
         HostedCommand::PolicyPull(args) => super::hosted_online::policy_pull(&repo, args, ctx),
         #[cfg(feature = "hosted-client")]
@@ -305,12 +311,12 @@ fn preview(repo: &Repo, args: &PreviewArgs, ctx: &RunContext) -> Result<(), CliE
         write_atomic(&out_path, &bytes)?;
     }
     if args.json {
-        print!(
-            "{}",
-            json::success("hosted preview", preview_json(&preview, digest))
-        );
+        crate::term::print_direct(&json::success(
+            "hosted preview",
+            preview_json(&preview, digest),
+        ))?;
     } else {
-        print!("{}", preview_text(&preview, digest));
+        crate::term::print_human(&preview_text(&preview, digest), ctx.presentation())?;
     }
     Ok(())
 }
@@ -350,7 +356,7 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
         .encode_vec()
         .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
     let path = pin_path(repo);
-    let mut installed_status = "hosted enrollment pinned; sync enabled";
+    let mut installed_status = "hosted enrollment pinned; sync enabled\n";
     if path.exists() {
         let existing_bytes = read_bounded(&path, MAX_PIN_BYTES)?;
         match LocalEnrollmentPin::decode(&existing_bytes) {
@@ -365,12 +371,12 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
                     crate::keys::ensure_signer_file(repo, &key_file.key)?;
                     write_transport_profile(repo, bundle, args.client_credentials.as_ref(), ctx)?;
                 }
-                println!("hosted enrollment already pinned");
+                crate::term::print_human("hosted enrollment already pinned\n", ctx.presentation())?;
                 return Ok(());
             }
             Ok(_) if args.replace => {
                 write_atomic(&path, &bytes)?;
-                installed_status = "hosted enrollment replaced; sync enabled";
+                installed_status = "hosted enrollment replaced; sync enabled\n";
             }
             Ok(_) => {
                 return Err(hosted_error(
@@ -379,7 +385,7 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
             }
             Err(_) if args.replace => {
                 write_atomic(&path, &bytes)?;
-                installed_status = "hosted enrollment replaced; sync enabled";
+                installed_status = "hosted enrollment replaced; sync enabled\n";
             }
             Err(error) => {
                 return Err(hosted_error(&format!("invalid enrollment pin: {error}")));
@@ -394,11 +400,11 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
         crate::keys::ensure_signer_file(repo, &key_file.key)?;
         write_transport_profile(repo, bundle, args.client_credentials.as_ref(), ctx)?;
     }
-    println!("{installed_status}");
+    crate::term::print_human(installed_status, ctx.presentation())?;
     Ok(())
 }
 
-fn unenroll(repo: &Repo, args: &UnenrollArgs) -> Result<(), CliError> {
+fn unenroll(repo: &Repo, args: &UnenrollArgs, ctx: &RunContext) -> Result<(), CliError> {
     let pin = read_pin(repo)?;
     if let Some(digest) = args.confirm_digest {
         if digest != pin.preview_digest {
@@ -418,27 +424,30 @@ fn unenroll(repo: &Repo, args: &UnenrollArgs) -> Result<(), CliError> {
         _ => Path::new("."),
     };
     flush_dir(parent)?;
-    println!("hosted enrollment removed; local policy and proofs unchanged");
+    crate::term::print_human(
+        "hosted enrollment removed; local policy and proofs unchanged\n",
+        ctx.presentation(),
+    )?;
     Ok(())
 }
 
-fn status(repo: &Repo, args: &StatusArgs) -> Result<(), CliError> {
+fn status(repo: &Repo, args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
     match read_pin_optional(repo)? {
         Some(pin) => {
             if args.json {
-                print!("{}", json::success("hosted status", status_json(&pin)));
+                crate::term::print_direct(&json::success("hosted status", status_json(&pin)))?;
             } else {
-                print!("{}", status_text(&pin));
+                crate::term::print_human(&status_text(&pin), ctx.presentation())?;
             }
         }
         None => {
             if args.json {
-                print!(
-                    "{}",
-                    json::success("hosted status", status_unenrolled_json())
-                );
+                crate::term::print_direct(&json::success(
+                    "hosted status",
+                    status_unenrolled_json(),
+                ))?;
             } else {
-                print!("{}", status_unenrolled_text());
+                crate::term::print_human(&status_unenrolled_text(), ctx.presentation())?;
             }
         }
     }
@@ -457,14 +466,17 @@ fn trust_publisher(
     let signers_dir = repo.dir().join("signers");
     fs::create_dir_all(&signers_dir).map_err(|source| io_error(&signers_dir, source))?;
     crate::keys::ensure_signer_file(repo, &key_file.key)?;
-    println!(
-        "trusted publisher key installed: {}",
-        hex::encode(key_file.key.key_id().as_bytes())
-    );
+    crate::term::print_human(
+        &format!(
+            "trusted publisher key installed: {}\n",
+            hex::encode(key_file.key.key_id().as_bytes())
+        ),
+        ctx.presentation(),
+    )?;
     Ok(())
 }
 
-fn set_sync(repo: &Repo, enabled: bool) -> Result<(), CliError> {
+fn set_sync(repo: &Repo, enabled: bool, ctx: &RunContext) -> Result<(), CliError> {
     let mut pin = read_pin(repo)?;
     if enabled {
         pin.enable_sync();
@@ -476,9 +488,12 @@ fn set_sync(repo: &Repo, enabled: bool) -> Result<(), CliError> {
         .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
     write_atomic(&pin_path(repo), &bytes)?;
     if enabled {
-        println!("hosted sync enabled");
+        crate::term::print_human("hosted sync enabled\n", ctx.presentation())?;
     } else {
-        println!("hosted sync disabled; local policy and proofs unchanged");
+        crate::term::print_human(
+            "hosted sync disabled; local policy and proofs unchanged\n",
+            ctx.presentation(),
+        )?;
     }
     Ok(())
 }
@@ -503,6 +518,7 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
         args.dry_run,
         args.json,
         "hosted policy-import",
+        ctx,
     )
 }
 
@@ -513,6 +529,7 @@ pub(crate) fn verify_and_activate_policy_bytes(
     dry_run: bool,
     json_output: bool,
     command_label: &'static str,
+    ctx: &RunContext,
 ) -> Result<(), CliError> {
     let key_id = KeyId(pin.preview.trusted_policy_publisher);
     let key_id_hex = hex::encode(key_id.as_bytes());
@@ -614,28 +631,28 @@ pub(crate) fn verify_and_activate_policy_bytes(
     );
     if dry_run {
         if json_output {
-            print!(
-                "{}",
-                json::success(
-                    command_label,
-                    policy_import_json(candidate_policy, false, true, &rule_delta)
-                )
-            );
+            crate::term::print_direct(&json::success(
+                command_label,
+                policy_import_json(candidate_policy, false, true, &rule_delta),
+            ))?;
         } else {
-            println!("{preview_line}");
-            if matches!(decision, PolicyActivationDecision::AlreadyActive(_)) {
-                println!(
+            let status_line = if matches!(decision, PolicyActivationDecision::AlreadyActive(_)) {
+                format!(
                     "hosted policy dry-run: already active (epoch {} digest {}); no changes written",
                     candidate_policy.epoch,
                     hex::encode(candidate_policy.digest)
-                );
+                )
             } else {
-                println!(
+                format!(
                     "hosted policy dry-run: verified epoch {} digest {}; no changes written",
                     candidate_policy.epoch,
                     hex::encode(candidate_policy.digest)
-                );
-            }
+                )
+            };
+            crate::term::print_human(
+                &format!("{preview_line}\n{status_line}\n"),
+                ctx.presentation(),
+            )?;
         }
         return Ok(());
     }
@@ -653,28 +670,28 @@ pub(crate) fn verify_and_activate_policy_bytes(
         }
     };
     if json_output {
-        print!(
-            "{}",
-            json::success(
-                command_label,
-                policy_import_json(policy, activated, false, &rule_delta)
-            )
-        );
+        crate::term::print_direct(&json::success(
+            command_label,
+            policy_import_json(policy, activated, false, &rule_delta),
+        ))?;
     } else {
-        println!("{preview_line}");
-        if activated {
-            println!(
+        let status_line = if activated {
+            format!(
                 "hosted policy activated: epoch {} digest {}",
                 policy.epoch,
                 hex::encode(policy.digest)
-            );
+            )
         } else {
-            println!(
+            format!(
                 "hosted policy already active: epoch {} digest {}",
                 policy.epoch,
                 hex::encode(policy.digest)
-            );
-        }
+            )
+        };
+        crate::term::print_human(
+            &format!("{preview_line}\n{status_line}\n"),
+            ctx.presentation(),
+        )?;
     }
     Ok(())
 }
@@ -1123,136 +1140,4 @@ fn io_error(path: &Path, source: std::io::Error) -> CliError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use pqvcs_kernel::crypto::keys::KeyPair;
-    use pqvcs_kernel::hash::HashAlgorithm;
-    use pqvcs_kernel::history::ChangeId;
-    use pqvcs_kernel::record::SignedRecord;
-    use pqvcs_wire::change_proof::canonical_policy_digest;
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(name: &str) -> Self {
-            let path = crate::test_tmp::temp_root().join(format!(
-                "pqvcs-cli-hosted-test-{name}-{}-{}",
-                std::process::id(),
-                hex::encode(ChangeId::random().unwrap().0)
-            ));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn policy_import_refuses_undecodable_policy_bytes_before_staging_or_activation() {
-        let dir = TempDir::new("undecodable-policy");
-        let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-        let key = KeyPair::generate(Profile::Default).unwrap();
-        let signer_dir = repo.dir().join("signers");
-        fs::create_dir_all(&signer_dir).unwrap();
-        fs::write(
-            signer_dir.join(hex::encode(key.key_id().as_bytes())),
-            PublicKeyFile {
-                key: key.public().clone(),
-            }
-            .encode()
-            .unwrap(),
-        )
-        .unwrap();
-
-        let identity = HostedRepositoryIdentity::new(
-            repo.config().repository,
-            repo.config().format,
-            repo.config().hash.name().as_bytes().to_vec(),
-            PROFILE_DEFAULT_ID.to_vec(),
-        )
-        .unwrap();
-        let scope = HostedScope::new(
-            [1; 16],
-            identity,
-            [2; 16],
-            [3; 16],
-            b"refs/heads/main".to_vec(),
-        )
-        .unwrap();
-        let preview = EnrollmentPreview::new(
-            scope,
-            *key.key_id().as_bytes(),
-            BTreeSet::from([HostedGrant::EnrolledReader]),
-            TransferChoices::none().with(TransferKind::PolicyDistribution),
-            BTreeSet::from([EvidenceClass::PolicyReleases]),
-            RetentionTerms {
-                retention_ms: 100_000,
-                cancellation_export_ms: 10_000,
-            },
-            [4; 48],
-        )
-        .unwrap();
-        let digest = preview.digest().unwrap();
-        let pin = LocalEnrollmentPin::approve(preview, digest).unwrap();
-        let pin_bytes = pin.encode_vec().unwrap();
-        write_atomic(&pin_path(&repo), &pin_bytes).unwrap();
-
-        let invalid_policy_bytes = b"not-a-canonical-policy".to_vec();
-        let policy_digest = canonical_policy_digest(&invalid_policy_bytes);
-        let record = HostedPolicyRelease {
-            team_id: vec![1; 16],
-            repository: repo.config().repository.to_vec(),
-            branch_or_target: b"refs/heads/main".to_vec(),
-            policy_id: vec![8; 48],
-            epoch: 0,
-            version: 0,
-            policy_digest: policy_digest.to_vec(),
-            predecessor_policy_digest: Vec::new(),
-            policy_bytes: invalid_policy_bytes,
-        };
-        let signed = SignedRecord::sign(&record, &key, Profile::Default).unwrap();
-        let release_path = dir.0.join("bad-policy.bin");
-        fs::write(
-            &release_path,
-            StoredRecord::from_signed(&signed).encode().unwrap(),
-        )
-        .unwrap();
-
-        let result = policy_import(
-            &repo,
-            &PolicyImportArgs {
-                release: release_path,
-                dry_run: false,
-                json: false,
-            },
-            &RunContext::current().unwrap(),
-        );
-        assert!(
-            result.is_err(),
-            "undecodable policy_bytes must fail closed before activation"
-        );
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("ERR_HOSTED_POLICY_MALFORMED"),
-            "expected ERR_HOSTED_POLICY_MALFORMED, got: {err}"
-        );
-        assert!(
-            !repo
-                .dir()
-                .join(POLICY_DIR)
-                .join(hex::encode(policy_digest))
-                .exists(),
-            "invalid policy release must not be staged"
-        );
-        assert_eq!(
-            fs::read(pin_path(&repo)).unwrap(),
-            pin_bytes,
-            "enrollment pin must remain unchanged on refusal"
-        );
-    }
-}
+mod tests;

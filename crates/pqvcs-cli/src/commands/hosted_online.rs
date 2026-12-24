@@ -40,7 +40,7 @@ pub struct PolicyPullArgs {
     #[arg(long, default_value_t = DEFAULT_TIMEOUT_MS)]
     pub timeout_ms: u64,
     /// Verify the pulled policy release without staging or activating it locally.
-    #[arg(long)]
+    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
@@ -207,6 +207,7 @@ pub fn policy_pull(repo: &Repo, args: &PolicyPullArgs, ctx: &RunContext) -> Resu
         args.dry_run,
         args.json,
         "hosted policy-pull",
+        ctx,
     )
 }
 
@@ -307,27 +308,27 @@ pub fn proof_push(repo: &Repo, args: &ProofPushArgs, ctx: &RunContext) -> Result
     }
     let receipt_digest = change_proof::sha384(&response.result);
     if args.json {
-        print!(
-            "{}",
-            json::success(
-                "hosted proof-push",
-                Json::Object(vec![
-                    ("schema", Json::text("ordinality.hosted-proof-push.v1")),
-                    ("outcome", Json::text(&response.outcome)),
-                    ("proof_name", Json::text(&name)),
-                    ("proof_id", Json::text(hex::encode(proof_id))),
-                    ("receipt_digest", Json::text(hex::encode(receipt_digest))),
-                ]),
-            )
-        );
+        crate::term::print_direct(&json::success(
+            "hosted proof-push",
+            Json::Object(vec![
+                ("schema", Json::text("ordinality.hosted-proof-push.v1")),
+                ("outcome", Json::text(&response.outcome)),
+                ("proof_name", Json::text(&name)),
+                ("proof_id", Json::text(hex::encode(proof_id))),
+                ("receipt_digest", Json::text(hex::encode(receipt_digest))),
+            ]),
+        ))?;
     } else {
-        println!(
-            "hosted proof pushed: {} (proof_id={}, outcome={}, receipt_digest={})",
-            name,
-            hex::encode(proof_id),
-            response.outcome,
-            hex::encode(receipt_digest),
-        );
+        crate::term::print_human(
+            &format!(
+                "hosted proof pushed: {} (proof_id={}, outcome={}, receipt_digest={})\n",
+                name,
+                hex::encode(proof_id),
+                response.outcome,
+                hex::encode(receipt_digest),
+            ),
+            ctx.presentation(),
+        )?;
     }
     Ok(())
 }
@@ -388,35 +389,35 @@ pub fn sync_status(repo: &Repo, args: &SyncStatusArgs, ctx: &RunContext) -> Resu
     };
 
     if args.json {
-        print!(
-            "{}",
-            json::success(
-                "hosted sync-status",
-                Json::Object(vec![
-                    ("schema", Json::text("ordinality.hosted-sync-status.v1")),
-                    ("sync_enabled", Json::Bool(pin.sync_enabled)),
-                    ("remote_reachable", Json::Bool(true)),
-                    ("remote_outcome", Json::text(&response.outcome)),
-                    ("policy_sync", Json::text(policy_sync_state)),
-                    (
-                        "local_policy_epoch",
-                        pin.active_policy
-                            .map_or(Json::Null, |p| Json::Number(p.epoch)),
-                    ),
-                    (
-                        "remote_policy_epoch",
-                        remote_policy
-                            .as_ref()
-                            .map_or(Json::Null, |(epoch, _)| Json::Number(*epoch)),
-                    ),
-                ]),
-            )
-        );
+        crate::term::print_direct(&json::success(
+            "hosted sync-status",
+            Json::Object(vec![
+                ("schema", Json::text("ordinality.hosted-sync-status.v1")),
+                ("sync_enabled", Json::Bool(pin.sync_enabled)),
+                ("remote_reachable", Json::Bool(true)),
+                ("remote_outcome", Json::text(&response.outcome)),
+                ("policy_sync", Json::text(policy_sync_state)),
+                (
+                    "local_policy_epoch",
+                    pin.active_policy
+                        .map_or(Json::Null, |p| Json::Number(p.epoch)),
+                ),
+                (
+                    "remote_policy_epoch",
+                    remote_policy
+                        .as_ref()
+                        .map_or(Json::Null, |(epoch, _)| Json::Number(*epoch)),
+                ),
+            ]),
+        ))?;
     } else {
-        println!(
-            "hosted sync status\nsync_enabled = {}\nremote_reachable = true\nremote_outcome = {}\npolicy_sync = {}",
-            pin.sync_enabled, response.outcome, policy_sync_state
-        );
+        crate::term::print_human(
+            &format!(
+                "hosted sync status\nsync_enabled = {}\nremote_reachable = true\nremote_outcome = {}\npolicy_sync = {}\n",
+                pin.sync_enabled, response.outcome, policy_sync_state
+            ),
+            ctx.presentation(),
+        )?;
     }
     Ok(())
 }
