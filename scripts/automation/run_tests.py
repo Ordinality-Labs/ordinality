@@ -39,6 +39,9 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".factory/settings.json": ("test_agent_navigation_hygiene",),
     ".cursor/hooks.json": ("test_agent_navigation_hygiene",),
     ".ignore": ("test_agent_navigation_hygiene",),
+    "CLAUDE.md": ("test_agent_navigation_hygiene",),
+    ".entire/stream-guide.md": ("test_agent_navigation_hygiene",),
+    ".entire/agent-guide.md": ("test_agent_navigation_hygiene",),
     ".github/workflows/gitleaks.yml": (
         "test_required_checks",
         "test_workflow_concurrency",
@@ -50,6 +53,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/workflows/ruleset-drift.yml": ("test_required_checks",),
     ".github/workflows/storefront-drift.yml": ("test_storefront_audit",),
     ".github/workflows/repro.yml": (
+        "test_repro_paths",
         "test_storefront_audit",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
@@ -70,7 +74,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     ".githooks/pre-push": ("test_githooks", "test_naming_guard"),
     "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks", "test_naming_guard"),
-    "scripts/ci-scope-graph.py": ("test_ci_scope",),
+    "scripts/ci-scope-graph.py": ("test_ci_scope", "test_repro_paths"),
     "scripts/sccache-probe.sh": ("test_ci_runner",),
     "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks"),
     "scripts/check.sh": (
@@ -91,6 +95,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/file-size-ratchet-baseline.json": ("test_file_size_ratchet",),
     "scripts/check-no-path-attrs.py": ("test_check_rust_static_guards",),
     "scripts/check-wildcard-reexports.py": ("test_check_rust_static_guards",),
+    "scripts/guard_git.py": ("test_naming_guard", "test_privacy_guard", "test_githooks"),
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks"),
     "scripts/naming-guard.py": ("test_naming_guard", "test_githooks"),
     "scripts/naming-guard-baseline.json": ("test_naming_guard",),
@@ -101,8 +106,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),
     "actions/sign/action.yml": ("test_workflow_cache_keys",),
     "actions/verify-proof/action.yml": ("test_workflow_cache_keys",),
-    "Cargo.toml": ("test_ci_scope", "test_stitch_snapshot"),
-    "AGENTS.md": ("test_stitch_snapshot",),
+    "Cargo.toml": ("test_ci_scope", "test_repro_paths", "test_stitch_snapshot"),
+    "AGENTS.md": ("test_agent_navigation_hygiene", "test_stitch_snapshot"),
     "CODE_OF_CONDUCT.md": ("test_storefront_audit",),
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/review_check.py": ("test_preflight",),
@@ -111,7 +116,21 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
     "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
     "scripts/automation/storefront_audit.py": ("test_storefront_audit",),
+    "scripts/automation/githooks_binary_replay_test.py": ("test_githooks",),
     "scripts/automation/githooks_test_support.py": ("test_githooks",),
+    "scripts/automation/harness_helpers.py": (
+        "test_check_action_pins",
+        "test_check_ps1",
+        "test_check_static_workers",
+        "test_ci_runner",
+        "test_ci_scope",
+        "test_githooks",
+        "test_naming_guard",
+        "test_privacy_guard",
+        "test_prune_gha_target_caches",
+        "test_required_checks",
+        "test_workflow_concurrency",
+    ),
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -157,6 +176,9 @@ def select_modules_for_paths(
                 if path.startswith(prefix):
                     mapped = modules
                     break
+
+        if mapped is None and path.startswith("crates/") and path.endswith("/Cargo.toml"):
+            mapped = ("test_ci_scope", "test_repro_paths")
 
         if mapped is None and path.startswith("scripts/automation/"):
             rel = path[len("scripts/automation/") :]
