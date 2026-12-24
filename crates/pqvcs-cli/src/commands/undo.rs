@@ -64,6 +64,12 @@ pub struct UndoArgs {
     /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
     #[arg(long)]
     pub json: bool,
+    /// Show per-file diffstat for the undo preview.
+    #[arg(long, requires = "run", conflicts_with = "op")]
+    pub stat: bool,
+    /// Show unified patches for the undo preview.
+    #[arg(long, requires = "run", conflicts_with = "op")]
+    pub patch: bool,
     /// Exclude these file or directory paths when undoing an agent run.
     #[arg(
         long = "exclude",
