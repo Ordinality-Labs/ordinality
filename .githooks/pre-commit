@@ -643,8 +643,29 @@ if [ "$rust" = "true" ]; then
     fi
 fi
 
+deps_metadata_json=""
+cleanup_deps_metadata() {
+    if [ -n "${deps_metadata_json:-}" ]; then
+        "$python_bin" -c 'import os, sys; p = sys.argv[1]; os.path.exists(p) and os.unlink(p)' "$deps_metadata_json" 2>/dev/null || rm -f "$deps_metadata_json" 2>/dev/null || true
+        deps_metadata_json=""
+    fi
+}
+
+generate_deps_cargo_metadata() {
+    _out_path="$1"
+    if cargo metadata --locked --format-version 1 --all-features --offline > "$_out_path" 2>/dev/null; then
+        return 0
+    fi
+    cargo metadata --locked --format-version 1 --all-features > "$_out_path"
+}
+
 if [ "$deps" = "true" ]; then
-    step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
+    deps_metadata_json="$("$python_bin" -c 'import tempfile; f = tempfile.NamedTemporaryFile(prefix="ord-pre-commit-metadata-", suffix=".json", delete=False); f.close(); print(f.name)' | tr -d '\r')"
+    trap cleanup_deps_metadata EXIT
+    trap 'cleanup_deps_metadata; exit 130' INT
+    trap 'cleanup_deps_metadata; exit 143' TERM
+    step "cargo metadata (shared dependency graph)" generate_deps_cargo_metadata "$deps_metadata_json"
+    step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- --metadata-path "$deps_metadata_json" .
 fi
 
 if [ "$rust" = "true" ]; then
@@ -678,5 +699,5 @@ if [ "$deps" = "true" ]; then
         exit 1
     fi
 
-    step "cargo deny check" cargo deny --locked --all-features check
+    step "cargo deny check" cargo deny --metadata-path "$deps_metadata_json" --locked --all-features check
 fi
