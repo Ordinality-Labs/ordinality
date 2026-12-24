@@ -1,0 +1,75 @@
+name: Configure Windows lld-link
+description: Discover lld-link for x86_64-pc-windows-msvc (PATH, rustc sysroot gcc-ld\lld-link.exe, then rust-lld.exe) and configure Cargo linker environment variables.
+
+runs:
+  using: composite
+  steps:
+    - name: Configure lld-link
+      shell: pwsh
+      run: |
+        if (-not [string]::IsNullOrWhiteSpace($env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER)) {
+          Write-Host "preserving pre-set linker: $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"
+        } else {
+          $linkerPath = $null
+          $linker = @(Get-Command lld-link.exe -CommandType Application -ErrorAction SilentlyContinue)[0]
+          if (-not $linker) {
+            $linker = @(Get-Command lld-link -CommandType Application -ErrorAction SilentlyContinue)[0]
+          }
+          if ($linker) {
+            $linkerPath = $linker.Source
+          } elseif (Get-Command rustc -CommandType Application -ErrorAction SilentlyContinue) {
+            $sysroot = $null
+            $prevErrorAction = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+              $PSNativeCommandUseErrorActionPreference = $false
+              $sysrootOutput = & rustc --print sysroot 2>$null
+              if ($LASTEXITCODE -eq 0 -and $sysrootOutput) {
+                $sysroot = ($sysrootOutput -join "`n").Trim()
+              }
+            } catch {
+              $sysroot = $null
+            } finally {
+              $ErrorActionPreference = $prevErrorAction
+              $global:LASTEXITCODE = 0
+            }
+            if ($sysroot) {
+              $sysrootBin = Join-Path $sysroot 'lib' 'rustlib' 'x86_64-pc-windows-msvc' 'bin'
+              foreach ($candidate in @(
+                (Join-Path $sysrootBin 'gcc-ld' 'lld-link.exe'),
+                (Join-Path $sysrootBin 'rust-lld.exe')
+              )) {
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                  $linkerPath = $candidate
+                  break
+                }
+              }
+            }
+          }
+
+          if ($linkerPath) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linkerPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "using linker: $linkerPath"
+          } else {
+            Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker (link.exe)"
+          }
+        }
+
+        if ($env:CARGO_PROFILE_DEV_DEBUG -eq '0') {
+          $existingRustflags = if ($null -ne $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS) {
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS.Trim()
+          } else {
+            ''
+          }
+          if (-not ($existingRustflags -match '(?i)(?:^|\s|=)/DEBUG(?::|\s|$)')) {
+            $updatedRustflags = if ($existingRustflags) {
+              "$existingRustflags -C link-arg=/DEBUG:NONE"
+            } else {
+              '-C link-arg=/DEBUG:NONE'
+            }
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=$updatedRustflags" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "using rustflags: $updatedRustflags"
+          } else {
+            Write-Host "preserving pre-set rustflags: $existingRustflags"
+          }
+        }

@@ -1387,7 +1387,12 @@ class CiScopeTest(unittest.TestCase):
             ([".github/codeql/codeql-config.yml"], ["test_ci_scope"]),
             (
                 [".github/workflows/check.yml"],
-                ["test_ci_scope", "test_required_checks", "test_workflow_concurrency"],
+                [
+                    "test_ci_scope",
+                    "test_configure_windows_lld_link",
+                    "test_required_checks",
+                    "test_workflow_concurrency",
+                ],
             ),
             ([".github/workflows/repro.yml"], ["test_workflow_concurrency"]),
             ([".github/workflows/bencher.yml"], ["test_workflow_concurrency"]),
@@ -1428,6 +1433,7 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/automation/test_diff_pe_summary.py"], ["test_diff_pe_summary"]),
             (["scripts/sccache-probe.sh"], ["test_ci_runner"]),
             (["actions/setup-rust-toolchain/action.yml"], ["test_ci_scope"]),
+            (["actions/configure-windows-lld-link/action.yml"], ["test_configure_windows_lld_link"]),
             (["AGENTS.md"], ["test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
             (["Cargo.toml"], ["test_ci_scope", "test_stitch_snapshot"]),

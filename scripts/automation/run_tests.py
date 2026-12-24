@@ -53,6 +53,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/codeql/codeql-config.yml": ("test_ci_scope",),
     ".github/workflows/check.yml": (
         "test_ci_scope",
+        "test_configure_windows_lld_link",
         "test_required_checks",
         "test_workflow_concurrency",
     ),
@@ -83,6 +84,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/prune-gha-target-caches.py": ("test_prune_gha_target_caches",),
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope",),
+    "actions/configure-windows-lld-link/action.yml": ("test_configure_windows_lld_link",),
     "Cargo.toml": ("test_ci_scope", "test_stitch_snapshot"),
     "AGENTS.md": ("test_stitch_snapshot",),
     "scripts/automation/pr_brief.py": ("test_preflight",),

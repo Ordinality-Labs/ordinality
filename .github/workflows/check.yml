@@ -1050,24 +1050,7 @@ jobs:
           shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Configure lld-link
-        shell: pwsh
-        run: |
-          $linker = @(Get-Command lld-link.exe -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $linkerPath = $null
-          if ($linker) {
-            $linkerPath = $linker.Source
-          } else {
-            $rustLld = Join-Path (rustc --print sysroot) "lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe"
-            if (Test-Path -LiteralPath $rustLld -PathType Leaf) {
-              $linkerPath = $rustLld
-            }
-          }
-          if ($linkerPath) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linkerPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Host "using linker: $linkerPath"
-          } else {
-            Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
-          }
+        uses: ./actions/configure-windows-lld-link
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -1198,24 +1181,7 @@ jobs:
           shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Configure lld-link
-        shell: pwsh
-        run: |
-          $linker = @(Get-Command lld-link.exe -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $linkerPath = $null
-          if ($linker) {
-            $linkerPath = $linker.Source
-          } else {
-            $rustLld = Join-Path (rustc --print sysroot) "lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe"
-            if (Test-Path -LiteralPath $rustLld -PathType Leaf) {
-              $linkerPath = $rustLld
-            }
-          }
-          if ($linkerPath) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linkerPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Host "using linker: $linkerPath"
-          } else {
-            Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
-          }
+        uses: ./actions/configure-windows-lld-link
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -1340,24 +1306,7 @@ jobs:
           shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Configure lld-link
-        shell: pwsh
-        run: |
-          $linker = @(Get-Command lld-link.exe -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $linkerPath = $null
-          if ($linker) {
-            $linkerPath = $linker.Source
-          } else {
-            $rustLld = Join-Path (rustc --print sysroot) "lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe"
-            if (Test-Path -LiteralPath $rustLld -PathType Leaf) {
-              $linkerPath = $rustLld
-            }
-          }
-          if ($linkerPath) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linkerPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Host "using linker: $linkerPath"
-          } else {
-            Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
-          }
+        uses: ./actions/configure-windows-lld-link
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
