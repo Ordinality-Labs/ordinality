@@ -62,13 +62,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 mod concurrent;
+mod concurrent_append;
 mod waiter;
 pub use concurrent::ConcurrentActionLog;
 
 use super::authorize::{
     authorize_decoded_delegation, authorize_decoded_direct_action, check_profile,
     decode_repo_entry, preverify_cached_delegated_action, record_type, verify_stored_delegation,
-    DecodedRepoEntry, DelegationCache, IdentityChangeToApply, IdentityState, VerifiedDelegation,
+    DecodedRepoEntry, DelegationCache, IdentityChangeToApply, IdentityState, RecordType,
+    VerifiedDelegation,
 };
 use super::{FileLogStorage, LogStorage, OpenReport, ServerEnvelope, StoredEntry};
 use crate::clock::Clock;
@@ -149,6 +151,9 @@ struct LogState {
     identity: Option<IdentityState>,
     /// Bounded cache of verified delegations keyed by Entry_ID (repo logs).
     delegations: DelegationCache,
+    /// `(entry_id, index)` of stored delegation entries (repo logs), recorded
+    /// during replay and on commit without re-verifying signatures on open.
+    delegation_indices: Vec<(Vec<u8>, u64)>,
 }
 
 impl LogState {
@@ -165,6 +170,7 @@ impl LogState {
             prev_entry_hash: alg.zero(),
             identity,
             delegations: DelegationCache::new(),
+            delegation_indices: Vec::new(),
         }
     }
 
@@ -176,8 +182,22 @@ impl LogState {
         envelope: &[u8],
         change: Option<IdentityChangeToApply>,
     ) {
+        let envelope_hash = self.alg.digest(envelope);
+        self.record_accepted_with_hash(index, entry_id, envelope, envelope_hash, change);
+    }
+
+    /// Updates the state for an entry that is now in storage using a
+    /// precomputed `envelope_hash = self.alg.digest(envelope)`.
+    fn record_accepted_with_hash(
+        &mut self,
+        index: u64,
+        entry_id: Vec<u8>,
+        envelope: &[u8],
+        envelope_hash: Vec<u8>,
+        change: Option<IdentityChangeToApply>,
+    ) {
         self.merkle.push(envelope);
-        self.prev_entry_hash = self.alg.digest(envelope);
+        self.prev_entry_hash = envelope_hash;
         self.entry_ids.insert(entry_id, index);
         if let (Some(state), Some(change)) = (self.identity.as_mut(), change) {
             state.apply(index, change);
@@ -220,6 +240,9 @@ impl LogState {
             ),
             None => None,
         };
+        if kind == RecordType::Delegation {
+            self.delegation_indices.push((entry_id.clone(), index));
+        }
         self.record_accepted(index, entry_id, &stored.envelope, change);
         Ok(())
     }
@@ -475,6 +498,9 @@ impl<S: LogStorage> ActionLog<S> {
             .record_accepted(index, entry_id.clone(), &envelope_bytes, change);
         let newly_cached = if let Some(del) = pending_delegation {
             self.state
+                .delegation_indices
+                .push((entry_id.clone(), index));
+            self.state
                 .delegations
                 .insert(entry_id.clone(), Arc::clone(&del));
             Some((entry_id, del))
@@ -556,5 +582,7 @@ impl<S: LogStorage> ActionLog<S> {
     }
 }
 
+#[cfg(test)]
+mod backend_group_commit_tests;
 #[cfg(test)]
 mod backend_tests;
