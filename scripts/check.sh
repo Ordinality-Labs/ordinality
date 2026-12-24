@@ -965,7 +965,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack
         bg_pool_launch "$worker_b_jobs" "$static_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m7" "$python" docs/m7/gen_wire_table.py --check
@@ -1324,7 +1324,7 @@ if (( ${#worker_tests[@]} )); then
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py "${worker_existing_files[@]}" &
             worker_pids+=("$!")
-            run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100 "${worker_existing_files[@]}" &
+            run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack "${worker_existing_files[@]}" &
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py &
             worker_pids+=("$!")
@@ -1343,7 +1343,7 @@ if (( ${#worker_tests[@]} )); then
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py &
             worker_pids+=("$!")
-            run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100 &
+            run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack &
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py &
             worker_pids+=("$!")
@@ -1446,7 +1446,7 @@ local_static_jobs="$(bg_job_limit)"
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
     if [[ -z "$compile_only" ]]; then
-        bg_pool_launch "$local_static_jobs" "$local_static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100
+        bg_pool_launch "$local_static_jobs" "$local_static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py
     fi
     bg_pool_wait_all

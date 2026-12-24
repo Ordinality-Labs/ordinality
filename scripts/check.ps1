@@ -1771,7 +1771,7 @@ try {
             $workerStaticSteps.Add(@{ Name = "legacy naming guard"; Prefix = (Join-Path $staticTmpDir "legacy_names"); Script = "scripts/naming-guard.py"; Args = $existingArgs })
             $workerStaticSteps.Add(@{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs"); Script = "scripts/check-no-path-attrs.py"; Args = $existingArgs })
             $workerStaticSteps.Add(@{ Name = "CLI mldsa-context cfg guard"; Prefix = (Join-Path $staticTmpDir "cli_mldsa_cfg"); Script = "scripts/check-cli-mldsa-cfg.py"; Args = $existingArgs })
-            $ratchetArgs = @("--check-slack", "--slack-tolerance", "100") + $existingArgs
+            $ratchetArgs = @("--check-slack") + $existingArgs
             $workerStaticSteps.Add(@{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet"); Script = "scripts/check-file-size-ratchet.py"; Args = $ratchetArgs })
             $workerStaticSteps.Add(@{ Name = "visibility ratchet"; Prefix = (Join-Path $staticTmpDir "visibility_ratchet"); Script = "scripts/check-visibility-ratchet.py"; Args = @() })
             if (-not $workerScoped -or $wildcardArgs.Count -gt 0) {
@@ -1949,7 +1949,7 @@ try {
         if ($runFileSizeRatchet) {
             $prefix = Join-Path $localPreClippyTmpDir "file_size_ratchet"
             $localPreClippyOrderedSteps.Add(@{ Name = "file-size ratchet"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100") })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-file-size-ratchet.py", "--check-slack") })
         }
         if ($runVisibilityRatchet) {
             $prefix = Join-Path $localPreClippyTmpDir "visibility_ratchet"
