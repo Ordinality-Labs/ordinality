@@ -5,14 +5,48 @@
     return JSON.parse(JSON.stringify(window.ORD_FIXTURES));
   }
 
+  function createInitialProofState(data) {
+    var trusted = {};
+    if (data.trustedSigners) {
+      Object.keys(data.trustedSigners).forEach(function (k) {
+        trusted[k] = Boolean(data.trustedSigners[k]);
+      });
+    }
+    var faults = {};
+    var scopeInputs = {};
+    var dirty = {};
+    (data.proofBundles || []).forEach(function (b) {
+      faults[b.bundleId] = { digest: false, signer: false, scope: false, parent: false };
+      scopeInputs[b.bundleId] = '';
+      dirty[b.bundleId] = false;
+    });
+    return {
+      trustedSigners: trusted,
+      proofFaults: faults,
+      proofScopeInputs: scopeInputs,
+      proofDirty: dirty,
+      proofVerifications: {},
+      proofHighlightKey: null
+    };
+  }
+
+  var initialData = cloneFixtures();
+  var initialProofState = createInitialProofState(initialData);
+
   let state = {
     activeView: 'conflict-resolver',
-    data: cloneFixtures(),
+    data: initialData,
     selectedConflictId: 'token-rs',
     selectedHunkIndex: 0,
     selectedBridgeId: 'ord-change-7c1b',
     bridgeInspectorMode: 'dry-run',
     selectedProofId: 'pcc_8f2a9c41',
+    trustedSigners: initialProofState.trustedSigners,
+    proofFaults: initialProofState.proofFaults,
+    proofScopeInputs: initialProofState.proofScopeInputs,
+    proofDirty: initialProofState.proofDirty,
+    proofVerifications: initialProofState.proofVerifications,
+    proofHighlightKey: initialProofState.proofHighlightKey,
     selectedLogActor: 'all',
     selectedOpId: 'op_91f4c2',
     cliLog: [
@@ -505,20 +539,595 @@
     }
   }
 
-  /* ── Offline Proofs Rendering ─────────────────────────────────────────── */
+  /* ── Offline Proofs Engine & Rendering ────────────────────────────────── */
+
+  function getSelectedProofBundle() {
+    var bundles = state.data.proofBundles;
+    return (
+      bundles.find(function (b) {
+        return b.bundleId === state.selectedProofId;
+      }) || bundles[0]
+    );
+  }
+
+  function getBundleFaults(bundleId) {
+    if (!state.proofFaults[bundleId]) {
+      state.proofFaults[bundleId] = { digest: false, signer: false, scope: false, parent: false };
+    }
+    return state.proofFaults[bundleId];
+  }
+
+  function isSignerTrusted(signer) {
+    if (Object.prototype.hasOwnProperty.call(state.trustedSigners, signer)) {
+      return Boolean(state.trustedSigners[signer]);
+    }
+    return true;
+  }
+
+  function normalizeRepoPath(raw) {
+    return String(raw || '')
+      .trim()
+      .replace(/^\.\/+/, '')
+      .replace(/^\/+/, '');
+  }
+
+  function globToRegex(pattern) {
+    var norm = normalizeRepoPath(pattern);
+    var escaped = norm.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    var regexStr = escaped
+      .replace(/\*\*/g, '__DOUBLE_STAR__')
+      .replace(/\*/g, '[^/]+')
+      .replace(/__DOUBLE_STAR__/g, '.*');
+    return new RegExp('^' + regexStr + '$');
+  }
+
+  function matchesWarrantScope(candidatePath, patterns) {
+    var norm = normalizeRepoPath(candidatePath);
+    if (!norm) return false;
+    var list = Array.isArray(patterns) ? patterns : [patterns];
+    return list.some(function (pat) {
+      return globToRegex(pat).test(norm);
+    });
+  }
+
+  function evaluateProofBundle(bundle) {
+    var faults = getBundleFaults(bundle.bundleId);
+    var trusted = isSignerTrusted(bundle.signer);
+    var scopePatterns = bundle.warrantScopePaths || [bundle.warrantScope];
+    var candidateInput = normalizeRepoPath(state.proofScopeInputs[bundle.bundleId] || '');
+    var offendingPath =
+      candidateInput && !matchesWarrantScope(candidateInput, scopePatterns)
+        ? candidateInput
+        : bundle.defaultOutOfScopePath || 'src/billing/charge.rs';
+
+    var envelopeOk = bundle.envelopeBytes <= 1048576;
+    var checks = [];
+
+    checks.push({
+      key: 'envelope',
+      name: 'Canonical .ocp envelope bounds',
+      status: envelopeOk ? 'PASS' : 'REFUSED',
+      detail:
+        bundle.envelopeBytes.toLocaleString('en-US') + ' bytes <= 1,048,576 limit',
+      refusal: envelopeOk
+        ? null
+        : {
+            source: 'offline_verifier',
+            code: 'ENVELOPE_SIZE_EXCEEDED',
+            field: 'evidenceStatuses.envelope'
+          }
+    });
+
+    var sigFailed = Boolean(faults.signer || !trusted);
+    checks.push({
+      key: 'signature',
+      name: 'Ed25519 signature check',
+      status: sigFailed ? 'REFUSED' : 'PASS',
+      detail: !trusted
+        ? 'signer ' + bundle.signer + ' untrusted (run ord key trust ' + bundle.signer + ')'
+        : faults.signer
+          ? 'simulated untrusted signer key ' + bundle.signer
+          : 'device key ' + bundle.signer + ' (trusted)',
+      refusal: sigFailed
+        ? {
+            source: 'offline_verifier',
+            code: 'UNTRUSTED_SIGNER_KEY',
+            field: 'signerDevice',
+            signer: bundle.signer
+          }
+        : null
+    });
+
+    var digestFailed = Boolean(faults.digest);
+    checks.push({
+      key: 'treeHash',
+      name: 'BLAKE3 tree hash match',
+      status: digestFailed ? 'REFUSED' : 'PASS',
+      detail: digestFailed
+        ? 'digest mismatch: got ' + (bundle.corruptedDigest || 'blake3:deadbeef')
+        : 'matches working-copy snapshot',
+      refusal: digestFailed
+        ? {
+            source: 'offline_verifier',
+            code: 'BLAKE3_TREE_HASH_MISMATCH',
+            field: 'treeHash',
+            expected: bundle.treeDigest,
+            actual: bundle.corruptedDigest || 'blake3:deadbeef'
+          }
+        : null
+    });
+
+    var scopeFailed = Boolean(faults.scope);
+    checks.push({
+      key: 'warrantScope',
+      name: 'Local ACW warrant scope',
+      status: scopeFailed ? 'REFUSED' : 'PASS',
+      detail: scopeFailed
+        ? 'touched path ' + offendingPath + ' outside ' + bundle.warrantScope
+        : 'all touched paths within ' + bundle.warrantScope,
+      refusal: scopeFailed
+        ? {
+            source: 'offline_verifier',
+            code: 'WARRANT_SCOPE_VIOLATION',
+            field: 'warrantScope.paths',
+            touchedPath: offendingPath
+          }
+        : null
+    });
+
+    var parentMissing = Boolean(faults.parent);
+    var parentShort = String(bundle.parent || '').split('..')[0] || 'parent';
+    var missingObjects = parentMissing ? [bundle.parentObjectId || 'obj_parent_' + parentShort] : [];
+    checks.push({
+      key: 'parentChain',
+      name: 'Parent chain continuity',
+      status: parentMissing ? 'INCOMPLETE' : 'PASS',
+      detail: parentMissing
+        ? 'missing object ' + missingObjects[0] + ' in .ord/objects'
+        : 'parent ' + parentShort + ' present in .ord/objects',
+      refusal: null
+    });
+
+    var firstRefusedCheck = checks.find(function (c) {
+      return c.status === 'REFUSED';
+    });
+
+    if (firstRefusedCheck) {
+      return {
+        verdict: 'refused',
+        exitCode: 1,
+        badgeText: 'REFUSED (EXIT 1)',
+        shortLabel: 'REFUSED',
+        checks: checks,
+        firstRefusal: firstRefusedCheck.refusal,
+        missingObjects: missingObjects,
+        failingKey: firstRefusedCheck.key,
+        evaluatedTreeHash: digestFailed
+          ? bundle.corruptedDigest || 'blake3:deadbeef'
+          : bundle.treeDigest
+      };
+    }
+
+    if (parentMissing) {
+      return {
+        verdict: 'incomplete',
+        exitCode: 2,
+        badgeText: 'INCOMPLETE (EXIT 2)',
+        shortLabel: 'INCOMPLETE',
+        checks: checks,
+        firstRefusal: null,
+        missingObjects: missingObjects,
+        failingKey: 'parentChain',
+        evaluatedTreeHash: bundle.treeDigest
+      };
+    }
+
+    return {
+      verdict: 'accepted',
+      exitCode: 0,
+      badgeText: 'ACCEPTED (EXIT 0)',
+      shortLabel: 'ACCEPTED',
+      checks: checks,
+      firstRefusal: null,
+      missingObjects: [],
+      failingKey: null,
+      evaluatedTreeHash: bundle.treeDigest
+    };
+  }
+
+  function getBundleVerification(bundle) {
+    if (!state.proofVerifications[bundle.bundleId]) {
+      state.proofVerifications[bundle.bundleId] = evaluateProofBundle(bundle);
+    }
+    return state.proofVerifications[bundle.bundleId];
+  }
+
+  function verdictBadgeClass(verdict) {
+    if (verdict === 'refused') return 'badge badge-refused badge-mono';
+    if (verdict === 'incomplete') return 'badge badge-incomplete badge-mono';
+    return 'badge badge-accent badge-mono';
+  }
+
+  function checkBadgeClass(status) {
+    if (status === 'REFUSED') return 'badge badge-refused badge-mono';
+    if (status === 'INCOMPLETE') return 'badge badge-incomplete badge-mono';
+    return 'badge badge-accent badge-mono';
+  }
+
+  function buildDiagnosticProjectionEntries(bundle, verification, isDirty) {
+    var scopePatterns = bundle.warrantScopePaths || [bundle.warrantScope];
+    var entries = [
+      { key: 'schema', checkKey: 'envelope', value: 'ord/proof-show/v1-draft' },
+      { key: 'diagnosticOnly', checkKey: 'envelope', value: true },
+      { key: 'bundleId', checkKey: 'envelope', value: bundle.bundleId },
+      { key: 'changeId', checkKey: 'envelope', value: bundle.changeId },
+      { key: 'signerDevice', checkKey: 'signature', value: bundle.signer },
+      { key: 'verificationMode', checkKey: 'envelope', value: 'local_offline' },
+      {
+        key: 'evidenceStatuses',
+        checkKey: 'envelope',
+        value: {
+          envelope: 'present_unverified',
+          signature: 'present_unverified',
+          treeHash: 'present_unverified',
+          warrant: 'present_unverified',
+          parentChain: 'present_unverified'
+        }
+      },
+      {
+        key: 'warrantScope',
+        checkKey: 'warrantScope',
+        value: {
+          present: true,
+          paths: scopePatterns
+        }
+      },
+      {
+        key: 'treeHash',
+        checkKey: 'treeHash',
+        value: verification.evaluatedTreeHash || bundle.treeDigest
+      },
+      {
+        key: 'parentObject',
+        checkKey: 'parentChain',
+        value: bundle.parentObjectId || bundle.parent
+      },
+      {
+        key: 'firstRefusal',
+        checkKey: verification.failingKey || 'warrantScope',
+        value: isDirty ? null : verification.firstRefusal
+      }
+    ];
+
+    if (!isDirty && verification.missingObjects && verification.missingObjects.length > 0) {
+      entries.push({
+        key: 'missingObjects',
+        checkKey: 'parentChain',
+        value: verification.missingObjects
+      });
+    }
+
+    entries.push({
+      key: 'offlineVerdict',
+      checkKey: verification.failingKey || 'envelope',
+      value: isDirty ? 'unverified' : verification.verdict
+    });
+    entries.push({
+      key: 'exitCode',
+      checkKey: verification.failingKey || 'envelope',
+      value: isDirty ? null : verification.exitCode
+    });
+
+    return entries;
+  }
+
+  function formatJsonEntry(key, value, isLast) {
+    var serialized = JSON.stringify(value, null, 2);
+    var indented = serialized
+      .split('\n')
+      .map(function (line, idx) {
+        return idx === 0 ? line : '  ' + line;
+      })
+      .join('\n');
+    return '  ' + JSON.stringify(key) + ': ' + indented + (isLast ? '' : ',');
+  }
+
+  function isJsonFieldHighlighted(entry, highlightKey, verification) {
+    if (!highlightKey) return false;
+    if (highlightKey === entry.key) return true;
+    if (highlightKey === 'envelope' && (entry.key === 'evidenceStatuses' || entry.key === 'bundleId')) {
+      return true;
+    }
+    if (highlightKey === 'signature' && entry.key === 'signerDevice') {
+      return true;
+    }
+    if (highlightKey === 'treeHash' && entry.key === 'treeHash') {
+      return true;
+    }
+    if (highlightKey === 'warrantScope' && entry.key === 'warrantScope') {
+      return true;
+    }
+    if (
+      highlightKey === 'parentChain' &&
+      (entry.key === 'parentObject' || entry.key === 'missingObjects')
+    ) {
+      return true;
+    }
+    if (
+      entry.key === 'firstRefusal' &&
+      verification.firstRefusal &&
+      highlightKey === verification.failingKey
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function scrollHighlightedJsonIntoView() {
+    var viewer = document.getElementById('proof-json-viewer');
+    if (!viewer) return;
+    var highlighted = viewer.querySelector(
+      '.json-field-btn.is-highlighted, .json-field-btn.is-highlighted-refused, .json-field-btn.is-highlighted-incomplete'
+    );
+    if (highlighted && typeof highlighted.scrollIntoView === 'function') {
+      highlighted.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function updateWarrantTesterFeedback(bundle, shouldHighlight) {
+    var input = document.getElementById('scope-path-input');
+    var resultEl = document.getElementById('scope-test-result');
+    if (!input || !resultEl) return;
+
+    var raw = input.value;
+    var norm = normalizeRepoPath(raw);
+    state.proofScopeInputs[bundle.bundleId] = raw;
+
+    if (!norm) {
+      resultEl.textContent = 'Enter a repository path to test against ' + bundle.warrantScope;
+      resultEl.className = 'warrant-result';
+      return;
+    }
+
+    var patterns = bundle.warrantScopePaths || [bundle.warrantScope];
+    var allowed = matchesWarrantScope(norm, patterns);
+    if (allowed) {
+      resultEl.textContent = 'IN SCOPE (matches ' + bundle.warrantScope + ')';
+      resultEl.className = 'warrant-result is-in-scope';
+    } else {
+      resultEl.textContent =
+        'OUT OF SCOPE (expected ' + bundle.warrantScope + ') — WARRANT_SCOPE_VIOLATION';
+      resultEl.className = 'warrant-result is-out-of-scope';
+    }
+
+    if (shouldHighlight) {
+      state.proofHighlightKey = 'warrantScope';
+      renderProofDiagnosticJson(bundle, getBundleVerification(bundle));
+      renderProofChecks(bundle, getBundleVerification(bundle));
+      scrollHighlightedJsonIntoView();
+    }
+  }
+
+  function renderProofChecks(bundle, verification) {
+    var listEl = document.getElementById('proof-checks-list');
+    if (!listEl) return;
+    listEl.innerHTML = verification.checks
+      .map(function (chk) {
+        var isSelected = state.proofHighlightKey === chk.key;
+        var rowCls = 'proof-check-row';
+        if (chk.status === 'REFUSED') {
+          rowCls += ' is-refused';
+        } else if (chk.status === 'INCOMPLETE') {
+          rowCls += ' is-incomplete';
+        } else if (isSelected) {
+          rowCls += ' is-selected';
+        }
+        return (
+          '<button type="button" class="' +
+          rowCls +
+          '" data-check-key="' +
+          escapeHtml(chk.key) +
+          '" aria-pressed="' +
+          String(isSelected) +
+          '">' +
+          '<div>' +
+          '<div class="proof-check-title">' +
+          escapeHtml(chk.name) +
+          '</div>' +
+          '<div class="proof-check-detail">' +
+          escapeHtml(chk.detail) +
+          '</div>' +
+          '</div>' +
+          '<span class="' +
+          checkBadgeClass(chk.status) +
+          '">' +
+          escapeHtml(chk.status) +
+          '</span>' +
+          '</button>'
+        );
+      })
+      .join('');
+
+    listEl.querySelectorAll('.proof-check-row').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var key = btn.getAttribute('data-check-key');
+        state.proofHighlightKey = key;
+        renderProofChecks(bundle, verification);
+        renderProofDiagnosticJson(bundle, verification);
+        scrollHighlightedJsonIntoView();
+      });
+    });
+  }
+
+  function renderProofDiagnosticJson(bundle, verification) {
+    var viewer = document.getElementById('proof-json-viewer');
+    if (!viewer) return;
+    var isDirty = Boolean(state.proofDirty[bundle.bundleId]);
+    var entries = buildDiagnosticProjectionEntries(bundle, verification, isDirty);
+    var highlightKey = state.proofHighlightKey;
+
+    var banner = document.getElementById('proof-diagnostic-banner');
+    if (banner) {
+      if (isDirty) {
+        banner.innerHTML =
+          '<span class="mono">diagnosticOnly: true</span>' +
+          '<span>Pending re-verification — run <code class="mono">ord proof verify --offline</code></span>';
+      } else {
+        banner.innerHTML =
+          '<span class="mono">diagnosticOnly: true</span>' +
+          '<span>Evidence stays <code class="mono">present_unverified</code> in <code class="mono">proof show</code></span>';
+      }
+    }
+
+    var html = '<span class="json-brace">{</span>';
+    html += entries
+      .map(function (entry, idx) {
+        var isLast = idx === entries.length - 1;
+        var highlighted = isJsonFieldHighlighted(entry, highlightKey, verification);
+        var cls = 'json-field-btn';
+        if (highlighted) {
+          if (
+            !isDirty &&
+            verification.verdict === 'refused' &&
+            (entry.key === 'firstRefusal' || entry.checkKey === verification.failingKey)
+          ) {
+            cls += ' is-highlighted-refused';
+          } else if (
+            !isDirty &&
+            verification.verdict === 'incomplete' &&
+            entry.checkKey === 'parentChain'
+          ) {
+            cls += ' is-highlighted-incomplete';
+          } else {
+            cls += ' is-highlighted';
+          }
+        }
+        return (
+          '<button type="button" class="' +
+          cls +
+          '" data-json-key="' +
+          escapeHtml(entry.key) +
+          '" data-check-key="' +
+          escapeHtml(entry.checkKey) +
+          '">' +
+          escapeHtml(formatJsonEntry(entry.key, entry.value, isLast)) +
+          '</button>'
+        );
+      })
+      .join('');
+    html += '<span class="json-brace">}</span>';
+
+    viewer.innerHTML = html;
+
+    viewer.querySelectorAll('.json-field-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var checkKey = btn.getAttribute('data-check-key');
+        state.proofHighlightKey = checkKey;
+        renderProofChecks(bundle, verification);
+        renderProofDiagnosticJson(bundle, verification);
+      });
+    });
+  }
+
+  function navigateToActionLogByChangeId(changeId) {
+    state.selectedLogActor = 'all';
+    document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (btn) {
+      btn.classList.toggle('is-active', btn.getAttribute('data-actor') === 'all');
+    });
+    var match = state.data.actionLog.find(function (op) {
+      return op.changeId === changeId;
+    });
+    if (match) {
+      state.selectedOpId = match.opId;
+    }
+    renderActionLog();
+    switchView('action-log');
+  }
+
+  function navigateToGitBridgeByChangeId(changeId) {
+    var match = state.data.bridgeRevisions.find(function (rev) {
+      return rev.changeId === changeId;
+    });
+    if (match) {
+      state.selectedBridgeId = match.changeId;
+      state.bridgeInspectorMode = 'dry-run';
+    }
+    renderGitBridge();
+    switchView('git-bridge');
+  }
+
+  function runOfflineProofVerification(bundle, options) {
+    var verification = evaluateProofBundle(bundle);
+    state.proofVerifications[bundle.bundleId] = verification;
+    state.proofDirty[bundle.bundleId] = false;
+    if (verification.failingKey) {
+      state.proofHighlightKey = verification.failingKey;
+    }
+
+    var cliOut = '';
+    if (verification.verdict === 'accepted') {
+      cliOut =
+        'ACCEPTED (exit 0) for ' +
+        bundle.bundleId +
+        ' (Ed25519 + BLAKE3 + ACW ' +
+        bundle.warrantScope +
+        ').';
+    } else if (verification.verdict === 'refused') {
+      cliOut =
+        'REFUSED (exit 1) for ' +
+        bundle.bundleId +
+        ': ' +
+        verification.firstRefusal.code +
+        ' on ' +
+        verification.firstRefusal.field +
+        '.';
+    } else {
+      cliOut =
+        'INCOMPLETE (exit 2) for ' +
+        bundle.bundleId +
+        ': missing objects [' +
+        verification.missingObjects.join(', ') +
+        '].';
+    }
+
+    var feedbackEl = document.getElementById('proof-verify-feedback');
+    if (feedbackEl) {
+      feedbackEl.textContent = cliOut;
+    }
+
+    if (!options || options.log !== false) {
+      appendCliLog('$ ord proof verify --offline ' + bundle.filePath, cliOut);
+      if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
+        window.OrdLiveAnnouncer.announceStatus(cliOut);
+      }
+    }
+
+    renderOfflineProofs();
+    if (verification.failingKey) {
+      scrollHighlightedJsonIntoView();
+    }
+  }
 
   function renderOfflineProofs() {
     var bundles = state.data.proofBundles;
     document.getElementById('proof-bundles-count').textContent = String(bundles.length);
-    var selected =
-      bundles.find(function (b) {
-        return b.bundleId === state.selectedProofId;
-      }) || bundles[0];
+    var selected = getSelectedProofBundle();
+    var verification = getBundleVerification(selected);
+    var faults = getBundleFaults(selected.bundleId);
+    var trusted = isSignerTrusted(selected.signer);
+    var isDirty = Boolean(state.proofDirty[selected.bundleId]);
 
     var list = document.getElementById('proof-bundles-list');
     list.innerHTML = bundles
       .map(function (b) {
         var isSelected = b.bundleId === selected.bundleId;
+        var bVer = getBundleVerification(b);
+        var verdictCls =
+          bVer.verdict === 'refused'
+            ? 'queue-verdict-refused'
+            : bVer.verdict === 'incomplete'
+              ? 'queue-verdict-incomplete'
+              : 'queue-verdict-accepted';
         return (
           '<li>' +
           '<button type="button" class="queue-item-btn' +
@@ -535,8 +1144,10 @@
           '">' +
           escapeHtml(b.warrantScope) +
           '</span>' +
-          '<span class="mono text-muted">' +
-          escapeHtml(b.ed25519Check) +
+          '<span class="mono ' +
+          verdictCls +
+          '">' +
+          escapeHtml(bVer.shortLabel) +
           '</span>' +
           '</div>' +
           '</button>' +
@@ -548,55 +1159,162 @@
     list.querySelectorAll('.queue-item-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
         state.selectedProofId = btn.getAttribute('data-proof-id');
+        state.proofHighlightKey = null;
         document.getElementById('proof-verify-feedback').textContent = '';
         renderOfflineProofs();
       });
     });
 
     document.getElementById('proof-detail-title').textContent = selected.bundleId;
-    document.getElementById('proof-detail-verdict').textContent = selected.verdict;
-    document.getElementById('proof-detail-meta').innerHTML =
-      '<div class="kv-row"><span class="kv-label">Bundle file</span><span class="kv-val">' +
+    var verdictEl = document.getElementById('proof-detail-verdict');
+    if (isDirty) {
+      verdictEl.textContent = 'RE-VERIFY REQUIRED';
+      verdictEl.className = 'badge badge-incomplete badge-mono';
+    } else {
+      verdictEl.textContent = verification.badgeText;
+      verdictEl.className = verdictBadgeClass(verification.verdict);
+    }
+
+    var trustBadgeCls = trusted ? 'badge badge-ok' : 'badge badge-refused';
+    var trustBadgeText = trusted ? 'Trusted' : 'Untrusted';
+    var trustBtnText = trusted ? 'Untrust Key' : 'Trust Key';
+    var activeTreeHash = verification.evaluatedTreeHash || selected.treeDigest;
+
+    var metaEl = document.getElementById('proof-detail-meta');
+    metaEl.innerHTML =
+      '<div class="kv-row">' +
+      '<span class="kv-label">Bundle file</span>' +
+      '<button type="button" class="meta-value-btn" id="proof-meta-file-btn" title="Highlight bundleId in Diagnostic Projection">' +
       escapeHtml(selected.filePath) +
-      '</span></div>' +
-      '<div class="kv-row"><span class="kv-label">Change ID</span><span class="kv-val">' +
+      '</button>' +
+      '</div>' +
+      '<div class="kv-row">' +
+      '<span class="kv-label">Change ID</span>' +
+      '<div class="meta-inline-actions">' +
+      '<a href="#action-log" class="meta-link mono" id="proof-link-change-id">' +
       escapeHtml(selected.changeId) +
-      '</span></div>' +
-      '<div class="kv-row"><span class="kv-label">Signer device</span><span class="kv-val">' +
+      '</a>' +
+      '<span class="meta-sep" aria-hidden="true">|</span>' +
+      '<a href="#action-log" class="meta-link meta-link-secondary" id="proof-link-action-log">Action Log</a>' +
+      '<a href="#git-bridge" class="meta-link meta-link-secondary" id="proof-link-git-bridge">Git Bridge</a>' +
+      '</div>' +
+      '</div>' +
+      '<div class="kv-row">' +
+      '<span class="kv-label">Signer device</span>' +
+      '<div class="meta-inline-actions">' +
+      '<span class="kv-val">' +
       escapeHtml(selected.signer) +
-      '</span></div>' +
-      '<div class="kv-row"><span class="kv-label">Local warrant scope</span><span class="kv-val">' +
+      '</span>' +
+      '<span class="' +
+      trustBadgeCls +
+      '" id="proof-signer-trust-badge">' +
+      trustBadgeText +
+      '</span>' +
+      '<button type="button" class="btn btn-sm" id="toggle-signer-trust-btn">' +
+      trustBtnText +
+      '</button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="kv-row">' +
+      '<span class="kv-label">Local warrant scope</span>' +
+      '<button type="button" class="meta-value-btn" id="proof-meta-scope-btn" title="Focus Warrant Scope Tester and highlight warrantScope">' +
       escapeHtml(selected.warrantScope) +
-      '</span></div>' +
-      '<div class="kv-row"><span class="kv-label">Tree hash</span><span class="kv-val">' +
-      escapeHtml(selected.treeDigest) +
-      '</span></div>';
+      '</button>' +
+      '</div>' +
+      '<div class="kv-row">' +
+      '<span class="kv-label">Tree hash</span>' +
+      '<button type="button" class="meta-value-btn" id="proof-meta-hash-btn" title="Highlight treeHash in Diagnostic Projection">' +
+      escapeHtml(activeTreeHash) +
+      '</button>' +
+      '</div>';
 
-    document.getElementById('proof-checks-list').innerHTML = selected.checks
-      .map(function (chk) {
-        return (
-          '<div class="affected-file-row">' +
-          '<div>' +
-          '<div style="font-size: 12px; font-weight: 500;">' +
-          escapeHtml(chk.name) +
-          '</div>' +
-          '<div class="mono text-muted" style="font-size: 11px;">' +
-          escapeHtml(chk.detail) +
-          '</div>' +
-          '</div>' +
-          '<span class="badge badge-accent badge-mono">' +
-          escapeHtml(chk.status) +
-          '</span>' +
-          '</div>'
-        );
-      })
-      .join('');
+    document.getElementById('proof-meta-file-btn').addEventListener('click', function () {
+      state.proofHighlightKey = 'bundleId';
+      renderProofChecks(selected, verification);
+      renderProofDiagnosticJson(selected, verification);
+      scrollHighlightedJsonIntoView();
+    });
 
-    document.getElementById('proof-json-viewer').textContent = JSON.stringify(
-      selected.showJson,
-      null,
-      2
-    );
+    document.getElementById('proof-link-change-id').addEventListener('click', function (e) {
+      e.preventDefault();
+      navigateToActionLogByChangeId(selected.changeId);
+    });
+
+    document.getElementById('proof-link-action-log').addEventListener('click', function (e) {
+      e.preventDefault();
+      navigateToActionLogByChangeId(selected.changeId);
+    });
+
+    document.getElementById('proof-link-git-bridge').addEventListener('click', function (e) {
+      e.preventDefault();
+      navigateToGitBridgeByChangeId(selected.changeId);
+    });
+
+    document.getElementById('toggle-signer-trust-btn').addEventListener('click', function () {
+      var nextTrusted = !isSignerTrusted(selected.signer);
+      state.trustedSigners[selected.signer] = nextTrusted;
+      var cmd = nextTrusted
+        ? '$ ord key trust ' + selected.signer
+        : '$ ord key untrust ' + selected.signer;
+      var out = nextTrusted
+        ? 'Marked signer ' + selected.signer + ' as locally trusted in .ord/trust.'
+        : 'Cleared local trust for signer ' + selected.signer + ' (subsequent verification will refuse).';
+      appendCliLog(cmd, out);
+      if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
+        window.OrdLiveAnnouncer.announceStatus(out);
+      }
+      state.data.proofBundles.forEach(function (b) {
+        if (b.signer === selected.signer) {
+          state.proofDirty[b.bundleId] = true;
+        }
+      });
+      var feedbackEl = document.getElementById('proof-verify-feedback');
+      if (feedbackEl) {
+        feedbackEl.textContent = out + ' Click Re-verify Offline to evaluate.';
+      }
+      renderOfflineProofs();
+    });
+
+    document.getElementById('proof-meta-scope-btn').addEventListener('click', function () {
+      var input = document.getElementById('scope-path-input');
+      if (input) {
+        input.focus();
+      }
+      state.proofHighlightKey = 'warrantScope';
+      renderProofChecks(selected, verification);
+      renderProofDiagnosticJson(selected, verification);
+      scrollHighlightedJsonIntoView();
+    });
+
+    document.getElementById('proof-meta-hash-btn').addEventListener('click', function () {
+      state.proofHighlightKey = 'treeHash';
+      renderProofChecks(selected, verification);
+      renderProofDiagnosticJson(selected, verification);
+      scrollHighlightedJsonIntoView();
+    });
+
+    /* Sync Fault Simulator toggle chips */
+    document.querySelectorAll('#proof-fault-simulator .fault-chip').forEach(function (chip) {
+      var faultKey = chip.getAttribute('data-fault');
+      var active = Boolean(faults[faultKey]);
+      chip.classList.toggle('is-active', active);
+      chip.setAttribute('aria-pressed', String(active));
+    });
+
+    /* Sync Warrant Scope Tester input & feedback */
+    var scopeInput = document.getElementById('scope-path-input');
+    if (scopeInput) {
+      var desiredVal = state.proofScopeInputs[selected.bundleId] || '';
+      if (scopeInput.value !== desiredVal) {
+        scopeInput.value = desiredVal;
+      }
+      scopeInput.placeholder =
+        'e.g. ' + ((selected.touchedPaths && selected.touchedPaths[0]) || selected.warrantScope);
+      updateWarrantTesterFeedback(selected, false);
+    }
+
+    renderProofChecks(selected, verification);
+    renderProofDiagnosticJson(selected, verification);
   }
 
   /* ── Action Log Rendering ─────────────────────────────────────────────── */
@@ -861,19 +1579,73 @@
     });
 
     document.getElementById('rerun-proof-verify-btn').addEventListener('click', function () {
-      var bundle =
-        state.data.proofBundles.find(function (b) {
-          return b.bundleId === state.selectedProofId;
-        }) || state.data.proofBundles[0];
-      var msg =
-        'Offline verification PASS for ' +
-        bundle.bundleId +
-        ' (Ed25519 + BLAKE3 + ACW ' +
-        bundle.warrantScope +
-        ').';
-      document.getElementById('proof-verify-feedback').textContent = msg;
-      appendCliLog('$ ord proof verify --offline ' + bundle.filePath, msg);
+      var bundle = getSelectedProofBundle();
+      runOfflineProofVerification(bundle, { log: true });
     });
+
+    document.querySelectorAll('#proof-fault-simulator .fault-chip').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        var bundle = getSelectedProofBundle();
+        var faults = getBundleFaults(bundle.bundleId);
+        var faultKey = chip.getAttribute('data-fault');
+        faults[faultKey] = !faults[faultKey];
+
+        if (faultKey === 'scope' && faults.scope) {
+          var currentPath = normalizeRepoPath(state.proofScopeInputs[bundle.bundleId] || '');
+          var patterns = bundle.warrantScopePaths || [bundle.warrantScope];
+          if (!currentPath || matchesWarrantScope(currentPath, patterns)) {
+            state.proofScopeInputs[bundle.bundleId] =
+              bundle.defaultOutOfScopePath || 'src/billing/charge.rs';
+          }
+        }
+
+        state.proofDirty[bundle.bundleId] = true;
+        var feedbackEl = document.getElementById('proof-verify-feedback');
+        if (feedbackEl) {
+          feedbackEl.textContent =
+            'Fault configuration updated for ' +
+            bundle.bundleId +
+            '. Click Re-verify Offline to evaluate.';
+        }
+        renderOfflineProofs();
+      });
+    });
+
+    document.getElementById('reset-faults-btn').addEventListener('click', function () {
+      var bundle = getSelectedProofBundle();
+      state.proofFaults[bundle.bundleId] = {
+        digest: false,
+        signer: false,
+        scope: false,
+        parent: false
+      };
+      state.proofScopeInputs[bundle.bundleId] = '';
+      state.proofHighlightKey = null;
+      runOfflineProofVerification(bundle, { log: true });
+    });
+
+    var scopePathInput = document.getElementById('scope-path-input');
+    if (scopePathInput) {
+      scopePathInput.addEventListener('input', function () {
+        var bundle = getSelectedProofBundle();
+        updateWarrantTesterFeedback(bundle, true);
+      });
+      scopePathInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          var bundle = getSelectedProofBundle();
+          updateWarrantTesterFeedback(bundle, true);
+        }
+      });
+    }
+
+    var testPathBtn = document.getElementById('test-path-btn');
+    if (testPathBtn) {
+      testPathBtn.addEventListener('click', function () {
+        var bundle = getSelectedProofBundle();
+        updateWarrantTesterFeedback(bundle, true);
+      });
+    }
 
     document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -934,12 +1706,20 @@
       toggleSettingsBtn.setAttribute('aria-expanded', 'false');
     });
     document.getElementById('reset-fixtures-btn').addEventListener('click', function () {
-      state.data = cloneFixtures();
+      var freshData = cloneFixtures();
+      var freshProofState = createInitialProofState(freshData);
+      state.data = freshData;
       state.selectedConflictId = 'token-rs';
       state.selectedHunkIndex = 0;
       state.selectedBridgeId = 'ord-change-7c1b';
       state.bridgeInspectorMode = 'dry-run';
       state.selectedProofId = 'pcc_8f2a9c41';
+      state.trustedSigners = freshProofState.trustedSigners;
+      state.proofFaults = freshProofState.proofFaults;
+      state.proofScopeInputs = freshProofState.proofScopeInputs;
+      state.proofDirty = freshProofState.proofDirty;
+      state.proofVerifications = freshProofState.proofVerifications;
+      state.proofHighlightKey = freshProofState.proofHighlightKey;
       state.selectedLogActor = 'all';
       state.selectedOpId = 'op_91f4c2';
       renderAll();
