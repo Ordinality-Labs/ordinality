@@ -184,7 +184,7 @@ fn an_unreadable_delegator_signer_file_is_reported_as_unreadable_not_missing() {
 
 #[test]
 fn verify_accepts_git_parents_mapped_earlier_in_the_same_operation() {
-    let (_sor, mut h) = history("verify-git-parent-chain");
+    let (_ord, mut h) = history("verify-git-parent-chain");
     let base_rev = revision(&h, 1, &[]);
     let (base_git, base_record) = store_commit(&h, &base_rev, &[], "base");
     let child_rev = revision(&h, 2, std::slice::from_ref(&base_rev));
@@ -197,7 +197,7 @@ fn verify_accepts_git_parents_mapped_earlier_in_the_same_operation() {
 
 #[test]
 fn verify_rejects_a_git_commit_record_with_a_wrong_body() {
-    let (_sor, mut h) = history("verify-git-wrong-body");
+    let (_ord, mut h) = history("verify-git-wrong-body");
     let rev = revision(&h, 1, &[]);
     let good_body = commit_body(&[], "good");
     let git = git_object_id(FORMAT, GitObjectType::Commit, &good_body);
@@ -217,7 +217,7 @@ fn verify_rejects_a_git_commit_record_with_a_wrong_body() {
 
 #[test]
 fn verify_rejects_a_git_commit_record_with_a_wrong_git_id() {
-    let (_sor, mut h) = history("verify-git-wrong-id");
+    let (_ord, mut h) = history("verify-git-wrong-id");
     let rev = revision(&h, 1, &[]);
     let body = commit_body(&[], "good");
     let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
@@ -238,7 +238,7 @@ fn verify_rejects_a_git_commit_record_with_a_wrong_git_id() {
 
 #[test]
 fn verify_rejects_a_git_commit_record_whose_body_does_not_parse() {
-    let (_sor, mut h) = history("verify-git-malformed-body");
+    let (_ord, mut h) = history("verify-git-malformed-body");
     let rev = revision(&h, 1, &[]);
     let body = b"tree not-hex\nauthor Test <test@example.invalid> 0 +0000\ncommitter Test <test@example.invalid> 0 +0000\n\nbad\n".to_vec();
     let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
@@ -256,7 +256,7 @@ fn verify_rejects_a_git_commit_record_whose_body_does_not_parse() {
 
 #[test]
 fn verify_rejects_git_parents_that_do_not_match_the_revisions_parents() {
-    let (_sor, mut h) = history("verify-git-parent-mismatch");
+    let (_ord, mut h) = history("verify-git-parent-mismatch");
     let base_rev = revision(&h, 1, &[]);
     let (base_git, base_record) = store_commit(&h, &base_rev, &[], "base");
     import(&mut h, &[base_record], &[base_rev]);
@@ -275,7 +275,7 @@ fn verify_rejects_git_parents_that_do_not_match_the_revisions_parents() {
 
 #[test]
 fn verify_rejects_one_git_id_mapped_to_two_revisions() {
-    let (_sor, mut h) = history("verify-git-duplicate-id");
+    let (_ord, mut h) = history("verify-git-duplicate-id");
     let first_rev = revision(&h, 1, &[]);
     let body = commit_body(&[], "shared");
     let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
@@ -296,7 +296,7 @@ fn verify_rejects_one_git_id_mapped_to_two_revisions() {
 
 #[test]
 fn verify_rejects_an_undecodable_git_commit_record_at_the_operation_naming_it() {
-    let (_sor, mut h) = history("verify-git-undecodable-record");
+    let (_ord, mut h) = history("verify-git-undecodable-record");
     let rev = revision(&h, 1, &[]);
     let (_git, good_record) = store_commit(&h, &rev, &[], "good");
     let good = h.repo().store().get(&good_record).unwrap();
@@ -311,7 +311,7 @@ fn verify_rejects_an_undecodable_git_commit_record_at_the_operation_naming_it() 
 
 #[test]
 fn verify_rejects_mapped_git_parents_in_the_wrong_order() {
-    let (_sor, mut h) = history("verify-git-parent-order");
+    let (_ord, mut h) = history("verify-git-parent-order");
     let first_rev = revision(&h, 1, &[]);
     let (first_git, first_record) = store_commit(&h, &first_rev, &[], "first");
     let second_rev = revision(&h, 2, &[]);
@@ -337,7 +337,7 @@ fn verify_rejects_mapped_git_parents_in_the_wrong_order() {
 
 #[test]
 fn verify_ignores_boundary_git_parents_the_mapping_does_not_hold() {
-    let (_sor, mut h) = history("verify-git-boundary-parent");
+    let (_ord, mut h) = history("verify-git-boundary-parent");
     let boundary = GitId::new(FORMAT, &vec![9; FORMAT.digest_len()]).unwrap();
     let rev = revision(&h, 1, &[]);
     let body = commit_body(std::slice::from_ref(&boundary), "boundary child");
@@ -361,7 +361,7 @@ fn verify_ignores_boundary_git_parents_the_mapping_does_not_hold() {
 
 #[test]
 fn verify_rejects_a_git_commit_record_reached_outside_a_sync_record() {
-    let (_sor, mut h) = history("verify-git-record-in-tree");
+    let (_ord, mut h) = history("verify-git-record-in-tree");
     let rev = revision(&h, 1, &[]);
     let good_body = commit_body(&[], "good");
     let git = git_object_id(FORMAT, GitObjectType::Commit, &good_body);
@@ -381,7 +381,7 @@ fn verify_rejects_a_git_commit_record_reached_outside_a_sync_record() {
 
 #[test]
 fn verify_rejects_a_sync_record_that_lists_a_child_before_its_parent() {
-    let (_sor, mut h) = history("verify-git-child-first");
+    let (_ord, mut h) = history("verify-git-child-first");
     let base_rev = revision(&h, 1, &[]);
     let (base_git, base_record) = store_commit(&h, &base_rev, &[], "base");
     let child_rev = revision(&h, 2, &[]);
@@ -645,7 +645,7 @@ fn export(h: &mut Hist, format: ObjectFormat, commits: &[ObjectId], revisions: &
 #[test]
 fn verify_rejects_mismatched_object_format_across_sync_commit_and_git_link() {
     // 1. GitSyncRecord format disagrees with .ord/git/config.
-    let (_sor, mut h) = history("verify-git-format-config");
+    let (_ord, mut h) = history("verify-git-format-config");
     let git_dir = h.ord().join("git");
     fs::create_dir_all(&git_dir).unwrap();
     fs::write(git_dir.join("config"), "format = 1\nobject_format = sha1\n").unwrap();
@@ -663,7 +663,7 @@ fn verify_rejects_mismatched_object_format_across_sync_commit_and_git_link() {
     assert!(reason.contains("uses Git object format"), "{reason}");
 
     // 2. GitCommitRecord format disagrees with GitSyncRecord format.
-    let (_sor, mut h) = history("verify-git-format-commit");
+    let (_ord, mut h) = history("verify-git-format-commit");
     let rev = revision(&h, 1, &[]);
     let body256 = commit_body_with_change(ObjectFormat::Sha256, &[], None, "sha256 commit");
     let git256 = git_object_id(ObjectFormat::Sha256, GitObjectType::Commit, &body256);
@@ -676,7 +676,7 @@ fn verify_rejects_mismatched_object_format_across_sync_commit_and_git_link() {
     assert!(reason.contains("uses Git object format"), "{reason}");
 
     // 3. Reachable GitLink format disagrees with repository format.
-    let (_sor, mut h) = history("verify-git-format-link");
+    let (_ord, mut h) = history("verify-git-format-link");
     let rev = revision(&h, 1, &[]);
     let (_git, rec) = store_commit(&h, &rev, &[], "sha1 commit");
     import(&mut h, &[rec], &[rev]);
@@ -692,7 +692,7 @@ fn verify_rejects_mismatched_object_format_across_sync_commit_and_git_link() {
 #[test]
 fn verify_rejects_wrong_commit_origin_for_import_and_export() {
     // Origin::Exported inside GIT_IMPORT fails at op 1.
-    let (_sor, mut h) = history("verify-git-origin-import");
+    let (_ord, mut h) = history("verify-git-origin-import");
     let rev = revision(&h, 1, &[]);
     let body = commit_body_with_change(FORMAT, &[], Some(ChangeId([1; 16])), "exported");
     let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
@@ -707,7 +707,7 @@ fn verify_rejects_wrong_commit_origin_for_import_and_export() {
     );
 
     // Origin::Observed inside GIT_EXPORT fails at op 1.
-    let (_sor, mut h) = history("verify-git-origin-export");
+    let (_ord, mut h) = history("verify-git-origin-export");
     let rev = revision(&h, 1, &[]);
     let (_git, rec) = store_commit(&h, &rev, &[], "observed");
     export(&mut h, FORMAT, &[rec], &[]);
@@ -722,7 +722,7 @@ fn verify_rejects_wrong_commit_origin_for_import_and_export() {
 #[test]
 fn verify_rejects_missing_or_wrong_change_header_on_exported_commits() {
     // Missing ord-change header on a newly exported commit fails at op 1.
-    let (_sor, mut h) = history("verify-git-missing-change-header");
+    let (_ord, mut h) = history("verify-git-missing-change-header");
     let rev = revision(&h, 1, &[]);
     let body = commit_body_with_change(FORMAT, &[], None, "no header");
     let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
@@ -733,7 +733,7 @@ fn verify_rejects_missing_or_wrong_change_header_on_exported_commits() {
     assert!(reason.contains("missing an ord-change header"), "{reason}");
 
     // Wrong ord-change header on an exported commit fails at op 1.
-    let (_sor, mut h) = history("verify-git-wrong-change-header");
+    let (_ord, mut h) = history("verify-git-wrong-change-header");
     let rev = revision(&h, 1, &[]);
     let body = commit_body_with_change(FORMAT, &[], Some(ChangeId([9; 16])), "wrong header");
     let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
@@ -750,7 +750,7 @@ fn verify_rejects_missing_or_wrong_change_header_on_exported_commits() {
 #[test]
 fn verify_rejects_invalid_sync_revisions_on_import_and_export() {
     // GIT_IMPORT with missing revisions fails at op 1.
-    let (_sor, mut h) = history("verify-git-import-bad-revisions");
+    let (_ord, mut h) = history("verify-git-import-bad-revisions");
     let rev = revision(&h, 1, &[]);
     let (_git, rec) = store_commit(&h, &rev, &[], "imported");
     import(&mut h, &[rec], &[]);
@@ -762,7 +762,7 @@ fn verify_rejects_invalid_sync_revisions_on_import_and_export() {
     );
 
     // GIT_EXPORT with non-empty revisions fails at op 1.
-    let (_sor, mut h) = history("verify-git-export-nonempty-revisions");
+    let (_ord, mut h) = history("verify-git-export-nonempty-revisions");
     let rev = revision(&h, 1, &[]);
     let body = commit_body_with_change(FORMAT, &[], Some(ChangeId([1; 16])), "exported");
     let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
@@ -780,7 +780,7 @@ fn verify_rejects_invalid_sync_revisions_on_import_and_export() {
 #[test]
 fn verify_allows_boundary_parent_child_first_and_rejects_bogus_boundary_parent() {
     // Child listed before parent passes when parent is explicitly recorded in boundary_parents.
-    let (_sor, mut h) = history("verify-git-boundary-child-first");
+    let (_ord, mut h) = history("verify-git-boundary-child-first");
     let base_rev = revision(&h, 1, &[]);
     let (base_git, base_record) = store_commit(&h, &base_rev, &[], "base");
     let child_rev = revision(&h, 2, &[]);
@@ -801,7 +801,7 @@ fn verify_allows_boundary_parent_child_first_and_rejects_bogus_boundary_parent()
     h.verify().unwrap();
 
     // Bogus boundary_parents entry not present in commit body fails at op 1.
-    let (_sor, mut h) = history("verify-git-bogus-boundary-parent");
+    let (_ord, mut h) = history("verify-git-bogus-boundary-parent");
     let rev = revision(&h, 1, &[]);
     let body = commit_body(&[], "root");
     let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
@@ -829,7 +829,7 @@ fn verify_allows_boundary_parent_child_first_and_rejects_bogus_boundary_parent()
 #[test]
 fn verify_and_mapping_replay_reject_unmapped_non_boundary_parents() {
     // 1. Forged commit with a sole unmapped non-boundary parent fails in both ord verify and mapping replay.
-    let (_sor, mut h) = history("verify-git-unmapped-non-boundary");
+    let (_ord, mut h) = history("verify-git-unmapped-non-boundary");
     let unmapped = GitId::new(FORMAT, &vec![0x77; FORMAT.digest_len()]).unwrap();
     let rev = revision(&h, 1, &[]);
     let (_git, record) = store_commit(&h, &rev, std::slice::from_ref(&unmapped), "forged child");
@@ -855,7 +855,7 @@ fn verify_and_mapping_replay_reject_unmapped_non_boundary_parents() {
 
     // 2. Forged commit combining a valid mapped parent with an extra unmapped non-boundary parent
     // fails in both ord verify and mapping replay.
-    let (_sor, mut h) = history("verify-git-mixed-unmapped-non-boundary");
+    let (_ord, mut h) = history("verify-git-mixed-unmapped-non-boundary");
     let base_rev = revision(&h, 1, &[]);
     let (base_git, base_record) = store_commit(&h, &base_rev, &[], "base");
     import(&mut h, &[base_record], std::slice::from_ref(&base_rev));
@@ -887,7 +887,7 @@ fn verify_and_mapping_replay_reject_unmapped_non_boundary_parents() {
     );
 
     // 3. Out-of-sync reachable commit with an unmapped non-boundary parent also fails ord verify.
-    let (_sor, mut h) = history("verify-git-out-of-sync-unmapped");
+    let (_ord, mut h) = history("verify-git-out-of-sync-unmapped");
     let rev = revision(&h, 1, &[]);
     let (_git, record) = store_commit(&h, &rev, &[unmapped], "out-of-sync forged");
     h.snapshot(&[(b"record".to_vec(), Item::Target(record))]);

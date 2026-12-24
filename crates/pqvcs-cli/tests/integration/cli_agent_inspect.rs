@@ -695,13 +695,13 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
     use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide};
 
-    let sor = OrdHarness::shared("agent-diff-and-show");
-    init_repo(&sor);
+    let ord = OrdHarness::shared("agent-diff-and-show");
+    init_repo(&ord);
 
     let run_a = [0xc1, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let run_b = [0xc1, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
-    with_write_repo(&sor, |repo, idx, device| {
+    with_write_repo(&ord, |repo, idx, device| {
         let put_blob = |bytes: &[u8]| {
             store_file(
                 repo.store(),
@@ -879,11 +879,11 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
         .unwrap();
     });
 
-    let oplog_path = sor.work().join(".ord/oplog");
+    let oplog_path = ord.work().join(".ord/oplog");
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     // 1. `ord agent diff c101 --stat`
-    let stat = sor.run(["agent", "diff", "c101", "--stat"]);
+    let stat = ord.run(["agent", "diff", "c101", "--stat"]);
     assert_eq!(
         stat.status.code(),
         Some(0),
@@ -910,7 +910,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     );
 
     // 2. `ord agent diff c101` (full unified diff + non-text markers)
-    let diff = sor.run(["agent", "diff", "c101"]);
+    let diff = ord.run(["agent", "diff", "c101"]);
     assert_eq!(
         diff.status.code(),
         Some(0),
@@ -951,14 +951,14 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     );
 
     // 3. Path-filtered `ord agent diff c101 src/app.rs` and directory prefix `src`
-    let single = sor.run(["agent", "diff", "c101", "src/app.rs"]);
+    let single = ord.run(["agent", "diff", "c101", "src/app.rs"]);
     assert_eq!(single.status.code(), Some(0));
     let single_text = String::from_utf8(single.stdout).unwrap();
     assert!(single_text.contains("src/app.rs"), "{single_text}");
     assert!(!single_text.contains("src/new.rs"), "{single_text}");
     assert!(!single_text.contains("bin.dat"), "{single_text}");
 
-    let dir_json = sor.run(["agent", "diff", "c101", "--stat", "--json", "src"]);
+    let dir_json = ord.run(["agent", "diff", "c101", "--stat", "--json", "src"]);
     assert_eq!(
         dir_json.status.code(),
         Some(0),
@@ -987,7 +987,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     );
 
     // Untouched path returns a clear error (human + JSON).
-    let missing = sor.run(["agent", "diff", "c101", "untouched.rs", "--json"]);
+    let missing = ord.run(["agent", "diff", "c101", "untouched.rs", "--json"]);
     assert_eq!(missing.status.code(), Some(1));
     let missing_err = String::from_utf8(missing.stderr).unwrap();
     assert!(
@@ -997,7 +997,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     );
 
     // 4. `ord agent show c101 --stat --patch` (human + JSON)
-    let show = sor.run(["agent", "show", "c101", "--stat", "--patch"]);
+    let show = ord.run(["agent", "show", "c101", "--stat", "--patch"]);
     assert_eq!(
         show.status.code(),
         Some(0),
@@ -1015,7 +1015,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
         "{show_text}"
     );
 
-    let show_json = sor.run(["agent", "show", "c101", "--stat", "--patch", "--json"]);
+    let show_json = ord.run(["agent", "show", "c101", "--stat", "--patch", "--json"]);
     assert_eq!(show_json.status.code(), Some(0));
     let show_json_text = String::from_utf8(show_json.stdout).unwrap();
     assert!(
@@ -1033,7 +1033,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     );
 
     // 5. `run:<prefix>` revset works across `ord log` and `ord file` commands.
-    let log_out = sor.run(["log", "-r", "run:c101"]);
+    let log_out = ord.run(["log", "-r", "run:c101"]);
     assert_eq!(
         log_out.status.code(),
         Some(0),
@@ -1043,7 +1043,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     let log_text = String::from_utf8(log_out.stdout).unwrap();
     assert!(log_text.contains("agent work"), "{log_text}");
 
-    let file_list = sor.run(["file", "list", "-r", "run:c101"]);
+    let file_list = ord.run(["file", "list", "-r", "run:c101"]);
     assert_eq!(
         file_list.status.code(),
         Some(0),
@@ -1054,7 +1054,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     assert!(list_text.contains("src/new.rs"), "{list_text}");
     assert!(!list_text.contains("old.txt"), "{list_text}");
 
-    let file_before = sor.run(["file", "show", "-r", "run:c101:before", "old.txt"]);
+    let file_before = ord.run(["file", "show", "-r", "run:c101:before", "old.txt"]);
     assert_eq!(
         file_before.status.code(),
         Some(0),
@@ -1066,11 +1066,11 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
         "remove me\n"
     );
 
-    let unknown_run = sor.run(["log", "-r", "run:deadbeef"]);
+    let unknown_run = ord.run(["log", "-r", "run:deadbeef"]);
     assert_eq!(unknown_run.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&unknown_run.stderr).contains("unknown agent run deadbeef"));
 
-    let amb_run = sor.run(["file", "list", "-r", "run:c1"]);
+    let amb_run = ord.run(["file", "list", "-r", "run:c1"]);
     assert_eq!(amb_run.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&amb_run.stderr).contains("ambiguous agent run prefix"));
 

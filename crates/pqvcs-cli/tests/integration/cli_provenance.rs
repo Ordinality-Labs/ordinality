@@ -26,16 +26,16 @@ fn agent_signer(repo: &Repo, device: &Signer, run: [u8; 16], workload: &[u8]) ->
 /// Records one saved agent revision modifying `file_name` with `content` and
 /// `message` inside a complete `RUN_START` .. `RUN_END` agent run.
 fn record_agent_save(
-    sor: &OrdHarness,
+    ord: &OrdHarness,
     run: [u8; 16],
     workload: &[u8],
     file_name: &str,
     content: &[u8],
     message: &[u8],
 ) -> String {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+    let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let keys = key_store(sor);
+    let keys = key_store(ord);
     let device = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
     let agent = agent_signer(&repo, &device, run, workload);
     let agent_key_hex = hex::encode(agent.key().key_id().as_bytes());
@@ -52,7 +52,7 @@ fn record_agent_save(
     )
     .unwrap();
 
-    fs::write(sor.work().join(file_name), content).unwrap();
+    fs::write(ord.work().join(file_name), content).unwrap();
     scan::snapshot(&repo, &mut idx, &agent).unwrap();
 
     // Describe the working copy and start a new working-copy change (like `ord save`).
@@ -88,18 +88,18 @@ fn record_agent_save(
 
 #[test]
 fn provenance_summarizes_human_and_agent_revisions_in_text_markdown_and_json() {
-    let sor = OrdHarness::new("provenance-range");
-    let _ = key_store(&sor);
-    let init = sor.run(["init", "--no-git"]);
+    let ord = OrdHarness::new("provenance-range");
+    let _ = key_store(&ord);
+    let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     // Base commit on `main`.
-    fs::write(sor.work().join("base.txt"), b"base\n").unwrap();
-    let save_base = sor.run(["save", "-m", "base commit"]);
+    fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
+    let save_base = ord.run(["save", "-m", "base commit"]);
     assert_eq!(save_base.status.code(), Some(0), "{}", stderr(&save_base));
 
     let base_rev = {
-        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
         let view = current_view(&repo, &idx);
         let wc = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
@@ -107,15 +107,15 @@ fn provenance_summarizes_human_and_agent_revisions_in_text_markdown_and_json() {
     };
 
     // Human revision after `main`.
-    fs::write(sor.work().join("human.txt"), b"human change\n").unwrap();
-    let save_human = sor.run(["save", "-m", "human *feature*"]);
+    fs::write(ord.work().join("human.txt"), b"human change\n").unwrap();
+    let save_human = ord.run(["save", "-m", "human *feature*"]);
     assert_eq!(save_human.status.code(), Some(0), "{}", stderr(&save_human));
 
     // Point a `main` branch at `base_rev` so `main..@` covers both human and agent work.
     let device_key_hex = {
-        let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
         let (mut idx, _) = OpIndex::open(&repo).unwrap();
-        let keys = key_store(&sor);
+        let keys = key_store(&ord);
         let device = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
         let view = current_view(&repo, &idx);
         let wc = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
@@ -148,7 +148,7 @@ fn provenance_summarizes_human_and_agent_revisions_in_text_markdown_and_json() {
     let run = [0x42; 16];
     let run_hex = hex::encode(run);
     let agent_key_hex = record_agent_save(
-        &sor,
+        &ord,
         run,
         b"local:helper_[1]",
         "agent.txt",
@@ -158,7 +158,7 @@ fn provenance_summarizes_human_and_agent_revisions_in_text_markdown_and_json() {
     let agent_prefix = &agent_key_hex[..12];
 
     // Text format (default).
-    let text_out = sor.run(["provenance", "main..@"]);
+    let text_out = ord.run(["provenance", "main..@"]);
     assert_eq!(text_out.status.code(), Some(0), "{}", stderr(&text_out));
     let text = stdout(&text_out);
     assert!(text.contains("Provenance for main..@"), "{text}");
@@ -172,7 +172,7 @@ fn provenance_summarizes_human_and_agent_revisions_in_text_markdown_and_json() {
     assert!(text.contains("agent.txt"), "{text}");
 
     // Markdown format escapes untrusted descriptions and workload names.
-    let md_out = sor.run(["provenance", "main..@", "--format", "markdown"]);
+    let md_out = ord.run(["provenance", "main..@", "--format", "markdown"]);
     assert_eq!(md_out.status.code(), Some(0), "{}", stderr(&md_out));
     let md = stdout(&md_out);
     assert!(md.contains("## Provenance Summary (main..@)"), "{md}");
@@ -186,7 +186,7 @@ fn provenance_summarizes_human_and_agent_revisions_in_text_markdown_and_json() {
     assert!(md.contains("agent.txt"), "{md}");
 
     // JSON format uses standard ordinality.cli.v1 envelope.
-    let json_out = sor.run(["provenance", "main..@", "--format", "json"]);
+    let json_out = ord.run(["provenance", "main..@", "--format", "json"]);
     assert_eq!(json_out.status.code(), Some(0), "{}", stderr(&json_out));
     let json = stdout(&json_out);
     assert!(
@@ -210,23 +210,23 @@ fn provenance_summarizes_human_and_agent_revisions_in_text_markdown_and_json() {
 
 #[test]
 fn provenance_fails_on_tampered_operation_log() {
-    let sor = OrdHarness::new("provenance-tampered");
-    let _ = key_store(&sor);
-    let init = sor.run(["init", "--no-git"]);
+    let ord = OrdHarness::new("provenance-tampered");
+    let _ = key_store(&ord);
+    let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
-    fs::write(sor.work().join("file.txt"), b"hello\n").unwrap();
-    let save = sor.run(["save", "-m", "initial"]);
+    fs::write(ord.work().join("file.txt"), b"hello\n").unwrap();
+    let save = ord.run(["save", "-m", "initial"]);
     assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
 
     // Tamper with a byte inside `.ord/oplog` so signature/frame verification fails.
-    let oplog_path = sor.work().join(".ord/oplog");
+    let oplog_path = ord.work().join(".ord/oplog");
     let mut bytes = fs::read(&oplog_path).unwrap();
     assert!(bytes.len() > 32);
     let idx = bytes.len() / 2;
     bytes[idx] ^= 0xff;
     fs::write(&oplog_path, &bytes).unwrap();
 
-    let text_out = sor.run(["provenance", "@"]);
+    let text_out = ord.run(["provenance", "@"]);
     assert_eq!(text_out.status.code(), Some(1));
     assert!(text_out.stdout.is_empty(), "stdout: {}", stdout(&text_out));
     assert!(
@@ -235,7 +235,7 @@ fn provenance_fails_on_tampered_operation_log() {
         stderr(&text_out)
     );
 
-    let json_out = sor.run(["provenance", "@", "--format", "json"]);
+    let json_out = ord.run(["provenance", "@", "--format", "json"]);
     assert_eq!(json_out.status.code(), Some(1));
     assert!(json_out.stdout.is_empty(), "stdout: {}", stdout(&json_out));
     assert!(
@@ -249,10 +249,10 @@ fn provenance_fails_on_tampered_operation_log() {
 
 #[test]
 fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
-    let sor = colocated_repo("git-trailers");
+    let ord = colocated_repo("git-trailers");
 
     // Default config keeps git_provenance_trailers = false.
-    let default_get = sor.run(["config", "get", "git_provenance_trailers"]);
+    let default_get = ord.run(["config", "get", "git_provenance_trailers"]);
     assert_eq!(
         default_get.status.code(),
         Some(0),
@@ -262,35 +262,35 @@ fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
     assert_eq!(stdout(&default_get), "false\n");
 
     // Export a commit with trailers disabled: no Ord-Signer or Ord-Agent-Run lines.
-    fs::write(sor.work().join("plain.txt"), b"plain\n").unwrap();
-    ok(ord_command(&sor, &["save", "-m", "plain human commit"]));
-    let plain_msg = String::from_utf8(git_ok(&sor, &["log", "-1", "--format=%B"])).unwrap();
+    fs::write(ord.work().join("plain.txt"), b"plain\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "plain human commit"]));
+    let plain_msg = String::from_utf8(git_ok(&ord, &["log", "-1", "--format=%B"])).unwrap();
     assert_eq!(plain_msg, "plain human commit\n");
     assert!(!plain_msg.contains("Ord-Signer:"));
     assert!(!plain_msg.contains("Ord-Agent-Run:"));
 
     // Enable provenance trailers via `ord config set`.
-    let enable = sor.run(["config", "set", "git_provenance_trailers", "true"]);
+    let enable = ord.run(["config", "set", "git_provenance_trailers", "true"]);
     assert_eq!(enable.status.code(), Some(0), "{}", stderr(&enable));
     assert_eq!(stdout(&enable), "git_provenance_trailers = true\n");
 
     let device_key_hex = {
-        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
-        let keys = key_store(&sor);
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let keys = key_store(&ord);
         let device = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
         hex::encode(device.key().key_id().as_bytes())
     };
 
     // Human commit exported with trailers enabled includes Ord-Signer.
-    fs::write(sor.work().join("signed.txt"), b"signed\n").unwrap();
-    ok(ord_command(&sor, &["save", "-m", "human trailer commit"]));
-    let human_msg = String::from_utf8(git_ok(&sor, &["log", "-1", "--format=%B"])).unwrap();
+    fs::write(ord.work().join("signed.txt"), b"signed\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "human trailer commit"]));
+    let human_msg = String::from_utf8(git_ok(&ord, &["log", "-1", "--format=%B"])).unwrap();
     assert_eq!(
         human_msg.trim_end(),
         format!("human trailer commit\n\nOrd-Signer: {device_key_hex}")
     );
     let human_trailers =
-        String::from_utf8(git_ok(&sor, &["log", "-1", "--format=%(trailers)"])).unwrap();
+        String::from_utf8(git_ok(&ord, &["log", "-1", "--format=%(trailers)"])).unwrap();
     assert!(
         human_trailers.contains(&format!("Ord-Signer: {device_key_hex}")),
         "{human_trailers}"
@@ -301,34 +301,34 @@ fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
     let run = [0x77; 16];
     let run_hex = hex::encode(run);
     let agent_key_hex = record_agent_save(
-        &sor,
+        &ord,
         run,
         b"local:trailer-bot",
         "bot.txt",
         b"bot change\n",
         b"agent trailer commit",
     );
-    ok(ord_command(&sor, &["git", "sync"]));
+    ok(ord_command(&ord, &["git", "sync"]));
 
-    let agent_msg = String::from_utf8(git_ok(&sor, &["log", "-1", "--format=%B"])).unwrap();
+    let agent_msg = String::from_utf8(git_ok(&ord, &["log", "-1", "--format=%B"])).unwrap();
     assert_eq!(
         agent_msg.trim_end(),
         format!("agent trailer commit\n\nOrd-Signer: {agent_key_hex}\nOrd-Agent-Run: {run_hex}")
     );
 
     // Round-trip `ord git sync` keeps commit hash and trailers unchanged without duplication.
-    let head_before = String::from_utf8(git_ok(&sor, &["rev-parse", "HEAD"])).unwrap();
-    ok(ord_command(&sor, &["git", "sync"]));
-    let head_after = String::from_utf8(git_ok(&sor, &["rev-parse", "HEAD"])).unwrap();
+    let head_before = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"])).unwrap();
+    ok(ord_command(&ord, &["git", "sync"]));
+    let head_after = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"])).unwrap();
     assert_eq!(head_before, head_after);
-    let agent_msg_after = String::from_utf8(git_ok(&sor, &["log", "-1", "--format=%B"])).unwrap();
+    let agent_msg_after = String::from_utf8(git_ok(&ord, &["log", "-1", "--format=%B"])).unwrap();
     assert_eq!(agent_msg_after, agent_msg);
 
     // Offline verification passes on the colocated repository.
-    ok(ord_command(&sor, &["verify"]));
+    ok(ord_command(&ord, &["verify"]));
 
     // Unsetting restores false.
-    let unset = sor.run(["config", "unset", "git_provenance_trailers"]);
+    let unset = ord.run(["config", "unset", "git_provenance_trailers"]);
     assert_eq!(unset.status.code(), Some(0), "{}", stderr(&unset));
     assert_eq!(stdout(&unset), "git_provenance_trailers = false\n");
 }
