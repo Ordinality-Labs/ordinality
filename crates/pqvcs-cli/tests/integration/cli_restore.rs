@@ -5,12 +5,14 @@ use std::fs;
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::wc::checkout;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, Tree, View};
+use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::record::op_type;
 use pqvcs_keystore::KeyStore;
 
-use crate::common::fixture::Hist;
+use crate::common::fixture::{Hist, Item};
 use crate::common::{
     init_repo_with_snapshot as init_repo, inspect, load as get, ok_output as ok, read_work as read,
     set_case_insensitive, stdout, write_work as write, OrdHarness,
@@ -248,15 +250,28 @@ fn a_restore_checkout_failure_after_recording_reports_the_operation() {
     });
 }
 
-#[cfg(unix)]
 #[test]
 fn restore_case_ambiguity_is_refused_without_recording() {
     let ord = OrdHarness::shared("restore-case-ambiguity");
     init_repo(&ord);
-    write(&ord, "Notes.txt", b"upper");
-    write(&ord, "notes.txt", b"lower");
-    save(&ord, "case spellings");
     set_case_insensitive(&ord, true);
+    {
+        let mut hist = Hist::open_ord(&ord);
+        let view = hist.view();
+        let from_tree = hist.get::<Change>(&view.working_copy).tree;
+        hist.snapshot(&[
+            (b"Notes.txt".to_vec(), Item::File(b"upper".to_vec())),
+            (b"notes.txt".to_vec(), Item::File(b"lower".to_vec())),
+        ]);
+        hist.save(b"case spellings");
+        let target_tree = hist.get::<Change>(&hist.view().working_copy).tree;
+        let repo = hist.repo.as_ref().unwrap();
+        let idx = hist.idx.as_mut().unwrap();
+        checkout::begin(repo, &from_tree, &target_tree).unwrap();
+        let report = checkout::checkout(repo, idx, &hist.device, &from_tree, &target_tree).unwrap();
+        assert_eq!(report.unmaterialized, vec![b"notes.txt".to_vec()]);
+        hist.close();
+    }
     let before = inspect(&ord, |_, idx| idx.ops().len());
 
     let out = ord.run(["restore", "NOTES.txt"]);
@@ -269,7 +284,14 @@ fn restore_case_ambiguity_is_refused_without_recording() {
     );
     assert_eq!(inspect(&ord, |_, idx| idx.ops().len()), before);
     assert_eq!(read(&ord, "Notes.txt"), b"upper");
-    assert_eq!(read(&ord, "notes.txt"), b"lower");
+    inspect(&ord, |repo, idx| {
+        let view: View = get(repo, idx.current_view().unwrap());
+        let wc: Change = get(repo, &view.working_copy);
+        let upper_id = root_target(repo, &wc.tree, b"Notes.txt").expect("Notes.txt in tree");
+        let lower_id = root_target(repo, &wc.tree, b"notes.txt").expect("notes.txt in tree");
+        assert_eq!(get::<Blob>(repo, &upper_id).content, b"upper");
+        assert_eq!(get::<Blob>(repo, &lower_id).content, b"lower");
+    });
 }
 
 /// On an NTFS-like volume (case-insensitive, normalization-sensitive), a
@@ -545,17 +567,17 @@ fn store_snapshot(ord: &OrdHarness) -> StoreSnapshot {
 
 #[test]
 fn restore_dry_run_previews_changes_without_mutation() {
-    let sor = OrdHarness::shared("restore-dry-run");
-    two_save_history(&sor);
+    let ord = OrdHarness::shared("restore-dry-run");
+    two_save_history(&ord);
     // Unsaved edits: modify `a`, add `extra.txt`, delete `b`.
-    write(&sor, "a", b"dirty\n");
-    write(&sor, "extra.txt", b"untracked-edit\n");
-    fs::remove_file(sor.work().join("b")).unwrap();
+    write(&ord, "a", b"dirty\n");
+    write(&ord, "extra.txt", b"untracked-edit\n");
+    fs::remove_file(ord.work().join("b")).unwrap();
 
-    let state_before = store_snapshot(&sor);
+    let state_before = store_snapshot(&ord);
 
     for flag in ["--dry-run", "-n"] {
-        let dry = ok(sor.run(["restore", flag]));
+        let dry = ok(ord.run(["restore", flag]));
         let out = stdout(&dry);
         assert!(out.contains("would restore all paths from @-\n"), "{out}");
         assert!(out.contains("revert a\n"), "{out}");
@@ -565,19 +587,19 @@ fn restore_dry_run_previews_changes_without_mutation() {
             out.contains("3 paths to change: 1 revert, 1 remove, 1 restore\n"),
             "{out}"
         );
-        assert_eq!(store_snapshot(&sor), state_before);
-        assert_eq!(read(&sor, "a"), b"dirty\n");
-        assert!(sor.work().join("extra.txt").exists());
-        assert!(!sor.work().join("b").exists());
+        assert_eq!(store_snapshot(&ord), state_before);
+        assert_eq!(read(&ord, "a"), b"dirty\n");
+        assert!(ord.work().join("extra.txt").exists());
+        assert!(!ord.work().join("b").exists());
     }
 
     // Explicit path preview only shows that path.
-    let single = ok(sor.run(["restore", "--dry-run", "a"]));
+    let single = ok(ord.run(["restore", "--dry-run", "a"]));
     let out = stdout(&single);
     assert!(out.contains("would restore 1 path from @-\n"), "{out}");
     assert!(out.contains("revert a\n"), "{out}");
     assert!(!out.contains("extra.txt"), "{out}");
-    assert_eq!(store_snapshot(&sor), state_before);
+    assert_eq!(store_snapshot(&ord), state_before);
 }
 
 #[test]

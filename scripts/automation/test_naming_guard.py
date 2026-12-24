@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -22,10 +24,17 @@ NOREPLY_EMAIL = "12345+naming-guard-test@users.noreply.github.com"
 # Construct synthetic legacy tokens via concatenation so this test file itself
 # never contains literal forbidden naming tokens.
 LEGACY_WORD = "s" + "or"
+LEGACY_UPPER = "S" + "OR"
+LEGACY_CAMEL = "S" + "or"
 LEGACY_DOT = "." + LEGACY_WORD
+LEGACY_DOT_INIT = LEGACY_DOT + "-init-1234"
+LEGACY_DOT_TMP = LEGACY_DOT + "-tmp-abcd"
 LEGACY_REFS = "refs/" + LEGACY_WORD + "/"
 LEGACY_CHANGE = LEGACY_WORD + "-change"
+LEGACY_UNDERSCORE_CHANGE = LEGACY_WORD + "_change"
+LEGACY_ALIAS = LEGACY_UPPER + "~"
 LEGACY_BRAND_A = "successor-" + "ordinal"
+LEGACY_BRAND_SPACED = "Successor " + "Ordinal"
 LEGACY_BRAND_B = "ordinality" + "labs"
 
 
@@ -45,11 +54,16 @@ class NamingGuardUnitTest(unittest.TestCase):
     def test_path_checks_detect_brand_wire_and_legacy_segments(self) -> None:
         bad_cases = (
             (f"docs/{LEGACY_BRAND_A}-spec.md", "ordinality / Ordinality"),
+            (f"docs/{LEGACY_BRAND_SPACED}.md", "ordinality / Ordinality"),
             (f"docs/{LEGACY_BRAND_B}/readme.md", "Ordinality-Labs/ordinality"),
             (f"{LEGACY_REFS}heads/main", "refs/ord/"),
             (f"fixtures/{LEGACY_DOT}/config.toml", ".ord"),
+            (f"fixtures/{LEGACY_DOT_INIT}/config.toml", ".ord"),
             (f"docs/{LEGACY_CHANGE}.md", "ord-change"),
+            (f"docs/foo{LEGACY_UNDERSCORE_CHANGE}.md", "ord-change"),
+            (f"docs/foo{LEGACY_ALIAS}1.md", "ORD~"),
             (f"crates/pqvcs-cli/src/{LEGACY_WORD}_helper.rs", "ord"),
+            (f"crates/pqvcs-cli/src/Root{LEGACY_CAMEL}.rs", "Ord"),
         )
         for bad_path, expected_hint in bad_cases:
             with self.subTest(bad_path=bad_path):
@@ -74,57 +88,137 @@ class NamingGuardUnitTest(unittest.TestCase):
                 "clean line with ord and Ordinality",
                 f"brand one: {LEGACY_BRAND_A}",
                 f"brand two: {LEGACY_BRAND_B.upper()}",
+                f"brand three: {LEGACY_BRAND_SPACED}",
                 f"wire ref: {LEGACY_REFS}heads/main",
                 f"wire dir: {LEGACY_DOT}/objects",
-                f"wire trailer: {LEGACY_CHANGE}",
+                f"wire init: {LEGACY_DOT_INIT} and {LEGACY_DOT_TMP}",
+                f"wire trailer: {LEGACY_CHANGE} and foo{LEGACY_UNDERSCORE_CHANGE}",
+                f"wire alias: foo{LEGACY_ALIAS}1",
                 f"identifier: run_{LEGACY_WORD}_cmd()",
+                f"standalone camel: {LEGACY_CAMEL}::run()",
+                f"compound camel: Root{LEGACY_CAMEL}, {LEGACY_CAMEL}Status, {LEGACY_CAMEL}Dir",
             ]
         )
         scan = NG.scan_content("docs/new.md", text.encode("utf-8"))
-        self.assertEqual(len(scan.brand_hits), 2)
-        self.assertEqual([hit.line for hit in scan.brand_hits], [2, 3])
-        self.assertEqual(len(scan.legacy_hits), 4)
-        self.assertEqual([hit.line for hit in scan.legacy_hits], [4, 5, 6, 7])
+        self.assertEqual(len(scan.brand_hits), 3)
+        self.assertEqual([hit.line for hit in scan.brand_hits], [2, 3, 4])
+        self.assertEqual(len(scan.wire_hits), 7)
+        self.assertEqual([hit.line for hit in scan.wire_hits], [5, 6, 7, 7, 8, 8, 9])
+        self.assertEqual(
+            [hit.replacement for hit in scan.wire_hits],
+            ["refs/ord/", ".ord", ".ord", ".ord", "ord-change", "ord-change", "ORD~"],
+        )
+        # Standalone mixed-case token on line 11 must be counted once (no duplicate CamelCase hit),
+        # while compound CamelCase symbols on line 12 each produce one hit.
+        self.assertEqual(len(scan.legacy_hits), 5)
+        self.assertEqual([hit.line for hit in scan.legacy_hits], [10, 11, 12, 12, 12])
         self.assertEqual(
             [hit.replacement for hit in scan.legacy_hits],
-            ["refs/ord/", ".ord", "ord-change", "ord"],
+            ["ord", "ord", "Ord", "Ord", "Ord"],
         )
 
     def test_safe_identifiers_pqvcs_crates_and_english_words_pass(self) -> None:
         safe_text = "\n".join(
             [
                 "crates: pqvcs-kernel pqvcs-cli pqvcs-sign pqvcs-keystore pqvcs-build-firewall",
-                "post-migration: ord Ordinality .ord refs/ord/ ord-change",
-                "english words: sort cursor advisory processor sponsor sensor",
+                "post-migration: ord Ordinality .ord refs/ord/ ord-change ORD~1",
+                "english words: sort SortOrder SortKey Source cursor Cursor advisory processor sponsor sensor",
                 "legal notice: Copyright 2026 Ordinality Labs",
             ]
         )
         scan = NG.scan_content("docs/safe.md", safe_text.encode("utf-8"))
         self.assertEqual(scan.brand_hits, ())
+        self.assertEqual(scan.wire_hits, ())
         self.assertEqual(scan.legacy_hits, ())
 
     def test_binary_files_and_self_paths_are_exempt(self) -> None:
         binary_payload = (
             b"\x89PNG\r\n\x1a\n\x00"
-            + f"{LEGACY_BRAND_A} {LEGACY_REFS} {LEGACY_DOT} {LEGACY_WORD}".encode("utf-8")
+            + f"{LEGACY_BRAND_A} {LEGACY_BRAND_SPACED} {LEGACY_REFS} {LEGACY_DOT} {LEGACY_WORD}".encode("utf-8")
         )
         bin_scan = NG.scan_content("assets/sample.bin", binary_payload)
         self.assertEqual(bin_scan.brand_hits, ())
+        self.assertEqual(bin_scan.wire_hits, ())
         self.assertEqual(bin_scan.legacy_hits, ())
 
         text_payload = (
-            f"{LEGACY_BRAND_A} {LEGACY_BRAND_B} {LEGACY_REFS} {LEGACY_WORD}\n"
+            f"{LEGACY_BRAND_A} {LEGACY_BRAND_B} {LEGACY_REFS} {LEGACY_WORD} foo{LEGACY_ALIAS}1\n"
         ).encode("utf-8")
         for self_path in sorted(NG.SELF_PATHS):
             with self.subTest(self_path=self_path):
                 self_scan = NG.scan_content(self_path, text_payload)
                 self.assertEqual(self_scan.brand_hits, ())
+                self.assertEqual(self_scan.wire_hits, ())
                 self.assertEqual(self_scan.legacy_hits, ())
+
+    def test_signed_cross_platform_fixture_is_exempted_in_committed_baseline(self) -> None:
+        fixture_rel = "crates/pqvcs-sign/tests/fixtures/cross-platform.txt"
+        fixture_path = ROOT / fixture_rel
+        manifest = NG.parse_baseline_json(BASELINE.read_bytes(), str(BASELINE))
+        self.assertIn(fixture_rel, manifest.brand_exemptions)
+
+        scan = NG.scan_content(fixture_rel, fixture_path.read_bytes())
+        self.assertEqual(len(scan.brand_hits), 1)
+        self.assertEqual(scan.wire_hits, ())
+        self.assertEqual(scan.legacy_hits, ())
+
+        errors, stale = NG.evaluate_file_scan(fixture_rel, scan, manifest)
+        self.assertEqual(errors, [])
+        self.assertEqual(stale, [])
+
+        empty_manifest = NG.BaselineManifest(exists=True, files={}, brand_exemptions={})
+        unexempt_errors, _ = NG.evaluate_file_scan(fixture_rel, scan, empty_manifest)
+        self.assertTrue(unexempt_errors)
+        self.assertIn("forbidden legacy brand token", unexempt_errors[0])
+
+    def test_binary_payload_with_nul_after_8192_bytes_is_exempt(self) -> None:
+        header = (
+            f"# v2 git bundle\n"
+            f"-{'a' * 40} merge {LEGACY_WORD} {LEGACY_BRAND_A}\n"
+            + ("0" * 40 + " refs/heads/main\n") * 200
+        ).encode("utf-8")
+        self.assertGreater(len(header), 8192)
+        bundle_payload = header + b"\nPACK\x00\x00\x00\x02" + LEGACY_WORD.encode("utf-8")
+        self.assertTrue(NG.is_binary_content(bundle_payload))
+        scan = NG.scan_content("docs/m9/corpus/thin.bundle", bundle_payload)
+        self.assertEqual(scan.brand_hits, ())
+        self.assertEqual(scan.wire_hits, ())
+        self.assertEqual(scan.legacy_hits, ())
 
     def test_committed_baseline_manifest_is_valid_json(self) -> None:
         manifest = NG.parse_baseline_json(BASELINE.read_bytes(), str(BASELINE))
         self.assertTrue(manifest.exists)
-        self.assertGreater(len(manifest.files), 0)
+        self.assertEqual(manifest.files, {})
+        self.assertGreater(len(manifest.legacy_exemptions), 0)
+
+    def test_legacy_exemptions_parsing_and_validation(self) -> None:
+        valid_payload = json.dumps({
+            "schema_version": 1,
+            "brand_exemptions": {},
+            "legacy_exemptions": {
+                "crates/example/src/compat.rs": {"count": 3, "reason": "Legacy compatibility shim."},
+            },
+            "files": {"crates/example/src/other.rs": 1},
+        }).encode("utf-8")
+        manifest = NG.parse_baseline_json(valid_payload, "test-valid.json")
+        self.assertEqual(
+            manifest.legacy_exemptions,
+            {"crates/example/src/compat.rs": NG.LegacyExemption(count=3, reason="Legacy compatibility shim.")},
+        )
+        self.assertEqual(manifest.files, {"crates/example/src/other.rs": 1})
+
+        invalid_cases = (
+            {"legacy_exemptions": []},
+            {"legacy_exemptions": {"a.rs": "bad"}},
+            {"legacy_exemptions": {"a.rs": {"count": 0, "reason": "zero"}}},
+            {"legacy_exemptions": {"a.rs": {"count": True, "reason": "bool"}}},
+            {"legacy_exemptions": {"a.rs": {"count": 1, "reason": "   "}}},
+            {"legacy_exemptions": {"a.rs": {"count": 1, "reason": "overlap"}}, "files": {"a.rs": 1}},
+        )
+        for bad_payload in invalid_cases:
+            with self.subTest(bad_payload=bad_payload):
+                with self.assertRaises(ValueError):
+                    NG.parse_baseline_json(json.dumps(bad_payload).encode("utf-8"), "test-invalid.json")
 
 
 @unittest.skipUnless(shutil.which("git"), "naming-guard CLI tests require git")
@@ -146,16 +240,38 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         *args: str,
         env_overrides: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env.pop("GIT_INDEX_FILE", None)
-        if env_overrides:
-            env.update(env_overrides)
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
-            cwd=self.repo,
-            env=env,
-            capture_output=True,
-            text=True,
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        old_cwd = os.getcwd()
+        old_env = os.environ.copy()
+        try:
+            os.chdir(self.repo)
+            os.environ.pop("GIT_INDEX_FILE", None)
+            if env_overrides:
+                os.environ.update(env_overrides)
+            with (
+                contextlib.redirect_stdout(stdout_buf),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
+                try:
+                    returncode = NG.main(list(args))
+                except SystemExit as exc:
+                    if isinstance(exc.code, int):
+                        returncode = exc.code
+                    elif exc.code is None:
+                        returncode = 0
+                    else:
+                        stderr_buf.write(f"{exc.code}\n")
+                        returncode = 1
+        finally:
+            os.chdir(old_cwd)
+            os.environ.clear()
+            os.environ.update(old_env)
+        return subprocess.CompletedProcess(
+            args=[sys.executable, str(SCRIPT), *args],
+            returncode=returncode,
+            stdout=stdout_buf.getvalue(),
+            stderr=stderr_buf.getvalue(),
         )
 
     def commit_file(self, rel_path: str, content: str, message: str) -> None:
@@ -173,7 +289,7 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
         self.assertIn("Naming guard passed (1 tracked files checked).", clean.stdout)
 
-        for brand in (LEGACY_BRAND_A, LEGACY_BRAND_B):
+        for brand in (LEGACY_BRAND_A, LEGACY_BRAND_SPACED, LEGACY_BRAND_B):
             with self.subTest(brand=brand):
                 write_text(self.repo / "docs/brand.md", f"legacy ref: {brand}\n")
                 git(self.repo, "add", "docs/brand.md")
@@ -215,10 +331,33 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         self.assertNotEqual(alt_fail.returncode, 0)
         self.assertIn("use 'ord-change' instead", alt_fail.stderr)
 
+    def test_wire_tokens_are_zero_tolerance_and_cannot_be_baselined(self) -> None:
+        self.commit_file("README.md", "clean repo\n", "initial")
+        wire_cases = (
+            (LEGACY_DOT, ".ord"),
+            (LEGACY_DOT_INIT, ".ord"),
+            (LEGACY_DOT_TMP, ".ord"),
+            (f"{LEGACY_REFS}main", "refs/ord/"),
+            (f"foo{LEGACY_UNDERSCORE_CHANGE}", "ord-change"),
+            (f"foo{LEGACY_ALIAS}1", "ORD~"),
+        )
+        for token, expected_hint in wire_cases:
+            with self.subTest(token=token):
+                self.commit_file("docs/wire.md", f"bad: {token}\n", f"wire {token}")
+                res = self.run_guard()
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("forbidden legacy wire token", res.stderr)
+                self.assertIn(f"use '{expected_hint}' instead", res.stderr)
+
+                # Zero-tolerance wire tokens cannot be added to the baseline.
+                upd = self.run_guard("--update-baseline")
+                self.assertNotEqual(upd.returncode, 0)
+                self.assertIn("forbidden legacy wire token", upd.stderr)
+
     def test_baseline_ratchet_strict_mode_and_update_baseline(self) -> None:
         self.commit_file(
             "docs/legacy.md",
-            f"line 1: {LEGACY_DOT}\nline 2: {LEGACY_WORD}\n",
+            f"line 1: Root{LEGACY_CAMEL}\nline 2: {LEGACY_WORD}\n",
             "initial legacy",
         )
         # Generate initial baseline manifest.
@@ -239,7 +378,7 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         # Increasing legacy count in an existing file fails both default check and --update-baseline.
         write_text(
             self.repo / "docs/legacy.md",
-            f"line 1: {LEGACY_DOT}\nline 2: {LEGACY_WORD}\nline 3: {LEGACY_CHANGE}\n",
+            f"line 1: Root{LEGACY_CAMEL}\nline 2: {LEGACY_WORD}\nline 3: {LEGACY_CAMEL}Status\n",
         )
         increased = self.run_guard()
         self.assertNotEqual(increased.returncode, 0)
@@ -253,7 +392,7 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         # and --update-baseline lowers the ceiling to 1.
         write_text(
             self.repo / "docs/legacy.md",
-            f"line 1: .ord\nline 2: {LEGACY_WORD}\n",
+            f"line 1: RootOrd\nline 2: {LEGACY_WORD}\n",
         )
         dropped = self.run_guard()
         self.assertEqual(dropped.returncode, 0, dropped.stdout + dropped.stderr)
@@ -271,10 +410,90 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         self.assertEqual(self.run_guard("--strict-baseline").returncode, 0)
 
         # Cleaning up the last reference removes the entry completely on --update-baseline.
-        write_text(self.repo / "docs/legacy.md", "line 1: .ord\nline 2: ord\n")
+        write_text(self.repo / "docs/legacy.md", "line 1: RootOrd\nline 2: ord\n")
         ratchet_zero = self.run_guard("--update-baseline")
         self.assertEqual(ratchet_zero.returncode, 0, ratchet_zero.stdout + ratchet_zero.stderr)
         final_data = json.loads(baseline_file.read_text(encoding="utf-8"))
+        self.assertEqual(final_data["files"], {})
+        self.assertEqual(self.run_guard("--strict-baseline").returncode, 0)
+
+    def test_legacy_exemptions_strict_staleness_and_update_baseline(self) -> None:
+        self.commit_file("docs/compat.md", f"line 1: Root{LEGACY_CAMEL}\nline 2: {LEGACY_WORD}\n", "initial compat")
+        self.commit_file("docs/orphan.md", f"orphan: {LEGACY_WORD}\n", "initial orphan")
+        baseline_file = self.repo / "scripts" / "naming-guard-baseline.json"
+        write_text(
+            baseline_file,
+            json.dumps({
+                "schema_version": 1,
+                "brand_exemptions": {},
+                "legacy_exemptions": {
+                    "docs/compat.md": {"count": 2, "reason": "Intentional compatibility fixture."},
+                    "docs/orphan.md": {"count": 1, "reason": "Temporary orphan test."},
+                },
+                "files": {},
+            }, indent=2) + "\n",
+        )
+        git(self.repo, "add", "scripts/naming-guard-baseline.json")
+        git(self.repo, "commit", "-m", "commit legacy exemptions")
+
+        # Exact match passes both default and --strict-baseline.
+        self.assertEqual(self.run_guard().returncode, 0)
+        self.assertEqual(self.run_guard("--strict-baseline").returncode, 0)
+
+        # Increasing legacy count above legacy exemption fails default and --update-baseline.
+        write_text(
+            self.repo / "docs/compat.md",
+            f"line 1: Root{LEGACY_CAMEL}\nline 2: {LEGACY_WORD}\nline 3: {LEGACY_CAMEL}Dir\n",
+        )
+        increased = self.run_guard()
+        self.assertNotEqual(increased.returncode, 0)
+        self.assertIn("increased from legacy exemption 2 to 3", increased.stderr)
+
+        refuse_up = self.run_guard("--update-baseline")
+        self.assertNotEqual(refuse_up.returncode, 0)
+        self.assertIn("cannot ratchet legacy exemption upward", refuse_up.stderr)
+
+        # Reducing count triggers stale notice, fails --strict-baseline, and --update-baseline
+        # ratchets the legacy exemption down while preserving reason and keeping files empty.
+        write_text(self.repo / "docs/compat.md", f"line 1: RootOrd\nline 2: {LEGACY_WORD}\n")
+        dropped = self.run_guard()
+        self.assertEqual(dropped.returncode, 0, dropped.stdout + dropped.stderr)
+        self.assertIn("stale baseline entry: docs/compat.md: legacy exemption allows 2, found 1", dropped.stdout)
+
+        strict_fail = self.run_guard("--strict-baseline")
+        self.assertNotEqual(strict_fail.returncode, 0)
+        self.assertIn("stale baseline entry: docs/compat.md: legacy exemption allows 2, found 1", strict_fail.stderr)
+
+        ratchet = self.run_guard("--update-baseline")
+        self.assertEqual(ratchet.returncode, 0, ratchet.stdout + ratchet.stderr)
+        updated_data = json.loads(baseline_file.read_text(encoding="utf-8"))
+        self.assertEqual(updated_data["files"], {})
+        self.assertEqual(
+            updated_data["legacy_exemptions"]["docs/compat.md"],
+            {"count": 1, "reason": "Intentional compatibility fixture."},
+        )
+        self.assertEqual(self.run_guard("--strict-baseline").returncode, 0)
+
+        # Deleting a legacy-exempted file fails --strict-baseline as orphaned, and
+        # --update-baseline removes the orphaned entry.
+        git(self.repo, "rm", "docs/orphan.md")
+        git(self.repo, "commit", "-m", "remove orphan")
+        orphan_strict = self.run_guard("--strict-baseline")
+        self.assertNotEqual(orphan_strict.returncode, 0)
+        self.assertIn("docs/orphan.md: legacy exemption allows 1, but file is no longer tracked", orphan_strict.stderr)
+
+        ratchet_orphan = self.run_guard("--update-baseline")
+        self.assertEqual(ratchet_orphan.returncode, 0, ratchet_orphan.stdout + ratchet_orphan.stderr)
+        after_orphan = json.loads(baseline_file.read_text(encoding="utf-8"))
+        self.assertNotIn("docs/orphan.md", after_orphan["legacy_exemptions"])
+        self.assertEqual(self.run_guard("--strict-baseline").returncode, 0)
+
+        # Cleaning up the last hit removes the legacy exemption entry on --update-baseline.
+        write_text(self.repo / "docs/compat.md", "line 1: RootOrd\nline 2: ord\n")
+        ratchet_zero = self.run_guard("--update-baseline")
+        self.assertEqual(ratchet_zero.returncode, 0, ratchet_zero.stdout + ratchet_zero.stderr)
+        final_data = json.loads(baseline_file.read_text(encoding="utf-8"))
+        self.assertEqual(final_data["legacy_exemptions"], {})
         self.assertEqual(final_data["files"], {})
         self.assertEqual(self.run_guard("--strict-baseline").returncode, 0)
 
@@ -286,7 +505,7 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         write_text(self.repo / "docs/untouched.md", f"untouched: {LEGACY_WORD}\n")
         write_text(
             self.repo / "docs/baselined.md",
-            f"line 1: {LEGACY_DOT}\nline 2: {LEGACY_WORD}\n",
+            f"line 1: Root{LEGACY_CAMEL}\nline 2: {LEGACY_WORD}\n",
         )
         write_text(self.repo / "docs/to-delete.md", "will be removed\n")
         write_text(
@@ -337,7 +556,7 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         # Increasing a baselined file's legacy match count is caught under --rev-range.
         self.commit_file(
             "docs/baselined.md",
-            f"line 1: {LEGACY_DOT}\nline 2: {LEGACY_WORD}\nline 3: {LEGACY_CHANGE}\n",
+            f"line 1: Root{LEGACY_CAMEL}\nline 2: {LEGACY_WORD}\nline 3: {LEGACY_CAMEL}Dir\n",
             "increase baselined",
         )
         inc_sha = git(self.repo, "rev-parse", "HEAD")
@@ -357,7 +576,7 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         # so pre-push catches newly stale entries without a full-tree scan.
         self.commit_file(
             "docs/baselined.md",
-            f"line 1: {LEGACY_DOT}\nline 2: clean ord\n",
+            f"line 1: {LEGACY_WORD}\nline 2: clean ord\n",
             "reduce baselined",
         )
         reduced_sha = git(self.repo, "rev-parse", "HEAD")
@@ -417,6 +636,30 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
                 self.assertNotEqual(fallback.returncode, 0)
                 self.assertIn("docs/untouched.md", fallback.stderr)
 
+    def test_positional_paths_mode_scans_only_requested_files(self) -> None:
+        self.commit_file("docs/untouched.md", f"untouched: {LEGACY_WORD}\n", "untouched legacy")
+        self.commit_file("docs/clean.md", "clean .ord doc\n", "clean doc")
+        self.commit_file("docs/bad_wire.md", f"bad: {LEGACY_DOT_INIT}\n", "bad wire")
+        self.commit_file("docs/bad_camel.md", f"enum X {{ Root{LEGACY_CAMEL} }}\n", "bad camel")
+
+        clean_res = self.run_guard("docs/clean.md")
+        self.assertEqual(clean_res.returncode, 0, clean_res.stdout + clean_res.stderr)
+        self.assertIn("Naming guard passed (1 specified files checked).", clean_res.stdout)
+
+        wire_res = self.run_guard("docs/clean.md", "docs/bad_wire.md")
+        self.assertNotEqual(wire_res.returncode, 0)
+        self.assertIn("docs/bad_wire.md:1:", wire_res.stderr)
+        self.assertIn("forbidden legacy wire token", wire_res.stderr)
+
+        camel_res = self.run_guard("docs/bad_camel.md")
+        self.assertNotEqual(camel_res.returncode, 0)
+        self.assertIn("docs/bad_camel.md:1:", camel_res.stderr)
+        self.assertIn("use 'Ord' instead", camel_res.stderr)
+
+        missing_res = self.run_guard("docs/does-not-exist.md")
+        self.assertNotEqual(missing_res.returncode, 0)
+        self.assertIn("unable to read file", missing_res.stderr)
+
     def test_cli_rejects_conflicting_flags(self) -> None:
         self.commit_file("README.md", "clean\n", "initial")
         self.assertNotEqual(self.run_guard("--staged", "--update-baseline").returncode, 0)
@@ -425,6 +668,23 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
             self.run_guard("--rev-range", "HEAD~1..HEAD", "--update-baseline").returncode, 0
         )
         self.assertNotEqual(self.run_guard("--strict-baseline", "--update-baseline").returncode, 0)
+        self.assertNotEqual(self.run_guard("--staged", "README.md").returncode, 0)
+        self.assertNotEqual(self.run_guard("--rev-range", "HEAD~1..HEAD", "README.md").returncode, 0)
+        self.assertNotEqual(self.run_guard("--update-baseline", "README.md").returncode, 0)
+
+    def test_cli_subprocess_smoke(self) -> None:
+        self.commit_file("README.md", "clean .ord repo\n", "initial")
+        env = os.environ.copy()
+        env.pop("GIT_INDEX_FILE", None)
+        res = subprocess.run(
+            [sys.executable, str(SCRIPT)],
+            cwd=self.repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("Naming guard passed (1 tracked files checked).", res.stdout)
 
 
 @unittest.skipUnless(
@@ -475,8 +735,14 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
             "scripts/naming-guard.py",
             "scripts/check-action-pins.py",
             "scripts/automation/run_tests.py",
+            "scripts/check-cli-docs-coverage.py",
+            "docs/prototypes/prototype_audit.py",
         ):
             write_text(self.repo / stub_path, "# no-op test stub\n")
+        write_text(
+            self.repo / "scripts" / "test_doc_honesty.py",
+            "import unittest\n\n\nclass StubDocHonestyTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
         write_text(self.repo / "scripts" / "m8-lab" / ".gitkeep", "")
         write_text(
             self.repo / "scripts" / "m8-lab" / "test_sample.py",
@@ -571,7 +837,8 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
             [f'["--rev-range", "{base_sha}..{doc_sha}", "--rev-range", "{base_sha}..{side_sha}"]'],
         )
 
-        # ORD_FULL_PREPUSH=1, fail-open new branch, detached HEAD, and baseline/script edits fall back.
+        # ORD_FULL_PREPUSH=1, fail-open new branch, and baseline/script edits fall back;
+        # detached HEAD still scopes to the pushed rev range from stdin.
         full_env = {**env, "ORD_FULL_PREPUSH": "1"}
         self.assertEqual(
             run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n", full_env),
@@ -584,7 +851,7 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         git(self.repo, "checkout", "--detach", doc_sha)
         self.assertEqual(
             run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n"),
-            ['["--strict-baseline"]'],
+            [f'["--rev-range", "{base_sha}..{doc_sha}"]'],
         )
         git(self.repo, "checkout", "main")
         base_edit = commit(
@@ -602,8 +869,8 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
             ['["--strict-baseline"]'],
         )
 
-        # End-to-end with real naming-guard.py: untouched legacy file is skipped on docs-only push,
-        # caught on baseline edit / detached HEAD, and newly introduced legacy tokens fail scoped push.
+        # End-to-end with real naming-guard.py: untouched legacy file is skipped on docs-only push
+        # (including detached HEAD), caught on baseline edit, and newly introduced legacy tokens fail scoped push.
         shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
         shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")
         write_text(self.repo / "docs" / "preexisting.md", f"preexisting: {LEGACY_WORD}\n")
@@ -638,11 +905,17 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         self.assertIn("docs/preexisting.md:1:", bl_fail.stderr)
 
         git(self.repo, "checkout", "--detach", real_clean)
-        det_fail = self._run_pre_push(
+        det_pass = self._run_pre_push(
             env, f"refs/heads/main {real_clean} refs/heads/main {real_base}\n"
         )
-        self.assertNotEqual(det_fail.returncode, 0)
-        self.assertIn("docs/preexisting.md:1:", det_fail.stderr)
+        self.assertEqual(det_pass.returncode, 0, det_pass.stdout + det_pass.stderr)
+        self.assertIn("Naming guard passed (1 changed files checked).", det_pass.stdout)
+
+        det_bad = self._run_pre_push(
+            env, f"refs/heads/main {real_bad} refs/heads/main {real_clean}\n"
+        )
+        self.assertNotEqual(det_bad.returncode, 0)
+        self.assertIn("docs/new-legacy.md:1:", det_bad.stderr)
 
     def test_pre_push_enforces_strict_naming_guard_baseline(self) -> None:
         bin_dir = self.tmp_root / "strict_bin"
@@ -663,24 +936,12 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         # Install real naming-guard.py and commit a baselined legacy file.
         shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")
         shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
-        write_text(
-            self.repo / "docs" / "legacy-baselined.md",
-            f"first: {LEGACY_WORD}\nsecond: {LEGACY_DOT}\n",
-        )
-        git(
-            self.repo,
-            "add",
-            "scripts/naming-guard.py",
-            "scripts/guard_git.py",
-            "docs/legacy-baselined.md",
-        )
+        write_text(self.repo / "docs" / "legacy-baselined.md", f"first: {LEGACY_WORD}\nsecond: Root{LEGACY_CAMEL}\n")
+        git(self.repo, "add", "scripts/naming-guard.py", "scripts/guard_git.py", "docs/legacy-baselined.md")
         git(self.repo, "commit", "-m", "add real guard and legacy doc")
         subprocess.run(
             [sys.executable, "scripts/naming-guard.py", "--update-baseline"],
-            cwd=self.repo,
-            check=True,
-            capture_output=True,
-            text=True,
+            cwd=self.repo, check=True, capture_output=True, text=True,
         )
         git(self.repo, "add", "scripts/naming-guard-baseline.json")
         git(self.repo, "commit", "-m", "add matching naming guard baseline")
@@ -688,55 +949,35 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
 
         # Removing one legacy token without ratcheting passes --staged (used by pre-commit)
         # so incremental local cleanup commits still work, but fails pre-push.
-        write_text(
-            self.repo / "docs" / "legacy-baselined.md",
-            f"first: {LEGACY_WORD}\nsecond: .ord\n",
-        )
+        write_text(self.repo / "docs" / "legacy-baselined.md", f"first: {LEGACY_WORD}\nsecond: RootOrd\n")
         git(self.repo, "add", "docs/legacy-baselined.md")
         staged_res = subprocess.run(
             [sys.executable, "scripts/naming-guard.py", "--staged"],
-            cwd=self.repo,
-            env=env,
-            capture_output=True,
-            text=True,
+            cwd=self.repo, env=env, capture_output=True, text=True,
         )
-        self.assertEqual(
-            staged_res.returncode,
-            0,
-            staged_res.stdout + staged_res.stderr,
-        )
+        self.assertEqual(staged_res.returncode, 0, staged_res.stdout + staged_res.stderr)
         self.assertIn("stale baseline entry: docs/legacy-baselined.md", staged_res.stdout)
 
         git(self.repo, "commit", "-m", "remove one legacy token without ratcheting")
         stale_sha = git(self.repo, "rev-parse", "HEAD")
 
-        stale_push = self._run_pre_push(
-            env, f"refs/heads/main {stale_sha} refs/heads/main {baselined_sha}\n"
-        )
+        stale_push = self._run_pre_push(env, f"refs/heads/main {stale_sha} refs/heads/main {baselined_sha}\n")
         self.assertNotEqual(stale_push.returncode, 0)
         self.assertIn("FAILED [pre-push]: naming hygiene guard", stale_push.stderr)
-        self.assertIn(
-            "stale baseline entry: docs/legacy-baselined.md: baseline allows 2, found 1",
-            stale_push.stderr,
-        )
+        self.assertIn("stale baseline entry: docs/legacy-baselined.md: baseline allows 2, found 1", stale_push.stderr)
         self.assertIn("--update-baseline", stale_push.stderr)
         self.assertFalse(check_log.exists())
 
         # Ratcheting the baseline down makes pre-push pass (full strict scan).
         subprocess.run(
             [sys.executable, "scripts/naming-guard.py", "--update-baseline"],
-            cwd=self.repo,
-            check=True,
-            capture_output=True,
-            text=True,
+            cwd=self.repo, check=True, capture_output=True, text=True,
         )
         git(self.repo, "add", "scripts/naming-guard-baseline.json")
         git(self.repo, "commit", "-m", "ratchet naming guard baseline")
         ratcheted_sha = git(self.repo, "rev-parse", "HEAD")
 
-        clean_push = self._run_pre_push(
-            env, f"refs/heads/main {ratcheted_sha} refs/heads/main {baselined_sha}\n"
-        )
+        clean_push = self._run_pre_push(env, f"refs/heads/main {ratcheted_sha} refs/heads/main {baselined_sha}\n")
         self.assertEqual(clean_push.returncode, 0, clean_push.stdout + clean_push.stderr)
         self.assertIn("Naming guard passed", clean_push.stdout)
         self.assertFalse(check_log.exists())

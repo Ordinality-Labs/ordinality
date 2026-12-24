@@ -6,10 +6,12 @@
 //! Environment variables (including `ORD_AGENT_KEY`) are never written here.
 
 use std::fmt::Write as _;
-use std::fs::{self, File};
-use std::io::{Read as _, Write as _};
+use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+
+use pqvcs_kernel::regular_file::{self, BoundedFile};
 
 use crate::display::escape;
 use crate::error::CliError;
@@ -67,10 +69,9 @@ pub(super) fn write_run_metadata(
     let run_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let bytes = encode_run_metadata(meta);
 
-    let (temp_path, mut temp_file) = temp_name::create_temp_file(run_dir, |suffix| {
-        format!("{RUN_METADATA_FILE}.tmp-{suffix}")
-    })
-    .map_err(|(p, source)| CliError::Io { path: p, source })?;
+    let (temp_path, mut temp_file) =
+        temp_name::create_prefixed_temp_file(run_dir, temp_name::RUN_METADATA_TEMP_PREFIX)
+            .map_err(|(p, source)| CliError::Io { path: p, source })?;
 
     let write_res = temp_file
         .write_all(&bytes)
@@ -100,21 +101,11 @@ pub(super) fn read_run_metadata(repo: &Repo, run: &[u8]) -> RunMetadata {
         return RunMetadata::default();
     };
     let path = metadata_path(repo, &run16);
-    let Ok(file) = File::open(&path) else {
+    let limit = u64::try_from(MAX_METADATA_FILE_BYTES).unwrap_or(u64::MAX);
+    let Ok(BoundedFile::Bytes(bytes)) = regular_file::read_bounded_following_symlinks(&path, limit)
+    else {
         return RunMetadata::default();
     };
-    let limit = u64::try_from(MAX_METADATA_FILE_BYTES).unwrap_or(u64::MAX);
-    let mut bytes = Vec::new();
-    if file
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
-        return RunMetadata::default();
-    }
-    if bytes.len() > MAX_METADATA_FILE_BYTES {
-        return RunMetadata::default();
-    }
     decode_run_metadata(&bytes).unwrap_or_default()
 }
 

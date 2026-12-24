@@ -1,3 +1,4 @@
+use pqvcs_server_foundation::rec_codec::TypedId;
 use std::collections::BTreeMap;
 
 use aws_lc_rs::digest::{digest, SHA384};
@@ -17,7 +18,6 @@ use pqvcs_server_identity::lineage_stop::LineageStatus;
 use pqvcs_server_proofs::external_pin::PinFile;
 use pqvcs_server_sim::SimStorageFs;
 
-use crate::common::fill_id as id;
 fn lenb(bytes: &[u8]) -> Vec<u8> {
     [(bytes.len() as u32).to_be_bytes().to_vec(), bytes.to_vec()].concat()
 }
@@ -25,7 +25,7 @@ fn lenb(bytes: &[u8]) -> Vec<u8> {
 fn pin(seed: u8) -> PinFile {
     PinFile {
         domain: [20; 16],
-        genesis: id(seed),
+        genesis: TypedId::sha384_filled(seed),
         root_profile: b"pqvcs-profile-strict-v1".to_vec(),
         root_alg: ALG_STRICT.to_vec(),
         root_public: vec![seed; 64],
@@ -49,7 +49,7 @@ fn head(log: u8, size: u64, root: u8) -> VerifiedHead {
     VerifiedHead {
         log: [log; 16],
         size,
-        root: id(root),
+        root: TypedId::sha384_filled(root),
     }
 }
 
@@ -64,7 +64,7 @@ fn state() -> EnrollmentPins {
 fn advance(state: &EnrollmentPins) -> EnrollmentPins {
     let mut next_heads = heads();
     next_heads[0].size = 5;
-    next_heads[0].root = id(0x41);
+    next_heads[0].root = TypedId::sha384_filled(0x41);
     state
         .advance(PinAdvance {
             policy_epoch: 1,
