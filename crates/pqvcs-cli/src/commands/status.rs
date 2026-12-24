@@ -64,7 +64,7 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let ops_before = idx.ops().len();
-    let snapshot = super::prepare(&repo, &mut idx, &signer, &key_store, &[]);
+    let snapshot = super::prepare_for_status(&repo, &mut idx, &signer, &key_store);
     let snapshot_op = if idx.ops().len() == ops_before {
         None
     } else {
@@ -216,8 +216,35 @@ fn collect_status_with_store(
     let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "status needs the init operation first",
     ))?;
-    let view = load_view(store, view_id)?;
-    let change = load_change(store, &view.working_copy)?;
+    let (view, change, mut cache, current_entries) = match bridge
+        .take_snapshot_tree()
+        .filter(|snapshot| snapshot.view_id == *view_id)
+    {
+        Some(snapshot) => {
+            let mut cache = TreeCache::with_cached_trees(store, snapshot.cached_trees);
+            let mut entries = snapshot.entries;
+            // Preserve EmptyDirs::Omit semantics: filter out empty-directory
+            // markers that the snapshot scan retained under EmptyDirs::Keep.
+            let mut empty_dir_paths = Vec::new();
+            for (path, entry) in &entries {
+                if entry.kind == EntryKind::Directory && cache.is_empty_dir_entry(entry)? {
+                    empty_dir_paths.push(path.clone());
+                }
+            }
+            for path in empty_dir_paths {
+                entries.remove(&path);
+            }
+            (snapshot.view, snapshot.working_copy, cache, entries)
+        }
+        None => {
+            let view = load_view(store, view_id)?;
+            let change = load_change(store, &view.working_copy)?;
+            let mut cache = TreeCache::new(store);
+            let mut current_entries = BTreeMap::new();
+            cache.flatten(&change.tree, &mut current_entries, None, EmptyDirs::Omit)?;
+            (view, change, cache, current_entries)
+        }
+    };
     let (parent_revision, parent_tree_id) = match change.parents.first() {
         Some(parent) => {
             let parent_change = load_change(store, parent)?;
@@ -225,9 +252,6 @@ fn collect_status_with_store(
         }
         None => (None, None),
     };
-    let mut cache = TreeCache::new(store);
-    let mut current_entries = BTreeMap::new();
-    cache.flatten(&change.tree, &mut current_entries, None, EmptyDirs::Omit)?;
     let git = observe_git(repo, idx, bridge)?;
     let mut lazy_attrs = match &git {
         Some(GitObservation::Active { config, .. }) => {

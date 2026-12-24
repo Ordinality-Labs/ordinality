@@ -14,6 +14,7 @@ use pqvcs_kernel::{DecodeError, KernelError};
 use crate::error::CliError;
 use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
+pub use crate::wc::tree_snapshot::{CachedTrees, SnapshotTreeState};
 
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 128 << 20;
@@ -510,10 +511,11 @@ impl PatchNode {
 }
 
 /// Pure-Rust, zero-panic amortized-O(1) entry-capped LRU map.
-struct BoundedLruMap<V> {
-    max_entries: usize,
+#[derive(Clone)]
+pub(super) struct BoundedLruMap<V> {
+    pub(super) max_entries: usize,
     tick: u64,
-    entries: HashMap<ObjectId, (V, u64)>,
+    pub(super) entries: HashMap<ObjectId, (V, u64)>,
     order: VecDeque<(ObjectId, u64)>,
 }
 
@@ -604,7 +606,7 @@ impl<V> BoundedLruMap<V> {
         }
     }
 
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.entries.len()
     }
 }
@@ -747,6 +749,19 @@ impl<'a> TreeCache<'a> {
     /// Peak total decoded [`Blob`] bytes observed in the handoff cache.
     pub fn peak_blob_bytes(&self) -> usize {
         self.peak_blob_bytes
+    }
+
+    pub(super) fn from_cached_trees(
+        store: &'a dyn ObjectStore,
+        trees: BoundedLruMap<Option<Rc<Tree>>>,
+    ) -> Self {
+        let mut cache = Self::new(store);
+        cache.trees = trees;
+        cache
+    }
+
+    pub(super) fn into_trees_map(self) -> BoundedLruMap<Option<Rc<Tree>>> {
+        self.trees
     }
 
     /// Returns the underlying object store backing this cache.
@@ -1542,7 +1557,9 @@ impl<'a> TreeCache<'a> {
             self.patch_level(write_store, Some(&old), &root_patch, 0, &mut stats_memo)?;
         stats.check_at(0, 0)?;
         let tree = Tree::new(entries)?;
-        Ok(write_store.put(&tree.encode()?)?)
+        let id = write_store.put(&tree.encode()?)?;
+        self.insert(id.clone(), Rc::new(tree));
+        Ok(id)
     }
 
     fn patch_level(
@@ -1681,6 +1698,7 @@ impl<'a> TreeCache<'a> {
                 stats.add_entry(name.len(), Some(sub_stats))?;
                 let sub_tree = Tree::new(sub_entries)?;
                 let target = write_store.put(&sub_tree.encode()?)?;
+                self.insert(target.clone(), Rc::new(sub_tree));
                 out.push(TreeEntry {
                     name: name.to_vec(),
                     kind: EntryKind::Directory,

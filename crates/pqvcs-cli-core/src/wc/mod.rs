@@ -12,6 +12,7 @@ pub mod state;
 pub mod tree;
 mod tree_empty_diff;
 mod tree_inspect;
+mod tree_snapshot;
 
 /// Builds a hierarchical [`Tree`](pqvcs_kernel::history::Tree) from a flat
 /// path map.
