@@ -1257,92 +1257,6 @@ fn parse_cache_ref_storage(value: &str) -> Option<RefStorage> {
     }
 }
 
-/// Parses optional escaped bytes.
-fn parse_option_bytes(value: &str) -> Option<Option<Vec<u8>>> {
-    if value == "none" {
-        return Some(None);
-    }
-    let escaped = value.strip_prefix("some ")?;
-    unescape(escaped.as_bytes()).map(Some)
-}
-
-/// Parses an optional escaped path.
-fn parse_option_path(value: &str) -> Option<Option<PathBuf>> {
-    match parse_option_bytes(value)? {
-        Some(bytes) => path_from_bytes(&bytes).ok().map(Some),
-        None => Some(None),
-    }
-}
-
-/// Parses `<size> <mtime ns> <escaped path>`.
-fn parse_file_key(value: &str) -> Option<FileKey> {
-    let (size, rest) = value.split_once(' ')?;
-    let (mtime_ns, escaped_path) = rest.split_once(' ')?;
-    let bytes = unescape(escaped_path.as_bytes())?;
-    Some(FileKey {
-        path: path_from_bytes(&bytes).ok()?,
-        size: size.parse().ok()?,
-        mtime_ns: mtime_ns.parse().ok()?,
-    })
-}
-
-/// Parses `present <size> <mtime ns> <escaped path>` or `absent <escaped path>`.
-fn parse_candidate(value: &str) -> Option<CandidateFile> {
-    if let Some(rest) = value.strip_prefix("present ") {
-        let key = parse_file_key(rest)?;
-        return Some(CandidateFile {
-            path: key.path.clone(),
-            key: Some(key),
-        });
-    }
-    let escaped = value.strip_prefix("absent ")?;
-    let bytes = unescape(escaped.as_bytes())?;
-    Some(CandidateFile {
-        path: path_from_bytes(&bytes).ok()?,
-        key: None,
-    })
-}
-
-/// Parses `<escaped filter key>=<escaped filter command>`.
-fn parse_filter_entry(value: &str) -> Option<(Vec<u8>, Vec<u8>)> {
-    let (raw_key, raw_cmd) = value.split_once('=')?;
-    let key = unescape(raw_key.as_bytes())?;
-    let cmd = unescape(raw_cmd.as_bytes())?;
-    if !is_filter_command_key(&key) || cmd.is_empty() {
-        return None;
-    }
-    Some((key, cmd))
-}
-
-/// Decodes the exact escaping produced by `display::escape_ascii`.
-fn unescape(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut input = bytes.iter().copied();
-    while let Some(byte) = input.next() {
-        if byte != b'\\' {
-            out.push(byte);
-            continue;
-        }
-        match input.next()? {
-            b'\\' => out.push(b'\\'),
-            b'x' => {
-                let high = input.next()?;
-                let low = input.next()?;
-                out.push(hex_pair(high, low)?);
-            }
-            _ => return None,
-        }
-    }
-    Some(out)
-}
-
-/// Parses two hexadecimal digits as one byte.
-fn hex_pair(high: u8, low: u8) -> Option<u8> {
-    let pair = [high, low];
-    let text = std::str::from_utf8(&pair).ok()?;
-    u8::from_str_radix(text, 16).ok()
-}
-
 /// A path-based I/O error in this module.
 fn io_err(path: &Path, source: io::Error) -> CliError {
     CliError::Io {
@@ -1350,6 +1264,12 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
         source,
     }
 }
+
+mod parse;
+
+use self::parse::{
+    parse_candidate, parse_file_key, parse_filter_entry, parse_option_bytes, parse_option_path,
+};
 
 #[cfg(test)]
 mod tests;
