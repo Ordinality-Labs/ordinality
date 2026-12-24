@@ -230,9 +230,16 @@
       .map(function (line) {
         var rowClass = 'code-line';
         var prefix = '';
+        var displayText = line.text;
         if (line.diff) {
           if (sideType === 'base') {
             rowClass += ' is-base-diff';
+            prefix = '<span class="diff-marker-base" aria-label="Changed base line">~</span>';
+            if (displayText.charAt(0) === ' ') {
+              displayText = displayText.slice(1);
+            } else {
+              prefix += ' ';
+            }
           } else if (sideType === 'ours') {
             rowClass += ' is-ours-diff';
             prefix = '<span class="diff-marker-ours">+</span>   ';
@@ -250,7 +257,7 @@
           '</span>' +
           '<span class="code-line-text">' +
           prefix +
-          escapeHtml(line.text) +
+          escapeHtml(displayText) +
           '</span>' +
           '</div>'
         );
@@ -1410,7 +1417,9 @@
   function navigateToActionLogByChangeId(changeId) {
     state.selectedLogActor = 'all';
     document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (btn) {
-      btn.classList.toggle('is-active', btn.getAttribute('data-actor') === 'all');
+      var isActive = btn.getAttribute('data-actor') === 'all';
+      btn.classList.toggle('is-active', isActive);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
     });
     var match = state.data.actionLog.find(function (op) {
       return op.changeId === changeId;
@@ -3010,7 +3019,9 @@
       btn.addEventListener('click', function () {
         state.selectedLogActor = btn.getAttribute('data-actor');
         document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (b) {
-          b.classList.toggle('is-active', b === btn);
+          var isActive = b === btn;
+          b.classList.toggle('is-active', isActive);
+          b.setAttribute('aria-pressed', isActive ? 'true' : 'false');
         });
         renderActionLog();
       });
@@ -3298,28 +3309,77 @@
     /* CLI Drawer & Settings Popover */
     var cliDrawer = document.getElementById('cli-drawer');
     var toggleCliBtn = document.getElementById('toggle-cli-btn');
-    toggleCliBtn.addEventListener('click', function () {
-      var open = cliDrawer.classList.toggle('is-open');
-      toggleCliBtn.setAttribute('aria-expanded', String(open));
-    });
-    document.getElementById('close-cli-btn').addEventListener('click', function () {
-      moveFocusSafely([toggleCliBtn]);
-      cliDrawer.classList.remove('is-open');
-      toggleCliBtn.setAttribute('aria-expanded', 'false');
-    });
-
+    var closeCliBtn = document.getElementById('close-cli-btn');
     var settingsPopover = document.getElementById('settings-popover');
     var toggleSettingsBtn = document.getElementById('toggle-settings-btn');
+    var closeSettingsBtn = document.getElementById('close-settings-btn');
+    var resetFixturesBtn = document.getElementById('reset-fixtures-btn');
+
+    function setOverlayOpen(overlay, triggerBtn, isOpen, options) {
+      var opts = options || {};
+      var wasFocusInside = overlay.contains(document.activeElement);
+      if (!isOpen && wasFocusInside) {
+        if (!moveFocusSafely([triggerBtn])) {
+          triggerBtn.focus();
+        }
+      }
+      overlay.classList.toggle('is-open', isOpen);
+      triggerBtn.setAttribute('aria-expanded', String(isOpen));
+      if (opts.rootClass) {
+        document.documentElement.classList.toggle(opts.rootClass, isOpen);
+      }
+      if (isOpen && opts.initialFocusEl) {
+        if (!moveFocusSafely([opts.initialFocusEl])) {
+          opts.initialFocusEl.focus();
+        }
+      }
+    }
+
+    function openCliDrawer() {
+      setOverlayOpen(cliDrawer, toggleCliBtn, true, {
+        rootClass: 'cli-drawer-open',
+        initialFocusEl: closeCliBtn
+      });
+    }
+
+    function closeCliDrawer() {
+      setOverlayOpen(cliDrawer, toggleCliBtn, false, {
+        rootClass: 'cli-drawer-open'
+      });
+    }
+
+    function openSettingsPopover() {
+      setOverlayOpen(settingsPopover, toggleSettingsBtn, true, {
+        initialFocusEl: resetFixturesBtn
+      });
+    }
+
+    function closeSettingsPopover() {
+      setOverlayOpen(settingsPopover, toggleSettingsBtn, false);
+    }
+
+    toggleCliBtn.addEventListener('click', function () {
+      if (cliDrawer.classList.contains('is-open')) {
+        closeCliDrawer();
+      } else {
+        openCliDrawer();
+      }
+    });
+    closeCliBtn.addEventListener('click', function () {
+      closeCliDrawer();
+    });
+
     toggleSettingsBtn.addEventListener('click', function () {
-      var open = settingsPopover.classList.toggle('is-open');
-      toggleSettingsBtn.setAttribute('aria-expanded', String(open));
+      if (settingsPopover.classList.contains('is-open')) {
+        closeSettingsPopover();
+      } else {
+        openSettingsPopover();
+      }
     });
-    document.getElementById('close-settings-btn').addEventListener('click', function () {
-      moveFocusSafely([toggleSettingsBtn]);
-      settingsPopover.classList.remove('is-open');
-      toggleSettingsBtn.setAttribute('aria-expanded', 'false');
+    closeSettingsBtn.addEventListener('click', function () {
+      closeSettingsPopover();
     });
-    document.getElementById('reset-fixtures-btn').addEventListener('click', function () {
+    resetFixturesBtn.addEventListener('click', function () {
       var currentView = state.activeView;
       state = createInitialState();
       state.activeView = currentView;
@@ -3339,8 +3399,20 @@
       });
       moveFocusSafely([toggleSettingsBtn]);
       renderAll();
-      settingsPopover.classList.remove('is-open');
-      toggleSettingsBtn.setAttribute('aria-expanded', 'false');
+      closeSettingsPopover();
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      if (settingsPopover.classList.contains('is-open')) {
+        e.preventDefault();
+        closeSettingsPopover();
+        return;
+      }
+      if (cliDrawer.classList.contains('is-open')) {
+        e.preventDefault();
+        closeCliDrawer();
+      }
     });
 
     window.addEventListener('hashchange', function () {
