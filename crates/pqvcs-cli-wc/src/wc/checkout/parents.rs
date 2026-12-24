@@ -10,11 +10,8 @@ use super::*;
 
 impl<'a> Ctx<'a> {
     /// Invalidates cached ancestor directory entries at and below `rel`,
-    /// evicting folded aliases on non-Unix name-folding volumes.
+    /// evicting folded aliases on name-folding volumes.
     pub(super) fn invalidate_dir_cache(&mut self, rel: &[u8]) {
-        #[cfg(unix)]
-        self.dir_cache.invalidate(rel);
-        #[cfg(not(unix))]
         self.dir_cache.invalidate(rel, self.folding);
     }
 
@@ -83,7 +80,7 @@ impl<'a> Ctx<'a> {
     /// Removes an empty wrong-case or normalization-alias ancestor directory so
     /// the target spelling can be created in its place. Never touches a
     /// non-empty directory; returns `false` if removal fails.
-    fn clear_alias_dir(&mut self, path: &[u8]) -> Result<bool, CliError> {
+    pub(super) fn clear_alias_dir(&mut self, path: &[u8]) -> Result<bool, CliError> {
         let Some(abs) = abs_path(self.root(), path) else {
             return Ok(false);
         };
@@ -132,7 +129,8 @@ impl<'a> Ctx<'a> {
             let root = self.root().to_path_buf();
             // Fast path: if the full parent chain is already verified and cached,
             // no ancestor syscalls are needed. On name-folding volumes (APFS/HFS+),
-            // inspect each ancestor for wrong-case / normalization aliases first.
+            // only take the fast path once the parent chain has been verified for
+            // exact on-disk spelling.
             if !self.folding.any() {
                 match self.dir_cache.resolve(&root, parent)? {
                     DirLookup::Dir(_) => return Ok(Ok(())),
@@ -141,10 +139,15 @@ impl<'a> Ctx<'a> {
                     #[cfg(not(target_os = "linux"))]
                     DirLookup::SearchOnly => return Ok(Ok(())),
                 }
+            } else if self.dir_cache.is_exact_verified(parent) {
+                return Ok(Ok(()));
             }
 
             let ancs: Vec<Vec<u8>> = ancestors(path).map(<[u8]>::to_vec).collect();
             for a in ancs {
+                if self.folding.any() && self.dir_cache.is_exact_verified(&a) {
+                    continue;
+                }
                 match self.dir_cache.resolve(&root, &a)? {
                     DirLookup::Dir(_) => {
                         if self.folding.any() {
@@ -157,6 +160,7 @@ impl<'a> Ctx<'a> {
                                     return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
                                 }
                             } else {
+                                self.dir_cache.mark_exact_verified(&a);
                                 continue;
                             }
                         } else {
@@ -219,13 +223,32 @@ impl<'a> Ctx<'a> {
                         self.note_dirty_parent(&abs);
                         self.note_listing(&a, true);
                         // Cache the newly created directory FD immediately.
-                        let _ = self.dir_cache.resolve(&root, &a)?;
+                        if matches!(self.dir_cache.resolve(&root, &a)?, DirLookup::Dir(_))
+                            && self.folding.any()
+                        {
+                            self.dir_cache.mark_exact_verified(&a);
+                        }
                     }
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                         match self.dir_cache.resolve(&root, &a)? {
-                            DirLookup::Dir(_) => {}
+                            DirLookup::Dir(_) => {
+                                if self.folding.any() {
+                                    self.listings.remove(split_last(&a).0);
+                                    if self.other_alias_of(&a, &abs)?.is_some() {
+                                        return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
+                                    }
+                                    self.dir_cache.mark_exact_verified(&a);
+                                }
+                            }
                             #[cfg(not(target_os = "linux"))]
-                            DirLookup::SearchOnly => {}
+                            DirLookup::SearchOnly => {
+                                if self.folding.any() {
+                                    self.listings.remove(split_last(&a).0);
+                                    if self.other_alias_of(&a, &abs)?.is_some() {
+                                        return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
+                                    }
+                                }
+                            }
                             _ => return Ok(Err(reason::PATH_IN_THE_WAY.to_vec())),
                         }
                     }

@@ -6,6 +6,8 @@ use std::collections::HashMap;
 #[cfg(any(not(unix), test))]
 use std::collections::HashSet;
 #[cfg(unix)]
+use std::ffi::OsStr;
+#[cfg(unix)]
 use std::io;
 #[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -20,19 +22,32 @@ use rustix::fs::{open, openat, FileType, Mode as FsMode, OFlags, Stat as UnixSta
 use rustix::fs::{statat, AtFlags};
 #[cfg(unix)]
 use rustix::io::Errno;
+#[cfg(unix)]
+use rustix::process::{getrlimit, Resource};
 
-use super::is_below;
-#[cfg(any(not(unix), test))]
-use super::NameFolding;
 #[cfg(unix)]
 use super::{abs_path, ancestors, io_err, os_name, split_last, Disk, Stat};
+use super::{is_below, NameFolding};
 #[cfg(unix)]
 use pqvcs_cli_core::error::CliError;
 
-/// Default maximum number of verified subdirectory FDs kept open in
-/// [`DirFdCache`] per checkout (excluding the pinned working-copy root FD).
+/// Fallback maximum number of verified subdirectory FDs kept open in
+/// [`DirFdCache`] per checkout when `RLIMIT_NOFILE` is unavailable.
 #[cfg(unix)]
 pub(super) const DEFAULT_DIR_FD_CACHE_CAP: usize = 128;
+
+/// Lower floor for dynamically sized [`DirFdCache`] capacity.
+#[cfg(unix)]
+pub(super) const MIN_DIR_FD_CACHE_CAP: usize = 64;
+
+/// Upper ceiling for dynamically sized [`DirFdCache`] capacity.
+#[cfg(unix)]
+pub(super) const MAX_DIR_FD_CACHE_CAP: usize = 4096;
+
+/// Descriptor headroom reserved for `WRITE_BATCH_SIZE` staged files,
+/// `SYNC_WORKERS` sync threads, repository FDs, and standard streams.
+#[cfg(unix)]
+pub(super) const DIR_FD_HEADROOM: u64 = 256;
 
 #[cfg(test)]
 #[inline]
@@ -126,14 +141,34 @@ pub(super) fn configured_blob_cache_budget() -> (usize, usize) {
     )
 }
 
+#[cfg(unix)]
+pub(super) fn dir_fd_cache_cap_for_nofile(soft_limit: Option<u64>) -> usize {
+    let Some(limit) = soft_limit else {
+        return DEFAULT_DIR_FD_CACHE_CAP;
+    };
+    let available = if limit < DIR_FD_HEADROOM.saturating_mul(2) {
+        limit / 2
+    } else {
+        limit.saturating_sub(DIR_FD_HEADROOM)
+    };
+    usize::try_from(available)
+        .unwrap_or(MAX_DIR_FD_CACHE_CAP)
+        .clamp(MIN_DIR_FD_CACHE_CAP, MAX_DIR_FD_CACHE_CAP)
+}
+
+#[cfg(unix)]
+fn default_dir_fd_cache_cap() -> usize {
+    dir_fd_cache_cap_for_nofile(getrlimit(Resource::Nofile).current)
+}
+
 #[cfg(all(test, unix))]
 pub(super) fn configured_dir_fd_cache_cap() -> usize {
-    checkout_probe::dir_fd_cache_cap().unwrap_or(DEFAULT_DIR_FD_CACHE_CAP)
+    checkout_probe::dir_fd_cache_cap().unwrap_or_else(default_dir_fd_cache_cap)
 }
 
 #[cfg(all(not(test), unix))]
 pub(super) fn configured_dir_fd_cache_cap() -> usize {
-    DEFAULT_DIR_FD_CACHE_CAP
+    default_dir_fd_cache_cap()
 }
 
 #[cfg(test)]
@@ -165,6 +200,8 @@ pub(super) mod checkout_probe {
         #[cfg(unix)]
         static DIR_FD_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
         #[cfg(unix)]
+        static NEXT_DIR_OPEN_ERRNO: Cell<Option<super::Errno>> = const { Cell::new(None) };
+        #[cfg(unix)]
         static NOW_NS_OFFSET: Cell<u64> = const { Cell::new(0) };
     }
 
@@ -187,6 +224,8 @@ pub(super) mod checkout_probe {
         BLOB_HANDOFF_HITS.with(|c| c.set(0));
         BLOB_HANDOFF_MISSES.with(|c| c.set(0));
         BLOB_CACHE_PEAK_BYTES.with(|c| c.set(0));
+        #[cfg(unix)]
+        NEXT_DIR_OPEN_ERRNO.with(|c| c.set(None));
     }
 
     pub(in crate::wc::checkout) fn note_ancestor_lookup() {
@@ -240,6 +279,16 @@ pub(super) mod checkout_probe {
     #[cfg(unix)]
     pub(in crate::wc::checkout) fn dir_fd_cache_cap() -> Option<usize> {
         DIR_FD_CAP_OVERRIDE.with(Cell::get)
+    }
+
+    #[cfg(unix)]
+    pub(in crate::wc::checkout) fn set_next_dir_open_errno(err: Option<super::Errno>) {
+        NEXT_DIR_OPEN_ERRNO.with(|c| c.set(err));
+    }
+
+    #[cfg(unix)]
+    pub(super) fn take_next_dir_open_errno() -> Option<super::Errno> {
+        NEXT_DIR_OPEN_ERRNO.with(|c| c.replace(None))
     }
 
     #[cfg(unix)]
@@ -406,19 +455,27 @@ pub(super) enum DirLookup<'a> {
 }
 
 #[cfg(unix)]
-pub(super) struct CachedDirFd {
+struct CachedDirFd {
+    key: Vec<u8>,
     fd: OwnedFd,
-    last_used: u64,
+    exact_spelling_verified: bool,
+    prev: Option<usize>,
+    next: Option<usize>,
 }
 
-/// Bounded LRU cache of verified real-directory file descriptors anchored at
-/// the working-copy root FD (Requirements 9.3). Every cached entry was opened
+/// Bounded O(1) LRU cache of verified real-directory file descriptors anchored
+/// at the working-copy root FD (Requirements 9.3). Every cached entry was opened
 /// component-by-component with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`.
 #[cfg(unix)]
 pub(super) struct DirFdCache {
     root_fd: OwnedFd,
-    entries: HashMap<Vec<u8>, CachedDirFd>,
-    clock: u64,
+    index: HashMap<Vec<u8>, usize>,
+    slots: Vec<Option<CachedDirFd>>,
+    free_slots: Vec<usize>,
+    /// Most-recently-used slot.
+    head: Option<usize>,
+    /// Least-recently-used slot.
+    tail: Option<usize>,
     cap: usize,
 }
 
@@ -433,42 +490,271 @@ impl DirFdCache {
         .map_err(|e| io_err(root, io::Error::from(e)))?;
         Ok(Self {
             root_fd,
-            entries: HashMap::new(),
-            clock: 0,
+            index: HashMap::new(),
+            slots: Vec::new(),
+            free_slots: Vec::new(),
+            head: None,
+            tail: None,
             cap: cap.max(1),
         })
     }
 
-    fn insert(&mut self, rel: Vec<u8>, fd: OwnedFd) {
-        if !self.entries.contains_key(&rel) && self.entries.len() >= self.cap {
-            if let Some(evict_key) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, v)| v.last_used)
-                .map(|(k, _)| k.clone())
-            {
-                self.entries.remove(&evict_key);
-                note_dir_fd_eviction();
-            }
-        }
-        self.clock = self.clock.saturating_add(1);
-        self.entries.insert(
-            rel,
-            CachedDirFd {
-                fd,
-                last_used: self.clock,
-            },
-        );
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.index.len()
     }
 
-    /// Invalidates `rel` and every cached descendant directory below it.
-    pub(super) fn invalidate(&mut self, rel: &[u8]) {
-        if rel.is_empty() {
-            self.entries.clear();
+    #[cfg(test)]
+    pub(super) fn cap(&self) -> usize {
+        self.cap
+    }
+
+    #[cfg(test)]
+    pub(super) fn contains(&self, rel: &[u8]) -> bool {
+        self.index.contains_key(rel)
+    }
+
+    fn detach(&mut self, idx: usize) {
+        let (prev, next) = {
+            let Some(node) = self.slots.get_mut(idx).and_then(Option::as_mut) else {
+                return;
+            };
+            let links = (node.prev, node.next);
+            node.prev = None;
+            node.next = None;
+            links
+        };
+        if let Some(p) = prev {
+            if let Some(prev_node) = self.slots.get_mut(p).and_then(Option::as_mut) {
+                prev_node.next = next;
+            }
+        } else {
+            self.head = next;
+        }
+        if let Some(n) = next {
+            if let Some(next_node) = self.slots.get_mut(n).and_then(Option::as_mut) {
+                next_node.prev = prev;
+            }
+        } else {
+            self.tail = prev;
+        }
+    }
+
+    fn attach_head(&mut self, idx: usize) {
+        let old_head = self.head;
+        if let Some(node) = self.slots.get_mut(idx).and_then(Option::as_mut) {
+            node.prev = None;
+            node.next = old_head;
+        }
+        if let Some(h) = old_head {
+            if let Some(head_node) = self.slots.get_mut(h).and_then(Option::as_mut) {
+                head_node.prev = Some(idx);
+            }
+        } else {
+            self.tail = Some(idx);
+        }
+        self.head = Some(idx);
+    }
+
+    fn promote(&mut self, idx: usize) {
+        if self.head == Some(idx) {
             return;
         }
-        self.entries
-            .retain(|k, _| k.as_slice() != rel && !is_below(k, rel));
+        self.detach(idx);
+        self.attach_head(idx);
+    }
+
+    fn remove_slot(&mut self, idx: usize) -> Option<CachedDirFd> {
+        self.detach(idx);
+        let node = self.slots.get_mut(idx).and_then(Option::take);
+        if let Some(ref entry) = node {
+            self.index.remove(&entry.key);
+            self.free_slots.push(idx);
+        }
+        node
+    }
+
+    fn evict_lru(&mut self) -> bool {
+        let Some(tail_idx) = self.tail else {
+            return false;
+        };
+        self.remove_slot(tail_idx);
+        note_dir_fd_eviction();
+        true
+    }
+
+    fn clear(&mut self) {
+        self.index.clear();
+        self.slots.clear();
+        self.free_slots.clear();
+        self.head = None;
+        self.tail = None;
+    }
+
+    fn insert(&mut self, rel: Vec<u8>, fd: OwnedFd) {
+        if let Some(&idx) = self.index.get(&rel) {
+            if let Some(entry) = self.slots.get_mut(idx).and_then(Option::as_mut) {
+                entry.fd = fd;
+                entry.exact_spelling_verified = false;
+            }
+            self.promote(idx);
+            return;
+        }
+        while self.index.len() >= self.cap {
+            if !self.evict_lru() {
+                break;
+            }
+        }
+        let node = CachedDirFd {
+            key: rel.clone(),
+            fd,
+            exact_spelling_verified: false,
+            prev: None,
+            next: None,
+        };
+        let idx = if let Some(free) = self.free_slots.pop() {
+            if let Some(slot) = self.slots.get_mut(free) {
+                *slot = Some(node);
+                free
+            } else {
+                let idx = self.slots.len();
+                self.slots.push(Some(node));
+                idx
+            }
+        } else {
+            let idx = self.slots.len();
+            self.slots.push(Some(node));
+            idx
+        };
+        self.index.insert(rel, idx);
+        self.attach_head(idx);
+    }
+
+    /// Returns whether `dir` is currently cached with exact on-disk spelling
+    /// verified, promoting the entry to MRU on hit.
+    pub(super) fn is_exact_verified(&mut self, dir: &[u8]) -> bool {
+        if dir.is_empty() {
+            return true;
+        }
+        let Some(&idx) = self.index.get(dir) else {
+            return false;
+        };
+        if self
+            .slots
+            .get(idx)
+            .and_then(Option::as_ref)
+            .is_some_and(|e| e.exact_spelling_verified)
+        {
+            self.promote(idx);
+            return true;
+        }
+        false
+    }
+
+    /// Marks an already-cached directory entry as having verified exact
+    /// on-disk spelling. No-op if `dir` is empty or not cached (for example,
+    /// non-Linux `DirLookup::SearchOnly` directories that hold no cached FD).
+    pub(super) fn mark_exact_verified(&mut self, dir: &[u8]) {
+        if dir.is_empty() {
+            return;
+        }
+        let Some(&idx) = self.index.get(dir) else {
+            return;
+        };
+        if let Some(entry) = self.slots.get_mut(idx).and_then(Option::as_mut) {
+            entry.exact_spelling_verified = true;
+        }
+        self.promote(idx);
+    }
+
+    /// Invalidates `rel` and every cached descendant directory below it,
+    /// evicting folded aliases and descendants when `folding.any()` is true.
+    pub(super) fn invalidate(&mut self, rel: &[u8], folding: NameFolding) {
+        if rel.is_empty() {
+            self.clear();
+            return;
+        }
+        let to_remove: Vec<usize> = if !folding.any() {
+            self.index
+                .iter()
+                .filter(|(k, _)| k.as_slice() == rel || is_below(k, rel))
+                .map(|(_, &idx)| idx)
+                .collect()
+        } else {
+            let rel_key = folding.key(rel);
+            self.index
+                .iter()
+                .filter(|(k, _)| {
+                    let key = folding.key(k);
+                    key == rel_key || is_below(&key, &rel_key)
+                })
+                .map(|(_, &idx)| idx)
+                .collect()
+        };
+        for idx in to_remove {
+            self.remove_slot(idx);
+        }
+    }
+
+    fn shrink_for_fd_pressure(&mut self, protect_rel: &[u8]) -> bool {
+        let len = self.index.len();
+        if len == 0 {
+            return false;
+        }
+        // If the only cached entry is the parent FD we need for the retry,
+        // evicting it would prevent retrying `openat` against that parent.
+        if len == 1 && !protect_rel.is_empty() && self.index.contains_key(protect_rel) {
+            return false;
+        }
+        let to_evict = (len / 2).max(1);
+        let mut evicted = 0usize;
+        for _ in 0..to_evict {
+            if !self.evict_lru() {
+                break;
+            }
+            evicted = evicted.saturating_add(1);
+        }
+        if evicted == 0 {
+            return false;
+        }
+        self.cap = self.index.len().max(1);
+        true
+    }
+
+    fn open_component_once(
+        &self,
+        parent_rel: &[u8],
+        comp_os: &OsStr,
+        flags: OFlags,
+    ) -> Option<Result<OwnedFd, Errno>> {
+        let parent_fd = if parent_rel.is_empty() {
+            self.root_fd.as_fd()
+        } else {
+            let &idx = self.index.get(parent_rel)?;
+            self.slots.get(idx).and_then(Option::as_ref)?.fd.as_fd()
+        };
+        #[cfg(test)]
+        if let Some(err) = checkout_probe::take_next_dir_open_errno() {
+            return Some(Err(err));
+        }
+        Some(openat(parent_fd, comp_os, flags, FsMode::empty()))
+    }
+
+    fn open_component_with_retry(
+        &mut self,
+        parent_rel: &[u8],
+        comp_os: &OsStr,
+        flags: OFlags,
+    ) -> Option<Result<OwnedFd, Errno>> {
+        match self.open_component_once(parent_rel, comp_os, flags)? {
+            Err(e @ (Errno::MFILE | Errno::NFILE)) => {
+                if !self.shrink_for_fd_pressure(parent_rel) {
+                    return Some(Err(e));
+                }
+                self.open_component_once(parent_rel, comp_os, flags)
+            }
+            res => Some(res),
+        }
     }
 
     /// Resolves `dir` (`b""` for the working-copy root) to a verified real
@@ -477,9 +763,8 @@ impl DirFdCache {
         if dir.is_empty() {
             return Ok(DirLookup::Dir(self.root_fd.as_fd()));
         }
-        if let Some(entry) = self.entries.get_mut(dir) {
-            self.clock = self.clock.saturating_add(1);
-            entry.last_used = self.clock;
+        if let Some(&idx) = self.index.get(dir) {
+            self.promote(idx);
         } else {
             // Collect all prefixes of `dir` (shallowest to deepest) and find
             // the deepest one already present in the cache.
@@ -491,9 +776,8 @@ impl DirFdCache {
 
             let mut start_idx = 0usize;
             for (idx, pref) in prefixes.iter().enumerate().rev() {
-                if let Some(entry) = self.entries.get_mut(*pref) {
-                    self.clock = self.clock.saturating_add(1);
-                    entry.last_used = self.clock;
+                if let Some(&slot_idx) = self.index.get(*pref) {
+                    self.promote(slot_idx);
                     start_idx = idx.saturating_add(1);
                     break;
                 }
@@ -505,21 +789,12 @@ impl DirFdCache {
                     return Ok(DirLookup::Unnameable);
                 };
                 note_ancestor_lookup();
-                let opened = {
-                    let parent_fd = if parent_rel.is_empty() {
-                        self.root_fd.as_fd()
-                    } else {
-                        match self.entries.get(parent_rel) {
-                            Some(entry) => entry.fd.as_fd(),
-                            None => return Ok(DirLookup::Absent),
-                        }
-                    };
-                    openat(
-                        parent_fd,
-                        comp_os,
-                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                        FsMode::empty(),
-                    )
+                let Some(opened) = self.open_component_with_retry(
+                    parent_rel,
+                    comp_os,
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                ) else {
+                    return Ok(DirLookup::Absent);
                 };
                 match opened {
                     Ok(fd) => {
@@ -532,24 +807,15 @@ impl DirFdCache {
                     Err(Errno::ACCESS) => {
                         #[cfg(target_os = "linux")]
                         {
-                            let path_opened = {
-                                let parent_fd = if parent_rel.is_empty() {
-                                    self.root_fd.as_fd()
-                                } else {
-                                    match self.entries.get(parent_rel) {
-                                        Some(entry) => entry.fd.as_fd(),
-                                        None => return Ok(DirLookup::Absent),
-                                    }
-                                };
-                                openat(
-                                    parent_fd,
-                                    comp_os,
-                                    OFlags::PATH
-                                        | OFlags::DIRECTORY
-                                        | OFlags::NOFOLLOW
-                                        | OFlags::CLOEXEC,
-                                    FsMode::empty(),
-                                )
+                            let Some(path_opened) = self.open_component_with_retry(
+                                parent_rel,
+                                comp_os,
+                                OFlags::PATH
+                                    | OFlags::DIRECTORY
+                                    | OFlags::NOFOLLOW
+                                    | OFlags::CLOEXEC,
+                            ) else {
+                                return Ok(DirLookup::Absent);
                             };
                             match path_opened {
                                 Ok(fd) => {
@@ -573,10 +839,14 @@ impl DirFdCache {
                                 let parent_fd = if parent_rel.is_empty() {
                                     self.root_fd.as_fd()
                                 } else {
-                                    match self.entries.get(parent_rel) {
-                                        Some(entry) => entry.fd.as_fd(),
-                                        None => return Ok(DirLookup::Absent),
-                                    }
+                                    let Some(&idx) = self.index.get(parent_rel) else {
+                                        return Ok(DirLookup::Absent);
+                                    };
+                                    let Some(entry) = self.slots.get(idx).and_then(Option::as_ref)
+                                    else {
+                                        return Ok(DirLookup::Absent);
+                                    };
+                                    entry.fd.as_fd()
                                 };
                                 statat(parent_fd, comp_os, AtFlags::SYMLINK_NOFOLLOW)
                             };
@@ -605,7 +875,11 @@ impl DirFdCache {
             }
         }
 
-        match self.entries.get(dir) {
+        match self
+            .index
+            .get(dir)
+            .and_then(|&idx| self.slots.get(idx).and_then(Option::as_ref))
+        {
             Some(entry) => Ok(DirLookup::Dir(entry.fd.as_fd())),
             None => Ok(DirLookup::Absent),
         }

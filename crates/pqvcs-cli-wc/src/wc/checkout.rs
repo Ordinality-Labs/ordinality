@@ -1267,6 +1267,8 @@ struct Ctx<'a> {
     #[cfg(test)]
     listing_reads: usize,
     #[cfg(test)]
+    other_alias_checks: usize,
+    #[cfg(test)]
     force_link_fallback: bool,
     /// Reusable bounded worker pool for fallback/non-Linux file and directory
     /// syncs, lazily initialized only when needed and joined on drop.
@@ -1351,6 +1353,8 @@ impl<'a> Ctx<'a> {
             marker: None,
             #[cfg(test)]
             listing_reads: 0,
+            #[cfg(test)]
+            other_alias_checks: 0,
             #[cfg(test)]
             force_link_fallback: false,
             sync_pool: SyncPool::new(),
@@ -1542,6 +1546,10 @@ impl<'a> Ctx<'a> {
     /// The relative path of another listed spelling of `path` (see
     /// [`Self::other_case_name`]) that is the very entry answering at `abs`.
     fn other_alias_of(&mut self, path: &[u8], abs: &Path) -> Result<Option<Vec<u8>>, CliError> {
+        #[cfg(test)]
+        {
+            self.other_alias_checks = self.other_alias_checks.saturating_add(1);
+        }
         let Some(other) = self.other_case_name(path)? else {
             return Ok(None);
         };
