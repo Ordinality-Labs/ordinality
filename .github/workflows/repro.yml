@@ -122,6 +122,7 @@ jobs:
       - name: Record build
         shell: pwsh
         run: |
+          Remove-Item Env:AWS_LC_SYS_SYSTEM_DIR -ErrorAction SilentlyContinue
           $work = if ('${{ matrix.env }}' -eq 'a') { 'C:\repro-a\tree' } else { 'D:\repro-b\src' }
           New-Item -ItemType Directory -Force (Split-Path $work) | Out-Null
           scripts/repro-record.ps1 -EnvId "${{ matrix.env }}-$env:COMPUTERNAME" -Work $work -Out record-${{ matrix.env }}.txt -PeSummaryOut record-${{ matrix.env }}.pe.txt -SignPeSummaryOut record-${{ matrix.env }}.pqvcs-sign.pe.txt

@@ -26,6 +26,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, rename_with_retry, AtomicPublishOptions};
 use pqvcs_kernel::crypto::{
     default_composite_algorithm, KeyId, KeyPair, Profile, PublicKey, SecretKey, SigAlgorithm,
 };
@@ -568,18 +569,15 @@ pub fn ensure_signer_file(repo: &Repo, key: &PublicKey) -> Result<(), CliError> 
         Err(source) => return Err(CliError::io(path, source)),
     }
 
-    let (temp, mut file) = make_temp_file(repo.dir(), "signer.tmp")?;
-    if let Err(source) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::io(temp, source));
-    }
-    drop(file);
-
-    if let Err(source) = fs::rename(&temp, &path) {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::io(path, source));
-    }
+    atomic_publish_file(
+        &path,
+        &bytes,
+        AtomicPublishOptions::default()
+            .with_temp_prefix("signer.tmp")
+            .with_temp_dir(repo.dir())
+            .with_sync_parent_dir(false),
+    )
+    .map_err(|err| CliError::io(err.path, err.source))?;
     match path.parent() {
         Some(dir) => flush_dir(dir),
         None => Ok(()),
@@ -635,31 +633,11 @@ pub fn publish_delegation(
         let _ = fs::remove_dir_all(&staging);
         return Err(err);
     }
-    if let Err(source) = fs::rename(&staging, &dir) {
+    if let Err(source) = rename_with_retry(&staging, &dir) {
         let _ = fs::remove_dir_all(&staging);
         return Err(CliError::io(dir, source));
     }
     flush_dir(&runs)
-}
-
-/// Creates a unique staging file in `repo_dir`.
-fn make_temp_file(repo_dir: &Path, prefix: &str) -> Result<(PathBuf, File), CliError> {
-    for _ in 0..TEMP_TRIES {
-        let random = hex::encode(ChangeId::random()?.0);
-        let path = repo_dir.join(format!("{prefix}-{}-{random}", std::process::id()));
-        match File::create_new(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(CliError::io(path, source)),
-        }
-    }
-    Err(CliError::io(
-        repo_dir,
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free temporary staging file name",
-        ),
-    ))
 }
 
 /// Creates a unique staging directory in `repo_dir`.

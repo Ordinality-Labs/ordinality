@@ -77,8 +77,8 @@ def verify_core_suite(browser, port: int, screenshots_dir: Path | None) -> None:
     page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
     page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-    page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
-    assert_focus_manager_loaded(page, "index.html")
+    page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="load")
+    assert_focus_manager_loaded(page, "index.html#conflict-resolver")
 
     # Flow 1: Conflict Queue (.queue-item-btn) preserves focus on Enter
     second_conflict = page.locator("#conflict-queue-list .queue-item-btn").nth(1)
@@ -239,46 +239,47 @@ def verify_action_log_workbench(browser, port: int, screenshots_dir: Path | None
     page.goto(f"http://127.0.0.1:{port}/index.html#action-log", wait_until="load")
     assert_focus_manager_loaded(page, "index.html#action-log")
 
-    # Flow 7: Touched path button (.log-path-tab) preserves focus on activation
-    second_file = page.locator('#log-detail-paths .log-path-tab[data-file-path="src/session/store.rs"]')
-    assert second_file.count() == 1, "Expected .log-path-tab with data-file-path='src/session/store.rs'"
+    # Flow 7: Diff file switcher preserves focus on activated .diff-file-btn
+    second_file = page.locator('#diff-file-switcher .diff-file-btn[data-file-path="src/auth/session.rs"]')
+    assert second_file.count() == 1, "Expected .diff-file-btn with data-file-path='src/auth/session.rs'"
     info = activate_with_keyboard(page, second_file, "Enter")
-    assert not info["isBody"], f"Action Log .log-path-tab dropped focus to BODY: {info}"
-    assert info["dataFilePath"] == "src/session/store.rs", f"Expected focus on store.rs path tab, got {info}"
-    assert info["hasIndicator"], f"Missing visible focus indicator on .log-path-tab: {info}"
+    assert not info["isBody"], f"Action Log .diff-file-btn dropped focus to BODY: {info}"
+    assert info["dataFilePath"] == "src/auth/session.rs", f"Expected focus on session.rs diff button, got {info}"
+    assert info["hasIndicator"], f"Missing visible focus indicator on .diff-file-btn: {info}"
 
-    # Flow 8: #log-undo-cancel-btn hides #log-undo-confirm-box and returns focus to #log-undo-preview-btn
-    activate_with_keyboard(page, page.locator("#log-undo-preview-btn"), "Enter")
-    assert page.locator("#log-undo-confirm-box").is_visible()
-    info = activate_with_keyboard(page, page.locator("#log-undo-cancel-btn"), "Enter")
-    assert not page.locator("#log-undo-confirm-box").is_visible()
-    assert not info["isBody"], f"#log-undo-cancel-btn dropped focus to BODY: {info}"
-    assert info["id"] == "log-undo-preview-btn", f"Expected focus on #log-undo-preview-btn, got {info}"
-    assert info["hasIndicator"], f"Missing visible focus indicator on #log-undo-preview-btn: {info}"
+    # Flow 8: #cancel-undo-btn hides #dry-run-panel and returns focus to #preview-undo-btn
+    activate_with_keyboard(page, page.locator("#preview-undo-btn"), "Enter")
+    assert page.locator("#dry-run-panel").is_visible()
+    info = activate_with_keyboard(page, page.locator("#cancel-undo-btn"), "Enter")
+    assert not page.locator("#dry-run-panel").is_visible()
+    assert not info["isBody"], f"#cancel-undo-btn dropped focus to BODY: {info}"
+    assert info["id"] == "preview-undo-btn", f"Expected focus on #preview-undo-btn, got {info}"
+    assert info["hasIndicator"], f"Missing visible focus indicator on #preview-undo-btn: {info}"
 
-    # Flow 9: #log-undo-confirm-btn executes undo and moves focus safely to #log-inspect-proof-btn
-    activate_with_keyboard(page, page.locator("#log-undo-preview-btn"), "Enter")
-    assert page.locator("#log-undo-confirm-box").is_visible()
-    info = activate_with_keyboard(page, page.locator("#log-undo-confirm-btn"), "Enter")
-    assert not info["isBody"], f"#log-undo-confirm-btn dropped focus to BODY: {info}"
-    assert info["id"] in ("log-inspect-proof-btn", "log-undo-preview-btn"), (
-        f"Expected focus on #log-inspect-proof-btn or #log-undo-preview-btn, got {info}"
-    )
-    assert info["hasIndicator"], f"Missing visible focus indicator after undo confirm: {info}"
+    # Flow 9: #confirm-undo-btn disables itself and moves focus to #cancel-undo-btn
+    activate_with_keyboard(page, page.locator("#preview-undo-btn"), "Enter")
+    assert page.locator("#dry-run-panel").is_visible()
+    info = activate_with_keyboard(page, page.locator("#confirm-undo-btn"), "Enter")
+    assert page.locator("#confirm-undo-btn").is_disabled()
+    assert not info["isBody"], f"#confirm-undo-btn dropped focus to BODY: {info}"
+    assert info["id"] == "cancel-undo-btn", f"Expected focus on #cancel-undo-btn, got {info}"
+    assert info["hasIndicator"], f"Missing visible focus indicator on #cancel-undo-btn: {info}"
 
     if screenshots_dir is not None:
         screenshots_dir.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=str(screenshots_dir / "focus-action-log-undo.png"), full_page=False)
 
-    # Flow 10: #log-reset-filters-btn hides #log-empty-state and moves focus to first visible Action Log row
-    page.locator('#log-filter-list .filter-btn[data-actor="human"]').click()
-    page.locator('#log-delegation-tree .log-tree-node[data-node="agent:refactor-bot"]').click()
-    assert page.locator("#log-empty-state").is_visible()
-    info = activate_with_keyboard(page, page.locator("#log-reset-filters-btn"), "Enter")
-    assert not page.locator("#log-empty-state").is_visible()
-    assert not info["isBody"], f"#log-reset-filters-btn dropped focus to BODY: {info}"
-    assert info["tag"] == "TR", f"Expected focus on first visible Action Log row <tr>, got {info}"
-    assert info["hasIndicator"], f"Missing visible focus indicator on Action Log row: {info}"
+    # Flow 10: #reset-filters-btn hides #empty-stream and moves focus to first visible .action-card-select
+    page.locator(".filter-pill[data-filter='human']").click()
+    page.locator("button.tree-node[data-node='agent:refactor-bot']").click()
+    assert page.locator("#empty-stream").is_visible()
+    info = activate_with_keyboard(page, page.locator("#reset-filters-btn"), "Enter")
+    assert not page.locator("#empty-stream").is_visible()
+    assert not info["isBody"], f"#reset-filters-btn dropped focus to BODY: {info}"
+    assert info["className"] and "action-card-select" in info["className"], (
+        f"Expected focus on first visible .action-card-select, got {info}"
+    )
+    assert info["hasIndicator"], f"Missing visible focus indicator on .action-card-select: {info}"
 
     assert not console_errors, f"index.html#action-log console errors: {console_errors}"
     assert not page_errors, f"index.html#action-log page errors: {page_errors}"

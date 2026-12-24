@@ -257,6 +257,12 @@ pub(crate) fn apply_undo_operation(
                 source: Box::new(source),
             })?;
     bridge.set_wc_state(wc_state);
+    reconcile_head_after_undo(&repo, &view, &target.op_id, &op).map_err(|source| {
+        CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        }
+    })?;
 
     if as_json {
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
@@ -310,6 +316,34 @@ pub(crate) fn apply_undo_operation(
                 source: Box::new(source),
             })
     }
+}
+
+fn reconcile_head_after_undo(
+    repo: &Repo,
+    restored_view: &View,
+    undone_op: &ObjectId,
+    undo_op: &ObjectId,
+) -> Result<(), CliError> {
+    let current = crate::head::read(repo)?;
+    let recorded_before = crate::head::lookup_before(repo, undone_op)?;
+    if current.is_none() && recorded_before.is_none() {
+        return Ok(());
+    }
+    let wc = Change::decode(&repo.store().get(&restored_view.working_copy)?)
+        .map_err(KernelError::from)?;
+    let wc_parent = wc.parents.first();
+    let (candidate, from_history) = match recorded_before {
+        Some(before) => (before, true),
+        None => (current.clone(), false),
+    };
+    if let Some(desired) =
+        crate::head::reconcile_for_view(restored_view, wc_parent, candidate.as_ref(), from_history)
+    {
+        if current.as_ref() != Some(&desired) {
+            crate::head::write_transition(repo, undo_op, current, &desired)?;
+        }
+    }
+    Ok(())
 }
 
 /// Appends recovery and working-copy notices from a [`checkout::CheckoutReport`]
