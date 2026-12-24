@@ -84,7 +84,7 @@ fn declared_base(inventory: &Inventory) -> Result<String, CliError> {
     }
 }
 
-fn infos(
+pub(super) fn infos(
     store: &dyn pqvcs_kernel::store::ObjectStore,
     tree: &pqvcs_kernel::hash::ObjectId,
     paths: &[Vec<u8>],
@@ -100,14 +100,34 @@ fn infos(
         .collect()
 }
 
-struct Rehearsed {
-    index: usize,
-    tree: pqvcs_kernel::hash::ObjectId,
-    changed: BTreeSet<Vec<u8>>,
+pub(super) struct Rehearsed {
+    pub(super) index: usize,
+    pub(super) tree: pqvcs_kernel::hash::ObjectId,
+    pub(super) changed: BTreeSet<Vec<u8>>,
+}
+
+pub(super) struct PairsSession {
+    pub(super) rehearsal: Rehearsal,
+    pub(super) base_tree: pqvcs_kernel::hash::ObjectId,
+    pub(super) ready: Vec<Rehearsed>,
 }
 
 /// Rehearses every available candidate alone, then every pair. Writes nothing.
 pub(crate) fn rehearse(repo: &Repo, request: &PairsRequest) -> Result<Rehearsal, CliError> {
+    let backing = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let store = CappedStore::new(&backing, request.cap_bytes);
+    let session = run_pairs_in_session(repo, &store, request)?;
+    Ok(session.rehearsal)
+}
+
+/// Runs candidate integration and pairwise rehearsal inside a caller-owned
+/// `CappedStore` so later stages (`groups`, wave verification) can reuse the
+/// exact same in-memory overlay and already-integrated candidate trees.
+pub(super) fn run_pairs_in_session(
+    repo: &Repo,
+    store: &CappedStore<'_>,
+    request: &PairsRequest,
+) -> Result<PairsSession, CliError> {
     let listing = inventory::collect(repo, &request.candidates)?;
     let idx = open_index_read_only(repo)?;
     let git = GitAccess::open(repo);
@@ -115,9 +135,7 @@ pub(crate) fn rehearse(repo: &Repo, request: &PairsRequest) -> Result<Rehearsal,
         Some(spec) => resolve_base(repo, &idx, &git, spec)?,
         None => declared_base(&listing)?,
     };
-    let backing = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let store = CappedStore::new(&backing, request.cap_bytes);
-    let mut loader = Loader::new(repo, &store, &git, &base_head)?;
+    let mut loader = Loader::new(repo, store, &git, &base_head)?;
     let base_tree = loader.base_tree().clone();
 
     let mut rows = Vec::with_capacity(listing.candidates.len());
@@ -141,7 +159,7 @@ pub(crate) fn rehearse(repo: &Repo, request: &PairsRequest) -> Result<Rehearsal,
         if let (Some(head), None) = (head, &stopped) {
             match loader.integrate(head) {
                 Ok(integrated) if integrated.conflicts.is_empty() => {
-                    match changed_paths(&store, &base_tree, &integrated.tree) {
+                    match changed_paths(store, &base_tree, &integrated.tree) {
                         Ok(changed) => {
                             row.state = CandidateState::Rehearsed;
                             ready.push(Rehearsed {
@@ -156,7 +174,7 @@ pub(crate) fn rehearse(repo: &Repo, request: &PairsRequest) -> Result<Rehearsal,
                 Ok(integrated) => {
                     row.state = CandidateState::ConflictsWithBase;
                     row.reason = Some("integrating it onto the base conflicts".to_owned());
-                    row.conflicts = infos(&store, &integrated.tree, &integrated.conflicts)?;
+                    row.conflicts = infos(store, &integrated.tree, &integrated.conflicts)?;
                 }
                 Err(error) if store.cap_reached() => {
                     stopped = Some(cap_message(request.cap_bytes));
@@ -181,9 +199,12 @@ pub(crate) fn rehearse(repo: &Repo, request: &PairsRequest) -> Result<Rehearsal,
     'pairs: for (position, first) in ready.iter().enumerate() {
         for second in ready.iter().skip(position.saturating_add(1)) {
             if store.cap_reached() {
+                if stopped.is_none() {
+                    stopped = Some(cap_message(request.cap_bytes));
+                }
                 break 'pairs;
             }
-            match rehearse_pair(&store, repo, &base_tree, first, second) {
+            match rehearse_pair(store, repo, &base_tree, first, second) {
                 Ok(pair) => pairs.push(pair),
                 Err(_) if store.cap_reached() => {
                     stopped = Some(cap_message(request.cap_bytes));
@@ -200,19 +221,26 @@ pub(crate) fn rehearse(repo: &Repo, request: &PairsRequest) -> Result<Rehearsal,
             }
         }
     }
-    Ok(Rehearsal {
-        base: BasePin {
-            head: base_head,
-            tree: render_id(&base_tree),
+    Ok(PairsSession {
+        rehearsal: Rehearsal {
+            base: BasePin {
+                head: base_head,
+                tree: render_id(&base_tree),
+            },
+            completion: stopped.map_or(Completion::Complete, Completion::Incomplete),
+            cap_bytes: request.cap_bytes,
+            candidates: rows,
+            pairs,
+            groups: None,
+            graph: None,
+            waves: None,
         },
-        completion: stopped.map_or(Completion::Complete, Completion::Incomplete),
-        cap_bytes: request.cap_bytes,
-        candidates: rows,
-        pairs,
+        base_tree,
+        ready,
     })
 }
 
-fn cap_message(cap: u64) -> String {
+pub(super) fn cap_message(cap: u64) -> String {
     format!("the overlay reached its cap of {cap} bytes")
 }
 

@@ -16,13 +16,13 @@ name = "integration"
 path = "tests/integration/main.rs"
 
 [[bin]]
-name = "real_os_fault_helper"
-path = "src/bin/real_os_fault_helper.rs"
+name = "real_os_sim_helper"
+path = "src/bin/real_os_sim_helper.rs"
 test = false
 
-[[bin]]
-name = "real_process_matrix_helper"
-path = "src/bin/real_process_matrix_helper.rs"
+[[example]]
+name = "aws_lc_primitive_boundary"
+path = "examples/aws_lc_primitive_boundary.rs"
 test = false
 
 [features]
