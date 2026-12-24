@@ -9,6 +9,7 @@ mod atc04_at08_client_land_sync;
 mod change_proof_verified;
 mod local_agent_environment;
 mod m6_archive;
+mod m6_cache;
 mod m6_export;
 mod m6_journey;
 mod m6_pilot;
