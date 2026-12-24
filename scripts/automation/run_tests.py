@@ -64,6 +64,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/workflows/bencher.yml": (
+        "test_ci_scope",
         "test_required_checks",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
@@ -74,12 +75,24 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/codeql/codeql-config.yml": ("test_ci_scope",),
     ".github/workflows/check.yml": (
         "test_ci_scope",
+        "test_configure_windows_lld_link",
+        "test_docs_static_scope",
         "test_required_checks",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
-    ".githooks/pre-push": ("test_githooks", "test_githooks_zero_diff", "test_naming_guard"),
-    "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks", "test_naming_guard"),
+    ".githooks/pre-push": (
+        "test_docs_static_scope",
+        "test_githooks",
+        "test_githooks_zero_diff",
+        "test_naming_guard",
+    ),
+    "scripts/ci-scope.sh": (
+        "test_ci_scope",
+        "test_docs_static_scope",
+        "test_githooks",
+        "test_naming_guard",
+    ),
     "scripts/ci-scope-graph.py": ("test_ci_scope", "test_repro_paths"),
     "scripts/sccache-probe.sh": ("test_ci_runner",),
     "Dockerfile": ("test_ci_runner",),
@@ -100,6 +113,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),
     "scripts/check-file-size-ratchet.py": ("test_file_size_ratchet",),
     "scripts/file-size-ratchet-baseline.json": ("test_file_size_ratchet",),
+    "scripts/check-visibility-ratchet.py": ("test_visibility_ratchet",),
+    "scripts/visibility-ratchet-baseline.json": ("test_visibility_ratchet",),
     "scripts/check-no-path-attrs.py": ("test_check_rust_static_guards",),
     "scripts/check-wildcard-reexports.py": ("test_check_rust_static_guards",),
     "scripts/guard_git.py": ("test_naming_guard", "test_privacy_guard", "test_githooks"),
@@ -112,6 +127,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),
     "actions/cargo-registry-cache/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),
+    "actions/configure-windows-lld-link/action.yml": ("test_configure_windows_lld_link",),
     "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),
     "actions/sign/action.yml": ("test_workflow_cache_keys",),
     "actions/verify-proof/action.yml": ("test_workflow_cache_keys",),
@@ -124,9 +140,13 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/installed_tool.py": ("test_repair_worker",),
     "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
     "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
+    "scripts/automation/ci_scope_conformance_test.py": ("test_ci_scope",),
     "scripts/stitch_loop_sync.py": ("test_stitch_loop_sync",),
     "scripts/automation/storefront_audit.py": ("test_storefront_audit",),
+    "scripts/automation/check_ps1_fault_workers_test.py": ("test_check_ps1",),
+    "scripts/automation/ci_scope_worker_plan_test.py": ("test_ci_scope",),
     "scripts/automation/githooks_binary_replay_test.py": ("test_githooks",),
+    "scripts/automation/githooks_parallel_test.py": ("test_githooks",),
     "scripts/automation/githooks_test_support.py": ("test_githooks",),
     "scripts/automation/harness_helpers.py": (
         "test_check_action_pins",
@@ -264,7 +284,6 @@ _CARGO_TEST_WEIGHT: float = 25.0
 _MAX_BATCH_CHUNK: int = 4
 
 _MODULE_TEST_WEIGHTS: dict[str, float] = {
-    "test_prune_nextest_archive": 8.0,
     "test_ci_runner": 6.0,
     "test_check_static_workers": 5.0,
     "test_githooks": 4.0,

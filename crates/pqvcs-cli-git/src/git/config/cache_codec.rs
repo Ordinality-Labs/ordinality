@@ -1,4 +1,4 @@
-//! Deterministic cache persistence and parsing for [`super::GitConfig`].
+//! Serialization and parsing for `.ord/git/config-cache`.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
