@@ -124,6 +124,9 @@ pub struct VerifyArgs {
     /// Fail with exit code 1 if any verified device signer or agent delegator is not locally trusted.
     #[arg(long = "trusted-only")]
     pub trusted_only: bool,
+    /// Evaluate only the repository-local trust store without loading the user-global key store.
+    #[arg(long = "local-trust-only")]
+    pub local_trust_only: bool,
     /// Salvage a verified operation-log prefix when a mid-file oplog frame is corrupt.
     #[arg(long)]
     pub repair: bool,
@@ -143,7 +146,7 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let show_progress = !args.json && io::stderr().is_terminal();
-    let summary = verify_repo_with_progress(&repo, &mut |step| {
+    let summary = verify_repo_with_progress(&repo, args.local_trust_only, &mut |step| {
         if show_progress {
             eprintln!("ord: {step}");
         }
@@ -189,6 +192,7 @@ fn enforce_trusted_only(summary: &Summary) -> Result<(), CliError> {
 pub(crate) fn diagnose_repo_with_len(
     repo: &Repo,
     oplog_len: u64,
+    local_trust_only: bool,
 ) -> Result<RepairDiagnosis, CliError> {
     let mut v = Verify::new(repo);
     let OpenedLog {
@@ -227,6 +231,7 @@ pub(crate) fn diagnose_repo_with_len(
         signers,
         walk,
         report,
+        local_trust_only,
     )?))
 }
 
@@ -236,8 +241,13 @@ fn build_summary(
     mut signers: Vec<VerifiedSigner>,
     walk: Walk,
     report: ReadReport,
+    local_trust_only: bool,
 ) -> Result<Summary, CliError> {
-    let global_store = KeyStore::device_default().ok();
+    let global_store = if local_trust_only {
+        None
+    } else {
+        Some(KeyStore::device_default()?)
+    };
     let trust = TrustStore::load_merged(Some(repo), global_store.as_ref())?;
     for signer in &mut signers {
         let trust_key = match signer.kind {
@@ -265,11 +275,12 @@ fn build_summary(
 /// failing Operation and the reason; other errors are I/O failures that
 /// stopped the check.
 pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
-    verify_repo_with_progress(repo, &mut |_| {})
+    verify_repo_with_progress(repo, false, &mut |_| {})
 }
 
-fn verify_repo_with_progress(
+pub(crate) fn verify_repo_with_progress(
     repo: &Repo,
+    local_trust_only: bool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Summary, CliError> {
     let mut v = Verify::new(repo);
@@ -300,7 +311,7 @@ fn verify_repo_with_progress(
             reason,
         });
     }
-    build_summary(repo, ops.len(), signers, walk, report)
+    build_summary(repo, ops.len(), signers, walk, report, local_trust_only)
 }
 
 /// One decoded Operation.

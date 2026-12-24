@@ -307,7 +307,7 @@ class AwsLcPrefixTest(unittest.TestCase):
             "linux_secondary",
             "windows_build",
             "windows_static",
-            "windows_secondary",
+            "windows_secondary_build",
         )
         save_jobs = {"linux_build", "windows_static"}
         for job_name in restore_jobs:
