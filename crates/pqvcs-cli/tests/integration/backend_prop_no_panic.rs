@@ -59,10 +59,9 @@ struct TargetPaths {
     object_conflict: PathBuf,
 }
 
-#[derive(Debug, Clone)]
 struct Template {
+    keys: OrdHarness,
     sor_files: Vec<FileBytes>,
-    key_files: Vec<FileBytes>,
     paths: TargetPaths,
 }
 
@@ -95,19 +94,6 @@ fn write_tree(root: &Path, files: &[FileBytes]) {
         fs::write(&path, &file.bytes).unwrap();
     }
 }
-
-#[cfg(unix)]
-fn protect_key_dir(dir: &Path, files: &[FileBytes]) {
-    use std::os::unix::fs::PermissionsExt;
-
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
-    for file in files {
-        fs::set_permissions(dir.join(&file.rel), fs::Permissions::from_mode(0o600)).unwrap();
-    }
-}
-
-#[cfg(not(unix))]
-fn protect_key_dir(_dir: &Path, _files: &[FileBytes]) {}
 
 fn object_rel(repo: &Repo, id: &ObjectId) -> PathBuf {
     repo.store()
@@ -314,13 +300,12 @@ fn build_template() -> Template {
 
     drop(idx);
     drop(repo);
-    let template = Template {
-        sor_files: capture_tree(&ord.work().join(".ord")),
-        key_files: capture_tree(&ord.key_dir()),
+    let ord_files = capture_tree(&ord.work().join(".ord"));
+    Template {
+        keys: ord,
+        sor_files: ord_files,
         paths,
-    };
-    drop(ord);
-    template
+    }
 }
 
 fn template() -> &'static Template {
@@ -567,11 +552,9 @@ fn find_file<'a>(files: &'a [FileBytes], rel: &Path) -> &'a [u8] {
 
 fn instantiate(seed: u64, input: &[u8], target: Target) -> OrdHarness {
     let t = template();
-    let ord = OrdHarness::new("no-panic-case");
+    let ord = OrdHarness::sharing_keys("no-panic-case", &t.keys);
     let sor_root = ord.work().join(".ord");
     write_tree(&sor_root, &t.sor_files);
-    write_tree(&ord.key_dir(), &t.key_files);
-    protect_key_dir(&ord.key_dir(), &t.key_files);
     let path = sor_root.join(target.rel(t));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, input).unwrap_or_else(|e| {
