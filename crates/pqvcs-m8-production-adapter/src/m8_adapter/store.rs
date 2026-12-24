@@ -21,13 +21,13 @@ use pqvcs_server_ops::hosted_operations::{
     OperationsSinkError, ScopedMutationFact,
 };
 use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::common::{
-    digest_text, error, map_assertions, open_pg_store, probe_postgres, probe_topology_channels,
-    runtime_core_scope, sha384, string, topology_refs, validate_distinct_endpoint_identities,
-    validate_frame_limit_bounds, wrong_scope_probe, CaseExecution, ChannelObservation,
-    PostgresObservation, RuntimeConfig,
+    build_unified_case_execution, digest_text, error, map_assertions, open_pg_store,
+    probe_postgres, probe_topology_channels, runtime_core_scope, sha384, string, topology_refs,
+    validate_distinct_endpoint_identities, validate_frame_limit_bounds, wrong_scope_probe,
+    CaseExecution, CaseExecutionInput, CustodySequenceMode, RuntimeConfig,
 };
 use super::unsupported;
 
@@ -185,67 +185,6 @@ fn rollback_write_floor_check() -> Result<String, String> {
     }
     let detail = format!("m8-rollback-write-floor/v1\0{floor_err:?}\0quarantined=true");
     Ok(digest_text(detail.as_bytes()))
-}
-
-fn build_store_execution(
-    before_pg: &PostgresObservation,
-    after_pg: &PostgresObservation,
-    channels: &[ChannelObservation],
-    durable_effect_count: u64,
-    assertion_details: BTreeMap<String, String>,
-    extra_digests: &[String],
-    faults: Vec<String>,
-) -> CaseExecution {
-    let mut evidence_refs = Vec::new();
-    let mut authoritative_rereads = vec![
-        json!({"subjectDigest": before_pg.resolution_digest, "freshConnection": true}),
-        json!({"subjectDigest": after_pg.resolution_digest, "freshConnection": true}),
-    ];
-    let mut custody_sequences = Vec::new();
-    for channel in channels {
-        evidence_refs
-            .push(json!({"kind":"tls-endpoint-record","digest":channel.endpoint_record_digest}));
-        evidence_refs.push(json!({"kind":"application-reread","digest":channel.response_digest}));
-        authoritative_rereads
-            .push(json!({"subjectDigest": channel.response_digest, "freshConnection": true}));
-        if channel.logical_id == "BACKUP-CUSTODY-01" {
-            custody_sequences.push(format!("journal-head-reread:{}", channel.response_digest));
-        }
-    }
-    for digest in extra_digests {
-        evidence_refs.push(json!({"kind":"store-transaction-record","digest":digest}));
-    }
-    evidence_refs.push(
-        json!({"kind":"postgresql-authoritative-reread","digest":before_pg.resolution_digest}),
-    );
-    evidence_refs.push(
-        json!({"kind":"postgresql-authoritative-reread","digest":after_pg.resolution_digest}),
-    );
-    evidence_refs.push(
-        json!({"kind":"postgresql-tls-endpoint-record","digest":before_pg.tls_endpoint_digest}),
-    );
-    evidence_refs.push(
-        json!({"kind":"postgresql-tls-session-record","digest":before_pg.tls_session_digest}),
-    );
-    CaseExecution {
-        before_state_digest: before_pg.state_digest.clone(),
-        after_state_digest: after_pg.state_digest.clone(),
-        durable_effect_count,
-        assertion_details,
-        evidence_refs,
-        authoritative_rereads,
-        database_sequences: vec![
-            format!("postgres-before:{}", before_pg.resolution_digest),
-            format!("postgres-after:{}", after_pg.resolution_digest),
-            format!("postgres-tls-session:{}", before_pg.tls_session_digest),
-        ],
-        custody_sequences,
-        state_before_after: vec![
-            format!("before:{}", before_pg.state_digest),
-            format!("after:{}", after_pg.state_digest),
-        ],
-        faults_injected: faults,
-    }
 }
 
 fn execute_store_001(
@@ -419,18 +358,21 @@ fn execute_store_001(
         "exactly 1 durable fenced effect committed; loser retry and duplicate subject added 0 effects".to_owned(),
     );
     let details = map_assertions(case, &resolved, "store")?;
-    Ok(build_store_execution(
-        &before_pg,
-        &after_pg,
-        &channels,
-        1,
-        details,
-        &[tx_digest],
-        vec![
+    let extra_digests = [tx_digest];
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 1,
+        assertion_details: details,
+        extra_digests: Some(("store-transaction-record", &extra_digests)),
+        include_postgres_tls_refs: true,
+        custody_sequences: CustodySequenceMode::BackupCustodyJournalHead,
+        faults_injected: vec![
             "cas-loser-retry".to_owned(),
             "duplicate-subject-new-request-id".to_owned(),
         ],
-    ))
+    }))
 }
 
 fn execute_store_002(
@@ -543,18 +485,21 @@ fn execute_store_002(
             .to_owned(),
     );
     let details = map_assertions(case, &resolved, "store")?;
-    Ok(build_store_execution(
-        &before_pg,
-        &after_pg,
-        &channels,
-        1,
-        details,
-        &[tx_digest],
-        vec![
+    let extra_digests = [tx_digest];
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 1,
+        assertion_details: details,
+        extra_digests: Some(("store-transaction-record", &extra_digests)),
+        include_postgres_tls_refs: true,
+        custody_sequences: CustodySequenceMode::BackupCustodyJournalHead,
+        faults_injected: vec![
             "repeat-signature-or-warrant".to_owned(),
             "conflicting-intent".to_owned(),
         ],
-    ))
+    }))
 }
 
 fn execute_store_003(
@@ -671,18 +616,21 @@ fn execute_store_003(
         "zero durable effects for pre-commit loss and negative controls".to_owned(),
     );
     let details = map_assertions(case, &resolved, "store")?;
-    Ok(build_store_execution(
-        &before_pg,
-        &after_pg,
-        &channels,
-        0,
-        details,
-        &[fact_digest],
-        vec![
+    let extra_digests = [fact_digest];
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 0,
+        assertion_details: details,
+        extra_digests: Some(("store-transaction-record", &extra_digests)),
+        include_postgres_tls_refs: true,
+        custody_sequences: CustodySequenceMode::BackupCustodyJournalHead,
+        faults_injected: vec![
             "orphaned-staging-download".to_owned(),
             "partial-commit-retry".to_owned(),
         ],
-    ))
+    }))
 }
 
 fn execute_store_004(
@@ -831,15 +779,18 @@ fn execute_store_004(
         "only current fenced generation advanced; stale write, stale delete and rollback added 0 effects".to_owned(),
     );
     let details = map_assertions(case, &resolved, "store")?;
-    Ok(build_store_execution(
-        &before_pg,
-        &after_pg,
-        &channels,
-        2,
-        details,
-        &[tx_digest, rollback_digest],
-        vec!["stale-delete".to_owned(), "rollback-write-floor".to_owned()],
-    ))
+    let extra_digests = [tx_digest, rollback_digest];
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 2,
+        assertion_details: details,
+        extra_digests: Some(("store-transaction-record", &extra_digests)),
+        include_postgres_tls_refs: true,
+        custody_sequences: CustodySequenceMode::BackupCustodyJournalHead,
+        faults_injected: vec!["stale-delete".to_owned(), "rollback-write-floor".to_owned()],
+    }))
 }
 
 fn execute_store_005(
@@ -1006,18 +957,21 @@ fn execute_store_005(
             .to_owned(),
     );
     let details = map_assertions(case, &resolved, "store")?;
-    Ok(build_store_execution(
-        &before_pg,
-        &after_pg,
-        &channels,
-        2,
-        details,
-        &[bounds_digest, tx_digest, beta_digest, wrong_scope_digest],
-        vec![
+    let extra_digests = [bounds_digest, tx_digest, beta_digest, wrong_scope_digest];
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 2,
+        assertion_details: details,
+        extra_digests: Some(("store-transaction-record", &extra_digests)),
+        include_postgres_tls_refs: true,
+        custody_sequences: CustodySequenceMode::BackupCustodyJournalHead,
+        faults_injected: vec![
             "one-over-limit".to_owned(),
             "cross-team-quota-leak".to_owned(),
         ],
-    ))
+    }))
 }
 
 fn execute_store_006(
@@ -1127,18 +1081,21 @@ fn execute_store_006(
         "zero acknowledged effects until independent coverage verified; reread repeated 0 mutations".to_owned(),
     );
     let details = map_assertions(case, &resolved, "store")?;
-    Ok(build_store_execution(
-        &before_pg,
-        &after_pg,
-        &channels,
-        1,
-        details,
-        &[tx_digest, audit_loss_digest],
-        vec![
+    let extra_digests = [tx_digest, audit_loss_digest];
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 1,
+        assertion_details: details,
+        extra_digests: Some(("store-transaction-record", &extra_digests)),
+        include_postgres_tls_refs: true,
+        custody_sequences: CustodySequenceMode::BackupCustodyJournalHead,
+        faults_injected: vec![
             "mandatory-audit-loss".to_owned(),
             "missing-coverage-success".to_owned(),
         ],
-    ))
+    }))
 }
 
 pub(crate) fn execute(
