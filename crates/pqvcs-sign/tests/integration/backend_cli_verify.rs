@@ -83,6 +83,17 @@ fn assert_setup_error(out: &Output, reason: &str) {
 }
 
 #[test]
+fn success_prints_length_zero_for_empty_artifact() {
+    let s = signed(Profile::Default, "empty.bin", b"", &[]);
+    let out = s.verify("empty.bin", &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    let digest = format!("sha384:{}", hex::encode(HashAlgorithm::Sha384.digest(b"")));
+    let expected_head = format!("verified empty.bin\n  digest     {digest}\n  length     0\n");
+    assert!(text.starts_with(&expected_head), "{text}");
+}
+
+#[test]
 fn success_prints_digest_key_profile_statement_and_labelled_claims() {
     let s = signed(
         Profile::Default,
@@ -103,7 +114,7 @@ fn success_prints_digest_key_profile_statement_and_labelled_claims() {
         "pqvcs-interim-MLDSA87-ECDSA-P384-SHA512"
     };
     let expected_head = format!(
-        "verified app.tar.gz\n  digest     {digest}\n  key        {}\n  profile    default ({alg})\n  \
+        "verified app.tar.gz\n  digest     {digest}\n  length     5\n  key        {}\n  profile    default ({alg})\n  \
          statement  sha384:",
         s.key_id
     );
