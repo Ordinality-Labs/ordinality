@@ -4,6 +4,7 @@
 
 - `crates/pqvcs-kernel/` - domain types, canonical records, authorization primitives.
 - `crates/pqvcs-sign/` - signing CLI and signature operations.
+- `crates/pqvcs-sign-test-support/` - dev-only shared test helpers and smoke assertions for `pqvcs-sign` tests.
 - `crates/pqvcs-keystore/` - key storage and key lifecycle.
 - `crates/pqvcs-cli-core/` - shared CLI foundation: repository layout, keys, operation index, preferences, revsets, protected composition, errors, and core working-copy tree/state/conflict/ignore data models.
 - `crates/pqvcs-cli-runtime/` - zero-git/zero-wc CLI runtime utilities: JSON envelope writer, terminal/pager styling, console prompts, trust store, operation resolution, and `RunContext`.
@@ -32,6 +33,7 @@
 - `crates/pqvcs-server-error/` - shared server error types.
 - `crates/pqvcs-server-qualification/` - server qualification contracts.
 - `crates/pqvcs-server-sim/` - integration simulation and scenarios.
+- `crates/pqvcs-server-sim-test-support/` - dev-only shared test helpers for `pqvcs-server-sim` integration tests.
 - `crates/pqvcs-hosted-net/` - mTLS 1.3 hosted transport layer.
 - `crates/pqvcs-hosted-store/` - fenced PostgreSQL hosted store and custody adapters.
 - `crates/pqvcs-hosted-service/` - hosted service dispatch, admission, and standalone daemon binaries.
