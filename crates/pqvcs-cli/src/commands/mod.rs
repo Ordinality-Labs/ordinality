@@ -41,6 +41,7 @@ pub mod rehearse;
 pub mod resolve;
 pub mod restore;
 pub mod save;
+pub mod shelve;
 pub mod show;
 pub mod status;
 pub mod tag;

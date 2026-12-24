@@ -162,6 +162,9 @@ pub enum CliError {
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord shelve` failed.
+    #[error("{0}")]
+    Shelve(String),
     /// `ord key` or local trust store handling failed.
     #[error("{0}")]
     Key(String),
@@ -333,6 +336,7 @@ impl CliError {
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
+            Self::Shelve(_) => "shelve_error",
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",
             Self::Rehearse(_) => "rehearse_error",

@@ -36,6 +36,7 @@ use crate::commands::rehearse::{self, RehearseCommand};
 use crate::commands::resolve::{self, ResolveArgs};
 use crate::commands::restore::{self, RestoreArgs};
 use crate::commands::save::{self, SaveArgs};
+use crate::commands::shelve::{self, ShelveCommand};
 use crate::commands::show::{self, ShowArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::tag::{self, TagCommand};
@@ -129,6 +130,9 @@ enum Command {
     Resolve(ResolveArgs),
     /// Take files back from another revision.
     Restore(RestoreArgs),
+    /// Park and reapply uncommitted working-copy edits as named local shelves.
+    #[command(subcommand)]
+    Shelve(ShelveCommand),
     /// Apply unified diff patches to the working copy.
     Apply(ApplyArgs),
     /// Take back the last step, files included.
@@ -300,6 +304,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
+        Command::Shelve(command) => shelve::shelve(command, &ctx),
         Command::Apply(a) => apply::apply(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),
         Command::Undo(a) => undo::undo(a, &ctx),
@@ -372,6 +377,15 @@ fn json_command(command: &Command) -> Option<&'static str> {
         },
         Command::Blame(args) if args.json => Some("file annotate"),
         Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
+        Command::Shelve(command) => match command {
+            ShelveCommand::Push(args) if args.json => Some("shelve push"),
+            ShelveCommand::List(args) if args.json => Some("shelve list"),
+            ShelveCommand::Show(args) if args.json => Some("shelve show"),
+            ShelveCommand::Apply(args) if args.json => Some("shelve apply"),
+            ShelveCommand::Pop(args) if args.json => Some("shelve pop"),
+            ShelveCommand::Drop(args) if args.json => Some("shelve drop"),
+            _ => None,
+        },
         Command::Key(KeyCommand::List(args)) if args.json => Some("key list"),
         Command::Rehearse(RehearseCommand::Inventory(args)) if args.json => {
             Some("rehearse inventory")
