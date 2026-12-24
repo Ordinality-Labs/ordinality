@@ -313,7 +313,7 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ## Command reference
 
-The `ord` CLI ships 42 local commands covering everyday version control,
+The `ord` CLI ships 43 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -376,6 +376,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord op` | Inspect signed operations, compare repository views between operations, and restore prior views (`log`, `show`, `diff`, `restore`). |
 | `ord file` | Inspect files at any revision without modifying the working copy (`annotate`, `show`, `list`, `search`). |
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
+| `ord bisect` | Binary-search revision history with local-only state and offline signer/run attribution (`start`, `good`, `bad`, `skip`, `run`, `status`, `reset`). |
 | `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`, `mapping`, and drift handling). |
 
 > **Experimental preview commands (hidden from default `ord --help`):**
