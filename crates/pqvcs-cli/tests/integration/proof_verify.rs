@@ -803,7 +803,7 @@ fn proof_show_rejects_fifo_and_symlink_without_hanging_and_accepts_regular_file(
 }
 
 struct ObjectRootFixture {
-    _sor: crate::common::OrdHarness,
+    _ord: crate::common::OrdHarness,
     proof_path: PathBuf,
     objects: Vec<([u8; 48], Vec<u8>)>,
 }
@@ -864,7 +864,7 @@ fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
     }
 
     ObjectRootFixture {
-        _sor: ord,
+        _ord: ord,
         proof_path,
         objects,
     }

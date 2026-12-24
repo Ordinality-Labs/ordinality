@@ -262,6 +262,9 @@ $flagsRecord = $flags.Replace($Work, '<work>').Replace($cargoHome, '<cargo-home>
 $cFlagsRecord = $cFlags.Replace($Work, '<work>').Replace($cargoHome, '<cargo-home>')
 $env:SOURCE_DATE_EPOCH = $epoch
 $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
+# Pin MSVC link.exe so /Brepro builds and recorded vswhere linker_version stay
+# aligned despite the lld-link default in .cargo/config.toml.
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = 'link.exe'
 $env:RUSTFLAGS = $flags
 $env:CFLAGS = $cFlags
 $env:CXXFLAGS = $cFlags
