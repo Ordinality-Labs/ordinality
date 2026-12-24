@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::encoding::Canonical;
@@ -93,7 +94,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
     let staged_repo = staging.join(".ord");
-    if let Err(source) = fs::rename(&staged_repo, &target) {
+    if let Err(source) = rename_with_retry(&staged_repo, &target) {
         let error = match exists(&target) {
             Ok(true) => CliError::RepositoryExists(target.clone()),
             _ => CliError::io(target.as_path(), source),

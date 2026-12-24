@@ -1,7 +1,7 @@
 //! Two-stage lazy `clap` subcommand dispatch for `ord`.
 //!
 //! Stage one scans `expanded_args` past leading global flags to identify the
-//! top-level subcommand (and optional nested child subcommand for the 9
+//! top-level subcommand (and optional nested child subcommand for the 10
 //! subcommand groups). Stage two builds a scoped `clap::Command` containing
 //! only [`GlobalArgs`] and the selected subcommand, falling back to full
 //! [`Cli::try_parse_from`] whenever top-level help/version, unknown flags, or
@@ -9,12 +9,15 @@
 
 use std::ffi::{OsStr, OsString};
 
+mod about;
+
 use clap::{Args, Command as ClapCommand, FromArgMatches, Parser, Subcommand};
 
 use super::{Cli, Command, GlobalArgs};
 use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
 use crate::commands::apply::ApplyArgs;
+use crate::commands::branch::{BranchCommand, BranchDeleteArgs, BranchListArgs, BranchSetArgs};
 use crate::commands::bugreport::BugreportArgs;
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
@@ -64,6 +67,7 @@ use crate::commands::show::ShowArgs;
 use crate::commands::split::SplitArgs;
 use crate::commands::squash::SquashArgs;
 use crate::commands::status::StatusArgs;
+use crate::commands::switch::SwitchArgs;
 use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::undo::UndoArgs;
 use crate::commands::verify::VerifyArgs;
@@ -107,6 +111,8 @@ pub(super) enum TopCommand {
     Git,
     File,
     Blame,
+    Branch,
+    Switch,
     Tag,
     Key,
     Rehearse,
@@ -151,6 +157,8 @@ impl TopCommand {
             "git" => Some(Self::Git),
             "file" => Some(Self::File),
             "blame" => Some(Self::Blame),
+            "branch" => Some(Self::Branch),
+            "switch" => Some(Self::Switch),
             "tag" => Some(Self::Tag),
             "key" => Some(Self::Key),
             "rehearse" => Some(Self::Rehearse),
@@ -196,6 +204,8 @@ impl TopCommand {
             Self::Git => "git",
             Self::File => "file",
             Self::Blame => "blame",
+            Self::Branch => "branch",
+            Self::Switch => "switch",
             Self::Tag => "tag",
             Self::Key => "key",
             Self::Rehearse => "rehearse",
@@ -213,130 +223,11 @@ impl TopCommand {
                 | Self::Hosted
                 | Self::Git
                 | Self::File
+                | Self::Branch
                 | Self::Tag
                 | Self::Key
                 | Self::Rehearse
         )
-    }
-
-    fn apply_about(self, cmd: ClapCommand) -> ClapCommand {
-        match self {
-            Self::Init => cmd
-                .about("Create a repository in the current or target directory")
-                .long_about(None),
-            Self::Status => cmd
-                .about("Show what changed in the working copy")
-                .long_about(None),
-            Self::Diff => cmd
-                .about("Show line-level changes in the working copy or between revisions")
-                .long_about(None),
-            Self::Show => cmd
-                .about("Show revision metadata, signer provenance, and diff output")
-                .long_about(None),
-            Self::RangeDiff => cmd
-                .about("Compare two revision ranges or a revision against its predecessor using Change_IDs")
-                .long_about(None),
-            Self::Save => cmd
-                .about("Describe the current change and start a new one")
-                .long_about(None),
-            Self::Describe => cmd
-                .about("Update the description of a revision")
-                .long_about(None),
-            Self::Squash => cmd
-                .about("Fold changes from one revision into another")
-                .long_about(None),
-            Self::Split => cmd
-                .about("Partition a revision into two sequential revisions by path")
-                .long_about(None),
-            Self::Abandon => cmd
-                .about("Remove revisions from the active history and reparent their children")
-                .long_about(None),
-            Self::Rebase => cmd
-                .about("Rebase revisions onto a new destination, preserving conflicts")
-                .long_about(None),
-            Self::Merge => cmd
-                .about("Merge two or more revisions into a multi-parent change")
-                .long_about(None),
-            Self::Duplicate => cmd
-                .about("Copy revisions with new Change_IDs, optionally onto a new destination")
-                .long_about(None),
-            Self::Resolve => cmd
-                .about("Inspect and resolve working-copy conflicts")
-                .long_about(None),
-            Self::Restore => cmd
-                .about("Take files back from another revision")
-                .long_about(None),
-            Self::Shelve => cmd
-                .about("Park and reapply uncommitted working-copy edits as named local shelves")
-                .long_about(None),
-            Self::Apply => cmd
-                .about("Apply unified diff patches to the working copy")
-                .long_about(None),
-            Self::Undo => cmd
-                .about("Take back the last step, files included")
-                .long_about(None),
-            Self::Redo => cmd
-                .about("Redo the last undone step, files included")
-                .long_about(None),
-            Self::Log => cmd.about("List revisions or operations").long_about(None),
-            Self::Evolog => cmd
-                .about("Show the predecessor evolution history of a change")
-                .long_about(None),
-            Self::Op => cmd
-                .about("Inspect signed operations and compare repository views between operations")
-                .long_about(None),
-            Self::Who => cmd
-                .about("Show this computer's key, or who changed a path")
-                .long_about(None),
-            Self::Verify => cmd
-                .about("Check the whole repository offline")
-                .long_about(None),
-            Self::Provenance => cmd
-                .about("Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline)")
-                .long_about(None),
-            Self::Gc => cmd
-                .about("Pack loose objects into compressed packfiles and clean up stale files")
-                .long_about(None),
-            Self::Doctor => cmd
-                .about("Inspect stranded local work, interrupted operations, and stale locks (read-only)")
-                .long_about(None),
-            Self::Config => cmd
-                .about("Inspect or update repository configuration in `.ord/config`")
-                .long_about(None),
-            Self::Proof => cmd
-                .about("Create, warrant, verify, protect, or show proof bundles")
-                .long_about(None),
-            Self::Version => cmd
-                .about("Identify this Ordinality binary")
-                .long_about(None),
-            Self::Agent => cmd
-                .about("Run a command (a coding agent) under its own key")
-                .long_about(None),
-            Self::Hosted => cmd
-                .about("Manage local-only enrollment pins, signed policies, and sync gates (no remote server)")
-                .long_about("Manage local-only enrollment pins, signed policies, and sync gates (no remote server).\n\nThese subcommands manage local pins and policy state and never contact a remote host."),
-            Self::Git => cmd
-                .about("Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository")
-                .long_about(None),
-            Self::File => cmd
-                .about("Inspect files at any revision without modifying the working copy")
-                .long_about(None),
-            Self::Blame => cmd
-                .about("Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)")
-                .long_about(None),
-            Self::Tag => cmd
-                .about("Create, list, or delete lightweight tags")
-                .long_about(None),
-            Self::Key => cmd
-                .about("Export, list, label, and manage local trust for signer keys")
-                .long_about(None),
-            Self::Rehearse => cmd
-                .about("Rehearse integrating several candidates without changing anything")
-                .long_about(None),
-            Self::Bugreport => cmd
-                .about("Generate a sanitized diagnostic bundle for bug reports (read-only)")
-                .long_about(None),
-        }
     }
 }
 
@@ -375,6 +266,9 @@ pub(super) enum NestedChild {
     FileShow,
     FileList,
     FileSearch,
+    BranchList,
+    BranchSet,
+    BranchDelete,
     TagList,
     TagSet,
     TagDelete,
@@ -432,6 +326,9 @@ impl NestedChild {
             (TopCommand::File, "show") => Some(Self::FileShow),
             (TopCommand::File, "list") => Some(Self::FileList),
             (TopCommand::File, "search") => Some(Self::FileSearch),
+            (TopCommand::Branch, "list") => Some(Self::BranchList),
+            (TopCommand::Branch, "set") => Some(Self::BranchSet),
+            (TopCommand::Branch, "delete") => Some(Self::BranchDelete),
             (TopCommand::Tag, "list") => Some(Self::TagList),
             (TopCommand::Tag, "set") => Some(Self::TagSet),
             (TopCommand::Tag, "delete") => Some(Self::TagDelete),
@@ -490,6 +387,9 @@ impl NestedChild {
             Self::FileShow => "file show",
             Self::FileList => "file list",
             Self::FileSearch => "file search",
+            Self::BranchList => "branch list",
+            Self::BranchSet => "branch set",
+            Self::BranchDelete => "branch delete",
             Self::TagList => "tag list",
             Self::TagSet => "tag set",
             Self::TagDelete => "tag delete",
@@ -551,6 +451,9 @@ impl NestedChild {
             Self::FileShow => FileShowArgs::augment_args(ClapCommand::new("show")),
             Self::FileList => FileListArgs::augment_args(ClapCommand::new("list")),
             Self::FileSearch => FileSearchArgs::augment_args(ClapCommand::new("search")),
+            Self::BranchList => BranchListArgs::augment_args(ClapCommand::new("list")),
+            Self::BranchSet => BranchSetArgs::augment_args(ClapCommand::new("set")),
+            Self::BranchDelete => BranchDeleteArgs::augment_args(ClapCommand::new("delete")),
             Self::TagList => TagListArgs::augment_args(ClapCommand::new("list")),
             Self::TagSet => TagSetArgs::augment_args(ClapCommand::new("set")),
             Self::TagDelete => TagDeleteArgs::augment_args(ClapCommand::new("delete")),
@@ -657,6 +560,15 @@ impl NestedChild {
             }
             Self::FileSearch => Command::File(FileCommand::Search(
                 FileSearchArgs::from_arg_matches(matches)?,
+            )),
+            Self::BranchList => Command::Branch(BranchCommand::List(
+                BranchListArgs::from_arg_matches(matches)?,
+            )),
+            Self::BranchSet => Command::Branch(BranchCommand::Set(
+                BranchSetArgs::from_arg_matches(matches)?,
+            )),
+            Self::BranchDelete => Command::Branch(BranchCommand::Delete(
+                BranchDeleteArgs::from_arg_matches(matches)?,
             )),
             Self::TagList => {
                 Command::Tag(TagCommand::List(TagListArgs::from_arg_matches(matches)?))
@@ -875,6 +787,10 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
             TopCommand::Blame => FileAnnotateArgs::augment_args(base),
+            TopCommand::Branch => BranchCommand::augment_subcommands(
+                base.subcommand_required(true).arg_required_else_help(true),
+            ),
+            TopCommand::Switch => SwitchArgs::augment_args(base),
             TopCommand::Tag => TagCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
@@ -954,6 +870,8 @@ fn extract_top_command(
         TopCommand::Git => Command::Git(GitCommand::from_arg_matches(sub_matches)?),
         TopCommand::File => Command::File(FileCommand::from_arg_matches(sub_matches)?),
         TopCommand::Blame => Command::Blame(FileAnnotateArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Branch => Command::Branch(BranchCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Switch => Command::Switch(SwitchArgs::from_arg_matches(sub_matches)?),
         TopCommand::Tag => Command::Tag(TagCommand::from_arg_matches(sub_matches)?),
         TopCommand::Key => Command::Key(KeyCommand::from_arg_matches(sub_matches)?),
         TopCommand::Rehearse => Command::Rehearse(RehearseCommand::from_arg_matches(sub_matches)?),
