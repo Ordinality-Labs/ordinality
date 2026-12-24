@@ -4,6 +4,7 @@
 pub mod abandon;
 pub mod agent;
 pub mod apply;
+pub(crate) mod auto_pack;
 pub(crate) mod bugreport;
 pub(crate) mod config;
 pub mod describe;
@@ -42,7 +43,7 @@ pub mod provenance;
 pub(crate) mod range_diff;
 pub mod rebase;
 pub mod redo;
-pub mod rehearse;
+pub(crate) mod rehearse;
 pub(crate) mod reshape;
 pub mod resolve;
 pub mod restore;
