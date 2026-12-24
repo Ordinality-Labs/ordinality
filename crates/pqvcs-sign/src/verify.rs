@@ -575,6 +575,7 @@ fn write_verified_fields<S: JsonSink>(
     obj.field_str("file", &file_str);
     obj.field_str("signature", &sig_str);
     obj.field_str("digest", &digest);
+    obj.field_u64("length", v.length);
     obj.field_str("key_id", &key_id);
     obj.field_str("profile", profile_name(v.profile));
     obj.field_str("algorithm", &alg);
@@ -602,6 +603,7 @@ fn write_verified_human(
 ) {
     out.line(format_args!("verified {}", input.display()));
     out.line(format_args!("  digest     {}", v.digest));
+    out.line(format_args!("  length     {}", v.length));
     out.line(format_args!(
         "  key        {}",
         hex::encode(v.key_id.as_bytes())

@@ -170,6 +170,8 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
             Ok(())
         }
         PrefKey::CoreEditor
+        | PrefKey::UserName
+        | PrefKey::UserEmail
         | PrefKey::MergeTool
         | PrefKey::MergeToolCmd
         | PrefKey::LogDefaultRevset

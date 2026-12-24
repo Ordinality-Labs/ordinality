@@ -27,7 +27,7 @@ use crate::git::binary::Git;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::refs::{self, GitState};
 use crate::git::{index, submodule, MAX_EXPORT_MARKER_BYTES};
-use crate::helpers::{load_view, write_warning};
+use crate::helpers::load_view;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
@@ -95,7 +95,7 @@ fn status_with_output(
         if args.json {
             warnings.push(warning);
         } else {
-            write_warning(&warning);
+            ctx.presentation().warn(&warning);
         }
     }
     let key_store = ctx.key_store()?;
@@ -120,7 +120,7 @@ fn status_with_output(
         }
     };
     let result = (|| {
-        emit_scan_warnings(&report, args.json, &mut warnings);
+        emit_scan_warnings(&report, args.json, ctx, &mut warnings);
         if bridge.wc_state().is_none() {
             bridge.set_wc_state(WcState::load(&repo)?);
         }
@@ -151,7 +151,7 @@ fn status_read_only(
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let scan = scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?;
     let mut warnings = Vec::new();
-    emit_scan_warnings(&scan.report, args.json, &mut warnings);
+    emit_scan_warnings(&scan.report, args.json, ctx, &mut warnings);
     let mut bridge = BridgeContext::default();
     bridge.set_wc_state(scan.state);
     let status_report = collect_status_with_store_and_view(
@@ -166,14 +166,19 @@ fn status_read_only(
     emit(&status_report)
 }
 
-fn emit_scan_warnings(report: &scan::SnapshotReport, json: bool, warnings: &mut Vec<String>) {
+fn emit_scan_warnings(
+    report: &scan::SnapshotReport,
+    json: bool,
+    ctx: &RunContext,
+    warnings: &mut Vec<String>,
+) {
     for warning in &report.warnings {
         if !matches!(warning, Warning::Portability { .. }) {
             let message = warning.to_string();
             if json {
                 warnings.push(message);
             } else {
-                write_warning(&message);
+                ctx.presentation().warn(&message);
             }
         }
     }
