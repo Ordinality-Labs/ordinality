@@ -156,9 +156,11 @@ enum ConfigKey {
     PreSaveHook,
     AllowTrackedPreSaveHook,
     GitPreCommitHook,
+    GitHooks,
+    GitPrePushHook,
 }
 
-const ALL_STORAGE_KEYS: [ConfigKey; 12] = [
+const ALL_STORAGE_KEYS: [ConfigKey; 14] = [
     ConfigKey::Format,
     ConfigKey::Repository,
     ConfigKey::Hash,
@@ -171,6 +173,8 @@ const ALL_STORAGE_KEYS: [ConfigKey; 12] = [
     ConfigKey::PreSaveHook,
     ConfigKey::AllowTrackedPreSaveHook,
     ConfigKey::GitPreCommitHook,
+    ConfigKey::GitHooks,
+    ConfigKey::GitPrePushHook,
 ];
 
 impl ConfigKey {
@@ -188,6 +192,8 @@ impl ConfigKey {
             "pre_save_hook" => Some(Self::PreSaveHook),
             "allow_tracked_pre_save_hook" => Some(Self::AllowTrackedPreSaveHook),
             "git_pre_commit_hook" => Some(Self::GitPreCommitHook),
+            "git_hooks" => Some(Self::GitHooks),
+            "git_pre_push_hook" => Some(Self::GitPrePushHook),
             _ => None,
         }
     }
@@ -206,6 +212,8 @@ impl ConfigKey {
             Self::PreSaveHook => "pre_save_hook",
             Self::AllowTrackedPreSaveHook => "allow_tracked_pre_save_hook",
             Self::GitPreCommitHook => "git_pre_commit_hook",
+            Self::GitHooks => "git_hooks",
+            Self::GitPrePushHook => "git_pre_push_hook",
         }
     }
 
@@ -218,6 +226,8 @@ impl ConfigKey {
                 | Self::PreSaveHook
                 | Self::AllowTrackedPreSaveHook
                 | Self::GitPreCommitHook
+                | Self::GitHooks
+                | Self::GitPrePushHook
         )
     }
 
@@ -242,7 +252,9 @@ impl ConfigKey {
             | Self::Mergetool
             | Self::PreSaveHook
             | Self::AllowTrackedPreSaveHook
-            | Self::GitPreCommitHook => None,
+            | Self::GitPreCommitHook
+            | Self::GitHooks
+            | Self::GitPrePushHook => None,
         }
     }
 
@@ -260,6 +272,8 @@ impl ConfigKey {
             Self::PreSaveHook => config.pre_save_hook.clone().unwrap_or_default(),
             Self::AllowTrackedPreSaveHook => config.allow_tracked_pre_save_hook.to_string(),
             Self::GitPreCommitHook => config.git_pre_commit_hook.to_string(),
+            Self::GitHooks => config.git_hooks.to_string(),
+            Self::GitPrePushHook => config.git_pre_push_hook.to_string(),
         }
     }
 
@@ -277,6 +291,8 @@ impl ConfigKey {
             Self::PreSaveHook => Json::opt_text(config.pre_save_hook.as_deref()),
             Self::AllowTrackedPreSaveHook => Json::Bool(config.allow_tracked_pre_save_hook),
             Self::GitPreCommitHook => Json::Bool(config.git_pre_commit_hook),
+            Self::GitHooks => Json::Bool(config.git_hooks),
+            Self::GitPrePushHook => Json::Bool(config.git_pre_push_hook),
         }
     }
 }
@@ -380,6 +396,11 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                         "git_pre_commit_hook",
                         ConfigKey::GitPreCommitHook.json_value(cfg),
                     ),
+                    ("git_hooks", ConfigKey::GitHooks.json_value(cfg)),
+                    (
+                        "git_pre_push_hook",
+                        ConfigKey::GitPrePushHook.json_value(cfg),
+                    ),
                     ("entries", Json::Array(entries)),
                     ("scope", Json::text(PrefScope::Local.as_str())),
                 ]);
@@ -440,6 +461,11 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                     (
                         "git_pre_commit_hook",
                         ConfigKey::GitPreCommitHook.json_value(cfg),
+                    ),
+                    ("git_hooks", ConfigKey::GitHooks.json_value(cfg)),
+                    (
+                        "git_pre_push_hook",
+                        ConfigKey::GitPrePushHook.json_value(cfg),
                     ),
                     ("entries", Json::Array(entries)),
                     ("scope", Json::text("merged")),
@@ -541,6 +567,8 @@ enum ParsedUpdate {
     PreSaveHook(String),
     AllowTrackedPreSaveHook(bool),
     GitPreCommitHook(bool),
+    GitHooks(bool),
+    GitPrePushHook(bool),
 }
 
 fn validate_pref_value(
@@ -619,6 +647,12 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ConfigKey::GitPreCommitHook => ParsedUpdate::GitPreCommitHook(
                 parse_bool_setting(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
             ),
+            ConfigKey::GitHooks => ParsedUpdate::GitHooks(
+                parse_bool_setting(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
+            ConfigKey::GitPrePushHook => ParsedUpdate::GitPrePushHook(
+                parse_bool_setting(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
             _ => {
                 return Err(CliError::ConfigImmutable {
                     key: key.as_str(),
@@ -640,6 +674,8 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 updated.allow_tracked_pre_save_hook = enabled
             }
             ParsedUpdate::GitPreCommitHook(enabled) => updated.git_pre_commit_hook = enabled,
+            ParsedUpdate::GitHooks(enabled) => updated.git_hooks = enabled,
+            ParsedUpdate::GitPrePushHook(enabled) => updated.git_pre_push_hook = enabled,
         }
         repo.write_config(updated)?;
 
@@ -723,6 +759,8 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ConfigKey::PreSaveHook => updated.pre_save_hook = None,
             ConfigKey::AllowTrackedPreSaveHook => updated.allow_tracked_pre_save_hook = false,
             ConfigKey::GitPreCommitHook => updated.git_pre_commit_hook = false,
+            ConfigKey::GitHooks => updated.git_hooks = false,
+            ConfigKey::GitPrePushHook => updated.git_pre_push_hook = false,
             _ => {}
         }
         repo.write_config(updated)?;
