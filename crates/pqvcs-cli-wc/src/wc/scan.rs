@@ -27,9 +27,7 @@ use pqvcs_kernel::KernelError;
 use crate::wc::file_kind;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
-use crate::wc::state::{
-    fingerprint_of_metadata, mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState,
-};
+use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState};
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
@@ -402,7 +400,7 @@ mod batch;
 mod paths;
 #[cfg(test)]
 use batch::SMALL_BATCH_MAX_FILES;
-use batch::{FileOutcome, PendingSmallFile, Read};
+use batch::{file_fingerprint, FileOutcome, PendingSmallFile, Read};
 use paths::*;
 
 /// One Snapshot's working state.
@@ -978,7 +976,7 @@ impl<'a> Scan<'a> {
         // Fast path: unchanged file matching its WC_State record (Requirement 8.7).
         if let Some((rec, id)) = known {
             if self.old_state.is_fresh(rec, meta.len(), mtime) {
-                let fp = fingerprint_of_metadata(meta);
+                let fp = file_fingerprint(abs, meta, meta.len(), mtime);
                 self.apply_file_outcome(
                     FileOutcome {
                         path,
@@ -1020,9 +1018,7 @@ impl<'a> Scan<'a> {
                 }
                 Err(err) => return Err(err.into()),
             };
-            let fp = (size == meta.len())
-                .then(|| fingerprint_of_metadata(meta))
-                .flatten();
+            let fp = file_fingerprint(abs, meta, size, mtime);
             return self.enqueue_small_file(
                 encoded,
                 FileOutcome {
@@ -1039,9 +1035,7 @@ impl<'a> Scan<'a> {
         if meta.len() < CHUNK_THRESHOLD {
             match read_small_file_blob(&mut file, meta.len()) {
                 Ok(SmallFileBlob::Blob { encoded, len: size }) => {
-                    let fp = (size == meta.len())
-                        .then(|| fingerprint_of_metadata(meta))
-                        .flatten();
+                    let fp = file_fingerprint(abs, meta, size, mtime);
                     return self.enqueue_small_file(
                         encoded,
                         FileOutcome {
@@ -1060,9 +1054,7 @@ impl<'a> Scan<'a> {
                         Read::Stored(id, size) => (id, size),
                         Read::Gone | Read::Failed => return Ok(()),
                     };
-                    let fp = (size == meta.len())
-                        .then(|| fingerprint_of_metadata(meta))
-                        .flatten();
+                    let fp = file_fingerprint(abs, meta, size, mtime);
                     self.apply_file_outcome(
                         FileOutcome {
                             path,
@@ -1091,9 +1083,7 @@ impl<'a> Scan<'a> {
             Read::Stored(id, size) => (id, size),
             Read::Gone | Read::Failed => return Ok(()),
         };
-        let fp = (size == meta.len())
-            .then(|| fingerprint_of_metadata(meta))
-            .flatten();
+        let fp = file_fingerprint(abs, meta, size, mtime);
         self.apply_file_outcome(
             FileOutcome {
                 path,

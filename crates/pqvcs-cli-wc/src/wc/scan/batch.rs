@@ -1,6 +1,8 @@
 //! Bounded small-file blob batching and streamed file fallback for [`Scan`].
 
+use std::fs::Metadata;
 use std::io::{self, BufReader, Read as _};
+use std::path::Path;
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_kernel::chunk::store_file_reader;
@@ -11,6 +13,32 @@ use pqvcs_kernel::KernelError;
 use crate::wc::state::{PathState, WcFingerprint};
 
 use super::Scan;
+
+/// Captures a platform file fingerprint when the bytes read match `meta.len()`.
+pub(super) fn file_fingerprint(
+    abs: &Path,
+    meta: &Metadata,
+    size: u64,
+    mtime: u64,
+) -> Option<WcFingerprint> {
+    if size != meta.len() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let _ = meta;
+        pqvcs_cli_core::windows_file_info::regular_file_info_for_path(abs)
+            .ok()
+            .flatten()
+            .filter(|info| info.size == size && info.mtime_ns == mtime)
+            .map(|info| info.wc_fingerprint())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (abs, mtime);
+        crate::wc::state::fingerprint_of_metadata(meta)
+    }
+}
 
 /// Maximum number of small-file blobs accumulated before flushing via `put_batch`.
 pub(super) const SMALL_BATCH_MAX_FILES: usize = 64;
