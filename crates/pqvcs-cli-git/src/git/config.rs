@@ -15,6 +15,12 @@ use super::MAX_GIT_CONFIG_BYTES;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
 
+mod cache_codec;
+
+#[cfg(test)]
+use self::cache_codec::{parse_cache, render_cache};
+use self::cache_codec::{read_cache, write_cache};
+
 /// The `core.autocrlf` setting.
 #[derive(Debug, Clone, Copy)]
 pub enum AutoCrlf {
@@ -869,11 +875,6 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
         source,
     }
 }
-
-mod cache;
-#[cfg(test)]
-use self::cache::{parse_cache, render_cache};
-use self::cache::{read_cache, write_cache};
 
 #[cfg(test)]
 mod tests;

@@ -167,7 +167,7 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
 fn open_write(ctx: &RunContext) -> Result<(Repo, OpIndex, KeyStore), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
+    let key_store = ctx.key_store()?;
     Ok((repo, idx, key_store))
 }
 
