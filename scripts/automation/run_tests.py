@@ -33,6 +33,7 @@ AUTOMATION_DIR = Path(__file__).resolve().parent
 
 EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".mergify.yml": ("test_required_checks",),
+    ".githooks/pre-push": ("test_githooks", "test_naming_guard"),
     ".github/hooks/entire.json": ("test_agent_navigation_hygiene",),
     ".agents/hooks.json": ("test_agent_navigation_hygiene",),
     ".claude/settings.json": ("test_agent_navigation_hygiene",),
