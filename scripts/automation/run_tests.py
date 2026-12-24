@@ -82,6 +82,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/workflows/check.yml": (
         "test_aws_lc_prefix",
         "test_ci_scope",
+        "test_ci_scope_push_doctest",
         "test_configure_windows_lld_link",
         "test_docs_static_scope",
         "test_gha_sccache_and_scoped_caches",
@@ -98,6 +99,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/ci-scope.sh": (
         "test_ci_scope",
+        "test_ci_scope_push_doctest",
         "test_docs_static_scope",
         "test_githooks",
         "test_naming_guard",
@@ -112,6 +114,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check.sh": (
         "test_check_debuginfo",
         "test_check_static_workers",
+        "test_ci_scope_push_doctest",
         "test_generate_firewall_graph",
         "test_gha_sccache_and_scoped_caches",
         "test_githooks",
