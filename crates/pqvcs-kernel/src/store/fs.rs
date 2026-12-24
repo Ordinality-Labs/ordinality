@@ -685,11 +685,9 @@ impl FsStoreBatch<'_> {
             true
         } else {
             let existed = dir.try_exists()?;
-            if !existed {
-                record_missing_parents(&dir, &mut state.created_parents)?;
-                fs::create_dir_all(&dir)?;
+            if existed {
+                state.known_dirs.insert(dir.clone());
             }
-            state.known_dirs.insert(dir.clone());
             existed
         };
         if dir_existed && target.try_exists()? {
@@ -702,6 +700,11 @@ impl FsStoreBatch<'_> {
             if snapshot.contains(&id)? {
                 return Ok(id);
             }
+        }
+        if !dir_existed {
+            record_missing_parents(&dir, &mut state.created_parents)?;
+            fs::create_dir_all(&dir)?;
+            state.known_dirs.insert(dir.clone());
         }
 
         let (temp, mut file) = create_temp(&dir)?;
@@ -1294,21 +1297,9 @@ impl ObjectStore for FsStore {
             [single] => return Ok(vec![self.put(single)?]),
             _ => {}
         }
-        let prepared = try_map_parallel(encoded, |bytes| {
-            check_object_len(u64::try_from(bytes.len()).map_err(|_| object_too_large())?)?;
-            check_object(bytes)?;
-            let id = ObjectId::of_encoded(self.alg, bytes);
-            let path = self.object_path(&id);
-            Ok((id, path))
-        })?;
-        let pack_snapshot = self.pack_index_snapshot()?;
-        let mut ids = Vec::with_capacity(prepared.len());
-        for ((id, path), bytes) in prepared.into_iter().zip(encoded.iter()) {
-            if !path.try_exists()? && !pack_snapshot.contains(&id)? {
-                write_atomically(&path, bytes)?;
-            }
-            ids.push(id);
-        }
+        let batch = self.batch();
+        let ids = batch.put_batch(encoded)?;
+        batch.finish()?;
         Ok(ids)
     }
 
@@ -1319,24 +1310,9 @@ impl ObjectStore for FsStore {
         if objects.is_empty() {
             return Ok(Vec::new());
         }
-        for obj in &objects {
-            if obj.id().alg() != self.alg {
-                return Err(KernelError::InvalidParams(
-                    "the store's hash algorithm differs from the one requested",
-                ));
-            }
-            check_object_len(u64::try_from(obj.as_bytes().len()).map_err(|_| object_too_large())?)?;
-        }
-        let pack_snapshot = self.pack_index_snapshot()?;
-        let mut ids = Vec::with_capacity(objects.len());
-        for obj in objects {
-            let (id, bytes) = obj.into_parts();
-            let path = self.object_path(&id);
-            if !path.try_exists()? && !pack_snapshot.contains(&id)? {
-                write_atomically(&path, &bytes)?;
-            }
-            ids.push(id);
-        }
+        let batch = self.batch();
+        let ids = batch.put_prepared_batch(objects)?;
+        batch.finish()?;
         Ok(ids)
     }
 

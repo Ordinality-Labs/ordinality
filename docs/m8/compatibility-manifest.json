@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 44653,
-      "sha384": "sha384:2545940ff95ceab01ec5c2de80940f0668fab60b5e03a68f9635373540752fd898757c0e108ef407c5b711076b0329fc",
+      "bytes": 61443,
+      "sha384": "sha384:9c9b23bdfc9b295a45488bb2c9525f931998ef7a5db96285adfcec502e89a101e065e91d340a43c41010d7a5f633560b",
       "notes": "M2 local daily-driver formats"
     },
     {
@@ -508,7 +508,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 4512,
-      "sha384": "sha384:685d540338f0115ec21ec8cbfc630633e8dbdac0927bdb4c3723c5aa74d8dc8f0c841aa5f97b99063b2df3797a046583",
+      "sha384": "sha384:2e4c0bd79fff93c677145e137927d69c4b49d790de4c8d26135a05baec3c678b27a63f70221767adde0ffff9bb952675",
       "notes": "M4 standalone-format replay input"
     },
     {
