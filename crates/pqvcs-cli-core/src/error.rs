@@ -213,6 +213,24 @@ pub enum CliError {
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord workspace` failed.
+    #[error("{0}")]
+    Workspace(String),
+    /// This workspace's working copy is out of sync with the repository view.
+    #[error(
+        "workspace '{}' working copy is stale; run 'ord workspace update-stale' to update it",
+        crate::display::escape(.workspace.as_bytes())
+    )]
+    StaleWorkspace {
+        /// The name of the stale workspace.
+        workspace: String,
+    },
+    /// This workspace was forgotten from the repository view.
+    #[error(
+        "workspace '{}' has been forgotten from the repository",
+        crate::display::escape(.0.as_bytes())
+    )]
+    WorkspaceForgotten(String),
     /// `ord branch` failed.
     #[error("{0}")]
     Branch(String),
@@ -420,6 +438,9 @@ impl CliError {
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
+            Self::Workspace(_) => "workspace_error",
+            Self::StaleWorkspace { .. } => "stale_workspace",
+            Self::WorkspaceForgotten(_) => "workspace_forgotten",
             Self::Branch(_) => "branch_error",
             Self::Switch(_) => "switch_error",
             Self::Shelve(_) => "shelve_error",
