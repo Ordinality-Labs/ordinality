@@ -1103,11 +1103,56 @@ e2e_capture_config_hooks() {
             fi
             printf '[hooks]\n'
             if [ -d .git/hooks ]; then
-                find .git/hooks -type f -print0 2>/dev/null | LC_ALL=C sort -z | while IFS= read -r -d '' hook; do
-                    mode="$(stat -c '%a' -- "$hook" 2>/dev/null || printf '?')" || exit 1
-                    hash="$(sha256sum -- "$hook" 2>/dev/null | awk 'NR == 1 { print $1 }')" || exit 1
-                    printf '%s %s %s\n' "$mode" "$hash" "$hook"
-                done
+                local hooks=() hook
+                while IFS= read -r -d '' hook; do
+                    hooks+=("$hook")
+                done < <(find .git/hooks -type f -print0 2>/dev/null | LC_ALL=C sort -z)
+
+                local hook_count="${#hooks[@]}"
+                if [ "$hook_count" -gt 0 ]; then
+                    local chunk_size=500 offset=0 chunk_end chunk_len line i
+                    local chunk=() chunk_modes=() chunk_hashes=()
+                    while [ "$offset" -lt "$hook_count" ]; do
+                        chunk_end=$((offset + chunk_size))
+                        if [ "$chunk_end" -gt "$hook_count" ]; then
+                            chunk_end="$hook_count"
+                        fi
+                        chunk_len=$((chunk_end - offset))
+                        chunk=("${hooks[@]:offset:chunk_len}")
+
+                        chunk_modes=()
+                        while IFS= read -r line; do
+                            chunk_modes+=("${line%$'\r'}")
+                        done < <(stat -c '%a' -- "${chunk[@]}" 2>/dev/null)
+                        if [ "${#chunk_modes[@]}" -ne "$chunk_len" ]; then
+                            chunk_modes=()
+                            local p m
+                            for p in "${chunk[@]}"; do
+                                m="$(stat -c '%a' -- "$p" 2>/dev/null || printf '?')" || exit 1
+                                chunk_modes+=("${m%$'\r'}")
+                            done
+                        fi
+
+                        chunk_hashes=()
+                        while IFS= read -r line; do
+                            chunk_hashes+=("${line%% *}")
+                        done < <(sha256sum -- "${chunk[@]}" 2>/dev/null)
+                        if [ "${#chunk_hashes[@]}" -ne "$chunk_len" ]; then
+                            chunk_hashes=()
+                            local p h
+                            for p in "${chunk[@]}"; do
+                                h="$(sha256sum -- "$p" 2>/dev/null | awk 'NR == 1 { print $1 }')" || exit 1
+                                chunk_hashes+=("$h")
+                            done
+                        fi
+
+                        for ((i = 0; i < chunk_len; i++)); do
+                            printf '%s %s %s\n' "${chunk_modes[i]}" "${chunk_hashes[i]}" "${chunk[i]}"
+                        done
+
+                        offset="$chunk_end"
+                    done
+                fi
             else
                 printf '<no hooks directory>\n'
             fi
