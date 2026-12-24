@@ -124,7 +124,7 @@
     "crates/pqvcs-server-proofs/src/floor_custody.rs": 1800,
     "crates/pqvcs-server-proofs/src/genesis_container.rs": 1172,
     "crates/pqvcs-server-proofs/src/hosted_witness.rs": 1514,
-    "crates/pqvcs-server-proofs/src/intake_fence.rs": 2097,
+    "crates/pqvcs-server-proofs/src/intake_fence.rs": 1828,
     "crates/pqvcs-server-proofs/src/marker_verifier.rs": 1692,
     "crates/pqvcs-server-proofs/src/merkle_projection.rs": 1339,
     "crates/pqvcs-server-proofs/src/native_role_paths.rs": 1867,
