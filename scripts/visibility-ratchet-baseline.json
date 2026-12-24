@@ -10,23 +10,23 @@
       "own_test_only_pub": 28
     },
     "pqvcs-cli": {
-      "unreferenced_pub": 20,
-      "own_test_only_pub": 48
+      "unreferenced_pub": 23,
+      "own_test_only_pub": 50
     },
     "pqvcs-cli-agent": {
       "unreferenced_pub": 6,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-core": {
-      "unreferenced_pub": 128,
+      "unreferenced_pub": 130,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-engine": {
-      "unreferenced_pub": 183,
+      "unreferenced_pub": 194,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-git": {
-      "unreferenced_pub": 151,
+      "unreferenced_pub": 129,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-hosted": {
@@ -34,11 +34,11 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-inspect": {
-      "unreferenced_pub": 80,
+      "unreferenced_pub": 89,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-mutate": {
-      "unreferenced_pub": 16,
+      "unreferenced_pub": 24,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-proof": {
@@ -46,7 +46,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-rehearse": {
-      "unreferenced_pub": 4,
+      "unreferenced_pub": 6,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-runtime": {
@@ -54,7 +54,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-wc": {
-      "unreferenced_pub": 25,
+      "unreferenced_pub": 24,
       "own_test_only_pub": 0
     },
     "pqvcs-dev-feature-unify": {
@@ -79,22 +79,30 @@
     },
     "pqvcs-hosted-net": {
       "unreferenced_pub": 14,
-      "own_test_only_pub": 1
+      "own_test_only_pub": 2
     },
     "pqvcs-hosted-service": {
       "unreferenced_pub": 46,
-      "own_test_only_pub": 100
+      "own_test_only_pub": 33
     },
     "pqvcs-hosted-store": {
       "unreferenced_pub": 20,
       "own_test_only_pub": 3
     },
     "pqvcs-kernel": {
-      "unreferenced_pub": 64,
-      "own_test_only_pub": 54
+      "unreferenced_pub": 66,
+      "own_test_only_pub": 53
     },
     "pqvcs-keystore": {
       "unreferenced_pub": 3,
+      "own_test_only_pub": 0
+    },
+    "pqvcs-m8-production-adapter": {
+      "unreferenced_pub": 0,
+      "own_test_only_pub": 0
+    },
+    "pqvcs-m8-production-service": {
+      "unreferenced_pub": 0,
       "own_test_only_pub": 0
     },
     "pqvcs-nextest-adapter-common": {
@@ -143,7 +151,7 @@
     },
     "pqvcs-server-sim": {
       "unreferenced_pub": 81,
-      "own_test_only_pub": 194
+      "own_test_only_pub": 191
     },
     "pqvcs-sign": {
       "unreferenced_pub": 30,

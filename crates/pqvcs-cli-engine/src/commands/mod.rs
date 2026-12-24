@@ -17,6 +17,7 @@ pub mod log_helpers;
 pub mod mergetool;
 pub mod restore_paths;
 pub mod save;
+pub mod shelve_store;
 pub mod undo;
 pub mod undo_common;
 pub mod undo_selective;

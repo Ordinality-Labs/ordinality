@@ -9,9 +9,12 @@ use pqvcs_cli_git::{git_wc_rules, git_wc_rules_read_only, BridgeContext};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
+#[cfg(any(test, debug_assertions))]
+pub use pqvcs_cli_wc::wc::scan::{file_open_count, reset_file_open_count};
 pub use pqvcs_cli_wc::wc::scan::{
     record_scan, record_scan_returning_state, scan_revision_with_rules,
-    scan_revision_with_store_and_rules, snapshot_with_rules, RevisionScan, SnapshotReport, Warning,
+    scan_revision_with_store_and_rules, snapshot_with_rules, verify_wc_matches_state, RevisionScan,
+    SnapshotReport, Warning,
 };
 
 /// Reads the working copy and records a snapshot Operation if it changed
@@ -167,4 +170,15 @@ pub fn scan_revision_with_store_and_context(
         rules,
         cached_wc_state,
     )
+}
+
+/// Fast stat-only verification that the working copy still matches `state`,
+/// reusing cached [`BridgeContext`] Git rules.
+pub(crate) fn verify_wc_matches_state_with_context(
+    repo: &Repo,
+    state: &pqvcs_cli_core::wc::state::WcState,
+    ctx: Option<&mut BridgeContext>,
+) -> Result<bool, CliError> {
+    let rules = git_wc_rules(repo, ctx)?;
+    verify_wc_matches_state(repo, state, &rules)
 }

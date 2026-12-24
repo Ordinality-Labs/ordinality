@@ -160,6 +160,52 @@ pub fn format_time(ms: u64) -> String {
     format_utc_time(ms)
 }
 
+/// Maximum width of the `+/-` bar in `--stat` output.
+const MAX_STAT_BAR_WIDTH: usize = 20;
+
+/// Formats a proportional `+/-` bar for diff `--stat` output.
+pub fn format_stat_bar(insertions: usize, deletions: usize, style: crate::term::Style) -> String {
+    let total = insertions.saturating_add(deletions);
+    if total == 0 {
+        return String::new();
+    }
+    let (plus_count, minus_count) = if total <= MAX_STAT_BAR_WIDTH {
+        (insertions, deletions)
+    } else {
+        let mut plus = insertions
+            .saturating_mul(MAX_STAT_BAR_WIDTH)
+            .checked_div(total)
+            .unwrap_or(0);
+        let mut minus = deletions
+            .saturating_mul(MAX_STAT_BAR_WIDTH)
+            .checked_div(total)
+            .unwrap_or(0);
+        if insertions > 0 && plus == 0 {
+            plus = 1;
+            minus = minus.saturating_sub(1);
+        }
+        if deletions > 0 && minus == 0 {
+            minus = 1;
+            plus = plus.saturating_sub(1);
+        }
+        (plus, minus)
+    };
+    let mut bar = String::new();
+    if plus_count > 0 {
+        bar.push_str(&style.added(&"+".repeat(plus_count)));
+    }
+    if minus_count > 0 {
+        bar.push_str(&style.deleted(&"-".repeat(minus_count)));
+    }
+    bar
+}
+
+#[derive(Debug)]
+struct OpRecordDetails {
+    delegation: Option<Vec<u8>>,
+    outputs: Vec<ObjectId>,
+}
+
 /// Lightweight [`RevsetContext`] implementation for non-listing commands
 /// (such as `integrate`) that need `author()`, `mine()`, or `agent()` revsets
 /// without depending on `pqvcs-cli-inspect`'s full `Listing`.
@@ -169,8 +215,7 @@ pub struct RepoRevsetContext<'a> {
     idx: &'a OpIndex,
     you: Option<KeyId>,
     trust: TrustStore,
-    delegations: Vec<Option<Vec<u8>>>,
-    outputs: Vec<Vec<ObjectId>>,
+    details: HashMap<usize, OpRecordDetails>,
     workloads: HashMap<Vec<u8>, Option<Vec<u8>>>,
     git_sync_records: HashMap<ObjectId, GitSyncRecord>,
     observed_authors: HashMap<ObjectId, Option<Vec<u8>>>,
@@ -183,29 +228,41 @@ impl<'a> RepoRevsetContext<'a> {
         idx: &'a OpIndex,
         find_you: impl FnOnce(&Repo) -> Option<KeyId>,
     ) -> Result<Self, CliError> {
-        let mut delegations = Vec::with_capacity(idx.records().len());
-        let mut outputs = Vec::with_capacity(idx.records().len());
-        for (position, stored) in idx.records().iter().enumerate() {
-            let corrupt = || KernelError::Corrupt {
-                index: u64::try_from(position).unwrap_or(u64::MAX),
-            };
-            let record = stored
-                .to_signed::<LocalOperationRecord>()
-                .and_then(|signed| signed.decode_record())
-                .map_err(|_| corrupt())?;
-            delegations.push(record.delegation);
-            outputs.push(record.outputs);
-        }
         Ok(Self {
             repo,
             idx,
             you: find_you(repo),
             trust: TrustStore::load_merged_or_warn(repo),
-            delegations,
-            outputs,
+            details: HashMap::new(),
             workloads: HashMap::new(),
             git_sync_records: HashMap::new(),
             observed_authors: HashMap::new(),
+        })
+    }
+
+    fn record_details(&mut self, position: usize) -> Result<&OpRecordDetails, CliError> {
+        if !self.details.contains_key(&position) {
+            let corrupt = || KernelError::Corrupt {
+                index: u64::try_from(position).unwrap_or(u64::MAX),
+            };
+            let stored = self.idx.record(position)?;
+            let record = stored
+                .to_signed::<LocalOperationRecord>()
+                .and_then(|signed| signed.decode_record())
+                .map_err(|_| corrupt())?;
+            self.details.insert(
+                position,
+                OpRecordDetails {
+                    delegation: record.delegation,
+                    outputs: record.outputs,
+                },
+            );
+        }
+        self.details.get(&position).ok_or_else(|| {
+            KernelError::Corrupt {
+                index: u64::try_from(position).unwrap_or(u64::MAX),
+            }
+            .into()
         })
     }
 
@@ -214,10 +271,10 @@ impl<'a> RepoRevsetContext<'a> {
             return cached.clone();
         }
         let delegation = self
-            .delegations
-            .get(op.position)
-            .and_then(|d| d.as_deref())?;
-        let found = read_workload(self.repo, run, delegation);
+            .record_details(op.position)
+            .ok()
+            .and_then(|d| d.delegation.clone())?;
+        let found = read_workload(self.repo, run, &delegation);
         self.workloads.insert(run.to_vec(), found.clone());
         found
     }
@@ -268,9 +325,9 @@ impl<'a> RepoRevsetContext<'a> {
             return Ok(None);
         }
         let sync_id = self
+            .record_details(op.position)?
             .outputs
-            .get(op.position)
-            .and_then(|outs| outs.get(1))
+            .get(1)
             .cloned()
             .ok_or(CliError::GitData(
                 "git sync operation has no Git_Sync_Record output",

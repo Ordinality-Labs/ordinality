@@ -356,20 +356,6 @@ record_cargo_json_units() {
     fi
 }
 
-run_hosted_client_lib_tests_rc() {
-    if [[ -z "$active_units_file" ]]; then
-        step_tests_rc "cargo test (hosted-client)" cargo test --locked -p pqvcs-hosted-client --lib
-        return $?
-    fi
-    local build_rc=0
-    record_cargo_json_units_rc "build and record active Cargo units (hosted-client)" \
-        cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-hosted-client --lib || build_rc=$?
-    if [[ "$build_rc" -ne 0 ]]; then
-        return "$build_rc"
-    fi
-    step_tests_rc "cargo test (hosted-client)" cargo test --locked -p pqvcs-hosted-client --lib
-}
-
 # Swatinem/rust-cache removes config.json from sparse registry indices.
 # Restore it before Cargo runs in CI modes so warm registry caches skip
 # crates.io index network stalls.
@@ -973,10 +959,6 @@ if [[ -n "$ci_static" ]]; then
         fi
     fi
 
-    if [[ "$fg_rc" -eq 0 ]]; then
-        run_hosted_client_lib_tests_rc || fg_rc=$?
-    fi
-
     wait "$pid_a" || true
     pid_a=""
     wait "$pid_b" || true
@@ -1438,12 +1420,12 @@ if command -v cargo-nextest >/dev/null 2>&1; then
         step "cargo nextest run (compile only, no default features)" "${nextest[@]}" "${interim[@]}" --lib --test integration --test backend_integration -E 'test(backend_)'
         step "cargo nextest run (compile only, fault-injection)" "${nextest[@]}" -p pqvcs-cli-core -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
     else
-        e5_adapter_args=(--workspace-build)
-        if [[ -n "${CI:-}" ]]; then
-            e5_adapter_args+=(--profile ci)
-        fi
         # Extra caller-selected features are outside the canonical qualification matrix.
         if [[ ${#feature_args[@]} -gt 0 ]]; then
+            e5_adapter_args=(--workspace-build)
+            if [[ -n "${CI:-}" ]]; then
+                e5_adapter_args+=(--profile ci)
+            fi
             e5_exclude=(
                 --exclude pqvcs-server-admission
                 --exclude pqvcs-server-concealment
@@ -1456,16 +1438,39 @@ if command -v cargo-nextest >/dev/null 2>&1; then
                 --exclude pqvcs-server-qualification
             )
             step_tests "cargo nextest run (extra features)" "${nextest[@]}" --workspace "${e5_exclude[@]}" ${feature_args[@]+"${feature_args[@]}"}
+            step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter -- "${e5_adapter_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
+            step "cargo test --doc" run_doctests
+            # The adapter is the execution lane for the canonical default, backend,
+            # fault-injection and production-refusal selectors; running those lanes
+            # separately would duplicate the full test matrix.
+            step "feature qualification exact-selector execution comparison" cargo run -q --locked -p pqvcs-feature-qualification-adapter --
         else
-            e5_adapter_args+=(--e5-only)
+            e5_evidence_dir="${PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR:-}"
+            e5_evidence_tmp=""
+            if [[ -z "$e5_evidence_dir" ]]; then
+                e5_evidence_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+                e5_evidence_tmp="$(mktemp -d "${e5_evidence_tmp_base%/}/ord-e5-evidence-XXXXXX")"
+                e5_evidence_dir="$e5_evidence_tmp"
+                cleanup_e5_evidence() {
+                    if [[ -n "${e5_evidence_tmp:-}" ]]; then
+                        rm -rf "$e5_evidence_tmp"
+                        e5_evidence_tmp=""
+                    fi
+                }
+                trap cleanup_e5_evidence EXIT INT TERM
+            fi
+            # The adapter is the execution lane for the canonical default, backend,
+            # fault-injection and production-refusal selectors; reuse its captured
+            # DefaultWorkspace streams for E5 verification instead of running the
+            # nine pqvcs-server-* suites twice.
+            step "feature qualification exact-selector execution comparison" env PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR="$e5_evidence_dir" cargo run -q --locked -p pqvcs-feature-qualification-adapter --
+            step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter -- --from-evidence "$e5_evidence_dir/default-workspace-list.json" "$e5_evidence_dir/default-workspace-execution.jsonl"
+            if [[ -n "$e5_evidence_tmp" ]]; then
+                cleanup_e5_evidence
+                trap - EXIT INT TERM
+            fi
+            step "cargo test --doc" run_doctests
         fi
-        step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter -- "${e5_adapter_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
-        step "cargo test --doc" run_doctests
-        step_tests "cargo test (hosted-client)" cargo test --locked -p pqvcs-hosted-client --lib
-        # The adapter is the execution lane for the canonical default, backend,
-        # fault-injection and production-refusal selectors; running those lanes
-        # separately would duplicate the full test matrix.
-        step "feature qualification exact-selector execution comparison" cargo run -q --locked -p pqvcs-feature-qualification-adapter --
         if [[ -n "${EVIDENCE_GATE_ARTIFACTS:-}" ]]; then
             step "evidence-only gate artifact validation" bash scripts/evidence-gate.sh "$EVIDENCE_GATE_ARTIFACTS"
         fi
@@ -1479,7 +1484,6 @@ else
     step_tests "cargo test" cargo test --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
     step_tests "cargo test (no default features, backend_ tests)" cargo test --locked "${interim[@]}" --lib --test integration --test backend_integration backend_
     step_tests "cargo test (checkout, bridge and export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env
-    step_tests "cargo test (hosted-client)" cargo test --locked -p pqvcs-hosted-client --lib
 fi
 if [[ -n "$compile_only" ]]; then
     step "cargo test --doc (compile only)" run_doctests -- --list

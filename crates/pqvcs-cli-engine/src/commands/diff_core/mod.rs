@@ -20,10 +20,10 @@ use crate::wc::state::Entry;
 
 pub use self::plan::{plan_tree_diffs, PlannedDiffEntry};
 pub use self::render::{
-    collect_matching_paths, diff_files_json, diff_summary_json, render_patches,
-    render_patches_styled, render_patches_styled_with_options, render_stat_entries,
-    render_stat_entries_styled, render_stat_summary, render_stat_summary_styled,
-    resolve_changed_filter,
+    collect_matching_paths, diff_files_json, diff_summary_json, render_name_only,
+    render_name_status_styled, render_patches, render_patches_styled,
+    render_patches_styled_with_options, render_stat_entries, render_stat_entries_styled,
+    render_stat_summary, render_stat_summary_styled, resolve_changed_filter,
 };
 
 /// Maximum blob size considered for fuzzy rename/copy similarity scoring.

@@ -7,11 +7,12 @@ pub use pqvcs_cli_engine::commands::{
 };
 pub use pqvcs_cli_hosted::hosted;
 pub use pqvcs_cli_inspect::commands::{
-    bugreport, config, diff, evolog, file, gc, git, key, log, op, provenance, range_diff, show,
-    status, tag, verify, version, who,
+    bugreport, config, diff, doctor, evolog, file, gc, git, key, log, op, orphan, provenance,
+    range_diff, show, status, tag, verify, version, who,
 };
 pub use pqvcs_cli_mutate::commands::{
-    abandon, apply, describe, duplicate, init, merge, rebase, redo, resolve, restore, split, squash,
+    abandon, apply, describe, duplicate, init, merge, rebase, redo, resolve, restore, shelve,
+    split, squash,
 };
 pub use pqvcs_cli_proof::commands::{proof_create, proof_protect, proof_show, proof_verify};
 pub use pqvcs_cli_rehearse::commands::rehearse;
