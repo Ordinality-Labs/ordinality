@@ -2,14 +2,15 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Linux and macOS counterpart of scripts/check.ps1; keep the two
 # in step. Usage (from anywhere):
-#   scripts/check.sh [--compile-only] [features]
-#   scripts/check.sh --worker <nextest args...>
+#   scripts/check.sh [--with-debuginfo] [--compile-only] [features]
+#   scripts/check.sh [--with-debuginfo] --worker <nextest args...>
 #   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-static [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|E5> [--archive-file <path>] [--evidence-dir <dir>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-shard <1-4> [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
+#   --with-debuginfo opt back into line-tables-only debuginfo (overrides default debug=0)
 #   --worker         local static checks plus targeted tests, not full CI
 #   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, optional precomputed firewall graph at --firewall-graph-json, run doctests, and build the qualification and E5 adapters
 #   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
@@ -33,6 +34,7 @@ resolve_path() {
 }
 
 compile_only=
+with_debuginfo=
 worker_tests=()
 ci_build=
 ci_static=
@@ -45,6 +47,11 @@ evidence_dir=
 active_units_file=
 active_units_file_set=0
 positional=()
+
+while [[ "${1:-}" = --with-debuginfo ]]; do
+    with_debuginfo=1
+    shift
+done
 
 if [[ "${1:-}" = --worker ]]; then
     shift
@@ -60,6 +67,10 @@ else
             --worker)
                 echo "--worker cannot be combined with other mode flags." >&2
                 exit 2
+                ;;
+            --with-debuginfo)
+                with_debuginfo=1
+                shift
                 ;;
             --compile-only)
                 compile_only=1
@@ -283,6 +294,18 @@ fi
 
 # shellcheck source=scripts/cargo-env.sh
 . "./scripts/cargo-env.sh"
+
+if [[ -n "$with_debuginfo" ]]; then
+    export CARGO_PROFILE_DEV_DEBUG="line-tables-only"
+    export CARGO_PROFILE_TEST_DEBUG="line-tables-only"
+else
+    if [[ -z "${CARGO_PROFILE_DEV_DEBUG:-}" ]]; then
+        export CARGO_PROFILE_DEV_DEBUG=0
+    fi
+    if [[ -z "${CARGO_PROFILE_TEST_DEBUG:-}" ]]; then
+        export CARGO_PROFILE_TEST_DEBUG=0
+    fi
+fi
 
 if [[ -n "${CI:-}" ]]; then
     nextest+=(--profile ci)
