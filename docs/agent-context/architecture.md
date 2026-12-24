@@ -11,7 +11,8 @@
 - `crates/pqvcs-cli-git/` - colocated Git bridge, hooks, and `BridgeContext`.
 - `crates/pqvcs-cli/` - `ord` binary, CLI command orchestration, proof/rehearse orchestration, compatibility re-exports, and integration tests.
 - `crates/pqvcs-hosted-client/` - standalone hosted mTLS client transport (`pqvcs-hosted-net` + `pqvcs-wire`) kept out of `pqvcs-cli`.
-- `crates/pqvcs-wire/` - sans-I/O portable wire, policy, enrollment, and proof-carrying change codecs and verifiers.
+- `crates/pqvcs-wire/` - sans-I/O portable wire, policy, and enrollment codecs.
+- `crates/pqvcs-wire-proofs/` - sans-I/O portable proof-carrying change, protected proof, offline bundle, and witness intake reconciliation codecs and verifiers.
 - `crates/pqvcs-wire-test-support/` - dev-only independent byte encoders for `pqvcs-wire` and `pqvcs-server-*` tests.
 - `crates/pqvcs-server-admission/` - sans-I/O server admission, object transfer, status routing, fault runners, and release closure.
 - `crates/pqvcs-server-concealment/` - sans-I/O server concealment ACL and borrow-checked `ScopePermit`.

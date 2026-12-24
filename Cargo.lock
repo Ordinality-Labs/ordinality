@@ -779,6 +779,7 @@ dependencies = [
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-wire",
+ "pqvcs-wire-proofs",
  "proptest",
  "rustix",
  "thiserror",
@@ -794,7 +795,7 @@ dependencies = [
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
- "pqvcs-wire",
+ "pqvcs-wire-proofs",
  "rustix",
  "thiserror",
  "unicode-normalization",
@@ -1070,6 +1071,7 @@ dependencies = [
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-wire",
+ "pqvcs-wire-proofs",
  "pqvcs-wire-test-support",
  "zeroize",
 ]
@@ -1083,6 +1085,7 @@ dependencies = [
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-wire",
+ "pqvcs-wire-proofs",
  "pqvcs-wire-test-support",
 ]
 
@@ -1097,6 +1100,7 @@ dependencies = [
  "pqvcs-server-ops",
  "pqvcs-server-qualification",
  "pqvcs-wire",
+ "pqvcs-wire-proofs",
  "pqvcs-wire-test-support",
  "serde_json",
 ]
@@ -1179,6 +1183,17 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "pqvcs-server-error",
+ "pqvcs-wire-test-support",
+ "serde_json",
+]
+
+[[package]]
+name = "pqvcs-wire-proofs"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-server-error",
+ "pqvcs-wire",
  "pqvcs-wire-test-support",
  "serde_json",
 ]

@@ -342,7 +342,7 @@ enum SourceLookup<'a> {
     Slice(&'a [SourceFile]),
 }
 
-const PRODUCTION_SCAN_TARGETS: [&str; 22] = [
+const PRODUCTION_SCAN_TARGETS: [&str; 23] = [
     "pqvcs-kernel",
     "pqvcs-keystore",
     "pqvcs-sign",
@@ -365,6 +365,7 @@ const PRODUCTION_SCAN_TARGETS: [&str; 22] = [
     "pqvcs-client",
     "pqvcs-witness",
     "pqvcs-wire",
+    "pqvcs-wire-proofs",
 ];
 
 type PreloadedCrateSources =
@@ -1414,6 +1415,7 @@ fn check_server_core(
         "pqvcs-server-proofs",
         "pqvcs-server-qualification",
         "pqvcs-wire",
+        "pqvcs-wire-proofs",
     ] {
         let Some(core) = workspace_package(metadata, crate_name) else {
             continue;
