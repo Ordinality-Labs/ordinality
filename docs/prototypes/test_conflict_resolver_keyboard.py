@@ -94,6 +94,243 @@ def _audit_page_keyboard(page, rel_path: str) -> dict[str, object]:
     }
 
 
+def _assert_active_focus_ring(page, expected_id: str, context: str) -> None:
+    """Assert document.activeElement matches expected_id with a visible focus ring."""
+    info = page.evaluate(
+        """() => {
+            const el = document.activeElement;
+            if (!el) return null;
+            const style = window.getComputedStyle(el);
+            const hasOutline = style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0;
+            const hasBoxShadow = style.boxShadow && style.boxShadow !== 'none';
+            return {
+                tag: el.tagName,
+                id: el.id || null,
+                outlineStyle: style.outlineStyle,
+                outlineWidth: style.outlineWidth,
+                outlineColor: style.outlineColor,
+                hasIndicator: hasOutline || hasBoxShadow,
+            };
+        }"""
+    )
+    assert info is not None and info["id"] == expected_id, (
+        f"{context}: expected activeElement #{expected_id}, got {info}"
+    )
+    assert info["tag"] != "BODY", f"{context}: focus dropped to BODY ({info})"
+    assert info["hasIndicator"], f"{context}: expected visible focus ring on #{expected_id}, got {info}"
+
+
+def _assert_scroll_clearance(page, selector: str, viewport_label: str) -> None:
+    """Scroll focus to every element matching selector while #cli-drawer is open and verify it is uncovered."""
+    locator = page.locator(selector)
+    count = locator.count()
+    assert count >= 1, f"{viewport_label}: missing {selector}"
+    for idx in range(count):
+        locator.nth(idx).focus()
+        # Ensure keyboard scroll-into-view honors scroll-padding-top and scroll-padding-bottom
+        page.evaluate(
+            """({ sel, index }) => {
+                const el = document.querySelectorAll(sel)[index];
+                if (el) {
+                    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                }
+            }""",
+            {"sel": selector, "index": idx},
+        )
+        geom = page.evaluate(
+            """({ sel, index }) => {
+                const el = document.querySelectorAll(sel)[index];
+                const drawer = document.getElementById('cli-drawer');
+                const topbar = document.querySelector('.topbar');
+                const r = el.getBoundingClientRect();
+                const d = drawer.getBoundingClientRect();
+                const t = topbar.getBoundingClientRect();
+                const overlapDrawer = Math.max(0, Math.min(r.bottom, d.bottom) - Math.max(r.top, d.top));
+                const overlapTopbar = Math.max(0, Math.min(r.bottom, t.bottom) - Math.max(r.top, t.top));
+                return {
+                    elTop: r.top,
+                    elBottom: r.bottom,
+                    elHeight: r.height,
+                    drawerTop: d.top,
+                    topbarBottom: t.bottom,
+                    overlapDrawer,
+                    overlapTopbar,
+                    scrollPaddingTop: window.getComputedStyle(document.documentElement).scrollPaddingTop,
+                    scrollPaddingBottom: window.getComputedStyle(document.documentElement).scrollPaddingBottom,
+                };
+            }""",
+            {"sel": selector, "index": idx},
+        )
+        assert geom["overlapDrawer"] <= 0.5, (
+            f"{viewport_label}: {selector}[{idx}] is obscured by #cli-drawer: {geom}"
+        )
+        assert geom["overlapTopbar"] <= 0.5, (
+            f"{viewport_label}: {selector}[{idx}] is obscured by .topbar: {geom}"
+        )
+
+
+def _verify_overlay_focus_and_clearance(browser, port: int, screenshots_dir: Path | None) -> None:
+    """Verify overlay ARIA, DOM order, focus management, Escape dismissal, and scroll clearance."""
+    # Check at both 1280x720 and 1280x500 viewports
+    for width, height in ((1280, 720), (1280, 500)):
+        label = f"{width}x{height}"
+        page = browser.new_page(viewport={"width": width, "height": height})
+        page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
+
+        # 1. ARIA wiring and DOM order
+        assert page.locator("#toggle-cli-btn").get_attribute("aria-controls") == "cli-drawer"
+        assert page.locator("#toggle-settings-btn").get_attribute("aria-controls") == "settings-popover"
+        assert page.locator("#cli-log-entries").get_attribute("tabindex") == "0"
+
+        dom_order = page.evaluate(
+            """() => {
+                const header = document.querySelector('header.topbar');
+                const drawer = document.getElementById('cli-drawer');
+                const main = document.querySelector('main');
+                return {
+                    drawerImmediatelyAfterHeader: header && header.nextElementSibling === drawer,
+                    drawerBeforeMain: Boolean(
+                        drawer && main && (drawer.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING)
+                    ),
+                    scrollPaddingTop: window.getComputedStyle(document.documentElement).scrollPaddingTop,
+                };
+            }"""
+        )
+        assert dom_order["drawerImmediatelyAfterHeader"], (
+            f"{label}: expected #cli-drawer immediately after </header>, got {dom_order}"
+        )
+        assert dom_order["drawerBeforeMain"], (
+            f"{label}: expected #cli-drawer before <main>, got {dom_order}"
+        )
+        assert dom_order["scrollPaddingTop"] == "56px", (
+            f"{label}: expected html scroll-padding-top 56px, got {dom_order}"
+        )
+
+        # 2. Opening #cli-drawer via keyboard moves focus to #close-cli-btn with visible ring
+        page.locator("#toggle-cli-btn").focus()
+        page.keyboard.press("Enter")
+        assert page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+        assert page.locator("#toggle-cli-btn").get_attribute("aria-expanded") == "true"
+        assert page.evaluate("document.documentElement.classList.contains('cli-drawer-open')")
+        _assert_active_focus_ring(page, "close-cli-btn", f"{label} open cli-drawer")
+
+        # Tab from #close-cli-btn reaches keyboard-scrollable #cli-log-entries
+        page.keyboard.press("Tab")
+        _assert_active_focus_ring(page, "cli-log-entries", f"{label} tab into cli-log-entries")
+
+        # Verify #toggle-settings-btn -> Tab reaches #close-cli-btn in 1 Tab stop (adjacent DOM order)
+        page.locator("#toggle-settings-btn").focus()
+        page.keyboard.press("Tab")
+        _assert_active_focus_ring(page, "close-cli-btn", f"{label} 1-Tab from header to cli-drawer")
+
+        # 3. Verify bottom controls stay uncovered while #cli-drawer is open
+        _assert_scroll_clearance(page, "#mark-resolved-save-btn", label)
+        if width == 1280 and height == 720 and screenshots_dir is not None:
+            screenshots_dir.mkdir(parents=True, exist_ok=True)
+            page.screenshot(
+                path=str(screenshots_dir / "cli-drawer-save-btn-clearance-1280x720.png"),
+                full_page=False,
+            )
+        _assert_scroll_clearance(page, ".hunk-card-editor", label)
+        if width == 1280 and height == 500 and screenshots_dir is not None:
+            screenshots_dir.mkdir(parents=True, exist_ok=True)
+            page.screenshot(
+                path=str(screenshots_dir / "cli-drawer-editor-clearance-1280x500.png"),
+                full_page=False,
+            )
+
+        # 4. Escape when focus is in <main> closes #cli-drawer WITHOUT moving focus (SC 2.4.11 Note 2)
+        page.locator("#mark-resolved-save-btn").focus()
+        page.keyboard.press("Escape")
+        assert not page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+        assert not page.evaluate("document.documentElement.classList.contains('cli-drawer-open')")
+        assert page.locator("#toggle-cli-btn").get_attribute("aria-expanded") == "false"
+        _assert_active_focus_ring(
+            page, "mark-resolved-save-btn", f"{label} Escape from <main> preserves focus"
+        )
+
+        # 5. Re-open #cli-drawer and close via #close-cli-btn -> restores focus to #toggle-cli-btn
+        page.locator("#toggle-cli-btn").focus()
+        page.keyboard.press("Enter")
+        _assert_active_focus_ring(page, "close-cli-btn", f"{label} reopen cli-drawer")
+        page.keyboard.press("Enter")
+        assert not page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+        assert not page.evaluate("document.documentElement.classList.contains('cli-drawer-open')")
+        _assert_active_focus_ring(page, "toggle-cli-btn", f"{label} close-cli-btn restores focus")
+
+        # 6. Re-open #cli-drawer and press Escape while focus is inside -> restores focus to #toggle-cli-btn
+        page.keyboard.press("Enter")
+        _assert_active_focus_ring(page, "close-cli-btn", f"{label} reopen cli-drawer for Escape")
+        page.keyboard.press("Escape")
+        assert not page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+        _assert_active_focus_ring(page, "toggle-cli-btn", f"{label} Escape inside cli-drawer restores focus")
+
+        # 7. Settings popover open -> focuses #reset-fixtures-btn; close via #close-settings-btn -> restores focus
+        page.locator("#toggle-settings-btn").focus()
+        page.keyboard.press("Enter")
+        assert page.locator("#settings-popover").evaluate("el => el.classList.contains('is-open')")
+        assert page.locator("#toggle-settings-btn").get_attribute("aria-expanded") == "true"
+        _assert_active_focus_ring(page, "reset-fixtures-btn", f"{label} open settings-popover")
+        if width == 1280 and height == 720 and screenshots_dir is not None:
+            page.screenshot(
+                path=str(screenshots_dir / "settings-popover-focus-1280x720.png"),
+                full_page=False,
+            )
+        page.keyboard.press("Tab")
+        _assert_active_focus_ring(page, "close-settings-btn", f"{label} tab to close-settings-btn")
+        page.keyboard.press("Enter")
+        assert not page.locator("#settings-popover").evaluate("el => el.classList.contains('is-open')")
+        assert page.locator("#toggle-settings-btn").get_attribute("aria-expanded") == "false"
+        _assert_active_focus_ring(page, "toggle-settings-btn", f"{label} close-settings-btn restores focus")
+
+        # 8. Reset Fixtures re-renders and restores focus to #toggle-settings-btn (not BODY)
+        page.keyboard.press("Enter")
+        _assert_active_focus_ring(page, "reset-fixtures-btn", f"{label} reopen settings for reset")
+        page.keyboard.press("Enter")
+        assert not page.locator("#settings-popover").evaluate("el => el.classList.contains('is-open')")
+        assert page.locator("#toggle-settings-btn").get_attribute("aria-expanded") == "false"
+        _assert_active_focus_ring(page, "toggle-settings-btn", f"{label} reset-fixtures-btn restores focus")
+
+        # 9. Stacked overlays: open both #cli-drawer and #settings-popover;
+        #    1st Escape closes #settings-popover only, 2nd Escape closes #cli-drawer
+        page.locator("#toggle-cli-btn").focus()
+        page.keyboard.press("Enter")
+        page.locator("#toggle-settings-btn").focus()
+        page.keyboard.press("Enter")
+        assert page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+        assert page.locator("#settings-popover").evaluate("el => el.classList.contains('is-open')")
+        _assert_active_focus_ring(page, "reset-fixtures-btn", f"{label} stacked overlays open")
+
+        page.keyboard.press("Escape")
+        assert not page.locator("#settings-popover").evaluate("el => el.classList.contains('is-open')")
+        assert page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+        _assert_active_focus_ring(page, "toggle-settings-btn", f"{label} 1st Escape closes settings-popover")
+
+        page.keyboard.press("Escape")
+        assert not page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+        assert not page.evaluate("document.documentElement.classList.contains('cli-drawer-open')")
+        _assert_active_focus_ring(
+            page, "toggle-settings-btn", f"{label} 2nd Escape closes cli-drawer without moving external focus"
+        )
+
+        page.close()
+
+    # 10. Responsive breakpoint <= 960px resets html scroll-padding-top to 0px where .topbar is static
+    narrow_page = browser.new_page(viewport={"width": 800, "height": 600})
+    narrow_page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
+    narrow_styles = narrow_page.evaluate(
+        """() => ({
+            scrollPaddingTop: window.getComputedStyle(document.documentElement).scrollPaddingTop,
+            topbarPosition: window.getComputedStyle(document.querySelector('.topbar')).position,
+        })"""
+    )
+    assert narrow_styles["topbarPosition"] == "static", f"Expected static .topbar at 800px, got {narrow_styles}"
+    assert narrow_styles["scrollPaddingTop"] in ("0px", "auto"), (
+        f"Expected scroll-padding-top 0px at 800px, got {narrow_styles}"
+    )
+    narrow_page.close()
+
+
 def run_verification(screenshots_dir: Path | None) -> None:
     handler = partial(QuietHandler, directory=str(ROOT))
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -235,7 +472,10 @@ def run_verification(screenshots_dir: Path | None) -> None:
                         timeout=3000,
                     )
 
-            # 2. Run keyboard audit across all 5 prototype pages (100% pass rate)
+            # 2. Verify overlay focus management, Escape dismissal, and scroll clearance
+            _verify_overlay_focus_and_clearance(browser, port, screenshots_dir)
+
+            # 3. Run keyboard audit across all 5 prototype pages (100% pass rate)
             audit_results = []
             for rel_path in PROTOTYPE_PAGES:
                 audit_page = browser.new_page(viewport={"width": 1280, "height": 800})
