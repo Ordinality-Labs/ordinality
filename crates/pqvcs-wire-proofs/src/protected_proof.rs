@@ -16,20 +16,20 @@ use aws_lc_rs::signature::{
     ParsedPublicKey, UnparsedPublicKey, ECDSA_P384_SHA384_ASN1, ED25519, ML_DSA_87,
 };
 
-use crate::config::{Profile, ProfileSet};
-use crate::hosted_witness::{HostedWitnessReceipt, HostedWitnessRequest};
-use crate::rec_codec::{
+use pqvcs_wire::config::{Profile, ProfileSet};
+use pqvcs_wire::hosted_witness::{HostedWitnessReceipt, HostedWitnessRequest};
+use pqvcs_wire::rec_codec::{
     put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind, SignedHeader, TypedId,
     MAX_RECORD_BYTES,
 };
-use crate::roster_transition::{
+use pqvcs_wire::roster_transition::{
     PolicyCommitFacts, PriorAuthorityFacts, RosterEpochScope, RosterPolicyPin, RosterScopePins,
     RosterTransition, RosterTransitionCut, RosterTransitionVerifier, VerifiedRosterEpoch,
     GENESIS_TRANSITION_ID,
 };
-use crate::sha384;
-use crate::signer_roster::{Roster, MAX_NOTE_KEY_BYTES};
-use crate::wire::{ALG_COMPOSITE_INTERIM, ALG_COMPOSITE_RFC, ALG_STRICT};
+use pqvcs_wire::sha384;
+use pqvcs_wire::signer_roster::{Roster, MAX_NOTE_KEY_BYTES};
+use pqvcs_wire::wire::{ALG_COMPOSITE_INTERIM, ALG_COMPOSITE_RFC, ALG_STRICT};
 
 /// Exact candidate descriptor tag, including its terminal NUL.
 pub const WITNESS_EVIDENCE_TAG: &[u8] = b"pqvcs/witnessevidence/v1\0";

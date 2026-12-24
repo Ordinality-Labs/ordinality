@@ -33,10 +33,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
-use crate::merge::{MERGE_ENGINE_ID, MERGE_ENGINE_VERSION};
-use crate::path::valid_wire_path;
+use pqvcs_wire::digest::domain_separated_sha384;
+use pqvcs_wire::merge::{MERGE_ENGINE_ID, MERGE_ENGINE_VERSION};
+use pqvcs_wire::path::valid_wire_path;
+use pqvcs_wire::rec_codec::{put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind};
+
 use crate::proof_composition::ProofDependency;
-use crate::rec_codec::{put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind};
 use crate::witness_intake_reconciliation::ProtectedWriteEvaluation;
 
 pub use crate::change_proof_verify::{
@@ -44,6 +46,7 @@ pub use crate::change_proof_verify::{
     DefaultProofSignatureVerifier, ProofSignatureVerifier, ProofTrustAnchors,
     SignatureVerificationRefusal, TrustedProofKey,
 };
+pub use pqvcs_wire::digest::{canonical_policy_digest, sha384, Digest384};
 
 /// Canonical v1 schema identifier, without the terminating NUL.
 pub const CHANGE_PROOF_SCHEMA: &[u8] = b"pqvcs/change-proof/v1";
@@ -587,23 +590,10 @@ impl DigestDomain {
     }
 }
 
-/// SHA-384 digest bytes used throughout the envelope.
-pub type Digest384 = [u8; 48];
-
 /// Computes a domain-separated SHA-384 evidence digest.
 pub fn domain_digest(domain: DigestDomain, preimage: &[u8]) -> Digest384 {
-    let mut input = Vec::with_capacity(
-        domain
-            .separation_prefix()
-            .len()
-            .saturating_add(preimage.len()),
-    );
-    input.extend_from_slice(domain.separation_prefix());
-    input.extend_from_slice(preimage);
-    sha384(&input)
+    domain_separated_sha384(domain.separation_prefix(), preimage)
 }
-
-pub use crate::sha384;
 
 /// The nine digest values projected by the result record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1428,11 +1418,6 @@ pub fn proposal_digest(record: &ProofRecord) -> Result<Digest384, PccRefusal> {
     validate_record(record, ProofVersion::V1)?;
     let preimage = digest_preimage(record, P_DIGEST)?;
     Ok(domain_digest(DigestDomain::Proposal, &preimage))
-}
-
-/// Computes the canonical domain-separated digest of exact canonical policy bytes.
-pub fn canonical_policy_digest(policy_bytes: &[u8]) -> Digest384 {
-    domain_digest(DigestDomain::Policy, policy_bytes)
 }
 
 /// Logical policy-record fields in the canonical M5-1.2 schema.
@@ -2996,10 +2981,10 @@ fn capsule_section_dependencies(
     else {
         return;
     };
-    let Ok(capsule) = crate::capsule::decode(bytes) else {
+    let Ok(capsule) = pqvcs_wire::capsule::decode(bytes) else {
         return;
     };
-    for section in 1..=crate::capsule::SECTION_COUNT {
+    for section in 1..=pqvcs_wire::capsule::SECTION_COUNT {
         let Ok(kind) = u64::try_from(section) else {
             continue;
         };
@@ -3140,7 +3125,7 @@ fn collect_object_closure_roots(
         .record(RecordKind::Capsule)
         .and_then(|record| record.bytes(C_BYTES))
     {
-        if let Ok(capsule) = crate::capsule::decode(capsule_bytes) {
+        if let Ok(capsule) = pqvcs_wire::capsule::decode(capsule_bytes) {
             for (algorithm, digest) in &capsule.manifest.objects {
                 if algorithm != b"sha384" {
                     if reject_non_sha384_capsule_objects {
@@ -3390,12 +3375,13 @@ fn check_protected_v2_evidence(
             MissingDependency::WitnessEvidence,
         ])));
     };
-    let now = crate::time::TimeIntervalMs::new(evaluation_time, evaluation_time).map_err(|_| {
-        refusal(
-            RefusalCode::PccWitnessMismatch,
-            "publication.witnessIntakeReconciliation",
-        )
-    })?;
+    let now =
+        pqvcs_wire::time::TimeIntervalMs::new(evaluation_time, evaluation_time).map_err(|_| {
+            refusal(
+                RefusalCode::PccWitnessMismatch,
+                "publication.witnessIntakeReconciliation",
+            )
+        })?;
     let evaluation = crate::witness_intake_reconciliation::evaluate_canonical_state_bytes(
         reconciliation,
         now,
@@ -3978,7 +3964,7 @@ pub fn evaluate_inner_impl_with_witness(
     // tree with the subject pin.  A decode error is reported only at the
     // capsule stage, preserving the required first-failure order.
     let capsule_bytes = bytes_field(envelope, RecordKind::Capsule, C_BYTES, "capsule.bytes")?;
-    let decoded_capsule = crate::capsule::decode(capsule_bytes).ok();
+    let decoded_capsule = pqvcs_wire::capsule::decode(capsule_bytes).ok();
 
     if bytes_field(
         envelope,
@@ -4263,7 +4249,7 @@ pub fn evaluate_inner_impl_with_witness(
     check_protected_v2_evidence(envelope, evaluation_time, evidence_objects, witness)?;
 
     if uint_field(envelope, RecordKind::Capsule, C_KIND, "capsule.kind")?
-        != crate::capsule::KIND_PROVENANCE_RECEIPT
+        != pqvcs_wire::capsule::KIND_PROVENANCE_RECEIPT
         || bytes_field(
             envelope,
             RecordKind::Capsule,

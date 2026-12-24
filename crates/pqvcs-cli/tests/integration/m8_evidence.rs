@@ -13,25 +13,25 @@ use std::sync::OnceLock;
 
 use aws_lc_rs::digest;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _, PqdsaKeyPair, ML_DSA_87_SIGNING};
-use pqvcs_wire::change_proof::{
-    self, canonical_digest_preimage, canonical_policy_digest, domain_digest,
-    projected_envelope_digest, DigestDomain, PccValue, ProofEnvelope, ProofVersion, RecordKind,
-};
 use pqvcs_wire::config::{Profile, ProfileSet};
 use pqvcs_wire::hosted_witness::{
     HostedWitnessReceipt, HostedWitnessRequest, WitnessPolicyPin, WitnessPublicationPin,
     WitnessRosterPin,
-};
-use pqvcs_wire::protected_proof::{
-    parse_publication_note, EvidenceEntry, EvidenceKind, PinnedNoteKey, PinnedSigningKey,
-    WitnessEvidenceDescriptor, WitnessTrustAnchors, STRICT_WITNESS_TAG, WITNESS_EVIDENCE_TAG,
 };
 use pqvcs_wire::rec_codec::{put_b, put_n, put_u64, Ctx, HashAlg, SignedHeader, TypedId};
 use pqvcs_wire::roster_transition::{RosterTransition, GENESIS_TRANSITION_ID};
 use pqvcs_wire::sha384;
 use pqvcs_wire::signer_roster::{Operator, Roster};
 use pqvcs_wire::wire::ALG_STRICT;
-use pqvcs_wire::witness_intake_reconciliation::TAG as RECONCILIATION_TAG;
+use pqvcs_wire_proofs::change_proof::{
+    self, canonical_digest_preimage, canonical_policy_digest, domain_digest,
+    projected_envelope_digest, DigestDomain, PccValue, ProofEnvelope, ProofVersion, RecordKind,
+};
+use pqvcs_wire_proofs::protected_proof::{
+    parse_publication_note, EvidenceEntry, EvidenceKind, PinnedNoteKey, PinnedSigningKey,
+    WitnessEvidenceDescriptor, WitnessTrustAnchors, STRICT_WITNESS_TAG, WITNESS_EVIDENCE_TAG,
+};
+use pqvcs_wire_proofs::witness_intake_reconciliation::TAG as RECONCILIATION_TAG;
 
 const POLICY_RELEASE_TAG: &[u8] = b"pqvcs/hosted-policy-release/v2\0";
 const ML_DSA_87_SIGNATURE_LEN: usize = 4_627;
