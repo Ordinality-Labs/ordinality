@@ -64,6 +64,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "status",
     "diff",
     "show",
+    "range-diff",
     "save",
     "rebase",
     "merge",
@@ -91,6 +92,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "tag",
     "key",
     "rehearse",
+    "bugreport",
     "help",
 ];
 
