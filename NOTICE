@@ -23,10 +23,10 @@ The dependency walk starts at every workspace binary target:
     pqvcs-feature-qualification-adapter::pqvcs-feature-qualification-adapter
     pqvcs-hosted-service::backup_custody
     pqvcs-hosted-service::pqvcs-hosted-service
-    pqvcs-hosted-service::pqvcs-m8-production-adapter
-    pqvcs-hosted-service::pqvcs-m8-production-service
     pqvcs-hosted-service::telemetry_server
     pqvcs-hosted-service::witness_operator
+    pqvcs-m8-production-adapter::pqvcs-m8-production-adapter
+    pqvcs-m8-production-service::pqvcs-m8-production-service
     pqvcs-server-sim::real_os_fault_helper
     pqvcs-server-sim::real_process_matrix_helper
     pqvcs-sign::pqvcs-sign

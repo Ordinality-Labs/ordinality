@@ -45,7 +45,7 @@ pub struct DuplicateArgs {
     )]
     pub destination: Vec<String>,
     /// Allow duplicate during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what duplicate would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
@@ -157,6 +157,7 @@ fn duplicate_dry_run(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliEr
             state.overlay,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
+            ctx.presentation().style(),
         )?);
         write_stdout(&out)
     })

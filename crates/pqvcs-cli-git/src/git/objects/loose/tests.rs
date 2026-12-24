@@ -344,7 +344,7 @@ fn bounded_parallel_executes_all_items_and_propagates_errors() {
 
     let err = run_bounded_parallel(&items, |&value| {
         if value == 5 {
-            Err(io_error(Path::new("."), io::Error::other("injected")))
+            Err(CliError::io(Path::new("."), io::Error::other("injected")))
         } else {
             Ok(())
         }

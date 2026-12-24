@@ -106,11 +106,13 @@ impl LooseWriter {
         let dir_existed = if state.known_dirs.contains(&dir) {
             true
         } else {
-            let existed = dir.try_exists().map_err(|source| io_error(&dir, source))?;
+            let existed = dir
+                .try_exists()
+                .map_err(|source| CliError::io(&dir, source))?;
             if !existed {
                 record_missing_parents(&dir, &mut state.created_parents)
-                    .map_err(|source| io_error(&dir, source))?;
-                fs::create_dir_all(&dir).map_err(|source| io_error(&dir, source))?;
+                    .map_err(|source| CliError::io(&dir, source))?;
+                fs::create_dir_all(&dir).map_err(|source| CliError::io(&dir, source))?;
             }
             state.known_dirs.insert(dir.clone());
             existed
@@ -119,7 +121,7 @@ impl LooseWriter {
         if dir_existed
             && target
                 .try_exists()
-                .map_err(|source| io_error(&target, source))?
+                .map_err(|source| CliError::io(&target, source))?
         {
             // The bytes were made durable by whoever published this object;
             // what this writer must still confirm before depending on it is
@@ -133,7 +135,7 @@ impl LooseWriter {
         if let Err(source) = write_zlib(&mut file, header.as_bytes(), body) {
             drop(file);
             let _ = fs::remove_file(&temp);
-            return Err(io_error(&temp, source));
+            return Err(CliError::io(&temp, source));
         }
 
         #[cfg(target_os = "linux")]
@@ -208,7 +210,7 @@ impl LooseWriter {
         let Some(entry) = entry else {
             return Ok(None);
         };
-        let file = File::open(&entry.path).map_err(|source| io_error(&entry.path, source))?;
+        let file = File::open(&entry.path).map_err(|source| CliError::io(&entry.path, source))?;
         let (kind, body) = read_loose_zlib(file)?;
         if kind != entry.ty {
             return Err(CliError::GitData("staged Git object type mismatch"));
@@ -231,7 +233,7 @@ impl LooseWriter {
         if state.staged.is_empty() {
             if state.needs_post_publish_syncfs {
                 let objects_dir = File::open(&self.objects_dir)
-                    .map_err(|source| io_error(&self.objects_dir, source))?;
+                    .map_err(|source| CliError::io(&self.objects_dir, source))?;
                 match syncfs_dir(&objects_dir) {
                     Ok(()) => {
                         state.needs_post_publish_syncfs = false;
@@ -243,7 +245,7 @@ impl LooseWriter {
                         state.needs_post_publish_syncfs = false;
                         return flush_pending_dirs(&mut state);
                     }
-                    Err(source) => return Err(io_error(&self.objects_dir, source)),
+                    Err(source) => return Err(CliError::io(&self.objects_dir, source)),
                 }
             }
             return flush_pending_dirs(&mut state);
@@ -261,7 +263,7 @@ impl LooseWriter {
             publish_staged(&mut state, false)?;
             if state.needs_post_publish_syncfs {
                 let objects_dir = File::open(&self.objects_dir)
-                    .map_err(|source| io_error(&self.objects_dir, source))?;
+                    .map_err(|source| CliError::io(&self.objects_dir, source))?;
                 match syncfs_dir(&objects_dir) {
                     Ok(()) => {
                         state.needs_post_publish_syncfs = false;
@@ -273,7 +275,7 @@ impl LooseWriter {
                         state.needs_post_publish_syncfs = false;
                         return flush_pending_dirs(&mut state);
                     }
-                    Err(source) => return Err(io_error(&self.objects_dir, source)),
+                    Err(source) => return Err(CliError::io(&self.objects_dir, source)),
                 }
             }
             return flush_pending_dirs(&mut state);
@@ -284,8 +286,8 @@ impl LooseWriter {
         for item in &mut state.staged {
             item.file = None;
         }
-        let objects_dir =
-            File::open(&self.objects_dir).map_err(|source| io_error(&self.objects_dir, source))?;
+        let objects_dir = File::open(&self.objects_dir)
+            .map_err(|source| CliError::io(&self.objects_dir, source))?;
 
         // Phase 1: make all staged file payloads durable before publication.
         match syncfs_dir(&objects_dir) {
@@ -296,7 +298,7 @@ impl LooseWriter {
                 state.needs_post_publish_syncfs = false;
                 return flush_pending_dirs(&mut state);
             }
-            Err(source) => return Err(io_error(&self.objects_dir, source)),
+            Err(source) => return Err(CliError::io(&self.objects_dir, source)),
         }
 
         // Phase 2: publish all staged files with no-replace hard_link, remove
@@ -314,7 +316,7 @@ impl LooseWriter {
                 state.needs_post_publish_syncfs = false;
                 flush_pending_dirs(&mut state)
             }
-            Err(source) => Err(io_error(&self.objects_dir, source)),
+            Err(source) => Err(CliError::io(&self.objects_dir, source)),
         }
     }
 
@@ -344,16 +346,9 @@ impl Drop for LooseWriter {
     }
 }
 
-fn io_error(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
 fn create_temp(dir: &Path) -> Result<(PathBuf, File), CliError> {
     temp_name::create_temp_file(dir, |suffix| format!("tmp_obj_{suffix}"))
-        .map_err(|(path, source)| io_error(&path, source))
+        .map_err(|(path, source)| CliError::io(path, source))
 }
 
 fn write_zlib(file: &mut File, header: &[u8], body: &[u8]) -> io::Result<()> {
@@ -454,7 +449,7 @@ fn publish_staged(state: &mut LooseState, mark_syncfs: bool) -> Result<(), CliEr
             Ok(()) => {}
             Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
             Err(source) => {
-                first_err = Some(io_error(&item.target, source));
+                first_err = Some(CliError::io(&item.target, source));
                 break;
             }
         }
@@ -510,7 +505,7 @@ fn flush_staged(state: &mut LooseState) -> Result<(), CliError> {
             Some(file) => file.sync_data(),
             None => File::open(&item.temp).and_then(|file| file.sync_data()),
         };
-        sync_res.map_err(|source| io_error(&item.temp, source))
+        sync_res.map_err(|source| CliError::io(&item.temp, source))
     })?;
     publish_staged(state, false)
 }
@@ -591,7 +586,7 @@ fn run_bounded_parallel<T: Sync>(
                 }
                 Err(_) => {
                     if first_err.is_none() {
-                        first_err = Some(io_error(
+                        first_err = Some(CliError::io(
                             Path::new("."),
                             io::Error::other("sync worker panicked"),
                         ));
@@ -613,7 +608,7 @@ fn sync_staged_files(staged: &[StagedWrite]) -> Result<(), CliError> {
             Some(file) => sync_staged_file(file),
             None => File::open(&item.temp).and_then(|file| sync_staged_file(&file)),
         };
-        sync_res.map_err(|source| io_error(&item.temp, source))?;
+        sync_res.map_err(|source| CliError::io(&item.temp, source))?;
     }
     Ok(())
 }
