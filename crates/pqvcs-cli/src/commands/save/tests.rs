@@ -1,4 +1,7 @@
+use std::path::Path;
+
 use super::*;
+use crate::helpers::strip_repo_prefix;
 
 #[test]
 fn strip_repo_prefix_verifies_root_identity() {

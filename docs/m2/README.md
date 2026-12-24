@@ -66,7 +66,7 @@ That is the daily loop: edit, `status`, `save`, and use `undo` or `restore` when
 
 ## What every command does first
 
-Writing commands open the repository with an exclusive write lock (`LockMode::Write`). Before doing their own work in an existing repository, writing commands (`ord status`, `ord save`, `ord rebase`, `ord merge`, `ord duplicate`, `ord restore`, `ord undo`, `ord undo --run`, `ord tag set`, `ord tag delete`, `ord agent -- <command>...`, `ord git colocate`, `ord git sync`, `ord proof create`, and mutating `ord resolve` modes) do this first:
+Writing commands open the repository with an exclusive write lock (`LockMode::Write`). Before doing their own work in an existing repository, writing commands (`ord status`, `ord save`, `ord branch create`, `ord branch set`, `ord branch delete`, `ord switch`, `ord stash push`, `ord stash pop`, `ord stash drop`, `ord rebase`, `ord merge`, `ord duplicate`, `ord restore`, `ord undo`, `ord undo --run`, `ord tag set`, `ord tag delete`, `ord agent -- <command>...`, `ord git colocate`, `ord git sync`, `ord git pull`, `ord proof create`, and mutating `ord resolve` modes) do this first:
 
 1. retries paths left pending by an earlier checkout;
 2. finishes an interrupted checkout when needed;
@@ -100,11 +100,12 @@ Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot t
 - `ord file` (`annotate`, `show`, `list`, `search`) and `ord blame`;
 - `ord agent list` and `ord agent show`;
 - `ord config list`, `ord config get`, and `ord config path`;
+- `ord branch list` and `ord stash list`;
 - `ord tag list`;
 - `ord key list` and `ord key export`;
 - `ord git mapping`;
 - `ord resolve --list` and `ord resolve --extract`;
-- `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`), `ord apply --check`, `ord apply --dry-run`, and `ord gc --dry-run`;
+- `ord switch --dry-run`, `ord stash pop --dry-run`, `ord git pull --dry-run`, `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`), `ord apply --check`, `ord apply --dry-run`, and `ord gc --dry-run`;
 - `ord proof warrant`, `ord hosted preview`, `ord hosted status`, and `ord hosted policy-import --dry-run`.
 
 `ord version`, `ord proof show`, `ord proof verify`, and `ord proof protect` do not require a repository write lock (the latter two can read an explicit `--repo` or `--object-root` read-only without modifying repository state).
@@ -175,6 +176,7 @@ The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 - `ord gc --json`: packfile compaction and stale-artifact cleanup counts (or planned counts under `--dry-run`);
 - `ord config <list|get|set|unset|path> --json`: repository configuration values and updates;
 - `ord evolog --json` and `ord op <log|show|diff> --json`: change evolution history, signed operation listing, operation details, and repository state diffs between operations;
+- `ord branch list --json` and `ord stash list --json`: branches in the current view (`data.branches`) and active stashes (`data.stashes`);
 - `ord tag list --json`: lightweight tags in the current view (`name`, `revision`, and `change_id` under `data.tags`);
 - `ord key list --json`: active device key, repository signers, and local label/trust store entries (`data.keys`);
 - `ord git mapping --json`: the recorded Git-commit/Revision mapping;
@@ -297,7 +299,7 @@ Flags:
 - `--json`: emit the `ordinality.cli.v1` JSON envelope with `"command":"diff"` and `data` containing `from`, `to`, `files`, and `summary` (omitting patch text when combined with `--stat`).
 - `<path>...`: optional file or directory path filters relative to the current working directory.
 
-### `ord save [-m <message>] [--message <message>] [--include <path>...] [--allow-empty]`
+### `ord save [-m <message>] [--message <message>] [--include <path>...] [--allow-empty] [--amend] [--no-verify] [<path>...]`
 
 Describes the current working-copy change and starts a new working-copy change on top of it. The new change starts with the same tree and no description; it is empty in the sense that nothing has changed since the save.
 
@@ -306,6 +308,9 @@ Flags:
 - `-m <message>` or `--message <message>`: the description.
 - `--include <path>...`: add these files whatever their size.
 - `--allow-empty`: save even when the tree equals the parent's tree.
+- `--amend`: rewrite the previous saved change (`@-`) while preserving its `Change_ID` and recording the previous revision in `predecessors` (visible in `ord evolog`). If `-m` is omitted, keeps the previous description.
+- `--no-verify`: skip pre-save hooks (allowed for human device signers only; refused in `ord agent` runs).
+- `<path>...`: optional file or directory paths to save; unsaved edits in other paths remain in the working copy.
 
 When `main` is unset, or still points at the saved change's parent, the same save operation moves `main` to the saved revision.
 
@@ -766,6 +771,42 @@ Example:
 ```console
 ord blame -r main -L 1,20 src/lib.rs
 ```
+
+### `ord branch <list | create | set | delete>`
+
+Creates, moves, lists, or deletes branches stored in the repository view and synced with colocated Git `refs/heads/*`. Also available under the alias `ord bookmark`.
+
+Subcommands:
+
+- `ord branch [list] [--json]`: opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and lists all branches in the current view (marking the active branch with `*`). Bare `ord branch` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"branch list"`) with `data.branches`.
+- `ord branch create <name> [-r <revision> | --revision <revision>]`: creates a new branch pointing to a saved revision (defaults to `@-`). Refuses to overwrite an existing branch or target the working-copy change `@`. Records a signed `branch` operation.
+- `ord branch set <name> [-r <revision> | --revision <revision>] [-f | --force]`: moves an existing branch (or creates it) to a saved revision (defaults to `@-`). Pass `-f` / `--force` to allow non-fast-forward moves. Records a signed `branch` operation.
+- `ord branch delete <name> [-f | --force]`: deletes a branch from the current view (refusing to delete the currently attached branch unless `-f` / `--force` is passed). Records a signed `branch` operation.
+
+### `ord switch <target> [-c | --create] [-r <revision> | --revision <revision>] [--detach] [-f | --force] [-n | --dry-run]`
+
+Switches the working copy to a branch or saved revision, recording a signed `switch` operation reversible with `ord undo`. Also available under the alias `ord checkout`.
+
+Flags:
+
+- `-c` / `--create`: create the target branch before switching to it (optionally starting from `-r <revision>`).
+- `-r <revision>` / `--revision <revision>`: revision to create the branch from (with `-c`) or check out directly.
+- `--detach`: detach `HEAD` at the target revision instead of attaching to a branch.
+- `-f` / `--force`: allow switching even when the working copy has unsaved edits or a colocated Git operation is in progress.
+- `-n` / `--dry-run`: preview the files that would change without modifying the working copy or recording an operation.
+
+In colocated Git repositories, `ord switch` updates `.git/HEAD` and `refs/heads/*` directly without leaving spurious `refs/ord/parked/*` refs.
+
+### `ord stash <push | pop | list | drop>`
+
+Temporarily shelves uncommitted working-copy edits as signed, undoable operations in `.ord/oplog`.
+
+Subcommands:
+
+- `ord stash push [-m <message> | --message <message>] [-f | --force]`: snapshots the working copy, stores the edits as a stashed change, and resets the working copy to its clean parent tree. Records a signed `stash_push` operation.
+- `ord stash [list] [--json]`: opens the repository with a shared read lock (`LockMode::Read`) and lists active stashes newest-first (`stash@{0}`, ...). Bare `ord stash` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash list"`) with `data.stashes`.
+- `ord stash pop [<stash>] [-f | --force] [-n | --dry-run]`: three-way merges the stashed change (default `stash@{0}`) onto the current working copy and marks the stash popped. Records a signed `stash_pop` operation. Pass `-n` / `--dry-run` to preview without mutating.
+- `ord stash drop [<stash>]`: marks a stashed change dropped without applying it (default `stash@{0}`). Records a signed `stash_drop` operation reversible with `ord undo`.
 
 ### `ord tag <list | set | delete>`
 
