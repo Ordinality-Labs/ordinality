@@ -9,6 +9,7 @@ use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::history::{ChangeId, EntryKind, Tree, TreeEntry};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -3648,5 +3649,6 @@ fn drift_import_and_export_avoids_case_colliding_parked_ref_on_ignorecase_files_
 
 mod annotated_tag_recovery_tests;
 mod case_fold_tests;
+mod marker_retry_tests;
 mod recovery_baseline_tests;
 mod rescue_reuse_tests;

@@ -233,6 +233,45 @@ enum DelegationInput<'a> {
     Verified(&'a VerifiedDelegation),
 }
 
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct EnforcementTestCounters {
+    delegation_verifications: usize,
+    agent_key_parses: usize,
+    delegation_entry_id_hashes: usize,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static ENFORCEMENT_TEST_COUNTERS: std::cell::Cell<EnforcementTestCounters> =
+        const {
+            std::cell::Cell::new(EnforcementTestCounters {
+                delegation_verifications: 0,
+                agent_key_parses: 0,
+                delegation_entry_id_hashes: 0,
+            })
+        };
+}
+
+#[cfg(test)]
+fn reset_enforcement_test_counters() {
+    ENFORCEMENT_TEST_COUNTERS.with(|counters| counters.set(EnforcementTestCounters::default()));
+}
+
+#[cfg(test)]
+fn enforcement_test_counters() -> EnforcementTestCounters {
+    ENFORCEMENT_TEST_COUNTERS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn bump_enforcement_test_counter(update: impl FnOnce(&mut EnforcementTestCounters)) {
+    ENFORCEMENT_TEST_COUNTERS.with(|counters| {
+        let mut current = counters.get();
+        update(&mut current);
+        counters.set(current);
+    });
+}
+
 struct CommonWarrantContext<'a> {
     profile: Profile,
     device_key: &'a PublicKey,
@@ -361,6 +400,8 @@ fn enforce_warrant_inner(
             verified.agent_verify_key()
         }
         _ => {
+            #[cfg(test)]
+            bump_enforcement_test_counter(|c| c.agent_key_parses += 1);
             parsed_agent_key = ParsedVerifyKey::from_public_key(context.agent_key);
             &parsed_agent_key
         }
@@ -379,6 +420,8 @@ fn enforce_warrant_inner(
     }
     let delegation_id_matches = match context.delegation {
         DelegationInput::Signed(signed_delegation) => {
+            #[cfg(test)]
+            bump_enforcement_test_counter(|c| c.delegation_entry_id_hashes += 1);
             signed_delegation
                 .entry_id(context.hash_algorithm)
                 .as_slice()
@@ -490,6 +533,8 @@ fn enforce_warrant_inner(
             decoded_delegation = signed_delegation.decode_payload().map_err(|error| {
                 WarrantEnforcementError::DeviceSignature(KernelError::from(error).to_string())
             })?;
+            #[cfg(test)]
+            bump_enforcement_test_counter(|c| c.delegation_verifications += 1);
             verify_decoded_delegation(
                 &decoded_delegation.header,
                 &decoded_delegation.record,
