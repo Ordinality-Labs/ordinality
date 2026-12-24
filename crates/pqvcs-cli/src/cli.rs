@@ -310,6 +310,23 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
+    if let Command::Version(a) = &cli.command {
+        let presentation = Presentation {
+            verbosity: Verbosity::from_flags(cli.global.quiet && !a.json, cli.global.verbose),
+            ..Presentation::plain()
+        };
+        if !cli.global.change_dir.is_empty() || cli.global.repository.is_some() {
+            let ctx =
+                RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?;
+            presentation.verbose(&format!(
+                "working directory: {}",
+                crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
+            ));
+        } else {
+            presentation.verbose("running command: version");
+        }
+        return version::version_with_quiet(a, cli.global.quiet && !a.json);
+    }
     let is_json = json_command(&cli.command).is_some();
     let verbosity = Verbosity::from_flags(cli.global.quiet && !is_json, cli.global.verbose);
     let presentation = Presentation::resolve(
@@ -319,12 +336,6 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         is_json,
         verbosity,
     );
-    if let Command::Version(a) = &cli.command {
-        if cli.global.change_dir.is_empty() && cli.global.repository.is_none() {
-            presentation.verbose("running command: version");
-            return version::version_with_quiet(a, cli.global.quiet && !a.json);
-        }
-    }
     let ctx = RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
         .with_presentation(presentation);
     presentation.verbose(&format!(
