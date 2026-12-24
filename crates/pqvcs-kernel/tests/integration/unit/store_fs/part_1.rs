@@ -427,7 +427,7 @@ fn batch_finish_sync_failure_removes_every_staged_temp_file() {
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
     let batch = store.batch();
     let mut ids = Vec::new();
-    for i in 0..5 {
+    for i in 0..LINUX_SYNCFS_THRESHOLD {
         ids.push(
             batch
                 .put(&encoded_blob(format!("sync-failure-{i}").as_bytes()))
@@ -463,10 +463,10 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
     assert_eq!(sync_data_hook::take_count(), 0);
     assert!(synced::take().is_empty());
 
-    // Small batches (1, 2, 3 objects) use per-file sync_data + targeted
-    // sync_dir and zero syncfs calls.
+    // Small batches (below LINUX_SYNCFS_THRESHOLD) use parallel per-file
+    // sync_data + targeted sync_dir and zero syncfs calls.
     let mut first_small_bytes = None;
-    for count in 1..LINUX_SYNCFS_THRESHOLD {
+    for count in [1, 2, 3, 4, 8, 16, LINUX_SYNCFS_THRESHOLD - 1] {
         synced::take();
         syncfs_hook::reset();
         sync_data_hook::reset();
@@ -566,7 +566,11 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
 
     // Batches at or above LINUX_SYNCFS_THRESHOLD drop retained handles and
     // use exactly 2 syncfs barriers and zero sync_dir / sync_data calls.
-    for count in [LINUX_SYNCFS_THRESHOLD, 5, BATCH_CHUNK_SIZE * 2 + 17] {
+    for count in [
+        LINUX_SYNCFS_THRESHOLD,
+        LINUX_SYNCFS_THRESHOLD + 1,
+        BATCH_CHUNK_SIZE * 2 + 17,
+    ] {
         synced::take();
         syncfs_hook::reset();
         sync_data_hook::reset();
@@ -628,53 +632,16 @@ fn batch_finish_small_sync_data_failure_removes_every_staged_temp_file() {
     let err = batch.finish().unwrap_err();
     assert!(matches!(err, KernelError::Io(_)), "{err:?}");
     assert_eq!(syncfs_hook::take_count(), 0);
-    assert_eq!(sync_data_hook::take_count(), 2);
+    let sync_data_calls = sync_data_hook::take_count();
+    assert!(
+        (2..=ids.len()).contains(&sync_data_calls),
+        "expected between 2 and {} sync_data calls, got {sync_data_calls}",
+        ids.len()
+    );
     assert!(synced::take().is_empty());
     assert_no_temp_files(dir.path());
     for id in &ids {
         assert!(!store.contains(id).unwrap());
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn batch_finish_small_rename_failure_cleans_every_unrenamed_temp_file() {
-    for failing in 0..(LINUX_SYNCFS_THRESHOLD - 1) {
-        let dir = TestDir::new(&format!("fs-batch-small-rename-failure-{failing}"));
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-        let batch = store.batch();
-        let mut objects = Vec::new();
-        for i in 0..(LINUX_SYNCFS_THRESHOLD - 1) {
-            let encoded = encoded_blob(format!("small-rename-failure-{i}").as_bytes());
-            let id = batch.put(&encoded).unwrap();
-            objects.push((id, encoded));
-        }
-
-        fs::create_dir(store.object_path(&objects[failing].0)).unwrap();
-        synced::take();
-        syncfs_hook::reset();
-        sync_data_hook::reset();
-        let err = batch.finish().unwrap_err();
-        assert!(matches!(err, KernelError::Io(_)), "{err:?}");
-        assert_eq!(syncfs_hook::take_count(), 0);
-        assert_eq!(sync_data_hook::take_count(), objects.len());
-        assert!(synced::take().is_empty());
-        assert_no_temp_files(dir.path());
-
-        for (i, (id, encoded)) in objects.iter().enumerate() {
-            let path = store.object_path(id);
-            if i < failing {
-                assert_eq!(fs::read(&path).unwrap(), *encoded);
-            } else if i == failing {
-                assert!(path.is_dir(), "{} is not the blocking dir", path.display());
-            } else {
-                assert!(
-                    !path.exists(),
-                    "{} was renamed after the failure",
-                    path.display()
-                );
-            }
-        }
     }
 }
 

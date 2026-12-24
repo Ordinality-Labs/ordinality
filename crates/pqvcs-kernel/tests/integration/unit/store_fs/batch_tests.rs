@@ -1,4 +1,8 @@
+use std::sync::{mpsc, Arc, Barrier};
+use std::time::Duration;
+
 use super::*;
+use pqvcs_kernel::store::fs::stage_write_hook;
 use pqvcs_kernel::store::PreparedObject;
 
 fn prepared_blob(alg: HashAlgorithm, payload: &[u8]) -> PreparedObject {
@@ -198,7 +202,7 @@ fn fs_store_put_batch_sync_counts_across_small_and_large_batches() {
     // Large batches (>= LINUX_SYNCFS_THRESHOLD) use exactly 2 syncfs barriers
     // and zero sync_data / sync_dir calls.
     let mut large_objects = Vec::new();
-    for count in [LINUX_SYNCFS_THRESHOLD, 10] {
+    for count in [LINUX_SYNCFS_THRESHOLD, LINUX_SYNCFS_THRESHOLD + 6] {
         let objects: Vec<Vec<u8>> = (0..count)
             .map(|i| encoded_blob(format!("fs-put-batch-large-{count}-{i}").as_bytes()))
             .collect();
@@ -309,7 +313,7 @@ fn fs_store_put_prepared_batch_sync_counts_across_small_and_large_batches() {
     // Large batches (>= LINUX_SYNCFS_THRESHOLD) use exactly 2 syncfs barriers
     // and zero sync_data / sync_dir calls.
     let mut large_prepared = Vec::new();
-    for count in [LINUX_SYNCFS_THRESHOLD, 10] {
+    for count in [LINUX_SYNCFS_THRESHOLD, LINUX_SYNCFS_THRESHOLD + 6] {
         let prepared: Vec<PreparedObject> = (0..count)
             .map(|i| {
                 prepared_blob(
@@ -426,7 +430,12 @@ fn fs_store_batch_writes_clean_up_temp_files_on_sync_failures() {
     let err = store.put_prepared_batch(small_prep).unwrap_err();
     assert!(matches!(err, KernelError::Io(_)), "{err:?}");
     assert_eq!(syncfs_hook::take_count(), 0);
-    assert_eq!(sync_data_hook::take_count(), 1);
+    let sync_data_calls = sync_data_hook::take_count();
+    assert!(
+        (1..=small_prep_ids.len()).contains(&sync_data_calls),
+        "expected between 1 and {} sync_data calls, got {sync_data_calls}",
+        small_prep_ids.len()
+    );
     assert_no_temp_files(dir.path());
     for id in &small_prep_ids {
         assert!(!store.contains(id).unwrap());
@@ -452,4 +461,139 @@ fn fs_store_batch_writes_clean_up_temp_files_on_sync_failures() {
     for id in &large_prep_ids {
         assert!(!store.contains(id).unwrap());
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_finish_small_rename_failure_cleans_every_unrenamed_temp_file() {
+    for failing in [0, 1, LINUX_SYNCFS_THRESHOLD / 2, LINUX_SYNCFS_THRESHOLD - 2] {
+        let dir = TestDir::new(&format!("fs-batch-small-rename-failure-{failing}"));
+        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+        let batch = store.batch();
+        let mut objects = Vec::new();
+        for i in 0..(LINUX_SYNCFS_THRESHOLD - 1) {
+            let encoded = encoded_blob(format!("small-rename-failure-{i}").as_bytes());
+            let id = batch.put(&encoded).unwrap();
+            objects.push((id, encoded));
+        }
+
+        fs::create_dir(store.object_path(&objects[failing].0)).unwrap();
+        synced::take();
+        syncfs_hook::reset();
+        sync_data_hook::reset();
+        let err = batch.finish().unwrap_err();
+        assert!(matches!(err, KernelError::Io(_)), "{err:?}");
+        assert_eq!(syncfs_hook::take_count(), 0);
+        assert_eq!(sync_data_hook::take_count(), objects.len());
+        assert!(synced::take().is_empty());
+        assert_no_temp_files(dir.path());
+
+        for (i, (id, encoded)) in objects.iter().enumerate() {
+            let path = store.object_path(id);
+            if i < failing {
+                assert_eq!(fs::read(&path).unwrap(), *encoded);
+            } else if i == failing {
+                assert!(path.is_dir(), "{} is not the blocking dir", path.display());
+            } else {
+                assert!(
+                    !path.exists(),
+                    "{} was renamed after the failure",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn batch_reads_do_not_block_during_concurrent_stage_io() {
+    let dir = TestDir::new("fs-batch-concurrent-reads");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let committed_bytes = encoded_blob(b"already-committed-object");
+    let committed_id = store.put(&committed_bytes).unwrap();
+
+    let batch = store.batch();
+    let staged_bytes = encoded_blob(b"already-staged-object");
+    let staged_id = batch.put(&staged_bytes).unwrap();
+    let slow_bytes = encoded_blob(b"slow-staging-object");
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            stage_write_hook::set(move || {
+                entered_tx.send(()).unwrap();
+                release_rx
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("reader thread should release writer without deadlocking");
+            });
+            batch.put(&slow_bytes)
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("writer should reach staging I/O");
+
+        // While the writer is paused inside temp-file staging I/O, reads must
+        // acquire BatchState immediately without blocking.
+        assert!(batch.contains(&staged_id).unwrap());
+        assert!(batch.contains(&committed_id).unwrap());
+        assert_eq!(batch.get(&staged_id).unwrap(), staged_bytes);
+        assert_eq!(batch.get(&committed_id).unwrap(), committed_bytes);
+        assert_eq!(
+            batch.get_batch(&[&staged_id, &committed_id]).unwrap(),
+            vec![staged_bytes.clone(), committed_bytes.clone()]
+        );
+
+        release_tx.send(()).unwrap();
+        let slow_id = writer.join().unwrap().unwrap();
+        assert_eq!(batch.get(&slow_id).unwrap(), slow_bytes);
+    });
+
+    batch.finish().unwrap();
+    assert!(store.list_temp_files().unwrap().is_empty());
+    assert_eq!(store.get(&staged_id).unwrap(), staged_bytes);
+    assert_eq!(store.get(&committed_id).unwrap(), committed_bytes);
+}
+
+#[test]
+fn batch_concurrent_duplicate_put_deduplicates_and_removes_extra_temp() {
+    let dir = TestDir::new("fs-batch-concurrent-dedup");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let batch = store.batch();
+    let encoded = encoded_blob(b"concurrent-duplicate-object");
+    let expected_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &encoded);
+
+    let barrier = Arc::new(Barrier::new(2));
+    std::thread::scope(|scope| {
+        let b1 = Arc::clone(&barrier);
+        let b2 = Arc::clone(&barrier);
+        let t1 = scope.spawn(|| {
+            stage_write_hook::set(move || {
+                b1.wait();
+            });
+            batch.put(&encoded)
+        });
+        let t2 = scope.spawn(|| {
+            stage_write_hook::set(move || {
+                b2.wait();
+            });
+            batch.put(&encoded)
+        });
+        assert_eq!(t1.join().unwrap().unwrap(), expected_id);
+        assert_eq!(t2.join().unwrap().unwrap(), expected_id);
+    });
+
+    assert_eq!(batch.staged_counts(), (1, 1));
+    assert_eq!(
+        store.list_temp_files().unwrap().len(),
+        1,
+        "duplicate temp file should have been removed"
+    );
+
+    batch.finish().unwrap();
+    assert!(store.list_temp_files().unwrap().is_empty());
+    assert_eq!(store.get(&expected_id).unwrap(), encoded);
 }

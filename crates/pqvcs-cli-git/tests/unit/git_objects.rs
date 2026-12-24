@@ -1,12 +1,22 @@
-use pqvcs_cli_core::CliError;
-use pqvcs_kernel::git::GitId;
-use pqvcs_kernel::git::{git_object_id, GitObjectType, ObjectFormat};
-use pqvcs_kernel::history::ChangeId;
-use std::fs::{self};
-use std::path::Path;
-use std::path::PathBuf;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use pqvcs_cli_git::git::objects::*;
+use pqvcs_cli_core::CliError;
+use pqvcs_cli_git::git::objects::loose::{run_bounded_parallel, sync_data_hook};
+#[cfg(target_os = "linux")]
+use pqvcs_cli_git::git::objects::loose::{syncfs_hook, LINUX_SYNCFS_THRESHOLD};
+use pqvcs_cli_git::git::objects::zlib::{
+    adler32_update, write_stored_zlib_unbuffered, write_stored_zlib_with_buf, ADLER_MODULUS,
+    ADLER_NMAX, ZLIB_BUFFER_CAP,
+};
+use pqvcs_cli_git::git::objects::{
+    read_cat_file_header, read_cat_file_response, tree_body, GitTreeEntry, LooseWriter,
+    CAT_FILE_HEADER_LIMIT, CAT_FILE_OBJECT_LIMIT,
+};
+use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
+use pqvcs_kernel::history::ChangeId;
 
 impl Scratch {
     fn new() -> Self {
@@ -18,6 +28,18 @@ impl Scratch {
 }
 
 struct Scratch(PathBuf);
+
+fn reference_adler32(data: &[u8]) -> u32 {
+    let mut first = 1u32;
+    let mut second = 0u32;
+    for &byte in data {
+        first = first
+            .wrapping_add(u32::from(byte))
+            .wrapping_rem(ADLER_MODULUS);
+        second = second.wrapping_add(first).wrapping_rem(ADLER_MODULUS);
+    }
+    (second << 16) | first
+}
 
 #[test]
 fn cat_file_rejects_malformed_and_truncated_output() {
@@ -203,12 +225,17 @@ fn collect_temp_files(root: &Path) -> Vec<PathBuf> {
 fn loose_writer_drop_cleans_up_uncommitted_temp_files() {
     let scratch = Scratch::new();
     let objects = scratch.0.join("objects");
-    let ids = {
+    let ids: Vec<GitId> = {
         let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
-        let a = writer.write(GitObjectType::Blob, b"unflushed-a").unwrap();
-        let b = writer.write(GitObjectType::Blob, b"unflushed-b").unwrap();
-        assert_eq!(collect_temp_files(&objects).len(), 2);
-        [a, b]
+        let ids: Vec<GitId> = (0..6u32)
+            .map(|i| {
+                writer
+                    .write(GitObjectType::Blob, format!("unflushed-{i}").as_bytes())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(collect_temp_files(&objects).len(), 6);
+        ids
     };
 
     assert!(
@@ -217,6 +244,40 @@ fn loose_writer_drop_cleans_up_uncommitted_temp_files() {
     );
     for id in &ids {
         assert!(!loose_path(&objects, id).exists());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn loose_writer_large_batch_uses_two_phase_syncfs() {
+    let scratch = Scratch::new();
+    let objects = scratch.0.join("objects");
+    let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
+
+    pqvcs_cli_core::repo::dir_flush_log::take();
+    sync_data_hook::reset();
+    syncfs_hook::reset();
+
+    let count = LINUX_SYNCFS_THRESHOLD + 2;
+    let mut ids = Vec::with_capacity(count);
+    for i in 0..count {
+        let body = format!("large-batch-object-{i}");
+        ids.push(writer.write(GitObjectType::Blob, body.as_bytes()).unwrap());
+    }
+
+    assert!(
+        writer.all_staged_handles_released(),
+        "large batches must release retained file handles once threshold is reached"
+    );
+
+    writer.flush().unwrap();
+
+    assert_eq!(syncfs_hook::take_count(), 2);
+    assert_eq!(sync_data_hook::take_count(), 0);
+    assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
+    assert!(collect_temp_files(&objects).is_empty());
+    for id in &ids {
+        assert!(loose_path(&objects, id).is_file());
     }
 }
 
@@ -288,36 +349,268 @@ fn loose_writer_handles_duplicate_objects_in_batch_and_on_disk() {
     assert_eq!(fs::read(&path).unwrap(), b"existing sentinel");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-fn loose_writer_large_batch_uses_two_phase_syncfs() {
+fn chunked_adler32_matches_reference_across_boundaries() {
+    let sizes = [
+        0usize,
+        1,
+        2,
+        ADLER_NMAX - 1,
+        ADLER_NMAX,
+        ADLER_NMAX + 1,
+        ADLER_NMAX * 2,
+        ADLER_NMAX * 2 + 7,
+        usize::from(u16::MAX),
+        usize::from(u16::MAX) + 1,
+        150_000,
+    ];
+    for size in sizes {
+        // Worst-case all-0xff bytes to exercise the RFC 1950 NMAX overflow boundary.
+        let max_payload = vec![0xffu8; size];
+        let (first, second) = adler32_update(1, 0, &max_payload);
+        assert_eq!(
+            (second << 16) | first,
+            reference_adler32(&max_payload),
+            "0xff mismatch at len {size}"
+        );
+
+        // Non-uniform payload.
+        let varied: Vec<u8> = (0..size).map(|i| ((i * 31 + 17) & 0xff) as u8).collect();
+        let (first, second) = adler32_update(1, 0, &varied);
+        assert_eq!(
+            (second << 16) | first,
+            reference_adler32(&varied),
+            "varied mismatch at len {size}"
+        );
+    }
+}
+
+#[test]
+fn buffered_stored_zlib_uses_single_write_for_small_objects_and_matches_unbuffered() {
+    struct CountingWriter {
+        writes: usize,
+        bytes: Vec<u8>,
+    }
+    impl Write for CountingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut scratch = Vec::new();
+    for body in [
+        Vec::new(),
+        b"a".to_vec(),
+        vec![0xffu8; ADLER_NMAX],
+        vec![b'x'; 16 * 1024],
+        (0..140_000usize).map(|i| (i & 0xff) as u8).collect(),
+    ] {
+        let header = format!("blob {}\0", body.len());
+        let mut expected = Vec::new();
+        write_stored_zlib_unbuffered(&mut expected, header.as_bytes(), &body).unwrap();
+
+        let mut counting = CountingWriter {
+            writes: 0,
+            bytes: Vec::new(),
+        };
+        write_stored_zlib_with_buf(&mut counting, header.as_bytes(), &body, &mut scratch).unwrap();
+        assert_eq!(counting.bytes, expected);
+        if expected.len() <= ZLIB_BUFFER_CAP {
+            assert_eq!(
+                counting.writes,
+                1,
+                "small object of len {} should complete in 1 write",
+                body.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn batched_writer_supports_staged_reads_before_flush_in_both_formats() {
+    let large: Vec<u8> = (0..140_000usize).map(|i| (i % 251) as u8).collect();
+    for format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {
+        let scratch = Scratch::new();
+        let objects = scratch.0.join("objects");
+        let writer = LooseWriter::new(objects.clone(), format);
+
+        let small_id = writer.write(GitObjectType::Blob, b"hello staged").unwrap();
+        let large_id = writer.write(GitObjectType::Blob, &large).unwrap();
+        let tree_bytes = tree_body(&[GitTreeEntry {
+            mode: 0o100644,
+            name: b"file.txt".to_vec(),
+            id: small_id.clone(),
+        }])
+        .unwrap();
+        let tree_id = writer.write(GitObjectType::Tree, &tree_bytes).unwrap();
+
+        // Writing the same object twice while staged is a no-op.
+        assert_eq!(
+            writer.write(GitObjectType::Blob, b"hello staged").unwrap(),
+            small_id
+        );
+
+        // Staged objects are not yet published to their final paths.
+        assert!(!loose_path(&objects, &small_id).exists());
+        assert!(!loose_path(&objects, &large_id).exists());
+        assert!(!loose_path(&objects, &tree_id).exists());
+
+        // Read-your-own-writes works before flush.
+        assert_eq!(writer.contains_staged(&small_id), Some(GitObjectType::Blob));
+        assert_eq!(writer.contains_staged(&tree_id), Some(GitObjectType::Tree));
+        assert_eq!(
+            writer.read_staged(&small_id).unwrap(),
+            Some((GitObjectType::Blob, b"hello staged".to_vec()))
+        );
+        assert_eq!(
+            writer.read_staged(&large_id).unwrap(),
+            Some((GitObjectType::Blob, large.clone()))
+        );
+        assert_eq!(
+            writer.read_staged(&tree_id).unwrap(),
+            Some((GitObjectType::Tree, tree_bytes.clone()))
+        );
+
+        writer.flush().unwrap();
+
+        // After flush, objects are published and no temp files remain.
+        assert!(loose_path(&objects, &small_id).exists());
+        assert!(loose_path(&objects, &large_id).exists());
+        assert!(loose_path(&objects, &tree_id).exists());
+        assert!(collect_temp_files(&objects).is_empty());
+        assert_eq!(writer.contains_staged(&small_id), None);
+        assert_eq!(writer.read_staged(&small_id).unwrap(), None);
+    }
+}
+
+#[test]
+fn batched_writer_already_exists_during_hard_link_is_idempotent() {
     let scratch = Scratch::new();
     let objects = scratch.0.join("objects");
     let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
 
-    pqvcs_cli_core::repo::dir_flush_log::take();
-    sync_data_hook::reset();
-    syncfs_hook::reset();
+    let body = b"concurrent object";
+    let id = writer.write(GitObjectType::Blob, body).unwrap();
+    let target = loose_path(&objects, &id);
+    assert!(!target.exists());
 
-    let count = LINUX_SYNCFS_THRESHOLD + 2;
-    let mut ids = Vec::with_capacity(count);
-    for i in 0..count {
-        let body = format!("large-batch-object-{i}");
-        ids.push(writer.write(GitObjectType::Blob, body.as_bytes()).unwrap());
-    }
-
-    assert!(
-        writer.all_staged_files_released(),
-        "large batches must release retained file handles once threshold is reached"
-    );
+    // Simulate a concurrent writer publishing the final path before flush().
+    fs::write(&target, b"existing-sentinel").unwrap();
 
     writer.flush().unwrap();
-
-    assert_eq!(syncfs_hook::take_count(), 2);
-    assert_eq!(sync_data_hook::take_count(), 0);
-    assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
+    assert_eq!(fs::read(&target).unwrap(), b"existing-sentinel");
     assert!(collect_temp_files(&objects).is_empty());
-    for id in &ids {
-        assert!(loose_path(&objects, id).is_file());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_phase1_sync_failure_prevents_publication_below_and_at_threshold() {
+    // Below threshold: sync_data failure on second staged file prevents publishing any file.
+    {
+        let scratch = Scratch::new();
+        let objects = scratch.0.join("objects");
+        let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
+        let id1 = writer.write(GitObjectType::Blob, b"below-1").unwrap();
+        let id2 = writer.write(GitObjectType::Blob, b"below-2").unwrap();
+
+        sync_data_hook::fail_on_call(1);
+        let err = writer.flush().unwrap_err();
+        assert!(matches!(err, CliError::Io { .. }));
+        sync_data_hook::reset();
+
+        assert!(!loose_path(&objects, &id1).exists());
+        assert!(!loose_path(&objects, &id2).exists());
+        assert!(collect_temp_files(&objects).is_empty());
     }
+
+    // At/above threshold: Phase 1 syncfs failure prevents publishing any file.
+    {
+        let scratch = Scratch::new();
+        let objects = scratch.0.join("objects");
+        let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
+        let ids: Vec<GitId> = (0..LINUX_SYNCFS_THRESHOLD)
+            .map(|i| {
+                writer
+                    .write(GitObjectType::Blob, format!("above-{i}").as_bytes())
+                    .unwrap()
+            })
+            .collect();
+
+        syncfs_hook::fail_on_call(0);
+        let err = writer.flush().unwrap_err();
+        assert!(matches!(err, CliError::Io { .. }));
+        syncfs_hook::reset();
+
+        for id in &ids {
+            assert!(!loose_path(&objects, id).exists());
+        }
+        assert!(collect_temp_files(&objects).is_empty());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_batched_flush_uses_sync_data_below_threshold_and_two_syncfs_at_threshold() {
+    // Below threshold: uses sync_data, 0 syncfs calls.
+    {
+        let scratch = Scratch::new();
+        let objects = scratch.0.join("objects");
+        let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
+        let count = LINUX_SYNCFS_THRESHOLD - 1;
+        for i in 0..count {
+            writer
+                .write(GitObjectType::Blob, format!("small-batch-{i}").as_bytes())
+                .unwrap();
+        }
+        sync_data_hook::reset();
+        syncfs_hook::reset();
+        writer.flush().unwrap();
+        assert_eq!(sync_data_hook::take_count(), count);
+        assert_eq!(syncfs_hook::take_count(), 0);
+        assert!(collect_temp_files(&objects).is_empty());
+    }
+
+    // At/above threshold: uses 2 syncfs calls and 0 sync_data calls.
+    {
+        let scratch = Scratch::new();
+        let objects = scratch.0.join("objects");
+        let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
+        for i in 0..(LINUX_SYNCFS_THRESHOLD + 4) {
+            writer
+                .write(GitObjectType::Blob, format!("large-batch-{i}").as_bytes())
+                .unwrap();
+        }
+        sync_data_hook::reset();
+        syncfs_hook::reset();
+        writer.flush().unwrap();
+        assert_eq!(sync_data_hook::take_count(), 0);
+        assert_eq!(syncfs_hook::take_count(), 2);
+        assert!(collect_temp_files(&objects).is_empty());
+    }
+}
+
+#[test]
+fn run_bounded_parallel_processes_all_items_and_propagates_errors() {
+    let items: Vec<usize> = (0..32).collect();
+    let sum = AtomicUsize::new(0);
+    run_bounded_parallel(&items, |&n| -> Result<(), &'static str> {
+        sum.fetch_add(n, Ordering::Relaxed);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(sum.load(Ordering::Relaxed), (0..32).sum::<usize>());
+
+    let err = run_bounded_parallel(&items, |&n| -> Result<(), usize> {
+        if n == 7 {
+            return Err(7);
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(err, 7);
 }
