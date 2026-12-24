@@ -17,6 +17,7 @@ LINUX_GATE_BASE_ENV = {
     "SCOPE_SENTRY_SIDECAR": "false",
     "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
     "LINUX_E5_RESULT": "skipped",
+    "SCOPE_DOCTEST": "false",
 }
 
 
