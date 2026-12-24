@@ -2393,6 +2393,73 @@ fn ignorecase_read_head_fallback_resolves_mixed_case_head_on_files_only() {
     );
 }
 
+#[test]
+fn ignorecase_read_head_and_commit_resolves_packed_ref_with_read_state_parity() {
+    let scratch = init_scratch("ignorecase-head-and-commit-packed");
+    let first = commit_file(&scratch, "x", "first");
+    git_ok(&scratch, &["pack-refs", "--all"]);
+    let git_dir = scratch.git_dir();
+    fs::write(git_dir.join("HEAD"), b"ref: refs/heads/Main\n").unwrap();
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let attached = (
+        HeadState::Attached(b"refs/heads/main".to_vec()),
+        Some(first.clone()),
+    );
+    let unborn = (HeadState::Unborn(b"refs/heads/Main".to_vec()), None);
+
+    let mut ignorecase_cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+    ignorecase_cfg.ignorecase = true;
+    let state = read_state(&git_dir, &ignorecase_cfg, &git).unwrap();
+    let head_and_commit = read_head_and_commit(&git_dir, &ignorecase_cfg, &git).unwrap();
+    assert_eq!(head_and_commit, attached);
+    assert_eq!(
+        head_and_commit,
+        (state.head.clone(), state.head_commit().cloned())
+    );
+
+    let mut exact_cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+    exact_cfg.ignorecase = false;
+    let exact_state = read_state(&git_dir, &exact_cfg, &git).unwrap();
+    let exact_head = read_head_and_commit(&git_dir, &exact_cfg, &git).unwrap();
+    assert_eq!(exact_head, unborn);
+    assert_eq!(
+        exact_head,
+        (exact_state.head.clone(), exact_state.head_commit().cloned())
+    );
+
+    // Fallback path: unpeeled tag entry causes `packed_refs` to fall back to `read_state`.
+    let packed_path = git_dir.join("packed-refs");
+    let first_hex = hex::encode(first.bytes());
+    fs::write(
+        &packed_path,
+        format!("{first_hex} refs/heads/main\n{first_hex} refs/tags/v1\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        read_head_and_commit(&git_dir, &ignorecase_cfg, &git).unwrap(),
+        attached
+    );
+
+    // Missing `packed-refs` returns `Unborn`.
+    fs::remove_file(&packed_path).unwrap();
+    assert_eq!(
+        read_head_and_commit(&git_dir, &ignorecase_cfg, &git).unwrap(),
+        unborn
+    );
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(scratch.root.join("missing-packed-refs"), &packed_path).unwrap();
+        let err = read_head_and_commit(&git_dir, &ignorecase_cfg, &git).unwrap_err();
+        assert!(
+            matches!(err, CliError::GitData(_)),
+            "expected GitData, got {err:?}"
+        );
+    }
+}
+
 fn assert_unmanaged_symbolic_head_resolution(name: &str, init_args: &[&str], storage: RefStorage) {
     let scratch = init_repo(name, init_args);
     let first = commit_file(&scratch, "a.txt", "first");

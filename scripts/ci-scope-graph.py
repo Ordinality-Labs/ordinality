@@ -5,6 +5,7 @@ Reads newline-delimited changed repo-relative paths from stdin and emits:
   fault=<true|false>
   no_default=<true|false>
   e5=<true|false>
+  doctest=<true|false>
 
 With --worker-plan, also emits worker scoping entries:
   FAIL_CLOSED=<0|1>
@@ -390,12 +391,13 @@ def load_workspace_closures(
             "custom": compute_closure(custom_roots, with_root_dev=include_root_dev),
         }
 
-    e5_roots = E5_STATIC_ROOTS | frozenset(doctest_crates)
+    doctest_roots = frozenset(doctest_crates)
     closures = {
         "fault": compute_closure(FAULT_ROOTS),
         "no_default": compute_closure(NO_DEFAULT_ROOTS),
         "no_default_clippy": compute_closure(NO_DEFAULT_CLIPPY_ROOTS),
-        "e5": compute_closure(e5_roots),
+        "e5": compute_closure(E5_STATIC_ROOTS),
+        "doctest": compute_closure(doctest_roots),
     }
     return member_dir_to_pkg, closures
 
@@ -469,7 +471,9 @@ def _classify_lanes_for_graph(
 def classify_secondary_lanes_for_graph(
     graph: WorkspaceGraph, paths: list[str]
 ) -> dict[str, bool]:
-    return _classify_lanes_for_graph(graph, paths, ("fault", "no_default", "e5"))
+    return _classify_lanes_for_graph(
+        graph, paths, ("fault", "no_default", "e5", "doctest")
+    )
 
 
 def classify_secondary_lanes(
@@ -664,7 +668,7 @@ def main(argv: list[str] | None = None) -> int:
     raw_paths = sys.stdin.read().splitlines()
     graph = load_workspace_graph(repo_root)
     lanes = classify_secondary_lanes_for_graph(graph, raw_paths)
-    for key in ("fault", "no_default", "e5"):
+    for key in ("fault", "no_default", "e5", "doctest"):
         print(f"{key}={'true' if lanes[key] else 'false'}")
     if args.worker_plan:
         plan = compute_worker_plan(repo_root, raw_paths)

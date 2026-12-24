@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-WithDebugInfo] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-ScopeFault <true|false>] [-ScopeNoDefault <true|false>] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-WithDebugInfo] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-ScopeFault <true|false>] [-ScopeNoDefault <true|false>] [-CiDoctests] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -25,6 +25,8 @@
 #   -ScopeNoDefault whether to run cargo clippy (no default features) in
 #                 -CiStatic (default "true"; fails closed on omitted or invalid
 #                 values).
+#   -CiDoctests   run workspace doctests (cargo test --doc) for doctest-enabled
+#                 crates.
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
 #                 NoDefaultTests, or E5). FaultTests and NoDefaultTests may also
 #                 be combined with -CiBuild and -ArchiveFile to build a shared
@@ -57,6 +59,7 @@ param(
     [switch]$Worker,
     [switch]$CiBuild,
     [switch]$CiStatic,
+    [switch]$CiDoctests,
     [string]$ScopeFault = "true",
     [string]$ScopeNoDefault = "true",
     [ValidateSet("", "FaultTests", "NoDefaultTests", "E5")]
@@ -83,18 +86,19 @@ if ($CiBuild -and $CiShard -ne 0) {
 $ciModeCount = 0
 if ($CiBuild) { $ciModeCount++ }
 if ($CiStatic) { $ciModeCount++ }
+if ($CiDoctests) { $ciModeCount++ }
 if ($CiLane -ne "" -and -not $isLaneArchiveBuild) { $ciModeCount++ }
 if ($CiShard -ne 0 -and -not $isShardedLane) { $ciModeCount++ }
 if ($ciModeCount -gt 1) {
-    throw "-CiBuild, -CiStatic, -CiLane, and -CiShard cannot be combined (except -CiLane FaultTests or NoDefaultTests with -CiBuild or -CiShard)."
+    throw "-CiBuild, -CiStatic, -CiDoctests, -CiLane, and -CiShard cannot be combined (except -CiLane FaultTests or NoDefaultTests with -CiBuild or -CiShard)."
 }
 if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
     throw "-CiShard ($CiShard) cannot exceed -CiShardCount ($CiShardCount)."
 }
-if ($Quick -and ($CiBuild -or $CiStatic -or $CiLane -ne "")) {
-    throw "-Quick cannot be used with -CiBuild, -CiStatic, or -CiLane."
+if ($Quick -and ($CiBuild -or $CiStatic -or $CiDoctests -or $CiLane -ne "")) {
+    throw "-Quick cannot be used with -CiBuild, -CiStatic, -CiDoctests, or -CiLane."
 }
-if ($Worker -and ($Quick -or $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0)) {
+if ($Worker -and ($Quick -or $CiBuild -or $CiStatic -or $CiDoctests -or $CiLane -ne "" -or $CiShard -ne 0)) {
     throw "-Worker cannot be combined with other mode flags."
 }
 if (($PSBoundParameters.ContainsKey("ScopeFault") -or $PSBoundParameters.ContainsKey("ScopeNoDefault")) -and -not $CiStatic) {
@@ -167,6 +171,8 @@ $hadWrapper = Test-Path Env:RUSTC_WRAPPER
 $originalWrapper = $env:RUSTC_WRAPPER
 $hadBuildWrapper = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER
 $originalBuildWrapper = $env:CARGO_BUILD_RUSTC_WRAPPER
+$hadAwsLcSysCc = Test-Path Env:AWS_LC_SYS_CC
+$originalAwsLcSysCc = $env:AWS_LC_SYS_CC
 $originalIncremental = $env:CARGO_INCREMENTAL
 $hadCargoProfileDevDebug = Test-Path Env:CARGO_PROFILE_DEV_DEBUG
 $originalCargoProfileDevDebug = $env:CARGO_PROFILE_DEV_DEBUG
@@ -496,12 +502,42 @@ try {
             }
             if ($sccacheReady) {
                 $env:RUSTC_WRAPPER = $sccacheExe
+                if (-not $hadAwsLcSysCc) {
+                    $sccacheToken = if ($sccacheExe -match '\s') {
+                        if (Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue) { "sccache" } else { $null }
+                    } else {
+                        $sccacheExe
+                    }
+                    if ($sccacheToken) {
+                        if (-not [string]::IsNullOrWhiteSpace($env:CC)) {
+                            $ccFirst = ($env:CC.Trim() -split '\s+', 2)[0]
+                            if ([IO.Path]::GetFileNameWithoutExtension($ccFirst) -ieq "sccache") {
+                                $env:AWS_LC_SYS_CC = $env:CC.Trim()
+                            } else {
+                                $env:AWS_LC_SYS_CC = "$sccacheToken $($env:CC.Trim())"
+                            }
+                        } else {
+                            foreach ($ccCandidate in @("cl.exe", "clang-cl", "cc", "clang", "gcc")) {
+                                if (Get-Command $ccCandidate -CommandType Application -ErrorAction SilentlyContinue) {
+                                    $env:AWS_LC_SYS_CC = "$sccacheToken $ccCandidate"
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
                 Write-Host "==> using sccache" -ForegroundColor Cyan
             } elseif ($sccache -or $wrapper) {
                 Write-Warning "sccache is unavailable. Running checks without a compiler cache."
                 if ($wrapperSource -ne "path") {
                     $env:RUSTC_WRAPPER = ""
                     $env:CARGO_BUILD_RUSTC_WRAPPER = ""
+                }
+                if ($hadAwsLcSysCc -and -not [string]::IsNullOrWhiteSpace($originalAwsLcSysCc)) {
+                    $awsLcCcFirst = ($originalAwsLcSysCc.Trim() -split '\s+', 2)[0]
+                    if ([IO.Path]::GetFileNameWithoutExtension($awsLcCcFirst) -ieq "sccache") {
+                        Remove-Item Env:AWS_LC_SYS_CC -ErrorAction SilentlyContinue
+                    }
                 }
                 if ($wrapperSource -eq "config") {
                     # PowerShell < 7.5 drops empty env vars, so also pass a Cargo
@@ -541,8 +577,8 @@ try {
     }
 
     # Single-owner Windows CI step assignments:
-    # - windows_static (-CiStatic) runs static checks.
-    # - windows_secondary (-CiLane <lane>) runs NoDefaultTests, FaultTests, and E5 (including doctests).
+    # - windows_static (-CiStatic) runs static checks (and -CiDoctests runs workspace doctests when scoped).
+    # - windows_secondary (-CiLane <lane>) runs NoDefaultTests, FaultTests, and E5.
     # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
         Format = "static"
@@ -568,7 +604,7 @@ try {
         CheckFmtTests = "static"
         DocHonesty = "static"
         PrototypeAudit = "static"
-        DocTests = "lane:E5"
+        DocTests = "doctests"
         AdapterTests = "static"
         CargoDeny = "static"
         FaultTests = "lane:FaultTests"
@@ -576,7 +612,7 @@ try {
         E5 = "lane:E5"
         EvidenceGate = 1
     }
-    $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
+    $isCiMode = $CiBuild -or $CiStatic -or $CiDoctests -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if ($Worker) {
             return ($name -in @("Format", "NoPathAttrs", "CliMldsaCfg", "FileSizeRatchet", "VisibilityRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
@@ -593,6 +629,7 @@ try {
         $owner = $ciStepOwner[$name]
         if ($CiBuild) { return $false }
         if ($CiStatic) { return ($owner -eq "static") }
+        if ($CiDoctests) { return ($owner -eq "doctests") }
         if ($CiLane -ne "") { return ($owner -eq "lane:$CiLane") }
         if ($CiShard -ne 0) { return ($owner -eq $CiShard) }
         return $false
@@ -878,7 +915,7 @@ try {
     }
 
     function Invoke-M7OfflinePreflightProbe {
-        if ($env:CI -and -not $CiBuild -and -not $CiStatic -and $CiLane -eq "" -and -not $hadM7OfflineProbeReceipt) {
+        if ($env:CI -and -not $CiBuild -and -not $CiStatic -and -not $CiDoctests -and $CiLane -eq "" -and -not $hadM7OfflineProbeReceipt) {
             if ($env:ORD_M6_OFFLINE_RUNNER -eq $offlineRunnerPrefix -or $env:ORD_M5_OFFLINE_RUNNER -eq $offlineRunnerPrefix) {
                 $probeReceiptBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
                 $offlineProbeReceiptPath = Join-Path $probeReceiptBase ("ord-m7-probe-receipt-{0}.json" -f [Guid]::NewGuid().ToString("N"))
@@ -2344,9 +2381,13 @@ try {
             }
         }
     } elseif ($CiStatic) {
-        # Static checks have already run above; doctests run in the E5 lane.
+        # Static checks have already run above; doctests run via -CiDoctests when scoped.
         if (Test-StepEnabled "AdapterTests") {
             Invoke-AdapterLibTests
+        }
+    } elseif ($CiDoctests) {
+        if (Test-StepEnabled "DocTests") {
+            Step "cargo test --doc" { Invoke-DocTests }
         }
     } elseif ($CiLane -ne "") {
         if (Test-StepEnabled "E5") {
@@ -2357,9 +2398,6 @@ try {
                 Record-CargoJsonUnits "record active Cargo units (E5 adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }
                 Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted -p pqvcs-server-identity -p pqvcs-server-ops -p pqvcs-server-proofs -p pqvcs-server-qualification @featureArgs }
             }
-        }
-        if (Test-StepEnabled "DocTests") {
-            Step "cargo test --doc" { Invoke-DocTests }
         }
         if (Test-StepEnabled "ConformanceBinary") {
             Invoke-BinaryConformanceSuites
@@ -2686,6 +2724,8 @@ try {
         Write-Host "Windows CI build checks passed." -ForegroundColor Green
     } elseif ($CiStatic) {
         Write-Host "Windows CI static checks passed." -ForegroundColor Green
+    } elseif ($CiDoctests) {
+        Write-Host "Windows CI doctests passed." -ForegroundColor Green
     } elseif ($CiLane -ne "") {
         Write-Host "Windows CI lane $CiLane$nextestShardSuffix checks passed." -ForegroundColor Green
     } elseif ($CiShard -eq 0) {
@@ -2722,6 +2762,7 @@ try {
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $originalLinker
     if ($hadWrapper) { $env:RUSTC_WRAPPER = $originalWrapper } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     if ($hadBuildWrapper) { $env:CARGO_BUILD_RUSTC_WRAPPER = $originalBuildWrapper } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
+    if ($hadAwsLcSysCc) { $env:AWS_LC_SYS_CC = $originalAwsLcSysCc } else { Remove-Item Env:AWS_LC_SYS_CC -ErrorAction SilentlyContinue }
     $env:CARGO_INCREMENTAL = $originalIncremental
     if ($hadCargoProfileDevDebug) { $env:CARGO_PROFILE_DEV_DEBUG = $originalCargoProfileDevDebug } else { Remove-Item Env:CARGO_PROFILE_DEV_DEBUG -ErrorAction SilentlyContinue }
     if ($hadCargoProfileTestDebug) { $env:CARGO_PROFILE_TEST_DEBUG = $originalCargoProfileTestDebug } else { Remove-Item Env:CARGO_PROFILE_TEST_DEBUG -ErrorAction SilentlyContinue }
