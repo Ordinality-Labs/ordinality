@@ -16,6 +16,12 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
+
+from harness_helpers import write_executable  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 SCCACHE_PROBE = ROOT / "scripts" / "sccache-probe.sh"
 RUNNER_STALENESS = ROOT / "scripts" / "ci-runner" / "runner_staleness.py"
@@ -26,12 +32,6 @@ WARM_CACHE_SH = ROOT / "scripts" / "ci-runner" / "warm-cache.sh"
 
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 FROM_DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
-
-
-def write_executable(path: Path, content: str) -> None:
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
-    path.chmod(0o755)
 
 
 def parse_kv(text: str) -> dict[str, str]:
