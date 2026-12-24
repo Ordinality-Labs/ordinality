@@ -47,6 +47,7 @@ pub(crate) mod reshape;
 pub mod resolve;
 pub mod restore;
 pub mod save;
+pub mod shelve;
 pub mod show;
 pub mod split;
 pub mod squash;
