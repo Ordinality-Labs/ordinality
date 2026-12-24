@@ -428,7 +428,10 @@ fn commit_wizard_resolution(
                 }
                 ResolutionMode::MarkResolved { allow_markers } => {
                     let conflict = load_conflict(&repo, &conflict_target)?;
-                    let wc_state = WcState::load(&repo)?;
+                    let wc_state = match bridge.wc_state() {
+                        Some(state) => state.clone(),
+                        None => WcState::load(&repo)?,
+                    };
                     apply_disk_state(
                         &repo,
                         batch,

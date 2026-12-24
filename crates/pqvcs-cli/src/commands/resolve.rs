@@ -638,14 +638,12 @@ fn apply_resolution(
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
-    let paths = if all {
-        Vec::new()
-    } else {
-        paths_for_repo(&repo, ctx.work_dir(), raw_paths)?
-    };
+    let mut paths = Vec::new();
+    if !all {
+        paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
+    }
 
-    // Run recovery, dead-run cleanup, and Git import before inspecting
-    // conflicts, without snapshotting targeted conflict paths yet.
+    // Run recovery, dead-run cleanup, and Git import before inspecting conflicts.
     let mut bridge =
         super::prepare_before_snapshot(&repo, &mut idx, &signer, signer.verified_key_store())?;
 
@@ -702,18 +700,15 @@ fn apply_resolution(
         } => {}
     }
 
-    // Snapshot unrelated working-copy edits while preserving targeted
-    // `EntryKind::Conflict` entries intact for resolution.
-    let preserve_paths = if pre_target.is_wc {
-        resolved_paths.as_slice()
-    } else {
-        &[]
-    };
     let report = scan::snapshot_preserving_conflicts_with_context(
         &repo,
         &mut idx,
         &signer,
-        preserve_paths,
+        if pre_target.is_wc {
+            &resolved_paths
+        } else {
+            &[]
+        },
         &mut bridge,
     )?;
     print_snapshot_warnings(&report);
@@ -726,9 +721,10 @@ fn apply_resolution(
             load_revision_by_id(&repo, &idx, &pre_target.rev_id)?
         };
         let conflicts = conflict_entries(&target.flat);
-        let wc_state = match mode {
-            ResolutionMode::MarkResolved { .. } => WcState::load(&repo)?,
-            ResolutionMode::Take(_) => WcState::default(),
+        let wc_state = match (mode, bridge.wc_state()) {
+            (ResolutionMode::MarkResolved { .. }, Some(state)) => state.clone(),
+            (ResolutionMode::MarkResolved { .. }, None) => WcState::load(&repo)?,
+            (ResolutionMode::Take(_), _) => WcState::default(),
         };
 
         let mut target_flat = target.flat;
@@ -929,13 +925,12 @@ fn apply_tool_workflow(
         let mut idx = super::open_index_write(&repo)?;
         verified = ensure_key_store_outside_repo(repo.root(), &key_store)?;
         let signer = LazySigner::from_verified(&repo, verified.clone(), SystemClock.now())?;
-        let paths = if all {
-            Vec::new()
-        } else {
-            paths_for_repo(&repo, ctx.work_dir(), raw_paths)?
-        };
+        let mut paths = Vec::new();
+        if !all {
+            paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
+        }
 
-        super::prepare_before_snapshot(&repo, &mut idx, &signer, signer.verified_key_store())?;
+        let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &verified)?;
 
         let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
         let pre_conflicts = conflict_entries(&pre_target.flat);
@@ -969,12 +964,17 @@ fn apply_tool_workflow(
             validate_tool_conflict(repo.store(), path, &conflict)?;
         }
 
-        let preserve_paths = if pre_target.is_wc {
-            resolved_paths.as_slice()
-        } else {
-            &[]
-        };
-        let report = scan::snapshot_preserving_conflicts(&repo, &mut idx, &signer, preserve_paths)?;
+        let report = scan::snapshot_preserving_conflicts_with_context(
+            &repo,
+            &mut idx,
+            &signer,
+            if pre_target.is_wc {
+                &resolved_paths
+            } else {
+                &[]
+            },
+            &mut bridge,
+        )?;
         print_snapshot_warnings(&report);
         let target_rev = if pre_target.is_wc {
             load_target_revision(&repo, &idx, None)?.rev_id

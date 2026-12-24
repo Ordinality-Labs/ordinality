@@ -805,8 +805,9 @@ pub fn resolve_log_set(
     expr: &str,
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
+    let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
     let mut cache = HashMap::new();
-    resolve_log_set_cached(repo, repo.store(), idx, expr, ctx, &mut cache)
+    resolve_log_set_cached(repo, repo.store(), idx, expr, &aliases, ctx, &mut cache)
 }
 
 /// Evaluates a revset expression for `ord log -r`, populating `cache` with
@@ -816,14 +817,14 @@ pub fn resolve_log_set_cached(
     store: &dyn ObjectStore,
     idx: &OpIndex,
     expr: &str,
+    aliases: &BTreeMap<String, String>,
     ctx: &mut impl RevsetContext,
     cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let view = current_view_from(store, idx)?;
     let remotes = current_remote_branches(repo, store, idx)?;
-    let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
     let mut seen = BTreeSet::new();
-    let ast = parse_revset_with_aliases(expr, view.as_ref(), &remotes, &aliases, &mut seen, 0)?;
+    let ast = parse_revset_with_aliases(expr, view.as_ref(), &remotes, aliases, &mut seen, 0)?;
     let effective = match ast {
         RevsetExpr::Symbol(sym) => RevsetExpr::Ancestors(Box::new(RevsetExpr::Symbol(sym))),
         other => other,
@@ -836,7 +837,7 @@ pub fn resolve_log_set_cached(
         view: view.as_ref(),
         remotes: &remotes,
         ctx,
-        aliases: &aliases,
+        aliases,
         all_cache: None,
         changes: cache,
         children_cache: None,
