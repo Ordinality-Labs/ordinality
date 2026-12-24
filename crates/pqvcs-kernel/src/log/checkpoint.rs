@@ -16,14 +16,20 @@
 //!
 //! [`ActionLog::close_batch`] signs one with the Log_Key. [`verify_checkpoint`]
 //! accepts it only under a Log_Key_Certificate signed by the expected root.
+//! Callers verifying multiple checkpoints under one certificate can verify the
+//! certificate once into a [`VerifiedLogKeyCertificate`] (or wrap it in a
+//! [`CheckpointVerifier`]) to reuse the decoded certificate, parsed log key,
+//! and verification scratch state across checkpoints.
 //! It does not compare the root hash with a tree; the caller holds the tree
 //! and does that (design.md, "Checkpoints and root signer").
+use super::authorize::check_header_binding;
 use super::{ActionLog, LogStorage};
+use crate::crypto::sign::{ParsedVerifyKey, VerifyScratch};
 use crate::crypto::{verify_signature, KeyId, KeyPair, Profile, PublicKey};
 use crate::encoding::{Decoder, DomainTag, Encoder};
 use crate::error::{DecodeError, KernelError};
-use crate::record::{verify_payload, Signable, SignedRecord};
-use crate::root::SignedLogKeyCertificate;
+use crate::record::{Signable, SignedRecord};
+use crate::root::{LogKeyCertificate, SignedLogKeyCertificate};
 
 /// What a Log_Key signs when a batch is closed.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -123,6 +129,196 @@ impl<S: LogStorage> ActionLog<S> {
     }
 }
 
+/// A root-verified [`LogKeyCertificate`] paired with its pre-parsed
+/// cryptographic verification key.
+///
+/// Construct via [`VerifiedLogKeyCertificate::verify`], which runs the root
+/// signature and root Key_ID checks once and caches the parsed log public key.
+/// The resulting handle is immutable and `Send + Sync`, so worker threads can
+/// share one instance and verify checkpoints concurrently with per-thread
+/// [`VerifyScratch`] state via [`verify_checkpoint_with_scratch`](Self::verify_checkpoint_with_scratch).
+#[derive(Debug)]
+pub struct VerifiedLogKeyCertificate {
+    certificate: LogKeyCertificate,
+    parsed_key: ParsedVerifyKey,
+}
+
+impl VerifiedLogKeyCertificate {
+    /// Verifies `cert` against `expected_root` under `expected_root_profile`
+    /// and caches the decoded certificate and parsed log verification key.
+    ///
+    /// Runs step 1 of [`verify_checkpoint`] in exact order:
+    ///
+    /// 1. `expected_root.profile() == expected_root_profile`
+    ///    ([`KernelError::ProfileMismatch`]);
+    /// 2. the root signature over `cert.digest()` verifies
+    ///    ([`KernelError::Signature`]);
+    /// 3. `cert` decodes as a [`LogKeyCertificate`] ([`KernelError::Decode`]);
+    /// 4. `certificate.root_key_id == expected_root.key_id()`
+    ///    ([`KernelError::Certificate`]).
+    pub fn verify(
+        cert: &SignedLogKeyCertificate,
+        expected_root: &PublicKey,
+        expected_root_profile: Profile,
+    ) -> Result<Self, KernelError> {
+        if expected_root.profile() != expected_root_profile {
+            return Err(KernelError::ProfileMismatch {
+                expected: expected_root_profile,
+                found: expected_root.profile().id().to_vec(),
+            });
+        }
+        verify_signature(expected_root, &cert.digest()?, &cert.signature.signature)?;
+        let certificate = cert.decode_certificate()?;
+        if certificate.root_key_id != expected_root.key_id() {
+            return Err(KernelError::Certificate(
+                "certificate names another root key",
+            ));
+        }
+        let parsed_key = ParsedVerifyKey::from_public_key(&certificate.log_public_key);
+        Ok(Self {
+            certificate,
+            parsed_key,
+        })
+    }
+
+    /// The decoded [`LogKeyCertificate`].
+    pub fn certificate(&self) -> &LogKeyCertificate {
+        &self.certificate
+    }
+
+    /// The certified Log_Key's Key_ID.
+    pub fn log_key_id(&self) -> KeyId {
+        self.parsed_key.key_id()
+    }
+
+    /// The certified Log_Key's profile.
+    pub fn profile(&self) -> Profile {
+        self.certificate.profile()
+    }
+
+    /// Start of the certificate's validity period, in milliseconds since the Unix epoch.
+    pub fn not_before(&self) -> u64 {
+        self.certificate.not_before
+    }
+
+    /// End of the certificate's validity period, in milliseconds since the Unix epoch.
+    pub fn not_after(&self) -> u64 {
+        self.certificate.not_after
+    }
+
+    /// The Key_ID of the root key that signed this certificate.
+    pub fn root_key_id(&self) -> KeyId {
+        self.certificate.root_key_id
+    }
+
+    /// Verifies `cp` under this verified certificate, allocating a temporary
+    /// [`VerifyScratch`] for this call.
+    ///
+    /// Runs steps 2–4 of [`verify_checkpoint`] in exact order without
+    /// re-verifying the root certificate or re-parsing the log public key.
+    pub fn verify_checkpoint(&self, cp: &SignedRecord<Checkpoint>) -> Result<(), KernelError> {
+        let mut scratch = VerifyScratch::new()?;
+        self.verify_checkpoint_with_scratch(&mut scratch, cp)
+    }
+
+    /// Verifies `cp` under this verified certificate using caller-owned
+    /// [`VerifyScratch`] state.
+    ///
+    /// Runs steps 2–4 of [`verify_checkpoint`] in exact order:
+    ///
+    /// 2. decodes `Payload<Checkpoint>` once and checks the checkpoint's
+    ///    `log_key_id` matches [`log_key_id`](Self::log_key_id)
+    ///    ([`KernelError::Certificate`]);
+    /// 3. checks `not_before <= time <= not_after`
+    ///    ([`KernelError::Certificate`]);
+    /// 4. checks the header profile, algorithm, and component Key_ID bindings,
+    ///    then verifies the checkpoint signature with the cached parsed key
+    ///    ([`KernelError::ProfileMismatch`], [`KernelError::Signature`]).
+    pub fn verify_checkpoint_with_scratch(
+        &self,
+        scratch: &mut VerifyScratch,
+        cp: &SignedRecord<Checkpoint>,
+    ) -> Result<(), KernelError> {
+        // 2. The Log_Key.
+        let payload = cp.decode_payload()?;
+        if self.log_key_id() != payload.record.log_key_id {
+            return Err(KernelError::Certificate(
+                "certificate names another log key",
+            ));
+        }
+        // 3. The validity period.
+        if payload.record.time < self.certificate.not_before
+            || payload.record.time > self.certificate.not_after
+        {
+            return Err(KernelError::Certificate(
+                "checkpoint time is outside the certificate's validity period",
+            ));
+        }
+        // 4. The checkpoint's signature.
+        if payload.header.profile != self.profile() {
+            return Err(KernelError::ProfileMismatch {
+                expected: self.profile(),
+                found: payload.header.profile.id().to_vec(),
+            });
+        }
+        check_header_binding(&payload.header, &self.parsed_key, &cp.signature)?;
+        self.parsed_key
+            .verify_signature(scratch, &cp.payload, &cp.signature)?;
+        Ok(())
+    }
+}
+
+/// Stateful single-thread checkpoint verifier that holds a
+/// [`VerifiedLogKeyCertificate`] and an owned [`VerifyScratch`].
+///
+/// Use this when verifying a stream of checkpoints under one active
+/// certificate on a single thread to avoid repeating root verification,
+/// key parsing, and scratch allocation on each checkpoint.
+#[derive(Debug)]
+pub struct CheckpointVerifier {
+    certificate: VerifiedLogKeyCertificate,
+    scratch: VerifyScratch,
+}
+
+impl CheckpointVerifier {
+    /// Creates a verifier from an already-verified [`VerifiedLogKeyCertificate`].
+    pub fn new(certificate: VerifiedLogKeyCertificate) -> Result<Self, KernelError> {
+        Ok(Self {
+            certificate,
+            scratch: VerifyScratch::new()?,
+        })
+    }
+
+    /// Verifies `cert` against `expected_root` under `expected_root_profile`
+    /// and returns a ready-to-use [`CheckpointVerifier`].
+    pub fn from_certificate(
+        cert: &SignedLogKeyCertificate,
+        expected_root: &PublicKey,
+        expected_root_profile: Profile,
+    ) -> Result<Self, KernelError> {
+        let verified =
+            VerifiedLogKeyCertificate::verify(cert, expected_root, expected_root_profile)?;
+        Self::new(verified)
+    }
+
+    /// Verifies `cp` using the cached certificate, parsed log key, and owned
+    /// verification scratch state.
+    pub fn verify(&mut self, cp: &SignedRecord<Checkpoint>) -> Result<(), KernelError> {
+        self.certificate
+            .verify_checkpoint_with_scratch(&mut self.scratch, cp)
+    }
+
+    /// The underlying [`VerifiedLogKeyCertificate`].
+    pub fn verified_certificate(&self) -> &VerifiedLogKeyCertificate {
+        &self.certificate
+    }
+
+    /// Consumes this verifier and returns its [`VerifiedLogKeyCertificate`].
+    pub fn into_verified_certificate(self) -> VerifiedLogKeyCertificate {
+        self.certificate
+    }
+}
+
 /// Checks a checkpoint against its Log_Key_Certificate (Requirement 10.10).
 ///
 /// In order:
@@ -139,45 +335,15 @@ impl<S: LogStorage> ActionLog<S> {
 ///    [`KernelError::Signature`]).
 ///
 /// The checkpoint's root hash is not compared with any tree here.
+///
+/// For verifying multiple checkpoints under the same certificate, prefer
+/// [`VerifiedLogKeyCertificate`] or [`CheckpointVerifier`].
 pub fn verify_checkpoint(
     cp: &SignedRecord<Checkpoint>,
     cert: &SignedLogKeyCertificate,
     expected_root: &PublicKey,
     expected_root_profile: Profile,
 ) -> Result<(), KernelError> {
-    // 1. The certificate.
-    if expected_root.profile() != expected_root_profile {
-        return Err(KernelError::ProfileMismatch {
-            expected: expected_root_profile,
-            found: expected_root.profile().id().to_vec(),
-        });
-    }
-    verify_signature(expected_root, &cert.digest()?, &cert.signature.signature)?;
-    let certificate = cert.decode_certificate()?;
-    if certificate.root_key_id != expected_root.key_id() {
-        return Err(KernelError::Certificate(
-            "certificate names another root key",
-        ));
-    }
-    // 2. The Log_Key.
-    let checkpoint = cp.decode_record()?;
-    if certificate.log_key_id() != checkpoint.log_key_id {
-        return Err(KernelError::Certificate(
-            "certificate names another log key",
-        ));
-    }
-    // 3. The validity period.
-    if checkpoint.time < certificate.not_before || checkpoint.time > certificate.not_after {
-        return Err(KernelError::Certificate(
-            "checkpoint time is outside the certificate's validity period",
-        ));
-    }
-    // 4. The checkpoint's signature.
-    verify_payload(
-        DomainTag::CHECKPOINT,
-        certificate.profile(),
-        &certificate.log_public_key,
-        &cp.payload,
-        &cp.signature,
-    )
+    let verified = VerifiedLogKeyCertificate::verify(cert, expected_root, expected_root_profile)?;
+    verified.verify_checkpoint(cp)
 }

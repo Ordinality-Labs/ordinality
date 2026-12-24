@@ -8,6 +8,7 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::ignore::ExcludeSource;
 use pqvcs_cli_core::wc::state::WcState;
+use pqvcs_cli_core::wc::tree::SnapshotTreeState;
 use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::hash::ObjectId;
 
@@ -41,6 +42,7 @@ pub struct BridgeContext {
     config: Option<GitConfig>,
     git_state: Option<GitState>,
     wc_state: Option<WcState>,
+    snapshot_tree: Option<SnapshotTreeState>,
     bridge_marked: Option<BTreeSet<Vec<u8>>>,
 }
 
@@ -211,6 +213,26 @@ impl BridgeContext {
         self.wc_state = Some(state);
     }
 
+    /// Returns the cached [`SnapshotTreeState`], if any.
+    pub fn snapshot_tree(&self) -> Option<&SnapshotTreeState> {
+        self.snapshot_tree.as_ref()
+    }
+
+    /// Takes the cached [`SnapshotTreeState`], if any.
+    pub fn take_snapshot_tree(&mut self) -> Option<SnapshotTreeState> {
+        self.snapshot_tree.take()
+    }
+
+    /// Stores a [`SnapshotTreeState`] for downstream reuse in this command.
+    pub fn set_snapshot_tree(&mut self, snapshot: SnapshotTreeState) {
+        self.snapshot_tree = Some(snapshot);
+    }
+
+    /// Clears the cached [`SnapshotTreeState`].
+    pub fn invalidate_snapshot_tree(&mut self) {
+        self.snapshot_tree = None;
+    }
+
     /// Returns the cached bridge-marked paths, if any.
     pub fn bridge_marked(&self) -> Option<&BTreeSet<Vec<u8>>> {
         self.bridge_marked.as_ref()
@@ -236,6 +258,7 @@ impl BridgeContext {
     pub fn invalidate_after_export(&mut self) {
         self.mapping = None;
         self.git_state = None;
+        self.snapshot_tree = None;
         self.bridge_marked = None;
         self.probes.export_pending = None;
     }
