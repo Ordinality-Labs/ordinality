@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HTML structural, icon-ligature, and brand-wordmark accessibility audit helpers for prototypes."""
+"""Accessibility HTML parsers and audit helpers for 1280px Ordinality prototypes."""
 
 from __future__ import annotations
 
@@ -8,25 +8,6 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
-
-_VOID_HTML_TAGS = frozenset(
-    {
-        "area",
-        "base",
-        "br",
-        "col",
-        "embed",
-        "hr",
-        "img",
-        "input",
-        "link",
-        "meta",
-        "param",
-        "source",
-        "track",
-        "wbr",
-    }
-)
 
 
 class StructuralA11yParser(HTMLParser):
@@ -225,6 +206,26 @@ def audit_core_suite_structure(
                 errors.append(f"workbench-layout.css: missing required accessibility selector '{css_token}'")
 
     return errors
+
+
+_VOID_HTML_TAGS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
 
 
 class _IconAndWordmarkA11yParser(HTMLParser):

@@ -463,16 +463,13 @@ fn compare_file(
     let (expected_id, expected_bytes) = match cleaned {
         Cleaned::Bytes(bytes) => {
             let id = git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, &bytes);
-            (hex::encode(id.bytes()), bytes)
+            (hex::encode(id.bytes()), Some(bytes))
         }
-        Cleaned::AskGit => {
-            let id = hash_with_git(ord, &file.path, &file.bytes);
-            let bytes = cat_file(ord, &id);
-            (id, bytes)
-        }
+        Cleaned::AskGit => (hash_with_git(ord, &file.path, &file.bytes), None),
     };
 
     if *actual_id != expected_id {
+        let expected_bytes = expected_bytes.unwrap_or_else(|| cat_file(ord, &expected_id));
         let actual_bytes = cat_file(ord, actual_id);
         prop_assert_eq!(
             actual_bytes,
