@@ -421,48 +421,116 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
     "hook regression tests need git, sh, and bash",
 )
 class PrePushNamingGuardHookTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        from test_githooks import GitHooksTest
+    ZERO_OID = "0" * 40
+    PINNED_SHA = "a" * 40
 
-        cls._hooks_cls = GitHooksTest
-        cls._hooks_cls.setUpClass()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls._hooks_cls.tearDownClass()
+    @staticmethod
+    def _write_executable(path: Path, content: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+        path.chmod(0o755)
+        if os.name == "nt" and content.startswith("#!") and path.suffix == "":
+            sh_exe = shutil.which("sh")
+            if sh_exe:
+                cmd_path = path.with_suffix(".cmd")
+                with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as handle:
+                    handle.write(f'@echo off\n"{sh_exe}" "%~dp0{path.name}" %*\n')
 
     def setUp(self) -> None:
-        self._hooks = self._hooks_cls("runTest")
-        self._hooks.setUp()
-        self.addCleanup(self._hooks.doCleanups)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tmp_root = Path(self.tmp.name)
+        self.repo = self.tmp_root / "repo"
+        self.repo.mkdir()
+        self.sh = shutil.which("sh")
+        assert self.sh is not None
+
+        git(self.repo, "init")
+        git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(self.repo, "config", "user.name", "Hook Test")
+        git(self.repo, "config", "user.email", NOREPLY_EMAIL)
+        git(self.repo, "config", "commit.gpgsign", "false")
+        for relative in (".githooks/pre-push", "scripts/ci-scope.sh"):
+            target = self.repo / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, target)
+        self._write_executable(
+            self.repo / "scripts" / "cargo-env.sh",
+            "#!/bin/sh\necho 'cargo-env should not be sourced' >&2\nexit 99\n",
+        )
+        for stub_path in (
+            "scripts/privacy-guard.py",
+            "scripts/naming-guard.py",
+            "scripts/check-action-pins.py",
+            "scripts/automation/run_tests.py",
+        ):
+            write_text(self.repo / stub_path, "# no-op test stub\n")
+        write_text(self.repo / "scripts" / "m8-lab" / ".gitkeep", "")
+        write_text(
+            self.repo / "scripts" / "m8-lab" / "test_sample.py",
+            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
+        )
+        write_text(
+            self.repo / ".github" / "workflows" / "sample.yml",
+            f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{self.PINNED_SHA}\n",
+        )
+        write_text(
+            self.repo / "scripts" / "automation" / "test_sample.py",
+            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        self._write_executable(
+            self.repo / "scripts" / "check.sh",
+            "#!/usr/bin/env bash\n"
+            "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
+            "  printf 'git environment leaked\\n' >&2\n"
+            "  exit 99\n"
+            "fi\n"
+            "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
+        )
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-m", "initial")
+
+    def _run_pre_push(
+        self, env: dict[str, str], stdin_text: str
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [self.sh, ".githooks/pre-push", "origin"],
+            cwd=self.repo,
+            env=env,
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+        )
 
     def test_pre_push_scopes_naming_guard_to_rev_range_and_falls_back_when_required(self) -> None:
-        from test_githooks import ZERO_OID, write_executable
-
-        hooks = self._hooks
-        hooks.init_hook_repo(cargo_env_fails=True, real_m8_lab=True)
-        bin_dir = hooks.make_cargo_stubs()
-        write_executable(
+        bin_dir = self.tmp_root / "bin"
+        bin_dir.mkdir()
+        self._write_executable(
+            bin_dir / "cargo",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOOK_TEST_CARGO_LOG\"\nexit 0\n",
+        )
+        self._write_executable(bin_dir / "cargo-deny", "#!/bin/sh\nexit 0\n")
+        self._write_executable(bin_dir / "rustfmt", "#!/bin/sh\nexit 0\n")
+        self._write_executable(
             bin_dir / "pwsh",
             "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
         )
-        check_log = hooks.tmp_root / "check.log"
-        args_log = hooks.tmp_root / "naming_args.log"
-        env = hooks.hook_env(
-            bin_dir,
-            HOOK_TEST_CHECK_LOG=check_log,
-            HOOK_TEST_NAMING_ARGS_LOG=args_log,
-        )
+        check_log, args_log = self.tmp_root / "check.log", self.tmp_root / "naming_args.log"
+        env = os.environ.copy()
+        env.pop("OS", None)
+        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+        env["HOOK_TEST_CHECK_LOG"] = str(check_log).replace("\\", "/")
+        env["HOOK_TEST_NAMING_ARGS_LOG"] = str(args_log).replace("\\", "/")
 
         def commit(rel: str, content: str, msg: str) -> str:
-            write_text(hooks.repo / rel, content)
-            git(hooks.repo, "add", rel)
-            git(hooks.repo, "commit", "-m", msg)
-            return git(hooks.repo, "rev-parse", "HEAD")
+            write_text(self.repo / rel, content)
+            git(self.repo, "add", rel)
+            git(self.repo, "commit", "-m", msg)
+            return git(self.repo, "rev-parse", "HEAD")
 
         def run_and_pop_args(stdin_text: str, hook_env: dict[str, str] = env) -> list[str]:
-            res = hooks.run_hook(".githooks/pre-push", hook_env, stdin_text, "origin")
+            res = self._run_pre_push(hook_env, stdin_text)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             lines = args_log.read_text(encoding="utf-8").splitlines()
             args_log.unlink()
@@ -475,9 +543,9 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         )
         base_sha = commit("scripts/naming-guard.py", stub, "install arg stub")
         doc_sha = commit("docs/doc-only.md", "clean docs\n", "docs update")
-        git(hooks.repo, "checkout", "-b", "side-docs", base_sha)
+        git(self.repo, "checkout", "-b", "side-docs", base_sha)
         side_sha = commit("docs/side-doc.md", "clean side\n", "side docs")
-        git(hooks.repo, "checkout", "main")
+        git(self.repo, "checkout", "main")
 
         # Docs-only and multi-ref pushes pass repeatable --rev-range args.
         self.assertEqual(
@@ -499,15 +567,15 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
             ["[]"],
         )
         self.assertEqual(
-            run_and_pop_args(f"refs/heads/new-br {doc_sha} refs/heads/new-br {ZERO_OID}\n"),
+            run_and_pop_args(f"refs/heads/new-br {doc_sha} refs/heads/new-br {self.ZERO_OID}\n"),
             ["[]"],
         )
-        git(hooks.repo, "checkout", "--detach", doc_sha)
+        git(self.repo, "checkout", "--detach", doc_sha)
         self.assertEqual(
             run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n"),
             ["[]"],
         )
-        git(hooks.repo, "checkout", "main")
+        git(self.repo, "checkout", "main")
         base_edit = commit(
             "scripts/naming-guard-baseline.json",
             '{"schema_version": 1, "brand_exemptions": {}, "files": {}}\n',
@@ -525,53 +593,41 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
 
         # End-to-end with real naming-guard.py: untouched legacy file is skipped on docs-only push,
         # caught on baseline edit / detached HEAD, and newly introduced legacy tokens fail scoped push.
-        shutil.copy2(ROOT / "scripts" / "naming-guard.py", hooks.repo / "scripts" / "naming-guard.py")
-        write_text(hooks.repo / "docs" / "preexisting.md", f"preexisting: {LEGACY_WORD}\n")
-        git(hooks.repo, "add", "scripts/naming-guard.py", "docs/preexisting.md")
-        git(hooks.repo, "commit", "-m", "real guard and preexisting legacy")
-        real_base = git(hooks.repo, "rev-parse", "HEAD")
+        shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")
+        write_text(self.repo / "docs" / "preexisting.md", f"preexisting: {LEGACY_WORD}\n")
+        git(self.repo, "add", "scripts/naming-guard.py", "docs/preexisting.md")
+        git(self.repo, "commit", "-m", "real guard and preexisting legacy")
+        real_base = git(self.repo, "rev-parse", "HEAD")
         real_clean = commit("docs/clean-push.md", "clean .ord doc\n", "clean doc")
 
-        scoped_pass = hooks.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {real_clean} refs/heads/main {real_base}\n",
-            "origin",
+        scoped_pass = self._run_pre_push(
+            env, f"refs/heads/main {real_clean} refs/heads/main {real_base}\n"
         )
         self.assertEqual(scoped_pass.returncode, 0, scoped_pass.stdout + scoped_pass.stderr)
         self.assertIn("Naming guard passed (1 changed files checked).", scoped_pass.stdout)
 
         real_bad = commit("docs/new-legacy.md", f"introduced: {LEGACY_DOT}\n", "introduce legacy")
-        scoped_fail = hooks.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {real_bad} refs/heads/main {real_clean}\n",
-            "origin",
+        scoped_fail = self._run_pre_push(
+            env, f"refs/heads/main {real_bad} refs/heads/main {real_clean}\n"
         )
         self.assertNotEqual(scoped_fail.returncode, 0)
         self.assertIn("docs/new-legacy.md:1:", scoped_fail.stderr)
 
-        git(hooks.repo, "reset", "--hard", real_clean)
+        git(self.repo, "reset", "--hard", real_clean)
         real_bl = commit(
             "scripts/naming-guard-baseline.json",
             '{"schema_version": 1, "brand_exemptions": {}, "files": {"docs/other.md": 1}}\n',
             "edit baseline",
         )
-        bl_fail = hooks.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {real_bl} refs/heads/main {real_clean}\n",
-            "origin",
+        bl_fail = self._run_pre_push(
+            env, f"refs/heads/main {real_bl} refs/heads/main {real_clean}\n"
         )
         self.assertNotEqual(bl_fail.returncode, 0)
         self.assertIn("docs/preexisting.md:1:", bl_fail.stderr)
 
-        git(hooks.repo, "checkout", "--detach", real_clean)
-        det_fail = hooks.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {real_clean} refs/heads/main {real_base}\n",
-            "origin",
+        git(self.repo, "checkout", "--detach", real_clean)
+        det_fail = self._run_pre_push(
+            env, f"refs/heads/main {real_clean} refs/heads/main {real_base}\n"
         )
         self.assertNotEqual(det_fail.returncode, 0)
         self.assertIn("docs/preexisting.md:1:", det_fail.stderr)

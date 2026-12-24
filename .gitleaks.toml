@@ -48,3 +48,10 @@ condition = "AND"
 commits = ["49fe5dff4f8e20dcba81b7e76de7d9107808a465"]
 paths = ['''^crates/pqvcs-evidence-gate-adapter/tests/common/mod\.rs$''']
 regexes = ['''abcdef0123456789''', '''fedcba9876543210''']
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic prototype key_short literal in commit cabd50f"
+condition = "AND"
+commits = ["cabd50f190ce982eab37db0281f614bdc169bbd9"]
+paths = ['''^docs/prototypes/fixtures\.js$''']
+regexes = ['''^8f2a9c417e30$''']
