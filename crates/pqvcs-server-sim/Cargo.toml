@@ -25,9 +25,6 @@ name = "aws_lc_primitive_boundary"
 path = "examples/aws_lc_primitive_boundary.rs"
 test = false
 
-[features]
-test-utils = ["dep:aws-lc-rs"]
-
 [dependencies]
 pqvcs-server-admission.workspace = true
 pqvcs-server-concealment.workspace = true
@@ -40,10 +37,9 @@ pqvcs-server-ops.workspace = true
 pqvcs-server-proofs.workspace = true
 pqvcs-server-qualification.workspace = true
 pqvcs-wire.workspace = true
-aws-lc-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
-pqvcs-server-sim = { path = ".", features = ["test-utils"] }
+pqvcs-server-sim-test-support.workspace = true
 pqvcs-evidence-gate-adapter = { path = "../pqvcs-evidence-gate-adapter" }
 pqvcs-wire-test-support.workspace = true
 serde_json.workspace = true

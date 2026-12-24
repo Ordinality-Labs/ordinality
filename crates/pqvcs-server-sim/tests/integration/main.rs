@@ -109,7 +109,7 @@ mod independent_acceptance;
 mod m4_experiment2_concurrent_ide;
 mod m5_handoff;
 
-use pqvcs_server_sim::test_common as common_base;
+use pqvcs_server_sim_test_support as common_base;
 
 #[allow(unused_imports)]
 mod common {
