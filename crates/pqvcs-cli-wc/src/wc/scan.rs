@@ -23,9 +23,9 @@ use pqvcs_kernel::KernelError;
 use crate::wc::file_kind;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
-use crate::wc::state::{
-    fingerprint_of_metadata, mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState,
-};
+#[cfg(not(windows))]
+use crate::wc::state::fingerprint_of_metadata;
+use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState};
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;

@@ -102,7 +102,7 @@ use self::sync::{PendingSync, SyncPool};
 
 /// Cap for pre-allocating a file read buffer from `st_size` so a corrupt or
 /// sparse size cannot trigger an oversized allocation.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const MAX_PREALLOC_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 /// One rescue Operation.
@@ -3333,6 +3333,7 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 mod dir_cache;
 mod fs_ops;
 mod parents;
+mod prepass;
 mod sync;
 
 use self::dir_cache::*;
