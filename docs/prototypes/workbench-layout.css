@@ -140,6 +140,11 @@
   .bridge-grid,
   .proofs-grid,
   .log-grid,
+  .rehearsal-grid,
+  .agent-grid,
+  .opdiff-grid,
+  .keytrust-grid,
+  .hosted-grid,
   .diff-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -158,7 +163,12 @@
   .wb-grid > *,
   .bridge-grid > *,
   .proofs-grid > *,
-  .log-grid > * {
+  .log-grid > *,
+  .rehearsal-grid > *,
+  .agent-grid > *,
+  .opdiff-grid > *,
+  .keytrust-grid > *,
+  .hosted-grid > * {
     min-width: 0;
     max-width: 100%;
   }
