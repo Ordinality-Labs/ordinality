@@ -40,10 +40,10 @@ use pqvcs_kernel::identity::delegation_covers;
 use pqvcs_kernel::log::{OpLogFile, ReadReport};
 use pqvcs_kernel::record::{
     op_id, op_type, ActionRecord, ActionScope, ActionType, DelegationRecord, LocalOperationRecord,
-    PublicKeyFile, SignedRecord, StoredRecord,
+    PublicKeyFile, SignedHeader, SignedRecord, StoredRecord,
 };
 use pqvcs_kernel::store::{FsStore, ObjectStore};
-use pqvcs_kernel::verify::Verifier;
+use pqvcs_kernel::verify::{BorrowedLocalOp, Verifier};
 use pqvcs_kernel::{DelegationError, KernelError};
 use pqvcs_keystore::KeyStore;
 
@@ -124,6 +124,9 @@ pub struct VerifyArgs {
     /// Fail with exit code 1 if any verified device signer or agent delegator is not locally trusted.
     #[arg(long = "trusted-only")]
     pub trusted_only: bool,
+    /// Evaluate only the repository-local trust store without loading the user-global key store.
+    #[arg(long = "local-trust-only")]
+    pub local_trust_only: bool,
     /// Salvage a verified operation-log prefix when a mid-file oplog frame is corrupt.
     #[arg(long)]
     pub repair: bool,
@@ -143,7 +146,7 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let show_progress = !args.json && io::stderr().is_terminal();
-    let summary = verify_repo_with_progress(&repo, &mut |step| {
+    let summary = verify_repo_with_progress(&repo, args.local_trust_only, &mut |step| {
         if show_progress {
             eprintln!("ord: {step}");
         }
@@ -189,6 +192,7 @@ fn enforce_trusted_only(summary: &Summary) -> Result<(), CliError> {
 pub(crate) fn diagnose_repo_with_len(
     repo: &Repo,
     oplog_len: u64,
+    local_trust_only: bool,
 ) -> Result<RepairDiagnosis, CliError> {
     let mut v = Verify::new(repo);
     let OpenedLog {
@@ -227,6 +231,7 @@ pub(crate) fn diagnose_repo_with_len(
         signers,
         walk,
         report,
+        local_trust_only,
     )?))
 }
 
@@ -236,8 +241,13 @@ fn build_summary(
     mut signers: Vec<VerifiedSigner>,
     walk: Walk,
     report: ReadReport,
+    local_trust_only: bool,
 ) -> Result<Summary, CliError> {
-    let global_store = KeyStore::device_default().ok();
+    let global_store = if local_trust_only {
+        None
+    } else {
+        Some(KeyStore::device_default()?)
+    };
     let trust = TrustStore::load_merged(Some(repo), global_store.as_ref())?;
     for signer in &mut signers {
         let trust_key = match signer.kind {
@@ -265,11 +275,12 @@ fn build_summary(
 /// failing Operation and the reason; other errors are I/O failures that
 /// stopped the check.
 pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
-    verify_repo_with_progress(repo, &mut |_| {})
+    verify_repo_with_progress(repo, false, &mut |_| {})
 }
 
-fn verify_repo_with_progress(
+pub(crate) fn verify_repo_with_progress(
     repo: &Repo,
+    local_trust_only: bool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Summary, CliError> {
     let mut v = Verify::new(repo);
@@ -300,12 +311,13 @@ fn verify_repo_with_progress(
             reason,
         });
     }
-    build_summary(repo, ops.len(), signers, walk, report)
+    build_summary(repo, ops.len(), signers, walk, report, local_trust_only)
 }
 
 /// One decoded Operation.
 struct Op {
     signed: SignedRecord<LocalOperationRecord>,
+    header: SignedHeader,
     rec: LocalOperationRecord,
     id: ObjectId,
 }
@@ -376,40 +388,33 @@ impl<'a> Verify<'a> {
             }
             Err(e) => return Err(CliError::io(path.as_path(), e)),
         }
-        let scan = OpLogFile::scan_read_only_prefix(&path)?;
+        let scan = OpLogFile::scan_read_only_prefix_decoded(&path)?;
+        let report = scan.report().clone();
+        let corruption = scan.corruption();
+        let corruption_info = corruption.map(|idx| (idx, scan.valid_prefix_bytes()));
         let alg = self.repo.config().hash;
-        let mut ops = Vec::with_capacity(scan.records().len());
-        for (position, stored) in scan.records().iter().enumerate() {
-            let decoded = stored
-                .to_signed::<LocalOperationRecord>()
-                .and_then(|signed| Ok((signed.decode_record()?, signed)));
-            match decoded {
-                Ok((rec, signed)) => {
-                    let id = op_id(&signed, alg);
-                    ops.push(Op { signed, rec, id });
-                }
-                Err(e) => {
-                    return Err(verify_err(
-                        position,
-                        format!("the operation doesn't decode: {e}"),
-                    ))
-                }
-            }
+        let entries = scan.into_entries();
+        let mut ops = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let id = op_id(&entry.signed, alg);
+            ops.push(Op {
+                signed: entry.signed,
+                header: entry.payload.header,
+                rec: entry.payload.record,
+                id,
+            });
         }
-        let corruption_info = scan
-            .corruption()
-            .map(|idx| (idx, scan.valid_prefix_bytes()));
-        if let Some(index) = scan.corruption() {
+        if let Some(index) = corruption {
             self.fail(
                 usize::try_from(index).unwrap_or(usize::MAX),
                 "the operation log frame is damaged or holds no operation",
             );
-        } else if scan.records().is_empty() {
+        } else if ops.is_empty() {
             self.fail(0, "the operation log has no init operation");
         }
         Ok(OpenedLog {
             ops,
-            report: scan.report().clone(),
+            report,
             corruption: corruption_info,
         })
     }
@@ -619,15 +624,15 @@ impl<'a> Verify<'a> {
             .into_iter();
 
         // Pass 1c: run post-delegation scope/window checks and collect surviving chains in order.
-        struct SurvivingChain {
+        struct SurvivingChain<'o> {
             signer: KeyId,
             key: PublicKey,
-            signed_ops: Vec<SignedRecord<LocalOperationRecord>>,
+            borrowed_ops: Vec<BorrowedLocalOp<'o>>,
         }
 
         let mut signers = Vec::with_capacity(slots.len());
         let mut agent_delegations = HashMap::new();
-        let mut surviving_chains: Vec<SurvivingChain> = Vec::with_capacity(slots.len());
+        let mut surviving_chains: Vec<SurvivingChain<'_>> = Vec::with_capacity(slots.len());
 
         for slot in slots {
             match slot {
@@ -635,14 +640,20 @@ impl<'a> Verify<'a> {
                     let Some(group) = groups.get(&signer) else {
                         continue;
                     };
-                    let signed_ops = group
+                    let borrowed_ops = group
                         .iter()
-                        .filter_map(|&p| ops.get(p).map(|op| op.signed.clone()))
+                        .filter_map(|&p| {
+                            ops.get(p).map(|op| BorrowedLocalOp {
+                                signed: &op.signed,
+                                header: &op.header,
+                                record: &op.rec,
+                            })
+                        })
                         .collect();
                     surviving_chains.push(SurvivingChain {
                         signer,
                         key,
-                        signed_ops,
+                        borrowed_ops,
                     });
                     signers.push(VerifiedSigner {
                         key_id: signer,
@@ -682,14 +693,20 @@ impl<'a> Verify<'a> {
                     };
                     let delegator = record.delegator;
                     agent_delegations.insert(signer, record);
-                    let signed_ops = group
+                    let borrowed_ops = group
                         .iter()
-                        .filter_map(|&p| ops.get(p).map(|op| op.signed.clone()))
+                        .filter_map(|&p| {
+                            ops.get(p).map(|op| BorrowedLocalOp {
+                                signed: &op.signed,
+                                header: &op.header,
+                                record: &op.rec,
+                            })
+                        })
                         .collect();
                     surviving_chains.push(SurvivingChain {
                         signer,
                         key,
-                        signed_ops,
+                        borrowed_ops,
                     });
                     signers.push(VerifiedSigner {
                         key_id: signer,
@@ -703,11 +720,11 @@ impl<'a> Verify<'a> {
         }
 
         // Pass 2: verify all surviving device and agent signer chains in one batched call.
-        let op_batches: Vec<(&[SignedRecord<LocalOperationRecord>], &PublicKey)> = surviving_chains
+        let op_batches: Vec<(&[BorrowedLocalOp<'_>], &PublicKey)> = surviving_chains
             .iter()
-            .map(|chain| (chain.signed_ops.as_slice(), &chain.key))
+            .map(|chain| (chain.borrowed_ops.as_slice(), &chain.key))
             .collect();
-        let batch_results = verifier.verify_local_ops_batches(&op_batches);
+        let batch_results = verifier.verify_local_ops_batches_decoded(&op_batches);
 
         for (chain, result) in surviving_chains.iter().zip(batch_results) {
             if let Err((position, err)) = result {

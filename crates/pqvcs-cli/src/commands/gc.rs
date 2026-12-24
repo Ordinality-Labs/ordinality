@@ -12,7 +12,7 @@ use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::log::OpLogFile;
-use pqvcs_kernel::object::{inspect_object, InspectedObject};
+use pqvcs_kernel::object::{inspect_object, ChildExpect, ChildRef};
 use pqvcs_kernel::record::LocalOperationRecord;
 use pqvcs_kernel::store::{FsStore, PackIndexSnapshot, PreparedObject};
 use pqvcs_kernel::{DecodeError, KernelError};
@@ -25,6 +25,11 @@ use crate::error::CliError;
 use crate::json::{self, Json};
 use crate::repo::{LockMode, Repo};
 use crate::wc::state::WcState;
+
+mod temp_cleanup;
+use temp_cleanup::{
+    list_abandoned_init_dirs, list_registered_repo_temp_files, remove_abandoned_init_dirs,
+};
 
 /// Default retention window (in days) for `<log>.discarded-<unix-ms>-<offset>` sidecars.
 pub const DEFAULT_KEEP_DISCARDED_DAYS: u64 = 7;
@@ -40,8 +45,8 @@ const MAX_OBJECT_WALK_WORKERS: usize = 8;
 /// Maximum number of distinct unseen objects inspected in one frontier batch.
 const OBJECT_WALK_BATCH_SIZE: usize = 64;
 /// Maximum total bytes of verified loose object payloads retained in memory
-/// from the reachability walk for reuse during packing (64 MiB).
-const MAX_RETAINED_LOOSE_BYTES: usize = 64 * 1024 * 1024;
+/// from the reachability walk for reuse during packing (8 MiB).
+const MAX_RETAINED_LOOSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Arguments of `ord gc`.
 #[derive(Debug, Args)]
@@ -94,7 +99,9 @@ pub struct GcSummary {
     pub unreachable_bytes_removed: u64,
     /// Orphaned `.tmp-*` / unpublished `.pack` files removed (or to be removed).
     pub temp_files_removed: u64,
-    /// Bytes of temp files removed (or to be removed).
+    /// Abandoned `<root>/.ord-init-*` staging directories removed (or to be removed).
+    pub temp_dirs_removed: u64,
+    /// Bytes of temp files and abandoned staging directories removed (or to be removed).
     pub temp_bytes_removed: u64,
     /// Aged `.discarded-*` sidecar files removed (or to be removed).
     pub discarded_sidecars_removed: u64,
@@ -207,10 +214,16 @@ fn gc_repo_with_key_store(
     }
 
     let mut temp_files = store.list_temp_files()?;
-    temp_files.extend(list_repo_dir_temp_files(repo.dir())?);
-    let temp_bytes_planned: u64 = temp_files
+    temp_files.extend(list_registered_repo_temp_files(repo.dir())?);
+    let temp_file_bytes_planned: u64 = temp_files
         .iter()
         .fold(0u64, |acc, (_, len)| acc.saturating_add(*len));
+
+    let abandoned_init_dirs = list_abandoned_init_dirs(repo.root())?;
+    let temp_dir_bytes_planned: u64 = abandoned_init_dirs
+        .iter()
+        .fold(0u64, |acc, (_, len)| acc.saturating_add(*len));
+    let temp_bytes_planned = temp_file_bytes_planned.saturating_add(temp_dir_bytes_planned);
 
     let discarded_sidecars =
         list_aged_discarded_sidecars(repo.dir(), now_ms, args.keep_discarded_days)?;
@@ -230,6 +243,7 @@ fn gc_repo_with_key_store(
             unreachable_removed: to_u64(unreachable_loose.len()),
             unreachable_bytes_removed: unreachable_loose_bytes,
             temp_files_removed: to_u64(temp_files.len()),
+            temp_dirs_removed: to_u64(abandoned_init_dirs.len()),
             temp_bytes_removed: temp_bytes_planned,
             discarded_sidecars_removed: to_u64(discarded_sidecars.len()),
             discarded_sidecar_bytes_removed: discarded_bytes_planned,
@@ -283,6 +297,11 @@ fn gc_repo_with_key_store(
         store.remove_files(&temp_paths)?
     };
 
+    // Only reached when `!args.dry_run` (holding `LockMode::Write` on an
+    // already-initialized `.ord` repository).
+    let (temp_dirs_removed, temp_dir_bytes_removed) =
+        remove_abandoned_init_dirs(&abandoned_init_dirs)?;
+
     let discarded_paths: Vec<PathBuf> = discarded_sidecars.into_iter().map(|(p, _)| p).collect();
     let discarded_stats = if discarded_paths.is_empty() {
         Default::default()
@@ -303,7 +322,10 @@ fn gc_repo_with_key_store(
         unreachable_removed: unreachable_stats.files_removed,
         unreachable_bytes_removed: unreachable_stats.bytes_removed,
         temp_files_removed: temp_stats.files_removed,
-        temp_bytes_removed: temp_stats.bytes_removed,
+        temp_dirs_removed,
+        temp_bytes_removed: temp_stats
+            .bytes_removed
+            .saturating_add(temp_dir_bytes_removed),
         discarded_sidecars_removed: discarded_stats.files_removed,
         discarded_sidecar_bytes_removed: discarded_stats.bytes_removed,
         metadata_bytes_before,
@@ -435,7 +457,7 @@ fn inspect_gc_object(
         Err(e) => return Err(KernelError::from(e).into()),
     };
     let (children, chunks) = match inspected {
-        Some(obj) => extract_children(obj),
+        Some(obj) => split_child_refs(obj.child_refs()),
         None => (Vec::new(), Vec::new()),
     };
     let retained = if retain_loose
@@ -537,123 +559,17 @@ fn fetch_and_inspect_batch(
     results
 }
 
-fn extract_children(inspected: InspectedObject) -> (Vec<ObjectId>, Vec<ObjectId>) {
-    match inspected {
-        InspectedObject::View(view) => {
-            let mut children = Vec::with_capacity(
-                1usize
-                    .saturating_add(view.branches().len())
-                    .saturating_add(view.tags().len())
-                    .saturating_add(view.workspaces().len()),
-            );
-            children.push(view.working_copy.clone());
-            for (_, target) in view.branches() {
-                children.push(target.clone());
-            }
-            for (_, target) in view.tags() {
-                children.push(target.clone());
-            }
-            for (_, target) in view.workspaces() {
-                children.push(target.clone());
-            }
-            (children, Vec::new())
-        }
-        InspectedObject::Change(change) => {
-            let mut children = Vec::with_capacity(
-                change
-                    .parents
-                    .len()
-                    .saturating_add(change.predecessors.len())
-                    .saturating_add(1),
-            );
-            children.extend(change.parents);
-            children.extend(change.predecessors);
-            children.push(change.tree);
-            (children, Vec::new())
-        }
-        InspectedObject::Tree(tree) => {
-            let children = tree
-                .entries()
-                .iter()
-                .map(|entry| entry.target.clone())
-                .collect();
-            (children, Vec::new())
-        }
-        InspectedObject::Conflict(conflict) => {
-            let children = [conflict.base, conflict.current, conflict.other]
-                .into_iter()
-                .filter_map(|side| side.target)
-                .collect();
-            (children, Vec::new())
-        }
-        InspectedObject::MultiConflict(conflict) => {
-            let children = conflict
-                .bases
-                .into_iter()
-                .chain(conflict.adds)
-                .filter_map(|side| side.target)
-                .collect();
-            (children, Vec::new())
-        }
-        InspectedObject::FileManifest(manifest) => {
-            let chunks = manifest.chunks.into_iter().map(|(id, _)| id).collect();
-            (Vec::new(), chunks)
-        }
-        InspectedObject::GitSync(sync) => {
-            let mut children =
-                Vec::with_capacity(sync.commits.len().saturating_add(sync.revisions.len()));
-            children.extend(sync.commits);
-            children.extend(sync.revisions);
-            (children, Vec::new())
-        }
-        InspectedObject::GitCommit(commit) => (vec![commit.revision], Vec::new()),
-        InspectedObject::Blob { .. }
-        | InspectedObject::Chunk { .. }
-        | InspectedObject::GitLink(_)
-        | InspectedObject::AgentChangeWarrant(_) => (Vec::new(), Vec::new()),
-    }
-}
-
-/// Lists orphaned `wc-state.tmp-*`, `wc-state.journal.tmp-*`, and `config.tmp-*`
-/// staging files directly inside `.ord/`.
-fn list_repo_dir_temp_files(repo_dir: &Path) -> Result<Vec<(PathBuf, u64)>, CliError> {
-    let mut out = Vec::new();
-    let entries = fs::read_dir(repo_dir).map_err(|source| CliError::Io {
-        path: repo_dir.to_path_buf(),
-        source,
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|source| CliError::Io {
-            path: repo_dir.to_path_buf(),
-            source,
-        })?;
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        if (name_str.starts_with("wc-state.tmp-")
-            || name_str.starts_with("wc-state.journal.tmp-")
-            || name_str.starts_with("config.tmp-"))
-            && entry
-                .file_type()
-                .map_err(|source| CliError::Io {
-                    path: entry.path(),
-                    source,
-                })?
-                .is_file()
-        {
-            let len = entry
-                .metadata()
-                .map_err(|source| CliError::Io {
-                    path: entry.path(),
-                    source,
-                })?
-                .len();
-            out.push((entry.path(), len));
+fn split_child_refs(refs: Vec<ChildRef>) -> (Vec<ObjectId>, Vec<ObjectId>) {
+    let mut children = Vec::new();
+    let mut chunks = Vec::new();
+    for child in refs {
+        if matches!(child.expect, ChildExpect::Chunk { .. }) {
+            chunks.push(child.id);
+        } else {
+            children.push(child.id);
         }
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
+    (children, chunks)
 }
 
 /// Parses the `<unix-ms>` timestamp from `<log>.discarded-<unix-ms>-<offset>`.
@@ -771,12 +687,13 @@ pub fn render(summary: &GcSummary) -> String {
             .saturating_add(summary.temp_bytes_removed)
             .saturating_add(summary.discarded_sidecar_bytes_removed);
         let mut out = format!(
-            "dry-run: {} reachable objects; would pack {} loose objects ({} bytes), remove {} unreachable loose objects, {} temp files, and {} discarded sidecars ({} files / {} bytes before compression)\n",
+            "dry-run: {} reachable objects; would pack {} loose objects ({} bytes), remove {} unreachable loose objects, {} temp files, {} temp dirs, and {} discarded sidecars ({} files / {} bytes before compression)\n",
             summary.reachable_objects,
             summary.packed_objects,
             summary.packed_uncompressed_bytes,
             summary.unreachable_removed,
             summary.temp_files_removed,
+            summary.temp_dirs_removed,
             summary.discarded_sidecars_removed,
             total_removable_files,
             total_removable_bytes,
@@ -797,13 +714,14 @@ pub fn render(summary: &GcSummary) -> String {
             .metadata_files_before
             .saturating_sub(summary.metadata_files_after);
         let mut out = format!(
-            "gc: packed {} objects ({} bytes -> {} bytes), removed {} loose, {} unreachable, {} temp, {} discarded sidecars; reclaimed {} bytes and {} files ({} -> {} bytes, {} -> {} files)\n",
+            "gc: packed {} objects ({} bytes -> {} bytes), removed {} loose, {} unreachable, {} temp, {} temp dirs, {} discarded sidecars; reclaimed {} bytes and {} files ({} -> {} bytes, {} -> {} files)\n",
             summary.packed_objects,
             summary.packed_uncompressed_bytes,
             summary.pack_bytes_written,
             summary.loose_removed,
             summary.unreachable_removed,
             summary.temp_files_removed,
+            summary.temp_dirs_removed,
             summary.discarded_sidecars_removed,
             bytes_reclaimed,
             files_reclaimed,
@@ -853,6 +771,7 @@ pub fn summary_json(summary: &GcSummary) -> Json {
             "temp_files_removed",
             Json::Number(summary.temp_files_removed),
         ),
+        ("temp_dirs_removed", Json::Number(summary.temp_dirs_removed)),
         (
             "temp_bytes_removed",
             Json::Number(summary.temp_bytes_removed),
@@ -922,11 +841,11 @@ mod tests {
     }
 
     #[test]
-    fn extract_children_includes_view_tags_and_multi_conflict_targets() {
+    fn split_child_refs_separates_chunks_and_preserves_view_tags_and_multi_conflict() {
         use pqvcs_kernel::encoding::Canonical;
         use pqvcs_kernel::hash::HashAlgorithm;
         use pqvcs_kernel::history::{ConflictOrigin, ConflictSide, EntryKind, MultiConflict, View};
-        use pqvcs_kernel::object::{Blob, FileManifest};
+        use pqvcs_kernel::object::{Blob, FileManifest, InspectedObject};
 
         let id = |tag: &[u8]| {
             let bytes = Blob {
@@ -946,7 +865,7 @@ mod tests {
             vec![(b"v1.0".to_vec(), tag.clone())],
         )
         .unwrap();
-        let (children, chunks) = extract_children(InspectedObject::View(view));
+        let (children, chunks) = split_child_refs(InspectedObject::View(view).child_refs());
         assert!(chunks.is_empty());
         assert!(children.contains(&wc));
         assert!(children.contains(&branch));
@@ -963,7 +882,7 @@ mod tests {
                 ConflictSide::entry(EntryKind::File, add2.clone()),
             ],
         };
-        let (children, chunks) = extract_children(InspectedObject::MultiConflict(mc));
+        let (children, chunks) = split_child_refs(InspectedObject::MultiConflict(mc).child_refs());
         assert!(chunks.is_empty());
         assert!(children.contains(&base));
         assert!(children.contains(&add1));
@@ -982,7 +901,8 @@ mod tests {
             total_length: 30,
             chunks: vec![(chunk1.clone(), 10), (chunk2.clone(), 20)],
         };
-        let (children, chunks) = extract_children(InspectedObject::FileManifest(manifest));
+        let (children, chunks) =
+            split_child_refs(InspectedObject::FileManifest(manifest).child_refs());
         assert!(children.is_empty());
         assert_eq!(chunks, vec![chunk1, chunk2]);
     }

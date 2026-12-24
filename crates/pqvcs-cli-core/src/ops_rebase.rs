@@ -3,15 +3,72 @@
 use std::collections::BTreeMap;
 
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::log::OpLogFile;
+use pqvcs_kernel::record::LocalOperationRecord;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
-use crate::ops::{OpIndex, PendingOp};
+use crate::ops::{read_git_sync, IndexData, OpIndex, PendingOp};
 use crate::repo::Repo;
+
+pub(crate) fn apply_streamed_op(
+    repo: &Repo,
+    alg: HashAlgorithm,
+    index: &mut IndexData,
+    position: usize,
+    payload: &[u8],
+    op: LocalOperationRecord,
+) -> Result<(), CliError> {
+    let corrupt = || KernelError::Corrupt {
+        index: u64::try_from(position).unwrap_or(u64::MAX),
+    };
+    if op.outputs.is_empty() {
+        return Err(corrupt().into());
+    }
+    let id = ObjectId::of_encoded(alg, payload);
+    let git_sync = read_git_sync(repo, &op).map_err(|e| match e {
+        KernelError::Decode(_)
+        | KernelError::NotFound(_)
+        | KernelError::Integrity(_)
+        | KernelError::InvalidParams(_) => corrupt(),
+        other => other,
+    })?;
+    index.apply(id, op, git_sync);
+    Ok(())
+}
+
+pub(crate) fn sync_workspace_wc_rev<S: ObjectStore + ?Sized>(
+    repo: &Repo,
+    store: &S,
+    current_view: Option<&ObjectId>,
+) {
+    if let Some(last_view_id) = current_view {
+        if let Ok(bytes) = store.get(last_view_id) {
+            if let Ok(view) = View::decode(&bytes) {
+                if let Ok(ws_rev) = repo.workspace_working_copy(&view) {
+                    let _ = repo.write_wc_rev(ws_rev);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn rebase_if_refreshed<S: ObjectStore + ?Sized>(
+    refreshed: bool,
+    store: &S,
+    stale_base_view_id: Option<&ObjectId>,
+    latest_view_id: Option<&ObjectId>,
+    ops: &[PendingOp<'_>],
+    is_same_view: impl Fn(u64) -> Result<bool, CliError>,
+) -> Result<Option<Vec<View>>, CliError> {
+    refreshed
+        .then(|| rebase_pending_views(store, stale_base_view_id, latest_view_id, ops, is_same_view))
+        .transpose()
+        .map(Option::flatten)
+}
 
 impl OpIndex {
     /// Refreshes this index from `.ord/oplog` if another workspace appended
@@ -22,10 +79,17 @@ impl OpIndex {
         if current_len == self.log_file_len {
             return Ok(false);
         }
-        let (log, _report, operations) = OpLogFile::open_with_operations(&path)?;
-        let refreshed = Self::replay(repo, log, operations, current_len)?;
-        self.log = refreshed.log;
-        self.index = refreshed.index;
+        let mut index = IndexData::default();
+        let alg = repo.config().hash;
+        let (log, _report, replay_err) =
+            OpLogFile::open_and_stream(&path, |position, payload, op| {
+                apply_streamed_op(repo, alg, &mut index, position, payload, op)
+            })?;
+        if let Some(err) = replay_err {
+            return Err(err);
+        }
+        self.log = log;
+        self.index = index;
         self.log_file_len = current_len;
         Ok(true)
     }

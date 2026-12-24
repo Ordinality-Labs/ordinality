@@ -1,7 +1,7 @@
 use super::*;
 
 /// Rehydrates missing Git commits named in `commit_records` (parents first)
-/// from their stored `GitCommitRecord`s and Sor `Change`s, verifying each
+/// from their stored `GitCommitRecord`s and Ordinality `Change`s, verifying each
 /// rebuilt tree and commit ID against the record. Returns warnings for any
 /// commit that could not be rebuilt because an external dependency is missing.
 pub(crate) fn rehydrate_commits(

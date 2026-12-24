@@ -138,7 +138,12 @@ pub(crate) struct Opened<T> {
 /// A file read by [`read`].
 #[derive(Debug)]
 pub(crate) struct ReadOnly<T> {
+    /// The file, open for reading only.
+    pub(crate) file: File,
+    /// Every good frame, in order.
+    pub(crate) frames: Vec<Frame>,
     /// What the decoder returned for each good frame, in order.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) bodies: Vec<T>,
     /// The tail left in place.
     pub(crate) report: ReadReport,
@@ -494,9 +499,10 @@ fn scan_file<T>(
     path: &Path,
     rule: TailRule,
     mut decode: impl FnMut(&[u8]) -> Option<T>,
-) -> Result<(Scan<T>, u64), KernelError> {
+) -> Result<(File, Scan<T>, u64), KernelError> {
     let file = regular_file::open(path, false)?;
-    scan_checked(&file, rule, &mut decode)
+    let (scan, file_len) = scan_checked(&file, rule, &mut decode)?;
+    Ok((file, scan, file_len))
 }
 
 /// The report of a read-only scan that ended at `end` in a file of `file_len` bytes.
@@ -644,11 +650,13 @@ pub(crate) fn read<T>(
     rule: TailRule,
     decode: impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<ReadOnly<T>, KernelError> {
-    let (scan, file_len) = scan_file(path, rule, decode)?;
+    let (file, scan, file_len) = scan_file(path, rule, decode)?;
     if let Some(index) = scan.corruption {
         return Err(KernelError::Corrupt { index });
     }
     Ok(ReadOnly {
+        file,
+        frames: scan.frames,
         bodies: scan.bodies,
         report: read_report(scan.end, file_len, None),
     })
@@ -663,7 +671,7 @@ pub(crate) fn read_prefix<T>(
     rule: TailRule,
     decode: impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<ReadPrefix<T>, KernelError> {
-    let (scan, file_len) = scan_file(path, rule, decode)?;
+    let (_file, scan, file_len) = scan_file(path, rule, decode)?;
     let corruption = scan.corruption;
     Ok(ReadPrefix {
         bodies: scan.bodies,
