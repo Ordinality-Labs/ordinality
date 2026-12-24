@@ -178,38 +178,45 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
 
         # Windows -CiStatic must use an in-process RunspacePool with zero Start-Job spawns.
         self.assertNotIn("Start-Job", ci_static_block)
-        self.assertIn("Invoke-HostedClientLibTests -NoExit", ci_static_block)
-
         # Worker B submits metadata-independent suites before cargo metadata; Worker A runs after.
-        positions = [
-            ci_static_block.index(marker)
-            for marker in ("CreateRunspacePool", "foreach ($spec in $stepSpecs)", 'Step "cargo metadata (shared static graph)"', "$psWorkerA = [powershell]::Create()")
-        ]
+        positions = [ci_static_block.index(m) for m in ("CreateRunspacePool", "foreach ($spec in $stepSpecs)", 'Step "cargo metadata (shared static graph)"', "$psWorkerA = [powershell]::Create()")]
         self.assertEqual(positions, sorted(positions))
-        self.assertTrue({"firewall", "check_fmt_tests"}.issubset(worker_a_steps))
-        self.assertTrue({"firewall", "check_fmt_tests"}.isdisjoint(worker_b_steps))
+        self.assertTrue({"firewall", "check_fmt_tests"}.issubset(worker_a_steps) and {"firewall", "check_fmt_tests"}.isdisjoint(worker_b_steps))
 
-    def test_check_ps1_record_cargo_json_units_hosted_client_and_local_overlap_contracts(self) -> None:
+    def test_check_scripts_omit_hosted_client_and_reuse_default_workspace_e5_evidence(self) -> None:
+        sh_text = CHECK_SH.read_text(encoding="utf-8")
+        ps1_text = CHECK_PS1.read_text(encoding="utf-8")
+        for token in ("-p pqvcs-hosted-client --lib", "run_hosted_client_lib_tests_rc"):
+            self.assertNotIn(token, sh_text)
+        for token in ("-p pqvcs-hosted-client --lib", "HostedClientTests", "Invoke-HostedClientLibTests"):
+            self.assertNotIn(token, ps1_text)
+        self.assertIn("PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR=", sh_text)
+        self.assertIn('pqvcs-e5-test-adapter -- --from-evidence "$e5_evidence_dir/default-workspace-list.json" "$e5_evidence_dir/default-workspace-execution.jsonl"', sh_text)
+        self.assertIn("$env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR", ps1_text)
+        self.assertIn("pqvcs-e5-test-adapter -- --from-evidence $e5ListPath $e5ExecutionPath", ps1_text)
+
+    def test_check_sh_local_python_static_checks_run_in_parallel_and_pair_flushes(self) -> None:
+        block = _extract_block(
+            CHECK_SH.read_text(encoding="utf-8"),
+            'local_static_tmp="$(mktemp -d "${local_static_tmp_base%/}/ord-local-static-XXXXXX")"',
+            "cleanup_local_static\ntrap - EXIT INT TERM",
+        )
+        launched = re.findall(r'bg_pool_launch\s+"[^"]+"\s+"\$local_static_tmp/([a-z0-9_]+)"', block)
+        flushed = re.findall(r'flush_bg_step\s+"[^"]+"\s+"\$local_static_tmp/([a-z0-9_]+)"', block)
+        self.assertEqual(set(launched), set(flushed))
+        self.assertTrue({"fmt", "legacy_names", "no_path_attrs", "file_size_ratchet", "wildcard_reexports"}.issubset(launched))
+        self.assertIn("PYTHONDONTWRITEBYTECODE=1", block)
+
+    def test_check_ps1_record_cargo_json_units_and_local_overlap_contracts(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
 
         record_block = _extract_block(
             text,
             "    function Record-CargoJsonUnits(",
-            "    function Invoke-HostedClientLibTests(",
+            "    $isDeferred8WayArchiveShard =",
         )
         self.assertNotIn("ForEach-Object", record_block)
         self.assertIn("[IO.File]::AppendAllLines($ActiveUnitsFile", record_block)
-
-        hosted_block = _extract_block(
-            text,
-            "    function Invoke-HostedClientLibTests(",
-            "    $isDeferred8WayArchiveShard =",
-        )
-        self.assertIn(
-            "cargo test @cargoWrapperArgs --locked --no-run --message-format=json-render-diagnostics -p pqvcs-hosted-client --lib",
-            hosted_block,
-        )
-        self.assertIn('Step-TestRun "cargo test (hosted-client)" { & $hostedClientTestExe }', hosted_block)
 
         local_block = _extract_block(
             text,
@@ -810,10 +817,6 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
                     print("test result: ok. 2 passed; 0 failed")
                 raise SystemExit(0)
 
-            if args[:1] == ["test"] and "-p" in args and "pqvcs-hosted-client" in args:
-                print("test result: ok. 3 passed; 0 failed")
-                raise SystemExit(0)
-
             raise SystemExit(0)
             """
         )
@@ -859,13 +862,13 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertEqual(proc_empty.returncode, 0, proc_empty.stdout + proc_empty.stderr)
         self.assertEqual([c for c in calls_empty if "--message-format=json-render-diagnostics" in c], [])
 
-        # 3. --ci-static honors CARGO_ACTIVE_UNITS_FILE for firewall, 3 clippy passes, sign, and hosted-client.
+        # 3. --ci-static honors CARGO_ACTIVE_UNITS_FILE for firewall, 3 clippy passes, and sign.
         units_static = root / "units-static.jsonl"
         proc_st, calls_st = run_sh(["--ci-static"], {"CARGO_ACTIVE_UNITS_FILE": str(units_static)})
         self.assertEqual(proc_st.returncode, 0, proc_st.stdout + proc_st.stderr)
         st_json = [c for c in calls_st if "--message-format=json-render-diagnostics" in c]
-        self.assertEqual(len(st_json), 6, st_json)
-        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 6)
+        self.assertEqual(len(st_json), 5, st_json)
+        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 5)
 
         # 4. Non-zero exit code and stderr diagnostics are preserved on failure.
         proc_fail, _ = run_sh(["--ci-static", "--active-units-file", str(root / "units-fail.jsonl")], {"STUB_FAIL_CLIPPY": "1"})
