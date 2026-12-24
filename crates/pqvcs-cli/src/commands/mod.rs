@@ -33,6 +33,7 @@ pub(crate) mod proof_output;
 pub mod proof_protect;
 pub mod proof_show;
 pub mod proof_verify;
+pub(crate) mod proof_verify_decode;
 pub mod provenance;
 pub mod rebase;
 pub mod redo;

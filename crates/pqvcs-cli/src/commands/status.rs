@@ -319,8 +319,13 @@ fn collect_status(
             path: state.path,
         })
         .collect();
-    let lfs_missing = if matches!(git, Some(GitObservation::Active { .. })) {
-        lfs::missing_objects(repo.store(), &repo.root().join(".git"), &current_entries)?
+    let lfs_missing = if let Some(GitObservation::Active { config, .. }) = &git {
+        let storage_dir = lfs::storage_dir(
+            &repo.root().join(".git"),
+            repo.root(),
+            config.lfs_storage.as_deref(),
+        );
+        lfs::missing_objects_in(repo.store(), &storage_dir, &current_entries)?
             .into_iter()
             .map(|item| LfsMissingItem {
                 oid_prefix: prefix(&item.pointer.oid, 12).to_owned(),

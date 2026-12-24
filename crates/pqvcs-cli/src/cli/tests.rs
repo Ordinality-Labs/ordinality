@@ -388,3 +388,30 @@ fn typo_hints_suggest_similar_subcommands_and_flags() {
         "expected typo suggestion for `--json`, got:\n{flag_rendered}"
     );
 }
+
+#[test]
+fn builtin_commands_matches_clap_subcommands_without_duplicates() {
+    use std::collections::BTreeSet;
+
+    let mut cmd = Cli::command();
+    cmd.build();
+
+    let mut clap_commands: BTreeSet<&str> = BTreeSet::new();
+    for sub in cmd.get_subcommands() {
+        clap_commands.insert(sub.get_name());
+        for alias in sub.get_all_aliases() {
+            clap_commands.insert(alias);
+        }
+    }
+
+    let builtin_commands: BTreeSet<&str> = crate::prefs::BUILTIN_COMMANDS.iter().copied().collect();
+    assert_eq!(
+        builtin_commands.len(),
+        crate::prefs::BUILTIN_COMMANDS.len(),
+        "prefs::BUILTIN_COMMANDS contains duplicate entries"
+    );
+    assert_eq!(
+        builtin_commands, clap_commands,
+        "prefs::BUILTIN_COMMANDS drifted from clap top-level subcommands"
+    );
+}
