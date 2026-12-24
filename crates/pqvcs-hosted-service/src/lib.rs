@@ -42,10 +42,10 @@ pub mod recovery;
 mod control_plane_snapshot;
 use control_plane_snapshot::{review_delta_for, ControlPlaneReadState, ReadStateDelta};
 mod lifecycle_journal;
+pub(crate) use lifecycle_journal::LifecycleReadHandle;
 use lifecycle_journal::{CachedArchiveState, CachedTimeHighWater, PublishedArchiveService};
 pub use lifecycle_journal::{
-    LifecycleReadHandle, DEFAULT_LIFECYCLE_COMPACTION_INTERVAL, LIFECYCLE_JOURNAL_HEAD_BYTES,
-    LIFECYCLE_JOURNAL_HEAD_TAG,
+    DEFAULT_LIFECYCLE_COMPACTION_INTERVAL, LIFECYCLE_JOURNAL_HEAD_BYTES, LIFECYCLE_JOURNAL_HEAD_TAG,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -3250,7 +3250,7 @@ where
 
     /// Creates a shared read-only handle for concurrent export downloads and
     /// audit-chain snapshots backed by cloned store handles.
-    pub fn read_handle(&self) -> LifecycleReadHandle<S>
+    pub(crate) fn read_handle(&self) -> LifecycleReadHandle<S>
     where
         S: Clone,
     {
