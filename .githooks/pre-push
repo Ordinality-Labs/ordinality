@@ -5,9 +5,10 @@
 # automation unit tests when relevant paths change, and runs targeted worker
 # checks (scripts/check.sh --worker / pwsh scripts/check.ps1 -Worker with
 # PROPTEST_CASES=16) when Rust paths change. Set ORD_FULL_PREPUSH=1 to run
-# the full automation and workspace validation suite matching CI. Fails open
-# on detached HEAD, ref-resolution errors, empty ranges, or branch creations
-# with no resolvable upstream base.
+# the full automation and workspace validation suite matching CI. Fast-paths
+# verified zero-commit/zero-diff tag and branch pushes, and fails open on
+# ref-resolution or diff errors, empty stdin, or branch creations with no
+# resolvable upstream base.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -293,6 +294,7 @@ is_default_branch_ref() {
 
 saw_line=false
 has_non_delete_push=false
+has_new_commits=false
 privacy_fail_open=false
 privacy_ranges=""
 naming_full=false
@@ -305,102 +307,126 @@ needs_automation=false
 needs_m8_lab=false
 needs_binary_replay=false
 
-if ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
-    fail_open_all
-    has_non_delete_push=true
-    privacy_fail_open=true
-else
-    while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
-        if [ -z "${local_ref:-}" ] && [ -z "${local_sha:-}" ]; then
-            continue
-        fi
-        saw_line=true
+while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
+    if [ -z "${local_ref:-}" ] && [ -z "${local_sha:-}" ]; then
+        continue
+    fi
+    saw_line=true
 
-        remote_sha="$(printf '%s' "${remote_sha:-}" | tr -d '\r')"
-        if [ -z "${local_sha:-}" ] || [ -z "${remote_ref:-}" ] || [ -z "$remote_sha" ]; then
-            fail_open_all
-            has_non_delete_push=true
-            privacy_fail_open=true
-            break
-        fi
-
-        # Ref deletion: no new commits are being pushed for this ref.
-        if is_zero_oid "$local_sha"; then
-            continue
-        fi
-
+    remote_sha="$(printf '%s' "${remote_sha:-}" | tr -d '\r')"
+    if [ -z "${local_sha:-}" ] || [ -z "${remote_ref:-}" ] || [ -z "$remote_sha" ]; then
+        fail_open_all
         has_non_delete_push=true
+        has_new_commits=true
+        privacy_fail_open=true
+        break
+    fi
 
-        if ! git cat-file -e "${local_sha}^{commit}" 2>/dev/null; then
+    # Ref deletion: no new commits are being pushed for this ref.
+    if is_zero_oid "$local_sha"; then
+        continue
+    fi
+
+    has_non_delete_push=true
+
+    if ! git cat-file -e "${local_sha}^{commit}" 2>/dev/null; then
+        fail_open_all
+        has_new_commits=true
+        privacy_fail_open=true
+        break
+    fi
+
+    if is_zero_oid "$remote_sha"; then
+        base_sha="$(resolve_upstream_base "$local_sha" || true)"
+        if [ -z "$base_sha" ]; then
             fail_open_all
+            has_new_commits=true
             privacy_fail_open=true
             break
         fi
-
-        if is_zero_oid "$remote_sha"; then
-            base_sha="$(resolve_upstream_base "$local_sha" || true)"
-            if [ -z "$base_sha" ]; then
-                fail_open_all
-                privacy_fail_open=true
-                break
-            fi
-            privacy_ranges="${privacy_ranges:+${privacy_ranges} }${base_sha}..${local_sha}"
-            changed="$(git diff --name-only --no-renames "$base_sha..$local_sha" 2>/dev/null || true)"
-        else
-            if ! git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
-                fail_open_all
-                privacy_fail_open=true
-                break
-            fi
-            effective_base=""
-            if ! is_default_branch_ref "$remote_ref"; then
-                old_upstream_base="$(resolve_upstream_base "$remote_sha" || true)"
-                upstream_base="$(resolve_upstream_base "$local_sha" || true)"
-                if [ -n "$old_upstream_base" ] \
-                    && [ -n "$upstream_base" ] \
-                    && [ "$upstream_base" != "$old_upstream_base" ] \
-                    && git merge-base --is-ancestor "$old_upstream_base" "$upstream_base" 2>/dev/null; then
-                    effective_base="$upstream_base"
-                fi
-            fi
-            if [ -n "$effective_base" ]; then
-                privacy_ranges="${privacy_ranges:+${privacy_ranges} }${effective_base}..${local_sha}"
-                if [ "$effective_base" = "$local_sha" ]; then
-                    continue
-                fi
-                changed="$(git diff --name-only --no-renames "$effective_base..$local_sha" 2>/dev/null || true)"
-            else
-                privacy_ranges="${privacy_ranges:+${privacy_ranges} }${remote_sha}..${local_sha}"
-                changed="$(git diff --name-only --no-renames "$remote_sha...$local_sha" 2>/dev/null || true)"
+        compare_base="$base_sha"
+        rev_range="${base_sha}..${local_sha}"
+        diff_spec="${base_sha}..${local_sha}"
+    else
+        if ! git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+            fail_open_all
+            has_new_commits=true
+            privacy_fail_open=true
+            break
+        fi
+        effective_base=""
+        if ! is_default_branch_ref "$remote_ref"; then
+            old_upstream_base="$(resolve_upstream_base "$remote_sha" || true)"
+            upstream_base="$(resolve_upstream_base "$local_sha" || true)"
+            if [ -n "$old_upstream_base" ] \
+                && [ -n "$upstream_base" ] \
+                && [ "$upstream_base" != "$old_upstream_base" ] \
+                && git merge-base --is-ancestor "$old_upstream_base" "$upstream_base" 2>/dev/null; then
+                effective_base="$upstream_base"
             fi
         fi
+        if [ -n "$effective_base" ]; then
+            compare_base="$effective_base"
+            rev_range="${effective_base}..${local_sha}"
+            diff_spec="${effective_base}..${local_sha}"
+        else
+            compare_base="$remote_sha"
+            rev_range="${remote_sha}..${local_sha}"
+            diff_spec="${remote_sha}...${local_sha}"
+        fi
+    fi
 
-        case "
+    diff_rc=0
+    changed="$(git diff --name-only --no-renames "$diff_spec" 2>/dev/null)" || diff_rc=$?
+    if [ "$diff_rc" -ne 0 ]; then
+        fail_open_all
+        has_new_commits=true
+        privacy_fail_open=true
+        break
+    fi
+
+    if [ -z "$changed" ]; then
+        # Verified zero-commit/zero-diff push: local commit is already
+        # reachable from the upstream or remote base.
+        if git merge-base --is-ancestor "${local_sha}^{commit}" "${compare_base}^{commit}" 2>/dev/null; then
+            continue
+        fi
+        # New commit(s) with an empty tree diff (e.g. --allow-empty): still
+        # scan commit metadata with privacy/naming guards without failing
+        # open to Cargo or automation checks.
+        has_new_commits=true
+        privacy_ranges="${privacy_ranges:+${privacy_ranges} }${rev_range}"
+        continue
+    fi
+
+    has_new_commits=true
+    privacy_ranges="${privacy_ranges:+${privacy_ranges} }${rev_range}"
+
+    case "
 ${changed}
 " in
-            *"
+        *"
 scripts/naming-guard.py
 "*|*"
 scripts/naming-guard-baseline.json
 "*)
-                naming_full=true
-                ;;
-        esac
-
-        if ! classify_diff "$changed"; then
-            fail_open_all
-            rust_fail_open=true
-        else
-            pushed_changed_files="${pushed_changed_files}
-${changed}"
-        fi
-    done
-
-    if [ "$saw_line" = "false" ]; then
+            naming_full=true
+            ;;
+    esac
+    if ! classify_diff "$changed"; then
         fail_open_all
-        has_non_delete_push=true
-        privacy_fail_open=true
+        rust_fail_open=true
+    else
+        pushed_changed_files="${pushed_changed_files}
+${changed}"
     fi
+done
+
+if [ "$saw_line" = "false" ]; then
+    fail_open_all
+    has_non_delete_push=true
+    has_new_commits=true
+    privacy_fail_open=true
 fi
 
 run_privacy_guard() {
@@ -430,13 +456,16 @@ run_naming_guard() {
     step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py "$@"
 }
 
-if [ "$has_non_delete_push" = "true" ]; then
+if [ "$has_new_commits" = "true" ] || [ "$privacy_fail_open" = "true" ]; then
     if ! python_bin="$(resolve_python)"; then
         printf 'FAILED [pre-push]: Python (python3 or python) is required for privacy, action-pin, automation, and isolated full checks but was not found on PATH.\n' >&2
         exit 1
     fi
     run_privacy_guard
     run_naming_guard
+elif [ "$has_non_delete_push" = "true" ]; then
+    printf '==> [pre-push] no new commits or file changes in pushed refs; skipping checks\n'
+    exit 0
 fi
 
 if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_binary_replay" = "false" ]; then
@@ -486,7 +515,28 @@ if [ "$needs_rust" = "false" ]; then
         # shellcheck source=scripts/cargo-env.sh
         . "$repo_root/scripts/cargo-env.sh"
 
-        step "locked dependency qualification and build firewall" without_hook_git_environment_command "$python_bin" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
+        deps_metadata_json=""
+        cleanup_deps_metadata() {
+            if [ -n "${deps_metadata_json:-}" ]; then
+                "$python_bin" -c 'import os, sys; p = sys.argv[1]; os.path.exists(p) and os.unlink(p)' "$deps_metadata_json" 2>/dev/null || rm -f "$deps_metadata_json" 2>/dev/null || true
+                deps_metadata_json=""
+            fi
+        }
+        generate_deps_cargo_metadata() {
+            _out_path="$1"
+            if without_hook_git_environment_command "$python_bin" cargo metadata --locked --format-version 1 --all-features --offline > "$_out_path" 2>/dev/null; then
+                return 0
+            fi
+            without_hook_git_environment_command "$python_bin" cargo metadata --locked --format-version 1 --all-features > "$_out_path"
+        }
+
+        deps_metadata_json="$("$python_bin" -c 'import tempfile; f = tempfile.NamedTemporaryFile(prefix="ord-pre-push-metadata-", suffix=".json", delete=False); f.close(); print(f.name)' | tr -d '\r')"
+        trap cleanup_deps_metadata EXIT
+        trap 'cleanup_deps_metadata; exit 130' INT
+        trap 'cleanup_deps_metadata; exit 143' TERM
+
+        step "cargo metadata (shared dependency graph)" generate_deps_cargo_metadata "$deps_metadata_json"
+        step "locked dependency qualification and build firewall" without_hook_git_environment_command "$python_bin" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- --metadata-path "$deps_metadata_json" .
 
         if ! command -v cargo-deny >/dev/null 2>&1; then
             printf 'FAILED [pre-push]: cargo-deny is required for dependency policy checks but was not found on PATH.\n' >&2
@@ -495,7 +545,7 @@ if [ "$needs_rust" = "false" ]; then
             exit 1
         fi
 
-        step "cargo deny check" without_hook_git_environment_command "$python_bin" cargo deny --locked --all-features check
+        step "cargo deny check" without_hook_git_environment_command "$python_bin" cargo deny --metadata-path "$deps_metadata_json" --locked --all-features check
     fi
     printf '==> [pre-push] no Rust files changed; skipping full check suite\n'
     exit 0
