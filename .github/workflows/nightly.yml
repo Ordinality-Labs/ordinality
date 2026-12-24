@@ -52,5 +52,4 @@ jobs:
       - name: Run static prototype audit and unit test suites
         run: |
           python3 docs/prototypes/prototype_audit.py --json
-          python3 docs/prototypes/action-log-workbench/prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_audit.py

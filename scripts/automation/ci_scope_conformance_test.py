@@ -200,7 +200,7 @@ class CiScopeConformanceMixin:
         for proto_path in (
             "docs/prototypes/index.html",
             "docs/prototypes/prototype_audit.py",
-            "docs/prototypes/action-log-workbench/test_workbench.py",
+            "docs/prototypes/test_action_log_cli_drawer.py",
         ):
             with self.subTest(proto_path=proto_path):
                 out = self.run_classify_stdin(f"{proto_path}\n", mode="check", include_metadata=True)
@@ -227,7 +227,6 @@ class CiScopeConformanceMixin:
 
         conformance_block = self._extract_check_workflow_job_body(workflow_text, "linux_conformance_static")
         self.assertIn("python3 docs/prototypes/prototype_audit.py --json", conformance_block)
-        self.assertIn("python3 docs/prototypes/action-log-workbench/prototype_audit.py", conformance_block)
         self.assertIn("python3 -m unittest docs/prototypes/test_prototype_audit.py", conformance_block)
 
         browser_block = self._extract_check_workflow_job_body(workflow_text, "linux_prototype_browser")
@@ -249,7 +248,7 @@ class CiScopeConformanceMixin:
         self.assertIn("playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}", browser_block)
         self.assertIn("python3 docs/prototypes/test_home_workbench.py", browser_block)
         self.assertIn("python3 docs/prototypes/test_conflict_resolver_keyboard.py", browser_block)
-        self.assertIn("python3 docs/prototypes/action-log-workbench/test_workbench.py", browser_block)
+        self.assertIn("python3 docs/prototypes/test_action_log_cli_drawer.py", browser_block)
 
         linux_gate_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         self.assertIn("linux_prototype_browser", linux_gate_body)

@@ -142,7 +142,6 @@ jobs:
           fi
           python3 -m unittest "${m8_static_suites[@]}"
           python3 docs/prototypes/prototype_audit.py --json
-          python3 docs/prototypes/action-log-workbench/prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_audit.py
 
   linux_prototype_browser:
@@ -186,7 +185,7 @@ jobs:
           set -euo pipefail
           python3 docs/prototypes/test_home_workbench.py
           python3 docs/prototypes/test_conflict_resolver_keyboard.py
-          python3 docs/prototypes/action-log-workbench/test_workbench.py
+          python3 docs/prototypes/test_action_log_cli_drawer.py
 
   linux_docs_static:
     name: check (linux docs static)
@@ -205,7 +204,6 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
           python3 scripts/check-cli-docs-coverage.py
           python3 docs/prototypes/prototype_audit.py
-          python3 docs/prototypes/action-log-workbench/prototype_audit.py
 
   linux_pulumi:
     name: check (linux pulumi)

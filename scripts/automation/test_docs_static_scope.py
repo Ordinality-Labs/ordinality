@@ -72,7 +72,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
         for proto_path in (
             "docs/prototypes/index.html",
             "docs/prototypes/prototype_audit.py",
-            "docs/prototypes/action-log-workbench/prototype_audit.py",
+            "docs/prototypes/test_action_log_cli_drawer.py",
         ):
             with self.subTest(proto_path=proto_path):
                 out = self.classify_stdin(f"{proto_path}\n", mode="check")
@@ -123,10 +123,6 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
         )
         self.assertIn("python3 scripts/check-cli-docs-coverage.py", docs_static_block)
         self.assertIn("python3 docs/prototypes/prototype_audit.py", docs_static_block)
-        self.assertIn(
-            "python3 docs/prototypes/action-log-workbench/prototype_audit.py",
-            docs_static_block,
-        )
 
         linux_gate_block = extract_job_block(workflow_text, "linux")
         self.assertIn("linux_docs_static", linux_gate_block)
@@ -271,7 +267,6 @@ class DocsStaticPrePushHookTest(unittest.TestCase):
         for rel, marker, fail_key in (
             ("scripts/check-cli-docs-coverage.py", "cli_docs", "cli_docs"),
             ("docs/prototypes/prototype_audit.py", "prototype_audit", "prototype_audit"),
-            ("docs/prototypes/action-log-workbench/prototype_audit.py", "workbench_audit", "workbench_audit"),
         ):
             test_githooks.write_text(
                 harness.repo / rel,
@@ -302,14 +297,13 @@ class DocsStaticPrePushHookTest(unittest.TestCase):
         self.assertFalse(check_log.exists(), "docs-only push must not invoke Rust check script")
         self.assertEqual(
             docs_log.read_text(encoding="utf-8").splitlines(),
-            ["test_doc_honesty", "cli_docs", "prototype_audit", "workbench_audit"],
+            ["test_doc_honesty", "cli_docs", "prototype_audit"],
         )
 
         for fail_key, expected_step in (
             ("doc_honesty", "documentation honesty check"),
             ("cli_docs", "CLI user-guide documentation coverage"),
             ("prototype_audit", "prototype suite audit"),
-            ("workbench_audit", "action-log workbench prototype audit"),
         ):
             with self.subTest(fail_step=fail_key):
                 fail_env = env.copy()

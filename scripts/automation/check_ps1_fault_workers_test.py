@@ -94,19 +94,14 @@ class CheckPs1FaultWorkersMixin:
         self.assertEqual(len(override_runs), 1, override_runs)
         self.assertEqual(override_runs[0]["ord_test_workers"], "4")
 
-    def test_check_ps1_wires_all_three_static_prototype_checks(self) -> None:
+    def test_check_ps1_wires_static_prototype_checks(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         self.assertIn('PrototypeAudit = "static"', text)
-        self.assertIn('PrototypeWorkbenchAudit = "static"', text)
         self.assertIn('PrototypeAuditTests = "static"', text)
 
         # Worker B parallel pool entries
         self.assertIn(
             '@{ Prefix = (Join-Path $tmpDir "prototype_audit"); Exe = $pythonCommand; Args = @("docs/prototypes/prototype_audit.py", "--json") }',
-            text,
-        )
-        self.assertIn(
-            '@{ Prefix = (Join-Path $tmpDir "prototype_workbench_audit"); Exe = $pythonCommand; Args = @("docs/prototypes/action-log-workbench/prototype_audit.py") }',
             text,
         )
         self.assertIn(
@@ -116,7 +111,6 @@ class CheckPs1FaultWorkersMixin:
 
         # Worker B deterministic flush entries
         self.assertIn('@{ Name = "prototype suite audit"; Prefix = (Join-Path $staticTmpDir "prototype_audit") }', text)
-        self.assertIn('@{ Name = "action-log workbench prototype audit"; Prefix = (Join-Path $staticTmpDir "prototype_workbench_audit") }', text)
         self.assertIn('@{ Name = "prototype audit unit tests"; Prefix = (Join-Path $staticTmpDir "prototype_audit_tests") }', text)
 
         # Local static steps entries
