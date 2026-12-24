@@ -888,6 +888,31 @@ Merges every candidate onto one pinned base, then every pair of candidates, in m
 - `--overlay-cap-mib` (default 1024) bounds the new objects held in memory. Reaching it stops the run with `complete: false` and the reason; finished pairs are kept.
 - The same input gives byte-identical output. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse pairs"`) whose `data.schema` is `pqvcs/rehearsal/v1` (`docs/m9/schemas/rehearsal-v1.schema.json`).
 
+### `ord rehearse plan`
+
+Runs the full local, read-only rehearsal pipeline in one in-memory session: inventory, base rehearsal, pairwise rehearsal, bounded aggregate group and order simulation, pure conflict graph construction, deterministic greedy repair waves, and aggregate wave merge verification and splitting. Opens the repository with `LockMode::Read` and writes nothing to the working copy, `.ord`, `.git`, any ref, or any remote.
+
+`ord rehearse plan [--base <rev>] [--candidate <rev>]... [--github <owner/repo>] [--limit <n>] [--overlay-cap-mib <n>] [--group-size <n>] [--orders <n>] [--max-groups <n>] [--json]`
+
+- Bounded group simulation tests connected sets of pairwise-clean candidates that share at least one changed path up to `--group-size` (default 3, maximum 8), up to `--max-groups` groups (default 512). By default, every group is simulated with each candidate last once; `--orders <n>` caps or selects deterministic orders.
+- Group classes: `clean`, `conflict`, `order-dependent-conflict` (some orders merge cleanly while others conflict, recording exact triggering orders), `divergent-trees` (multiple orders merge cleanly to distinct tree IDs, recording both tree IDs and producing orders), or `error`.
+- The conflict graph includes only `available` candidates as nodes and adds edges only for real pair conflicts, group conflicts, order-dependent conflicts, and order effects (never for clean file overlaps).
+- Repair waves use deterministic greedy smallest-wave coloring (explicitly noted as not claiming minimum-wave optimality), report both `real_conflict_waves` and `file_overlap_waves`, exclude `unavailable` and `conflicts-with-base` candidates with their reasons, and verify each multi-candidate wave by aggregate merge (splitting and recording any wave that still conflicts).
+- Stopping early at `--max-groups` or `--overlay-cap-mib` exits with status `2` and emits `complete: false`, `incomplete_reason`, and `groups.skipped_groups`.
+- With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse plan"`) whose `data.schema` is `pqvcs/rehearsal/v1` and `data.stage` is `"plan"` (`docs/m9/schemas/rehearsal-v1.schema.json`).
+
+### `ord rehearse package`
+
+Emits an advisory-only, digest-bound repair package for one conflicted candidate. Never modifies any branch, working copy, `.ord`, `.git`, ref, or remote.
+
+`ord rehearse package --candidate <rev> [--base <rev>] [--github <owner/repo>] [--limit <n>] [--overlay-cap-mib <n>] [--group-size <n>] [--orders <n>] [--max-groups <n>] [--from-rehearsal <path>] [--check <cmd>]... [--output <path>] [--json]`
+
+- `--candidate <rev>` selects one conflicted candidate by exact name, `source:name`, short branch name (`refs/heads/<name>`), or pinned head. Refuses unavailable or conflict-free candidates.
+- When `--from-rehearsal <path>` is given, parses the saved `ord rehearse plan --json` (or `pairs --json`) output and re-verifies every pinned base head, base tree, and candidate head against the local repository before emitting; mismatched or stale inputs are refused.
+- `--check <cmd>` (repeatable) records caller-provided verification commands verbatim; no checks are invented or executed.
+- `--output <path>` writes the package to a file instead of stdout.
+- With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse package"`) whose `data.schema` is `pqvcs/repair-package/v1` (`docs/m9/schemas/repair-package-v1.schema.json`).
+
 ## What `verify` proves
 
 `ord verify` checks that:
