@@ -14,9 +14,10 @@ use pqvcs_server_foundation::storage::{
 };
 use pqvcs_server_ops::group_boundary::StorageRole;
 use pqvcs_server_proofs::floor_custody::{
-    deny_entry_digest, validate_exact_prefix, verify_signed_floor, verify_signed_floor_read,
-    FloorCustodian, FloorCustodyError, FloorOperatorPin, FloorQuorum, FloorRecovery,
-    FloorRecoveryInput, FloorRecoveryOutcome, FloorStorageFs, MAX_FLOOR_CHAIN_ENTRIES,
+    deny_entry_digest, deny_entry_digest_into, validate_exact_prefix, verify_signed_floor,
+    verify_signed_floor_read, FloorCustodian, FloorCustodyError, FloorOperatorPin, FloorQuorum,
+    FloorRecovery, FloorRecoveryInput, FloorRecoveryOutcome, FloorStorageFs,
+    MAX_FLOOR_CHAIN_ENTRIES,
 };
 use pqvcs_server_proofs::intake_fence::{
     DenyEntry, DenyPackage, FloorChallenge, FloorReadResponse, FloorStatement, Signed,
@@ -225,11 +226,15 @@ fn base_entry(fence: u64, prev_hash: Vec<u8>, marker: u8) -> DenyEntry {
 
 fn chain(len: usize) -> Vec<DenyEntry> {
     let mut entries = Vec::with_capacity(len);
+    let mut encode_buf = Vec::new();
     for index in 0..len {
         let fence = index as u64;
         let prev_hash = entries
             .last()
-            .map(|entry| deny_entry_digest(&native_digest, HashAlg::Sha384, entry).expect("digest"))
+            .map(|entry| {
+                deny_entry_digest_into(&native_digest, HashAlg::Sha384, entry, &mut encode_buf)
+                    .expect("digest")
+            })
             .unwrap_or_default();
         entries.push(base_entry(fence, prev_hash, index as u8));
     }
@@ -523,7 +528,7 @@ fn at09_mutant_every_prepare_crash_point_reopens_or_completes_exact_prefix() {
     let entry = entries[0].clone();
     let seed = SimFs::new();
     let runs = seed
-        .enumerate_crashes(|fs| {
+        .enumerate_distinct_crashes(|fs| {
             let mut custodian =
                 FloorCustodian::open(fs, q.clone(), op_id(1), &native_digest, &verify)
                     .expect("open in deterministic crash operation");
@@ -533,10 +538,12 @@ fn at09_mutant_every_prepare_crash_point_reopens_or_completes_exact_prefix() {
         })
         .expect("enumerate custody crash points");
     assert!(
-        runs.len() >= 8,
-        "prepare must cross several storage operations"
+        runs.len() >= 2,
+        "prepare must expose distinct pre-commit and post-commit durable states"
     );
 
+    let mut saw_pre_commit = false;
+    let mut saw_post_commit = false;
     for run in runs {
         let mut reopened = FloorCustodian::open(
             run.fs().clone(),
@@ -547,10 +554,12 @@ fn at09_mutant_every_prepare_crash_point_reopens_or_completes_exact_prefix() {
         )
         .unwrap_or_else(|error| panic!("reopen at {:?}: {error}", run.plan()));
         let prepared = if reopened.current_fence().is_none() {
+            saw_pre_commit = true;
             reopened
                 .prepare_extension(entries[0].clone(), &native_digest)
                 .unwrap_or_else(|error| panic!("exact retry at {:?}: {error}", run.plan()))
         } else {
+            saw_post_commit = true;
             assert_eq!(reopened.current_fence(), Some(0));
             reopened
                 .resume_extension(&native_digest)
@@ -568,6 +577,10 @@ fn at09_mutant_every_prepare_crash_point_reopens_or_completes_exact_prefix() {
             .unwrap_or_else(|error| panic!("complete at {:?}: {error}", run.plan()));
         assert_eq!(reopened.chain(), entries.as_slice());
     }
+    assert!(
+        saw_pre_commit && saw_post_commit,
+        "distinct crash matrix must cover both pre-commit and post-commit states"
+    );
 }
 
 #[test]

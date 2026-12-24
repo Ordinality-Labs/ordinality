@@ -20,7 +20,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use crate::display::escape;
+use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
@@ -585,7 +585,7 @@ fn apply_resolution(
 
     // Run recovery, dead-run cleanup, and Git import before inspecting
     // conflicts, without snapshotting targeted conflict paths yet.
-    super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
 
     let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
     if !pre_target.is_wc && matches!(mode, ResolutionMode::MarkResolved { .. }) {
@@ -647,7 +647,13 @@ fn apply_resolution(
     } else {
         &[]
     };
-    let report = scan::snapshot_preserving_conflicts(&repo, &mut idx, &signer, preserve_paths)?;
+    let report = scan::snapshot_preserving_conflicts_with_context(
+        &repo,
+        &mut idx,
+        &signer,
+        preserve_paths,
+        &mut bridge,
+    )?;
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
@@ -737,26 +743,27 @@ fn apply_resolution(
     })()
     .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
     let checkout_report = if needs_checkout {
-        Some(
-            checkout::checkout(
-                &repo,
-                &mut idx,
-                &signer,
-                &rewrite.old_wc_tree,
-                &rewrite.new_wc_tree,
-            )
-            .map_err(|source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            })?,
+        let (report, wc_state) = checkout::checkout_with_state(
+            &repo,
+            &mut idx,
+            &signer,
+            &rewrite.old_wc_tree,
+            &rewrite.new_wc_tree,
+            bridge.take_wc_state(),
         )
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        })?;
+        bridge.set_wc_state(wc_state);
+        Some(report)
     } else {
         None
     };
 
     let text = render_resolved(&resolved_details, checkout_report.as_ref());
     write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
@@ -1113,7 +1120,7 @@ fn commit_tool_resolution(
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
-    super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
+    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
 
     let target = if is_wc {
         load_target_revision(&repo, &idx, None)?
@@ -1191,25 +1198,28 @@ fn commit_tool_resolution(
         None,
     )?;
     let checkout_report = if needs_checkout {
-        Some(
-            checkout::checkout(
-                &repo,
-                &mut idx,
-                &signer,
-                &rewrite.old_wc_tree,
-                &rewrite.new_wc_tree,
-            )
-            .map_err(|source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            })?,
+        let (report, wc_state) = checkout::checkout_with_state(
+            &repo,
+            &mut idx,
+            &signer,
+            &rewrite.old_wc_tree,
+            &rewrite.new_wc_tree,
+            bridge.take_wc_state(),
         )
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        })?;
+        bridge.set_wc_state(wc_state);
+        Some(report)
     } else {
         None
     };
-    super::finish(&repo, &mut idx, &signer).map_err(|source| CliError::RecordedThenFailed {
-        op: id_prefix(&op),
-        source: Box::new(source),
+    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(|source| {
+        CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        }
     })?;
     Ok((rewrite.resolved_id, checkout_report))
 }
@@ -1474,12 +1484,13 @@ fn validate_tool_conflict(
     path: &[u8],
     conflict: &MultiConflict,
 ) -> Result<(), CliError> {
+    let escaped = escape(path);
+    let quoted = shell_quote(&escaped);
     let kind = conflict::classify_multi(store, conflict)?;
     if !kind.is_text() {
         return Err(CliError::Resolve(format!(
-            "cannot launch merge tool for {} conflict at {}; use 'ord resolve --take <side>' or 'ord resolve --extract <dest> --side <side>' instead",
+            "cannot launch merge tool for {} conflict at {escaped}; use `ord resolve --take <side> {quoted}` or `ord resolve --extract <dest> --side <side> {quoted}` instead",
             kind.as_str(),
-            escape(path)
         )));
     }
     let has_non_file_side = conflict
@@ -1490,8 +1501,7 @@ fn validate_tool_conflict(
         .any(|k| !matches!(k, EntryKind::File | EntryKind::Executable));
     if has_non_file_side {
         return Err(CliError::Resolve(format!(
-            "cannot launch merge tool for non-file conflict at {}; use 'ord resolve --take <side>' or 'ord resolve --extract <dest> --side <side>' instead",
-            escape(path)
+            "cannot launch merge tool for non-file conflict at {escaped}; use `ord resolve --take <side> {quoted}` or `ord resolve --extract <dest> --side <side> {quoted}` instead",
         )));
     }
     if conflict::is_mode_only_conflict(store, conflict)? {
