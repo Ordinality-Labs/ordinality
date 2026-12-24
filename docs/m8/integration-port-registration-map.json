@@ -39,8 +39,8 @@
     "path": "Cargo.toml",
     "role": "shared-manifest",
     "required": true,
-    "bytes": 8220,
-    "sha384": "sha384:a40b85300350df1b0f7e2ad45884130062ea723d1d826d228e77dbd9900ff0a4ecdd0113f2fb89c5de4273eaae85391f",
+    "bytes": 8169,
+    "sha384": "sha384:12aa4d72d3bd4cd6cf780926c127ceb3e055acb55bdea9b22fe30082ab47968cd8af95673b20c44ee2f5851813b8a845",
     "notes": "workspace dependency pins, feature requests and workspace membership"
    },
    {
@@ -438,8 +438,8 @@
    "path": "Cargo.toml",
    "pin": {
     "path": "Cargo.toml",
-    "bytes": 8220,
-    "sha384": "sha384:a40b85300350df1b0f7e2ad45884130062ea723d1d826d228e77dbd9900ff0a4ecdd0113f2fb89c5de4273eaae85391f"
+    "bytes": 8169,
+    "sha384": "sha384:12aa4d72d3bd4cd6cf780926c127ceb3e055acb55bdea9b22fe30082ab47968cd8af95673b20c44ee2f5851813b8a845"
    }
   },
   "denyPolicy": {
