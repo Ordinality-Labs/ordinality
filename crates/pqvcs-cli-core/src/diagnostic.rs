@@ -122,9 +122,14 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             "refusing --no-verify during an agent run: repository hooks are mandatory for agents",
             "retry the command without '--no-verify'",
         ),
-        CliError::HookFailed { hook, reason } => CliDiagnostic::with_hint(
+        CliError::HookFailed {
+            stage,
+            hook,
+            reason,
+        } => CliDiagnostic::with_hint(
             format!(
-                "pre-save hook '{}' failed: {}",
+                "{} hook '{}' failed: {}",
+                escape(stage.as_bytes()),
                 escape(hook.as_bytes()),
                 escape(reason.as_bytes())
             ),

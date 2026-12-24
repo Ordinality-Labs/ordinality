@@ -505,6 +505,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         (
             "HookFailed",
             CliError::HookFailed {
+                stage: "pre-save".to_owned(),
                 hook: "pre-save".to_owned(),
                 reason: "exited with status 1".to_owned(),
             },
