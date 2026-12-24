@@ -2717,6 +2717,9 @@ impl<'a> Ctx<'a> {
 
     /// Renames a staged temporary file into `path` within the same verified
     /// parent directory on Unix, or via `fs::rename` on non-Unix.
+    // Driven by `commit_prepared_write`'s custom `is_busy` retry loop with
+    // fault-injection points and per-attempt working-copy rechecks.
+    #[allow(clippy::disallowed_methods)]
     fn rename_staged_into_place(&mut self, path: &[u8], temp: &Path, abs: &Path) -> io::Result<()> {
         #[cfg(unix)]
         {
