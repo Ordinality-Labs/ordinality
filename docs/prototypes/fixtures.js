@@ -970,8 +970,8 @@ window.ORD_FIXTURES = {
         in_repository: true
       },
       {
-        key_id: '8f2a9c417e3041b9d204a6c8e910f3b211223344556677889900aabbccddeeff11223344556677889900aabbccddeeff',
-        short_id: '8f2a9c417e30',
+        key_id: '8f2a9c8f2a3041b9d204a6c8e910f3b211223344556677889900aabbccddeeff11223344556677889900aabbccddeeff',
+        short_id: '8f2a9c8f2a30',
         label: 'ci-release-signer',
         trusted: true,
         scope: 'local',
@@ -991,21 +991,21 @@ window.ORD_FIXTURES = {
     blameFiles: {
       'src/auth/token.rs': [
         { line: 42, rev: '72b09f3e', signer: 'workstation-primary', key_short: '4a91e0c8f2a1', code: 'pub fn verify_ttl(claims: &Claims) -> bool {' },
-        { line: 43, rev: '4091a8c2', signer: 'local:coder', key_short: '8f2a9c417e30', code: '    let skew = Duration::from_secs(30);' },
-        { line: 44, rev: '4091a8c2', signer: 'local:coder', key_short: '8f2a9c417e30', code: '    claims.exp + skew > now_utc()' },
+        { line: 43, rev: '4091a8c2', signer: 'local:coder', key_short: '8f2a9c8f2a30', code: '    let skew = Duration::from_secs(30);' },
+        { line: 44, rev: '4091a8c2', signer: 'local:coder', key_short: '8f2a9c8f2a30', code: '    claims.exp + skew > now_utc()' },
         { line: 45, rev: '72b09f3e', signer: 'workstation-primary', key_short: '4a91e0c8f2a1', code: '}' },
         { line: 78, rev: '88c1e04d', signer: 'teammate-laptop', key_short: '9c3f11d05a62', code: 'fn on_claim_mismatch(claims: &Claims) -> Result<()> {' },
         { line: 79, rev: '88c1e04d', signer: 'teammate-laptop', key_short: '9c3f11d05a62', code: '    revoke_token_on_mismatch(&claims.jti)?;' }
       ],
       'src/session/store.rs': [
         { line: 114, rev: '72b09f3e', signer: 'workstation-primary', key_short: '4a91e0c8f2a1', code: 'pub fn evict_expired(&mut self, cutoff: u64) {' },
-        { line: 115, rev: '4093b1d7', signer: 'local:auth-bot', key_short: '8f2a9c417e30', code: '    let before = self.entries.len();' },
-        { line: 116, rev: '4093b1d7', signer: 'local:auth-bot', key_short: '8f2a9c417e30', code: '    self.entries.retain(|_, v| v.expires_at >= cutoff);' },
+        { line: 115, rev: '4093b1d7', signer: 'local:auth-bot', key_short: '8f2a9c8f2a30', code: '    let before = self.entries.len();' },
+        { line: 116, rev: '4093b1d7', signer: 'local:auth-bot', key_short: '8f2a9c8f2a30', code: '    self.entries.retain(|_, v| v.expires_at >= cutoff);' },
         { line: 117, rev: '72b09f3e', signer: 'workstation-primary', key_short: '4a91e0c8f2a1', code: '}' }
       ],
       'src/git/bridge.rs': [
         { line: 41, rev: '9f2e10a4', signer: 'workstation-primary', key_short: '4a91e0c8f2a1', code: 'export_ref("refs/ord/heads/main", "refs/heads/main")?;' },
-        { line: 42, rev: '4e10a7b2', signer: 'local:lint-fix', key_short: '8f2a9c417e30', code: 'record_parked_revision("ord-change-7c1b")?;' }
+        { line: 42, rev: '4e10a7b2', signer: 'local:lint-fix', key_short: '8f2a9c8f2a30', code: 'record_parked_revision("ord-change-7c1b")?;' }
       ]
     },
     provenanceByRevset: {
