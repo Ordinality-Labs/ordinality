@@ -884,34 +884,34 @@ fn reader_outputs(ord: &OrdHarness) -> Vec<String> {
 #[test]
 fn log_and_who_work_on_a_read_only_repository() {
     let h = history();
-    let sor_dir = h.ord.work().join(".ord");
+    let ord_dir = h.ord.work().join(".ord");
     let expected = reader_outputs(&h.ord);
-    let before = listing(&sor_dir);
-    let oplog = std::fs::read(sor_dir.join("oplog")).unwrap();
+    let before = listing(&ord_dir);
+    let oplog = std::fs::read(ord_dir.join("oplog")).unwrap();
     {
-        let _read_only = ReadOnlyTree::new(&sor_dir);
+        let _read_only = ReadOnlyTree::new(&ord_dir);
         for (args, want) in READERS.iter().zip(&expected) {
             let out = ok(h.ord.run(*args));
             assert_eq!(&text(&out), want, "ord {args:?}");
             assert!(out.stderr.is_empty(), "ord {args:?}");
         }
     }
-    assert_eq!(listing(&sor_dir), before);
-    assert_eq!(std::fs::read(sor_dir.join("oplog")).unwrap(), oplog);
+    assert_eq!(listing(&ord_dir), before);
+    assert_eq!(std::fs::read(ord_dir.join("oplog")).unwrap(), oplog);
 }
 
 #[test]
 fn a_torn_tail_is_not_shown_and_is_left_for_the_next_writer() {
     let h = history();
-    let sor_dir = h.ord.work().join(".ord");
-    let oplog = sor_dir.join("oplog");
+    let ord_dir = h.ord.work().join(".ord");
+    let oplog = ord_dir.join("oplog");
     let expected = reader_outputs(&h.ord);
     // The start of a frame whose write never finished.
     let mut torn = std::fs::read(&oplog).unwrap();
     let start: Vec<u8> = torn.iter().take(40).copied().collect();
     torn.extend_from_slice(&start);
     std::fs::write(&oplog, &torn).unwrap();
-    let before = listing(&sor_dir);
+    let before = listing(&ord_dir);
     let check = || {
         for (args, want) in READERS.iter().zip(&expected) {
             let out = ok(h.ord.run(*args));
@@ -922,11 +922,11 @@ fn a_torn_tail_is_not_shown_and_is_left_for_the_next_writer() {
             assert_eq!(warned, *args != ["who"], "ord {args:?}: {stderr}");
         }
         assert_eq!(std::fs::read(&oplog).unwrap(), torn);
-        assert_eq!(listing(&sor_dir), before, "no sidecar, nothing truncated");
+        assert_eq!(listing(&ord_dir), before, "no sidecar, nothing truncated");
     };
     check();
     {
-        let _read_only = ReadOnlyTree::new(&sor_dir);
+        let _read_only = ReadOnlyTree::new(&ord_dir);
         check();
     }
     // A writer, under the exclusive lock, recovers the tail.
@@ -2215,5 +2215,62 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
     assert_eq!(revset_file.len(), 2, "{revset_file:?}");
 
     // 10. Read-only guarantee: `.ord/` was not mutated.
+    assert_eq!(listing(&ord.work().join(".ord")), ord_dir_before);
+}
+
+#[test]
+fn log_patch_renders_unified_diffs_with_limits_stat_and_path_filters() {
+    let ord = OrdHarness::new("log-patch-e2e");
+    ok(ord.run(["init", "--no-git"]));
+
+    std::fs::write(ord.work().join("a.txt"), b"alpha1\n").unwrap();
+    std::fs::write(ord.work().join("b.txt"), b"beta1\n").unwrap();
+    ok(ord.run(["save", "-m", "r1 add files"]));
+
+    std::fs::write(ord.work().join("a.txt"), b"alpha1\nalpha2\n").unwrap();
+    std::fs::write(ord.work().join("b.txt"), b"beta1\nbeta2\n").unwrap();
+    ok(ord.run(["save", "-m", "r2 update both"]));
+
+    let ord_dir_before = listing(&ord.work().join(".ord"));
+
+    // `ord log -p` renders unified diffs for listed revisions.
+    let full = text(&ok(ord.run([
+        "--color=never",
+        "log",
+        "--no-graph",
+        "-p",
+        "-n",
+        "2",
+        "-r",
+        "@-",
+    ])));
+    assert!(full.contains("r2 update both"), "{full}");
+    assert!(full.contains("diff --ord a/a.txt b/a.txt"), "{full}");
+    assert!(full.contains("+alpha2"), "{full}");
+    assert!(full.contains("diff --ord a/b.txt b/b.txt"), "{full}");
+    assert!(full.contains("+beta2"), "{full}");
+
+    // `ord log --patch --stat` renders both stat and patch, respecting path filter.
+    let filtered = text(&ok(ord.run([
+        "--color=never",
+        "log",
+        "--no-graph",
+        "--patch",
+        "--stat",
+        "-n",
+        "1",
+        "-r",
+        "@-",
+        "a.txt",
+    ])));
+    assert!(filtered.contains("a.txt | 1 +"), "{filtered}");
+    assert!(
+        filtered.contains("diff --ord a/a.txt b/a.txt"),
+        "{filtered}"
+    );
+    assert!(filtered.contains("+alpha2"), "{filtered}");
+    assert!(!filtered.contains("diff --ord a/b.txt"), "{filtered}");
+
+    // Read-only guarantee.
     assert_eq!(listing(&ord.work().join(".ord")), ord_dir_before);
 }

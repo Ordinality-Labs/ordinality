@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 
 fn strings(items: &[&str]) -> Vec<String> {
@@ -20,6 +22,9 @@ fn parse_cli_args_defaults_to_package_scope_and_all_server_core_tests() {
             e5_only: false,
             nextest_profile: None,
             from_evidence: None,
+            archive_file: None,
+            extract_to: None,
+            extracted_archive_dir: None,
         }
     );
     assert!(cargo_args.is_empty());
@@ -45,6 +50,9 @@ fn parse_cli_args_extracts_adapter_flags_and_preserves_cargo_args() {
             e5_only: true,
             nextest_profile: Some("ci".to_owned()),
             from_evidence: None,
+            archive_file: None,
+            extract_to: None,
+            extracted_archive_dir: None,
         }
     );
     assert_eq!(
@@ -69,6 +77,9 @@ fn parse_cli_args_parses_equals_profile_flag() {
             e5_only: false,
             nextest_profile: Some("ci".to_owned()),
             from_evidence: None,
+            archive_file: None,
+            extract_to: None,
+            extracted_archive_dir: None,
         }
     );
     assert_eq!(
@@ -95,6 +106,9 @@ fn parse_cli_args_parses_from_evidence_paths_and_rejects_invalid_values() {
                 PathBuf::from("/tmp/default-workspace-list.json"),
                 PathBuf::from("/tmp/default-workspace-execution.jsonl"),
             )),
+            archive_file: None,
+            extract_to: None,
+            extracted_archive_dir: None,
         }
     );
     assert!(cargo_args.is_empty());
@@ -110,6 +124,14 @@ fn parse_cli_args_parses_from_evidence_paths_and_rejects_invalid_values() {
     ]))
     .is_err());
     assert!(parse_cli_args(&strings(&["--from-evidence", "list.json", "--e5-only"])).is_err());
+    assert!(parse_cli_args(&strings(&[
+        "--from-evidence",
+        "list.json",
+        "exec.jsonl",
+        "--archive-file",
+        "/tmp/a.tar.zst",
+    ]))
+    .is_err());
 }
 
 #[test]
@@ -140,6 +162,13 @@ fn verify_execution_with_options_rejects_conflicting_flags_with_from_evidence() 
         Err(AdapterError::InvalidArgs(_))
     ));
 
+    let mut with_archive = base.clone();
+    with_archive.archive_file = Some(PathBuf::from("/tmp/a.tar.zst"));
+    assert!(matches!(
+        verify_execution_with_options(&with_archive, &[]),
+        Err(AdapterError::InvalidArgs(_))
+    ));
+
     assert!(matches!(
         verify_execution_with_options(&base, &strings(&["--features", "x"])),
         Err(AdapterError::InvalidArgs(_))
@@ -154,6 +183,139 @@ fn parse_cli_args_rejects_missing_or_empty_profile_value() {
     assert!(parse_cli_args(&strings(&["--profile", "--e5-only"])).is_err());
     assert!(parse_cli_args(&strings(&["--profile="])).is_err());
     assert!(parse_cli_args(&strings(&["--profile=-bad"])).is_err());
+}
+
+#[test]
+fn parse_cli_args_parses_archive_file_and_extract_to_flags() {
+    let input = strings(&[
+        "--profile",
+        "ci",
+        "--e5-only",
+        "--archive-file",
+        "/tmp/linux-nextest-archive.tar.zst",
+        "--extract-to",
+        "/tmp/extract",
+    ]);
+    let (options, cargo_args) = parse_cli_args(&input).unwrap();
+    assert_eq!(
+        options,
+        ExecutionOptions {
+            workspace_build: false,
+            e5_only: true,
+            nextest_profile: Some("ci".to_owned()),
+            from_evidence: None,
+            archive_file: Some(PathBuf::from("/tmp/linux-nextest-archive.tar.zst")),
+            extract_to: Some(PathBuf::from("/tmp/extract")),
+            extracted_archive_dir: None,
+        }
+    );
+    assert!(cargo_args.is_empty());
+
+    let eq_input = strings(&[
+        "--archive-file=/tmp/a.tar.zst",
+        "--extract-to=/tmp/out",
+        "--e5-only",
+    ]);
+    let (eq_options, eq_cargo_args) = parse_cli_args(&eq_input).unwrap();
+    assert_eq!(
+        eq_options.archive_file,
+        Some(PathBuf::from("/tmp/a.tar.zst"))
+    );
+    assert_eq!(eq_options.extract_to, Some(PathBuf::from("/tmp/out")));
+    assert_eq!(eq_options.extracted_archive_dir, None);
+    assert!(eq_cargo_args.is_empty());
+}
+
+#[test]
+fn parse_cli_args_parses_extracted_archive_dir_flag() {
+    let input = strings(&["--extracted-archive-dir", "/tmp/extracted", "--e5-only"]);
+    let (options, cargo_args) = parse_cli_args(&input).unwrap();
+    assert_eq!(
+        options,
+        ExecutionOptions {
+            workspace_build: false,
+            e5_only: true,
+            nextest_profile: None,
+            from_evidence: None,
+            archive_file: None,
+            extract_to: None,
+            extracted_archive_dir: Some(PathBuf::from("/tmp/extracted")),
+        }
+    );
+    assert!(cargo_args.is_empty());
+
+    let eq_input = strings(&["--extracted-archive-dir=/tmp/extracted"]);
+    let (eq_options, _) = parse_cli_args(&eq_input).unwrap();
+    assert_eq!(
+        eq_options.extracted_archive_dir,
+        Some(PathBuf::from("/tmp/extracted"))
+    );
+}
+
+#[test]
+fn parse_cli_args_rejects_invalid_archive_flag_combinations() {
+    assert!(parse_cli_args(&strings(&["--archive-file"])).is_err());
+    assert!(parse_cli_args(&strings(&["--archive-file="])).is_err());
+    assert!(parse_cli_args(&strings(&["--extract-to"])).is_err());
+    assert!(parse_cli_args(&strings(&["--extract-to="])).is_err());
+    assert!(parse_cli_args(&strings(&["--extracted-archive-dir"])).is_err());
+    assert!(parse_cli_args(&strings(&["--extracted-archive-dir="])).is_err());
+    // --extract-to without --archive-file
+    assert!(parse_cli_args(&strings(&["--extract-to", "/tmp/out"])).is_err());
+    // mutually exclusive archive flags
+    assert!(parse_cli_args(&strings(&[
+        "--archive-file",
+        "/tmp/a.tar.zst",
+        "--extracted-archive-dir",
+        "/tmp/extracted",
+    ]))
+    .is_err());
+    // duplicate flags
+    assert!(parse_cli_args(&strings(&[
+        "--archive-file",
+        "/tmp/a.tar.zst",
+        "--archive-file",
+        "/tmp/b.tar.zst",
+    ]))
+    .is_err());
+    assert!(parse_cli_args(&strings(&[
+        "--archive-file",
+        "/tmp/a.tar.zst",
+        "--extract-to",
+        "/tmp/1",
+        "--extract-to",
+        "/tmp/2",
+    ]))
+    .is_err());
+    assert!(parse_cli_args(&strings(&[
+        "--extracted-archive-dir",
+        "/tmp/1",
+        "--extracted-archive-dir",
+        "/tmp/2",
+    ]))
+    .is_err());
+    // archive flags cannot combine with --workspace-build or cargo args
+    assert!(parse_cli_args(&strings(&[
+        "--workspace-build",
+        "--archive-file",
+        "/tmp/a.tar.zst",
+    ]))
+    .is_err());
+    assert!(parse_cli_args(&strings(&[
+        "--archive-file",
+        "/tmp/a.tar.zst",
+        "--features",
+        "pqvcs-kernel/mldsa-context",
+    ]))
+    .is_err());
+    assert!(parse_cli_args(&strings(&[
+        "--extracted-archive-dir",
+        "/tmp/extracted",
+        "--",
+        "--features",
+        "x",
+    ]))
+    .is_err());
 }
 
 #[test]
@@ -176,6 +338,9 @@ fn parse_cli_args_stops_parsing_adapter_flags_after_double_dash() {
             e5_only: true,
             nextest_profile: None,
             from_evidence: None,
+            archive_file: None,
+            extract_to: None,
+            extracted_archive_dir: None,
         }
     );
     assert_eq!(
@@ -240,6 +405,155 @@ fn build_args_default_uses_package_scope_for_list_and_run() {
 }
 
 #[test]
+fn build_args_archive_file_and_extract_to_emit_archive_flags_without_cargo_build_flags() {
+    let inventory = m4_e5_test_inventory().unwrap();
+    let options = ExecutionOptions {
+        workspace_build: false,
+        e5_only: true,
+        nextest_profile: Some("ci".to_owned()),
+        from_evidence: None,
+        archive_file: Some(PathBuf::from("/tmp/archive.tar.zst")),
+        extract_to: Some(PathBuf::from("/tmp/extract")),
+        extracted_archive_dir: None,
+    };
+
+    assert_eq!(
+        as_str_vec(&build_list_args(&options, &[])),
+        strings(&[
+            "nextest",
+            "list",
+            "--archive-file",
+            "/tmp/archive.tar.zst",
+            "--extract-to",
+            "/tmp/extract",
+            "--workspace-remap",
+            ".",
+            "--ignore-default-filter",
+            "--message-format",
+            "json",
+        ])
+    );
+
+    let filter = build_run_filter(&options, &inventory);
+    assert_eq!(
+        as_str_vec(&build_run_args(&options, &inventory, &[])),
+        strings(&[
+            "nextest",
+            "run",
+            "--profile",
+            "ci",
+            "--archive-file",
+            "/tmp/archive.tar.zst",
+            "--extract-to",
+            "/tmp/extract",
+            "--workspace-remap",
+            ".",
+            "--ignore-default-filter",
+            "-E",
+            filter.as_str(),
+            "--retries",
+            "0",
+            "--no-fail-fast",
+            "--message-format",
+            "libtest-json-plus",
+            "--message-format-version",
+            "0.1",
+        ])
+    );
+}
+
+#[test]
+fn build_args_extracted_archive_dir_emits_metadata_and_remap_flags() {
+    let inventory = m4_e5_test_inventory().unwrap();
+    let extracted_dir = PathBuf::from("/tmp/extracted");
+    let options = ExecutionOptions {
+        workspace_build: false,
+        e5_only: true,
+        nextest_profile: Some("ci".to_owned()),
+        from_evidence: None,
+        archive_file: None,
+        extract_to: None,
+        extracted_archive_dir: Some(extracted_dir.clone()),
+    };
+
+    let target_dir = extracted_dir.join("target");
+    let nextest_dir = target_dir.join("nextest");
+    let cargo_meta = nextest_dir
+        .join("cargo-metadata.json")
+        .to_string_lossy()
+        .into_owned();
+    let binaries_meta = nextest_dir
+        .join("binaries-metadata.json")
+        .to_string_lossy()
+        .into_owned();
+    let target_remap = target_dir.to_string_lossy().into_owned();
+
+    assert_eq!(
+        as_str_vec(&build_list_args(&options, &[])),
+        strings(&[
+            "nextest",
+            "list",
+            "--cargo-metadata",
+            &cargo_meta,
+            "--binaries-metadata",
+            &binaries_meta,
+            "--target-dir-remap",
+            &target_remap,
+            "--workspace-remap",
+            ".",
+            "--ignore-default-filter",
+            "--message-format",
+            "json",
+        ])
+    );
+
+    let filter = build_run_filter(&options, &inventory);
+    assert_eq!(
+        as_str_vec(&build_run_args(&options, &inventory, &[])),
+        strings(&[
+            "nextest",
+            "run",
+            "--profile",
+            "ci",
+            "--cargo-metadata",
+            &cargo_meta,
+            "--binaries-metadata",
+            &binaries_meta,
+            "--target-dir-remap",
+            &target_remap,
+            "--workspace-remap",
+            ".",
+            "--ignore-default-filter",
+            "-E",
+            filter.as_str(),
+            "--retries",
+            "0",
+            "--no-fail-fast",
+            "--message-format",
+            "libtest-json-plus",
+            "--message-format-version",
+            "0.1",
+        ])
+    );
+}
+
+#[test]
+fn archive_source_into_reused_converts_extract_with_dir_into_extracted() {
+    let extract = ArchiveSource::Extract {
+        archive_file: Path::new("/tmp/archive.tar.zst"),
+        extract_to: Some(Path::new("/tmp/extract")),
+        workspace_root: Path::new("/workspace"),
+    };
+    assert_eq!(
+        extract.into_reused(),
+        ArchiveSource::Extracted {
+            extracted_dir: Path::new("/tmp/extract"),
+            workspace_root: Path::new("/workspace"),
+        }
+    );
+}
+
+#[test]
 fn build_args_profile_is_emitted_only_for_run_and_keeps_explicit_retry_flags() {
     let inventory = m4_e5_test_inventory().unwrap();
     let options = ExecutionOptions {
@@ -247,6 +561,9 @@ fn build_args_profile_is_emitted_only_for_run_and_keeps_explicit_retry_flags() {
         e5_only: false,
         nextest_profile: Some("ci".to_owned()),
         from_evidence: None,
+        archive_file: None,
+        extract_to: None,
+        extracted_archive_dir: None,
     };
 
     let list_args = as_str_vec(&build_list_args(&options, &[]));
@@ -307,6 +624,9 @@ fn build_args_workspace_build_uses_workspace_flag_for_list_and_run() {
         e5_only: false,
         nextest_profile: None,
         from_evidence: None,
+        archive_file: None,
+        extract_to: None,
+        extracted_archive_dir: None,
     };
 
     let list_args = as_str_vec(&build_list_args(&options, &[]));
@@ -327,6 +647,9 @@ fn build_run_filter_e5_only_unions_all_inventory_feature_modules_and_keeps_list_
         e5_only: true,
         nextest_profile: None,
         from_evidence: None,
+        archive_file: None,
+        extract_to: None,
+        extracted_archive_dir: None,
     };
 
     let list_args = as_str_vec(&build_list_args(&options, &[]));
