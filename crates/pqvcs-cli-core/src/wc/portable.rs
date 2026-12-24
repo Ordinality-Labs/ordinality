@@ -5,8 +5,9 @@
 //! and why, without touching the disk. The 8.3 short-name alias check needs
 //! the disk, so it lives in checkout, not here.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
@@ -697,152 +698,222 @@ pub fn portability_warnings<'a>(root: &Path, tree_paths: &[&'a [u8]]) -> Vec<(&'
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Zero-allocation iterator over the components of a `/`-separated path as
+/// `(parent prefix, name, prefix including name)`.
+struct Components<'a> {
+    path: &'a [u8],
+    start: usize,
+    done: bool,
+}
 
-    #[cfg(not(windows))]
-    #[test]
-    fn non_utf8_length_bytes_are_not_collapsed() {
-        assert_eq!(exact_utf16_units(b"a\xffb"), 3);
-        assert_eq!(exact_utf16_units(b"\xe2\x82"), 2);
-        assert_eq!(exact_utf16_units("\u{1F600}".as_bytes()), 2);
-    }
+impl<'a> Iterator for Components<'a> {
+    type Item = (&'a [u8], &'a [u8], &'a [u8]);
 
-    #[test]
-    fn portability_warnings_reserved_names_and_reason_strings() {
-        let root = Path::new("/r");
-        let paths: Vec<&[u8]> = vec![b"CON", b"dir/nul.txt", b"dir/ok.txt", b"sub/COM1/file"];
-        let got = portability_warnings(root, &paths);
-        assert_eq!(
-            got,
-            vec![
-                (b"CON".as_slice(), Problem::ReservedName),
-                (b"dir/nul.txt".as_slice(), Problem::ReservedName),
-                (b"sub/COM1/file".as_slice(), Problem::ReservedName),
-            ]
-        );
-        assert_eq!(got[0].1.reason(), "reserved name");
-    }
-
-    #[test]
-    fn portability_warnings_case_clashes_ascii_unicode_and_unsorted() {
-        let root = Path::new("/r");
-        // Unsorted input with ASCII clash, Unicode long-s clash (`S` vs `ſ`),
-        // and directory clash propagating to descendants.
-        let paths: Vec<&[u8]> = vec![
-            b"readme",
-            b"README",
-            b"docs/b",
-            b"Docs/a",
-            "dir/ſ".as_bytes(),
-            b"dir/S",
-        ];
-        let got = portability_warnings(root, &paths);
-        assert_eq!(
-            got,
-            vec![
-                (b"readme".as_slice(), Problem::CaseClash),
-                (b"docs/b".as_slice(), Problem::CaseClash),
-                ("dir/ſ".as_bytes(), Problem::CaseClash),
-            ]
-        );
-        assert_eq!(got[0].1.reason(), "case clash");
-    }
-
-    #[test]
-    fn portability_warnings_ascii_map_promotion_above_linear_limit() {
-        let root = Path::new("/r");
-        let mut owned: Vec<Vec<u8>> = (0..24)
-            .map(|i| format!("dir/File{i:02}.txt").into_bytes())
-            .collect();
-        owned.push(b"dir/file05.txt".to_vec());
-        owned.sort();
-        let refs: Vec<&[u8]> = owned.iter().map(Vec::as_slice).collect();
-        let got = portability_warnings(root, &refs);
-        assert_eq!(
-            got,
-            vec![(b"dir/file05.txt".as_slice(), Problem::CaseClash)]
-        );
-    }
-
-    #[test]
-    fn portability_warnings_non_utf8_and_max_path_chars() {
-        let root = PathBuf::from(format!("/{}", "r".repeat(230)));
-        let long_ok = "a".repeat(28);
-        let long_over = "b".repeat(29);
-        let paths: Vec<&[u8]> = vec![b"bad/\xffname", long_ok.as_bytes(), long_over.as_bytes()];
-        let got = portability_warnings(&root, &paths);
-        assert_eq!(
-            got,
-            vec![
-                (b"bad/\xffname".as_slice(), Problem::NotUtf8),
-                (long_over.as_bytes(), Problem::PathTooLong),
-            ]
-        );
-        assert_eq!(got[0].1.reason(), "not UTF-8");
-        assert_eq!(got[1].1.reason(), "path too long");
-    }
-
-    #[test]
-    fn hfs_repository_alias_detects_control_bytes_unicode_folding_and_format_chars() {
-        let aliases = [
-            // ASCII control ranges ignored by HFS+ FastUnicodeCompare
-            ".\x01git",
-            ".\x08ord",
-            ".\x0egit",
-            ".\x1ford",
-            ".\x7fgit",
-            ".\x7fORD",
-            "\x01.\x08g\x0ei\x1ft\x7f",
-            // Unicode simple-uppercase folding via `fold` (dotless i U+0131 -> 'I')
-            ".\x01g\u{0131}t",
-            ".g\u{0131}t",
-            // Existing Unicode format-character aliases
-            ".g\u{200c}it",
-            ".o\u{feff}rd",
-            "\u{200e}.GIT",
-            ".g\u{206f}i\u{202a}t",
-            // Direct case variants
-            ".git",
-            ".GIT",
-            ".ord",
-            ".ORD",
-        ];
-        for alias in aliases {
-            assert!(
-                is_hfs_repository_alias(alias.as_bytes()),
-                "expected alias match for {alias:?}"
-            );
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
         }
-
-        let ordinary = [
-            b"readme.md".as_slice(),
-            b".gitignore".as_slice(),
-            b".ordignore".as_slice(),
-            b".gitx".as_slice(),
-            b".ordx".as_slice(),
-            b"git".as_slice(),
-            b"ord".as_slice(),
-            b".\x01gitignore".as_slice(),
-            b"a\x01b".as_slice(),
-            b"notes\x7f.txt".as_slice(),
-            // Non-ignorable ASCII control bytes (0x00, 0x09..=0x0D)
-            b".\x00git".as_slice(),
-            b".\tgit".as_slice(),
-            b".\ngit".as_slice(),
-            b".\x0bgit".as_slice(),
-            b".\x0cgit".as_slice(),
-            b".\rgit".as_slice(),
-            b". git".as_slice(),
-            // Invalid UTF-8
-            b".g\xffit".as_slice(),
-        ];
-        for name in ordinary {
-            assert!(
-                !is_hfs_repository_alias(name),
-                "expected non-alias for {name:?}"
-            );
+        let rest = self.path.get(self.start..).unwrap_or_default();
+        let found = rest.iter().position(|&b| b == b'/');
+        let end = self.start.saturating_add(found.unwrap_or(rest.len()));
+        let item = (
+            self.path
+                .get(..self.start.saturating_sub(1))
+                .unwrap_or_default(),
+            self.path.get(self.start..end).unwrap_or_default(),
+            self.path.get(..end).unwrap_or_default(),
+        );
+        if found.is_none() {
+            self.done = true;
+        } else {
+            self.start = end.saturating_add(1);
         }
+        Some(item)
     }
 }
+
+/// The components of `path` as `(parent prefix, name, prefix including name)`.
+fn components(path: &[u8]) -> Components<'_> {
+    Components {
+        path,
+        start: 0,
+        done: false,
+    }
+}
+
+/// The byte immediately following `b'/'` (`0x2F` -> `0x30`, i.e. `b'0'`), used
+/// as the exclusive upper bound for keys sharing a `parent/` prefix in a sorted
+/// `BTreeMap<Vec<u8>, _>`.
+const SLASH_NEXT: u8 = b'0';
+const _: () = assert!(b'/' + 1 == SLASH_NEXT);
+
+/// Collects the sorted, deduplicated direct child component names under
+/// `parent` from `new` using bounded `BTreeMap::range` lookups that skip over
+/// deeper subtrees in `O(log N)` per child directory.
+fn collect_direct_children<'a, V>(
+    new: &'a BTreeMap<Vec<u8>, V>,
+    parent: &[u8],
+    out: &mut Vec<&'a [u8]>,
+) {
+    out.clear();
+    let (mut start_bound, end_bound, prefix_len) = if parent.is_empty() {
+        (Bound::Unbounded, Bound::Unbounded, 0usize)
+    } else {
+        let len = parent.len().saturating_add(1);
+        let mut lower = Vec::with_capacity(len);
+        lower.extend_from_slice(parent);
+        lower.push(b'/');
+        let mut upper = Vec::with_capacity(len);
+        upper.extend_from_slice(parent);
+        upper.push(SLASH_NEXT);
+        (Bound::Included(lower), Bound::Excluded(upper), len)
+    };
+
+    loop {
+        let mut next_start: Option<Vec<u8>> = None;
+        let range_start = match &start_bound {
+            Bound::Included(v) => Bound::Included(v.as_slice()),
+            Bound::Excluded(v) => Bound::Excluded(v.as_slice()),
+            Bound::Unbounded => Bound::Unbounded,
+        };
+        let range_end = match &end_bound {
+            Bound::Included(v) => Bound::Included(v.as_slice()),
+            Bound::Excluded(v) => Bound::Excluded(v.as_slice()),
+            Bound::Unbounded => Bound::Unbounded,
+        };
+        for (key, _) in new.range::<[u8], _>((range_start, range_end)) {
+            let Some(rest) = key.get(prefix_len..) else {
+                break;
+            };
+            if let Some(slash) = rest.iter().position(|&b| b == b'/') {
+                if parent.is_empty() && slash == 0 {
+                    // Leading `/` yields two root-parent components in `components()`.
+                    out.push(b"");
+                    if let Some(after_slash) = rest.get(1..) {
+                        let next_name = match after_slash.iter().position(|&b| b == b'/') {
+                            Some(next_slash) => after_slash.get(..next_slash).unwrap_or_default(),
+                            None => after_slash,
+                        };
+                        out.push(next_name);
+                    }
+                    continue;
+                }
+                if let Some(name) = rest.get(..slash) {
+                    out.push(name);
+                }
+                let child_end = prefix_len.saturating_add(slash);
+                if let Some(child_prefix) = key.get(..child_end) {
+                    let mut jump = Vec::with_capacity(child_prefix.len().saturating_add(1));
+                    jump.extend_from_slice(child_prefix);
+                    jump.push(SLASH_NEXT);
+                    next_start = Some(jump);
+                    break;
+                }
+            } else {
+                out.push(rest);
+            }
+        }
+        match next_start {
+            Some(jump) => start_bound = Bound::Included(jump),
+            None => break,
+        }
+    }
+
+    out.sort_unstable();
+    out.dedup();
+}
+
+/// Incremental Portability_Warnings for paths newly added in `new` relative to
+/// `old` (Requirements 10.1, 10.2, 10.9): returns the exact same
+/// `(path, problem)` pairs and order as filtering
+/// [`portability_warnings`] over all keys of `new` by `!old.contains_key(path)`,
+/// while inspecting only the added paths and their touched parent directories.
+pub fn portability_warnings_for_added<'a, V>(
+    root: &Path,
+    old: &BTreeMap<Vec<u8>, V>,
+    new: &'a BTreeMap<Vec<u8>, V>,
+) -> Vec<(&'a [u8], Problem)> {
+    let mut added: Vec<&'a [u8]> = Vec::new();
+    let mut old_iter = old.keys().peekable();
+    for new_key in new.keys() {
+        while let Some(&old_key) = old_iter.peek() {
+            if old_key < new_key {
+                old_iter.next();
+            } else {
+                break;
+            }
+        }
+        if old_iter.peek().copied() != Some(new_key) {
+            added.push(new_key.as_slice());
+        }
+    }
+    if added.is_empty() {
+        return Vec::new();
+    }
+
+    let mut touched_parents: HashSet<&'a [u8]> = HashSet::new();
+    let mut checked_names: HashSet<&'a [u8]> = HashSet::new();
+    let mut bad_names: HashMap<&'a [u8], Problem> = HashMap::new();
+    for &path in &added {
+        for (parent, name, _) in components(path) {
+            touched_parents.insert(parent);
+            if checked_names.insert(name) {
+                if let Some(problem) = windows_name_problem(name) {
+                    bad_names.insert(name, problem);
+                }
+            }
+        }
+    }
+
+    let mut losing_prefixes: HashSet<Vec<u8>> = HashSet::new();
+    let mut seen_folded: HashSet<Vec<u8>> = HashSet::new();
+    let mut siblings: Vec<&'a [u8]> = Vec::new();
+    for parent in touched_parents {
+        collect_direct_children(new, parent, &mut siblings);
+        if siblings.len() < 2 {
+            continue;
+        }
+        seen_folded.clear();
+        for &name in &siblings {
+            if !seen_folded.insert(fold_key(name)) {
+                let mut prefix = Vec::with_capacity(
+                    parent
+                        .len()
+                        .saturating_add(usize::from(!parent.is_empty()))
+                        .saturating_add(name.len()),
+                );
+                prefix.extend_from_slice(parent);
+                if !parent.is_empty() {
+                    prefix.push(b'/');
+                }
+                prefix.extend_from_slice(name);
+                losing_prefixes.insert(prefix);
+            }
+        }
+    }
+
+    let base_units = os_path_units(&root.join("x")).saturating_sub(1);
+    let check_bad = !bad_names.is_empty();
+    let check_clashes = !losing_prefixes.is_empty();
+    let mut out = Vec::new();
+    for &path in &added {
+        let problem = (check_bad)
+            .then(|| components(path).find_map(|(_, name, _)| bad_names.get(name).copied()))
+            .flatten()
+            .or_else(|| {
+                (check_clashes
+                    && components(path).any(|(_, _, prefix)| losing_prefixes.contains(prefix)))
+                .then_some(Problem::CaseClash)
+            })
+            .or_else(|| {
+                path_too_long_with_base(root, base_units, path).then_some(Problem::PathTooLong)
+            });
+        if let Some(problem) = problem {
+            out.push((path, problem));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

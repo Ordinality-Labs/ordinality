@@ -20,7 +20,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::wc::ignore::{ExcludeSource, IgnoreRules};
-use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
+use crate::wc::portable::{is_hfs_repository_alias, portability_warnings_for_added, NameFolding};
 #[cfg(all(test, unix))]
 use crate::wc::state::mtime_ns;
 use crate::wc::state::{reason, Entry, PathState, WcRecord, WcState};
@@ -181,15 +181,12 @@ fn scan_revision_with_store_and_rules_inner(
         }
     };
     // Step 6.
-    if check_portability && new.keys().any(|p| !old.contains_key(p)) {
-        let paths: Vec<&[u8]> = new.keys().map(Vec::as_slice).collect();
-        for (path, problem) in portability_warnings(repo.root(), &paths) {
-            if !old.contains_key(path) {
-                report.warnings.push(Warning::Portability {
-                    path: path.to_vec(),
-                    problem,
-                });
-            }
+    if check_portability {
+        for (path, problem) in portability_warnings_for_added(repo.root(), &old, &new) {
+            report.warnings.push(Warning::Portability {
+                path: path.to_vec(),
+                problem,
+            });
         }
     }
     let (changed, snapshot_tree) = match changed_parts {
