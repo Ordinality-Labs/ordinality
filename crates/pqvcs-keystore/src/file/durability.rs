@@ -29,14 +29,14 @@ pub fn durability_marker_name(entry: &str) -> String {
 }
 
 impl KeyStore {
-    /// Confirms durability for `entry` with known `key_id`, skipping
-    /// `sync_dir_and_parents` when a matching confirmation marker is already
-    /// present and valid.
-    pub(super) fn confirm_durability_for(
-        &self,
-        entry: &str,
-        key_id: KeyId,
-    ) -> Result<(), KeyStoreError> {
+    /// Establishes the directory barriers for `entry` with an already-known
+    /// `key_id` without re-reading or re-deriving the key file. Skips
+    /// `sync_dir_and_parents` when a valid private confirmation marker
+    /// matching `key_id` is already present; otherwise flushes the key
+    /// directory after its ancestry and records confirmation only after the
+    /// flush succeeds, returning [`KeyStoreError::PublicationUncertain`] if
+    /// the flush fails.
+    pub fn confirm_durability_for(&self, entry: &str, key_id: KeyId) -> Result<(), KeyStoreError> {
         if self.is_durability_confirmed(entry, key_id) {
             return Ok(());
         }
