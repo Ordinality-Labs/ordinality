@@ -273,8 +273,8 @@
       "path": "crates/pqvcs-wire/src/change_proof.rs",
       "role": "implementation-reference",
       "required": true,
-      "bytes": 163431,
-      "sha384": "sha384:da241e05e3ce9f47fbcc4e55ec7b7519e5d4a50b45e72a01d57ad6a75333f518c8e37b7bf78985c673da3695639a5ef3",
+      "bytes": 162967,
+      "sha384": "sha384:714351b16be583e1c4d57b98ba7646b9beac0037c78baa47a925a337bae8479190b991eb1072ce509693aa7617c5bb62",
       "notes": "Rust PCC implementation containing digest-domain vocabulary"
     },
     {
@@ -282,8 +282,8 @@
       "path": "crates/pqvcs-wire/src/roster_transition.rs",
       "role": "implementation-reference",
       "required": true,
-      "bytes": 52946,
-      "sha384": "sha384:95400adb1422becd111365c8cb18e88043c6edd9c21b3d44b495714d545a7829864b6eb5f71b0d930648bb3e68c980ec",
+      "bytes": 52924,
+      "sha384": "sha384:e4359719d8227f99313e5e5c7bcb49848190c6c1fc032bfeb36cd5d054b858d5dda2b90434b5d0b595fac57f693f54a1",
       "notes": "Rust standalone roster-transition decoder containing the historical package ceiling"
     },
     {
