@@ -3,11 +3,12 @@
 
 Sourced directly from:
   - `crates/pqvcs-build-firewall/src/firewall.rs` (`is_secondary_crypto`)
-  - `crates/pqvcs-cli/src/cli.rs` and `crates/pqvcs-cli/src/commands/` (`clap` definitions)
+  - `crates/pqvcs-cli/src/cli.rs` and the split `crates/pqvcs-cli*/src` command crates (`clap` definitions)
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -18,6 +19,16 @@ REPO_ROOT = PROTOTYPE_DIR.parent.parent
 FIREWALL_RS = REPO_ROOT / "crates" / "pqvcs-build-firewall" / "src" / "firewall.rs"
 CLI_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs"
 CLI_COMMANDS_DIR = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "commands"
+CLI_COMMAND_DIRS: tuple[Path, ...] = (
+    CLI_COMMANDS_DIR,
+    REPO_ROOT / "crates" / "pqvcs-cli-agent" / "src" / "commands",
+    REPO_ROOT / "crates" / "pqvcs-cli-engine" / "src" / "commands",
+    REPO_ROOT / "crates" / "pqvcs-cli-hosted" / "src",
+    REPO_ROOT / "crates" / "pqvcs-cli-inspect" / "src" / "commands",
+    REPO_ROOT / "crates" / "pqvcs-cli-mutate" / "src" / "commands",
+    REPO_ROOT / "crates" / "pqvcs-cli-proof" / "src" / "commands",
+    REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "commands",
+)
 
 PROTOTYPE_TEXT_EXTENSIONS = (".html", ".js", ".css", ".md")
 CLI_SCAN_EXTENSIONS = (".html", ".js", ".md")
@@ -182,10 +193,14 @@ class CommandSpec:
 
 def _parse_rust_structs_and_enums(
     cli_rs: Path,
-    commands_dir: Path,
+    commands_dir: Path | Sequence[Path],
 ) -> tuple[dict[str, _StructSpec], dict[str, dict[str, tuple[str | None, bool]]]]:
-    """Parse clap Parser/Args structs and Subcommand enums from crates/pqvcs-cli."""
-    rust_files = [cli_rs] + sorted(commands_dir.rglob("*.rs"))
+    """Parse clap Parser/Args structs and Subcommand enums from the CLI crates."""
+    dirs = (commands_dir,) if isinstance(commands_dir, Path) else tuple(commands_dir)
+    rust_files = [cli_rs]
+    for directory in dirs:
+        if directory.is_dir():
+            rust_files.extend(sorted(directory.rglob("*.rs")))
     structs: dict[str, _StructSpec] = {}
     enums: dict[str, dict[str, tuple[str | None, bool]]] = {}
 
@@ -389,9 +404,9 @@ def _parse_rust_structs_and_enums(
 
 def load_ord_cli_schema(
     cli_rs: Path = CLI_RS,
-    commands_dir: Path = CLI_COMMANDS_DIR,
+    commands_dir: Path | Sequence[Path] = CLI_COMMAND_DIRS,
 ) -> tuple[dict[str, bool], dict[str, CommandSpec]]:
-    """Build the authoritative `ord` CLI schema from crates/pqvcs-cli."""
+    """Build the authoritative `ord` CLI schema from the CLI crates."""
     if not cli_rs.exists():
         raise FileNotFoundError(f"CLI definition not found: {cli_rs}")
     structs, enums = _parse_rust_structs_and_enums(cli_rs, commands_dir)
@@ -652,7 +667,7 @@ def validate_ord_command(
 def audit_cli_commands(
     prototype_dir: Path = PROTOTYPE_DIR,
     cli_rs: Path = CLI_RS,
-    commands_dir: Path = CLI_COMMANDS_DIR,
+    commands_dir: Path | Sequence[Path] = CLI_COMMAND_DIRS,
 ) -> dict[str, object]:
     """Extract and validate all `ord` CLI invocations recursively across prototype files."""
     global_flags, commands = load_ord_cli_schema(cli_rs, commands_dir)

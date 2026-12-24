@@ -17,7 +17,7 @@ Checks:
   4. Recursive prototype content integrity (`docs/prototypes/` including `action-log-workbench/`):
      - Zero forbidden secondary crypto tokens parsed from `crates/pqvcs-build-firewall/src/firewall.rs`.
      - Zero invalid `ord` CLI subcommands, flags, or unexpected positional args compared against
-       `crates/pqvcs-cli/src/cli.rs` and `crates/pqvcs-cli/src/commands/`.
+       `crates/pqvcs-cli/src/cli.rs` and the split `crates/pqvcs-cli*/src` command crates.
 
 Usage:
     python3 docs/prototypes/prototype_audit.py [PATH ...]
@@ -46,6 +46,7 @@ from prototype_audit_a11y import (  # noqa: E402
 )
 from prototype_content_audit import (  # noqa: E402
     CLI_COMMANDS_DIR,
+    CLI_COMMAND_DIRS,
     CLI_RS,
     FIREWALL_RS,
     HOME_STAGING_PATTERNS,
@@ -739,7 +740,7 @@ def audit() -> dict[str, object]:
     home_report = audit_home_workbench(PROTOTYPE_DIR)
     contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
     crypto_report = audit_forbidden_crypto(PROTOTYPE_DIR, FIREWALL_RS)
-    cli_report = audit_cli_commands(PROTOTYPE_DIR, CLI_RS, CLI_COMMANDS_DIR)
+    cli_report = audit_cli_commands(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS)
     walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
 
     passed = (
