@@ -282,6 +282,17 @@ impl ParsedVerifyKey {
         }
     }
 
+    /// Whether raw component Key_ID slices match this key's component Key_IDs in order.
+    pub(crate) fn matches_component_key_id_slices(&self, declared: &[&[u8]]) -> bool {
+        match (declared, self.ecdsa_key_id) {
+            ([m, e], Some(ecdsa)) => {
+                *m == self.mldsa_key_id.as_bytes().as_slice() && *e == ecdsa.as_bytes().as_slice()
+            }
+            ([m], None) => *m == self.mldsa_key_id.as_bytes().as_slice(),
+            _ => false,
+        }
+    }
+
     fn verify_mldsa(
         &self,
         scratch: &mut VerifyScratch,

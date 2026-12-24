@@ -390,7 +390,7 @@ impl<S: LogStorage> ActionLog<S> {
                             ) {
                                 return (Err(e), replayed_cached);
                             }
-                            if let Err(e) = delegation_covers(&del.record, &record, server_time) {
+                            if let Err(e) = delegation_covers(del.record(), &record, server_time) {
                                 return (Err(e.into()), replayed_cached);
                             }
                         }
@@ -995,7 +995,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
 
             let server_time = log.clock.now();
             if let Some((ref action, ref del)) = item.delegated_action {
-                if let Err(err) = delegation_covers(&del.record, action, server_time) {
+                if let Err(err) = delegation_covers(del.record(), action, server_time) {
                     outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(err.into())));
                     continue;
                 }
