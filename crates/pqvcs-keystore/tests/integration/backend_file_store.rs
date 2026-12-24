@@ -583,6 +583,144 @@ fn no_key_hex_in_debug_or_display() {
     }
 }
 
+#[test]
+fn load_metadata_matches_load_and_skips_key_expansion() {
+    let t = TestDir::new("load-metadata");
+    let missing_dir = t.path().join("missing");
+    let missing_store = KeyStore::file(&missing_dir);
+    assert!(missing_store
+        .load_metadata("device-key-default")
+        .unwrap()
+        .is_none());
+    assert!(!missing_dir.exists());
+
+    let dir = t.path().join("keys");
+    let store = KeyStore::file(&dir);
+    for (entry, profile) in [
+        ("device-key-default", Profile::Default),
+        ("device-key-strict", Profile::Strict),
+    ] {
+        let (secret, _) = store.load_or_create(entry, profile).unwrap();
+        assert_eq!(
+            store.load_metadata(entry).unwrap(),
+            Some((secret.key_id(), secret.alg()))
+        );
+    }
+
+    // Group- and world-readable modes are rejected identically to load().
+    #[cfg(unix)]
+    {
+        let file = store.path("device-key-default");
+        for (path, bad, good) in [
+            (&file, 0o640, 0o600),
+            (&file, 0o604, 0o600),
+            (&dir, 0o750, 0o700),
+        ] {
+            set_mode(path, bad);
+            let err = store.load_metadata("device-key-default").unwrap_err();
+            assert!(
+                matches!(&err, KeyStoreError::Permissions { path: p } if p == path),
+                "mode {bad:o}: {err:?}"
+            );
+            set_mode(path, good);
+        }
+    }
+
+    // Oversized, empty, invalid hex, and truncated files are Damaged.
+    let good = std::fs::read(store.path("device-key-strict")).unwrap();
+    let damaged_cases: Vec<Vec<u8>> = vec![
+        Vec::new(),
+        b"pqvcs-secret-key-v1:zz\n".to_vec(),
+        good[..good.len() / 2].to_vec(),
+        vec![0xff; 40],
+        vec![b'a'; 600],
+    ];
+    for (n, bytes) in damaged_cases.into_iter().enumerate() {
+        let cdir = t.path().join(format!("meta-damaged-{n}"));
+        std::fs::create_dir(&cdir).unwrap();
+        #[cfg(unix)]
+        set_mode(&cdir, 0o700);
+        let cstore = KeyStore::file(&cdir);
+        let cfile = cstore.path("device-key-strict");
+        std::fs::write(&cfile, &bytes).unwrap();
+        #[cfg(unix)]
+        set_mode(&cfile, 0o600);
+        let err = cstore.load_metadata("device-key-strict").unwrap_err();
+        assert!(
+            matches!(&err, KeyStoreError::Damaged { entry } if entry == "device-key-strict"),
+            "case {n}: {err:?}"
+        );
+    }
+
+    // A syntactically valid key file with a mismatched Key_ID succeeds in
+    // load_metadata (confirming key_pair() is skipped), while load() still
+    // rejects it as Damaged.
+    let (secret, _) = store
+        .load_or_create("mismatch-src", Profile::Default)
+        .unwrap();
+    let mut encoded = secret.encode().unwrap();
+    *encoded.last_mut().unwrap() ^= 1;
+    let mismatched_id = pqvcs_kernel::crypto::SecretKey::decode(encoded.as_slice())
+        .unwrap()
+        .key_id();
+    assert_ne!(mismatched_id, secret.key_id());
+    let hex_chars: String = encoded
+        .iter()
+        .flat_map(|b| {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            [
+                HEX[usize::from(b >> 4)] as char,
+                HEX[usize::from(b & 0xf)] as char,
+            ]
+        })
+        .collect();
+    let mismatch_dir = t.path().join("mismatch");
+    std::fs::create_dir(&mismatch_dir).unwrap();
+    #[cfg(unix)]
+    set_mode(&mismatch_dir, 0o700);
+    let mismatch_store = KeyStore::file(&mismatch_dir);
+    let mismatch_file = mismatch_store.path("device-key-default");
+    std::fs::write(&mismatch_file, format!("pqvcs-secret-key-v1:{hex_chars}\n")).unwrap();
+    #[cfg(unix)]
+    set_mode(&mismatch_file, 0o600);
+
+    assert_eq!(
+        mismatch_store.load_metadata("device-key-default").unwrap(),
+        Some((mismatched_id, secret.alg()))
+    );
+    let load_err = mismatch_store.load("device-key-default").unwrap_err();
+    assert!(
+        matches!(&load_err, KeyStoreError::Damaged { entry } if entry == "device-key-default"),
+        "{load_err:?}"
+    );
+}
+
+#[cfg(not(feature = "mldsa-context"))]
+#[test]
+fn load_metadata_reports_context_unavailable_for_rfc_bound_key_in_interim_build() {
+    let t = TestDir::new("meta-rfc-bound-interim");
+    let dir = t.path().join("keys");
+    std::fs::create_dir(&dir).unwrap();
+    #[cfg(unix)]
+    set_mode(&dir, 0o700);
+    let store = KeyStore::file(&dir);
+    let file = store.path("device-key-default");
+    let bytes = format!("{}\n", rfc10073_composite_secret_text()).into_bytes();
+    std::fs::write(&file, &bytes).unwrap();
+    #[cfg(unix)]
+    set_mode(&file, 0o600);
+
+    let err = store.load_metadata("device-key-default").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KeyStoreError::Kernel(pqvcs_kernel::KernelError::ContextUnavailable)
+        ),
+        "{err:?}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+}
+
 /// 100,000 concurrent `nonce()` calls give 100,000 different values, each of
 /// 19 or 20 decimal digits (the width `pqvcs-sign` budgets for in names).
 // Feature: m2-local-daily-driver, Property 7: Stored keys are never replaced

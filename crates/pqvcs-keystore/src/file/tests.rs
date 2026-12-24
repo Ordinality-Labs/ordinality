@@ -143,3 +143,70 @@ fn non_regular_key_files_are_refused() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn load_metadata_refuses_symlinks_and_non_regular_files() {
+    let base = std::env::temp_dir().join(format!("pqks-meta-unix-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let real_dir = base.join("real");
+    let link_dir = base.join("link");
+    let store = KeyStore::file(&real_dir);
+    let (created_key, _) = store.load_or_create("k", Profile::Strict).unwrap();
+    assert_eq!(
+        store.load_metadata("k").unwrap(),
+        Some((created_key.key_id(), created_key.alg()))
+    );
+
+    // Symlinked key file
+    let link_file = real_dir.join("link");
+    std::os::unix::fs::symlink(real_dir.join("k"), &link_file).unwrap();
+    let err = store.load_metadata("link").unwrap_err();
+    assert!(
+        matches!(&err, KeyStoreError::Unreadable { entry, .. } if entry == "link"),
+        "{err:?}"
+    );
+
+    // Dangling symlink
+    let dangling = real_dir.join("dangling");
+    std::os::unix::fs::symlink(real_dir.join("missing"), &dangling).unwrap();
+    let err = store.load_metadata("dangling").unwrap_err();
+    assert!(
+        matches!(&err, KeyStoreError::Unreadable { entry, .. } if entry == "dangling"),
+        "{err:?}"
+    );
+
+    // Symlinked key directory
+    std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+    let symlink_store = KeyStore::file(&link_dir);
+    let err = symlink_store.load_metadata("k").unwrap_err();
+    assert!(
+        matches!(&err, KeyStoreError::Io { path: p, .. } if *p == link_dir),
+        "{err:?}"
+    );
+
+    // Directory in place of key file
+    let subdir = real_dir.join("subdir");
+    fs::create_dir(&subdir).unwrap();
+    fs::set_permissions(&subdir, fs::Permissions::from_mode(0o700)).unwrap();
+    let err = store.load_metadata("subdir").unwrap_err();
+    assert!(
+        matches!(&err, KeyStoreError::Unreadable { entry, source } if entry == "subdir" && source.kind() == io::ErrorKind::InvalidData),
+        "{err:?}"
+    );
+
+    // FIFO in place of key file
+    let fifo = real_dir.join("pipe");
+    let status = std::process::Command::new("mkfifo")
+        .args(["-m", "600"])
+        .arg(&fifo)
+        .status();
+    if status.is_ok_and(|s| s.success()) {
+        let err = store.load_metadata("pipe").unwrap_err();
+        assert!(
+            matches!(&err, KeyStoreError::Unreadable { entry, source } if entry == "pipe" && source.kind() == io::ErrorKind::InvalidData),
+            "{err:?}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
