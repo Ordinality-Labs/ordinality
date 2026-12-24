@@ -57,7 +57,7 @@ fn append_first(
 #[test]
 fn v_red_01_positive_tombstone_syncs_before_unlink_fence_and_replay_produces_fence() {
     let (mut store, empty) = initialized_store();
-    let object_id = object(6);
+    let object_id = TypedId::sha384_filled(6);
     let (_first, report) = append_first(&mut store, &empty, &object_id);
 
     assert!(report.published);
@@ -85,7 +85,7 @@ fn v_red_01_positive_tombstone_syncs_before_unlink_fence_and_replay_produces_fen
 #[test]
 fn v_red_02_stale_or_missing_tombstone_feed_stays_offline_before_object_access() {
     let (mut store, empty) = initialized_store();
-    let object_id = object(6);
+    let object_id = TypedId::sha384_filled(6);
     let (_first, report) = append_first(&mut store, &empty, &object_id);
 
     assert_eq!(
@@ -196,7 +196,7 @@ fn v_red_03_upload_copy_import_restore_and_unproven_reads_are_blocked_after_tomb
 #[test]
 fn v_red_04_regional_lifecycle_replays_copy_acknowledgements_to_complete_at_cut() {
     let (mut store, empty) = initialized_store();
-    let object_id = object(6);
+    let object_id = TypedId::sha384_filled(6);
     let (first, report) = append_first(&mut store, &empty, &object_id);
     let mut tip = report.pin;
 
@@ -233,7 +233,7 @@ fn v_red_04_regional_lifecycle_replays_copy_acknowledgements_to_complete_at_cut(
 #[test]
 fn v_red_05_copy_inventory_digest_chain_and_phase_mutants_do_not_change_durable_log() {
     let (mut store, empty) = initialized_store();
-    let object_id = object(6);
+    let object_id = TypedId::sha384_filled(6);
     let (first, report) = append_first(&mut store, &empty, &object_id);
     let before_bytes = store
         .storage()
@@ -295,7 +295,7 @@ fn v_red_05_copy_inventory_digest_chain_and_phase_mutants_do_not_change_durable_
 #[test]
 fn atc03_hold_before_unlink_blocks_purge_and_partial_remains_uncertified() {
     let (mut store, empty) = initialized_store();
-    let object_id = object(6);
+    let object_id = TypedId::sha384_filled(6);
     let (first, report) = append_first(&mut store, &empty, &object_id);
     let held = successor(&object_id, &first, &first, 4, 2, 11, 3, COPY_ACK);
     let held_report = store
@@ -349,7 +349,7 @@ fn atc03_hold_before_unlink_blocks_purge_and_partial_remains_uncertified() {
 #[test]
 fn v_red_06_superseded_generation_is_terminal_and_replacement_starts_new_chain() {
     let (mut store, empty) = initialized_store();
-    let object_id = object(6);
+    let object_id = TypedId::sha384_filled(6);
     let (first, report) = append_first(&mut store, &empty, &object_id);
     let superseded = successor(&object_id, &first, &first, 7, 4, 11, 0, b"");
     let superseded_report = store
@@ -410,7 +410,7 @@ fn v_red_07_restore_verification_uses_replayed_tombstone_fence_and_never_resurre
 #[test]
 fn atc03_crash_before_publish_leaves_header_exact_and_retry_publishes_once() {
     let (mut store, empty) = initialized_store();
-    let object_id = object(6);
+    let object_id = TypedId::sha384_filled(6);
     let first = authorization(&object_id);
     let header = store
         .storage()
@@ -445,7 +445,7 @@ fn atc03_crash_before_publish_leaves_header_exact_and_retry_publishes_once() {
 #[test]
 fn atc03_crash_after_publish_before_sync_never_returns_fence_and_exact_retry_completes() {
     let (mut store, empty) = initialized_store();
-    let object_id = object(6);
+    let object_id = TypedId::sha384_filled(6);
     let first = authorization(&object_id);
 
     store
@@ -483,7 +483,7 @@ fn atc03_crash_after_publish_before_sync_never_returns_fence_and_exact_retry_com
 #[test]
 fn atc03_conflicting_advanced_image_is_not_overwritten_and_exact_retry_still_completes() {
     let (mut store, empty) = initialized_store();
-    let object_id = object(6);
+    let object_id = TypedId::sha384_filled(6);
     let first = authorization(&object_id);
 
     store
@@ -499,7 +499,7 @@ fn atc03_conflicting_advanced_image_is_not_overwritten_and_exact_retry_still_com
         .expect("advanced image")
         .to_vec();
 
-    let conflicting = authorization(&object(7));
+    let conflicting = authorization(&TypedId::sha384_filled(7));
     let error = store
         .append(&pins(empty.clone()), &conflicting, &HASHER)
         .unwrap_err();

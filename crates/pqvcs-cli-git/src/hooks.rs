@@ -31,9 +31,9 @@ pub const BRIDGED_GIT_HOOKS: &[&str] =
     &["pre-commit", "prepare-commit-msg", "commit-msg", "pre-push"];
 
 /// Repository-root metadata variable passed to every hook subprocess.
-pub const HOOK_REPO_ROOT_ENV: &str = "ORD_REPO_ROOT";
+pub(crate) const HOOK_REPO_ROOT_ENV: &str = "ORD_REPO_ROOT";
 /// Signer kind metadata variable (`"device"` or `"agent"`) passed to hooks.
-pub const HOOK_SIGNER_KIND_ENV: &str = "ORD_SIGNER_KIND";
+pub(crate) const HOOK_SIGNER_KIND_ENV: &str = "ORD_SIGNER_KIND";
 
 /// Signer category exposed to pre-save hooks via [`HOOK_SIGNER_KIND_ENV`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
