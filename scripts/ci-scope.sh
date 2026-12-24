@@ -4,10 +4,10 @@
 # build-firewall / policy checks (deps), GitHub Actions workflows/actions
 # (actions), action SHA pin validation (action_pins), automation / hook
 # scripts (automation), the M8 local lab harness (m8_lab), CI cache-pruning
-# workflows/scripts (cache_pruning), or the actions/sign composite smoke test
-# (sign_action). Fails open when the diff cannot be read or classified so a
-# checkout or history problem never becomes a silent skipped
-# check.
+# workflows/scripts (cache_pruning), the actions/sign composite smoke test
+# (sign_action), or Pulumi TypeScript packages (pulumi). Fails open when the
+# diff cannot be read or classified so a checkout or history problem never
+# becomes a silent skipped check.
 #
 # Modes:
 #   scripts/ci-scope.sh [--mode check|codeql]
@@ -17,7 +17,8 @@
 #                                       conformance_static=<bool>,
 #                                       actions=<bool>, automation=<bool>,
 #                                       m8_lab=<bool>, cache_pruning=<bool>,
-#                                       sign_action=<bool>, tier=<tier>, and
+#                                       sign_action=<bool>, pulumi=<bool>,
+#                                       tier=<tier>, and
 #                                       affected_crates=<csv> to GITHUB_OUTPUT;
 #                                       in check mode, deps=true promotes rust=true,
 #                                       linux_rust=true, windows_rust=true, and
@@ -33,7 +34,8 @@
 #                                       deps=<bool>, actions=<bool>, action_pins=<bool>,
 #                                       automation=<bool>, m8_lab=<bool>,
 #                                       cache_pruning=<bool>, sign_action=<bool>,
-#                                       tier=<tier>, and affected_crates=<csv> to stdout.
+#                                       pulumi=<bool>, tier=<tier>, and
+#                                       affected_crates=<csv> to stdout.
 set -euo pipefail
 
 mode="${SCOPE_MODE:-check}"
@@ -117,6 +119,7 @@ classify_paths() {
     m8_lab=true
     cache_pruning=true
     sign_action=true
+    pulumi=true
     tier=high-risk-core
     affected_crates=""
 
@@ -139,6 +142,7 @@ classify_paths() {
     m8_lab=false
     cache_pruning=false
     sign_action=false
+    pulumi=false
     tier=docs
     while IFS= read -r path; do
         path="${path%$'\r'}"
@@ -269,6 +273,11 @@ classify_paths() {
                 sign_action=true
                 ;;
         esac
+        case "$path" in
+            infra/pulumi/*|.github/workflows/check.yml)
+                pulumi=true
+                ;;
+        esac
 
         if [[ "$path" =~ ^crates/([^/]+)/ ]]; then
             local crate_name="${BASH_REMATCH[1]}"
@@ -316,6 +325,7 @@ classify_paths() {
         m8_lab=true
         cache_pruning=true
         sign_action=true
+        pulumi=true
         tier=high-risk-core
         affected_crates=""
     fi
@@ -338,11 +348,12 @@ if [[ "$classify_stdin" == true ]]; then
         m8_lab=true
         cache_pruning=true
         sign_action=true
+        pulumi=true
         tier=high-risk-core
         affected_crates=""
     fi
-    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nstatic_scripts=%s\nconformance_static=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\ntier=%s\naffected_crates=%s\n' \
-        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$tier" "$affected_crates"
+    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nstatic_scripts=%s\nconformance_static=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\npulumi=%s\ntier=%s\naffected_crates=%s\n' \
+        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$pulumi" "$tier" "$affected_crates"
     exit 0
 fi
 
@@ -413,6 +424,7 @@ automation=true
 m8_lab=true
 cache_pruning=true
 sign_action=true
+pulumi=true
 tier=high-risk-core
 affected_crates=""
 changed=""
@@ -488,6 +500,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         m8_lab=true
         cache_pruning=true
         sign_action=true
+        pulumi=true
         tier=high-risk-core
         affected_crates=""
     else
@@ -564,7 +577,7 @@ if [[ "$mode" == "check" ]]; then
     [[ "$e5" == "true" ]] && windows_lanes+=("E5")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action pulumi=$pulumi tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
     echo "linux_rust=$gha_linux_rust" >> "$GITHUB_OUTPUT"
     echo "windows_rust=$gha_windows_rust" >> "$GITHUB_OUTPUT"
@@ -576,6 +589,7 @@ if [[ "$mode" == "check" ]]; then
     echo "m8_lab=$m8_lab" >> "$GITHUB_OUTPUT"
     echo "cache_pruning=$cache_pruning" >> "$GITHUB_OUTPUT"
     echo "sign_action=$sign_action" >> "$GITHUB_OUTPUT"
+    echo "pulumi=$pulumi" >> "$GITHUB_OUTPUT"
     echo "tier=$tier" >> "$GITHUB_OUTPUT"
     echo "affected_crates=$affected_crates" >> "$GITHUB_OUTPUT"
     echo "fault=$fault" >> "$GITHUB_OUTPUT"
@@ -584,7 +598,7 @@ if [[ "$mode" == "check" ]]; then
     echo "linux_secondary_lanes=$linux_secondary_lanes" >> "$GITHUB_OUTPUT"
     echo "windows_secondary_lanes=$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
 else
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action tier=$tier affected_crates=$affected_crates"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action pulumi=$pulumi tier=$tier affected_crates=$affected_crates"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
     echo "linux_rust=$gha_linux_rust" >> "$GITHUB_OUTPUT"
     echo "windows_rust=$gha_windows_rust" >> "$GITHUB_OUTPUT"
@@ -596,6 +610,7 @@ else
     echo "m8_lab=$m8_lab" >> "$GITHUB_OUTPUT"
     echo "cache_pruning=$cache_pruning" >> "$GITHUB_OUTPUT"
     echo "sign_action=$sign_action" >> "$GITHUB_OUTPUT"
+    echo "pulumi=$pulumi" >> "$GITHUB_OUTPUT"
     echo "tier=$tier" >> "$GITHUB_OUTPUT"
     echo "affected_crates=$affected_crates" >> "$GITHUB_OUTPUT"
 fi

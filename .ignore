@@ -14,3 +14,4 @@ crates/pqvcs-kernel/vectors/**
 Cargo.lock
 sidecars/sentry-telemetry/Cargo.lock
 infra/pulumi/package-lock.json
+infra/pulumi/policy/package-lock.json

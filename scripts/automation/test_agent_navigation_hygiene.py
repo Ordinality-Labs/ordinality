@@ -61,6 +61,7 @@ REQUIRED_IGNORE_ENTRIES = (
     "Cargo.lock",
     "sidecars/sentry-telemetry/Cargo.lock",
     "infra/pulumi/package-lock.json",
+    "infra/pulumi/policy/package-lock.json",
 )
 
 
@@ -424,6 +425,7 @@ class AgentNavigationHygieneTest(unittest.TestCase):
             "Cargo.lock",
             "sidecars/sentry-telemetry/Cargo.lock",
             "infra/pulumi/package-lock.json",
+            "infra/pulumi/policy/package-lock.json",
         )
         for rel_path in expected_ignored_paths:
             with self.subTest(ignored_path=rel_path):
