@@ -33,7 +33,6 @@ AUTOMATION_DIR = Path(__file__).resolve().parent
 
 EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".mergify.yml": ("test_required_checks",),
-    ".githooks/pre-push": ("test_githooks", "test_naming_guard"),
     ".github/hooks/entire.json": ("test_agent_navigation_hygiene",),
     ".agents/hooks.json": ("test_agent_navigation_hygiene",),
     ".claude/settings.json": ("test_agent_navigation_hygiene",),
@@ -71,7 +70,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
-    "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks"),
+    ".githooks/pre-push": ("test_githooks", "test_naming_guard"),
+    "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks", "test_naming_guard"),
     "scripts/ci-scope-graph.py": ("test_ci_scope",),
     "scripts/sccache-probe.sh": ("test_ci_runner",),
     "scripts/cargo-env.sh": ("test_githooks",),
@@ -112,6 +112,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
     "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
     "scripts/stitch_loop_sync.py": ("test_stitch_loop_sync",),
+    "scripts/automation/githooks_test_support.py": ("test_githooks",),
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
