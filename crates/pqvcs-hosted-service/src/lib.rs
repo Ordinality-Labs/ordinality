@@ -34,17 +34,13 @@ pub mod daemon_config;
 pub mod daemon_telemetry;
 /// Independently configured witness-operator daemon.
 pub mod daemon_witness;
-/// M8 production-adapter implementation and unit tests.
-pub mod m8_production_adapter;
-/// M8 production TLS hosted-service implementation and unit tests.
-pub mod m8_production_service;
 /// M8 quarantined recovery coordination and canary rollout controls.
 pub mod recovery;
 
 mod control_plane_snapshot;
 use control_plane_snapshot::{review_delta_for, ControlPlaneReadState, ReadStateDelta};
 mod lifecycle_journal;
-pub(crate) use lifecycle_journal::LifecycleReadHandle;
+pub use lifecycle_journal::LifecycleReadHandle;
 use lifecycle_journal::{CachedArchiveState, CachedTimeHighWater, PublishedArchiveService};
 pub use lifecycle_journal::{
     DEFAULT_LIFECYCLE_COMPACTION_INTERVAL, LIFECYCLE_JOURNAL_HEAD_BYTES, LIFECYCLE_JOURNAL_HEAD_TAG,
@@ -3253,7 +3249,7 @@ where
 
     /// Creates a shared read-only handle for concurrent export downloads and
     /// audit-chain snapshots backed by cloned store handles.
-    pub(crate) fn read_handle(&self) -> LifecycleReadHandle<S>
+    pub fn read_handle(&self) -> LifecycleReadHandle<S>
     where
         S: Clone,
     {

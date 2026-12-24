@@ -49,18 +49,6 @@ test = false
 bench = false
 
 [[bin]]
-name = "pqvcs-m8-production-service"
-path = "src/bin/pqvcs_m8_production_service.rs"
-test = false
-bench = false
-
-[[bin]]
-name = "pqvcs-m8-production-adapter"
-path = "src/bin/pqvcs_m8_production_adapter.rs"
-test = false
-bench = false
-
-[[bin]]
 name = "backup_custody"
 path = "src/bin/backup_custody.rs"
 test = false
