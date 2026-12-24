@@ -296,4 +296,63 @@ mod tests {
             chunking_report(&small(4)).unwrap()
         );
     }
+
+    #[test]
+    fn store_file_reader_matches_store_file_on_chunking_workload() {
+        let config = small(4);
+        let (original, _) = generate_files(&config);
+        for named in &config.param_sets {
+            let s1 = MemoryStore::new(config.alg);
+            let s2 = MemoryStore::new(config.alg);
+            let expected_id = store_file(&s1, config.alg, &original, &named.params).unwrap();
+            let (reader_id, reader_len) = pqvcs_kernel::chunk::store_file_reader(
+                &s2,
+                config.alg,
+                std::io::Cursor::new(original.as_slice()),
+                &named.params,
+            )
+            .unwrap();
+            assert_eq!(reader_id, expected_id, "{}", named.label);
+            assert_eq!(reader_len, original.len() as u64, "{}", named.label);
+            assert_eq!(
+                s2.get(&reader_id).unwrap(),
+                s1.get(&expected_id).unwrap(),
+                "{}",
+                named.label
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "64 MiB throughput comparison; run with --release -- --ignored --nocapture"]
+    fn bench_64mib_store_file_reader_vs_store_file() {
+        let config = ChunkingConfig::standard(5);
+        let (original, _) = generate_files(&config);
+        for named in &config.param_sets {
+            let t0 = std::time::Instant::now();
+            let s_slice = MemoryStore::new(config.alg);
+            let id_slice = store_file(&s_slice, config.alg, &original, &named.params).unwrap();
+            let dt_slice = t0.elapsed();
+
+            let t1 = std::time::Instant::now();
+            let s_reader = MemoryStore::new(config.alg);
+            let (id_reader, len_reader) = pqvcs_kernel::chunk::store_file_reader(
+                &s_reader,
+                config.alg,
+                std::io::Cursor::new(original.as_slice()),
+                &named.params,
+            )
+            .unwrap();
+            let dt_reader = t1.elapsed();
+
+            assert_eq!(id_reader, id_slice, "{}", named.label);
+            assert_eq!(len_reader, original.len() as u64, "{}", named.label);
+            eprintln!(
+                "[64 MiB {}] store_file={:.2}ms  store_file_reader={:.2}ms",
+                named.label,
+                dt_slice.as_secs_f64() * 1000.0,
+                dt_reader.as_secs_f64() * 1000.0
+            );
+        }
+    }
 }
