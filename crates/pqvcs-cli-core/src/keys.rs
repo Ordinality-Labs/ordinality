@@ -210,7 +210,7 @@ impl<'a> LazySigner<'a> {
         credentials: Option<&AgentCredentials>,
     ) -> Result<Self, CliError> {
         match credentials {
-            None => Self::from_env(repo, store, now, |name| std::env::var_os(name)),
+            None => Self::from_env(repo, store, now, crate::env::var_os),
             Some(AgentCredentials::DeviceOnly) => {
                 ensure_key_store_outside_repo(repo.root(), store)?;
                 Ok(Self {
@@ -351,7 +351,7 @@ fn signer_with_credentials_and_notice(
     notice: &mut dyn Write,
 ) -> Result<Signer, CliError> {
     match credentials {
-        None => signer_from(repo, store, now, |name| std::env::var_os(name), notice),
+        None => signer_from(repo, store, now, crate::env::var_os, notice),
         Some(AgentCredentials::DeviceOnly) => device_signer(repo, store, notice),
         Some(AgentCredentials::Agent { run, key }) => match (run.is_empty(), key.is_empty()) {
             (true, true) => device_signer(repo, store, notice),
@@ -730,7 +730,7 @@ pub fn ensure_key_store_outside_repo(repo_root: &Path, store: &KeyStore) -> Resu
         path: PathBuf::from("<current directory>"),
         source,
     })?;
-    ensure_key_store_outside_repo_in(repo_root, &cwd, store, |name| std::env::var_os(name))
+    ensure_key_store_outside_repo_in(repo_root, &cwd, store, crate::env::var_os)
 }
 
 fn ensure_key_store_outside_repo_in(

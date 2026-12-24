@@ -3,7 +3,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
@@ -144,6 +144,74 @@ pub fn status_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::status::S
     let ctx = super::run_context(ord);
     pqvcs_cli::commands::status::status(args, &ctx)
         .unwrap_or_else(|error| panic!("in-process ord status failed: {error}"));
+}
+
+/// Runs `ord git sync` in-process with isolated Git environment overrides,
+/// returning any [`pqvcs_cli::CliError`] to the caller.
+pub fn try_git_sync_in_process(ord: &OrdHarness) -> Result<(), pqvcs_cli::CliError> {
+    let _env = isolate_git_env(ord);
+    let ctx = super::run_context(ord);
+    pqvcs_cli::commands::git::git(&pqvcs_cli::commands::git::GitCommand::Sync, &ctx)
+}
+
+/// Runs `ord git sync` in-process with isolated Git environment overrides and
+/// panics on failure.
+pub fn git_sync_in_process(ord: &OrdHarness) {
+    try_git_sync_in_process(ord)
+        .unwrap_or_else(|error| panic!("in-process ord git sync failed: {error}"));
+}
+
+/// Writes a loose Git commit object through [`pqvcs_cli::git::objects::LooseWriter`]
+/// with the standard isolated test identity and returns its lowercase hex OID.
+pub fn write_loose_commit(
+    writer: &pqvcs_cli::git::objects::LooseWriter,
+    tree: &str,
+    parent: Option<&str>,
+    message: &str,
+) -> String {
+    let mut body = format!("tree {tree}\n");
+    if let Some(parent) = parent {
+        body.push_str(&format!("parent {parent}\n"));
+    }
+    body.push_str(
+        "author Ord Test Author <author@ord.invalid> 1700000000 +0000\n\
+         committer Ord Test Committer <committer@ord.invalid> 1700000000 +0000\n\n",
+    );
+    body.push_str(message);
+    if !message.ends_with('\n') {
+        body.push('\n');
+    }
+    let id = writer
+        .write(pqvcs_kernel::git::GitObjectType::Commit, body.as_bytes())
+        .unwrap();
+    hex::encode(id.bytes())
+}
+
+/// Decodes a lowercase hex SHA-1 or SHA-256 Git object ID into a
+/// [`pqvcs_kernel::git::GitId`].
+pub fn git_id_from_hex(hex_id: &str) -> pqvcs_kernel::git::GitId {
+    let bytes = hex::decode(hex_id).unwrap();
+    let format = match bytes.len() {
+        20 => pqvcs_kernel::git::ObjectFormat::Sha1,
+        32 => pqvcs_kernel::git::ObjectFormat::Sha256,
+        len => panic!("unexpected Git id length {len}"),
+    };
+    pqvcs_kernel::git::GitId::new(format, &bytes).unwrap()
+}
+
+/// Reads all refs under `refs/` from `ord`'s Git repository via `git for-each-ref`.
+pub fn git_refs(ord: &OrdHarness) -> BTreeMap<String, String> {
+    let out = git_ok(
+        ord,
+        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/"],
+    );
+    String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|line| {
+            let (name, hash) = line.split_once(' ')?;
+            Some((name.to_owned(), hash.to_owned()))
+        })
+        .collect()
 }
 
 static RESOLVED_GIT: LazyLock<PathBuf> = LazyLock::new(|| {
