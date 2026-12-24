@@ -1,12 +1,14 @@
 //! Managed Git refs and compare-and-swap transactions.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use pqvcs_kernel::git::{is_remote_tracking_ref_name, GitId, HeadState, ObjectFormat};
+use pqvcs_kernel::git::{
+    is_remote_tracking_ref_name, GitId, GitSyncRecord, HeadState, ObjectFormat,
+};
 use pqvcs_kernel::regular_file::{open_read_only, read_bounded, BoundedFile};
 
 use super::binary::Git;
@@ -20,14 +22,14 @@ mod txn;
 
 #[cfg(test)]
 pub(crate) use barriers::file_sync_log;
-pub use barriers::flush_barriers;
+pub(crate) use barriers::flush_barriers;
 use barriers::{flush_transaction_dirs_scoped, BarrierSnapshot};
 pub(crate) use txn::can_unify_transaction;
 #[cfg(test)]
 use txn::moved_error;
 use txn::{
-    head_link_matches, plan_unified_head, ref_error, transaction_input,
-    transaction_input_with_head, update_head, HeadTxnOp,
+    head_link_matches, is_mixed_case_head, plan_unified_head, run_update_ref_stdin,
+    transaction_input, transaction_input_with_head, update_head, HeadTxnOp,
 };
 
 /// Git 2.46 added `symref-update` and `symref-verify` to `update-ref --stdin`.
@@ -107,13 +109,6 @@ enum FastRead {
 enum HeadLink {
     Symbolic(Vec<u8>),
     Detached(GitId),
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 fn byte_lines(data: &[u8]) -> Vec<&[u8]> {
@@ -362,7 +357,7 @@ fn scan_loose_dir(
         {
             return Ok(false);
         }
-        Err(e) => return Err(io_err(dir, e)),
+        Err(e) => return Err(CliError::io(dir, e)),
     }
 
     let mut stack = vec![(dir.to_path_buf(), prefix.to_vec(), 0usize)];
@@ -377,15 +372,17 @@ fn scan_loose_dir(
             {
                 continue;
             }
-            Err(e) => return Err(io_err(&current_dir, e)),
+            Err(e) => return Err(CliError::io(current_dir.as_path(), e)),
         };
         for entry in entries {
             if !budget.take_entry() {
                 return Ok(true);
             }
-            let entry = entry.map_err(|e| io_err(&current_dir, e))?;
+            let entry = entry.map_err(|e| CliError::io(current_dir.as_path(), e))?;
             let path = entry.path();
-            let file_type = entry.file_type().map_err(|e| io_err(&path, e))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|e| CliError::io(path.as_path(), e))?;
             let os = entry.file_name();
             let Some(name) = os_bytes(&os) else {
                 return Ok(true);
@@ -415,7 +412,7 @@ fn scan_loose_dir(
                     Ok(BoundedFile::TooLarge) => {
                         return Err(CliError::GitData("Git loose ref exceeds size limit"));
                     }
-                    Err(e) => return Err(io_err(&path, e)),
+                    Err(e) => return Err(CliError::io(path.as_path(), e)),
                 };
                 if data.starts_with(b"ref:") {
                     return Ok(true);
@@ -464,6 +461,7 @@ fn is_verified_commit(
         || loose_object_is_commit(git_dir, id)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_loose_tags(
     git_dir: &Path,
     format: ObjectFormat,
@@ -471,6 +469,7 @@ fn scan_loose_tags(
     mut folded_keys: Option<&mut BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     raw_tag_oids: &mut BTreeMap<Vec<u8>, GitId>,
     mapping: Option<&Mapping>,
+    sync_point: Option<&GitSyncRecord>,
     budget: &mut LooseRefBudget,
 ) -> Result<bool, CliError> {
     let dir = git_dir.join("refs").join("tags");
@@ -488,7 +487,7 @@ fn scan_loose_tags(
         {
             false
         }
-        Err(e) => return Err(io_err(&dir, e)),
+        Err(e) => return Err(CliError::io(dir.as_path(), e)),
     };
 
     let has_packed_tags = refs
@@ -507,6 +506,12 @@ fn scan_loose_tags(
         .filter(|(name, _)| !name.starts_with(b"refs/tags/"))
         .map(|(_, id)| id.clone())
         .collect();
+    if let Some(sync) = sync_point {
+        known_commits.extend(sync.refs().iter().map(|(_, id)| id.clone()));
+        if let HeadState::Detached(id) = &sync.head {
+            known_commits.insert(id.clone());
+        }
+    }
 
     if has_loose_tags_dir {
         let mut stack = vec![(dir, b"refs/tags".to_vec(), 0usize)];
@@ -521,15 +526,17 @@ fn scan_loose_tags(
                 {
                     continue;
                 }
-                Err(e) => return Err(io_err(&current_dir, e)),
+                Err(e) => return Err(CliError::io(current_dir.as_path(), e)),
             };
             for entry in entries {
                 if !budget.take_entry() {
                     return Ok(true);
                 }
-                let entry = entry.map_err(|e| io_err(&current_dir, e))?;
+                let entry = entry.map_err(|e| CliError::io(current_dir.as_path(), e))?;
                 let path = entry.path();
-                let file_type = entry.file_type().map_err(|e| io_err(&path, e))?;
+                let file_type = entry
+                    .file_type()
+                    .map_err(|e| CliError::io(path.as_path(), e))?;
                 let os = entry.file_name();
                 let Some(name) = os_bytes(&os) else {
                     return Ok(true);
@@ -559,7 +566,7 @@ fn scan_loose_tags(
                         Ok(BoundedFile::TooLarge) => {
                             return Err(CliError::GitData("Git loose ref exceeds size limit"));
                         }
-                        Err(e) => return Err(io_err(&path, e)),
+                        Err(e) => return Err(CliError::io(path.as_path(), e)),
                     };
                     if data.starts_with(b"ref:") {
                         return Ok(true);
@@ -631,6 +638,7 @@ fn scan_loose_tags(
     Ok(false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_loose_refs(
     git_dir: &Path,
     format: ObjectFormat,
@@ -638,6 +646,7 @@ fn scan_loose_refs(
     mut folded_keys: Option<&mut BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     raw_tag_oids: &mut BTreeMap<Vec<u8>, GitId>,
     mapping: Option<&Mapping>,
+    sync_point: Option<&GitSyncRecord>,
     budget: &mut LooseRefBudget,
 ) -> Result<bool, CliError> {
     let heads = git_dir.join("refs").join("heads");
@@ -680,6 +689,7 @@ fn scan_loose_refs(
         folded_keys,
         raw_tag_oids,
         mapping,
+        sync_point,
         budget,
     )
 }
@@ -736,7 +746,7 @@ fn read_files_state(
     format: ObjectFormat,
     ignorecase: bool,
 ) -> Result<FastRead, CliError> {
-    read_files_state_with_mapping(git_dir, format, ignorecase, None)
+    read_files_state_with_mapping(git_dir, format, ignorecase, None, None)
 }
 
 fn read_files_state_with_mapping(
@@ -744,6 +754,7 @@ fn read_files_state_with_mapping(
     format: ObjectFormat,
     ignorecase: bool,
     mapping: Option<&Mapping>,
+    sync_point: Option<&GitSyncRecord>,
 ) -> Result<FastRead, CliError> {
     read_files_state_with_limits(
         git_dir,
@@ -751,6 +762,7 @@ fn read_files_state_with_mapping(
         ignorecase,
         MAX_PACKED_REFS_BYTES,
         mapping,
+        sync_point,
         &mut LooseRefBudget::default(),
     )
 }
@@ -761,6 +773,7 @@ fn read_files_state_with_limits(
     ignorecase: bool,
     max_packed_refs_bytes: u64,
     mapping: Option<&Mapping>,
+    sync_point: Option<&GitSyncRecord>,
     budget: &mut LooseRefBudget,
 ) -> Result<FastRead, CliError> {
     #[cfg(test)]
@@ -777,7 +790,7 @@ fn read_files_state_with_limits(
             return Err(CliError::GitData("Git packed-refs is not a regular file"));
         }
         Ok(BoundedFile::TooLarge) => return Ok(FastRead::Fallback),
-        Err(e) => return Err(io_err(&packed_path, e)),
+        Err(e) => return Err(CliError::io(packed_path.as_path(), e)),
     };
     let mut folded_keys = if ignorecase {
         let mut map: BTreeMap<Vec<u8>, Vec<Vec<u8>>> = BTreeMap::new();
@@ -795,6 +808,7 @@ fn read_files_state_with_limits(
         folded_keys.as_mut(),
         &mut raw_tag_oids,
         mapping,
+        sync_point,
         budget,
     )? {
         return Ok(FastRead::Fallback);
@@ -811,7 +825,7 @@ fn read_files_state_with_limits(
         Ok(BoundedFile::TooLarge) => {
             return Err(CliError::GitData("Git HEAD exceeds size limit"));
         }
-        Err(e) => return Err(io_err(&head_path, e)),
+        Err(e) => return Err(CliError::io(head_path.as_path(), e)),
     };
     let Some(head) = parse_files_head(&head_data, format, &refs, ignorecase) else {
         return Ok(FastRead::Fallback);
@@ -1029,7 +1043,7 @@ fn read_files_managed_ref(
             Err(CliError::GitData("Git loose ref is not a regular file"))
         }
         Ok(BoundedFile::TooLarge) => Err(CliError::GitData("Git loose ref exceeds size limit")),
-        Err(e) => Err(io_err(&path, e)),
+        Err(e) => Err(CliError::io(path.as_path(), e)),
     }
 }
 
@@ -1098,93 +1112,10 @@ pub(crate) fn read_head_and_commit(
     }
 }
 
-fn rev_parse_head(git: &Git) -> Result<GitId, CliError> {
-    let rev_parse = OsStr::new("rev-parse");
-    let verify = OsStr::new("--verify");
-    let head = OsStr::new("HEAD");
-    let out = git.run(&[rev_parse, verify, head], &[])?;
-    let lines = byte_lines(&out);
-    if lines.len() != 1 {
-        return Err(CliError::GitData("malformed Git HEAD object id"));
-    }
-    let line = lines
-        .first()
-        .ok_or(CliError::GitData("malformed Git HEAD object id"))?;
-    parse_git_id_any(line).ok_or(CliError::GitData("invalid Git HEAD object id"))
-}
-
-fn trim_ascii_whitespace(mut data: &[u8]) -> &[u8] {
-    while let Some((first, rest)) = data.split_first() {
-        if !first.is_ascii_whitespace() {
-            break;
-        }
-        data = rest;
-    }
-    while let Some((last, rest)) = data.split_last() {
-        if !last.is_ascii_whitespace() {
-            break;
-        }
-        data = rest;
-    }
-    data
-}
-
-fn parse_head_file(data: &[u8]) -> Result<HeadLink, CliError> {
-    let data = trim_ascii_whitespace(data);
-    if let Some(target) = data.strip_prefix(b"ref:") {
-        let target = trim_ascii_whitespace(target);
-        if !valid_head_ref_name(target) {
-            return Err(CliError::GitData("invalid Git HEAD ref name"));
-        }
-        return Ok(HeadLink::Symbolic(target.to_vec()));
-    }
-    parse_git_id_any(data)
-        .map(HeadLink::Detached)
-        .ok_or(CliError::GitData("malformed Git HEAD"))
-}
-
-fn read_files_head_link(git_dir: &Path) -> Result<HeadLink, CliError> {
-    let path = git_dir.join("HEAD");
-    let data = match read_bounded(&path, MAX_REF_FILE_BYTES) {
-        Ok(BoundedFile::Bytes(data)) => data,
-        Ok(BoundedFile::NotFound) => {
-            return Err(CliError::GitData("missing Git HEAD"));
-        }
-        Ok(BoundedFile::NotRegular) => {
-            return Err(CliError::GitData("Git HEAD is not a regular file"));
-        }
-        Ok(BoundedFile::TooLarge) => {
-            return Err(CliError::GitData("Git HEAD exceeds size limit"));
-        }
-        Err(e) => return Err(io_err(&path, e)),
-    };
-    parse_head_file(&data)
-}
-
-/// Reads what `HEAD` names, one level deep, without following a symbolic branch.
-fn read_head_link(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<HeadLink, CliError> {
-    match &cfg.ref_storage {
-        RefStorage::Files => read_files_head_link(git_dir),
-        // Reftable needs Git 2.45 or later, so `--no-recurse` (Git 2.39) is always there.
-        RefStorage::Reftable => {
-            let command = OsStr::new("symbolic-ref");
-            let no_recurse = OsStr::new("--no-recurse");
-            let quiet = OsStr::new("-q");
-            let end_of_options = OsStr::new("--");
-            let head = OsStr::new("HEAD");
-            match git.run(&[command, no_recurse, quiet, end_of_options, head], &[]) {
-                Ok(out) => Ok(HeadLink::Symbolic(parse_symbolic_ref(&out)?)),
-                Err(error) if cli_git_status(&error) == Some(1) => {
-                    rev_parse_head(git).map(HeadLink::Detached)
-                }
-                Err(error) => Err(error),
-            }
-        }
-    }
-}
-
 mod head;
-use head::read_head_fallback;
+#[cfg(test)]
+use head::parse_head_file;
+use head::{read_files_head_link, read_head_fallback, read_head_link, rev_parse_head};
 
 pub(crate) fn read_state_fallback(
     git_dir: &Path,
@@ -1228,9 +1159,10 @@ pub(crate) fn read_files_state_fast(
     format: ObjectFormat,
     ignorecase: bool,
     mapping: Option<&Mapping>,
+    sync_point: Option<&GitSyncRecord>,
 ) -> Result<Option<GitState>, CliError> {
     Ok(
-        match read_files_state_with_mapping(git_dir, format, ignorecase, mapping)? {
+        match read_files_state_with_mapping(git_dir, format, ignorecase, mapping, sync_point)? {
             FastRead::State(state) => Some(state),
             FastRead::Fallback => None,
         },
@@ -1239,7 +1171,7 @@ pub(crate) fn read_files_state_fast(
 
 /// Reads HEAD and the managed Git refs.
 pub fn read_state(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<GitState, CliError> {
-    read_state_with_mapping(git_dir, cfg, git, None)
+    read_state_with_known_commits(git_dir, cfg, git, None, None)
 }
 
 /// Reads HEAD and the managed Git refs, using `mapping` as known commit OIDs
@@ -1250,6 +1182,19 @@ pub fn read_state_with_mapping(
     git: &Git,
     mapping: Option<&Mapping>,
 ) -> Result<GitState, CliError> {
+    let sync_point = mapping.and_then(Mapping::sync_point);
+    read_state_with_known_commits(git_dir, cfg, git, mapping, sync_point)
+}
+
+/// Reads HEAD and the managed Git refs, using `mapping` and/or `sync_point` as
+/// known commit OIDs when verifying tag targets on the files backend.
+pub(crate) fn read_state_with_known_commits(
+    git_dir: &Path,
+    cfg: &GitConfig,
+    git: &Git,
+    mapping: Option<&Mapping>,
+    sync_point: Option<&GitSyncRecord>,
+) -> Result<GitState, CliError> {
     match &cfg.ref_storage {
         RefStorage::Reftable => read_state_fallback(git_dir, cfg, git),
         RefStorage::Files => {
@@ -1258,6 +1203,7 @@ pub fn read_state_with_mapping(
                 cfg.object_format,
                 cfg.ignorecase,
                 mapping,
+                sync_point,
             )? {
                 FastRead::State(state) => Ok(state),
                 FastRead::Fallback => read_state_fallback(git_dir, cfg, git),
@@ -1297,11 +1243,11 @@ fn exact_loose_ref_spelling(git_dir: &Path, name: &[u8]) -> Result<bool, CliErro
             {
                 return Ok(false);
             }
-            Err(e) => return Err(io_err(&dir, e)),
+            Err(e) => return Err(CliError::io(dir.as_path(), e)),
         };
         let mut found = false;
         for entry in entries {
-            let entry = entry.map_err(|e| io_err(&dir, e))?;
+            let entry = entry.map_err(|e| CliError::io(dir.as_path(), e))?;
             if os_bytes(&entry.file_name()).as_deref() == Some(component) {
                 found = true;
                 break;
@@ -1341,7 +1287,7 @@ fn files_ref_present(git_dir: &Path, name: &[u8], ignorecase: bool) -> Result<bo
         {
             Ok(false)
         }
-        Err(e) => Err(io_err(&path, e)),
+        Err(e) => Err(CliError::io(path.as_path(), e)),
     }
 }
 
@@ -1419,22 +1365,7 @@ pub fn transaction(
     let snapshot = BarrierSnapshot::capture(cfg, git.git_dir(), updates);
     let reason = format!("ord: {message}");
 
-    let mixed_case_head = if files_ignorecase(cfg) {
-        if let Some(update) = head {
-            if matches!(update.old, HeadState::Attached(_) | HeadState::Unborn(_)) {
-                let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-                !head_link_matches(&link, &update.old, false)
-            } else {
-                false
-            }
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-
-    if !mixed_case_head && can_unify_transaction(git, updates, head) {
+    if !is_mixed_case_head(cfg, git, head)? && can_unify_transaction(git, updates, head) {
         let head_op = head.and_then(|h| plan_unified_head(updates, h));
         if let Some(update) = head {
             if let HeadState::Attached(name) | HeadState::Unborn(name) = &update.new {
@@ -1469,16 +1400,7 @@ pub fn transaction(
             head_op.is_some() && !matches!(head_op, Some(HeadTxnOp::AlreadySymbolicVerifyPre));
         if !updates.is_empty() || emits_head_cmd {
             let input = transaction_input_with_head(updates, head_op.as_ref());
-            let update_ref = OsStr::new("update-ref");
-            let stdin = OsStr::new("--stdin");
-            let nul = OsStr::new("-z");
-            let message_arg = OsStr::new("-m");
-            let reason_os = OsString::from(reason);
-            let result = git.run(
-                &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
-                &input,
-            );
-            result.map_err(ref_error)?;
+            run_update_ref_stdin(git, &input, &reason)?;
         }
         if !updates.is_empty() {
             super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
@@ -1507,16 +1429,7 @@ pub fn transaction(
     }
     if !updates.is_empty() {
         let input = transaction_input(updates);
-        let update_ref = OsStr::new("update-ref");
-        let stdin = OsStr::new("--stdin");
-        let nul = OsStr::new("-z");
-        let message_arg = OsStr::new("-m");
-        let reason_os = OsString::from(reason.clone());
-        let result = git.run(
-            &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
-            &input,
-        );
-        result.map_err(ref_error)?;
+        run_update_ref_stdin(git, &input, &reason)?;
         super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
             .map_err(RefError::Cli)?;
     }

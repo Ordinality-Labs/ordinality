@@ -42,10 +42,17 @@ fn sample() -> Config {
         git_provenance_trailers: DEFAULT_GIT_PROVENANCE_TRAILERS,
         mergetool: None,
         pre_save_hook: None,
+        commit_msg_hook: None,
+        post_save_hook: None,
+        pre_push_hook: None,
         allow_tracked_pre_save_hook: false,
+        allow_tracked_hooks: false,
         git_pre_commit_hook: false,
         git_hooks: false,
         git_pre_push_hook: false,
+        hook_timeout_seconds: pqvcs_cli::repo::DEFAULT_HOOK_TIMEOUT_SECONDS,
+        auto_pack_loose_objects: DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
+        auto_pack_loose_bytes: DEFAULT_AUTO_PACK_LOOSE_BYTES,
     }
 }
 
@@ -266,26 +273,62 @@ fn config_without_normalization_key_reads_as_sensitive() {
 fn config_hook_settings_round_trip_and_reject_invalid_values() {
     let with_hooks = Config {
         pre_save_hook: Some("cargo fmt --all -- --check".to_owned()),
+        commit_msg_hook: Some("grep -q '^feat:' \"$1\"".to_owned()),
+        post_save_hook: Some("echo saved".to_owned()),
+        pre_push_hook: Some("cargo test --lib".to_owned()),
         allow_tracked_pre_save_hook: true,
+        allow_tracked_hooks: true,
         git_pre_commit_hook: true,
         git_hooks: true,
         git_pre_push_hook: true,
+        hook_timeout_seconds: 15,
         ..sample()
     };
     let rendered = with_hooks.render();
     assert!(rendered.contains("pre_save_hook = cargo fmt --all -- --check\n"));
+    assert!(rendered.contains("commit_msg_hook = grep -q '^feat:' \"$1\"\n"));
+    assert!(rendered.contains("post_save_hook = echo saved\n"));
+    assert!(rendered.contains("pre_push_hook = cargo test --lib\n"));
     assert!(rendered.contains("allow_tracked_pre_save_hook = true\n"));
+    assert!(rendered.contains("allow_tracked_hooks = true\n"));
     assert!(rendered.contains("git_pre_commit_hook = true\n"));
     assert!(rendered.contains("git_hooks = true\n"));
     assert!(rendered.contains("git_pre_push_hook = true\n"));
+    assert!(rendered.contains("hook_timeout_seconds = 15\n"));
     assert_eq!(Config::parse(rendered.as_bytes()).unwrap(), with_hooks);
 
-    // Explicit false hook keys parse and normalize to default.
+    // Explicit false hook keys and default timeout parse and normalize to default.
     let explicit_false = format!(
-        "{}allow_tracked_pre_save_hook = false\ngit_pre_commit_hook = false\ngit_hooks = false\ngit_pre_push_hook = false\n",
-        sample().render()
+        "{}allow_tracked_pre_save_hook = false\nallow_tracked_hooks = false\ngit_pre_commit_hook = false\ngit_hooks = false\ngit_pre_push_hook = false\nhook_timeout_seconds = {}\n",
+        sample().render(),
+        pqvcs_cli::repo::DEFAULT_HOOK_TIMEOUT_SECONDS
     );
     assert_eq!(Config::parse(explicit_false.as_bytes()).unwrap(), sample());
+
+    // Zero timeout round-trips explicitly.
+    let zero_timeout = Config {
+        hook_timeout_seconds: 0,
+        ..sample()
+    };
+    let zero_rendered = zero_timeout.render();
+    assert!(zero_rendered.contains("hook_timeout_seconds = 0\n"));
+    assert_eq!(
+        Config::parse(zero_rendered.as_bytes()).unwrap(),
+        zero_timeout
+    );
+
+    // Invalid hook_timeout_seconds values are rejected.
+    for bad_timeout in ["-1", "abc", ""] {
+        let text = format!(
+            "{}hook_timeout_seconds = {bad_timeout}\n",
+            sample().render()
+        );
+        assert!(is_config_error(
+            Config::parse(text.as_bytes()),
+            "hook_timeout_seconds",
+            bad_timeout
+        ));
+    }
 
     // Invalid boolean value for allow_tracked_pre_save_hook is rejected.
     let bad_tracked = format!("{}allow_tracked_pre_save_hook = yes\n", sample().render());
