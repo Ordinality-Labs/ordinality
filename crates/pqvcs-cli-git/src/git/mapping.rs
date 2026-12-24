@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitId, GitSyncRecord, ObjectFormat};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId};
+use pqvcs_kernel::history::Change;
 use pqvcs_kernel::regular_file::{open_read_only, read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -16,12 +16,12 @@ use pqvcs_kernel::KernelError;
 use super::{colocate, validate, MAX_MAPPING_CACHE_BYTES};
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::{flush_dir, LockMode, Repo};
+use pqvcs_cli_core::temp_name;
 use pqvcs_cli_core::CliError;
 
 /// Magic header and draft format version for `.ord/git/mapping-cache`.
 /// This file is a purely derived cache with no format stability guarantee.
 const CACHE_MAGIC: &[u8; 8] = b"ORDMAP\x00\x02";
-const TEMP_TRIES: u32 = 16;
 
 #[cfg(test)]
 std::thread_local! {
@@ -548,22 +548,8 @@ fn write_cache(
 }
 
 fn make_temp_file(dir: &Path) -> Result<(PathBuf, File), CliError> {
-    for _ in 0..TEMP_TRIES {
-        let random = ChangeId::random()?;
-        let path = dir.join(format!("mapping-cache.tmp-{}", hex::encode(random.0)));
-        match File::create_new(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(CliError::io(path.as_path(), e)),
-        }
-    }
-    Err(CliError::io(
-        dir,
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free temporary mapping cache file name",
-        ),
-    ))
+    temp_name::create_prefixed_temp_file(dir, temp_name::GIT_MAPPING_CACHE_TEMP_PREFIX)
+        .map_err(|(path, source)| CliError::io(path, source))
 }
 
 fn encode_cache(
