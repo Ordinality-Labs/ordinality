@@ -261,7 +261,7 @@ $cFlags = "/experimental:deterministic /pathmap:$Work=/src /pathmap:$cargoHome=/
 $flagsRecord = $flags.Replace($Work, '<work>').Replace($cargoHome, '<cargo-home>')
 $cFlagsRecord = $cFlags.Replace($Work, '<work>').Replace($cargoHome, '<cargo-home>')
 $env:SOURCE_DATE_EPOCH = $epoch
-$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
+$env:CARGO_PROFILE_RELEASE_DIST_CODEGEN_UNITS = '1'
 # Pin MSVC link.exe so /Brepro builds and recorded vswhere linker_version stay
 # aligned despite the lld-link default in .cargo/config.toml.
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = 'link.exe'
@@ -275,7 +275,7 @@ $env:CARGO_TARGET_DIR = Join-Path $Work 'target'
 
 Push-Location $Work
 try {
-  cargo build --release --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+  cargo build --profile release-dist --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
   if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
   $sha = { param($p) (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant() }
   $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -283,8 +283,8 @@ try {
   $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Include'
   $sdk = (Get-ChildItem $kits -Directory | Where-Object Name -Match '^10\.' | Sort-Object { [version]$_.Name } | Select-Object -Last 1).Name
   if (-not $linker -or -not $sdk) { throw 'could not determine MSVC or Windows SDK version' }
-  $ordExe = Join-Path $Work 'target\release\ord.exe'
-  $signExe = Join-Path $Work 'target\release\pqvcs-sign.exe'
+  $ordExe = Join-Path $Work 'target\release-dist\ord.exe'
+  $signExe = Join-Path $Work 'target\release-dist\pqvcs-sign.exe'
   $lines = @(
     "env_id=$EnvId",
     "source_sha256=$(git rev-parse HEAD)",

@@ -809,9 +809,9 @@ jobs:
             exit 1
           fi
 
-          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign"
+          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign"
           if [[ ! -x "$pqvcs_sign_bin" ]]; then
-            echo "Expected release pqvcs-sign binary at $pqvcs_sign_bin" >&2
+            echo "Expected release-dist pqvcs-sign binary at $pqvcs_sign_bin" >&2
             exit 1
           fi
 
