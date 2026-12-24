@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+BASE_LINUX_GATE_ENV = {
+    "SCOPE_CONFORMANCE_STATIC": "false",
+    "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+    "SCOPE_DOCS_STATIC": "false",
+    "LINUX_DOCS_STATIC_RESULT": "skipped",
+}
+
 
 def docs_static_linux_gate_cases() -> tuple[tuple[str, dict[str, str], int, str | None], ...]:
     return tuple(
