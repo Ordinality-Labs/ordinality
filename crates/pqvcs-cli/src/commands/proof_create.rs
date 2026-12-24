@@ -479,14 +479,24 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
                         "the run's delegation names a delegator key with no signer file".to_owned(),
                     )
                 })?;
-            proof::verify_warrant_authority(
+            if let Err(error) = proof::verify_warrant_authority(
                 &signed_warrant,
                 &warrant,
                 &delegator_key,
                 &agent_key.key_id(),
                 repo.config().profile,
-            )
-            .map_err(|error| CliError::Proof(error.to_string()))?;
+            ) {
+                if args.json {
+                    return Err(proof_output::create_refused(
+                        proof_output::format_create_refusal(
+                            &error,
+                            &warrant.fields.paths,
+                            args.json,
+                        ),
+                    ));
+                }
+                return Err(CliError::Proof(error.to_string()));
+            }
             Some((signed_warrant, warrant, delegation_record))
         }
     };
@@ -529,41 +539,45 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             (None, warrant)
         }
         Some((signed_warrant, warrant, delegation_record)) => {
+            let emit_refusal = |refusal: PccRefusal| {
+                if refusal.code == RefusalCode::AcwScope || args.json {
+                    proof_output::create_refused(proof_output::format_create_refusal(
+                        &refusal,
+                        &warrant.fields.paths,
+                        args.json,
+                    ))
+                } else {
+                    CliError::Proof(refusal.to_string())
+                }
+            };
             if let Err(error) = proof::validate_warrant_binding(
                 &warrant,
                 &snapshot.repository,
                 &snapshot.proposal,
                 &policy,
             ) {
-                if error.code == RefusalCode::AcwScope {
-                    return Err(proof_output::create_refused(
-                        proof_output::format_create_refusal(
-                            &error,
-                            &warrant.fields.paths,
-                            args.json,
-                        ),
-                    ));
-                }
-                return Err(CliError::Proof(error.to_string()));
+                return Err(emit_refusal(error));
             }
             let now = SystemClock.now();
             if now < warrant.fields.not_before {
-                return Err(CliError::Proof(
-                    PccRefusal::new(RefusalCode::AcwNotYetValid, "warrant.notBefore").to_string(),
-                ));
+                return Err(emit_refusal(PccRefusal::new(
+                    RefusalCode::AcwNotYetValid,
+                    "warrant.notBefore",
+                )));
             }
             if now > warrant.fields.expiry {
-                return Err(CliError::Proof(
-                    PccRefusal::new(RefusalCode::AcwExpired, "warrant.expiry").to_string(),
-                ));
+                return Err(emit_refusal(PccRefusal::new(
+                    RefusalCode::AcwExpired,
+                    "warrant.expiry",
+                )));
             }
             if warrant.fields.not_before < delegation_record.not_before
                 || warrant.fields.expiry > delegation_record.expiry
             {
-                return Err(CliError::Proof(
-                    PccRefusal::new(RefusalCode::AcwDelegationRejected, "warrant.expiry")
-                        .to_string(),
-                ));
+                return Err(emit_refusal(PccRefusal::new(
+                    RefusalCode::AcwDelegationRejected,
+                    "warrant.expiry",
+                )));
             }
             (Some(signed_warrant), warrant)
         }

@@ -687,12 +687,33 @@ impl MissingDependency {
     }
 }
 
+/// Verified witness-quorum status for an accepted proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WitnessQuorumState {
+    /// Policy did not require witness-quorum evidence.
+    NotRequired,
+    /// Required witness-quorum evidence was verified.
+    Verified,
+}
+
+impl WitnessQuorumState {
+    /// Stable snake_case projection used in verifier JSON output.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotRequired => "not_required",
+            Self::Verified => "verified",
+        }
+    }
+}
+
 /// A complete accepted proof evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcceptedProof {
     /// Recomputed digest domains.  These are facts about the evidence, not a
     /// copy of the result record's claim.
     pub digests: ProofDigests,
+    /// Verified witness-quorum status derived from the evaluated proof evidence.
+    pub witness_quorum: WitnessQuorumState,
 }
 
 /// An incomplete proof evaluation and the exact evidence required to finish it.
@@ -4331,6 +4352,17 @@ pub fn evaluate_inner_impl_with_witness(
     if !missing.is_empty() {
         return Err(EvalFailure::Incomplete(missing));
     }
+    let witness_required = bool_field(
+        envelope,
+        RecordKind::Publication,
+        11,
+        "publication.witnessRequirement.required",
+    )?;
+    let witness_quorum = if envelope.version == ProofVersion::V2 || witness_required {
+        WitnessQuorumState::Verified
+    } else {
+        WitnessQuorumState::NotRequired
+    };
     let envelope_digest = projected_envelope_digest(envelope)?;
 
     Ok(AcceptedProof {
@@ -4345,6 +4377,7 @@ pub fn evaluate_inner_impl_with_witness(
             publication: publication_digest,
             capsule: capsule_digest,
         },
+        witness_quorum,
     })
 }
 

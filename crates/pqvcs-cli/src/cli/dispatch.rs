@@ -730,6 +730,16 @@ fn extract_top_command(
     Ok(Some(command))
 }
 
+pub(super) fn targets_proof_verify(args: &[OsString]) -> bool {
+    matches!(
+        scan_stage_one(args),
+        Some(StageOneMatch {
+            top: TopCommand::Proof,
+            child: Some(NestedChild::ProofVerify),
+        })
+    )
+}
+
 pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
     if let Some(stage_one) = scan_stage_one(args) {
         let cmd = build_scoped_command(stage_one);

@@ -10,15 +10,20 @@ use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire::change_proof::{
     evaluate_at_with_objects_and_witness, missing_dependencies, sha384, IncompleteProof,
     MissingDependency, PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode,
+    CHANGE_PROOF_TAG_V2, PCC_MAX_BYTES, W_PATHS,
 };
-use pqvcs_wire::offline_bundle::{read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes};
+use pqvcs_wire::offline_bundle::{
+    read_change_proof_bundle, OfflineBundleBudget, OfflineBundleError, SliceBundleBytes,
+};
 use pqvcs_wire::protected_proof::{
     AwsLcWitnessVerifiers, WitnessTrustAnchors, MAX_TRUST_ANCHORS_BYTES,
 };
+use pqvcs_wire::wire::WireErrorKind;
 
 use super::proof_output;
 use super::RunContext;
 use crate::error::CliError;
+use crate::json::Json;
 use crate::repo::Config;
 
 /// Arguments for the proof verifier.
@@ -486,6 +491,239 @@ fn object_ids(objects: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeSet<Vec<u8>> {
     objects.keys().cloned().collect()
 }
 
+fn detect_proof_version(bytes: &[u8]) -> ProofVersion {
+    if bytes.starts_with(CHANGE_PROOF_TAG_V2) {
+        ProofVersion::V2
+    } else {
+        ProofVersion::V1
+    }
+}
+
+fn looks_like_json_projection(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .copied()
+        .find(|byte| !byte.is_ascii_whitespace())
+        == Some(b'{')
+}
+
+fn map_bundle_decode_error(
+    error: OfflineBundleError,
+    bytes: &[u8],
+    evaluation_time: Option<u64>,
+    version: ProofVersion,
+    json: bool,
+) -> CliError {
+    match error {
+        OfflineBundleError::IncompleteEvidence {
+            field: "capsule.strict_head_section",
+            ..
+        } => {
+            let incomplete = IncompleteProof {
+                missing: BTreeSet::from([MissingDependency::CapsuleSection(11)]),
+            };
+            proof_output::verify_error(
+                proof_output::format_verify_incomplete(&incomplete, evaluation_time, version, json),
+                2,
+            )
+        }
+        OfflineBundleError::IncompleteEvidence { field, offset } => {
+            let refusal = PccRefusal::at_offset(RefusalCode::PccCapsuleIncomplete, field, offset);
+            let cause = Json::Object(vec![
+                ("category", Json::text("wire")),
+                ("code", Json::text("ERR_INCOMPLETE_EVIDENCE")),
+                ("field", Json::text(field)),
+                ("offset", Json::Number(offset as u64)),
+            ]);
+            proof_output::verify_error(
+                proof_output::format_verify_refusal(
+                    &refusal,
+                    None,
+                    Some(cause),
+                    evaluation_time,
+                    version,
+                    json,
+                ),
+                1,
+            )
+        }
+        OfflineBundleError::ResourceLimit {
+            resource,
+            limit,
+            actual,
+        } => {
+            let field = if resource.contains("capsule") {
+                "capsule.bytes"
+            } else {
+                "envelope.bytes"
+            };
+            let refusal = PccRefusal::new(RefusalCode::PccResourceLimit, field);
+            let cause = Json::Object(vec![
+                ("category", Json::text("resource_limit")),
+                ("code", Json::text("ERR_RESOURCE_LIMIT")),
+                ("resource", Json::text(resource)),
+                ("limit", Json::Number(limit)),
+                ("actual", Json::Number(actual)),
+            ]);
+            proof_output::verify_error(
+                proof_output::format_verify_refusal(
+                    &refusal,
+                    None,
+                    Some(cause),
+                    evaluation_time,
+                    version,
+                    json,
+                ),
+                1,
+            )
+        }
+        OfflineBundleError::Wire(wire_err) => {
+            let code = match wire_err.kind {
+                WireErrorKind::UnknownRecord | WireErrorKind::NotEnabled => {
+                    RefusalCode::PccSchemaUnsupported
+                }
+                WireErrorKind::Truncated => RefusalCode::PccTruncated,
+                WireErrorKind::TrailingBytes => RefusalCode::PccTrailingBytes,
+                WireErrorKind::Malformed
+                | WireErrorKind::InvalidValue
+                | WireErrorKind::ScopeMismatch
+                | WireErrorKind::MonotonicityViolation
+                | WireErrorKind::NonAdjacentSeal => RefusalCode::PccCapsuleMalformed,
+            };
+            let refusal = PccRefusal::at_offset(code, wire_err.field, wire_err.offset);
+            let cause = Json::Object(vec![
+                ("category", Json::text("wire")),
+                ("code", Json::text(wire_err.kind.code())),
+                ("field", Json::text(wire_err.field)),
+                ("offset", Json::Number(wire_err.offset as u64)),
+            ]);
+            proof_output::verify_error(
+                proof_output::format_verify_refusal(
+                    &refusal,
+                    None,
+                    Some(cause),
+                    evaluation_time,
+                    version,
+                    json,
+                ),
+                1,
+            )
+        }
+        OfflineBundleError::Proof(mut refusal) => {
+            if refusal.code == RefusalCode::PccSchemaUnsupported && refusal.offset.is_none() {
+                refusal.offset = Some(0);
+            }
+            let mut cause_fields = vec![
+                (
+                    "category",
+                    Json::text(if refusal.code == RefusalCode::PccResourceLimit {
+                        "resource_limit"
+                    } else {
+                        "wire"
+                    }),
+                ),
+                ("code", Json::text(refusal.code_str())),
+                ("field", Json::text(refusal.field)),
+            ];
+            if refusal.code == RefusalCode::PccSchemaUnsupported
+                && looks_like_json_projection(bytes)
+            {
+                cause_fields.push(("detail", Json::text("json_projection")));
+            }
+            if let Some(offset) = refusal.offset {
+                cause_fields.push(("offset", Json::Number(offset as u64)));
+            }
+            let cause = Json::Object(cause_fields);
+            proof_output::verify_error(
+                proof_output::format_verify_refusal(
+                    &refusal,
+                    None,
+                    Some(cause),
+                    evaluation_time,
+                    version,
+                    json,
+                ),
+                1,
+            )
+        }
+        OfflineBundleError::InvalidInput(detail) => {
+            let refusal =
+                PccRefusal::at_offset(RefusalCode::PccSchemaUnsupported, "envelope.bytes", 0);
+            let cause = Json::Object(vec![
+                ("category", Json::text("wire")),
+                ("code", Json::text("ERR_WIRE_INVALID_VALUE")),
+                ("detail", Json::text(detail)),
+            ]);
+            proof_output::verify_error(
+                proof_output::format_verify_refusal(
+                    &refusal,
+                    None,
+                    Some(cause),
+                    evaluation_time,
+                    version,
+                    json,
+                ),
+                1,
+            )
+        }
+        OfflineBundleError::Storage(failure) => {
+            let refusal = PccRefusal::new(RefusalCode::PccCapsuleMalformed, "envelope.bytes");
+            let cause = Json::Object(vec![
+                ("category", Json::text("storage")),
+                ("code", Json::text(failure.code())),
+            ]);
+            proof_output::verify_error(
+                proof_output::format_verify_refusal(
+                    &refusal,
+                    None,
+                    Some(cause),
+                    evaluation_time,
+                    version,
+                    json,
+                ),
+                1,
+            )
+        }
+        OfflineBundleError::SpoolDigestMismatch { .. } => {
+            let refusal = PccRefusal::new(RefusalCode::PccDigestMismatch, "envelope.bytes");
+            let cause = Json::Object(vec![
+                ("category", Json::text("storage")),
+                ("code", Json::text("ERR_STORAGE_CORRUPTED")),
+            ]);
+            proof_output::verify_error(
+                proof_output::format_verify_refusal(
+                    &refusal,
+                    None,
+                    Some(cause),
+                    evaluation_time,
+                    version,
+                    json,
+                ),
+                1,
+            )
+        }
+        OfflineBundleError::PublicationIndeterminate { stage, failure } => {
+            let refusal = PccRefusal::new(RefusalCode::PccPublicationIndeterminate, stage);
+            let cause = Json::Object(vec![
+                ("category", Json::text("storage")),
+                ("code", Json::text(failure.code())),
+                ("stage", Json::text(stage)),
+            ]);
+            proof_output::verify_error(
+                proof_output::format_verify_refusal(
+                    &refusal,
+                    None,
+                    Some(cause),
+                    evaluation_time,
+                    version,
+                    json,
+                ),
+                1,
+            )
+        }
+    }
+}
+
 /// Verify a proof bundle without repository writes, locks, network, or clock access.
 pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let resolved_repo = args.repo.as_deref().map(|repo| ctx.resolve_external(repo));
@@ -501,22 +739,35 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
         validate_read_only(root)?;
     }
     let bundle_path = ctx.resolve_external(&args.path);
+    if let Ok(metadata) = fs::metadata(&bundle_path) {
+        if metadata.is_file() && metadata.len() > PCC_MAX_BYTES as u64 {
+            return Err(map_bundle_decode_error(
+                OfflineBundleError::ResourceLimit {
+                    resource: "change-proof bytes",
+                    limit: PCC_MAX_BYTES as u64,
+                    actual: metadata.len(),
+                },
+                &[],
+                args.evaluation_time,
+                ProofVersion::V1,
+                args.json,
+            ));
+        }
+    }
     let bytes = fs::read(&bundle_path).map_err(|source| CliError::Io {
         path: bundle_path,
         source,
     })?;
+    let detected_version = detect_proof_version(&bytes);
     let mut source = SliceBundleBytes::new(&bytes);
     let bundle =
-        read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).map_err(|_| {
-            let refusal = PccRefusal::new(RefusalCode::PccCapsuleMismatch, "envelope.bytes");
-            proof_output::verify_error(
-                proof_output::format_verify_refusal(
-                    &refusal,
-                    args.evaluation_time,
-                    ProofVersion::V1,
-                    args.json,
-                ),
-                1,
+        read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).map_err(|err| {
+            map_bundle_decode_error(
+                err,
+                &bytes,
+                args.evaluation_time,
+                detected_version,
+                args.json,
             )
         })?;
     let version = bundle.envelope.version;
@@ -536,6 +787,8 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                     return Err(proof_output::verify_error(
                         proof_output::format_verify_refusal(
                             &refusal,
+                            None,
+                            None,
                             args.evaluation_time,
                             version,
                             args.json,
@@ -610,6 +863,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
         ProofVerdict::Accepted(proof) => {
             let output = proof_output::format_verify_accepted(
                 &proof.digests,
+                proof.witness_quorum,
                 args.evaluation_time,
                 version,
                 args.json,
@@ -617,10 +871,27 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             print!("{output}");
             Ok(())
         }
-        ProofVerdict::Refused(refusal) => Err(proof_output::verify_error(
-            proof_output::format_verify_refusal(&refusal, args.evaluation_time, version, args.json),
-            1,
-        )),
+        ProofVerdict::Refused(refusal) => {
+            let expected_scope = (refusal.code == RefusalCode::AcwScope)
+                .then(|| {
+                    bundle
+                        .envelope
+                        .record(RecordKind::Warrant)
+                        .and_then(|record| record.bytes_list(W_PATHS))
+                })
+                .flatten();
+            Err(proof_output::verify_error(
+                proof_output::format_verify_refusal(
+                    &refusal,
+                    expected_scope,
+                    None,
+                    args.evaluation_time,
+                    version,
+                    args.json,
+                ),
+                1,
+            ))
+        }
         ProofVerdict::Incomplete(incomplete) => Err(proof_output::verify_error(
             proof_output::format_verify_incomplete(
                 &incomplete,
@@ -664,9 +935,11 @@ mod tests {
     #[test]
     fn proof_verify_output_shape_is_stable() {
         let refusal = PccRefusal::new(RefusalCode::PccSchemaUnsupported, "header.schema");
-        let output = proof_output::format_verify_refusal(&refusal, None, ProofVersion::V1, true);
+        let output =
+            proof_output::format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, true);
         assert!(output.contains("pqvcs/proof-refusal/v1"));
         assert!(output.contains("ERR_PCC_SCHEMA_UNSUPPORTED"));
+        assert!(output.contains("\"cause\":null"));
         assert!(output.ends_with('\n'));
     }
 

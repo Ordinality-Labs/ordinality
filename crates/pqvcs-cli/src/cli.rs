@@ -509,7 +509,18 @@ pub fn run_binary() -> ExitCode {
     };
     let cli = match dispatch::parse_cli_from(&expanded_args) {
         Ok(cli) => cli,
-        Err(err) => err.exit(),
+        Err(err) => {
+            if dispatch::targets_proof_verify(&expanded_args)
+                && !matches!(
+                    err.kind(),
+                    clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+                )
+            {
+                let _ = err.print();
+                return ExitCode::from(64);
+            }
+            err.exit();
+        }
     };
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli.command);

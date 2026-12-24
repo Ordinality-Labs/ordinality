@@ -590,10 +590,13 @@ fn proof_wrong_delegator_child(work: &Path) {
         !out.status.success(),
         "warrant signed by substitute delegator unexpectedly succeeded"
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stderr.contains("ERR_ACW_KEY_MISMATCH") || stderr.contains("delegatorKeyId"),
-        "expected key mismatch error, got: {stderr}"
+        stdout.contains("\"schema\":\"pqvcs/proof-refusal/v1\"")
+            && (stdout.contains("\"code\":\"ERR_ACW_KEY_MISMATCH\"")
+                || stdout.contains("delegatorKeyId")),
+        "expected key mismatch refusal JSON on stdout, got stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&out.stderr)
     );
     assert!(!work.join(".ord/proofs").exists());
     assert_eq!(mutation_oracle(work), before);
@@ -648,10 +651,13 @@ fn proof_tampered_signature_child(work: &Path) {
         !out.status.success(),
         "warrant with tampered signature unexpectedly succeeded"
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stderr.contains("ERR_ACW_SIGNATURE_INVALID") || stderr.contains("warrant.signature"),
-        "expected signature invalid error, got: {stderr}"
+        stdout.contains("\"schema\":\"pqvcs/proof-refusal/v1\"")
+            && (stdout.contains("\"code\":\"ERR_ACW_SIGNATURE_INVALID\"")
+                || stdout.contains("warrant.signature")),
+        "expected signature invalid refusal JSON on stdout, got stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&out.stderr)
     );
     assert!(!work.join(".ord/proofs").exists());
     assert_eq!(mutation_oracle(work), before);
