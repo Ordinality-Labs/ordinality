@@ -314,10 +314,22 @@ kill_pid_tree() {
     if [[ -z "$pid" ]]; then
         return 0
     fi
-    if command -v pkill >/dev/null 2>&1; then
+    kill -STOP "$pid" 2>/dev/null || true
+    local children=() child
+    if command -v pgrep >/dev/null 2>&1; then
+        while IFS= read -r child; do
+            if [[ -n "$child" ]]; then
+                children+=("$child")
+            fi
+        done < <(pgrep -P "$pid" 2>/dev/null || true)
+    elif command -v pkill >/dev/null 2>&1; then
         pkill -P "$pid" 2>/dev/null || true
     fi
     kill "$pid" 2>/dev/null || true
+    kill -CONT "$pid" 2>/dev/null || true
+    for child in "${children[@]+"${children[@]}"}"; do
+        kill_pid_tree "$child"
+    done
     wait "$pid" 2>/dev/null || true
 }
 
@@ -669,6 +681,23 @@ if [[ -n "$ci_build" ]]; then
         exit 1
     fi
     mkdir -p "$(dirname "$archive_file")"
+    ci_build_tmp=""
+    firewall_graph_pid=""
+    if [[ -n "$firewall_graph_json" ]]; then
+        ci_build_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+        ci_build_tmp="$(mktemp -d "${ci_build_tmp_base%/}/ord-ci-build-XXXXXX")"
+        cleanup_ci_build() {
+            if [[ -n "${firewall_graph_pid:-}" ]]; then
+                kill_pid_tree "$firewall_graph_pid"
+            fi
+            if [[ -n "${ci_build_tmp:-}" ]]; then
+                rm -rf "$ci_build_tmp"
+            fi
+        }
+        trap cleanup_ci_build EXIT INT TERM
+        run_bg_step "$ci_build_tmp/firewall_graph" "$python" scripts/generate-firewall-graph.py --output "$firewall_graph_json" &
+        firewall_graph_pid=$!
+    fi
     if command -v zstd >/dev/null 2>&1; then
         step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
         step "prune unreferenced archive binaries" "$python" scripts/prune_nextest_archive.py --archive "$archive_file"
@@ -678,10 +707,16 @@ if [[ -n "$ci_build" ]]; then
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
     fi
-    if [[ -n "$firewall_graph_json" ]]; then
-        step "generate precomputed firewall graph" "$python" scripts/generate-firewall-graph.py --output "$firewall_graph_json"
-    fi
     step "cargo build (pqvcs-feature-qualification-adapter)" cargo build --locked -p pqvcs-feature-qualification-adapter
+    if [[ -n "$firewall_graph_json" ]]; then
+        wait "$firewall_graph_pid" 2>/dev/null || true
+        firewall_graph_pid=""
+        fg_rc=0
+        flush_bg_step "generate precomputed firewall graph" "$ci_build_tmp/firewall_graph" || fg_rc=$?
+        if [[ "$fg_rc" -ne 0 ]]; then
+            exit "$fg_rc"
+        fi
+    fi
     printf '\033[32mLinux CI build checks passed.\033[0m\n'
     exit 0
 fi

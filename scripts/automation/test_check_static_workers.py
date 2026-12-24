@@ -436,5 +436,229 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertNotIn("Windows CI static checks passed.", fail_proc.stdout)
 
 
+class CiBuildOverlapContractTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tmp_root = Path(self.tmp.name)
+
+    def test_check_ps1_ci_build_overlaps_firewall_graph_with_archive_and_cleans_up(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        start = text.index("if ($CiBuild) {")
+        end = text.index("} elseif ($CiStatic) {", start)
+        block = text[start:end]
+
+        launch_idx = block.index("scripts/generate-firewall-graph.py")
+        archive_idx = block.index('Step "cargo nextest archive"')
+        flush_idx = block.index('Write-BgStepResult "generate precomputed firewall graph"')
+        finally_idx = block.index("} finally {", flush_idx)
+
+        self.assertLess(
+            launch_idx,
+            archive_idx,
+            "check.ps1 -CiBuild must start generate-firewall-graph.py before cargo nextest archive",
+        )
+        self.assertLess(
+            archive_idx,
+            flush_idx,
+            "check.ps1 -CiBuild must flush generate-firewall-graph.py via Write-BgStepResult after archive",
+        )
+        self.assertIn(".BeginInvoke()", block[launch_idx:archive_idx])
+        self.assertIn(".EndInvoke(", block[archive_idx:flush_idx])
+        self.assertIn(".Kill($true)", block[finally_idx:])
+
+    @unittest.skipUnless(
+        os.name != "nt" and shutil.which("bash") is not None,
+        "check.sh --ci-build subprocess overlap tests require POSIX bash",
+    )
+    def test_check_sh_ci_build_overlaps_and_propagates_firewall_graph_failure(self) -> None:
+        bin_dir = self.tmp_root / "bin"
+        bin_dir.mkdir()
+        overlap_marker = self.tmp_root / "graph-started"
+        archive_saw_marker = self.tmp_root / "archive-saw-graph"
+
+        cargo_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            import time
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            mode = os.environ.get("STUB_MODE", "ok")
+
+            if args[:2] == ["nextest", "archive"]:
+                marker = Path(os.environ["STUB_OVERLAP_MARKER"])
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and not marker.exists():
+                    time.sleep(0.02)
+                if marker.exists():
+                    Path(os.environ["STUB_ARCHIVE_SAW_MARKER"]).write_text("yes", encoding="utf-8")
+                if "--archive-file" in args:
+                    idx = args.index("--archive-file")
+                    archive = Path(args[idx + 1])
+                    archive.parent.mkdir(parents=True, exist_ok=True)
+                    archive.write_bytes(b"stub-archive")
+                raise SystemExit(0)
+
+            if args[:1] == ["metadata"]:
+                Path(os.environ["STUB_OVERLAP_MARKER"]).write_text("started", encoding="utf-8")
+                print(json.dumps({"workspace_root": os.getcwd()}))
+                raise SystemExit(0)
+
+            if args[:1] == ["tree"]:
+                if mode == "graph_fail":
+                    sys.stderr.write("stub tree exploded\\n")
+                    raise SystemExit(42)
+                print("default")
+                raise SystemExit(0)
+
+            raise SystemExit(0)
+            """
+        )
+        _write_stub_binary(bin_dir, "cargo", cargo_stub)
+        _write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n")
+        minimal_path = f"{bin_dir}:/usr/bin:/bin"
+
+        if shutil.which("zstd", path=minimal_path):
+            clean_bin = self.tmp_root / "clean_bin"
+            clean_bin.mkdir()
+            for tool in ("bash", "sh", "dirname", "mkdir", "mktemp", "rm", "cat", "pgrep", "pkill", "kill", "python3"):
+                resolved = shutil.which(tool)
+                if resolved:
+                    os.symlink(resolved, clean_bin / tool)
+            minimal_path = f"{bin_dir}:{clean_bin}"
+
+        def run_check_sh(mode: str, suffix: str) -> subprocess.CompletedProcess[str]:
+            env = {
+                "PATH": minimal_path,
+                "HOME": str(self.tmp_root),
+                "RUNNER_TEMP": str(self.tmp_root),
+                "STUB_MODE": mode,
+                "STUB_OVERLAP_MARKER": str(overlap_marker),
+                "STUB_ARCHIVE_SAW_MARKER": str(archive_saw_marker),
+            }
+            return subprocess.run(
+                [
+                    "bash",
+                    str(CHECK_SH),
+                    "--ci-build",
+                    "--archive-file",
+                    str(self.tmp_root / f"archive-{suffix}.tar.zst"),
+                    "--firewall-graph-json",
+                    str(self.tmp_root / f"graph-{suffix}.json"),
+                ],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+
+        ok_proc = run_check_sh("ok", "ok")
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
+        self.assertTrue(
+            archive_saw_marker.exists(),
+            "expected generate-firewall-graph.py to overlap with cargo nextest archive",
+        )
+        graph_file = self.tmp_root / "graph-ok.json"
+        self.assertTrue(graph_file.is_file())
+        parsed = json.loads(graph_file.read_text(encoding="utf-8"))
+        self.assertEqual(parsed["schema_version"], "1")
+
+        overlap_marker.unlink(missing_ok=True)
+        archive_saw_marker.unlink(missing_ok=True)
+        fail_proc = run_check_sh("graph_fail", "fail")
+        self.assertEqual(fail_proc.returncode, 42, fail_proc.stdout + fail_proc.stderr)
+        self.assertIn("FAILED: generate precomputed firewall graph", fail_proc.stdout)
+        self.assertIn("stub tree exploded", fail_proc.stdout)
+
+    @unittest.skipUnless(
+        os.name != "nt" and shutil.which("bash") is not None,
+        "check.sh --ci-build cleanup trap test requires POSIX bash",
+    )
+    def test_check_sh_ci_build_kills_background_graph_on_archive_failure(self) -> None:
+        import time
+
+        bin_dir = self.tmp_root / "bin_cleanup"
+        bin_dir.mkdir()
+        pid_file = self.tmp_root / "bg-cargo.pid"
+
+        cargo_stub = textwrap.dedent(
+            """\
+            import os
+            import sys
+            import time
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            pid_file = Path(os.environ["STUB_BG_PID_FILE"])
+
+            if args[:2] == ["nextest", "archive"]:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and not pid_file.exists():
+                    time.sleep(0.02)
+                sys.stderr.write("simulated archive failure\\n")
+                raise SystemExit(7)
+
+            if args[:1] == ["metadata"]:
+                pid_file.write_text(str(os.getpid()), encoding="utf-8")
+                time.sleep(30.0)
+                raise SystemExit(0)
+
+            time.sleep(30.0)
+            raise SystemExit(0)
+            """
+        )
+        _write_stub_binary(bin_dir, "cargo", cargo_stub)
+        _write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n")
+
+        clean_bin = self.tmp_root / "clean_bin_cleanup"
+        clean_bin.mkdir()
+        for tool in ("bash", "sh", "dirname", "mkdir", "mktemp", "rm", "cat", "pgrep", "pkill", "kill", "python3"):
+            resolved = shutil.which(tool)
+            if resolved:
+                os.symlink(resolved, clean_bin / tool)
+
+        env = {
+            "PATH": f"{bin_dir}:{clean_bin}",
+            "HOME": str(self.tmp_root),
+            "RUNNER_TEMP": str(self.tmp_root),
+            "STUB_BG_PID_FILE": str(pid_file),
+        }
+        t0 = time.monotonic()
+        proc = subprocess.run(
+            [
+                "bash",
+                str(CHECK_SH),
+                "--ci-build",
+                "--archive-file",
+                str(self.tmp_root / "archive-cleanup.tar.zst"),
+                "--firewall-graph-json",
+                str(self.tmp_root / "graph-cleanup.json"),
+            ],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        elapsed = time.monotonic() - t0
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertLess(elapsed, 10.0, "check.sh should not wait for 30s background process")
+        self.assertTrue(pid_file.exists(), "background metadata stub should have started")
+
+        bg_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        alive = True
+        for _ in range(25):
+            try:
+                os.kill(bg_pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            time.sleep(0.05)
+        self.assertFalse(alive, f"background cargo process {bg_pid} survived archive failure")
+
+
 if __name__ == "__main__":
     unittest.main()
