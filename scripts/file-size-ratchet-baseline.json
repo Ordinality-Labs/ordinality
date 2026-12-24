@@ -14,7 +14,7 @@
     "crates/pqvcs-cli/src/commands/agent.rs": 1643,
     "crates/pqvcs-cli/src/commands/hosted.rs": 1160,
     "crates/pqvcs-cli/src/commands/log.rs": 1909,
-    "crates/pqvcs-cli/src/commands/proof_create.rs": 1260,
+    "crates/pqvcs-cli/src/commands/proof_create.rs": 1262,
     "crates/pqvcs-cli/src/commands/resolve.rs": 2268,
     "crates/pqvcs-cli/src/commands/status.rs": 1186,
     "crates/pqvcs-cli/src/commands/verify.rs": 1255,

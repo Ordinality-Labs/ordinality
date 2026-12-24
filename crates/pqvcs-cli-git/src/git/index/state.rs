@@ -94,9 +94,28 @@ pub fn state_path(repo: &Repo) -> PathBuf {
     repo.dir().join("git").join(SKIP_WORKTREE_FILE)
 }
 
+#[cfg(debug_assertions)]
+std::thread_local! {
+    static READ_MARKED_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn reset_read_marked_count() {
+    READ_MARKED_CALLS.with(|count| count.set(0));
+}
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn read_marked_count() -> usize {
+    READ_MARKED_CALLS.with(std::cell::Cell::get)
+}
+
 /// Reads the remembered skip-worktree set; empty when the file is missing.
 /// NUL-separated paths have no invalid encoding, so any content parses.
 pub fn read_marked(path: &Path) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    #[cfg(debug_assertions)]
+    READ_MARKED_CALLS.with(|count| count.set(count.get().saturating_add(1)));
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),

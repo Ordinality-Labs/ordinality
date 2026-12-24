@@ -796,18 +796,17 @@ fn mark_with_session(
     if let Some(operation) = session.ensure_ready(git.git_dir())? {
         return Ok(MarkOutcome::InProgress(operation));
     }
+    if mark.is_empty() && unmark.is_empty() {
+        return Ok(MarkOutcome::Applied);
+    }
     // Paths not in the index make `git update-index` fail; drop them first.
     // `ls-files` only reads the index and needs no lock.
-    let indexed: BTreeSet<Vec<u8>> = if mark.is_empty() && unmark.is_empty() {
-        BTreeSet::new()
-    } else {
-        let output = git.run(&[OsStr::new("ls-files"), OsStr::new("-z")], b"")?;
-        output
-            .split(|&b| b == 0)
-            .filter(|p| !p.is_empty())
-            .map(<[u8]>::to_vec)
-            .collect()
-    };
+    let output = git.run(&[OsStr::new("ls-files"), OsStr::new("-z")], b"")?;
+    let indexed: BTreeSet<Vec<u8>> = output
+        .split(|&b| b == 0)
+        .filter(|p| !p.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect();
     let mark: Vec<Vec<u8>> = mark
         .iter()
         .filter(|p| indexed.contains(p.as_slice()))
@@ -818,6 +817,9 @@ fn mark_with_session(
         .filter(|p| indexed.contains(p.as_slice()))
         .cloned()
         .collect();
+    if mark.is_empty() && unmark.is_empty() {
+        return Ok(MarkOutcome::Applied);
+    }
 
     let state_file = state_path(repo);
     let remembered = read_marked(&state_file)?;
@@ -921,3 +923,6 @@ mod state;
 use state::{cached_index_tree, last_index_state_path};
 #[doc(hidden)]
 pub use state::{read_marked, state_path, write_last_index_state, write_marked};
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use state::{read_marked_count, reset_read_marked_count};
