@@ -378,6 +378,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
             "SCOPE_FAULT": "false",
             "SCOPE_NO_DEFAULT": "false",
             "SCOPE_E5": "false",
+            "SCOPE_DOCTEST": "false",
             "WINDOWS_SECONDARY_LANES": "[]",
             "WINDOWS_BUILD_RESULT": "success",
             "WINDOWS_STATIC_RESULT": "success",
