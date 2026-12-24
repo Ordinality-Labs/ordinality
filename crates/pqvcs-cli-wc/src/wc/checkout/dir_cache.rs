@@ -32,7 +32,7 @@ use super::Disk;
 #[cfg(any(not(unix), test))]
 use super::NameFolding;
 #[cfg(unix)]
-use super::{abs_path, ancestors, io_err, os_name, split_last, Stat};
+use super::{abs_path, ancestors, os_name, split_last, Stat};
 #[cfg(unix)]
 use pqvcs_cli_core::error::CliError;
 
@@ -505,7 +505,7 @@ impl DirFdCache {
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             FsMode::empty(),
         )
-        .map_err(|e| io_err(root, io::Error::from(e)))?;
+        .map_err(|e| CliError::io(root, io::Error::from(e)))?;
         Ok(Self {
             root_fd,
             #[cfg(target_os = "linux")]
@@ -684,8 +684,8 @@ impl DirFdCache {
                                     return Ok(DirLookup::Blocked(cur_rel.to_vec()));
                                 }
                                 Err(e) => {
-                                    return Err(io_err(
-                                        &abs_path_or_root(root, cur_rel),
+                                    return Err(CliError::io(
+                                        abs_path_or_root(root, cur_rel),
                                         io::Error::from(e),
                                     ));
                                 }
@@ -714,8 +714,8 @@ impl DirFdCache {
                                 Ok(_) => return Ok(DirLookup::Blocked(cur_rel.to_vec())),
                                 Err(Errno::NOENT) => return Ok(DirLookup::Absent),
                                 Err(e) => {
-                                    return Err(io_err(
-                                        &abs_path_or_root(root, cur_rel),
+                                    return Err(CliError::io(
+                                        abs_path_or_root(root, cur_rel),
                                         io::Error::from(e),
                                     ));
                                 }
@@ -723,7 +723,10 @@ impl DirFdCache {
                         }
                     }
                     Err(e) => {
-                        return Err(io_err(&abs_path_or_root(root, cur_rel), io::Error::from(e)));
+                        return Err(CliError::io(
+                            abs_path_or_root(root, cur_rel),
+                            io::Error::from(e),
+                        ));
                     }
                 }
             }
