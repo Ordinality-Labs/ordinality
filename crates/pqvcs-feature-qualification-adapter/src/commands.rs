@@ -1,4 +1,5 @@
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
 use pqvcs_nextest_adapter_common::os_args;
 use pqvcs_server_qualification::feature_qualification::{FeatureSelection, PackageScope, RunKind};
@@ -124,6 +125,7 @@ pub(crate) fn lane_run_env(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_command_with_options(
     kind: RunKind,
@@ -135,15 +137,40 @@ pub(crate) fn run_command_with_options(
     archive: Option<ArchiveSource<'_>>,
     partition: Option<PartitionSpec>,
 ) -> Vec<OsString> {
+    run_command_with_config_override(
+        kind, scope, features, selector, cargo_args, ci_profile, archive, partition, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_command_with_config_override(
+    kind: RunKind,
+    scope: PackageScope,
+    features: FeatureSelection,
+    selector: &str,
+    cargo_args: &[String],
+    ci_profile: bool,
+    archive: Option<ArchiveSource<'_>>,
+    partition: Option<PartitionSpec>,
+    config_override: Option<(&Path, &str)>,
+) -> Vec<OsString> {
     let mut args = os_args(&["nextest", "run"]);
     if let Some(source) = archive {
-        if ci_profile {
+        if let Some((config_path, profile_name)) = config_override {
+            args.push(OsString::from("--config-file"));
+            args.push(config_path.as_os_str().to_os_string());
+            args.extend(os_args(&["--profile", profile_name]));
+        } else if ci_profile {
             args.extend(os_args(&["--profile", nextest_ci_profile(kind)]));
         }
         push_archive_source_args(&mut args, source);
     } else {
         args.push(OsString::from("--locked"));
-        if ci_profile {
+        if let Some((config_path, profile_name)) = config_override {
+            args.push(OsString::from("--config-file"));
+            args.push(config_path.as_os_str().to_os_string());
+            args.extend(os_args(&["--profile", profile_name]));
+        } else if ci_profile {
             args.extend(os_args(&["--profile", nextest_ci_profile(kind)]));
         }
         args.extend(package_args(scope).into_iter().map(OsString::from));
@@ -151,15 +178,17 @@ pub(crate) fn run_command_with_options(
         args.extend(os_args(target_args(kind)));
         args.extend(cargo_args.iter().map(OsString::from));
     }
-    if let Some(spec) = partition {
-        args.push(OsString::from("--partition"));
-        args.push(OsString::from(spec.as_arg()));
+    if config_override.is_none() {
+        if let Some(spec) = partition {
+            args.push(OsString::from("--partition"));
+            args.push(OsString::from(spec.as_arg()));
+        }
+    }
+    args.extend(os_args(&["--run-ignored", "default"]));
+    if config_override.is_none() {
+        args.extend(os_args(&["-E", selector]));
     }
     args.extend(os_args(&[
-        "--run-ignored",
-        "default",
-        "-E",
-        selector,
         "--retries",
         "0",
         "--no-fail-fast",

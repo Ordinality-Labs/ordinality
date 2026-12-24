@@ -21,6 +21,7 @@ fn parse_cli_args_defaults_to_package_scope_and_all_server_core_tests() {
             workspace_build: false,
             e5_only: false,
             nextest_profile: None,
+            from_evidence: None,
             archive_file: None,
             extract_to: None,
             extracted_archive_dir: None,
@@ -48,6 +49,7 @@ fn parse_cli_args_extracts_adapter_flags_and_preserves_cargo_args() {
             workspace_build: true,
             e5_only: true,
             nextest_profile: Some("ci".to_owned()),
+            from_evidence: None,
             archive_file: None,
             extract_to: None,
             extracted_archive_dir: None,
@@ -74,6 +76,7 @@ fn parse_cli_args_parses_equals_profile_flag() {
             workspace_build: false,
             e5_only: false,
             nextest_profile: Some("ci".to_owned()),
+            from_evidence: None,
             archive_file: None,
             extract_to: None,
             extracted_archive_dir: None,
@@ -83,6 +86,93 @@ fn parse_cli_args_parses_equals_profile_flag() {
         cargo_args,
         strings(&["--features", "pqvcs-kernel/mldsa-context"])
     );
+}
+
+#[test]
+fn parse_cli_args_parses_from_evidence_paths_and_rejects_invalid_values() {
+    let input = strings(&[
+        "--from-evidence",
+        "/tmp/default-workspace-list.json",
+        "/tmp/default-workspace-execution.jsonl",
+    ]);
+    let (options, cargo_args) = parse_cli_args(&input).unwrap();
+    assert_eq!(
+        options,
+        ExecutionOptions {
+            workspace_build: false,
+            e5_only: false,
+            nextest_profile: None,
+            from_evidence: Some((
+                PathBuf::from("/tmp/default-workspace-list.json"),
+                PathBuf::from("/tmp/default-workspace-execution.jsonl"),
+            )),
+            archive_file: None,
+            extract_to: None,
+            extracted_archive_dir: None,
+        }
+    );
+    assert!(cargo_args.is_empty());
+
+    assert!(parse_cli_args(&strings(&["--from-evidence"])).is_err());
+    assert!(parse_cli_args(&strings(&["--from-evidence", "list.json"])).is_err());
+    assert!(parse_cli_args(&strings(&["--from-evidence", "", "exec.jsonl"])).is_err());
+    assert!(parse_cli_args(&strings(&["--from-evidence", "list.json", ""])).is_err());
+    assert!(parse_cli_args(&strings(&[
+        "--from-evidence",
+        "--workspace-build",
+        "exec.jsonl"
+    ]))
+    .is_err());
+    assert!(parse_cli_args(&strings(&["--from-evidence", "list.json", "--e5-only"])).is_err());
+    assert!(parse_cli_args(&strings(&[
+        "--from-evidence",
+        "list.json",
+        "exec.jsonl",
+        "--archive-file",
+        "/tmp/a.tar.zst",
+    ]))
+    .is_err());
+}
+
+#[test]
+fn verify_execution_with_options_rejects_conflicting_flags_with_from_evidence() {
+    let base = ExecutionOptions {
+        from_evidence: Some((PathBuf::from("list.json"), PathBuf::from("exec.jsonl"))),
+        ..ExecutionOptions::default()
+    };
+
+    let mut with_ws = base.clone();
+    with_ws.workspace_build = true;
+    assert!(matches!(
+        verify_execution_with_options(&with_ws, &[]),
+        Err(AdapterError::InvalidArgs(_))
+    ));
+
+    let mut with_e5 = base.clone();
+    with_e5.e5_only = true;
+    assert!(matches!(
+        verify_execution_with_options(&with_e5, &[]),
+        Err(AdapterError::InvalidArgs(_))
+    ));
+
+    let mut with_profile = base.clone();
+    with_profile.nextest_profile = Some("ci".to_owned());
+    assert!(matches!(
+        verify_execution_with_options(&with_profile, &[]),
+        Err(AdapterError::InvalidArgs(_))
+    ));
+
+    let mut with_archive = base.clone();
+    with_archive.archive_file = Some(PathBuf::from("/tmp/a.tar.zst"));
+    assert!(matches!(
+        verify_execution_with_options(&with_archive, &[]),
+        Err(AdapterError::InvalidArgs(_))
+    ));
+
+    assert!(matches!(
+        verify_execution_with_options(&base, &strings(&["--features", "x"])),
+        Err(AdapterError::InvalidArgs(_))
+    ));
 }
 
 #[test]
@@ -113,6 +203,7 @@ fn parse_cli_args_parses_archive_file_and_extract_to_flags() {
             workspace_build: false,
             e5_only: true,
             nextest_profile: Some("ci".to_owned()),
+            from_evidence: None,
             archive_file: Some(PathBuf::from("/tmp/linux-nextest-archive.tar.zst")),
             extract_to: Some(PathBuf::from("/tmp/extract")),
             extracted_archive_dir: None,
@@ -145,6 +236,7 @@ fn parse_cli_args_parses_extracted_archive_dir_flag() {
             workspace_build: false,
             e5_only: true,
             nextest_profile: None,
+            from_evidence: None,
             archive_file: None,
             extract_to: None,
             extracted_archive_dir: Some(PathBuf::from("/tmp/extracted")),
@@ -245,6 +337,7 @@ fn parse_cli_args_stops_parsing_adapter_flags_after_double_dash() {
             workspace_build: false,
             e5_only: true,
             nextest_profile: None,
+            from_evidence: None,
             archive_file: None,
             extract_to: None,
             extracted_archive_dir: None,
@@ -318,6 +411,7 @@ fn build_args_archive_file_and_extract_to_emit_archive_flags_without_cargo_build
         workspace_build: false,
         e5_only: true,
         nextest_profile: Some("ci".to_owned()),
+        from_evidence: None,
         archive_file: Some(PathBuf::from("/tmp/archive.tar.zst")),
         extract_to: Some(PathBuf::from("/tmp/extract")),
         extracted_archive_dir: None,
@@ -376,6 +470,7 @@ fn build_args_extracted_archive_dir_emits_metadata_and_remap_flags() {
         workspace_build: false,
         e5_only: true,
         nextest_profile: Some("ci".to_owned()),
+        from_evidence: None,
         archive_file: None,
         extract_to: None,
         extracted_archive_dir: Some(extracted_dir.clone()),
@@ -465,6 +560,7 @@ fn build_args_profile_is_emitted_only_for_run_and_keeps_explicit_retry_flags() {
         workspace_build: false,
         e5_only: false,
         nextest_profile: Some("ci".to_owned()),
+        from_evidence: None,
         archive_file: None,
         extract_to: None,
         extracted_archive_dir: None,
@@ -527,6 +623,7 @@ fn build_args_workspace_build_uses_workspace_flag_for_list_and_run() {
         workspace_build: true,
         e5_only: false,
         nextest_profile: None,
+        from_evidence: None,
         archive_file: None,
         extract_to: None,
         extracted_archive_dir: None,
@@ -549,6 +646,7 @@ fn build_run_filter_e5_only_unions_all_inventory_feature_modules_and_keeps_list_
         workspace_build: true,
         e5_only: true,
         nextest_profile: None,
+        from_evidence: None,
         archive_file: None,
         extract_to: None,
         extracted_archive_dir: None,
@@ -707,4 +805,159 @@ fn execution_parser_rejects_unknown_terminal_events_and_foreign_binaries() {
     assert!(parse_execution_results(unknown).is_err());
     let foreign = r#"{"type":"test","event":"ok","name":"other::bin$agentrun::tests::a"}"#;
     assert!(parse_execution_results(foreign).is_err());
+}
+
+#[test]
+fn workspace_execution_parser_ignores_non_server_binaries() {
+    let input = concat!(
+        r#"{"type":"test","event":"ok","name":"pqvcs-hosted-client::pqvcs_hosted_client$hosted_transport::tests::disabled_sync_is_refused_before_connection"}"#,
+        "\n",
+        r#"{"type":"test","event":"ok","name":"pqvcs-kernel::pqvcs_kernel$sig::tests::roundtrip"}"#,
+        "\n",
+        r#"{"type":"test","event":"ok","name":"pqvcs-server-identity::pqvcs_server_identity$agentrun::tests::a"}"#,
+        "\n",
+    );
+    let parsed = parse_workspace_execution_results(input).unwrap();
+    assert_eq!(
+        parsed,
+        vec![ParsedExecution {
+            selector: "agentrun::tests::a".to_owned(),
+            status: TestStatus::Passed,
+        }]
+    );
+}
+
+fn synthetic_workspace_evidence(
+    omit_package: Option<&str>,
+    omit_selector: Option<&str>,
+    fail_selector: Option<&str>,
+) -> (String, String) {
+    let inventory = m4_e5_test_inventory().unwrap();
+    let selectors: Vec<&str> = inventory.qualified_test_names().collect();
+
+    let mut suites = Vec::new();
+    let mut total = 0usize;
+
+    // Non-server workspace crates that appear in DefaultWorkspace evidence.
+    suites.push(
+        r#""pqvcs-hosted-client":{"package-name":"pqvcs-hosted-client","testcases":{"hosted_transport::tests::disabled_sync_is_refused_before_connection":{"ignored":false}}}"#.to_owned(),
+    );
+    total += 1;
+
+    for (idx, &package) in PACKAGES.iter().enumerate() {
+        if omit_package == Some(package) {
+            continue;
+        }
+        let testcases = if package == "pqvcs-server-qualification" {
+            total += selectors.len();
+            selectors
+                .iter()
+                .map(|selector| format!(r#""{selector}":{{"ignored":false}}"#))
+                .collect::<Vec<_>>()
+                .join(",")
+        } else {
+            total += 1;
+            format!(r#""non_e5_mod_{idx}::tests::smoke":{{"ignored":false}}"#)
+        };
+        suites.push(format!(
+            r#""{package}":{{"package-name":"{package}","testcases":{{{testcases}}}}}"#
+        ));
+    }
+
+    let list_json = format!(
+        r#"{{"test-count":{total},"rust-suites":{{{}}}}}"#,
+        suites.join(",")
+    );
+
+    let mut events = vec![
+        r#"{"type":"suite","event":"started","test_count":1}"#.to_owned(),
+        r#"{"type":"test","event":"ok","name":"pqvcs-hosted-client::pqvcs_hosted_client$hosted_transport::tests::disabled_sync_is_refused_before_connection"}"#.to_owned(),
+        r#"{"type":"test","event":"ok","name":"pqvcs-kernel::pqvcs_kernel$kernel::tests::smoke"}"#.to_owned(),
+    ];
+    for selector in &selectors {
+        if omit_selector == Some(*selector) {
+            continue;
+        }
+        let event_kind = if fail_selector == Some(*selector) {
+            "failed"
+        } else {
+            "ok"
+        };
+        events.push(format!(
+            r#"{{"type":"test","event":"{event_kind}","name":"pqvcs-server-qualification::pqvcs_server_qualification${selector}"}}"#
+        ));
+    }
+    let execution_jsonl = events.join("\n") + "\n";
+    (list_json, execution_jsonl)
+}
+
+#[test]
+fn verify_evidence_succeeds_for_valid_workspace_evidence_with_non_server_binaries() {
+    let inventory = m4_e5_test_inventory().unwrap();
+    let (list_json, execution_jsonl) = synthetic_workspace_evidence(None, None, None);
+    let verified = verify_evidence(&list_json, &execution_jsonl).unwrap();
+    assert_eq!(verified.selectors, inventory.len());
+    assert_eq!(verified.cases, inventory.case_count());
+}
+
+#[test]
+fn verify_evidence_rejects_missing_server_crate() {
+    let (list_json, execution_jsonl) =
+        synthetic_workspace_evidence(Some("pqvcs-server-hosted"), None, None);
+    let err = verify_evidence(&list_json, &execution_jsonl).unwrap_err();
+    assert!(matches!(
+        err,
+        AdapterError::Evidence {
+            phase: "test-list",
+            ..
+        }
+    ));
+    assert!(err.to_string().contains("pqvcs-server-hosted"));
+}
+
+#[test]
+fn verify_evidence_rejects_missing_or_failed_e5_selector() {
+    let inventory = m4_e5_test_inventory().unwrap();
+    let first_selector = inventory.qualified_test_names().next().unwrap().to_owned();
+
+    let (list_missing, exec_missing) =
+        synthetic_workspace_evidence(None, Some(&first_selector), None);
+    let err_missing = verify_evidence(&list_missing, &exec_missing).unwrap_err();
+    assert!(matches!(err_missing, AdapterError::Execution(_)));
+
+    let (list_failed, exec_failed) =
+        synthetic_workspace_evidence(None, None, Some(&first_selector));
+    let err_failed = verify_evidence(&list_failed, &exec_failed).unwrap_err();
+    assert!(matches!(err_failed, AdapterError::Execution(_)));
+}
+
+#[test]
+fn verify_evidence_files_reads_disk_files_and_reports_missing_file() {
+    let unique = format!(
+        "ord-e5-evidence-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let dir = std::env::temp_dir().join(unique);
+    fs::create_dir_all(&dir).unwrap();
+    let list_path = dir.join("default-workspace-list.json");
+    let exec_path = dir.join("default-workspace-execution.jsonl");
+    let (list_json, execution_jsonl) = synthetic_workspace_evidence(None, None, None);
+    fs::write(&list_path, &list_json).unwrap();
+    fs::write(&exec_path, &execution_jsonl).unwrap();
+
+    let options = ExecutionOptions {
+        from_evidence: Some((list_path.clone(), exec_path.clone())),
+        ..ExecutionOptions::default()
+    };
+    let verified = verify_execution_with_options(&options, &[]).unwrap();
+    assert!(verified.selectors > 0);
+
+    let missing_err = verify_evidence_files(&dir.join("missing.json"), &exec_path).unwrap_err();
+    assert!(matches!(missing_err, AdapterError::Io { .. }));
+
+    let _ = fs::remove_dir_all(&dir);
 }
