@@ -165,14 +165,15 @@ and Git colocation.
   represented as CNSA 2.0 compliant, and no FIPS-validated build or
   cryptographic certification is offered.
 - Native source builds are validated in CI on Linux (`x86_64`) and Windows
-  (`x86_64`). Continuous CI in `check.yml` does not validate macOS (the
-  `macos-15` job in `check.yml` runs only on manual dispatch). Tagged releases
-  publish prebuilt `ord` and `pqvcs-sign` archives for Linux (`x86_64`),
-  Windows (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`), plus a
-  `SHA256SUMS` manifest and GitHub build provenance attestations. Intel macOS
-  (`x86_64-apple-darwin`) and Apple Developer notarization are out of scope for
-  the initial release milestone; crates.io publication (`publish = false`) and
-  GitHub Marketplace listings remain out of scope.
+  (`x86_64`). macOS is not a supported or CI-validated platform in continuous
+  CI (`check.yml` runs the `macos-15` job only on manual dispatch). Tagged
+  releases publish prebuilt `ord` and `pqvcs-sign` archives for Linux
+  (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS
+  (`aarch64-apple-darwin`), plus a `SHA256SUMS` manifest and GitHub build
+  provenance attestations. Intel macOS (`x86_64-apple-darwin`) and Apple
+  Developer notarization are out of scope for the initial release milestone;
+  crates.io publication (`publish = false`) and GitHub Marketplace listings
+  remain out of scope.
 
 ## Install prebuilt binaries
 
