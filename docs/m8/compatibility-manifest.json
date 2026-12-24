@@ -273,8 +273,8 @@
       "path": "crates/pqvcs-wire/src/change_proof.rs",
       "role": "implementation-reference",
       "required": true,
-      "bytes": 163431,
-      "sha384": "sha384:da241e05e3ce9f47fbcc4e55ec7b7519e5d4a50b45e72a01d57ad6a75333f518c8e37b7bf78985c673da3695639a5ef3",
+      "bytes": 163461,
+      "sha384": "sha384:961cfcb086b1de92e7d0240f106762462cc021f391e9bf1a7ccf3b839a3d03746ea482edf8780eb0d6ff0093d1138028",
       "notes": "Rust PCC implementation containing digest-domain vocabulary"
     },
     {
