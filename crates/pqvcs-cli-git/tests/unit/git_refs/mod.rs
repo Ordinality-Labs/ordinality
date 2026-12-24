@@ -9,6 +9,7 @@ use pqvcs_kernel::git::{GitId, HeadState};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+#[cfg(unix)]
 use std::path::Path;
 
 use std::collections::BTreeSet;

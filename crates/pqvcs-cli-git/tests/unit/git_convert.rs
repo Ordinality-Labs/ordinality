@@ -1,7 +1,10 @@
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_git::git::attributes::{Attributes, CrlfAttr, PathAttrs, Text};
-use pqvcs_cli_git::git::binary::{Git, WORK_TREE_ENV};
+#[cfg(unix)]
+use pqvcs_cli_git::git::binary::Git;
+use pqvcs_cli_git::git::binary::WORK_TREE_ENV;
 use pqvcs_cli_git::git::config::{AutoCrlf, Eol, GitConfig};
+#[cfg(unix)]
 use pqvcs_kernel::git::{GitId, ObjectFormat};
 use std::ffi::OsStr;
 use std::fs::{self};

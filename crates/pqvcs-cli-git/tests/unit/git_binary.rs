@@ -1,5 +1,6 @@
 use pqvcs_cli_core::CliError;
 use std::ffi::OsStr;
+#[cfg(unix)]
 use std::io::Write;
 use std::path::Path;
 

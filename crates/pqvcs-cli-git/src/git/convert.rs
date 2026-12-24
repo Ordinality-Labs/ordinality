@@ -422,7 +422,8 @@ impl AttributeScratch {
         }
     }
 
-    fn work_tree(&self) -> PathBuf {
+    #[doc(hidden)]
+    pub fn work_tree(&self) -> PathBuf {
         self.dir.join("tree")
     }
 
@@ -522,7 +523,8 @@ impl AttributeScratch {
 
     /// Makes the scratch work tree hold the safe `.gitattributes` files of `attrs`.
     #[cfg(all(debug_assertions, windows))]
-    fn prepare(&mut self, attrs: &Attributes, _path: &[u8]) -> Result<(), CliError> {
+    #[doc(hidden)]
+    pub fn prepare(&mut self, attrs: &Attributes, _path: &[u8]) -> Result<(), CliError> {
         self.sync_attributes(attrs)
     }
 }

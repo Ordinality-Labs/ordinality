@@ -1,4 +1,5 @@
 use pqvcs_hosted_net::HostedScope;
+#[cfg(unix)]
 use std::fs;
 
 use pqvcs_hosted_service::daemon_config::*;
