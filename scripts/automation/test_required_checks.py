@@ -293,15 +293,30 @@ class RequiredChecksContractTest(unittest.TestCase):
                 continue
 
             checked_jobs.add(job_id)
+            job_text = "\n".join(job_block)
             for key_value in primary_keys:
                 with self.subTest(job_id=job_id):
-                    self.assertIn(
-                        "'crates/**/*.rs'",
-                        key_value,
-                        f"{CHECK_WORKFLOW.name} job {job_id!r} gates cache saving on a "
-                        f"cache miss and must include 'crates/**/*.rs' in its primary "
-                        f"rust-target-* cache key: {key_value}",
-                    )
+                    if job_id in {"linux_secondary", "windows_secondary"}:
+                        self.assertIn(
+                            "steps.lane_cache_key.outputs.source_hash",
+                            key_value,
+                            f"{CHECK_WORKFLOW.name} job {job_id!r} must scope its primary "
+                            f"rust-target-* cache key to steps.lane_cache_key.outputs.source_hash: {key_value}",
+                        )
+                        self.assertIn(
+                            "scripts/ci-scope-graph.py --repo-root . --lane-cache-hash",
+                            job_text,
+                            f"{CHECK_WORKFLOW.name} job {job_id!r} must compute lane_cache_key "
+                            f"via scripts/ci-scope-graph.py --lane-cache-hash",
+                        )
+                    else:
+                        self.assertIn(
+                            "'crates/**/*.rs'",
+                            key_value,
+                            f"{CHECK_WORKFLOW.name} job {job_id!r} gates cache saving on a "
+                            f"cache miss and must include 'crates/**/*.rs' in its primary "
+                            f"rust-target-* cache key: {key_value}",
+                        )
 
         expected_jobs = {
             "linux_build",

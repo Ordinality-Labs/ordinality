@@ -7,6 +7,42 @@
 # or failed sccache server cannot block the checks.
 set -euo pipefail
 
+disable_sccache() {
+    local reason="${1:-no live server}"
+    echo "sccache: ${reason}; building without a wrapper"
+    echo "RUSTC_WRAPPER=" >> "$GITHUB_ENV"
+    echo "CARGO_BUILD_RUSTC_WRAPPER=" >> "$GITHUB_ENV"
+    if [[ "${SCCACHE_GHA_ENABLED:-}" == "true" ]]; then
+        echo "SCCACHE_GHA_ENABLED=" >> "$GITHUB_ENV"
+    fi
+    echo "enabled=false" >> "$GITHUB_OUTPUT"
+    exit 0
+}
+
+# Unset empty GHA cache variables so sccache sees them as absent rather than empty strings.
+[[ -z "${SCCACHE_GHA_ENABLED:-}" ]] && unset SCCACHE_GHA_ENABLED
+[[ -z "${SCCACHE_GHA_CACHE_FROM:-}" ]] && unset SCCACHE_GHA_CACHE_FROM
+[[ -z "${SCCACHE_GHA_CACHE_TO:-}" ]] && unset SCCACHE_GHA_CACHE_TO
+
+if [[ "${SCCACHE_GHA_ENABLED:-}" == "true" ]]; then
+    if [[ -z "${ACTIONS_RUNTIME_TOKEN:-}" ]] || { [[ -z "${ACTIONS_RESULTS_URL:-}" ]] && [[ -z "${ACTIONS_CACHE_URL:-}" ]]; }; then
+        disable_sccache "GitHub Actions cache runtime environment unavailable"
+    fi
+fi
+
+# Locate sccache in common tool install directories if not already on PATH.
+if ! command -v sccache >/dev/null 2>&1; then
+    for candidate_dir in "${HOME:-}/.cargo/bin" "${HOME:-}/.install-action/bin"; do
+        if [[ -n "$candidate_dir" && -x "$candidate_dir/sccache" ]]; then
+            export PATH="$candidate_dir:$PATH"
+            if [[ -n "${GITHUB_PATH:-}" ]]; then
+                echo "$candidate_dir" >> "$GITHUB_PATH"
+            fi
+            break
+        fi
+    done
+fi
+
 sccache_live() {
     local stats
     stats="$(sccache --show-stats --stats-format=json 2>/dev/null)" || return 1
@@ -31,13 +67,18 @@ sys.exit(0 if isinstance(mode, str) and len(mode) > 0 else 1)
 if command -v sccache >/dev/null 2>&1 &&
     { sccache_live || { sccache --start-server >/dev/null 2>&1 && sccache_live; }; }; then
     echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
-    if [[ -z "${CC:-}" && -n "${SCCACHE_DIR:-}" ]]; then
+    if [[ "${SCCACHE_GHA_ENABLED:-}" == "true" ]]; then
+        echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+        if [[ -n "${SCCACHE_GHA_CACHE_FROM:-}" ]]; then
+            echo "SCCACHE_GHA_CACHE_FROM=${SCCACHE_GHA_CACHE_FROM}" >> "$GITHUB_ENV"
+        fi
+        if [[ -n "${SCCACHE_GHA_CACHE_TO:-}" ]]; then
+            echo "SCCACHE_GHA_CACHE_TO=${SCCACHE_GHA_CACHE_TO}" >> "$GITHUB_ENV"
+        fi
+    elif [[ -z "${CC:-}" && -n "${SCCACHE_DIR:-}" ]]; then
         echo "CC=sccache cc" >> "$GITHUB_ENV"
     fi
     echo "enabled=true" >> "$GITHUB_OUTPUT"
 else
-    echo "sccache: no live server; building without a wrapper"
-    echo "RUSTC_WRAPPER=" >> "$GITHUB_ENV"
-    echo "CARGO_BUILD_RUSTC_WRAPPER=" >> "$GITHUB_ENV"
-    echo "enabled=false" >> "$GITHUB_OUTPUT"
+    disable_sccache "no live server"
 fi

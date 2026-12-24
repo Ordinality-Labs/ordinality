@@ -62,6 +62,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/codeql/codeql-config.yml": ("test_ci_scope",),
     ".github/workflows/check.yml": (
         "test_ci_scope",
+        "test_gha_sccache_and_scoped_caches",
         "test_required_checks",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
@@ -69,10 +70,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".githooks/pre-push": ("test_githooks", "test_naming_guard"),
     "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks", "test_naming_guard"),
     "scripts/ci-scope-graph.py": ("test_ci_scope",),
-    "scripts/sccache-probe.sh": ("test_ci_runner",),
+    "scripts/sccache-probe.sh": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
+    "scripts/sccache-probe.ps1": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
     "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks"),
     "scripts/check.sh": (
         "test_check_static_workers",
+        "test_gha_sccache_and_scoped_caches",
         "test_githooks",
         "test_sparse_registry_config",
     ),
@@ -93,7 +96,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/naming-guard.py": ("test_naming_guard", "test_githooks"),
     "scripts/naming-guard-baseline.json": ("test_naming_guard",),
     "scripts/prune-target-cache.py": ("test_check_ps1", "test_prune_target_cache"),
-    "scripts/prune-gha-target-caches.py": ("test_prune_gha_target_caches",),
+    "scripts/prune-gha-target-caches.py": (
+        "test_gha_sccache_and_scoped_caches",
+        "test_prune_gha_target_caches",
+    ),
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),
     "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),
@@ -112,6 +118,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (".githooks/", ("test_githooks",)),
+    ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),
 )

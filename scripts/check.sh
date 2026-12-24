@@ -669,12 +669,7 @@ if [[ -n "$ci_build" ]]; then
         exit 1
     fi
     mkdir -p "$(dirname "$archive_file")"
-    if command -v zstd >/dev/null 2>&1; then
-        step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
-        step "prune unreferenced archive binaries" "$python" scripts/prune_nextest_archive.py --archive "$archive_file"
-    else
-        step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
-    fi
+    step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace --lib --tests ${feature_args[@]+"${feature_args[@]}"}
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
     fi

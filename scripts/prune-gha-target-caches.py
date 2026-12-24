@@ -47,7 +47,12 @@ V0_RUST_KEY_RE = re.compile(
 CODEQL_TARGET_KEY_RE = re.compile(r"^(codeql-rust-target-[^-]+-[^-]+)-")
 ORD_VERIFY_PROOF_BUILD_KEY_RE = re.compile(r"^(ord-verify-proof-build-[^-]+-[^-]+)-")
 ORD_VERIFY_PROOF_TOOLCHAIN_KEY_RE = re.compile(r"^(ord-verify-proof-toolchain-[^-]+-[^-]+)-")
+SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
+
+# Cache families that store many distinct compilation-unit entries under one prefix
+# and must be expired by inactivity age rather than `--keep N`.
+AGE_ONLY_FAMILIES = frozenset({"sccache-gha"})
 
 FAMILY_ORDER = (
     "rust-target",
@@ -55,6 +60,7 @@ FAMILY_ORDER = (
     "codeql-rust-target",
     "ord-verify-proof-build",
     "ord-verify-proof-toolchain",
+    "sccache-gha",
     "stale-pr",
 )
 
@@ -109,6 +115,9 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("ord-verify-proof-toolchain-"):
         match = ORD_VERIFY_PROOF_TOOLCHAIN_KEY_RE.match(cache_key)
         return ("ord-verify-proof-toolchain", match.group(1)) if match else None
+    if cache_key.startswith("sccache-gha-"):
+        match = SCCACHE_GHA_KEY_RE.match(cache_key)
+        return ("sccache-gha", match.group(1)) if match else None
     return None
 
 
@@ -191,8 +200,12 @@ def plan_cache_pruning(
 
     for family, group_key in sorted(by_group):
         entries = sorted(by_group[(family, group_key)], key=_entry_sort_key, reverse=True)
-        group_kept = entries[:keep]
-        group_delete = entries[keep:]
+        if family in AGE_ONLY_FAMILIES:
+            group_kept = entries
+            group_delete = []
+        else:
+            group_kept = entries[:keep]
+            group_delete = entries[keep:]
         for entry in group_kept:
             size_bytes = int(entry.get("size_in_bytes") or 0)
             expired_reason: str | None = None

@@ -1388,6 +1388,7 @@ class CiScopeTest(unittest.TestCase):
                 [".github/workflows/check.yml"],
                 [
                     "test_ci_scope",
+                    "test_gha_sccache_and_scoped_caches",
                     "test_required_checks",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
@@ -1410,6 +1411,7 @@ class CiScopeTest(unittest.TestCase):
                 ["scripts/check.sh"],
                 [
                     "test_check_static_workers",
+                    "test_gha_sccache_and_scoped_caches",
                     "test_githooks",
                     "test_sparse_registry_config",
                 ],
@@ -1428,7 +1430,7 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/file-size-ratchet-baseline.json"], ["test_file_size_ratchet"]),
             (["scripts/privacy-guard.py"], ["test_githooks", "test_privacy_guard"]),
             (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_prune_target_cache"]),
-            (["scripts/prune-gha-target-caches.py"], ["test_prune_gha_target_caches"]),
+            (["scripts/prune-gha-target-caches.py"], ["test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary"]),
             (["scripts/automation/pr_brief.py"], ["test_preflight"]),
             (["scripts/automation/review_check.py"], ["test_preflight"]),
@@ -1437,7 +1439,7 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/automation/resolve_registry.py"], ["test_resolve_registry"]),
             (["scripts/automation/stitch_snapshot.py"], ["test_stitch_snapshot"]),
             (["scripts/automation/test_diff_pe_summary.py"], ["test_diff_pe_summary"]),
-            (["scripts/sccache-probe.sh"], ["test_ci_runner"]),
+            (["scripts/sccache-probe.sh"], ["test_ci_runner", "test_gha_sccache_and_scoped_caches"]),
             (
                 ["actions/setup-rust-toolchain/action.yml"],
                 ["test_ci_scope", "test_workflow_cache_keys"],
@@ -4859,6 +4861,52 @@ elif "files" in payload:
         self.assertIn("rustc --version", win_install)
         self.assertIn("cargo --version", win_install)
         self.assertIn("$LASTEXITCODE", win_install)
+
+    def test_lane_cache_hash_is_scoped_to_transitive_crate_closure(self) -> None:
+        def run_hash(repo_dir: Path, lane: str) -> str:
+            res = subprocess.run(
+                [sys.executable, str(GRAPH_HELPER), "--repo-root", str(repo_dir), "--lane-cache-hash", lane],
+                capture_output=True, text=True, check=True,
+            )
+            digest = res.stdout.strip()
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            return digest
+
+        self.assertEqual(run_hash(ROOT, "NoDefaultBackend"), run_hash(ROOT, "NoDefaultTests"))
+        self.assertEqual(run_hash(ROOT, "FaultInjection"), run_hash(ROOT, "FaultTests"))
+        self.assertEqual(run_hash(ROOT, "E5"), run_hash(ROOT, "e5"))
+
+        ws = self.tmp_root / "lane_hash_ws"
+        (ws / "crates").mkdir(parents=True)
+        members = [
+            "pqvcs-kernel", "pqvcs-sign", "pqvcs-cli-core", "pqvcs-cli-wc", "pqvcs-cli-git",
+            "pqvcs-cli", "pqvcs-keystore", "pqvcs-e5-test-adapter", "pqvcs-server-admission",
+            "pqvcs-server-concealment", "pqvcs-server-foundation", "pqvcs-server-governance",
+            "pqvcs-server-hosted", "pqvcs-server-identity", "pqvcs-server-ops",
+            "pqvcs-server-proofs", "pqvcs-server-qualification", "pqvcs-unrelated",
+        ]
+        members_toml = ", ".join(f'"crates/{m}"' for m in members)
+        (ws / "Cargo.toml").write_text(f'[workspace]\nresolver = "2"\nmembers = [{members_toml}]\n', encoding="utf-8")
+        for m in members:
+            crate_dir = ws / "crates" / m
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "tests").mkdir(parents=True)
+            deps = '\n[dependencies]\npqvcs-kernel = { path = "../pqvcs-kernel" }\n' if m == "pqvcs-cli" else ""
+            (crate_dir / "Cargo.toml").write_text(
+                f'[package]\nname = "{m}"\nversion = "0.1.0"\nedition = "2021"\n{deps}', encoding="utf-8"
+            )
+            (crate_dir / "src" / "lib.rs").write_text("pub fn v() -> u32 { 1 }\n", encoding="utf-8")
+            (crate_dir / "tests" / "it.rs").write_text("#[test] fn t() {}\n", encoding="utf-8")
+
+        base_fault, base_no_default = run_hash(ws, "FaultInjection"), run_hash(ws, "NoDefaultBackend")
+        (ws / "crates" / "pqvcs-unrelated" / "src" / "lib.rs").write_text("pub fn v() -> u32 { 2 }\n", encoding="utf-8")
+        self.assertEqual(run_hash(ws, "FaultInjection"), base_fault)
+        self.assertEqual(run_hash(ws, "NoDefaultBackend"), base_no_default)
+        (ws / "crates" / "pqvcs-kernel" / "tests" / "it.rs").write_text("#[test] fn t2() {}\n", encoding="utf-8")
+        self.assertEqual(run_hash(ws, "FaultInjection"), base_fault)
+        self.assertNotEqual(run_hash(ws, "NoDefaultBackend"), base_no_default)
+        (ws / "crates" / "pqvcs-kernel" / "src" / "lib.rs").write_text("pub fn v() -> u32 { 3 }\n", encoding="utf-8")
+        self.assertNotEqual(run_hash(ws, "FaultInjection"), base_fault)
 
 
 if __name__ == "__main__":
