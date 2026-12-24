@@ -382,6 +382,75 @@ fn clean_snapshot_skips_noop_wc_state_save_and_upgrades_freshness() {
 }
 
 #[test]
+fn incremental_edit_and_freshness_flip_append_journal_without_base_rewrite() {
+    let mut f = setup();
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    for i in 0..60usize {
+        let name = format!("f{i:03}.txt");
+        write(&f, &name, format!("content-{i}").as_bytes());
+        fs::OpenOptions::new()
+            .write(true)
+            .open(root(&f).join(&name))
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+    }
+
+    // First snapshot writes the base `.ord/wc-state` with no journal.
+    let report = snap(&mut f);
+    assert!(report.op.is_some());
+    let base_path = crate::wc::state::path(&f.repo);
+    let jpath = crate::wc::state::journal_path(&f.repo);
+    assert!(base_path.exists());
+    assert!(!jpath.exists());
+    let base_bytes = fs::read(&base_path).unwrap();
+
+    // 1-file edit appends a small delta frame to `.ord/wc-state.journal` with
+    // zero full `.ord/wc-state` rewrites.
+    write(&f, "f000.txt", b"edited-content-0");
+    let report = snap(&mut f);
+    assert!(report.op.is_some());
+    assert_eq!(
+        fs::read(&base_path).unwrap(),
+        base_bytes,
+        "1-file edit must not rewrite base wc-state"
+    );
+    assert!(jpath.exists(), "1-file edit must create journal");
+    let jlen_after_edit = fs::metadata(&jpath).unwrap().len();
+    assert!(
+        jlen_after_edit < 512,
+        "1-file edit journal should be small, got {jlen_after_edit}"
+    );
+
+    // Wait past FAST_PATH_MARGIN_NS (2s) and run a clean scan: must append a
+    // 17-byte timestamp-only delta frame with zero base rewrites and zero
+    // `.ord` directory flushes (journal already exists).
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    let _ = pqvcs_cli_core::repo::dir_flush_log::take();
+    let report = snap(&mut f);
+    assert!(report.op.is_none());
+    assert_eq!(fs::read(&base_path).unwrap(), base_bytes);
+    assert!(
+        pqvcs_cli_core::repo::dir_flush_log::take().is_empty(),
+        "timestamp-only append to existing journal must not flush .ord"
+    );
+    let jlen_after_flip = fs::metadata(&jpath).unwrap().len();
+    assert_eq!(
+        jlen_after_flip,
+        jlen_after_edit + 17,
+        "timestamp-only frame must be 17 bytes"
+    );
+
+    // Subsequent clean scan performs zero disk writes and zero dir flushes.
+    let _ = pqvcs_cli_core::repo::dir_flush_log::take();
+    let report = snap(&mut f);
+    assert!(report.op.is_none());
+    assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
+    assert_eq!(fs::metadata(&jpath).unwrap().len(), jlen_after_flip);
+    assert_eq!(fs::read(&base_path).unwrap(), base_bytes);
+}
+
+#[test]
 fn clean_and_incremental_scans_avoid_redundant_tree_puts() {
     struct CountingStore<'a> {
         inner: &'a dyn ObjectStore,
@@ -741,4 +810,60 @@ fn scan_honors_pre_resolved_excludes_file_from_git_wc_rules() {
         !entries.contains_key("hidden.secret"),
         "scan should honor ExcludeSource::ExcludesFile passed via GitWcRules"
     );
+}
+
+#[test]
+fn scan_honors_ignore_case_from_git_wc_rules() {
+    let mut f = setup();
+    write(&f, ".gitignore", b".env\nbuild/\n*.log\n!KEEP.LOG\n");
+    write(&f, ".ENV", b"secret");
+    write(&f, "Build/out.txt", b"artifact");
+    write(&f, "app.LOG", b"log");
+    write(&f, "keep.log", b"kept");
+    write(&f, "src/lib.rs", b"code");
+
+    // With `ignore_case: true`, mixed-case `.ENV`, `Build/out.txt`, and `app.LOG`
+    // are ignored while `keep.log` is re-included by `!KEEP.LOG`.
+    let rules_ci = GitWcRules {
+        ignore_case: true,
+        ..GitWcRules::default()
+    };
+    let (report, _) =
+        snapshot_with_rules(&f.repo, &mut f.idx, &f.device, &[], &[], rules_ci, None).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let entries = tree(&f);
+    assert!(!entries.contains_key(".ENV"));
+    assert!(!entries.contains_key("Build/out.txt"));
+    assert!(!entries.contains_key("app.LOG"));
+    assert!(entries.contains_key("keep.log"));
+    assert!(entries.contains_key("src/lib.rs"));
+
+    // With `ignore_case: false`, those mixed-case paths are tracked.
+    let mut f_cs = setup();
+    write(&f_cs, ".gitignore", b".env\nbuild/\n*.log\n!KEEP.LOG\n");
+    write(&f_cs, ".ENV", b"secret");
+    write(&f_cs, "Build/out.txt", b"artifact");
+    write(&f_cs, "app.LOG", b"log");
+    write(&f_cs, "keep.log", b"kept");
+
+    let rules_cs = GitWcRules {
+        ignore_case: false,
+        ..GitWcRules::default()
+    };
+    let (report, _) = snapshot_with_rules(
+        &f_cs.repo,
+        &mut f_cs.idx,
+        &f_cs.device,
+        &[],
+        &[],
+        rules_cs,
+        None,
+    )
+    .unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let entries_cs = tree(&f_cs);
+    assert!(entries_cs.contains_key(".ENV"));
+    assert!(entries_cs.contains_key("Build/out.txt"));
+    assert!(entries_cs.contains_key("app.LOG"));
+    assert!(!entries_cs.contains_key("keep.log"));
 }

@@ -450,7 +450,7 @@ impl<S: LogStorage> ActionLog<S> {
                             ) {
                                 return (Err(e), replayed_cached);
                             }
-                            if let Err(e) = delegation_covers(&del.record, &record, server_time) {
+                            if let Err(e) = delegation_covers(del.record(), &record, server_time) {
                                 return (Err(e.into()), replayed_cached);
                             }
                         }
