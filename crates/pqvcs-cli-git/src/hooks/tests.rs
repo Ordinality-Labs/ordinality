@@ -1,4 +1,6 @@
 use std::ffi::OsStr;
+use std::fs;
+use std::path::Path;
 
 use super::shebang::{
     parse_shebang, read_shebang_line, resolve_shebang_command_with, ShebangTarget,
@@ -6,7 +8,10 @@ use super::shebang::{
 };
 use super::*;
 use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard, TestDir};
-use pqvcs_cli_core::keys::AGENT_KEY_VAR;
+use pqvcs_cli_core::keys::{AGENT_KEY_VAR, AGENT_RUN_VAR};
+use pqvcs_cli_core::repo::{
+    DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
+};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 
@@ -18,14 +23,19 @@ fn sample_config() -> Config {
         profile: Profile::Default,
         case_insensitive: false,
         normalization: pqvcs_cli_core::wc::portable::Normalization::None,
-        max_new_file_size: pqvcs_cli_core::repo::DEFAULT_MAX_NEW_FILE_SIZE,
-        git_provenance_trailers: pqvcs_cli_core::repo::DEFAULT_GIT_PROVENANCE_TRAILERS,
+        max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+        git_provenance_trailers: DEFAULT_GIT_PROVENANCE_TRAILERS,
         mergetool: None,
         pre_save_hook: None,
+        commit_msg_hook: None,
+        post_save_hook: None,
+        pre_push_hook: None,
         allow_tracked_pre_save_hook: false,
+        allow_tracked_hooks: false,
         git_pre_commit_hook: false,
         git_hooks: false,
         git_pre_push_hook: false,
+        hook_timeout_seconds: DEFAULT_HOOK_TIMEOUT_SECONDS,
         lock_timeout_ms: None,
     }
 }
@@ -63,9 +73,9 @@ fn configured_hook_scrubs_agent_env_and_sets_metadata() {
     #[cfg(not(windows))]
     {
         cfg.pre_save_hook = Some(
-            "printf 'key=%s\\nrun=%s\\ngit=%s\\nsigner=%s\\nroot=%s\\ncwd=%s\\n' \
+            "printf 'key=%s\\nrun=%s\\ngit=%s\\nsigner=%s\\nstage=%s\\nroot=%s\\ncwd=%s\\n' \
              \"${ORD_AGENT_KEY:-absent}\" \"${ORD_AGENT_RUN:-absent}\" \
-             \"${GIT_DIR:-absent}\" \"$ORD_SIGNER_KIND\" \"$ORD_REPO_ROOT\" \"$(pwd)\" \
+             \"${GIT_DIR:-absent}\" \"$ORD_SIGNER_KIND\" \"$ORD_HOOK_STAGE\" \"$ORD_REPO_ROOT\" \"$(pwd)\" \
              > env-report.txt"
                 .to_owned(),
         );
@@ -74,7 +84,7 @@ fn configured_hook_scrubs_agent_env_and_sets_metadata() {
     {
         cfg.pre_save_hook = Some(
             "(echo key=%ORD_AGENT_KEY%& echo run=%ORD_AGENT_RUN%& echo git=%GIT_DIR%& \
-             echo signer=%ORD_SIGNER_KIND%& echo root=%ORD_REPO_ROOT%& echo cwd=%CD%) > env-report.txt"
+             echo signer=%ORD_SIGNER_KIND%& echo stage=%ORD_HOOK_STAGE%& echo root=%ORD_REPO_ROOT%& echo cwd=%CD%) > env-report.txt"
                 .to_owned(),
         );
     }
@@ -85,6 +95,7 @@ fn configured_hook_scrubs_agent_env_and_sets_metadata() {
     assert!(!text.contains("0123456789abcdef0123456789abcdef"), "{text}");
     assert!(!text.contains("/tmp/wrong-git"), "{text}");
     assert!(text.contains("signer=agent"), "{text}");
+    assert!(text.contains("stage=pre-save"), "{text}");
     assert!(
         text.contains(&format!("root={}", root.display())),
         "missing repo root in {text}"
@@ -108,15 +119,166 @@ fn native_hook_is_skipped_unless_explicitly_allowed() {
 
     let mut cfg = sample_config();
     assert!(!cfg.allow_tracked_pre_save_hook);
+    assert!(!cfg.allow_tracked_hooks);
     run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap();
     assert!(
         !root.join("marker.txt").exists(),
-        "native hook must not execute when allow_tracked_pre_save_hook is false"
+        "native hook must not execute when allow_tracked_pre_save_hook and allow_tracked_hooks are false"
     );
 
     cfg.allow_tracked_pre_save_hook = true;
     run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap();
     assert!(root.join("marker.txt").is_file());
+    fs::remove_file(root.join("marker.txt")).unwrap();
+
+    // allow_tracked_hooks also enables pre-save when allow_tracked_pre_save_hook is false.
+    cfg.allow_tracked_pre_save_hook = false;
+    cfg.allow_tracked_hooks = true;
+    run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap();
+    assert!(root.join("marker.txt").is_file());
+}
+
+#[test]
+fn commit_msg_post_save_and_pre_push_stages_execute_and_respect_opt_in() {
+    let dir = TestDir::new("hook-all-stages");
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+
+    #[cfg(windows)]
+    let ext = ".cmd";
+    #[cfg(not(windows))]
+    let ext = "";
+
+    let commit_msg_path = root
+        .join(".ord")
+        .join("hooks")
+        .join(format!("commit-msg{ext}"));
+    let post_save_path = root
+        .join(".ord")
+        .join("hooks")
+        .join(format!("post-save{ext}"));
+    let pre_push_path = root
+        .join(".ord")
+        .join("hooks")
+        .join(format!("pre-push{ext}"));
+
+    write_hook(
+        &commit_msg_path,
+        "#!/bin/sh\nprintf '[NATIVE] %s\\n' \"$(cat \"$1\")\" > \"$1\"\n",
+        "@echo off\r\nset /p msg=<\"%ORD_COMMIT_MSG_FILE%\"\r\necho [NATIVE] %msg%> \"%ORD_COMMIT_MSG_FILE%\"\r\n",
+    );
+    write_hook(
+        &post_save_path,
+        "#!/bin/sh\necho \"$ORD_HOOK_STAGE\" > post-save.txt\n",
+        "@echo off\r\necho %ORD_HOOK_STAGE%> post-save.txt\r\n",
+    );
+    write_hook(
+        &pre_push_path,
+        "#!/bin/sh\necho \"$ORD_HOOK_STAGE\" > pre-push.txt\n",
+        "@echo off\r\necho %ORD_HOOK_STAGE%> pre-push.txt\r\n",
+    );
+
+    let mut cfg = sample_config();
+    // All tracked hooks skipped by default.
+    let unchanged = run_commit_msg(&root, &cfg, false, SignerKind::Device, "hello").unwrap();
+    assert_eq!(unchanged, "hello");
+    run_post_save(&root, &cfg, SignerKind::Device).unwrap();
+    run_pre_push(&root, &cfg, SignerKind::Device).unwrap();
+    assert!(!root.join("post-save.txt").exists());
+    assert!(!root.join("pre-push.txt").exists());
+
+    // Opting in via allow_tracked_hooks enables commit-msg, post-save, and pre-push.
+    cfg.allow_tracked_hooks = true;
+    #[cfg(not(windows))]
+    {
+        cfg.commit_msg_hook = Some("printf '%s [CFG]\\n' \"$(cat \"$1\")\" > \"$1\"".to_owned());
+        cfg.post_save_hook = Some("echo cfg-post >> post-save.txt".to_owned());
+        cfg.pre_push_hook = Some("echo cfg-push >> pre-push.txt".to_owned());
+    }
+    #[cfg(windows)]
+    {
+        cfg.post_save_hook = Some("echo cfg-post>> post-save.txt".to_owned());
+        cfg.pre_push_hook = Some("echo cfg-push>> pre-push.txt".to_owned());
+    }
+
+    let updated = run_commit_msg(&root, &cfg, false, SignerKind::Device, "hello").unwrap();
+    #[cfg(not(windows))]
+    assert_eq!(updated, "[NATIVE] hello [CFG]");
+    #[cfg(windows)]
+    assert!(updated.contains("[NATIVE]"), "{updated}");
+
+    run_post_save(&root, &cfg, SignerKind::Device).unwrap();
+    let post_text = fs::read_to_string(root.join("post-save.txt")).unwrap();
+    assert!(post_text.contains("post-save"), "{post_text}");
+    assert!(post_text.contains("cfg-post"), "{post_text}");
+
+    run_pre_push(&root, &cfg, SignerKind::Device).unwrap();
+    let push_text = fs::read_to_string(root.join("pre-push.txt")).unwrap();
+    assert!(push_text.contains("pre-push"), "{push_text}");
+    assert!(push_text.contains("cfg-push"), "{push_text}");
+}
+
+#[test]
+fn timed_out_hook_is_terminated_and_reports_stage_and_timeout() {
+    let dir = TestDir::new("hook-timeout");
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+
+    let mut cfg = sample_config();
+    cfg.hook_timeout_seconds = 1;
+    #[cfg(not(windows))]
+    {
+        cfg.pre_push_hook = Some("sleep 30".to_owned());
+    }
+    #[cfg(windows)]
+    {
+        cfg.pre_push_hook = Some("ping -n 30 127.0.0.1 >nul".to_owned());
+    }
+
+    let start = std::time::Instant::now();
+    let err = run_pre_push(&root, &cfg, SignerKind::Device).unwrap_err();
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "timed-out hook took too long to terminate: {elapsed:?}"
+    );
+    match &err {
+        CliError::HookFailed {
+            stage,
+            hook,
+            reason,
+        } => {
+            assert_eq!(stage, "pre-push");
+            assert_eq!(hook, "config pre_push_hook");
+            assert!(reason.contains("timed out after 1s"), "{reason}");
+        }
+        other => panic!("expected HookFailed, got {other:?}"),
+    }
+    let rendered = err.to_string();
+    assert!(rendered.contains("pre-push hook"), "{rendered}");
+    assert!(rendered.contains("timed out after 1s"), "{rendered}");
+}
+
+#[test]
+fn timeout_zero_disables_timeout_enforcement() {
+    let dir = TestDir::new("hook-timeout-disabled");
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+
+    let mut cfg = sample_config();
+    cfg.hook_timeout_seconds = 0;
+    assert_eq!(cfg.hook_timeout(), None);
+    #[cfg(not(windows))]
+    {
+        cfg.post_save_hook = Some("echo ok > done.txt".to_owned());
+    }
+    #[cfg(windows)]
+    {
+        cfg.post_save_hook = Some("echo ok> done.txt".to_owned());
+    }
+
+    run_post_save(&root, &cfg, SignerKind::Device).unwrap();
+    assert!(root.join("done.txt").is_file());
 }
 
 #[test]
@@ -131,7 +293,7 @@ fn non_regular_hook_files_are_refused() {
 
     let err = run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap_err();
     assert!(
-        matches!(err, CliError::HookFailed { .. }),
+        matches!(err, CliError::HookFailed { ref stage, .. } if stage == "pre-save"),
         "expected HookFailed for directory, got {err:?}"
     );
     fs::remove_dir(&hook_path).unwrap();
@@ -262,39 +424,38 @@ fn git_pre_commit_resolution_respects_core_hooks_path_and_default_fallback() {
         Some(custom_abs)
     );
 }
-
 #[test]
 fn shebang_parsing_supports_posix_shells_env_split_crlf_and_rejects_malformed() {
     assert_eq!(
-        parse_shebang("/bin/sh", "hook").unwrap(),
+        parse_shebang("/bin/sh", "pre-save", "hook").unwrap(),
         ShebangTarget::PosixShell {
             raw: "/bin/sh".to_owned(),
             args: vec![],
         }
     );
     assert_eq!(
-        parse_shebang("/usr/bin/sh -e", "hook").unwrap(),
+        parse_shebang("/usr/bin/sh -e", "pre-save", "hook").unwrap(),
         ShebangTarget::PosixShell {
             raw: "/usr/bin/sh".to_owned(),
             args: vec!["-e".to_owned()],
         }
     );
     assert_eq!(
-        parse_shebang("/bin/bash", "hook").unwrap(),
+        parse_shebang("/bin/bash", "pre-save", "hook").unwrap(),
         ShebangTarget::PosixShell {
             raw: "/bin/bash".to_owned(),
             args: vec![],
         }
     );
     assert_eq!(
-        parse_shebang("/usr/bin/bash", "hook").unwrap(),
+        parse_shebang("/usr/bin/bash", "pre-save", "hook").unwrap(),
         ShebangTarget::PosixShell {
             raw: "/usr/bin/bash".to_owned(),
             args: vec![],
         }
     );
     assert_eq!(
-        parse_shebang("/usr/bin/env python3", "hook").unwrap(),
+        parse_shebang("/usr/bin/env python3", "pre-save", "hook").unwrap(),
         ShebangTarget::Command {
             raw: "python3".to_owned(),
             program: "python3".to_owned(),
@@ -302,7 +463,7 @@ fn shebang_parsing_supports_posix_shells_env_split_crlf_and_rejects_malformed() 
         }
     );
     assert_eq!(
-        parse_shebang("/usr/bin/env node", "hook").unwrap(),
+        parse_shebang("/usr/bin/env node", "pre-save", "hook").unwrap(),
         ShebangTarget::Command {
             raw: "node".to_owned(),
             program: "node".to_owned(),
@@ -310,7 +471,7 @@ fn shebang_parsing_supports_posix_shells_env_split_crlf_and_rejects_malformed() 
         }
     );
     assert_eq!(
-        parse_shebang("/usr/bin/env pwsh", "hook").unwrap(),
+        parse_shebang("/usr/bin/env pwsh", "pre-save", "hook").unwrap(),
         ShebangTarget::Command {
             raw: "pwsh".to_owned(),
             program: "pwsh".to_owned(),
@@ -318,7 +479,7 @@ fn shebang_parsing_supports_posix_shells_env_split_crlf_and_rejects_malformed() 
         }
     );
     assert_eq!(
-        parse_shebang("/usr/bin/env -S python3 -u", "hook").unwrap(),
+        parse_shebang("/usr/bin/env -S python3 -u", "pre-save", "hook").unwrap(),
         ShebangTarget::Command {
             raw: "python3".to_owned(),
             program: "python3".to_owned(),
@@ -328,6 +489,7 @@ fn shebang_parsing_supports_posix_shells_env_split_crlf_and_rejects_malformed() 
     assert_eq!(
         parse_shebang(
             "/usr/bin/env -S node --no-warnings \"arg with spaces\"",
+            "pre-save",
             "hook"
         )
         .unwrap(),
@@ -338,7 +500,7 @@ fn shebang_parsing_supports_posix_shells_env_split_crlf_and_rejects_malformed() 
         }
     );
     assert_eq!(
-        parse_shebang("/usr/bin/python3", "hook").unwrap(),
+        parse_shebang("/usr/bin/python3", "pre-save", "hook").unwrap(),
         ShebangTarget::Command {
             raw: "/usr/bin/python3".to_owned(),
             program: "/usr/bin/python3".to_owned(),
@@ -357,7 +519,7 @@ fn shebang_parsing_supports_posix_shells_env_split_crlf_and_rejects_malformed() 
         "/usr/bin/env -i",
         "/usr/bin/",
     ] {
-        let err = parse_shebang(bad, "hook").unwrap_err();
+        let err = parse_shebang(bad, "pre-save", "hook").unwrap_err();
         assert!(
             matches!(err, CliError::HookFailed { .. }),
             "expected HookFailed for {bad:?}, got {err:?}"
@@ -369,20 +531,23 @@ fn shebang_parsing_supports_posix_shells_env_split_crlf_and_rejects_malformed() 
     let crlf_hook = dir.path().join("crlf-hook");
     fs::write(&crlf_hook, "#!/usr/bin/env python3\r\nprint('hi')\r\n").unwrap();
     assert_eq!(
-        read_shebang_line(&crlf_hook, "hook").unwrap(),
+        read_shebang_line(&crlf_hook, "pre-save", "hook").unwrap(),
         Some("/usr/bin/env python3".to_owned())
     );
 
     let no_shebang = dir.path().join("plain-hook");
     fs::write(&no_shebang, "echo hello\n").unwrap();
-    assert_eq!(read_shebang_line(&no_shebang, "hook").unwrap(), None);
+    assert_eq!(
+        read_shebang_line(&no_shebang, "pre-save", "hook").unwrap(),
+        None
+    );
 
     let overlong = dir.path().join("overlong-hook");
     let mut long_line = String::from("#!/usr/bin/env ");
     long_line.push_str(&"a".repeat(MAX_SHEBANG_BYTES + 16));
     long_line.push('\n');
     fs::write(&overlong, long_line).unwrap();
-    let err = read_shebang_line(&overlong, "hook").unwrap_err();
+    let err = read_shebang_line(&overlong, "pre-save", "hook").unwrap_err();
     assert!(matches!(err, CliError::HookFailed { .. }), "{err:?}");
 }
 
@@ -411,10 +576,11 @@ fn shebang_resolution_resolves_path_interpreters_and_errors_when_missing() {
     let fake_sh = bin.join("sh.exe");
 
     // 1. POSIX shell maps to find_sh().
-    let sh_target = parse_shebang("/bin/sh -e", "hook").unwrap();
-    let sh_cmd =
-        resolve_shebang_command_with(&sh_target, &hook_path, "hook", || Some(fake_sh.clone()))
-            .unwrap();
+    let sh_target = parse_shebang("/bin/sh -e", "pre-save", "hook").unwrap();
+    let sh_cmd = resolve_shebang_command_with(&sh_target, &hook_path, "pre-save", "hook", || {
+        Some(fake_sh.clone())
+    })
+    .unwrap();
     assert_eq!(sh_cmd.get_program(), fake_sh.as_os_str());
     assert_eq!(
         sh_cmd.get_args().collect::<Vec<_>>(),
@@ -422,12 +588,14 @@ fn shebang_resolution_resolves_path_interpreters_and_errors_when_missing() {
     );
 
     // Missing POSIX shell returns descriptive HookFailed.
-    let err = resolve_shebang_command_with(&sh_target, &hook_path, "hook", || None).unwrap_err();
+    let err = resolve_shebang_command_with(&sh_target, &hook_path, "pre-save", "hook", || None)
+        .unwrap_err();
     assert!(matches!(err, CliError::HookFailed { .. }), "{err:?}");
 
     // 2. `#!/usr/bin/env -S ord-test-python3 -u` resolves via PATH and preserves `-u`.
-    let env_py = parse_shebang("/usr/bin/env -S ord-test-python3 -u", "hook").unwrap();
-    let py_cmd = resolve_shebang_command_with(&env_py, &hook_path, "hook", || None).unwrap();
+    let env_py = parse_shebang("/usr/bin/env -S ord-test-python3 -u", "pre-save", "hook").unwrap();
+    let py_cmd =
+        resolve_shebang_command_with(&env_py, &hook_path, "pre-save", "hook", || None).unwrap();
     assert!(
         py_cmd
             .get_program()
@@ -443,8 +611,9 @@ fn shebang_resolution_resolves_path_interpreters_and_errors_when_missing() {
     );
 
     // 3. `#!/usr/bin/env ord-test-node` resolves via PATH.
-    let env_node = parse_shebang("/usr/bin/env ord-test-node", "hook").unwrap();
-    let node_cmd = resolve_shebang_command_with(&env_node, &hook_path, "hook", || None).unwrap();
+    let env_node = parse_shebang("/usr/bin/env ord-test-node", "pre-save", "hook").unwrap();
+    let node_cmd =
+        resolve_shebang_command_with(&env_node, &hook_path, "pre-save", "hook", || None).unwrap();
     assert!(
         node_cmd
             .get_program()
@@ -460,8 +629,9 @@ fn shebang_resolution_resolves_path_interpreters_and_errors_when_missing() {
     );
 
     // 4. POSIX absolute path `/usr/bin/ord-test-python3` falls back to basename on PATH.
-    let abs_py = parse_shebang("/usr/bin/ord-test-python3", "hook").unwrap();
-    let abs_cmd = resolve_shebang_command_with(&abs_py, &hook_path, "hook", || None).unwrap();
+    let abs_py = parse_shebang("/usr/bin/ord-test-python3", "pre-save", "hook").unwrap();
+    let abs_cmd =
+        resolve_shebang_command_with(&abs_py, &hook_path, "pre-save", "hook", || None).unwrap();
     assert!(
         abs_cmd
             .get_program()
@@ -473,15 +643,23 @@ fn shebang_resolution_resolves_path_interpreters_and_errors_when_missing() {
     );
 
     // 5. Missing interpreter returns descriptive HookFailed.
-    let missing = parse_shebang("/usr/bin/env definitely-missing-interp-xyz", "hook").unwrap();
-    let err = resolve_shebang_command_with(&missing, &hook_path, "hook", || None).unwrap_err();
+    let missing = parse_shebang(
+        "/usr/bin/env definitely-missing-interp-xyz",
+        "pre-save",
+        "hook",
+    )
+    .unwrap();
+    let err = resolve_shebang_command_with(&missing, &hook_path, "pre-save", "hook", || None)
+        .unwrap_err();
     assert!(
         matches!(err, CliError::HookFailed { ref reason, .. } if reason.contains("definitely-missing-interp-xyz")),
         "expected descriptive HookFailed, got {err:?}"
     );
 
-    let missing_abs = parse_shebang("/usr/bin/definitely-missing-interp-xyz", "hook").unwrap();
-    let err = resolve_shebang_command_with(&missing_abs, &hook_path, "hook", || None).unwrap_err();
+    let missing_abs =
+        parse_shebang("/usr/bin/definitely-missing-interp-xyz", "pre-save", "hook").unwrap();
+    let err = resolve_shebang_command_with(&missing_abs, &hook_path, "pre-save", "hook", || None)
+        .unwrap_err();
     assert!(
         matches!(err, CliError::HookFailed { ref reason, .. } if reason.contains("definitely-missing-interp-xyz")),
         "expected descriptive HookFailed, got {err:?}"
@@ -506,7 +684,8 @@ fn verify_no_symlink_components_walks_nested_intermediate_directories() {
     // parent (`sub`) and real file (`pre-commit`), but an intermediate symlink (`link`).
     symlink(&external, root.join("link")).unwrap();
     let hook_path = root.join("link").join("sub").join("pre-commit");
-    let err = verify_no_symlink_components(&root, &hook_path, "git pre-commit").unwrap_err();
+    let err =
+        verify_no_symlink_components(&root, &hook_path, "pre-save", "git pre-commit").unwrap_err();
     assert!(
         matches!(err, CliError::HookFailed { ref reason, .. } if reason.contains("refusing symlink")),
         "expected symlink refusal for intermediate dir, got {err:?}"
@@ -516,6 +695,8 @@ fn verify_no_symlink_components_walks_nested_intermediate_directories() {
 #[cfg(windows)]
 #[test]
 fn verify_no_symlink_components_walks_intermediate_dirs_across_windows_prefix_and_drive_case() {
+    use std::process::Command;
+
     let dir = TestDir::new("hook-win-prefix-junction");
     let root = dir.path().join("repo");
     let external = dir.path().join("external");
@@ -547,8 +728,13 @@ fn verify_no_symlink_components_walks_intermediate_dirs_across_windows_prefix_an
         .join("link")
         .join("sub")
         .join("pre-commit.cmd");
-    let err = verify_no_symlink_components(&canon_root, &hook_non_verbatim, "git pre-commit")
-        .unwrap_err();
+    let err = verify_no_symlink_components(
+        &canon_root,
+        &hook_non_verbatim,
+        "pre-save",
+        "git pre-commit",
+    )
+    .unwrap_err();
     assert!(
         matches!(err, CliError::HookFailed { ref reason, .. } if reason.contains("refusing symlink")),
         "expected symlink refusal across verbatim mismatch, got {err:?}"
@@ -568,9 +754,13 @@ fn verify_no_symlink_components_walks_intermediate_dirs_across_windows_prefix_an
         .join("link")
         .join("sub")
         .join("pre-commit.cmd");
-    let err =
-        verify_no_symlink_components(&non_verbatim_root, &hook_flipped_drive, "git pre-commit")
-            .unwrap_err();
+    let err = verify_no_symlink_components(
+        &non_verbatim_root,
+        &hook_flipped_drive,
+        "pre-save",
+        "git pre-commit",
+    )
+    .unwrap_err();
     assert!(
         matches!(err, CliError::HookFailed { ref reason, .. } if reason.contains("refusing symlink")),
         "expected symlink refusal across drive-letter casing mismatch, got {err:?}"

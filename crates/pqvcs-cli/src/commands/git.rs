@@ -432,15 +432,31 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     for spec in &push_specs {
         git_args.push(OsStr::new(spec.as_str()));
     }
+    let signer_kind = if signer.is_agent() {
+        crate::hooks::SignerKind::Agent
+    } else {
+        crate::hooks::SignerKind::Device
+    };
+    let repo_root = repo.root().to_path_buf();
+    let repo_config = repo.config().clone();
     let run_push_hooks = push_hooks_enabled && !args.no_verify;
     if run_push_hooks {
-        crate::hooks::validate_git_hook(repo.root(), "pre-push")?;
+        crate::hooks::validate_git_hook(&repo_root, "pre-push")?;
     }
-    // Release the repository write lock during remote network I/O so concurrent
-    // `ord` commands do not block until `LOCK_WAIT`.
+    // Release the repository write lock before running `pre-push` hooks and
+    // remote network I/O so concurrent `ord` commands do not block until
+    // `LOCK_WAIT`.
     drop(signer);
     drop(idx);
     drop(repo);
+    if !args.no_verify {
+        crate::hooks::run_pre_push(&repo_root, &repo_config, signer_kind)?;
+        if !push_hooks_enabled && crate::hooks::has_git_hook(&repo_root, "pre-push") {
+            eprintln!(
+                "ord: warning: skipping Git pre-push hook (run `ord config set git_pre_push_hook true` to enable)"
+            );
+        }
+    }
     if run_push_hooks {
         git.run_interactive_with_hooks(&git_args)?;
     } else {
