@@ -584,6 +584,7 @@ def _validate_graph_proofs(root: Path, manifest: dict) -> None:
             "pqvcs-cli-mutate/default",
             "pqvcs-kernel/default",
             "pqvcs-keystore/default",
+            "pqvcs-proof-verifier/default",
         ],
         "pqvcs-cli default feature declaration",
     )

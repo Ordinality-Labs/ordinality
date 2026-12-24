@@ -188,7 +188,10 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
             let primary_git = colocate::resolve_git_dirs(repo.root())?;
             if ws_root.join(".git").exists() {
                 let ws_git = colocate::resolve_git_dirs(&ws_root)?;
-                if !ws_git.is_linked_worktree || ws_git.common_dir != primary_git.common_dir {
+                let primary_common =
+                    fs::canonicalize(&primary_git.common_dir).unwrap_or(primary_git.common_dir);
+                let ws_common = fs::canonicalize(&ws_git.common_dir).unwrap_or(ws_git.common_dir);
+                if !ws_git.is_linked_worktree || ws_common != primary_common {
                     return Err(CliError::Workspace(format!(
                         "target '{}' has a .git entry that is not a linked Git worktree of this repository",
                         ws_root.display()

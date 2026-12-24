@@ -139,7 +139,7 @@
     "crates/pqvcs-server-qualification/src/public_release_gate.rs": 1740,
     "crates/pqvcs-server-qualification/src/storage_performance.rs": 1950,
     "crates/pqvcs-wire-proofs/src/change_proof.rs": 4536,
-    "crates/pqvcs-wire-proofs/src/change_proof_verify.rs": 1188,
+    "crates/pqvcs-wire-proofs/src/change_proof_verify.rs": 1066,
     "crates/pqvcs-wire-proofs/src/offline_bundle.rs": 1522,
     "crates/pqvcs-wire-proofs/src/protected_proof.rs": 2111,
     "crates/pqvcs-wire-proofs/src/witness_intake_reconciliation.rs": 1673,

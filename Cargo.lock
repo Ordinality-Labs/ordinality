@@ -785,6 +785,7 @@ dependencies = [
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
+ "pqvcs-proof-verifier",
  "pqvcs-wire",
  "pqvcs-wire-proofs",
  "proptest",
@@ -924,6 +925,7 @@ dependencies = [
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
+ "pqvcs-proof-verifier",
  "pqvcs-wire",
  "pqvcs-wire-proofs",
 ]
@@ -1031,6 +1033,7 @@ dependencies = [
  "pqvcs-hosted-net",
  "pqvcs-hosted-store",
  "pqvcs-kernel",
+ "pqvcs-proof-verifier",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-server-hosted",
@@ -1132,6 +1135,15 @@ name = "pqvcs-nextest-adapter-common"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "pqvcs-proof-verifier"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-dev-feature-unify",
+ "pqvcs-kernel",
+ "pqvcs-wire-proofs",
 ]
 
 [[package]]
