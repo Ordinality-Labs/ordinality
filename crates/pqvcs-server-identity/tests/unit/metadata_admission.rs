@@ -146,7 +146,21 @@ fn path_rules_reject_each_bad_name() {
         b"a\\b",
         b"a\0b",
         b"trail.",
+        b"trail ",
+        b"dir/space /file",
+        ".g\u{131}t".as_bytes(),
+        b"GIT~1",
+        b"ORD~1",
+        ".g\u{200c}it".as_bytes(),
+        ".o\u{feff}rd".as_bytes(),
+        ".g\u{200c}\u{131}t".as_bytes(),
+        b".g\x01it",
         b"nul.txt",
+        b"COM0",
+        b"LPT0",
+        "COM\u{b9}".as_bytes(),
+        "LPT\u{b2}".as_bytes(),
+        "COM\u{b3}".as_bytes(),
         b"Com9",
         b"lpt1.log",
     ] {
@@ -162,7 +176,7 @@ fn path_rules_reject_each_bad_name() {
     assert_eq!(admit(&edge, &pre()), Ok(()));
     let mut com0 = good();
     com0.changes = vec![PathChange::Add(b"com0".to_vec())];
-    assert_eq!(admit(&com0, &pre()), Ok(()));
+    assert_eq!(refuse(&com0).reason, Reason::Path);
 }
 
 #[test]
