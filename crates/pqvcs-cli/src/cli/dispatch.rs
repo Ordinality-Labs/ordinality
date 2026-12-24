@@ -29,6 +29,8 @@ use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
     TrustPublisherArgs, UnenrollArgs,
 };
+#[cfg(feature = "hosted-client")]
+use crate::commands::hosted::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use crate::commands::init::InitArgs;
 use crate::commands::key::{
     KeyCommand, KeyExportArgs, KeyLabelArgs, KeyListArgs, KeyTrustArgs, KeyUntrustArgs,
@@ -43,10 +45,11 @@ use crate::commands::proof_verify::ProofVerifyArgs;
 use crate::commands::provenance::ProvenanceArgs;
 use crate::commands::rebase::RebaseArgs;
 use crate::commands::redo::RedoArgs;
-use crate::commands::rehearse::{InventoryArgs, PairsArgs, RehearseCommand};
+use crate::commands::rehearse::{InventoryArgs, PairsArgs, PrArgs, RehearseCommand};
 use crate::commands::resolve::ResolveArgs;
 use crate::commands::restore::RestoreArgs;
 use crate::commands::save::SaveArgs;
+use crate::commands::show::ShowArgs;
 use crate::commands::status::StatusArgs;
 use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::undo::UndoArgs;
@@ -59,6 +62,7 @@ pub(super) enum TopCommand {
     Init,
     Status,
     Diff,
+    Show,
     Save,
     Rebase,
     Merge,
@@ -94,6 +98,7 @@ impl TopCommand {
             "init" => Some(Self::Init),
             "status" => Some(Self::Status),
             "diff" => Some(Self::Diff),
+            "show" => Some(Self::Show),
             "save" => Some(Self::Save),
             "rebase" => Some(Self::Rebase),
             "merge" => Some(Self::Merge),
@@ -130,6 +135,7 @@ impl TopCommand {
             Self::Init => "init",
             Self::Status => "status",
             Self::Diff => "diff",
+            Self::Show => "show",
             Self::Save => "save",
             Self::Rebase => "rebase",
             Self::Merge => "merge",
@@ -185,6 +191,9 @@ impl TopCommand {
                 .long_about(None),
             Self::Diff => cmd
                 .about("Show line-level changes in the working copy or between revisions")
+                .long_about(None),
+            Self::Show => cmd
+                .about("Show revision metadata, signer provenance, and diff output")
                 .long_about(None),
             Self::Save => cmd
                 .about("Describe the current change and start a new one")
@@ -292,6 +301,12 @@ pub(super) enum NestedChild {
     HostedPolicyImport,
     HostedDisableSync,
     HostedEnableSync,
+    #[cfg(feature = "hosted-client")]
+    HostedPolicyPull,
+    #[cfg(feature = "hosted-client")]
+    HostedProofPush,
+    #[cfg(feature = "hosted-client")]
+    HostedSyncStatus,
     GitColocate,
     GitSync,
     GitFetch,
@@ -311,6 +326,7 @@ pub(super) enum NestedChild {
     KeyUntrust,
     RehearseInventory,
     RehearsePairs,
+    RehearsePr,
 }
 
 impl NestedChild {
@@ -337,6 +353,12 @@ impl NestedChild {
             (TopCommand::Hosted, "policy-import") => Some(Self::HostedPolicyImport),
             (TopCommand::Hosted, "disable-sync") => Some(Self::HostedDisableSync),
             (TopCommand::Hosted, "enable-sync") => Some(Self::HostedEnableSync),
+            #[cfg(feature = "hosted-client")]
+            (TopCommand::Hosted, "policy-pull") => Some(Self::HostedPolicyPull),
+            #[cfg(feature = "hosted-client")]
+            (TopCommand::Hosted, "proof-push") => Some(Self::HostedProofPush),
+            #[cfg(feature = "hosted-client")]
+            (TopCommand::Hosted, "sync-status") => Some(Self::HostedSyncStatus),
             (TopCommand::Git, "colocate") => Some(Self::GitColocate),
             (TopCommand::Git, "sync") => Some(Self::GitSync),
             (TopCommand::Git, "fetch") => Some(Self::GitFetch),
@@ -356,6 +378,7 @@ impl NestedChild {
             (TopCommand::Key, "untrust") => Some(Self::KeyUntrust),
             (TopCommand::Rehearse, "inventory") => Some(Self::RehearseInventory),
             (TopCommand::Rehearse, "pairs") => Some(Self::RehearsePairs),
+            (TopCommand::Rehearse, "pr") => Some(Self::RehearsePr),
             _ => None,
         }
     }
@@ -387,6 +410,12 @@ impl NestedChild {
             }
             Self::HostedDisableSync => ClapCommand::new("disable-sync"),
             Self::HostedEnableSync => ClapCommand::new("enable-sync"),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedPolicyPull => PolicyPullArgs::augment_args(ClapCommand::new("policy-pull")),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedProofPush => ProofPushArgs::augment_args(ClapCommand::new("proof-push")),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedSyncStatus => SyncStatusArgs::augment_args(ClapCommand::new("sync-status")),
             Self::GitColocate => ClapCommand::new("colocate"),
             Self::GitSync => ClapCommand::new("sync"),
             Self::GitFetch => FetchArgs::augment_args(ClapCommand::new("fetch")),
@@ -406,6 +435,7 @@ impl NestedChild {
             Self::KeyUntrust => KeyUntrustArgs::augment_args(ClapCommand::new("untrust")),
             Self::RehearseInventory => InventoryArgs::augment_args(ClapCommand::new("inventory")),
             Self::RehearsePairs => PairsArgs::augment_args(ClapCommand::new("pairs")),
+            Self::RehearsePr => PrArgs::augment_args(ClapCommand::new("pr")),
         }
     }
 
@@ -464,6 +494,18 @@ impl NestedChild {
             ))),
             Self::HostedDisableSync => Command::Hosted(Box::new(HostedCommand::DisableSync)),
             Self::HostedEnableSync => Command::Hosted(Box::new(HostedCommand::EnableSync)),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedPolicyPull => Command::Hosted(Box::new(HostedCommand::PolicyPull(
+                PolicyPullArgs::from_arg_matches(matches)?,
+            ))),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedProofPush => Command::Hosted(Box::new(HostedCommand::ProofPush(
+                ProofPushArgs::from_arg_matches(matches)?,
+            ))),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedSyncStatus => Command::Hosted(Box::new(HostedCommand::SyncStatus(
+                SyncStatusArgs::from_arg_matches(matches)?,
+            ))),
             Self::GitColocate => Command::Git(GitCommand::Colocate),
             Self::GitSync => Command::Git(GitCommand::Sync),
             Self::GitFetch => {
@@ -513,6 +555,9 @@ impl NestedChild {
             Self::RehearsePairs => Command::Rehearse(RehearseCommand::Pairs(
                 PairsArgs::from_arg_matches(matches)?,
             )),
+            Self::RehearsePr => {
+                Command::Rehearse(RehearseCommand::Pr(PrArgs::from_arg_matches(matches)?))
+            }
         })
     }
 }
@@ -617,6 +662,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Init => InitArgs::augment_args(base),
             TopCommand::Status => StatusArgs::augment_args(base),
             TopCommand::Diff => DiffArgs::augment_args(base),
+            TopCommand::Show => ShowArgs::augment_args(base),
             TopCommand::Save => SaveArgs::augment_args(base),
             TopCommand::Rebase => RebaseArgs::augment_args(base),
             TopCommand::Merge => MergeArgs::augment_args(base),
@@ -695,6 +741,7 @@ fn extract_top_command(
         TopCommand::Init => Command::Init(InitArgs::from_arg_matches(sub_matches)?),
         TopCommand::Status => Command::Status(StatusArgs::from_arg_matches(sub_matches)?),
         TopCommand::Diff => Command::Diff(DiffArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Show => Command::Show(ShowArgs::from_arg_matches(sub_matches)?),
         TopCommand::Save => Command::Save(SaveArgs::from_arg_matches(sub_matches)?),
         TopCommand::Rebase => Command::Rebase(RebaseArgs::from_arg_matches(sub_matches)?),
         TopCommand::Merge => Command::Merge(MergeArgs::from_arg_matches(sub_matches)?),
