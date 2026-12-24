@@ -61,12 +61,6 @@ fn fake_hash(alg: HashAlg, bytes: &[u8]) -> Option<Vec<u8>> {
 fn hash(bytes: &[u8]) -> Vec<u8> {
     fake_hash(HashAlg::Sha384, bytes).expect("hash")
 }
-fn typed(digest: Vec<u8>) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest,
-    }
-}
 fn capsule_id(id: &TypedId) -> Id {
     (id.alg.name().to_vec(), id.digest.clone())
 }
@@ -243,7 +237,7 @@ fn bootstrap_item(genesis: &[u8]) -> Vec<u8> {
 fn pin(genesis: &[u8]) -> PinFile {
     PinFile {
         domain: DOMAIN,
-        genesis: typed(hash(genesis)),
+        genesis: TypedId::sha384(hash(genesis)),
         root_profile: b"pqvcs-profile-strict-v1".to_vec(),
         root_alg: b"HSS-LMS-SHA256-H15-W4".to_vec(),
         root_public: vec![0x60; 60],
@@ -279,9 +273,9 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let key = Key::new();
-    let artifact = typed(hash(b"artifact-content"));
+    let artifact = TypedId::sha384(hash(b"artifact-content"));
     let payload = statement(&key, &artifact);
-    let subject_id = typed(hash(&payload));
+    let subject_id = TypedId::sha384(hash(&payload));
     let destination = ArtifactDestination {
         ctx: Ctx {
             domain: DOMAIN,
