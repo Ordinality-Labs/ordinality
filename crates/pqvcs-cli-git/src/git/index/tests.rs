@@ -35,7 +35,7 @@ impl Scratch {
             .unwrap()
             .as_nanos();
         let root = pqvcs_cli_core::test_tmp::temp_root()
-            .join(format!("sor-index-{name}-{}-{stamp}", std::process::id()));
+            .join(format!("ord-index-{name}-{}-{stamp}", std::process::id()));
         let home = root.join("home");
         let work = root.join("work");
         fs::create_dir_all(&home).unwrap();
@@ -62,9 +62,9 @@ fn isolate(command: &mut Command, scratch: &Scratch) {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("LC_ALL", "C")
-        .env("GIT_AUTHOR_NAME", "Sor Test Author")
+        .env("GIT_AUTHOR_NAME", "Ord Test Author")
         .env("GIT_AUTHOR_EMAIL", "author@ord.invalid")
-        .env("GIT_COMMITTER_NAME", "Sor Test Committer")
+        .env("GIT_COMMITTER_NAME", "Ord Test Committer")
         .env("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
     for variable in [
         "GIT_DIR",

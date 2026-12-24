@@ -845,17 +845,17 @@ fn resumed_checkout_flushes_directories_of_already_visible_writes_and_removals()
     assert!(!marker_path(&f.repo).exists());
 
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
-    let sor_flushes: Vec<usize> = flushed
+    let ord_flushes: Vec<usize> = flushed
         .iter()
         .enumerate()
         .filter_map(|(idx, dir)| (dir == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        sor_flushes.len() >= 3,
+        ord_flushes.len() >= 3,
         "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
     );
-    let marker_flush = sor_flushes[0];
-    let state_flush = sor_flushes[sor_flushes.len() - 2];
+    let marker_flush = ord_flushes[0];
+    let state_flush = ord_flushes[ord_flushes.len() - 2];
     for expected in [
         root(&f),
         root(&f).join("keep_dir"),
@@ -915,16 +915,16 @@ fn resumed_checkout_succeeds_beneath_unchanged_search_only_ancestor() {
     assert!(!marker_path(&f.repo).exists());
 
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
-    let sor_flushes: Vec<usize> = flushed
+    let ord_flushes: Vec<usize> = flushed
         .iter()
         .enumerate()
         .filter_map(|(idx, dir)| (dir == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        sor_flushes.len() >= 3,
+        ord_flushes.len() >= 3,
         "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
     );
-    let state_flush = sor_flushes[sor_flushes.len() - 2];
+    let state_flush = ord_flushes[ord_flushes.len() - 2];
     let docs_flush = flushed.iter().position(|dir| dir == &docs);
     assert!(
         docs_flush.is_some_and(|position| position < state_flush),
@@ -989,16 +989,16 @@ fn resumed_checkout_fails_closed_when_changed_parent_is_unreadable() {
     assert!(report.written.is_empty());
     assert!(!marker_path(&f.repo).exists());
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
-    let sor_flushes: Vec<usize> = flushed
+    let ord_flushes: Vec<usize> = flushed
         .iter()
         .enumerate()
         .filter_map(|(idx, dir)| (dir == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        sor_flushes.len() >= 3,
+        ord_flushes.len() >= 3,
         "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
     );
-    let state_flush = sor_flushes[sor_flushes.len() - 2];
+    let state_flush = ord_flushes[ord_flushes.len() - 2];
     for expected in [private.clone(), private.join("sub")] {
         let position = flushed.iter().position(|dir| *dir == expected);
         assert!(
@@ -1052,16 +1052,16 @@ fn resumed_checkout_flushes_parent_of_directory_recreated_after_plan() {
     assert!(!marker_path(&f.repo).exists());
 
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
-    let sor_flushes: Vec<usize> = flushed
+    let ord_flushes: Vec<usize> = flushed
         .iter()
         .enumerate()
         .filter_map(|(idx, d)| (d == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        sor_flushes.len() >= 3,
+        ord_flushes.len() >= 3,
         "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
     );
-    let state_flush = sor_flushes[sor_flushes.len() - 2];
+    let state_flush = ord_flushes[ord_flushes.len() - 2];
     for expected in [root(&f), dir, sub] {
         let position = flushed.iter().position(|d| *d == expected);
         assert!(
@@ -1839,16 +1839,16 @@ fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_
         assert_eq!(read(&f, p).unwrap(), format!("v2-{p}").as_bytes());
     }
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
-    let sor_flushes: Vec<usize> = flushed
+    let ord_flushes: Vec<usize> = flushed
         .iter()
         .enumerate()
         .filter_map(|(idx, d)| (d == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        sor_flushes.len() >= 3,
+        ord_flushes.len() >= 3,
         "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
     );
-    let state_flush = sor_flushes[sor_flushes.len() - 2];
+    let state_flush = ord_flushes[ord_flushes.len() - 2];
     for expected in [
         root(&f).join("d1"),
         root(&f).join("d2"),
@@ -2162,16 +2162,16 @@ fn checkout_flushes_changed_working_tree_directories_before_committing() {
     checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
 
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
-    let sor_flushes: Vec<usize> = flushed
+    let ord_flushes: Vec<usize> = flushed
         .iter()
         .enumerate()
         .filter_map(|(idx, dir)| (dir == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        sor_flushes.len() >= 2,
+        ord_flushes.len() >= 2,
         "WC_State and marker removal must flush .ord: {flushed:?}"
     );
-    let state_flush = sor_flushes[sor_flushes.len() - 2];
+    let state_flush = ord_flushes[ord_flushes.len() - 2];
     for expected in [root(&f), root(&f).join("dir"), root(&f).join("new")] {
         let position = flushed.iter().position(|dir| *dir == expected);
         assert!(
