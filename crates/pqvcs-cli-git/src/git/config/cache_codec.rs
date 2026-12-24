@@ -11,7 +11,7 @@ use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::{
-    io_err, is_filter_command_key, path_from_bytes, AutoCrlf, Cache, CandidateFile, Eol, FileKey,
+    is_filter_command_key, path_from_bytes, AutoCrlf, Cache, CandidateFile, Eol, FileKey,
     GitConfig, RefStorage, MAX_GIT_CONFIG_BYTES,
 };
 
@@ -25,12 +25,12 @@ pub(super) fn read_cache(path: &Path) -> Option<Cache> {
 /// Writes the cache deterministically as `key = value` lines.
 pub(super) fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+        fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
     }
-    let mut file = File::create(path).map_err(|e| io_err(path, e))?;
+    let mut file = File::create(path).map_err(|e| CliError::io(path, e))?;
     file.write_all(render_cache(cache).as_bytes())
         .and_then(|()| file.sync_all())
-        .map_err(|e| io_err(path, e))
+        .map_err(|e| CliError::io(path, e))
 }
 
 /// Renders the cache. Arbitrary bytes use `display::escape_ascii`, so the text

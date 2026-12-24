@@ -18,26 +18,30 @@ use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{check_entry_name, Change, EntryKind, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::regular_file::{
-    open_read_only, read_bounded, read_bounded_following_symlinks, BoundedFile,
-};
+use pqvcs_kernel::regular_file::open_read_only;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::wc::file_kind;
-use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
+use crate::wc::ignore::{ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
-use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState};
+use crate::wc::state::{
+    fingerprint_of_metadata, mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState,
+};
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
+use pqvcs_cli_core::wc::GitWcRules;
 
 mod helpers;
+mod verify;
+#[cfg(any(test, debug_assertions))]
+pub use helpers::{file_open_count, reset_file_open_count};
 use helpers::{has_nested_repository, list_dir, nested_repository};
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
+pub use verify::verify_wc_matches_state;
 
 /// Reads the working copy and records a snapshot Operation if it changed
 /// (design.md, "CLI: snapshot"). Returns the Op_ID, or `None` when nothing
@@ -317,7 +321,7 @@ pub fn scan_revision_with_store_and_rules(
         old: &old,
         old_state: &old_state,
         started,
-        rules: IgnoreRules::new(),
+        rules: IgnoreRules::with_ignore_case(git_rules.ignore_case),
         symlinks_as_files: git_rules.symlinks_as_files,
         folding,
         skip_paths,
@@ -477,14 +481,18 @@ impl<'a> Scan<'a> {
                 if *old_rec == new_rec {
                     self.upserts.remove(path);
                     if !self.gains_freshness
-                        && !self
-                            .old_state
-                            .is_fresh(old_rec, old_rec.size, old_rec.mtime_ns)
+                        && !self.old_state.is_fresh(
+                            old_rec,
+                            old_rec.size,
+                            old_rec.mtime_ns,
+                            old_rec.fingerprint,
+                        )
                         && WcState::is_fresh_at(
                             self.started,
                             old_rec,
                             old_rec.size,
                             old_rec.mtime_ns,
+                            old_rec.fingerprint,
                         )
                     {
                         self.gains_freshness = true;
@@ -554,54 +562,17 @@ impl<'a> Scan<'a> {
         ord_dir: &Path,
         pre_resolved: Option<&[(ExcludeSource, PathBuf)]>,
     ) -> bool {
-        let fallback;
-        let files: &[(ExcludeSource, PathBuf)] = match pre_resolved {
-            Some(files) => files,
-            None => match git_excludes(root, ord_dir) {
-                Some(files) => {
-                    fallback = files;
-                    &fallback
-                }
-                None => return true,
-            },
-        };
-        for (source, path) in files {
-            let read = match source {
-                ExcludeSource::InfoExclude => read_bounded(path, MAX_EXCLUDE_FILE_BYTES),
-                ExcludeSource::ExcludesFile => {
-                    read_bounded_following_symlinks(path, MAX_EXCLUDE_FILE_BYTES)
-                }
-            };
-            match read {
-                Ok(BoundedFile::Bytes(contents)) => self.rules.add_exclude_file(*source, &contents),
-                Ok(BoundedFile::NotFound) => {}
-                Ok(BoundedFile::NotRegular) => {
-                    self.kept.push(Vec::new());
-                    self.warn(Warning::Unreadable {
-                        path: shown_path(root, path, self.folding.case),
-                        error: "expected a regular file".to_string(),
-                    });
-                    return false;
-                }
-                Ok(BoundedFile::TooLarge) => {
-                    self.kept.push(Vec::new());
-                    self.warn(Warning::Unreadable {
-                        path: shown_path(root, path, self.folding.case),
-                        error: format!("exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"),
-                    });
-                    return false;
-                }
-                Err(e) => {
-                    self.kept.push(Vec::new());
-                    self.warn(Warning::Unreadable {
-                        path: shown_path(root, path, self.folding.case),
-                        error: e.to_string(),
-                    });
-                    return false;
-                }
+        match helpers::load_git_excludes(root, ord_dir, pre_resolved, &mut self.rules) {
+            Ok(()) => true,
+            Err((path, error)) => {
+                self.kept.push(Vec::new());
+                self.warn(Warning::Unreadable {
+                    path: shown_path(root, &path, self.folding.case),
+                    error,
+                });
+                false
             }
         }
-        true
     }
 
     /// Steps 1 to 3 for the directory `abs`, at `rel` (`b""` for the root).
@@ -836,10 +807,11 @@ impl<'a> Scan<'a> {
         old_rec: Option<&WcRecord>,
     ) -> Result<(), CliError> {
         let mtime = mtime_ns(meta);
+        let fp = fingerprint_of_metadata(meta);
         if let Some(rec) = old_rec {
             if let PathState::Normal(entry) = &rec.state {
                 if entry.kind == EntryKind::Symlink
-                    && self.old_state.is_fresh(rec, meta.len(), mtime)
+                    && self.old_state.is_fresh(rec, meta.len(), mtime, fp)
                 {
                     let entry = entry.clone();
                     self.record(
@@ -906,107 +878,6 @@ impl<'a> Scan<'a> {
         self.new.insert(path, entry);
     }
 
-    fn apply_file_outcome(&mut self, outcome: FileOutcome<'a>, id: ObjectId) {
-        let FileOutcome {
-            path,
-            size,
-            mtime,
-            fingerprint: fp,
-            kind,
-            git_link_target,
-            old_state: state,
-        } = outcome;
-        // On Windows, or when Git checks symlinks out as plain files, a file
-        // holding exactly the symlink target is still that symlink
-        // (Requirement 11.1).
-        if git_link_target.as_ref() == Some(&id) {
-            let entry = Entry {
-                kind: EntryKind::Symlink,
-                target: id,
-            };
-            // Unlike a symlink Checkout itself had to write as a file, this
-            // is only Git's placeholder while the platform rule applies. A
-            // normal record makes a later ordinary file read as a file again
-            // when `core.symlinks` is enabled.
-            self.record(
-                path,
-                PathState::Normal(entry.clone()),
-                entry,
-                size,
-                mtime,
-                None,
-            );
-            return;
-        }
-        match state {
-            // Unchanged since Checkout couldn't replace it: keep what it wanted
-            // (Requirement 8.12).
-            Some(PathState::Pending {
-                wanted,
-                disk,
-                reason,
-            }) if *disk == id => {
-                let carried = PathState::Pending {
-                    wanted: wanted.clone(),
-                    disk: disk.clone(),
-                    reason: reason.clone(),
-                };
-                self.record_state_only(
-                    &path,
-                    WcRecord {
-                        state: carried,
-                        size,
-                        mtime_ns: mtime,
-                        fingerprint: fp,
-                    },
-                );
-                if let Some(w) = wanted {
-                    self.new.insert(path, w.clone());
-                }
-            }
-            // Untouched since Checkout wrote it (Requirement 8.10).
-            Some(PathState::ConflictWritten { conflict, written })
-                if written.as_ref() == Some(&id) =>
-            {
-                let entry = Entry {
-                    kind: EntryKind::Conflict,
-                    target: conflict.clone(),
-                };
-                let carried = PathState::ConflictWritten {
-                    conflict: conflict.clone(),
-                    written: written.clone(),
-                };
-                self.record(path, carried, entry, size, mtime, fp);
-            }
-            // A link written as a plain file reads back as the link (Requirement 10.5).
-            Some(PathState::SymlinkAsFile { .. }) => {
-                let entry = Entry {
-                    kind: EntryKind::Symlink,
-                    target: id.clone(),
-                };
-                self.record(
-                    path,
-                    PathState::SymlinkAsFile { target: id },
-                    entry,
-                    size,
-                    mtime,
-                    fp,
-                );
-            }
-            _ => {
-                let entry = Entry { kind, target: id };
-                self.record(
-                    path,
-                    PathState::Normal(entry.clone()),
-                    entry,
-                    size,
-                    mtime,
-                    fp,
-                );
-            }
-        }
-    }
-
     fn file(
         &mut self,
         abs: &Path,
@@ -1049,7 +920,8 @@ impl<'a> Scan<'a> {
         }
         // Fast path: unchanged file matching its WC_State record (Requirement 8.7).
         if let Some((rec, id)) = known {
-            if self.old_state.is_fresh(rec, meta.len(), mtime) {
+            let current_fp = fingerprint_of_metadata(meta);
+            if self.old_state.is_fresh(rec, meta.len(), mtime, current_fp) {
                 let fp = file_fingerprint(abs, meta, meta.len(), mtime);
                 self.apply_file_outcome(
                     FileOutcome {
@@ -1062,10 +934,12 @@ impl<'a> Scan<'a> {
                         old_state: state,
                     },
                     id.clone(),
-                );
+                )?;
                 return Ok(());
             }
         }
+        #[cfg(any(test, debug_assertions))]
+        helpers::note_file_open();
         let mut file = match open_read_only(abs) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -1140,7 +1014,7 @@ impl<'a> Scan<'a> {
                             old_state: state,
                         },
                         id,
-                    );
+                    )?;
                     return Ok(());
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -1169,7 +1043,7 @@ impl<'a> Scan<'a> {
                 old_state: state,
             },
             id,
-        );
+        )?;
         Ok(())
     }
 
@@ -1218,7 +1092,7 @@ impl<'a> Scan<'a> {
             // deletion. A record already there is kept, but its entry follows
             // the current Tree: the record may have been written for an older
             // submodule commit before a restore that Checkout did not touch.
-            let why = old_state
+            let reason = old_state
                 .records
                 .get(path)
                 .and_then(|r| match &r.state {
@@ -1236,7 +1110,7 @@ impl<'a> Scan<'a> {
                 WcRecord {
                     state: PathState::Unmaterialized {
                         entry: e.clone(),
-                        reason: why,
+                        reason,
                     },
                     size: 0,
                     mtime_ns: 0,

@@ -124,7 +124,7 @@ impl LooseWriter {
         match read_stored_zlib(&temp) {
             Ok(decoded) => Ok(Some(decoded)),
             Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(io_error(&temp, source)),
+            Err(source) => Err(CliError::io(&temp, source)),
         }
     }
 
@@ -146,11 +146,13 @@ impl LooseWriter {
         let dir_existed = if state.known_dirs.contains(&dir) {
             true
         } else {
-            let existed = dir.try_exists().map_err(|source| io_error(&dir, source))?;
+            let existed = dir
+                .try_exists()
+                .map_err(|source| CliError::io(&dir, source))?;
             if !existed {
                 record_missing_parents(&dir, &mut state.created_parents)
-                    .map_err(|source| io_error(&dir, source))?;
-                fs::create_dir_all(&dir).map_err(|source| io_error(&dir, source))?;
+                    .map_err(|source| CliError::io(&dir, source))?;
+                fs::create_dir_all(&dir).map_err(|source| CliError::io(&dir, source))?;
             }
             state.known_dirs.insert(dir.clone());
             existed
@@ -159,7 +161,7 @@ impl LooseWriter {
         if dir_existed
             && target
                 .try_exists()
-                .map_err(|source| io_error(&target, source))?
+                .map_err(|source| CliError::io(&target, source))?
         {
             // The bytes were made durable by whoever published this object;
             // what this writer must still confirm before depending on it is
@@ -175,7 +177,7 @@ impl LooseWriter {
         {
             drop(file);
             let _ = fs::remove_file(&temp);
-            return Err(io_error(&temp, source));
+            return Err(CliError::io(&temp, source));
         }
 
         #[cfg(target_os = "linux")]
@@ -243,7 +245,7 @@ impl LooseWriter {
                 Ok(dir) => dir,
                 Err(source) => {
                     cleanup_staged(staged);
-                    return Err(io_error(&self.objects_dir, source));
+                    return Err(CliError::io(&self.objects_dir, source));
                 }
             };
 
@@ -257,7 +259,7 @@ impl LooseWriter {
                 }
                 Err(source) => {
                     cleanup_staged(staged);
-                    return Err(io_error(&self.objects_dir, source));
+                    return Err(CliError::io(&self.objects_dir, source));
                 }
             }
 
@@ -274,7 +276,7 @@ impl LooseWriter {
                 Err(source) if is_syncfs_unsupported(&source) => {
                     flush_pending_dirs_sequential(&mut state)
                 }
-                Err(source) => Err(io_error(&self.objects_dir, source)),
+                Err(source) => Err(CliError::io(&self.objects_dir, source)),
             };
         }
 
@@ -307,7 +309,7 @@ fn publish_loose_object(temp: &Path, target: &Path) -> Result<(), CliError> {
     match fs::hard_link(temp, target) {
         Ok(()) => Ok(()),
         Err(source) if source.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(source) => Err(io_error(target, source)),
+        Err(source) => Err(CliError::io(target, source)),
     }
 }
 
@@ -349,7 +351,7 @@ fn sync_and_publish_staged_linux(
         if let Err(source) = sync_res {
             let err_path = item.temp.clone();
             cleanup_staged(staged);
-            return Err(io_error(&err_path, source));
+            return Err(CliError::io(&err_path, source));
         }
     }
     publish_staged_objects(staged, touched_dirs)
@@ -405,7 +407,7 @@ fn flush_staged_chunk(state: &mut WriterState) -> Result<(), CliError> {
     state.staged_objects.clear();
 
     let sync_result = run_bounded_parallel(&staged, |item| {
-        sync_staged_file(&item.file).map_err(|source| io_error(&item.temp, source))
+        sync_staged_file(&item.file).map_err(|source| CliError::io(&item.temp, source))
     });
     if let Err(err) = sync_result {
         cleanup_staged(staged);
@@ -647,14 +649,7 @@ pub(super) mod syncfs_hook {
     }
 }
 
-fn io_error(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
 fn create_temp(dir: &Path) -> Result<(PathBuf, File), CliError> {
     temp_name::create_temp_file(dir, |suffix| format!("tmp_obj_{suffix}"))
-        .map_err(|(path, source)| io_error(&path, source))
+        .map_err(|(path, source)| CliError::io(path, source))
 }
