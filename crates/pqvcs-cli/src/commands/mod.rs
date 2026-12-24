@@ -3,7 +3,7 @@
 
 pub mod agent;
 pub mod apply;
-pub mod bugreport;
+pub(crate) mod bugreport;
 pub mod config;
 pub mod diff;
 pub(crate) mod difftool;

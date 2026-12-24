@@ -39,7 +39,7 @@ use crate::wc::tree::TreeCache;
 
 /// Subcommands of `ord op`.
 #[derive(Debug, Subcommand)]
-pub enum OpCommand {
+pub(crate) enum OpCommand {
     /// List operations newest first.
     Log(OpLogArgs),
     /// Show metadata, created revisions, working-copy change, and branch deltas for one operation.
@@ -52,7 +52,7 @@ pub enum OpCommand {
 
 /// Arguments of `ord op log`.
 #[derive(Debug, Args)]
-pub struct OpLogArgs {
+pub(crate) struct OpLogArgs {
     /// Show at most this many operations.
     #[arg(short = 'n', value_name = "COUNT")]
     pub count: Option<u64>,
@@ -63,7 +63,7 @@ pub struct OpLogArgs {
 
 /// Arguments of `ord op show`.
 #[derive(Debug, Args)]
-pub struct OpShowArgs {
+pub(crate) struct OpShowArgs {
     /// Operation to inspect (`Op_ID` hex prefix, optional `<alg>:` prefix, or `@` for latest).
     #[arg(value_name = "OP")]
     pub op: String,
@@ -77,7 +77,7 @@ pub struct OpShowArgs {
 
 /// Arguments of `ord op diff`.
 #[derive(Debug, Args)]
-pub struct OpDiffArgs {
+pub(crate) struct OpDiffArgs {
     /// Starting operation (`Op_ID` prefix or `@`).
     #[arg(long, value_name = "OP1")]
     pub from: String,
@@ -94,7 +94,7 @@ pub struct OpDiffArgs {
 
 /// Arguments of `ord op restore`.
 #[derive(Debug, Args)]
-pub struct OpRestoreArgs {
+pub(crate) struct OpRestoreArgs {
     /// Operation to restore (`Op_ID` hex prefix, optional `<alg>:` prefix, or `@` for latest).
     #[arg(value_name = "OP")]
     pub op: String,
@@ -107,7 +107,7 @@ pub struct OpRestoreArgs {
 }
 
 /// Dispatches an `ord op` subcommand.
-pub fn op(command: &OpCommand, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn op(command: &OpCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         OpCommand::Log(args) => op_log(args, ctx),
         OpCommand::Show(args) => op_show(args, ctx),
