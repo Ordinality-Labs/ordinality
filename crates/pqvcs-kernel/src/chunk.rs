@@ -17,7 +17,8 @@ use crate::encoding::{Canonical, DomainTag};
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::object::{
-    check_object, decode_content_slice, encode_content, has_tag, Blob, Chunk, FileManifest,
+    check_object, content_header_len, decode_content_slice, encode_content,
+    finish_pre_prefixed_content, has_tag, pre_prefixed_content_buf, Blob, Chunk, FileManifest,
     ObjectKind,
 };
 use crate::store::{available_parallel_workers, try_map_parallel, ObjectStore};
@@ -261,34 +262,81 @@ pub fn store_file(
     put_with(store, alg, &manifest.encode()?)
 }
 
-/// Reads up to `limit` bytes from `reader` into a newly allocated buffer,
-/// retrying on [`io::ErrorKind::Interrupted`] and handling short reads.
-fn read_up_to<R: io::Read>(reader: &mut R, limit: usize) -> io::Result<Vec<u8>> {
-    const READ_STEP: usize = 64 << 10;
-    let mut out = Vec::new();
-    let mut scratch = [0u8; READ_STEP];
-    while out.len() < limit {
-        let remaining = limit.saturating_sub(out.len());
-        let to_read = remaining.min(scratch.len());
-        let Some(dst) = scratch.get_mut(..to_read) else {
-            break;
-        };
-        match reader.read(dst) {
-            Ok(0) => break,
-            Ok(n) => {
-                if let Some(got) = dst.get(..n) {
-                    if out.capacity() == out.len() {
-                        let grow = remaining.min(READ_STEP);
-                        out.reserve(grow.max(n));
-                    }
-                    out.extend_from_slice(got);
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
+/// Result of reading a file directly into a single pre-prefixed [`Blob`]
+/// buffer below [`CHUNK_THRESHOLD`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum SmallFileBlob {
+    /// The file was strictly under [`CHUNK_THRESHOLD`] bytes and is already
+    /// canonically encoded as a [`Blob`] ready for [`ObjectStore::put`] or
+    /// [`ObjectStore::put_batch`].
+    Blob {
+        /// Canonical encoded [`Blob`] bytes (`DomainTag::BLOB`, NUL, 4-byte BE length, payload).
+        encoded: Vec<u8>,
+        /// Unencoded payload length in bytes.
+        len: u64,
+    },
+    /// The file reached at least [`CHUNK_THRESHOLD`] bytes during reading.
+    /// Contains the exact leading [`CHUNK_THRESHOLD`] bytes already read.
+    ReachedThreshold {
+        /// Leading [`CHUNK_THRESHOLD`] payload bytes already read from the reader.
+        prefix: Vec<u8>,
+    },
+}
+
+/// Reads at most [`CHUNK_THRESHOLD`] bytes from `reader` directly into a
+/// single pre-prefixed canonical [`Blob`] buffer without an intermediate
+/// `BufReader` or second payload copy.
+///
+/// When the input is strictly shorter than [`CHUNK_THRESHOLD`], the 4-byte
+/// length prefix is finalized in place and [`SmallFileBlob::Blob`] is
+/// returned. When the input reaches [`CHUNK_THRESHOLD`], the canonical header
+/// is removed and [`SmallFileBlob::ReachedThreshold`] is returned with the
+/// exact leading bytes already read so callers can chain them with the
+/// remaining reader into [`store_file_reader`].
+pub fn read_small_file_blob<R: io::Read>(
+    reader: &mut R,
+    size_hint: u64,
+) -> io::Result<SmallFileBlob> {
+    let threshold = usize::try_from(CHUNK_THRESHOLD).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidInput, "chunk threshold exceeds usize")
+    })?;
+    let header_len = content_header_len(Blob::TAG);
+    let capped_hint = usize::try_from(size_hint)
+        .unwrap_or(threshold)
+        .min(threshold);
+    let mut buf = pre_prefixed_content_buf(Blob::TAG, capped_hint)?;
+    reader
+        .by_ref()
+        .take(CHUNK_THRESHOLD)
+        .read_to_end(&mut buf)?;
+    let payload_len = buf.len().saturating_sub(header_len);
+    if payload_len < threshold {
+        let len = finish_pre_prefixed_content(&mut buf, Blob::TAG).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "blob payload exceeds u32::MAX")
+        })?;
+        Ok(SmallFileBlob::Blob { encoded: buf, len })
+    } else {
+        buf.drain(..header_len);
+        Ok(SmallFileBlob::ReachedThreshold { prefix: buf })
     }
-    Ok(out)
+}
+
+/// Reads all bytes from `reader` directly into a single pre-prefixed canonical
+/// [`Blob`] buffer without chunking.
+///
+/// Used for `SymlinkAsFile` targets, which are always stored as a single
+/// [`Blob`] regardless of size.
+pub fn read_blob_from_reader<R: io::Read>(
+    reader: &mut R,
+    size_hint: u64,
+) -> Result<(Vec<u8>, u64), KernelError> {
+    let capped_hint = usize::try_from(size_hint)
+        .unwrap_or(INITIAL_READ_RESERVE_CAP)
+        .min(INITIAL_READ_RESERVE_CAP);
+    let mut buf = pre_prefixed_content_buf(Blob::TAG, capped_hint)?;
+    reader.read_to_end(&mut buf)?;
+    let len = finish_pre_prefixed_content(&mut buf, Blob::TAG)?;
+    Ok((buf, len))
 }
 
 /// Retries `io::Read::read` when the underlying reader returns `Interrupted`,
@@ -322,15 +370,13 @@ pub fn store_file_reader<R: io::Read>(
 ) -> Result<(ObjectId, u64), KernelError> {
     params.validate()?;
     let level = params.level()?;
-    let threshold = usize::try_from(CHUNK_THRESHOLD)
-        .map_err(|_| KernelError::InvalidParams("chunk threshold does not fit in usize"))?;
-    let prefix = read_up_to(&mut reader, threshold)?;
-    if prefix.len() < threshold {
-        let total_length = u64::try_from(prefix.len())
-            .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))?;
-        let id = put_with(store, alg, &encode_content(Blob::TAG, &prefix)?)?;
-        return Ok((id, total_length));
-    }
+    let prefix = match read_small_file_blob(&mut reader, 0)? {
+        SmallFileBlob::Blob { encoded, len } => {
+            let id = put_with(store, alg, &encoded)?;
+            return Ok((id, len));
+        }
+        SmallFileBlob::ReachedThreshold { prefix } => prefix,
+    };
     let size = |v: u32| usize::try_from(v).map_err(|_| KernelError::InvalidParams("chunker size"));
     let chained = io::Cursor::new(prefix).chain(RetryInterrupted(reader));
     let cdc = StreamCDC::with_level(

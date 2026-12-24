@@ -5,18 +5,23 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, Metadata};
-use std::io::{self, BufReader};
+use std::fs::{self, Metadata};
+use std::io::{self, BufReader, Read as _};
 use std::ops::Bound;
 use std::path::Path;
 
-use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
+use pqvcs_kernel::chunk::{
+    read_blob_from_reader, read_small_file_blob, store_file_reader, ChunkerParams, SmallFileBlob,
+    CHUNK_THRESHOLD,
+};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{check_entry_name, Change, EntryKind, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
+use pqvcs_kernel::regular_file::{
+    open_read_only, read_bounded, read_bounded_following_symlinks, BoundedFile,
+};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -322,6 +327,8 @@ pub fn scan_revision_with_store_and_rules(
         new_state: WcState::new(started),
         seen: HashSet::new(),
         kept,
+        small_batch: Vec::new(),
+        small_batch_bytes: 0,
         report: SnapshotReport::default(),
     };
     // Requirement 5.1: a Repository with a Colocated_Git also reads Git's own
@@ -330,6 +337,7 @@ pub fn scan_revision_with_store_and_rules(
     // Steps 1 to 3.
     if excludes_read {
         scan.walk(repo.root(), b"", false)?;
+        scan.flush_small_batch()?;
     }
     // Step 4.
     scan.add_back(&opaque);
@@ -393,6 +401,30 @@ pub fn scan_revision_with_store_and_rules(
 
 mod paths;
 use paths::*;
+/// Maximum number of small-file blobs accumulated before flushing via `put_batch`.
+const SMALL_BATCH_MAX_FILES: usize = 64;
+
+/// Soft byte cap on encoded small-file blob buffers held in RAM before flushing.
+const SMALL_BATCH_MAX_BYTES: usize = 16 << 20;
+
+/// Metadata needed to record a scanned file once its `ObjectId` is known.
+struct FileOutcome<'a> {
+    path: Vec<u8>,
+    size: u64,
+    mtime: u64,
+    fingerprint: Option<WcFingerprint>,
+    kind: EntryKind,
+    git_link_target: Option<ObjectId>,
+    old_state: Option<&'a PathState>,
+}
+
+/// One small file already read into a canonical pre-prefixed `Blob` buffer,
+/// waiting to be staged in `ObjectStore::put_batch`.
+struct PendingSmallFile<'a> {
+    encoded: Vec<u8>,
+    outcome: FileOutcome<'a>,
+}
+
 /// What reading a file gave.
 enum Read {
     /// Stored, with the number of bytes read.
@@ -431,10 +463,14 @@ struct Scan<'a> {
     seen: HashSet<Vec<u8>>,
     /// Paths whose previous entries and records are kept as they were.
     kept: Vec<Vec<u8>>,
+    /// Bounded accumulator of pre-encoded small-file `Blob`s awaiting `put_batch`.
+    small_batch: Vec<PendingSmallFile<'a>>,
+    /// Total encoded bytes currently buffered in `small_batch`.
+    small_batch_bytes: usize,
     report: SnapshotReport,
 }
 
-impl Scan<'_> {
+impl<'a> Scan<'a> {
     fn warn(&mut self, w: Warning) {
         self.report.warnings.push(w);
     }
@@ -807,41 +843,15 @@ impl Scan<'_> {
         Ok(())
     }
 
-    /// Reads and stores the file, unless the record `known` describes it
-    /// (Requirement 8.7), in which case `known_id` is its content.
-    fn content(
+    /// Streams a regular file (either `>= CHUNK_THRESHOLD` directly, or a
+    /// small file that grew to `>= CHUNK_THRESHOLD` during reading) through
+    /// `store_file_reader`.
+    fn store_streamed_file<R: io::Read>(
         &mut self,
-        abs: &Path,
         path: &[u8],
-        meta: &Metadata,
-        known: Option<(&WcRecord, &ObjectId)>,
-        link: bool,
+        prefix: Option<Vec<u8>>,
+        file: R,
     ) -> Result<Read, CliError> {
-        if let Some((rec, id)) = known {
-            if self.old_state.is_fresh(rec, meta.len(), mtime_ns(meta)) {
-                return Ok(Read::Stored(id.clone(), meta.len()));
-            }
-        }
-        if link {
-            return match fs::read(abs) {
-                Ok(data) => {
-                    let id = store_blob(self.batch, &data)?;
-                    Ok(Read::Stored(
-                        id,
-                        u64::try_from(data.len()).unwrap_or(u64::MAX),
-                    ))
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    self.seen.remove(path);
-                    Ok(Read::Gone)
-                }
-                Err(e) => {
-                    self.unreadable(path, &e);
-                    Ok(Read::Failed)
-                }
-            };
-        }
-
         struct SourceReader<R> {
             inner: R,
             read_err: Option<io::Error>,
@@ -862,23 +872,18 @@ impl Scan<'_> {
             }
         }
 
-        let file = match File::open(abs) {
-            Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                self.seen.remove(path);
-                return Ok(Read::Gone);
-            }
-            Err(e) => {
-                self.unreadable(path, &e);
-                return Ok(Read::Failed);
-            }
-        };
-
         let mut reader = SourceReader {
             inner: BufReader::with_capacity(256 << 10, file),
             read_err: None,
         };
-        match store_file_reader(self.batch, self.alg, &mut reader, &self.params) {
+        let res = match prefix {
+            Some(prefix) => {
+                let mut chained = io::Cursor::new(prefix).chain(&mut reader);
+                store_file_reader(self.batch, self.alg, &mut chained, &self.params)
+            }
+            None => store_file_reader(self.batch, self.alg, &mut reader, &self.params),
+        };
+        match res {
             Ok((id, len)) => Ok(Read::Stored(id, len)),
             Err(err) => {
                 if let Some(read_err) = reader.read_err {
@@ -892,6 +897,56 @@ impl Scan<'_> {
                 Err(err.into())
             }
         }
+    }
+
+    fn enqueue_small_file(
+        &mut self,
+        encoded: Vec<u8>,
+        outcome: FileOutcome<'a>,
+    ) -> Result<(), CliError> {
+        let encoded_len = encoded.len();
+        if !self.small_batch.is_empty()
+            && (self.small_batch.len() >= SMALL_BATCH_MAX_FILES
+                || self.small_batch_bytes.saturating_add(encoded_len) > SMALL_BATCH_MAX_BYTES)
+        {
+            self.flush_small_batch()?;
+        }
+        self.small_batch_bytes = self.small_batch_bytes.saturating_add(encoded_len);
+        self.small_batch.push(PendingSmallFile { encoded, outcome });
+        if self.small_batch.len() >= SMALL_BATCH_MAX_FILES
+            || self.small_batch_bytes >= SMALL_BATCH_MAX_BYTES
+        {
+            self.flush_small_batch()?;
+        }
+        Ok(())
+    }
+
+    fn flush_small_batch(&mut self) -> Result<(), CliError> {
+        if self.small_batch.is_empty() {
+            return Ok(());
+        }
+        let items = std::mem::take(&mut self.small_batch);
+        self.small_batch_bytes = 0;
+        let refs: Vec<&[u8]> = items.iter().map(|item| item.encoded.as_slice()).collect();
+        let ids = self.batch.put_batch(&refs)?;
+        if ids.len() != items.len() {
+            return Err(KernelError::InvalidParams(
+                "the store returned a different number of object IDs than requested",
+            )
+            .into());
+        }
+        for id in &ids {
+            if id.alg() != self.alg {
+                return Err(KernelError::InvalidParams(
+                    "the store's hash algorithm differs from the one requested",
+                )
+                .into());
+            }
+        }
+        for (item, id) in items.into_iter().zip(ids) {
+            self.apply_file_outcome(item.outcome, id);
+        }
+        Ok(())
     }
 
     fn record(
@@ -915,62 +970,23 @@ impl Scan<'_> {
         self.new.insert(path, entry);
     }
 
-    fn file(
-        &mut self,
-        abs: &Path,
-        path: Vec<u8>,
-        meta: &Metadata,
-        old_entry: Option<&Entry>,
-        old_rec: Option<&WcRecord>,
-    ) -> Result<(), CliError> {
-        let mtime = mtime_ns(meta);
-        let rec = old_rec;
-        let state = rec.map(|r| &r.state);
-        let kind = file_kind::classify_regular_file(meta, old_entry.map(|e| e.kind));
-        let git_link_target =
-            if self.symlinks_as_files && !matches!(state, Some(PathState::SymlinkAsFile { .. })) {
-                old_entry
-                    .filter(|entry| entry.kind == EntryKind::Symlink)
-                    .map(|entry| entry.target.clone())
-            } else {
-                None
-            };
-        let known = match (rec, state) {
-            (Some(r), Some(PathState::Normal(e))) if e.kind == kind => Some((r, &e.target)),
-            (Some(r), Some(s)) if !matches!(s, PathState::Normal(_)) => {
-                s.disk_content().map(|id| (r, id))
-            }
-            _ => None,
-        };
-        // Pending_Paths, conflicts and links written as files are Checkout's
-        // own, so the size cap is only for plain untracked files.
-        let has_nondirectory_entry =
-            old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
-        if matches!(state, None | Some(PathState::Normal(_)))
-            && !has_nondirectory_entry
-            && self.max_new != 0
-            && meta.len() > self.max_new
-            && !self.include.iter().any(|p| under(&path, p))
-        {
-            self.report.too_large.push((path, meta.len()));
-            return Ok(());
-        }
-        // A link target is always one blob, whatever its size (Requirement 8.4).
-        let link = matches!(state, Some(PathState::SymlinkAsFile { .. }));
-        let (id, size) = match self.content(abs, &path, meta, known, link)? {
-            Read::Stored(id, size) => (id, size),
-            Read::Gone | Read::Failed => return Ok(()),
-        };
-        let fp = (size == meta.len())
-            .then(|| fingerprint_of_metadata(meta))
-            .flatten();
+    fn apply_file_outcome(&mut self, outcome: FileOutcome<'a>, id: ObjectId) {
+        let FileOutcome {
+            path,
+            size,
+            mtime,
+            fingerprint: fp,
+            kind,
+            git_link_target,
+            old_state: state,
+        } = outcome;
         // On Windows, or when Git checks symlinks out as plain files, a file
         // holding exactly the symlink target is still that symlink
         // (Requirement 11.1).
         if git_link_target.as_ref() == Some(&id) {
             let entry = Entry {
                 kind: EntryKind::Symlink,
-                target: id.clone(),
+                target: id,
             };
             // Unlike a symlink Checkout itself had to write as a file, this
             // is only Git's placeholder while the platform rule applies. A
@@ -984,7 +1000,7 @@ impl Scan<'_> {
                 mtime,
                 None,
             );
-            return Ok(());
+            return;
         }
         match state {
             // Unchanged since Checkout couldn't replace it: keep what it wanted
@@ -1053,6 +1069,179 @@ impl Scan<'_> {
                 );
             }
         }
+    }
+
+    fn file(
+        &mut self,
+        abs: &Path,
+        path: Vec<u8>,
+        meta: &Metadata,
+        old_entry: Option<&'a Entry>,
+        old_rec: Option<&'a WcRecord>,
+    ) -> Result<(), CliError> {
+        let mtime = mtime_ns(meta);
+        let rec = old_rec;
+        let state = rec.map(|r| &r.state);
+        let kind = file_kind::classify_regular_file(meta, old_entry.map(|e| e.kind));
+        let git_link_target =
+            if self.symlinks_as_files && !matches!(state, Some(PathState::SymlinkAsFile { .. })) {
+                old_entry
+                    .filter(|entry| entry.kind == EntryKind::Symlink)
+                    .map(|entry| entry.target.clone())
+            } else {
+                None
+            };
+        let known = match (rec, state) {
+            (Some(r), Some(PathState::Normal(e))) if e.kind == kind => Some((r, &e.target)),
+            (Some(r), Some(s)) if !matches!(s, PathState::Normal(_)) => {
+                s.disk_content().map(|id| (r, id))
+            }
+            _ => None,
+        };
+        // Pending_Paths, conflicts and links written as files are Checkout's
+        // own, so the size cap is only for plain untracked files.
+        let has_nondirectory_entry =
+            old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+        if matches!(state, None | Some(PathState::Normal(_)))
+            && !has_nondirectory_entry
+            && self.max_new != 0
+            && meta.len() > self.max_new
+            && !self.include.iter().any(|p| under(&path, p))
+        {
+            self.report.too_large.push((path, meta.len()));
+            return Ok(());
+        }
+        // Fast path: unchanged file matching its WC_State record (Requirement 8.7).
+        if let Some((rec, id)) = known {
+            if self.old_state.is_fresh(rec, meta.len(), mtime) {
+                let fp = fingerprint_of_metadata(meta);
+                self.apply_file_outcome(
+                    FileOutcome {
+                        path,
+                        size: meta.len(),
+                        mtime,
+                        fingerprint: fp,
+                        kind,
+                        git_link_target,
+                        old_state: state,
+                    },
+                    id.clone(),
+                );
+                return Ok(());
+            }
+        }
+        let mut file = match open_read_only(abs) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.seen.remove(&path);
+                return Ok(());
+            }
+            Err(e) => {
+                self.unreadable(&path, &e);
+                return Ok(());
+            }
+        };
+        // A link target is always one blob, whatever its size (Requirement 8.4).
+        let link = matches!(state, Some(PathState::SymlinkAsFile { .. }));
+        if link {
+            let (encoded, size) = match read_blob_from_reader(&mut file, meta.len()) {
+                Ok(pair) => pair,
+                Err(KernelError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+                    self.seen.remove(&path);
+                    return Ok(());
+                }
+                Err(KernelError::Io(e)) => {
+                    self.unreadable(&path, &e);
+                    return Ok(());
+                }
+                Err(err) => return Err(err.into()),
+            };
+            let fp = (size == meta.len())
+                .then(|| fingerprint_of_metadata(meta))
+                .flatten();
+            return self.enqueue_small_file(
+                encoded,
+                FileOutcome {
+                    path,
+                    size,
+                    mtime,
+                    fingerprint: fp,
+                    kind,
+                    git_link_target,
+                    old_state: state,
+                },
+            );
+        }
+        if meta.len() < CHUNK_THRESHOLD {
+            match read_small_file_blob(&mut file, meta.len()) {
+                Ok(SmallFileBlob::Blob { encoded, len: size }) => {
+                    let fp = (size == meta.len())
+                        .then(|| fingerprint_of_metadata(meta))
+                        .flatten();
+                    return self.enqueue_small_file(
+                        encoded,
+                        FileOutcome {
+                            path,
+                            size,
+                            mtime,
+                            fingerprint: fp,
+                            kind,
+                            git_link_target,
+                            old_state: state,
+                        },
+                    );
+                }
+                Ok(SmallFileBlob::ReachedThreshold { prefix }) => {
+                    let (id, size) = match self.store_streamed_file(&path, Some(prefix), file)? {
+                        Read::Stored(id, size) => (id, size),
+                        Read::Gone | Read::Failed => return Ok(()),
+                    };
+                    let fp = (size == meta.len())
+                        .then(|| fingerprint_of_metadata(meta))
+                        .flatten();
+                    self.apply_file_outcome(
+                        FileOutcome {
+                            path,
+                            size,
+                            mtime,
+                            fingerprint: fp,
+                            kind,
+                            git_link_target,
+                            old_state: state,
+                        },
+                        id,
+                    );
+                    return Ok(());
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    self.seen.remove(&path);
+                    return Ok(());
+                }
+                Err(e) => {
+                    self.unreadable(&path, &e);
+                    return Ok(());
+                }
+            }
+        }
+        let (id, size) = match self.store_streamed_file(&path, None, file)? {
+            Read::Stored(id, size) => (id, size),
+            Read::Gone | Read::Failed => return Ok(()),
+        };
+        let fp = (size == meta.len())
+            .then(|| fingerprint_of_metadata(meta))
+            .flatten();
+        self.apply_file_outcome(
+            FileOutcome {
+                path,
+                size,
+                mtime,
+                fingerprint: fp,
+                kind,
+                git_link_target,
+                old_state: state,
+            },
+            id,
+        );
         Ok(())
     }
 

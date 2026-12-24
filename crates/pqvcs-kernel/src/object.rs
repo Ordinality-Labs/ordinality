@@ -14,6 +14,8 @@
 //! lengths add up, and whether its chunks exist, is checked when the file is
 //! read (task 3.3).
 
+use std::io;
+
 use crate::chunk::ChunkerParams;
 use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};
 use crate::error::{DecodeError, KernelError};
@@ -62,6 +64,57 @@ fn content_encoded_capacity(tag: DomainTag, content_len: usize) -> usize {
     } else {
         0
     }
+}
+
+/// Spare capacity reserved beyond the hinted payload length so `Read::read_to_end`
+/// can perform its trailing EOF probe without reallocating the buffer.
+const READ_TO_END_SLACK: usize = 32;
+
+/// Header length in bytes for a single-bytes canonical object (`tag`, NUL, 4-byte BE length).
+pub(crate) fn content_header_len(tag: DomainTag) -> usize {
+    tag.name().len().saturating_add(5)
+}
+
+/// Allocates a single buffer pre-prefixed with `tag`, NUL, and a 4-byte length
+/// placeholder so callers can read payload bytes directly into the tail without
+/// an intermediate copy.
+pub(crate) fn pre_prefixed_content_buf(tag: DomainTag, payload_hint: usize) -> io::Result<Vec<u8>> {
+    let header_len = content_header_len(tag);
+    let cap = header_len
+        .saturating_add(payload_hint)
+        .saturating_add(READ_TO_END_SLACK);
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(cap)
+        .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
+    buf.extend_from_slice(tag.name().as_bytes());
+    buf.push(0);
+    buf.extend_from_slice(&[0u8; 4]);
+    Ok(buf)
+}
+
+/// Writes the 4-byte big-endian payload length into a buffer created by
+/// [`pre_prefixed_content_buf`] and returns the payload length in bytes.
+pub(crate) fn finish_pre_prefixed_content(
+    buf: &mut [u8],
+    tag: DomainTag,
+) -> Result<u64, KernelError> {
+    let header_len = content_header_len(tag);
+    let len_offset = tag.name().len().saturating_add(1);
+    let payload_len = buf
+        .len()
+        .checked_sub(header_len)
+        .ok_or(KernelError::InvalidParams(
+            "pre-prefixed buffer shorter than canonical header",
+        ))?;
+    let len_u32 = u32::try_from(payload_len)
+        .map_err(|_| KernelError::InvalidParams("canonical byte string exceeds u32::MAX bytes"))?;
+    let slot = buf
+        .get_mut(len_offset..header_len)
+        .ok_or(KernelError::InvalidParams(
+            "pre-prefixed buffer missing length slot",
+        ))?;
+    slot.copy_from_slice(&len_u32.to_be_bytes());
+    Ok(u64::from(len_u32))
 }
 
 pub(crate) fn encode_content(tag: DomainTag, content: &[u8]) -> Result<Vec<u8>, KernelError> {
@@ -531,6 +584,24 @@ mod tests {
                 0
             );
         }
+    }
+
+    #[test]
+    fn pre_prefixed_content_buf_matches_encode_content() {
+        for payload in [vec![], b"hello".to_vec(), vec![0xCD; 4_096]] {
+            for tag in [Blob::TAG, Chunk::TAG] {
+                let mut buf = pre_prefixed_content_buf(tag, payload.len()).unwrap();
+                buf.extend_from_slice(&payload);
+                let len = finish_pre_prefixed_content(&mut buf, tag).unwrap();
+                assert_eq!(len, payload.len() as u64);
+                assert_eq!(buf, encode_content(tag, &payload).unwrap());
+            }
+        }
+        let mut short = vec![0u8; 4];
+        assert!(matches!(
+            finish_pre_prefixed_content(&mut short, Blob::TAG),
+            Err(KernelError::InvalidParams(_))
+        ));
     }
 
     #[test]
