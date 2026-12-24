@@ -425,6 +425,63 @@ class StitchSnapshotTest(unittest.TestCase):
             )
             self.assertEqual(stitch_snapshot.run_offline_check(repo), [])
 
+    def test_context_doc_drift_validates_pqvcs_crate_tokens_and_globs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            crates = ["pqvcs-kernel", "pqvcs-sign", "pqvcs-server-ops", "pqvcs-server-proofs"]
+            repo = _create_mini_repo(Path(tmp), crates, crates)
+            conventions = repo / "docs" / "agent-context" / "conventions.md"
+            conventions.write_text(
+                "# Conventions\n\n"
+                "Valid tokens: `pqvcs-kernel`, `pqvcs-sign/`, `pqvcs-server-*`, and `pqvcs-sign.exe`.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(stitch_snapshot.check_context_doc_drift(repo), [])
+
+            conventions.write_text(
+                "# Conventions\n\n"
+                "Stale tokens: `pqvcs-server-core`, `pqvcs-deleted/`, and `pqvcs-missing-*`.\n",
+                encoding="utf-8",
+            )
+            drift = stitch_snapshot.check_context_doc_drift(repo)
+            self.assertEqual(len(drift), 3, drift)
+            self.assertTrue(any("pqvcs-server-core" in err for err in drift), drift)
+            self.assertTrue(any("pqvcs-deleted" in err for err in drift), drift)
+            self.assertTrue(any("pqvcs-missing-*" in err for err in drift), drift)
+
+    def test_context_doc_drift_detects_duplicate_at_includes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _create_mini_repo(Path(tmp), ["pqvcs-kernel"], ["pqvcs-kernel"])
+            (repo / "AGENTS.md").write_text(
+                "@.entire/agent-guide.md\n\n# Agents\n\n@.entire/stream-guide.md\n",
+                encoding="utf-8",
+            )
+            (repo / "CLAUDE.md").write_text(
+                "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md).\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(stitch_snapshot.check_context_doc_drift(repo), [])
+
+            # Re-inserting Entire includes in CLAUDE.md duplicates AGENTS.md includes.
+            (repo / "CLAUDE.md").write_text(
+                "@.entire/agent-guide.md\n"
+                "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md).\n"
+                "@.entire/stream-guide.md\n",
+                encoding="utf-8",
+            )
+            drift = stitch_snapshot.check_context_doc_drift(repo)
+            self.assertEqual(len(drift), 2, drift)
+            self.assertTrue(any(".entire/agent-guide.md" in err for err in drift), drift)
+            self.assertTrue(any(".entire/stream-guide.md" in err for err in drift), drift)
+
+            # Duplicate include within a single file is also caught.
+            (repo / "CLAUDE.md").write_text(
+                "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md).\n@./AGENTS.md\n",
+                encoding="utf-8",
+            )
+            within_file_drift = stitch_snapshot.check_context_doc_drift(repo)
+            self.assertEqual(len(within_file_drift), 1, within_file_drift)
+            self.assertIn("AGENTS.md", within_file_drift[0])
+
 
 if __name__ == "__main__":
     unittest.main()
