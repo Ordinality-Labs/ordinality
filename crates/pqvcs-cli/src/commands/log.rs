@@ -116,7 +116,7 @@ pub struct LogArgs {
         conflicts_with = "ops"
     )]
     pub graph_style: GraphStyleArg,
-    /// Output format (`text`, `dot`, or `mermaid`).
+    /// Output format (`text`, `dot`, `mermaid`, or `html`).
     #[arg(
         long = "format",
         value_enum,
@@ -386,10 +386,6 @@ pub(crate) fn print(text: &str) -> Result<(), CliError> {
 /// back cleanly to direct standard output.
 pub(crate) fn print_paged(text: &str, ctx: &RunContext) -> Result<(), CliError> {
     term_print_paged(text, ctx.presentation())
-}
-
-pub(crate) fn io_err(path: PathBuf, source: io::Error) -> CliError {
-    CliError::Io { path, source }
 }
 
 struct OperationDetails {
@@ -961,6 +957,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         &mut tree_cache,
                         query.name_status,
                         query.stat,
+                        style,
                     )?
                 } else {
                     Vec::new()
@@ -1012,14 +1009,14 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
-        if !query.no_graph {
+        if !query.no_graph || query.format != LogFormat::Text {
             for (name, rev) in self.ensure_git_mapping()?.remote_branches() {
                 remote_map.entry(rev).or_default().push(escape(&name));
             }
         }
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
-        if matches!(query.format, LogFormat::Dot | LogFormat::Mermaid) {
+        if query.format != LogFormat::Text {
             return Ok(render_export_format(&ExportInput {
                 format: query.format,
                 ordered,
@@ -1028,6 +1025,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 changes,
                 conflict_by_rev: &conflict_by_rev,
                 branch_map: &branch_map,
+                tag_map: &tag_map,
+                remote_map: &remote_map,
                 working_copy,
                 idx: self.idx,
             }));
@@ -1688,6 +1687,7 @@ fn revision_file_details(
     tree_cache: &mut TreeCache<'_>,
     show_name_status: bool,
     show_stat: bool,
+    style: Style,
 ) -> Result<Vec<String>, CliError> {
     let diff = if let Some(parent_id) = change.parents.first() {
         let parent_tree = if let Some(parent) = changes.get(parent_id) {
@@ -1774,7 +1774,7 @@ fn revision_file_details(
                     deletions,
                 } => {
                     let total = insertions.saturating_add(deletions);
-                    let bar = format_stat_bar(insertions, deletions);
+                    let bar = format_stat_bar(insertions, deletions, style);
                     if bar.is_empty() {
                         lines.push(format!("{escaped:<max_name_len$} | {total}"));
                     } else {
@@ -1798,8 +1798,10 @@ fn revision_file_details(
         } else {
             "deletions"
         };
+        let ins_part = style.added(&format!("{total_ins} {ins_word}(+)"));
+        let del_part = style.deleted(&format!("{total_del} {del_word}(-)"));
         lines.push(format!(
-            "{file_count} {file_word} changed, {total_ins} {ins_word}(+), {total_del} {del_word}(-)"
+            "{file_count} {file_word} changed, {ins_part}, {del_part}"
         ));
     }
 

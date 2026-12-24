@@ -55,7 +55,7 @@ use super::save::paths_for_repo;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::helpers::corrupt;
+use crate::helpers::{corrupt, write_warning};
 use crate::json::{self, Json};
 use crate::keys::{device_signer, publish_delegation, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use crate::ops::{record, IndexedOp, OpIndex};
@@ -241,7 +241,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         .split_first()
         .ok_or(CliError::BadAgentArgs("the command is empty"))?;
     let resolved = crate::executable::resolve_executable_or_error(program, ctx.child_dir())
-        .map_err(|e| io_err(Path::new(program), e))?;
+        .map_err(|e| CliError::io(Path::new(program), e))?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let mut stderr = io::stderr();
@@ -335,9 +335,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
                 match end_unlaunched_run(&repo, &mut idx, &agent) {
                     Ok(()) => {}
                     Err(CliError::AgentWindow) => delegation_expired(),
-                    Err(e) => {
-                        crate::helpers::write_warning(&format!("could not end the agent run: {e}"))
-                    }
+                    Err(e) => write_warning(&format!("could not end the agent run: {e}")),
                 }
             } else {
                 delegation_expired();
@@ -352,11 +350,13 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     let signal_guard = match crate::signal::SignalGuard::install(child.id()) {
         Ok(guard) => Some(guard),
         Err(err) => {
-            crate::helpers::write_warning(&format!("could not install signal handler: {err}"));
+            write_warning(&format!("could not install signal handler: {err}"));
             None
         }
     };
-    let status = child.wait().map_err(|e| io_err(Path::new(program), e))?;
+    let status = child
+        .wait()
+        .map_err(|e| CliError::io(Path::new(program), e))?;
     if let Some(guard) = &signal_guard {
         guard.clear_child();
     }
@@ -412,7 +412,7 @@ fn recovery_needed(repo: &Repo) -> Result<bool, CliError> {
     match fs::symlink_metadata(&marker) {
         Ok(_) => return Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(io_err(&marker, source)),
+        Err(source) => return Err(CliError::io(marker.as_path(), source)),
     }
     let state = WcState::load(repo)?;
     Ok(state
@@ -454,7 +454,7 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
                 Ok(()) => match wc::scan::record_scan(repo, idx, agent, scan) {
                     Ok(report) => {
                         for warning in &report.warnings {
-                            crate::helpers::write_warning(&warning.to_string());
+                            write_warning(&warning.to_string());
                         }
                         None
                     }
@@ -486,7 +486,7 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
         Ok(op) => {
             if let Some(scope_err) = scope_violation {
                 if let Err(source) = super::finish(repo, idx, agent) {
-                    crate::helpers::write_warning(&format!(
+                    write_warning(&format!(
                         "recorded run end {}; post-command sync failed: {source}",
                         super::save::id_prefix(&op)
                     ));
@@ -501,22 +501,17 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
         }
         Err(CliError::AgentWindow) => {
             delegation_expired();
-            if let Some(scope_err) = scope_violation {
-                Err(scope_err)
-            } else {
-                Ok(())
-            }
+            scope_violation.map_or(Ok(()), Err)
         }
-        Err(error) => {
-            if let Some(scope_err) = scope_violation {
-                crate::helpers::write_warning(&format!(
+        Err(error) => match scope_violation {
+            Some(scope_err) => {
+                write_warning(&format!(
                     "could not record run end after scope violation: {error}"
                 ));
                 Err(scope_err)
-            } else {
-                Err(error)
             }
-        }
+            None => Err(error),
+        },
     }
 }
 
@@ -533,20 +528,20 @@ fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
         .write(true)
         .create_new(true)
         .open(&path)
-        .map_err(|e| io_err(&path, e));
+        .map_err(|e| CliError::io(path.as_path(), e));
     let file = file?;
     let ready = file.sync_all().and_then(|()| flush_dir_for_file(&path));
     if let Err(source) = ready {
         drop(file);
         let _ = fs::remove_file(&path);
-        return Err(io_err(&path, source));
+        return Err(CliError::io(path.as_path(), source));
     }
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => {
             drop(file);
             let _ = fs::remove_file(&path);
-            Err(io_err(
+            Err(CliError::io(
                 &path,
                 io::Error::new(io::ErrorKind::WouldBlock, "the run active lock is held"),
             ))
@@ -554,7 +549,7 @@ fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
         Err(TryLockError::Error(source)) => {
             drop(file);
             let _ = fs::remove_file(&path);
-            Err(io_err(&path, source))
+            Err(CliError::io(path.as_path(), source))
         }
     }
 }
@@ -593,7 +588,7 @@ fn spawn_child(
         .env(AGENT_RUN_VAR, hex::encode(run))
         .env(AGENT_KEY_VAR, secret_text.as_str())
         .spawn()
-        .map_err(|e| io_err(Path::new(program), e))
+        .map_err(|e| CliError::io(Path::new(program), e))
 }
 
 /// The current View object named by the index.
@@ -1485,7 +1480,7 @@ fn classify_run_status_with_open(
     let file = match File::open(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RunStatus::Dead),
-        Err(source) => return Err(io_err(&path, source)),
+        Err(source) => return Err(CliError::io(path.as_path(), source)),
     };
     match file.try_lock_shared() {
         Ok(()) => {
@@ -1493,7 +1488,7 @@ fn classify_run_status_with_open(
             Ok(RunStatus::Dead)
         }
         Err(TryLockError::WouldBlock) => Ok(RunStatus::Active),
-        Err(TryLockError::Error(source)) => Err(io_err(&path, source)),
+        Err(TryLockError::Error(source)) => Err(CliError::io(path.as_path(), source)),
     }
 }
 
@@ -1760,13 +1755,6 @@ fn view_root_tree_cached(
     let change = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
     cache.insert(view_id.clone(), change.tree.clone());
     Ok(change.tree)
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(test)]
