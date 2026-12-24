@@ -478,6 +478,7 @@ try {
         NoPathAttrs = "static"
         WildcardReexports = "static"
         FileSizeRatchet = "static"
+        VisibilityRatchet = "static"
         BuildFirewall = "static"
         ClippyDefault = "static"
         ClippyFaultHostedClient = "static"
@@ -504,7 +505,7 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if ($Worker) {
-            return ($name -in @("Format", "NoPathAttrs", "FileSizeRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
+            return ($name -in @("Format", "NoPathAttrs", "FileSizeRatchet", "VisibilityRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
         }
         if (-not $isCiMode) {
             if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab" -or $name -eq "SnapshotTests" -or $name -eq "SnapshotDrift" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
@@ -1361,6 +1362,7 @@ try {
                 @{ Prefix = (Join-Path $tmpDir "no_path_attrs"); Exe = $pyCmd; Args = @("scripts/check-no-path-attrs.py") },
                 @{ Prefix = (Join-Path $tmpDir "wildcard_reexports"); Exe = $pyCmd; Args = @("scripts/check-wildcard-reexports.py") },
                 @{ Prefix = (Join-Path $tmpDir "file_size_ratchet"); Exe = $pyCmd; Args = @("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100") },
+                @{ Prefix = (Join-Path $tmpDir "visibility_ratchet"); Exe = $pyCmd; Args = @("scripts/check-visibility-ratchet.py") },
                 @{ Prefix = (Join-Path $tmpDir "cli_docs"); Exe = $pyCmd; Args = @("scripts/check-cli-docs-coverage.py") },
                 @{ Prefix = (Join-Path $tmpDir "snapshot_drift"); Exe = $pyCmd; Args = @("scripts/automation/stitch_snapshot.py", "check") },
                 @{ Prefix = (Join-Path $tmpDir "doc_honesty"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") },
@@ -1460,6 +1462,7 @@ try {
             @{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs") },
             @{ Name = "wildcard re-export check"; Prefix = (Join-Path $staticTmpDir "wildcard_reexports") },
             @{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet") },
+            @{ Name = "visibility ratchet"; Prefix = (Join-Path $staticTmpDir "visibility_ratchet") },
             @{ Name = "locked dependency qualification and build firewall"; Prefix = (Join-Path $staticTmpDir "firewall") },
             @{ Name = "standalone format publication conformance"; Prefix = (Join-Path $staticTmpDir "m4") },
             @{ Name = "CLI user-guide documentation coverage"; Prefix = (Join-Path $staticTmpDir "cli_docs") },
@@ -1676,6 +1679,7 @@ if not fail_closed:
             $workerStaticSteps.Add(@{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs"); Script = "scripts/check-no-path-attrs.py"; Args = $existingArgs })
             $ratchetArgs = @("--check-slack", "--slack-tolerance", "100") + $existingArgs
             $workerStaticSteps.Add(@{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet"); Script = "scripts/check-file-size-ratchet.py"; Args = $ratchetArgs })
+            $workerStaticSteps.Add(@{ Name = "visibility ratchet"; Prefix = (Join-Path $staticTmpDir "visibility_ratchet"); Script = "scripts/check-visibility-ratchet.py"; Args = @() })
             if (-not $workerScoped -or $wildcardArgs.Count -gt 0) {
                 $workerStaticSteps.Add(@{ Name = "wildcard re-export check"; Prefix = (Join-Path $staticTmpDir "wildcard_reexports"); Script = "scripts/check-wildcard-reexports.py"; Args = $wildcardArgs })
             }
@@ -1765,6 +1769,10 @@ if not fail_closed:
     if (Test-StepEnabled "FileSizeRatchet") {
         $pythonCommand = Resolve-PythonCommand "the file-size ratchet check"
         Step "file-size ratchet" { & $pythonCommand scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100 }
+    }
+    if (Test-StepEnabled "VisibilityRatchet") {
+        $pythonCommand = Resolve-PythonCommand "the visibility ratchet check"
+        Step "visibility ratchet" { & $pythonCommand scripts/check-visibility-ratchet.py }
     }
     if (Test-StepEnabled "BuildFirewall") {
         if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {

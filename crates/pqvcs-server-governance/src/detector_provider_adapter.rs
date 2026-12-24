@@ -57,11 +57,11 @@ use pqvcs_server_ops::scan_input::{
 };
 
 /// Default largest number of candidate files in one scan run.
-pub const DEFAULT_MAX_SCAN_FILES: usize = 4_096;
+pub(crate) const DEFAULT_MAX_SCAN_FILES: usize = 4_096;
 /// Default largest number of byte chunks in one candidate file.
-pub const DEFAULT_MAX_CHUNKS_PER_FILE: usize = 1_024;
+pub(crate) const DEFAULT_MAX_CHUNKS_PER_FILE: usize = 1_024;
 /// Default largest number of unknown reasons accepted from one provider call.
-pub const DEFAULT_MAX_UNKNOWNS_PER_FILE: usize = 64;
+pub(crate) const DEFAULT_MAX_UNKNOWNS_PER_FILE: usize = 64;
 
 /// Bounds applied by the provider adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -413,19 +413,14 @@ pub trait DetectorProvider: SeamAdapter {
 /// this provider is the policy-selected executable is established independently
 /// by [`ProviderSelection`] and later promotion evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EmbeddedDetectorProvider {
+pub(crate) struct EmbeddedDetectorProvider {
     engine: DetectorEngine,
 }
 
 impl EmbeddedDetectorProvider {
     /// Creates an embedded provider around an engine with explicit limits.
-    pub const fn new(engine: DetectorEngine) -> Self {
+    pub(crate) const fn new(engine: DetectorEngine) -> Self {
         Self { engine }
-    }
-
-    /// Engine used by this provider.
-    pub const fn engine(self) -> DetectorEngine {
-        self.engine
     }
 }
 

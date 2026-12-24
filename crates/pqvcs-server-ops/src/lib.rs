@@ -14,15 +14,17 @@
     )
 )]
 #![forbid(unsafe_code)]
-#![warn(missing_docs, missing_debug_implementations)]
+#![warn(missing_docs, missing_debug_implementations, unreachable_pub)]
 
 pub mod bound_time;
 pub mod cas;
 pub mod check_stmt;
 #[doc(hidden)]
 pub mod checkpoint_validation;
-pub mod ci_coordinator;
-pub mod ci_retries;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod ci_coordinator;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod ci_retries;
 pub mod conditional_companion;
 pub mod dag_bases;
 pub mod envelope_v2;
@@ -41,7 +43,8 @@ pub mod legal_hold;
 pub mod legal_hold_order;
 pub mod locator;
 pub mod log_bootstrap;
-pub mod m8_cutover;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod m8_cutover;
 pub mod merge;
 pub mod merge_conflict;
 pub mod monitor_state;
@@ -57,17 +60,22 @@ pub mod redacted;
 pub mod redaction;
 pub mod release_manifest;
 pub mod reserved;
-pub mod reserved_checkpoint;
-pub mod reserved_hash;
-pub mod reserved_work;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod reserved_checkpoint;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod reserved_hash;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod reserved_work;
 pub mod review_verdict;
 pub mod rule_manifest;
 pub mod scan_evidence;
 pub mod scan_input;
 pub mod scheduler;
 pub mod strict_witness;
-pub mod transport_negotiation;
-pub mod trusted_workflow;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod transport_negotiation;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod trusted_workflow;
 pub mod unpublished_work;
 
 pub use pqvcs_wire::protected_proof;

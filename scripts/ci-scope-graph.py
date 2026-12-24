@@ -131,6 +131,8 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check-wildcard-reexports.py",
     "scripts/check-file-size-ratchet.py",
     "scripts/file-size-ratchet-baseline.json",
+    "scripts/check-visibility-ratchet.py",
+    "scripts/visibility-ratchet-baseline.json",
     "scripts/check-cli-docs-coverage.py",
     "scripts/prune-target-cache.py",
     "scripts/test_artifact_schemas.py",

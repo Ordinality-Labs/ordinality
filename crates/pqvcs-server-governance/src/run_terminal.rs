@@ -25,10 +25,8 @@
 use std::fmt;
 
 use crate::closed_run_admission::{
-    ClosedRunAdmission, ClosedRunAdmissionError, ClosedRunAdmissionErrorKind,
-    ClosedRunAdmissionInput, ClosedRunTransition,
+    ClosedRunAdmission, ClosedRunAdmissionError, ClosedRunAdmissionInput, ClosedRunTransition,
 };
-use pqvcs_server_error::error::ErrorClass;
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::{Ctx, RecordError, SignedHeader};
 use pqvcs_server_identity::agentrun::{AgentRun, TERMINAL_RUN_CLOSED, TERMINAL_RUN_END};
@@ -36,7 +34,7 @@ use pqvcs_server_identity::run_delegation_guard::TerminalEvidence;
 
 /// Terminal outcome signed separately from the close reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum RunOutcome {
+pub(crate) enum RunOutcome {
     /// The run completed all required work.
     Success,
     /// The run definitively failed.
@@ -49,7 +47,7 @@ pub enum RunOutcome {
 
 impl RunOutcome {
     /// Stable semantic value used by the companion wire family.
-    pub const fn code(self) -> u64 {
+    pub(crate) const fn code(self) -> u64 {
         match self {
             Self::Success => 1,
             Self::Failure => 2,
@@ -60,7 +58,7 @@ impl RunOutcome {
 
     /// Whether this outcome is unknown. Unknown is terminal evidence state,
     /// never an open-run state.
-    pub const fn is_unknown(self) -> bool {
+    pub(crate) const fn is_unknown(self) -> bool {
         matches!(self, Self::Unknown)
     }
 }
@@ -68,7 +66,7 @@ impl RunOutcome {
 /// Close reason copied byte-for-byte from the terminal operation and kind-3
 /// boundary. This is not an outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum RunCloseReason {
+pub(crate) enum RunCloseReason {
     /// The scoped agent emitted `RUN_END` (7).
     AgentRunEnd,
     /// The enrolled delegator device forcibly closed the run with
@@ -78,7 +76,7 @@ pub enum RunCloseReason {
 
 impl RunCloseReason {
     /// Wire value in the kind-3 boundary and terminal operation.
-    pub const fn code(self) -> u64 {
+    pub(crate) const fn code(self) -> u64 {
         match self {
             Self::AgentRunEnd => TERMINAL_RUN_END,
             Self::DeviceRunClosed => TERMINAL_RUN_CLOSED,
@@ -104,7 +102,7 @@ impl RunCloseReason {
 /// attestation to the exact agent or delegator-device key evidence without
 /// treating a human author or alternate agent signer as terminal evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignedRunTerminalOutcome {
+pub(crate) struct SignedRunTerminalOutcome {
     /// Terminal signer's signed header.
     pub signed_header: SignedHeader,
     /// Algorithm-bound Key_ID of the public key used by the companion
@@ -132,7 +130,11 @@ impl SignedRunTerminalOutcome {
     /// capability and the signed-header profile must both be active. This is
     /// not signature verification or enrollment proof; those remain verifier
     /// responsibilities of the companion adapter and certificate lifecycle.
-    pub fn admit(&self, active: &ProfileSet, companion_enabled: bool) -> Result<(), RecordError> {
+    pub(crate) fn admit(
+        &self,
+        active: &ProfileSet,
+        companion_enabled: bool,
+    ) -> Result<(), RecordError> {
         if !companion_enabled {
             return Err(RecordError::companion_gated());
         }
@@ -145,7 +147,7 @@ impl SignedRunTerminalOutcome {
 /// list expected in a signed header for that key: one component for strict
 /// ML-DSA and two for a composite default-profile key.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TerminalSignerFacts {
+pub(crate) struct TerminalSignerFacts {
     /// Expected terminal signer Key_ID.
     pub key_id: [u8; 48],
     /// Exact signed-header component list expected for that signer.
@@ -155,7 +157,7 @@ pub struct TerminalSignerFacts {
 /// Inputs needed to bind terminal evidence and optional signed outcome
 /// evidence to one exact closed run.
 #[derive(Debug)]
-pub struct RunTerminalBindingInput<'a> {
+pub(crate) struct RunTerminalBindingInput<'a> {
     /// Decoded kind-3 closed-run boundary.
     pub boundary: &'a AgentRun,
     /// Terminal facts at the exact run pre-state.
@@ -176,7 +178,7 @@ pub struct RunTerminalBindingInput<'a> {
 
 /// Whether outcome evidence was signed or merely absent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum TerminalOutcomeProvenance {
+pub(crate) enum TerminalOutcomeProvenance {
     /// A companion-enabled signed outcome attestation was bound exactly.
     Signed,
     /// No signed outcome attestation was supplied. The effective outcome is unknown.
@@ -186,7 +188,7 @@ pub enum TerminalOutcomeProvenance {
 /// Successful terminal binding. `close_reason` and `outcome` are deliberately
 /// separate values, and the run remains closed for writing in all cases.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunTerminalBinding {
+pub(crate) struct RunTerminalBinding {
     /// Exact run identifier.
     pub run: [u8; 16],
     /// Exact grant digest bytes.
@@ -206,26 +208,26 @@ pub struct RunTerminalBinding {
 impl RunTerminalBinding {
     /// A bound terminal run is closed. Neither success nor failure nor partial
     /// nor unknown outcome evidence opens a write path.
-    pub const fn write_permitted(&self) -> bool {
+    pub(crate) const fn write_permitted(&self) -> bool {
         false
     }
 
     /// Whether this binding is an open run. It never is: unknown terminal
     /// evidence is not an open run.
-    pub const fn is_open_run(&self) -> bool {
+    pub(crate) const fn is_open_run(&self) -> bool {
         false
     }
 
     /// Whether the outcome evidence is signed. Unsigned unknown evidence can
     /// close nothing by itself; this value only reports evidence provenance.
-    pub const fn outcome_is_signed(&self) -> bool {
+    pub(crate) const fn outcome_is_signed(&self) -> bool {
         matches!(self.outcome_provenance, TerminalOutcomeProvenance::Signed)
     }
 }
 
 /// Exact terminal-binding failure kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum RunTerminalBindingErrorKind {
+pub(crate) enum RunTerminalBindingErrorKind {
     /// Terminal facts do not match the closed-run boundary or expected signer.
     TerminalEvidenceInvalid,
     /// An agent operation exists after the terminal in the exact pre-state.
@@ -244,7 +246,7 @@ pub enum RunTerminalBindingErrorKind {
 
 impl RunTerminalBindingErrorKind {
     /// Stable machine-readable refusal code.
-    pub const fn code(self) -> &'static str {
+    pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::TerminalEvidenceInvalid => "ERR_RUN_TERMINAL_EVIDENCE_INVALID",
             Self::PostTerminalOperation => "ERR_RUN_TERMINAL_POST_TERMINAL_OPERATION",
@@ -255,18 +257,6 @@ impl RunTerminalBindingErrorKind {
             Self::OutcomeSignerMismatch => "ERR_RUN_TERMINAL_OUTCOME_SIGNER_MISMATCH",
         }
     }
-
-    /// Broad canonical error class.
-    pub const fn class(self) -> ErrorClass {
-        match self {
-            Self::TerminalEvidenceInvalid
-            | Self::OutcomeScopeMismatch
-            | Self::OutcomeCloseMismatch => ErrorClass::InvalidInput,
-            Self::PostTerminalOperation => ErrorClass::Conflict,
-            Self::OutcomeCompanionNotEnabled | Self::OutcomeProfileNotEnabled => ErrorClass::Policy,
-            Self::OutcomeSignerMismatch => ErrorClass::Authorization,
-        }
-    }
 }
 
 /// Binding refusal with a stable field and verification position.
@@ -275,7 +265,7 @@ impl RunTerminalBindingErrorKind {
 /// facts, 1 companion/profile admission, 2 outcome scope binding, 3 outcome
 /// signer binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunTerminalBindingError {
+pub(crate) struct RunTerminalBindingError {
     /// What failed.
     pub kind: RunTerminalBindingErrorKind,
     /// Decisive field or comparison.
@@ -288,13 +278,8 @@ pub struct RunTerminalBindingError {
 
 impl RunTerminalBindingError {
     /// Stable machine-readable refusal code.
-    pub const fn code(&self) -> &'static str {
+    pub(crate) const fn code(&self) -> &'static str {
         self.kind.code()
-    }
-
-    /// Broad canonical error class.
-    pub const fn class(&self) -> ErrorClass {
-        self.kind.class()
     }
 }
 
@@ -346,7 +331,7 @@ fn expected_signer<'a>(
 
 /// Binds terminal facts and optional signed outcome evidence to one exact
 /// closed run. The result never denotes an open run and never permits a write.
-pub fn bind_run_terminal(
+pub(crate) fn bind_run_terminal(
     input: RunTerminalBindingInput<'_>,
 ) -> Result<RunTerminalBinding, RunTerminalBindingError> {
     let Some(close_reason) = RunCloseReason::from_code(input.terminal.close_type) else {
@@ -445,7 +430,7 @@ pub fn bind_run_terminal(
 
 /// Inputs for terminal-bound closed-run admission.
 #[derive(Debug)]
-pub struct RunTerminalAdmissionInput<'a> {
+pub(crate) struct RunTerminalAdmissionInput<'a> {
     /// Complete task-4.28 closed-run admission input.
     pub admission: ClosedRunAdmissionInput<'a>,
     /// Optional authenticated companion outcome attestation for the same terminal.
@@ -464,7 +449,7 @@ pub struct RunTerminalAdmissionInput<'a> {
 /// fresh terminal binding; exact retry and non-consuming dispositions are the
 /// underlying task-4.28 result unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunTerminalAdmission {
+pub(crate) struct RunTerminalAdmission {
     /// Underlying closed-run transition.
     pub transition: ClosedRunTransition,
     /// Terminal binding validated before first consumption.
@@ -473,44 +458,11 @@ pub struct RunTerminalAdmission {
 
 /// Admission failure: either prior closed-run admission or terminal binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RunTerminalAdmissionError {
+pub(crate) enum RunTerminalAdmissionError {
     /// Task-4.28 consumption/admission failure, preserving its exact position.
     Admission(ClosedRunAdmissionError),
     /// Terminal/outcome binding failure before a first consumption.
     Binding(RunTerminalBindingError),
-}
-
-impl RunTerminalAdmissionError {
-    /// Stable machine-readable refusal code.
-    pub fn code(&self) -> &'static str {
-        match self {
-            Self::Admission(error) => error.code(),
-            Self::Binding(error) => error.code(),
-        }
-    }
-
-    /// Broad canonical error class.
-    pub fn class(&self) -> ErrorClass {
-        match self {
-            Self::Admission(error) => match error.kind {
-                ClosedRunAdmissionErrorKind::MalformedInput
-                | ClosedRunAdmissionErrorKind::GuardMismatch
-                | ClosedRunAdmissionErrorKind::ScopeMismatch
-                | ClosedRunAdmissionErrorKind::NotDeviceSubmission
-                | ClosedRunAdmissionErrorKind::DelegationWindow
-                | ClosedRunAdmissionErrorKind::TerminalEvidenceInvalid => ErrorClass::InvalidInput,
-                ClosedRunAdmissionErrorKind::SignerMismatch
-                | ClosedRunAdmissionErrorKind::DelegationRevoked
-                | ClosedRunAdmissionErrorKind::KeyNotValid { .. } => ErrorClass::Authorization,
-                ClosedRunAdmissionErrorKind::PostTerminalOperation
-                | ClosedRunAdmissionErrorKind::RunAlreadyConsumed { .. }
-                | ClosedRunAdmissionErrorKind::ConflictingTerminal { .. }
-                | ClosedRunAdmissionErrorKind::ApplyConflict
-                | ClosedRunAdmissionErrorKind::RebuildConflict => ErrorClass::Conflict,
-            },
-            Self::Binding(error) => error.class(),
-        }
-    }
 }
 
 impl fmt::Display for RunTerminalAdmissionError {
@@ -532,7 +484,7 @@ impl std::error::Error for RunTerminalAdmissionError {}
 /// reducer before fresh outcome evidence is evaluated. The operation is pure;
 /// a binding failure after a `Consume` plan is calculated leaves the input
 /// index unchanged.
-pub fn transition_run_terminal(
+pub(crate) fn transition_run_terminal(
     index: &ClosedRunAdmission,
     input: RunTerminalAdmissionInput<'_>,
 ) -> Result<RunTerminalAdmission, RunTerminalAdmissionError> {

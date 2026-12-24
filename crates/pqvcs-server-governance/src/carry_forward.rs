@@ -48,7 +48,7 @@ use pqvcs_wire::policy::{Policy, Rule};
 /// snapshots, not client scope claims. The caller remains responsible for
 /// binding them to the signed candidate preimage identified by `candidate`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReplayedCandidate {
+pub(crate) struct ReplayedCandidate {
     /// Typed ID of the exact signed candidate preimage.
     pub candidate: TypedId,
     /// Exact pre-image tree against which the candidate was evaluated.
@@ -59,7 +59,7 @@ pub struct ReplayedCandidate {
 
 /// Inputs for carry-forward replay.
 #[derive(Debug, Clone)]
-pub struct CarryForwardInput<'a> {
+pub(crate) struct CarryForwardInput<'a> {
     /// Candidate originally reviewed.
     pub source: &'a ReplayedCandidate,
     /// Candidate now being evaluated for release.
@@ -76,7 +76,7 @@ pub struct CarryForwardInput<'a> {
 
 /// Exact carry-forward replay refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CarryForwardError {
+pub(crate) enum CarryForwardError {
     /// The signed prior policy or its exact scope could not be replayed.
     Authorization(AuthorizationError),
     /// A typed candidate identifier is not well formed for its hash algorithm.
@@ -97,7 +97,7 @@ pub enum CarryForwardError {
 
 impl CarryForwardError {
     /// Stable machine-readable refusal code.
-    pub fn code(&self) -> &'static str {
+    pub(crate) fn code(&self) -> &'static str {
         match self {
             Self::Authorization(_) => "ERR_CARRY_FORWARD_AUTHORIZATION",
             Self::InvalidCandidateId => "ERR_CARRY_FORWARD_INVALID_CANDIDATE_ID",
@@ -259,7 +259,7 @@ fn replay_impl(input: &CarryForwardInput<'_>) -> Result<ReviewCarryRelation, Car
 /// justified carry relation. Detector policy rules remain fail-closed here;
 /// the quarantine composition can use the crate-internal evaluated-detector
 /// form after it has actually evaluated those rules.
-pub fn replay_carry_forward(
+pub(crate) fn replay_carry_forward(
     input: &CarryForwardInput<'_>,
 ) -> Result<ReviewCarryRelation, CarryForwardError> {
     replay_impl(input)

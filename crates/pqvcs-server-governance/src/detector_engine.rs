@@ -37,22 +37,22 @@ use pqvcs_server_ops::rule_manifest::RuleTier;
 use pqvcs_server_ops::scan_input::{plan_windows, LogicalInput, Window};
 
 /// Default scanning window width in bytes.
-pub const DEFAULT_WINDOW_BYTES: usize = 64 * 1024;
+pub(crate) const DEFAULT_WINDOW_BYTES: usize = 64 * 1024;
 /// Default maximum bytes in one rule pattern.
-pub const DEFAULT_MAX_RULE_BYTES: usize = 16 * 1024;
+pub(crate) const DEFAULT_MAX_RULE_BYTES: usize = 16 * 1024;
 /// Default maximum compiled matcher states in one rule.
-pub const DEFAULT_MAX_STATES: usize = 4_096;
+pub(crate) const DEFAULT_MAX_STATES: usize = 4_096;
 /// Default deterministic work budget for one scan.
-pub const DEFAULT_MAX_WORK_UNITS: usize = 1_000_000_000;
+pub(crate) const DEFAULT_MAX_WORK_UNITS: usize = 1_000_000_000;
 /// Default maximum number of distinct matches returned by one scan.
-pub const DEFAULT_MAX_MATCHES: usize = 4_096;
+pub(crate) const DEFAULT_MAX_MATCHES: usize = 4_096;
 
 const MAX_REGEX_DEPTH: usize = 64;
 const MAX_REPEAT: usize = 4_096;
 
 /// Bounds applied to one detector-engine scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DetectorLimits {
+pub(crate) struct DetectorLimits {
     window_bytes: usize,
     max_rule_bytes: usize,
     max_states: usize,
@@ -67,7 +67,7 @@ impl DetectorLimits {
     /// it must be larger than the manifest overlap for a scan to be complete.
     /// `max_work_units` is a conservative deterministic timeout budget charged
     /// for matcher closure, transition, candidate and verification work.
-    pub fn new(
+    pub(crate) fn new(
         window_bytes: usize,
         max_rule_bytes: usize,
         max_states: usize,
@@ -93,7 +93,7 @@ impl DetectorLimits {
     }
 
     /// Conservative interface defaults.
-    pub fn interface_default() -> Self {
+    pub(crate) fn interface_default() -> Self {
         Self {
             window_bytes: DEFAULT_WINDOW_BYTES,
             max_rule_bytes: DEFAULT_MAX_RULE_BYTES,
@@ -104,27 +104,27 @@ impl DetectorLimits {
     }
 
     /// Scanning window width in bytes.
-    pub const fn window_bytes(self) -> usize {
+    pub(crate) const fn window_bytes(self) -> usize {
         self.window_bytes
     }
 
     /// Maximum bytes in one rule pattern.
-    pub const fn max_rule_bytes(self) -> usize {
+    pub(crate) const fn max_rule_bytes(self) -> usize {
         self.max_rule_bytes
     }
 
     /// Maximum compiled matcher states in one rule.
-    pub const fn max_states(self) -> usize {
+    pub(crate) const fn max_states(self) -> usize {
         self.max_states
     }
 
     /// Deterministic timeout budget for one scan.
-    pub const fn max_work_units(self) -> usize {
+    pub(crate) const fn max_work_units(self) -> usize {
         self.max_work_units
     }
 
     /// Maximum distinct matches returned by one scan.
-    pub const fn max_matches(self) -> usize {
+    pub(crate) const fn max_matches(self) -> usize {
         self.max_matches
     }
 }
@@ -246,18 +246,18 @@ impl EngineReport {
 
 /// Detector engine bound to deterministic limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DetectorEngine {
+pub(crate) struct DetectorEngine {
     limits: DetectorLimits,
 }
 
 impl DetectorEngine {
     /// Creates an engine with explicit limits.
-    pub const fn new(limits: DetectorLimits) -> Self {
+    pub(crate) const fn new(limits: DetectorLimits) -> Self {
         Self { limits }
     }
 
     /// Limits used by this engine.
-    pub const fn limits(&self) -> DetectorLimits {
+    pub(crate) const fn limits(&self) -> DetectorLimits {
         self.limits
     }
 
@@ -268,7 +268,7 @@ impl DetectorEngine {
     /// the report instead of being thrown or converted to clean. Valid rules
     /// are still scanned when another rule is individually unsupported, so the
     /// adapter can preserve positive findings alongside the unknown status.
-    pub fn scan(&self, rules: &AuthorizedRuleSet<'_>, input: &LogicalInput) -> EngineReport {
+    pub(crate) fn scan(&self, rules: &AuthorizedRuleSet<'_>, input: &LogicalInput) -> EngineReport {
         let logical = input.bytes();
         let overlap = rules.manifest().overlap_bytes;
         let mut unknowns = Vec::new();

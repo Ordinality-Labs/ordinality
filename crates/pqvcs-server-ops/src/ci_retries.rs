@@ -10,7 +10,7 @@ use pqvcs_server_foundation::rec_codec::TypedId;
 
 /// Retry bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RetryPolicy {
+pub(crate) struct RetryPolicy {
     /// Retries allowed after the first attempt.
     pub max_retries: u32,
     /// Delay before the first retry, in milliseconds.
@@ -21,7 +21,7 @@ pub struct RetryPolicy {
 
 /// What to do after a verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RetryDecision {
+pub(crate) enum RetryDecision {
     /// Run again for the same request after this delay.
     Retry {
         /// Delay in milliseconds.
@@ -35,14 +35,14 @@ pub enum RetryDecision {
 
 /// A refused retry step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RetryError {
+pub(crate) enum RetryError {
     /// The verdict is for a different request than the one being retried.
     RequestChanged,
 }
 
 /// Retry state for one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RetryTracker {
+pub(crate) struct RetryTracker {
     request: TypedId,
     policy: RetryPolicy,
     retries: u32,
@@ -50,7 +50,7 @@ pub struct RetryTracker {
 
 impl RetryTracker {
     /// Starts tracking `request`.
-    pub fn new(request: TypedId, policy: RetryPolicy) -> Self {
+    pub(crate) fn new(request: TypedId, policy: RetryPolicy) -> Self {
         Self {
             request,
             policy,
@@ -59,13 +59,13 @@ impl RetryTracker {
     }
 
     /// Retries used so far.
-    pub fn retries(&self) -> u32 {
+    pub(crate) fn retries(&self) -> u32 {
         self.retries
     }
 
     /// Backoff before retry number `n` (0-based): `base << n`, capped. Overflow
     /// saturates at the cap.
-    pub fn delay_ms(&self, n: u32) -> u64 {
+    pub(crate) fn delay_ms(&self, n: u32) -> u64 {
         let scaled = 1u64
             .checked_shl(n)
             .and_then(|f| self.policy.base_ms.checked_mul(f))
@@ -75,7 +75,7 @@ impl RetryTracker {
 
     /// Records `verdict` for `request` and decides. A verdict for another
     /// request is refused and changes nothing.
-    pub fn on_verdict(
+    pub(crate) fn on_verdict(
         &mut self,
         request: &TypedId,
         verdict: Verdict,
@@ -93,7 +93,7 @@ impl RetryTracker {
     }
 
     /// A late result counts only when it is for the request being tracked.
-    pub fn check_request(&self, request: &TypedId) -> Result<(), RetryError> {
+    pub(crate) fn check_request(&self, request: &TypedId) -> Result<(), RetryError> {
         if *request == self.request {
             Ok(())
         } else {

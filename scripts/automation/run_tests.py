@@ -87,6 +87,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),
     "scripts/check-file-size-ratchet.py": ("test_file_size_ratchet",),
     "scripts/file-size-ratchet-baseline.json": ("test_file_size_ratchet",),
+    "scripts/check-visibility-ratchet.py": ("test_visibility_ratchet",),
+    "scripts/visibility-ratchet-baseline.json": ("test_visibility_ratchet",),
     "scripts/check-no-path-attrs.py": ("test_check_rust_static_guards",),
     "scripts/check-wildcard-reexports.py": ("test_check_rust_static_guards",),
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks"),

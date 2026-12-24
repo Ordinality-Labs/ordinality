@@ -34,7 +34,7 @@ use pqvcs_wire::policy::Policy;
 
 /// Terminal outcome of one hold generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum TerminalOutcome {
+pub(crate) enum TerminalOutcome {
     /// All required release authority was established; re-enter preparation.
     Eligible,
     /// A current veto vote cancelled the hold.
@@ -51,7 +51,7 @@ pub enum TerminalOutcome {
 
 impl TerminalOutcome {
     /// `policyreceipt/v1` result discriminant.
-    pub const fn result(self) -> u64 {
+    pub(crate) const fn result(self) -> u64 {
         match self {
             Self::Eligible => 3,
             Self::Vetoed | Self::SafetyDenied => 4,
@@ -75,7 +75,7 @@ impl TerminalOutcome {
 
 /// What a terminal hold transition does to the attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum TransitionEffect {
+pub(crate) enum TransitionEffect {
     /// Queue the exact unchanged subject for a complete fresh preparation and
     /// re-evaluation. This is not acceptance and moves no main head.
     ReenterPrepare,
@@ -98,7 +98,7 @@ impl TransitionEffect {
 
 /// Exact lifecycle refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HoldError {
+pub(crate) enum HoldError {
     /// A client supplied the server-generated subject or receipt.
     ClientSupplied,
     /// The open inputs do not form one exact subject/digest/requirement binding.
@@ -151,7 +151,7 @@ pub enum HoldError {
 
 impl HoldError {
     /// Stable machine-readable refusal code.
-    pub fn code(&self) -> &'static str {
+    pub(crate) fn code(&self) -> &'static str {
         match self {
             Self::ClientSupplied => "ERR_HOLD_CLIENT_SUPPLIED",
             Self::InvalidOpenBinding => "ERR_HOLD_INVALID_OPEN_BINDING",
@@ -195,7 +195,7 @@ impl std::error::Error for HoldError {}
 
 /// Inputs needed to open one journal-derived hold generation.
 #[derive(Debug, Clone)]
-pub struct OpenHoldInput {
+pub(crate) struct OpenHoldInput {
     /// Server-generated hold subject.
     pub subject: HoldSubject,
     /// Typed ID of the exact encoded subject payload, supplied by the caller's
@@ -216,7 +216,7 @@ pub struct OpenHoldInput {
 
 /// A successfully opened hold plus its generated opening receipt.
 #[derive(Debug, Clone)]
-pub struct OpenedHold {
+pub(crate) struct OpenedHold {
     /// Open lifecycle state.
     pub lifecycle: HoldLifecycle,
     /// Generated result-2 receipt for the durable hold opening.
@@ -231,7 +231,7 @@ struct VoteRecord {
 
 /// A receipt-bearing terminal transition.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TerminalRecord {
+pub(crate) struct TerminalRecord {
     /// Installed outcome.
     pub outcome: TerminalOutcome,
     /// Exact generated policy receipt for the transition.
@@ -243,7 +243,7 @@ pub struct TerminalRecord {
 
 /// Output of one terminal transition.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HoldTransition {
+pub(crate) struct HoldTransition {
     /// Outcome installed or exactly redelivered.
     pub outcome: TerminalOutcome,
     /// Generated receipt to journal or return on duplicate lookup.
@@ -264,7 +264,7 @@ pub struct HoldTransition {
 /// `vote_id`; this reducer checks that the vote is current, approves the exact
 /// subject and names the same account before counting it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReleaseVoteWitness {
+pub(crate) struct ReleaseVoteWitness {
     /// Typed ID of the exact current `holdapproval/v1` payload.
     pub vote_id: TypedId,
     /// Hard-authorization witness for that exact payload.
@@ -273,7 +273,7 @@ pub struct ReleaseVoteWitness {
 
 /// Inputs for evaluating release at the exact final decision pre-state.
 #[derive(Debug, Clone)]
-pub struct ReleaseContext<'a> {
+pub(crate) struct ReleaseContext<'a> {
     /// Exact replayed journal/roster pre-state.
     pub prestate: &'a Prestate,
     /// Exact signed prior policy preimage.
@@ -298,7 +298,7 @@ pub struct ReleaseContext<'a> {
 
 /// Classification of a lifecycle receipt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ReceiptClass {
+pub(crate) enum ReceiptClass {
     /// Result-2 opening receipt; non-terminal.
     Opening,
     /// Terminal transition receipt.
@@ -307,7 +307,7 @@ pub enum ReceiptClass {
 
 /// Lifecycle state for one hold generation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HoldLifecycle {
+pub(crate) struct HoldLifecycle {
     subject: HoldSubject,
     subject_id: TypedId,
     subject_digest: Vec<u8>,
@@ -344,7 +344,7 @@ fn valid_id(id: &TypedId) -> bool {
 
 impl HoldLifecycle {
     /// Opens a hold after validating the server-generated exact subject binding.
-    pub fn open(input: OpenHoldInput) -> Result<OpenedHold, HoldError> {
+    pub(crate) fn open(input: OpenHoldInput) -> Result<OpenedHold, HoldError> {
         if input.subject.admit(input.provenance).is_err() {
             return Err(HoldError::ClientSupplied);
         }
@@ -382,17 +382,12 @@ impl HoldLifecycle {
     }
 
     /// The exact subject payload ID votes must name.
-    pub const fn subject_id(&self) -> &TypedId {
+    pub(crate) const fn subject_id(&self) -> &TypedId {
         &self.subject_id
     }
 
-    /// The open generation.
-    pub const fn generation(&self) -> u64 {
-        self.subject.generation
-    }
-
     /// The installed terminal record, if this generation is closed.
-    pub const fn terminal(&self) -> Option<&TerminalRecord> {
+    pub(crate) const fn terminal(&self) -> Option<&TerminalRecord> {
         self.terminal.as_ref()
     }
 
@@ -400,7 +395,7 @@ impl HoldLifecycle {
     ///
     /// Only the latest vote per account is retained. Votes are evidence for a
     /// later decision cut; they do not mutate main and do not release the hold.
-    pub fn apply_vote(
+    pub(crate) fn apply_vote(
         &mut self,
         approval: &HoldApproval,
         vote_id: TypedId,
@@ -448,7 +443,7 @@ impl HoldLifecycle {
     }
 
     /// Installs the veto outcome when a current veto exists at the decision cut.
-    pub fn decide_veto(&mut self) -> Result<HoldTransition, HoldError> {
+    pub(crate) fn decide_veto(&mut self) -> Result<HoldTransition, HoldError> {
         if !self.votes.values().any(|record| record.vote == Vote::Veto) {
             return Err(HoldError::NoVeto);
         }
@@ -458,7 +453,7 @@ impl HoldLifecycle {
 
     /// Expires the hold if the complete decision interval is at or after the
     /// deadline. An overlap is indeterminate and causes no mutation.
-    pub fn expire(&mut self, window: AcceptanceWindow) -> Result<HoldTransition, HoldError> {
+    pub(crate) fn expire(&mut self, window: AcceptanceWindow) -> Result<HoldTransition, HoldError> {
         if let Some(record) = &self.terminal {
             return self.repeat_or_conflict(record.clone(), TerminalOutcome::Expired);
         }
@@ -475,7 +470,7 @@ impl HoldLifecycle {
     }
 
     /// Cancels the proposer's own uncommitted request.
-    pub fn cancel(&mut self, account: [u8; 16]) -> Result<HoldTransition, HoldError> {
+    pub(crate) fn cancel(&mut self, account: [u8; 16]) -> Result<HoldTransition, HoldError> {
         if account != self.proposer_account {
             return Err(HoldError::NotCanceller);
         }
@@ -484,7 +479,7 @@ impl HoldLifecycle {
 
     /// Supersedes this immutable subject when the candidate changed. Votes are
     /// deliberately not carried into any replacement subject or generation.
-    pub fn supersede(&mut self, candidate: &TypedId) -> Result<HoldTransition, HoldError> {
+    pub(crate) fn supersede(&mut self, candidate: &TypedId) -> Result<HoldTransition, HoldError> {
         if *candidate == self.subject.candidate {
             return Err(HoldError::NotSuperseded);
         }
@@ -494,7 +489,10 @@ impl HoldLifecycle {
     /// Evaluates release authority and, only on success, queues the exact
     /// unchanged subject for a full fresh preparation. This method cannot emit
     /// acceptance: its successful effect is always [`TransitionEffect::ReenterPrepare`].
-    pub fn release(&mut self, input: ReleaseContext<'_>) -> Result<HoldTransition, HoldError> {
+    pub(crate) fn release(
+        &mut self,
+        input: ReleaseContext<'_>,
+    ) -> Result<HoldTransition, HoldError> {
         if let Some(record) = &self.terminal {
             return self.repeat_or_conflict(record.clone(), TerminalOutcome::Eligible);
         }
@@ -597,7 +595,10 @@ impl HoldLifecycle {
     /// results must use their exact outcome/reason pair. If this generation is
     /// already terminal, terminal receipts must byte-for-byte equal the installed
     /// deterministic receipt.
-    pub fn verify_receipt(&self, receipt: &PolicyReceipt) -> Result<ReceiptClass, HoldError> {
+    pub(crate) fn verify_receipt(
+        &self,
+        receipt: &PolicyReceipt,
+    ) -> Result<ReceiptClass, HoldError> {
         if receipt.ctx != self.subject.ctx
             || receipt.request != self.subject.request
             || receipt.candidate != self.subject.candidate

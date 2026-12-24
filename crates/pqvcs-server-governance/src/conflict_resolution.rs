@@ -251,7 +251,7 @@ fn resolution_ctx(ctx: &Ctx) -> Result<crate::merge_resolution::Ctx, ConflictRes
 /// hash. Accessors are read-only so a caller cannot retain one conflict while
 /// presenting the fingerprint of another.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RetainedConflict {
+pub(crate) struct RetainedConflict {
     conflict: MergeConflict,
     encoding: Vec<u8>,
     fingerprint: TypedId,
@@ -259,23 +259,23 @@ pub struct RetainedConflict {
 
 impl RetainedConflict {
     /// Structured conflict object.
-    pub const fn conflict(&self) -> &MergeConflict {
+    pub(crate) const fn conflict(&self) -> &MergeConflict {
         &self.conflict
     }
 
     /// Exact canonical conflict bytes for transmission or sidecar retention.
-    pub fn encoding(&self) -> &[u8] {
+    pub(crate) fn encoding(&self) -> &[u8] {
         &self.encoding
     }
 
     /// Recomputed fingerprint a resolution must sign.
-    pub const fn fingerprint(&self) -> &TypedId {
+    pub(crate) const fn fingerprint(&self) -> &TypedId {
         &self.fingerprint
     }
 }
 
 /// Retains one structured remote conflict without projecting or moving main.
-pub fn retain_conflict<H: MergeConflictHash + ?Sized>(
+pub(crate) fn retain_conflict<H: MergeConflictHash + ?Sized>(
     conflict: MergeConflict,
     algorithm: HashAlg,
     hash: &H,
@@ -306,7 +306,7 @@ pub fn retain_conflict<H: MergeConflictHash + ?Sized>(
 ///
 /// Duplicate conflict objects are refused because a duplicate cannot add
 /// authority and would make positional resolution evidence ambiguous.
-pub fn retain_conflicts<H: MergeConflictHash + ?Sized>(
+pub(crate) fn retain_conflicts<H: MergeConflictHash + ?Sized>(
     conflicts: Vec<MergeConflict>,
     algorithm: HashAlg,
     hash: &H,
@@ -328,7 +328,7 @@ pub fn retain_conflicts<H: MergeConflictHash + ?Sized>(
 
 /// Repository and merge identity needed to bind path conflicts into records.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteConflictShape {
+pub(crate) struct RemoteConflictShape {
     /// Repository-scoped record context.
     pub ctx: Ctx,
     /// Actual main before the merge.
@@ -346,7 +346,7 @@ pub struct RemoteConflictShape {
 /// This helper performs no journal mutation. It merely preserves the merge
 /// engine's exact per-path terms in the versioned wire object used as
 /// resolution evidence.
-pub fn remote_conflicts_from_merge(
+pub(crate) fn remote_conflicts_from_merge(
     conflicts: &MergeConflictSet,
     shape: &RemoteConflictShape,
 ) -> Vec<MergeConflict> {
@@ -369,7 +369,7 @@ pub fn remote_conflicts_from_merge(
 ///
 /// Every path conflict is represented in its versioned remote form and the
 /// canonical result list is retained in exact encoded-byte order.
-pub fn retain_merge_conflicts<H: MergeConflictHash + ?Sized>(
+pub(crate) fn retain_merge_conflicts<H: MergeConflictHash + ?Sized>(
     conflicts: &MergeConflictSet,
     shape: &RemoteConflictShape,
     algorithm: HashAlg,
@@ -384,7 +384,7 @@ pub fn retain_merge_conflicts<H: MergeConflictHash + ?Sized>(
 
 /// Why a remote conflict remains a structured sidecar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum SidecarReason {
+pub(crate) enum SidecarReason {
     /// The merge produced zero or more than one conflicted path record.
     NotExactlyOnePath,
     /// The conflict does not have exactly one maximal base.
@@ -401,7 +401,7 @@ pub enum SidecarReason {
 
 /// Structured remote sidecar shown instead of a lossy local object.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteConflictSidecar {
+pub(crate) struct RemoteConflictSidecar {
     /// Exact retained remote conflict objects in canonical byte order.
     pub remote_conflicts: Vec<RetainedConflict>,
     /// Why this evidence is presented as a sidecar.
@@ -430,7 +430,7 @@ fn term_projection_loss(term: &ConflictTerm, algorithm: HashAlg) -> Option<Sidec
 /// [`retain_conflicts`]. Every successful result is a structured remote
 /// sidecar because current M2 `conflict/v1` cannot truthfully identify a
 /// remote-merge origin.
-pub fn classify_conflict_list(
+pub(crate) fn classify_conflict_list(
     retained: &[RetainedConflict],
     algorithm: HashAlg,
 ) -> Result<RemoteConflictSidecar, ConflictResolutionError> {
@@ -467,7 +467,7 @@ pub fn classify_conflict_list(
 
 /// Inclusive acceptance interval at the exact pre-state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct AcceptanceWindow {
+pub(crate) struct AcceptanceWindow {
     /// Lower bound in milliseconds.
     pub lower_ms: u64,
     /// Upper bound in milliseconds. A key expiring at or before this instant
@@ -477,7 +477,7 @@ pub struct AcceptanceWindow {
 
 /// Exact pre-state shape against which a resolution is authorized.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolutionPrestate {
+pub(crate) struct ResolutionPrestate {
     /// Repository merge context.
     pub ctx: crate::merge_resolution::Ctx,
     /// Actual main immediately before the original merge.
@@ -511,7 +511,7 @@ pub struct ResolutionPrestate {
 /// `not_after_ms` is the remaining wall-clock bound and must cover the interval
 /// upper bound.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HumanKeyFacts {
+pub(crate) struct HumanKeyFacts {
     /// Account that owns the signing lineage.
     pub account: [u8; 16],
     /// Replayed principal kind. Only `PRINCIPAL_HUMAN` is eligible.
@@ -528,7 +528,7 @@ pub struct HumanKeyFacts {
 
 /// Exact facts for a directly signing human resolver.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HumanResolverFacts {
+pub(crate) struct HumanResolverFacts {
     /// Replayed human key facts.
     pub key: HumanKeyFacts,
     /// Exact signed-header component Key_ID list for that key at the pre-state.
@@ -543,7 +543,7 @@ pub struct HumanResolverFacts {
 /// pre-state. The path patterns and action types are the exact decoded scope,
 /// not client-supplied resolution claims.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DelegationScopeFacts {
+pub(crate) struct DelegationScopeFacts {
     /// Repository context bound into the delegation.
     pub ctx: pqvcs_server_identity::delegation_v2::Ctx,
     /// Exact path patterns in the delegation's single repository scope.
@@ -560,7 +560,7 @@ pub struct DelegationScopeFacts {
 
 /// Exact facts for a resolution signed by a scoped agent key.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScopedAgentResolverFacts {
+pub(crate) struct ScopedAgentResolverFacts {
     /// Exact signed-header component Key_ID list derived from the delegated
     /// agent key. This is not an enrollment claim.
     pub agent_signed_header_key_ids: Vec<[u8; 48]>,
@@ -573,7 +573,7 @@ pub struct ScopedAgentResolverFacts {
 
 /// Exact resolver facts projected from the replayed pre-state.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResolverFacts {
+pub(crate) enum ResolverFacts {
     /// The resolution is signed directly by an eligible human key.
     Human(HumanResolverFacts),
     /// The resolution is signed by an agent key inside an exact scoped Land delegation.
@@ -582,7 +582,7 @@ pub enum ResolverFacts {
 
 /// Input to pure resolution authorization.
 #[derive(Debug, Clone, Copy)]
-pub struct AuthorizeResolutionInput<'a> {
+pub(crate) struct AuthorizeResolutionInput<'a> {
     /// Profiles active on the target log.
     pub active_profiles: &'a ProfileSet,
     /// Retained remote structured conflict.
@@ -761,7 +761,7 @@ fn check_resolver(
 /// resolution as an affirmative review approval. The caller must perform
 /// signature verification over the canonical resolution bytes before using
 /// this result as evidence in a successful merge.
-pub fn authorize_resolution(
+pub(crate) fn authorize_resolution(
     input: AuthorizeResolutionInput<'_>,
 ) -> Result<AuthorizedResolution, ConflictResolutionError> {
     input.resolution.encode().map_err(|_| {

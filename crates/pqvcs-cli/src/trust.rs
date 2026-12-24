@@ -242,11 +242,6 @@ impl ScopeStore {
         &self.entries
     }
 
-    /// Returns the entry for `id`, if any.
-    pub fn get(&self, id: &KeyId) -> Option<&TrustEntry> {
-        self.entries.get(id)
-    }
-
     /// Sets the label for `id` in this scope.
     pub fn set_label(&mut self, id: KeyId, label: String) -> Result<(), CliError> {
         validate_label(&label)?;
@@ -368,7 +363,8 @@ impl TrustStore {
     }
 
     /// Returns the resolved trust entry for `id`, if present in either store.
-    pub fn get(&self, id: &KeyId) -> Option<&ResolvedTrust> {
+    #[cfg(test)]
+    pub(crate) fn get(&self, id: &KeyId) -> Option<&ResolvedTrust> {
         self.entries.get(id)
     }
 

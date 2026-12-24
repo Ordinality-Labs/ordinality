@@ -34,37 +34,37 @@ use pqvcs_server_identity::verify::{
 use pqvcs_server_ops::bound_time::{Window, WindowRule};
 
 /// Exact v1 action tag.
-pub const ACTION_V1_TAG: &[u8] = b"pqvcs/action/v1\0";
+pub(crate) const ACTION_V1_TAG: &[u8] = b"pqvcs/action/v1\0";
 /// Exact v1 delegation tag.
-pub const DELEGATION_V1_TAG: &[u8] = b"pqvcs/delegation/v1\0";
+pub(crate) const DELEGATION_V1_TAG: &[u8] = b"pqvcs/delegation/v1\0";
 /// Exact v1 identity tag.
-pub const IDENTITY_V1_TAG: &[u8] = b"pqvcs/identity/v1\0";
+pub(crate) const IDENTITY_V1_TAG: &[u8] = b"pqvcs/identity/v1\0";
 /// Exact v1 approval tag.
-pub const APPROVAL_V1_TAG: &[u8] = b"pqvcs/approval/v1\0";
+pub(crate) const APPROVAL_V1_TAG: &[u8] = b"pqvcs/approval/v1\0";
 /// Exact v1 envelope tag.
-pub const ENVELOPE_V1_TAG: &[u8] = b"pqvcs/envelope/v1\0";
+pub(crate) const ENVELOPE_V1_TAG: &[u8] = b"pqvcs/envelope/v1\0";
 /// Exact v1 stored-entry tag.
-pub const STORED_ENTRY_V1_TAG: &[u8] = b"pqvcs/storedentry/v1\0";
+pub(crate) const STORED_ENTRY_V1_TAG: &[u8] = b"pqvcs/storedentry/v1\0";
 /// Exact v1 local-operation tag.
-pub const LOCAL_OP_V1_TAG: &[u8] = b"pqvcs/localop/v1\0";
+pub(crate) const LOCAL_OP_V1_TAG: &[u8] = b"pqvcs/localop/v1\0";
 /// Exact v1 checkpoint tag.
-pub const CHECKPOINT_V1_TAG: &[u8] = b"pqvcs/checkpoint/v1\0";
+pub(crate) const CHECKPOINT_V1_TAG: &[u8] = b"pqvcs/checkpoint/v1\0";
 /// Exact v1 log-key certificate tag.
-pub const LOGKEYCERT_V1_TAG: &[u8] = b"pqvcs/logkeycert/v1\0";
+pub(crate) const LOGKEYCERT_V1_TAG: &[u8] = b"pqvcs/logkeycert/v1\0";
 /// Exact v1 root-digest tag.
-pub const ROOTDIGEST_V1_TAG: &[u8] = b"pqvcs/rootdigest/v1\0";
+pub(crate) const ROOTDIGEST_V1_TAG: &[u8] = b"pqvcs/rootdigest/v1\0";
 /// Exact unchanged v1 artifact-signature tag.
-pub const ARTIFACTSIG_V1_TAG: &[u8] = b"pqvcs/artifactsig/v1\0";
+pub(crate) const ARTIFACTSIG_V1_TAG: &[u8] = b"pqvcs/artifactsig/v1\0";
 /// Exact v1 artifact-signature-file tag.
-pub const ARTIFACTSIGFILE_V1_TAG: &[u8] = b"pqvcs/artifactsigfile/v1\0";
+pub(crate) const ARTIFACTSIGFILE_V1_TAG: &[u8] = b"pqvcs/artifactsigfile/v1\0";
 /// Prefix used by M2 local-only workload labels.
-pub const LOCAL_WORKLOAD_PREFIX: &[u8] = b"local:";
+pub(crate) const LOCAL_WORKLOAD_PREFIX: &[u8] = b"local:";
 /// Historical v1 maximum delegation window: seven days.
-pub const LEGACY_MAX_DELEGATION_MS: u64 = 604_800_000;
+pub(crate) const LEGACY_MAX_DELEGATION_MS: u64 = 604_800_000;
 
 /// Why the fence or legacy structural verifier failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum LegacyFailureKind {
+pub(crate) enum LegacyFailureKind {
     /// Tag dispatch failed.
     UnknownRecord,
     /// Input ended inside a field or frame.
@@ -77,8 +77,6 @@ pub enum LegacyFailureKind {
     ScopeMismatch,
     /// A required historical preimage was absent.
     Incomplete,
-    /// A frame had bad CRC or a nonzero corrupt tail.
-    CorruptFrame,
     /// A v1 record inside the signed cut was replayed as new authority.
     LegacyWriteAfterCutover,
     /// A v1 record outside the signed cut was offered as a grace write.
@@ -101,7 +99,7 @@ pub enum LegacyFailureKind {
 
 /// Exact failure with the canonical broad error and logical position.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyFenceError {
+pub(crate) struct LegacyFenceError {
     /// Canonical typed core error.
     pub domain: DomainError,
     /// Exact fence/verifier failure.
@@ -140,7 +138,12 @@ impl LegacyFailureKind {
 
 impl LegacyFenceError {
     /// Builds an exact failure at a logical position.
-    pub fn new(kind: LegacyFailureKind, offset: usize, position: u64, field: &'static str) -> Self {
+    pub(crate) fn new(
+        kind: LegacyFailureKind,
+        offset: usize,
+        position: u64,
+        field: &'static str,
+    ) -> Self {
         Self {
             domain: kind.domain(),
             kind,
@@ -202,13 +205,13 @@ fn fail<T>(
 }
 
 /// CRC32C (Castagnoli) of a frame body, delegated to the workspace `crc32c` crate.
-pub fn crc32c(bytes: &[u8]) -> u32 {
+pub(crate) fn crc32c(bytes: &[u8]) -> u32 {
     pqvcs_server_ops::group_boundary::crc32c(bytes)
 }
 
 /// One good v1 frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LegacyFrame<'a> {
+pub(crate) struct LegacyFrame<'a> {
     /// Frame index.
     pub index: u64,
     /// Byte offset of the length prefix.
@@ -219,7 +222,7 @@ pub struct LegacyFrame<'a> {
 
 /// What follows the last good frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LegacyTail {
+pub(crate) enum LegacyTail {
     /// Input ends exactly on a frame boundary.
     Clean,
     /// Incomplete, final-bad-CRC or all-zero unacknowledged tail; never authority.
@@ -240,7 +243,7 @@ pub enum LegacyTail {
 
 /// A raw scan of a v1 frame stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyFrameScan<'a> {
+pub(crate) struct LegacyFrameScan<'a> {
     /// Good frames in order.
     pub frames: Vec<LegacyFrame<'a>>,
     /// Tail classification.
@@ -252,7 +255,7 @@ fn all_zero(bytes: &[u8]) -> bool {
 }
 
 /// Scans v1 `N(len)||body||N(CRC32C(body))` frames without allocating from an announced length.
-pub fn scan_frames(input: &[u8]) -> LegacyFrameScan<'_> {
+pub(crate) fn scan_frames(input: &[u8]) -> LegacyFrameScan<'_> {
     let mut frames = Vec::new();
     let mut pos = 0usize;
     loop {
@@ -365,7 +368,7 @@ pub fn scan_frames(input: &[u8]) -> LegacyFrameScan<'_> {
 
 /// A decoded v1 server envelope. Hash fields stay byte-exact; widths are checked against the log hash later.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyEnvelope {
+pub(crate) struct LegacyEnvelope {
     /// Log index.
     pub index: u64,
     /// Previous encoded-envelope hash.
@@ -381,7 +384,10 @@ pub struct LegacyEnvelope {
 }
 
 /// Decodes `pqvcs/envelope/v1`; any merge-record bytes remain invalid in v1.
-pub fn decode_envelope(bytes: &[u8], position: u64) -> Result<LegacyEnvelope, LegacyFenceError> {
+pub(crate) fn decode_envelope(
+    bytes: &[u8],
+    position: u64,
+) -> Result<LegacyEnvelope, LegacyFenceError> {
     let mut r = Reader::new(bytes);
     r.tag(ENVELOPE_V1_TAG)
         .map_err(|e| LegacyFenceError::record(e, position))?;
@@ -426,7 +432,7 @@ pub fn decode_envelope(bytes: &[u8], position: u64) -> Result<LegacyEnvelope, Le
 
 /// A decoded v1 stored entry container.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyStoredEntry {
+pub(crate) struct LegacyStoredEntry {
     /// Canonical envelope bytes.
     pub envelope: Vec<u8>,
     /// Canonical signed payload bytes.
@@ -438,7 +444,7 @@ pub struct LegacyStoredEntry {
 }
 
 /// Decodes `pqvcs/storedentry/v1` byte-for-byte as a container.
-pub fn decode_stored_entry(
+pub(crate) fn decode_stored_entry(
     bytes: &[u8],
     position: u64,
 ) -> Result<LegacyStoredEntry, LegacyFenceError> {
@@ -477,7 +483,7 @@ pub fn decode_stored_entry(
 
 /// Repository or identity v1 log kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LegacyLogKind {
+pub(crate) enum LegacyLogKind {
     /// Accepts action/v1 and delegation/v1.
     Repository,
     /// Accepts identity/v1 and approval/v1; identity position equals the entry index.
@@ -486,7 +492,7 @@ pub enum LegacyLogKind {
 
 /// Summary of a structurally verified historical chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyChainReport {
+pub(crate) struct LegacyChainReport {
     /// Entries checked.
     pub entries_checked: u64,
     /// Recomputed RFC 9162 root over canonical envelopes.
@@ -564,7 +570,7 @@ fn hash_width(alg: &[u8]) -> Option<usize> {
 ///
 /// This deliberately does not infer a date or mutate authority. Signature and
 /// cryptographic key validation are separate inputs to the legacy verifier.
-pub fn verify_historical_chain<D: NativeDigest + ?Sized>(
+pub(crate) fn verify_historical_chain<D: NativeDigest + ?Sized>(
     entries: &[LegacyStoredEntry],
     kind: LegacyLogKind,
     hash_algorithm: &[u8],
@@ -658,7 +664,7 @@ pub fn verify_historical_chain<D: NativeDigest + ?Sized>(
 
 /// v1 key state at an identity position, using only positions and never an invented date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LegacyKeyState {
+pub(crate) enum LegacyKeyState {
     /// Added before the position and neither expired/retired nor revoked before it.
     Valid,
     /// Never added, or added no earlier than the position.
@@ -671,7 +677,7 @@ pub enum LegacyKeyState {
 
 /// Original v1 position semantics: addition at `i` first valid at `i+1`; a
 /// revocation/expiry at `i` first excludes the key at positions after `i`.
-pub fn legacy_key_state(
+pub(crate) fn legacy_key_state(
     added: Option<u64>,
     ended: Option<(u64, bool)>,
     position: u64,
@@ -697,7 +703,7 @@ pub fn legacy_key_state(
 /// Exact original precedence when both terminal facts exist: revocation wins.
 /// Addition at `i` is valid only at positions after `i`; expiry/revocation at
 /// `i` first excludes the key only at positions after `i`.
-pub fn legacy_key_state_at(
+pub(crate) fn legacy_key_state_at(
     added: Option<u64>,
     expired: Option<u64>,
     revoked: Option<u64>,
@@ -720,7 +726,7 @@ pub fn legacy_key_state_at(
 
 /// A v1 identity lifecycle kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LegacyIdentityKind {
+pub(crate) enum LegacyIdentityKind {
     /// 1: first-device enrollment.
     FirstDeviceEnrollment,
     /// 2: device addition.
@@ -746,7 +752,7 @@ impl LegacyIdentityKind {
     }
 
     /// Whether this kind introduces a key that has no dated expiry in v1.
-    pub const fn introduces_undated_key(self) -> bool {
+    pub(crate) const fn introduces_undated_key(self) -> bool {
         matches!(
             self,
             Self::FirstDeviceEnrollment | Self::DeviceAddition | Self::Rotation
@@ -757,7 +763,7 @@ impl LegacyIdentityKind {
 /// A decoded v1 identity record. Key IDs remain exactly 48 bytes and no
 /// enrollment date is invented; v1 key lifetime is position-based only.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyIdentityV1 {
+pub(crate) struct LegacyIdentityV1 {
     /// Signed header.
     pub header: SignedHeader,
     /// Lifecycle kind.
@@ -778,13 +784,16 @@ pub struct LegacyIdentityV1 {
 
 impl LegacyIdentityV1 {
     /// Whether the record introduces a v1 key with no intrinsic date.
-    pub const fn introduces_undated_key(&self) -> bool {
+    pub(crate) const fn introduces_undated_key(&self) -> bool {
         self.kind.introduces_undated_key()
     }
 }
 
 /// Decodes a v1 identity record in its original canonical field order.
-pub fn decode_identity(bytes: &[u8], position: u64) -> Result<LegacyIdentityV1, LegacyFenceError> {
+pub(crate) fn decode_identity(
+    bytes: &[u8],
+    position: u64,
+) -> Result<LegacyIdentityV1, LegacyFenceError> {
     let (header, mut r) = header_and_reader(bytes, IDENTITY_V1_TAG, position)?;
     let code = r.u64().map_err(|e| LegacyFenceError::record(e, position))?;
     let kind = LegacyIdentityKind::from_code(code).ok_or_else(|| {
@@ -877,7 +886,7 @@ pub fn decode_identity(bytes: &[u8], position: u64) -> Result<LegacyIdentityV1, 
 
 /// A decoded v1 approval record.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyApprovalV1 {
+pub(crate) struct LegacyApprovalV1 {
     /// Signed header.
     pub header: SignedHeader,
     /// Approved Entry_ID bytes.
@@ -889,7 +898,10 @@ pub struct LegacyApprovalV1 {
 }
 
 /// Decodes a v1 approval in its original field order.
-pub fn decode_approval(bytes: &[u8], position: u64) -> Result<LegacyApprovalV1, LegacyFenceError> {
+pub(crate) fn decode_approval(
+    bytes: &[u8],
+    position: u64,
+) -> Result<LegacyApprovalV1, LegacyFenceError> {
     let (header, mut r) = header_and_reader(bytes, APPROVAL_V1_TAG, position)?;
     let approved = r
         .b()
@@ -912,7 +924,7 @@ pub fn decode_approval(bytes: &[u8], position: u64) -> Result<LegacyApprovalV1, 
 
 /// A v1 typed public key as carried in records.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyTypedKey {
+pub(crate) struct LegacyTypedKey {
     /// Algorithm ID.
     pub algorithm: Vec<u8>,
     /// Public bytes.
@@ -993,7 +1005,7 @@ fn key_id_input(algorithm: &[u8], parts: &[&[u8]]) -> Result<Vec<u8>, LegacyFenc
 /// Original v1 Key_ID derivation. It is always SHA-384, independent of the
 /// repository hash; the caller supplies the hash implementation as with all
 /// other sans-I/O verification evidence.
-pub fn legacy_key_id<D: NativeDigest + ?Sized>(
+pub(crate) fn legacy_key_id<D: NativeDigest + ?Sized>(
     key: &LegacyTypedKey,
     digester: &D,
 ) -> Result<[u8; 48], LegacyFenceError> {
@@ -1013,7 +1025,7 @@ pub fn legacy_key_id<D: NativeDigest + ?Sized>(
 }
 
 /// Original v1 component Key_IDs in signed-header order: ML-DSA first, then ECDSA for composite keys.
-pub fn legacy_component_key_ids<D: NativeDigest + ?Sized>(
+pub(crate) fn legacy_component_key_ids<D: NativeDigest + ?Sized>(
     key: &LegacyTypedKey,
     digester: &D,
 ) -> Result<Vec<[u8; 48]>, LegacyFenceError> {
@@ -1037,7 +1049,7 @@ pub fn legacy_component_key_ids<D: NativeDigest + ?Sized>(
 
 /// One v1 delegation scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyDelegationScope {
+pub(crate) struct LegacyDelegationScope {
     /// Repository ID bytes (opaque in v1).
     pub repository: Vec<u8>,
     /// Path patterns.
@@ -1048,7 +1060,7 @@ pub struct LegacyDelegationScope {
 
 /// A decoded v1 delegation, preserving inclusive endpoints and opaque IDs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyDelegationV1 {
+pub(crate) struct LegacyDelegationV1 {
     /// Signed header.
     pub header: SignedHeader,
     /// Delegator Key_ID.
@@ -1069,13 +1081,13 @@ pub struct LegacyDelegationV1 {
 
 impl LegacyDelegationV1 {
     /// Whether this is an M2 local-only grant.
-    pub fn is_local(&self) -> bool {
+    pub(crate) fn is_local(&self) -> bool {
         is_legacy_local_workload(&self.workload)
     }
 
     /// Original v1 window rule: duration saturates at zero for reversed endpoints;
     /// use coverage is inclusive at both ends.
-    pub fn window_valid_for_time(&self, time_ms: u64) -> bool {
+    pub(crate) fn window_valid_for_time(&self, time_ms: u64) -> bool {
         self.expiry_ms.saturating_sub(self.not_before_ms) <= LEGACY_MAX_DELEGATION_MS
             && self.not_before_ms <= time_ms
             && time_ms <= self.expiry_ms
@@ -1126,7 +1138,7 @@ fn header_and_reader<'a>(
 }
 
 /// Decodes a v1 delegation using the original grammar.
-pub fn decode_delegation(
+pub(crate) fn decode_delegation(
     bytes: &[u8],
     position: u64,
 ) -> Result<LegacyDelegationV1, LegacyFenceError> {
@@ -1211,7 +1223,7 @@ pub fn decode_delegation(
 
 /// A decoded v1 action sufficient for original delegation coverage.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyActionV1 {
+pub(crate) struct LegacyActionV1 {
     /// Signed header.
     pub header: SignedHeader,
     /// Action type 1..10.
@@ -1281,7 +1293,10 @@ fn optional_id_v1(r: &mut Reader<'_>, position: u64) -> Result<Option<TypedId>, 
 }
 
 /// Decodes a v1 action using its original field order.
-pub fn decode_action(bytes: &[u8], position: u64) -> Result<LegacyActionV1, LegacyFenceError> {
+pub(crate) fn decode_action(
+    bytes: &[u8],
+    position: u64,
+) -> Result<LegacyActionV1, LegacyFenceError> {
     let (header, mut r) = header_and_reader(bytes, ACTION_V1_TAG, position)?;
     let action_type = r
         .u64_range(1, 10)
@@ -1385,7 +1400,7 @@ fn split_path(path: &[u8]) -> Vec<&[u8]> {
 }
 
 /// Exact v1 path-pattern matcher: `**` whole segments, `*` within a segment.
-pub fn legacy_pattern_matches(pattern: &[u8], path: &[u8]) -> bool {
+pub(crate) fn legacy_pattern_matches(pattern: &[u8], path: &[u8]) -> bool {
     let pattern_segments = split_path(pattern);
     let path_segments = split_path(path);
     // ok[j]: the pattern prefix matches the first j path segments. The `**`
@@ -1417,7 +1432,7 @@ pub fn legacy_pattern_matches(pattern: &[u8], path: &[u8]) -> bool {
 }
 
 /// Original v1 delegation coverage, including inclusive endpoints and exact opaque IDs.
-pub fn delegation_covers(
+pub(crate) fn delegation_covers(
     delegation: &LegacyDelegationV1,
     action: &LegacyActionV1,
     server_time_ms: u64,
@@ -1466,14 +1481,14 @@ pub fn delegation_covers(
 
 /// Whether a workload byte string is an M2 local-only label. Any such label
 /// is historical or unbound-local evidence, never shared server authority.
-pub fn is_legacy_local_workload(workload: &[u8]) -> bool {
+pub(crate) fn is_legacy_local_workload(workload: &[u8]) -> bool {
     workload.starts_with(LOCAL_WORKLOAD_PREFIX)
 }
 
 /// Explicit members of the historical v1 corpus. This is deliberately not a
 /// `/v1` suffix test: several current M4 formats are versioned `/v1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LegacyV1Format {
+pub(crate) enum LegacyV1Format {
     /// `action/v1`.
     Action,
     /// `delegation/v1`.
@@ -1501,7 +1516,7 @@ pub enum LegacyV1Format {
 }
 
 /// Classifies the exact historical v1 corpus. Current M4 `/v1` formats return `None`.
-pub fn classify_legacy_v1_format(bytes: &[u8]) -> Option<LegacyV1Format> {
+pub(crate) fn classify_legacy_v1_format(bytes: &[u8]) -> Option<LegacyV1Format> {
     [
         (ACTION_V1_TAG, LegacyV1Format::Action),
         (DELEGATION_V1_TAG, LegacyV1Format::Delegation),
@@ -1525,7 +1540,7 @@ pub fn classify_legacy_v1_format(bytes: &[u8]) -> Option<LegacyV1Format> {
 }
 
 /// Whether bytes carry one of the four legacy authority-bearing record tags.
-pub fn is_legacy_v1_authority_payload(bytes: &[u8]) -> bool {
+pub(crate) fn is_legacy_v1_authority_payload(bytes: &[u8]) -> bool {
     bytes.starts_with(ACTION_V1_TAG)
         || bytes.starts_with(DELEGATION_V1_TAG)
         || bytes.starts_with(IDENTITY_V1_TAG)
@@ -1534,14 +1549,14 @@ pub fn is_legacy_v1_authority_payload(bytes: &[u8]) -> bool {
 
 /// Installed v2 authority fence. `write_floor` is genesis `minAuthWriteVersion`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyFence {
+pub(crate) struct LegacyFence {
     write_floor: u64,
     cuts: Vec<LegacyCut>,
 }
 
 impl LegacyFence {
     /// Builds a fence. Cuts must already be sorted/unique as genesis requires.
-    pub fn new(write_floor: u64, cuts: Vec<LegacyCut>) -> Result<Self, LegacyFenceError> {
+    pub(crate) fn new(write_floor: u64, cuts: Vec<LegacyCut>) -> Result<Self, LegacyFenceError> {
         if write_floor < 2 {
             return fail(LegacyFailureKind::InvalidValue, 0, "minAuthWriteVersion");
         }
@@ -1555,13 +1570,8 @@ impl LegacyFence {
         Ok(Self { write_floor, cuts })
     }
 
-    /// The installed write floor.
-    pub const fn write_floor(&self) -> u64 {
-        self.write_floor
-    }
-
     /// Finds the signed cut for `(kind, log)`.
-    pub fn cut(&self, kind: u64, log: &[u8; 16]) -> Option<&LegacyCut> {
+    pub(crate) fn cut(&self, kind: u64, log: &[u8; 16]) -> Option<&LegacyCut> {
         self.cuts
             .iter()
             .find(|cut| cut.kind == kind && &cut.log == log)
@@ -1569,7 +1579,7 @@ impl LegacyFence {
 
     /// Classifies historical read-only use of a legacy entry. The entry must be
     /// strictly inside its signed cut; otherwise it is unauthenticated grace material.
-    pub fn check_historical(
+    pub(crate) fn check_historical(
         &self,
         kind: u64,
         log: &[u8; 16],
@@ -1590,7 +1600,7 @@ impl LegacyFence {
     /// Inside the signed cut the error is `LegacyAuthorityWrite` (a replay of
     /// historical authority). Outside or without a cut it is
     /// `LegacyGracePeriodWrite` (an attempted grace/continuation write).
-    pub fn refuse_legacy_write(
+    pub(crate) fn refuse_legacy_write(
         &self,
         kind: u64,
         log: &[u8; 16],
@@ -1604,7 +1614,7 @@ impl LegacyFence {
     }
 
     /// The same fence for a tag already authenticated by the caller.
-    pub fn refuse_legacy_write_unchecked(
+    pub(crate) fn refuse_legacy_write_unchecked(
         &self,
         kind: u64,
         log: &[u8; 16],
@@ -1628,7 +1638,10 @@ impl LegacyFence {
 /// Validates the opaque workload ID required for a new shared run. Any
 /// `local:` label is `LegacyLocalGrant`; the only shared form is `attempt:`
 /// plus 32 lowercase hexadecimal digits.
-pub fn validate_shared_workload_id(workload: &[u8], position: u64) -> Result<(), LegacyFenceError> {
+pub(crate) fn validate_shared_workload_id(
+    workload: &[u8],
+    position: u64,
+) -> Result<(), LegacyFenceError> {
     if is_legacy_local_workload(workload) {
         return Err(LegacyFenceError::new(
             LegacyFailureKind::LegacyLocalGrant,
@@ -1665,7 +1678,7 @@ pub fn validate_shared_workload_id(workload: &[u8], position: u64) -> Result<(),
 /// verification has succeeded. This helper takes no clock: freshness is not
 /// evaluated, the only time evidence is the historical claim, and the legacy
 /// binding dimension is exactly the externally verified cut/new-log binding.
-pub fn successful_legacy_status(
+pub(crate) fn successful_legacy_status(
     bound_to_new_log: bool,
     authorization: AuthorizationStatus,
 ) -> VerifierStatus {
@@ -1697,7 +1710,7 @@ pub fn successful_legacy_status(
 
 /// Facts the caller has already proved about a post-cutover migration and v2 grant.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MigrationFacts {
+pub(crate) struct MigrationFacts {
     /// Fresh detached new-key PoP verified over the complete subject.
     pub fresh_pop_verified: bool,
     /// Migration approved under current signed policy at the replayed pre-state.
@@ -1723,7 +1736,7 @@ pub struct MigrationFacts {
 /// acceptance interval. Its end is the prospectively derived value
 /// `acceptance.lower + policyLifetimeCap`, computed with checked arithmetic;
 /// copying any other legacy or requester-chosen date is refused.
-pub fn validate_migration(
+pub(crate) fn validate_migration(
     facts: &MigrationFacts,
     acceptance: TimeIntervalMs,
 ) -> Result<(), LegacyFenceError> {

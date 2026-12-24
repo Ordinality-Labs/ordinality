@@ -38,12 +38,12 @@ use pqvcs_server_foundation::storage::{
 };
 
 /// Canonical acceptance-record tag, including the terminating NUL.
-pub const DURABLE_ACCEPTANCE_TAG: &[u8] = b"pqvcs/durable-acceptance/v1\0";
+pub(crate) const DURABLE_ACCEPTANCE_TAG: &[u8] = b"pqvcs/durable-acceptance/v1\0";
 /// Append-receipt status emitted after the complete durability sequence.
-pub const DURABLE_ACCEPTANCE_STATUS_DURABLE: &[u8] = b"durable";
+pub(crate) const DURABLE_ACCEPTANCE_STATUS_DURABLE: &[u8] = b"durable";
 /// Maximum encoded acceptance-record size. This is deliberately the M4 record
 /// codec bound rather than the much larger PCC envelope budget.
-pub const MAX_DURABLE_ACCEPTANCE_BYTES: usize = MAX_RECORD_BYTES;
+pub(crate) const MAX_DURABLE_ACCEPTANCE_BYTES: usize = MAX_RECORD_BYTES;
 
 const MAX_READ_CHUNK_BYTES: usize = 65_536;
 
@@ -54,7 +54,7 @@ const MAX_READ_CHUNK_BYTES: usize = 65_536;
 /// prefixes must be non-root and mutually disjoint, and the head must not be
 /// below either prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DurableAcceptancePaths {
+pub(crate) struct DurableAcceptancePaths {
     /// Prefix containing immutable payload objects named by their SHA-384 object ID.
     pub objects_prefix: StoragePath,
     /// Prefix containing immutable staged acceptance records named by operation ID.
@@ -65,7 +65,7 @@ pub struct DurableAcceptancePaths {
 
 impl DurableAcceptancePaths {
     /// Validates a storage layout.
-    pub fn new(
+    pub(crate) fn new(
         objects_prefix: StoragePath,
         staged_prefix: StoragePath,
         acceptance_head: StoragePath,
@@ -87,12 +87,15 @@ impl DurableAcceptancePaths {
     }
 
     /// Content-addressed path for one payload object ID.
-    pub fn object_path(&self, object_id: &[u8; 48]) -> Result<StoragePath, DurableAcceptanceError> {
+    pub(crate) fn object_path(
+        &self,
+        object_id: &[u8; 48],
+    ) -> Result<StoragePath, DurableAcceptanceError> {
         content_path(&self.objects_prefix, object_id)
     }
 
     /// Content-addressed staged path for one operation ID.
-    pub fn staged_path(
+    pub(crate) fn staged_path(
         &self,
         operation_id: &[u8; 48],
     ) -> Result<StoragePath, DurableAcceptanceError> {
@@ -102,7 +105,7 @@ impl DurableAcceptancePaths {
 
 /// Local bounds applied before storage-backend bounds are consulted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DurableAcceptanceBudget {
+pub(crate) struct DurableAcceptanceBudget {
     /// Maximum bytes in one payload object.
     pub max_object_bytes: usize,
     /// Maximum bytes in the canonical operation payload.
@@ -131,7 +134,7 @@ impl Default for DurableAcceptanceBudget {
 /// are coalesced; duplicate IDs with different bytes are refused as conflicting
 /// input rather than silently selecting one preimage.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DurableAcceptanceInput {
+pub(crate) struct DurableAcceptanceInput {
     /// Fixed-width writer identity bound into the generation receipt.
     pub writer: Vec<u8>,
     /// Operation position in the owning journal.
@@ -153,7 +156,7 @@ pub struct CapturedDurableAcceptance {
 
 /// Why durable acceptance could not return an accepted receipt.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DurableAcceptanceError {
+pub(crate) enum DurableAcceptanceError {
     /// Input violates a fixed width, bound, canonical ordering or layout rule.
     InvalidInput(&'static str),
     /// The canonical stored acceptance record is malformed or internally inconsistent.
@@ -194,7 +197,7 @@ pub enum DurableAcceptanceError {
 
 impl DurableAcceptanceError {
     /// Stable machine-readable code.
-    pub fn code(&self) -> &'static str {
+    pub(crate) fn code(&self) -> &'static str {
         match self {
             Self::InvalidInput(_) => "ERR_DURABLE_ACCEPTANCE_INPUT",
             Self::Corrupt(_) => "ERR_DURABLE_ACCEPTANCE_CORRUPT",
@@ -836,7 +839,7 @@ fn complete_exact_retry<S: StorageFs + ?Sized>(
 /// the generation/fence comparison, the error is
 /// [`DurableAcceptanceError::StaleWriter`] and the winner's head bytes are not
 /// modified by this writer.
-pub fn capture_durable_acceptance<S: StorageFs + ?Sized>(
+pub(crate) fn capture_durable_acceptance<S: StorageFs + ?Sized>(
     storage: &mut S,
     paths: &DurableAcceptancePaths,
     input: &DurableAcceptanceInput,

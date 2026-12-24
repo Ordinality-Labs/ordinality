@@ -12,7 +12,7 @@ use pqvcs_server_error::error::RefusalReason;
 
 /// A reserved hash-transition capability family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ReservedHashFamily {
+pub(crate) enum ReservedHashFamily {
     /// `hashtranslation/v1`.
     HashTranslationV1,
     /// `hashmigration/v1`.
@@ -21,10 +21,10 @@ pub enum ReservedHashFamily {
 
 impl ReservedHashFamily {
     /// Every reserved family, in registry order.
-    pub const ALL: [Self; 2] = [Self::HashTranslationV1, Self::HashMigrationV1];
+    pub(crate) const ALL: [Self; 2] = [Self::HashTranslationV1, Self::HashMigrationV1];
 
     /// The exact registered spelling.
-    pub const fn tag(self) -> &'static str {
+    pub(crate) const fn tag(self) -> &'static str {
         match self {
             Self::HashTranslationV1 => "hashtranslation/v1",
             Self::HashMigrationV1 => "hashmigration/v1",
@@ -33,18 +33,18 @@ impl ReservedHashFamily {
 
     /// Recognise an exact reserved spelling. Case, whitespace, version and
     /// prefix variants are all rejected with [`RefusalReason::MalformedInput`].
-    pub fn parse(text: &str) -> Result<Self, RefusalReason> {
+    pub(crate) fn parse(text: &str) -> Result<Self, RefusalReason> {
         crate::reserved::parse_reserved_tag(&Self::ALL, Self::tag, text)
     }
 
     /// Emission is never available from the core.
-    pub fn emit(self) -> Result<Vec<u8>, RefusalReason> {
+    pub(crate) fn emit(self) -> Result<Vec<u8>, RefusalReason> {
         Err(RefusalReason::CapabilityUnavailable)
     }
 
     /// Authoritative admission is never available in M4. The payload is not
     /// inspected, so no byte pattern can be admitted.
-    pub fn admit(self, _payload: &[u8]) -> Result<(), RefusalReason> {
+    pub(crate) fn admit(self, _payload: &[u8]) -> Result<(), RefusalReason> {
         Err(RefusalReason::CapabilityUnavailable)
     }
 }

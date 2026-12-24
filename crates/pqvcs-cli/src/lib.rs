@@ -30,8 +30,8 @@ pub mod proof;
 pub(crate) mod rehearse;
 pub mod revset;
 mod signal;
-pub mod term;
-pub mod trust;
+pub(crate) mod term;
+pub(crate) mod trust;
 pub mod wc;
 
 pub use pqvcs_cli_core::display;
@@ -42,7 +42,7 @@ pub(crate) use pqvcs_cli_core::helpers;
 pub use pqvcs_cli_core::keys;
 pub use pqvcs_cli_core::ops;
 pub use pqvcs_cli_core::prefs;
-pub use pqvcs_cli_core::protected_compose;
+pub(crate) use pqvcs_cli_core::protected_compose;
 pub use pqvcs_cli_core::repo;
 pub(crate) use pqvcs_cli_core::temp_name;
 #[cfg(any(test, debug_assertions))]
@@ -50,7 +50,8 @@ pub use pqvcs_cli_core::test_env;
 #[cfg(any(test, debug_assertions))]
 pub use pqvcs_cli_core::test_tmp;
 pub(crate) use pqvcs_cli_core::tree_path;
-pub use pqvcs_cli_git::{bridge_context, git, hooks};
+pub use pqvcs_cli_git::git;
+pub(crate) use pqvcs_cli_git::{bridge_context, hooks};
 
 pub use cli::run_binary;
 pub use pqvcs_cli_core::CliError;
