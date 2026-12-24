@@ -119,8 +119,8 @@ pub fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             "edit files in the working copy or run 'ord status' to see current changes",
         ),
         CliError::AgentNoVerify => CliDiagnostic::with_hint(
-            "refusing --no-verify during an agent run: pre-save hooks are mandatory for agents",
-            "retry 'ord save' without '--no-verify'",
+            "refusing --no-verify during an agent run: repository hooks are mandatory for agents",
+            "retry the command without '--no-verify'",
         ),
         CliError::HookFailed { hook, reason } => CliDiagnostic::with_hint(
             format!(
