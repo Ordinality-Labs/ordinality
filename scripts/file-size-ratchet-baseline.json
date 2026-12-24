@@ -39,7 +39,7 @@
     "crates/pqvcs-hosted-service/src/m8_production_adapter/mod.rs": 1617,
     "crates/pqvcs-hosted-service/src/m8_production_service/mod.rs": 2464,
     "crates/pqvcs-hosted-store/src/custody.rs": 2073,
-    "crates/pqvcs-hosted-store/src/lib.rs": 2324,
+    "crates/pqvcs-hosted-store/src/lib.rs": 2286,
     "crates/pqvcs-hosted-store/src/recovery.rs": 3022,
     "crates/pqvcs-hosted-store/src/transaction.rs": 2417,
     "crates/pqvcs-kernel/src/crypto/keys.rs": 1136,
