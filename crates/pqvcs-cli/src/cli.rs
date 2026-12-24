@@ -7,12 +7,13 @@ use std::process::ExitCode;
 
 use clap::{ArgAction, Args, Parser, Subcommand};
 
+mod dispatch;
+#[cfg(test)]
+mod tests;
+
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
-use crate::commands::config::{
-    self, ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs,
-    ConfigUnsetArgs,
-};
+use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::diff::{self, DiffArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
@@ -98,28 +99,6 @@ struct Cli {
     global: GlobalArgs,
     #[command(subcommand)]
     command: Command,
-}
-
-#[derive(Debug, Parser)]
-#[command(
-    disable_help_flag = true,
-    disable_version_flag = true,
-    disable_help_subcommand = true
-)]
-struct LeafParser<T: Args> {
-    #[command(flatten)]
-    args: T,
-}
-
-#[derive(Debug, Parser)]
-#[command(
-    disable_help_flag = true,
-    disable_version_flag = true,
-    disable_help_subcommand = true
-)]
-struct NestedParser<S: Subcommand> {
-    #[command(subcommand)]
-    subcommand: S,
 }
 
 #[derive(Debug, Subcommand)]
@@ -526,268 +505,6 @@ fn finish_exit(
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct LeadingDispatch<'a> {
-    global: GlobalArgs,
-    cmd_idx: usize,
-    cmd_name: &'a str,
-}
-
-fn parse_color_choice(val: &str) -> Option<ColorChoice> {
-    match val {
-        "auto" => Some(ColorChoice::Auto),
-        "always" => Some(ColorChoice::Always),
-        "never" => Some(ColorChoice::Never),
-        _ => None,
-    }
-}
-
-fn parse_time_choice(val: &str) -> Option<TimeChoice> {
-    match val {
-        "relative" => Some(TimeChoice::Relative),
-        "utc" => Some(TimeChoice::Utc),
-        _ => None,
-    }
-}
-
-fn is_hyphen_prefixed(arg: &OsStr) -> bool {
-    arg.to_str().is_some_and(|s| s.starts_with('-'))
-}
-
-fn scan_leading_args(args: &[OsString]) -> Option<LeadingDispatch<'_>> {
-    let mut change_dir: Vec<PathBuf> = Vec::new();
-    let mut repository: Option<PathBuf> = None;
-    let mut color: Option<ColorChoice> = None;
-    let mut no_pager = false;
-    let mut time: Option<TimeChoice> = None;
-    let mut idx: usize = 1;
-
-    while let Some(arg) = args.get(idx) {
-        let text = arg.to_str()?;
-        if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
-            return None;
-        }
-        if text == "-C" {
-            let dir = args.get(idx.saturating_add(1))?;
-            if is_hyphen_prefixed(dir) {
-                return None;
-            }
-            change_dir.push(PathBuf::from(dir));
-            idx = idx.saturating_add(2);
-            continue;
-        }
-        if let Some(rest) = text.strip_prefix("-C") {
-            if !rest.is_empty() {
-                if rest.starts_with('-') {
-                    return None;
-                }
-                change_dir.push(PathBuf::from(rest));
-                idx = idx.saturating_add(1);
-                continue;
-            }
-        }
-        if text == "-R" || text == "--repository" {
-            if repository.is_some() {
-                return None;
-            }
-            let dir = args.get(idx.saturating_add(1))?;
-            if is_hyphen_prefixed(dir) {
-                return None;
-            }
-            repository = Some(PathBuf::from(dir));
-            idx = idx.saturating_add(2);
-            continue;
-        }
-        if let Some(rest) = text.strip_prefix("--repository=") {
-            if repository.is_some() {
-                return None;
-            }
-            repository = Some(PathBuf::from(rest));
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if let Some(rest) = text.strip_prefix("-R") {
-            if !rest.is_empty() {
-                if repository.is_some() || rest.starts_with('-') {
-                    return None;
-                }
-                repository = Some(PathBuf::from(rest));
-                idx = idx.saturating_add(1);
-                continue;
-            }
-        }
-        if text == "--no-pager" {
-            if no_pager {
-                return None;
-            }
-            no_pager = true;
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text == "--color" {
-            if color.is_some() {
-                return None;
-            }
-            let val = args.get(idx.saturating_add(1))?.to_str()?;
-            color = Some(parse_color_choice(val)?);
-            idx = idx.saturating_add(2);
-            continue;
-        }
-        if let Some(val) = text.strip_prefix("--color=") {
-            if color.is_some() {
-                return None;
-            }
-            color = Some(parse_color_choice(val)?);
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text == "--time" {
-            if time.is_some() {
-                return None;
-            }
-            let val = args.get(idx.saturating_add(1))?.to_str()?;
-            time = Some(parse_time_choice(val)?);
-            idx = idx.saturating_add(2);
-            continue;
-        }
-        if let Some(val) = text.strip_prefix("--time=") {
-            if time.is_some() {
-                return None;
-            }
-            time = Some(parse_time_choice(val)?);
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text.starts_with('-') {
-            return None;
-        }
-        if (!change_dir.is_empty() && repository.is_some()) || text == "help" {
-            return None;
-        }
-        return Some(LeadingDispatch {
-            global: GlobalArgs {
-                change_dir,
-                repository,
-                color: color.unwrap_or(ColorChoice::Auto),
-                no_pager,
-                time,
-            },
-            cmd_idx: idx,
-            cmd_name: text,
-        });
-    }
-
-    None
-}
-
-fn tail_contains_global_or_help_flag(tail: &[OsString]) -> bool {
-    for arg in tail {
-        let Some(text) = arg.to_str() else {
-            return true;
-        };
-        if text == "--" {
-            break;
-        }
-        if text == "-h"
-            || text == "--help"
-            || text == "-C"
-            || text.starts_with("-C")
-            || text == "-R"
-            || text.starts_with("-R")
-            || text == "--repository"
-            || text.starts_with("--repository=")
-            || text == "--color"
-            || text.starts_with("--color=")
-            || text == "--no-pager"
-            || text == "--time"
-            || text.starts_with("--time=")
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn parse_leaf_args<T: Args>(bin: &OsStr, tail: &[OsString]) -> Option<T> {
-    LeafParser::<T>::try_parse_from(
-        std::iter::once(bin).chain(tail.iter().map(OsString::as_os_str)),
-    )
-    .ok()
-    .map(|parsed| parsed.args)
-}
-
-fn parse_nested_command<S: Subcommand>(bin: &OsStr, tail: &[OsString]) -> Option<S> {
-    NestedParser::<S>::try_parse_from(
-        std::iter::once(bin).chain(tail.iter().map(OsString::as_os_str)),
-    )
-    .ok()
-    .map(|parsed| parsed.subcommand)
-}
-
-fn parse_config_command(bin: &OsStr, tail: &[OsString]) -> Option<ConfigCommand> {
-    let sub = tail.first()?.to_str()?;
-    let rest = tail.get(1..)?;
-    match sub {
-        "list" => parse_leaf_args::<ConfigListArgs>(bin, rest).map(ConfigCommand::List),
-        "get" => parse_leaf_args::<ConfigGetArgs>(bin, rest).map(ConfigCommand::Get),
-        "set" => parse_leaf_args::<ConfigSetArgs>(bin, rest).map(ConfigCommand::Set),
-        "unset" => parse_leaf_args::<ConfigUnsetArgs>(bin, rest).map(ConfigCommand::Unset),
-        "path" => parse_leaf_args::<ConfigPathArgs>(bin, rest).map(ConfigCommand::Path),
-        _ => None,
-    }
-}
-
-fn parse_subcommand(cmd_name: &str, bin: &OsStr, tail: &[OsString]) -> Option<Command> {
-    match cmd_name {
-        "init" => parse_leaf_args::<InitArgs>(bin, tail).map(Command::Init),
-        "status" => parse_leaf_args::<StatusArgs>(bin, tail).map(Command::Status),
-        "diff" => parse_leaf_args::<DiffArgs>(bin, tail).map(Command::Diff),
-        "save" => parse_leaf_args::<SaveArgs>(bin, tail).map(Command::Save),
-        "rebase" => parse_leaf_args::<RebaseArgs>(bin, tail).map(Command::Rebase),
-        "merge" => parse_leaf_args::<MergeArgs>(bin, tail).map(Command::Merge),
-        "duplicate" => parse_leaf_args::<DuplicateArgs>(bin, tail).map(Command::Duplicate),
-        "resolve" => parse_leaf_args::<ResolveArgs>(bin, tail).map(Command::Resolve),
-        "restore" => parse_leaf_args::<RestoreArgs>(bin, tail).map(Command::Restore),
-        "apply" => parse_leaf_args::<ApplyArgs>(bin, tail).map(Command::Apply),
-        "undo" => parse_leaf_args::<UndoArgs>(bin, tail).map(Command::Undo),
-        "redo" => parse_leaf_args::<RedoArgs>(bin, tail).map(Command::Redo),
-        "log" => parse_leaf_args::<LogArgs>(bin, tail).map(Command::Log),
-        "evolog" => parse_leaf_args::<EvologArgs>(bin, tail).map(Command::Evolog),
-        "op" => parse_nested_command::<OpCommand>(bin, tail).map(Command::Op),
-        "who" => parse_leaf_args::<WhoArgs>(bin, tail).map(Command::Who),
-        "verify" => parse_leaf_args::<VerifyArgs>(bin, tail).map(Command::Verify),
-        "provenance" => parse_leaf_args::<ProvenanceArgs>(bin, tail).map(Command::Provenance),
-        "gc" => parse_leaf_args::<GcArgs>(bin, tail).map(Command::Gc),
-        "config" => parse_config_command(bin, tail).map(Command::Config),
-        "proof" => parse_nested_command::<ProofCommand>(bin, tail).map(Command::Proof),
-        "version" => parse_leaf_args::<VersionArgs>(bin, tail).map(Command::Version),
-        "agent" => parse_leaf_args::<AgentArgs>(bin, tail).map(Command::Agent),
-        "hosted" => parse_nested_command::<HostedCommand>(bin, tail)
-            .map(|cmd| Command::Hosted(Box::new(cmd))),
-        "git" => parse_nested_command::<GitCommand>(bin, tail).map(Command::Git),
-        "file" => parse_nested_command::<FileCommand>(bin, tail).map(Command::File),
-        "blame" => parse_leaf_args::<FileAnnotateArgs>(bin, tail).map(Command::Blame),
-        "tag" => parse_nested_command::<TagCommand>(bin, tail).map(Command::Tag),
-        "key" => parse_nested_command::<KeyCommand>(bin, tail).map(Command::Key),
-        "rehearse" => parse_nested_command::<RehearseCommand>(bin, tail).map(Command::Rehearse),
-        _ => None,
-    }
-}
-
-fn try_parse_lazy(args: &[OsString]) -> Option<Cli> {
-    let bin = args.first()?.as_os_str();
-    let leading = scan_leading_args(args)?;
-    let tail = args.get(leading.cmd_idx.saturating_add(1)..)?;
-    if tail_contains_global_or_help_flag(tail) {
-        return None;
-    }
-    let command = parse_subcommand(leading.cmd_name, bin, tail)?;
-    Some(Cli {
-        global: leading.global,
-        command,
-    })
-}
-
 /// Parse command-line arguments and execute the requested `ord` subcommand,
 /// returning the process exit code (0 success, 1 failure, 2 usage error).
 pub fn run_binary() -> ExitCode {
@@ -806,11 +523,11 @@ pub fn run_binary() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let cli = try_parse_lazy(&expanded_args).unwrap_or_else(|| Cli::parse_from(expanded_args));
+    let cli = match dispatch::parse_cli_from(&expanded_args) {
+        Ok(cli) => cli,
+        Err(err) => err.exit(),
+    };
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli.command);
     finish_exit(run(&cli), json_cmd, is_proof_verify)
 }
-
-#[cfg(test)]
-mod tests;
