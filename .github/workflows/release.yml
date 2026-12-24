@@ -36,14 +36,26 @@ jobs:
             os: ubuntu-latest
             archive_ext: tar.gz
             exe_ext: ''
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-            archive_ext: zip
-            exe_ext: '.exe'
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            archive_ext: tar.gz
+            exe_ext: ''
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+            archive_ext: tar.gz
+            exe_ext: ''
           - target: aarch64-apple-darwin
             os: macos-15
             archive_ext: tar.gz
             exe_ext: ''
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive_ext: zip
+            exe_ext: '.exe'
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            archive_ext: zip
+            exe_ext: '.exe'
     env:
       CARGO_INCREMENTAL: 0
       CARGO_TERM_COLOR: always
@@ -79,20 +91,25 @@ jobs:
 
       - name: Build ord and pqvcs-sign (release-dist)
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
+          rustup target add "$TARGET"
           cargo build --locked --profile release-dist \
+            --target "$TARGET" \
             -p pqvcs-cli --bin ord \
             -p pqvcs-sign --bin pqvcs-sign
 
       - name: Smoke-test release binaries
         shell: bash
         env:
+          TARGET: ${{ matrix.target }}
           EXE_EXT: ${{ matrix.exe_ext }}
         run: |
           set -euo pipefail
-          ord_bin="target/release-dist/ord${EXE_EXT}"
-          sign_bin="target/release-dist/pqvcs-sign${EXE_EXT}"
+          ord_bin="target/${TARGET}/release-dist/ord${EXE_EXT}"
+          sign_bin="target/${TARGET}/release-dist/pqvcs-sign${EXE_EXT}"
           version_json="$("$ord_bin" version --json)"
           printf '%s\n' "$version_json"
           case "$version_json" in
@@ -114,11 +131,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist stage/ord stage/pqvcs-sign
-          cp target/release-dist/ord LICENSE NOTICE stage/ord/
+          cp "target/${TARGET}/release-dist/ord" LICENSE NOTICE stage/ord/
           chmod 755 stage/ord/ord
           tar -C stage/ord -czf "dist/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE
 
-          cp target/release-dist/pqvcs-sign LICENSE NOTICE stage/pqvcs-sign/
+          cp "target/${TARGET}/release-dist/pqvcs-sign" LICENSE NOTICE stage/pqvcs-sign/
           chmod 755 stage/pqvcs-sign/pqvcs-sign
           tar -C stage/pqvcs-sign -czf "dist/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE
 
@@ -131,10 +148,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist, stage/ord, stage/pqvcs-sign | Out-Null
-          Copy-Item target/release-dist/ord.exe, LICENSE, NOTICE -Destination stage/ord/
+          Copy-Item "target/$($env:TARGET)/release-dist/ord.exe", LICENSE, NOTICE -Destination stage/ord/
           Compress-Archive -Path stage/ord/ord.exe, stage/ord/LICENSE, stage/ord/NOTICE -DestinationPath "dist/ord-$($env:TAG)-$($env:TARGET).zip" -Force
 
-          Copy-Item target/release-dist/pqvcs-sign.exe, LICENSE, NOTICE -Destination stage/pqvcs-sign/
+          Copy-Item "target/$($env:TARGET)/release-dist/pqvcs-sign.exe", LICENSE, NOTICE -Destination stage/pqvcs-sign/
           Compress-Archive -Path stage/pqvcs-sign/pqvcs-sign.exe, stage/pqvcs-sign/LICENSE, stage/pqvcs-sign/NOTICE -DestinationPath "dist/pqvcs-sign-$($env:TAG)-$($env:TARGET).zip" -Force
 
       - name: Upload release archives
