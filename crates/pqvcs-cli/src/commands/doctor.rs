@@ -34,9 +34,9 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
     let idx = super::open_index_read_only(&repo)?;
     let report = orphan::scan_repo(&repo, &idx, lock_status)?;
     if args.json {
-        print!("{}", json::success("doctor", report_json(&report)));
+        crate::term::print_direct(&json::success("doctor", report_json(&report)))?;
     } else {
-        print!("{}", render(&report));
+        crate::term::print_human(&render(&report), ctx.presentation())?;
     }
     Ok(())
 }
