@@ -20,7 +20,6 @@
       background-color: var(--canvas);
       color: var(--ink);
       font-family: var(--font-sans);
-      font-size: 13px;
       line-height: 1.45;
       -webkit-font-smoothing: antialiased;
     }
@@ -30,6 +29,7 @@
       flex-direction: column;
       align-items: center;
       padding: 14px;
+      font-size: 0.8125rem;
     }
 
     button,
@@ -408,6 +408,11 @@
       font-size: 12px;
     }
 
+    .unified-diff-view:focus-visible {
+      outline: 2px solid var(--cobalt);
+      outline-offset: -2px;
+    }
+
     .hunk-block + .hunk-block {
       border-top: 1px solid var(--hairline);
     }
@@ -630,7 +635,8 @@
     .dag-svg {
       display: block;
       width: 100%;
-      height: 130px;
+      min-width: 72rem;
+      height: 8.125rem;
       user-select: none;
     }
 
@@ -716,6 +722,7 @@
     }
   </style>
   <link rel="stylesheet" href="./workbench-layout.css">
+  <link rel="stylesheet" href="./walkthrough-chrome.css">
 </head>
 <body>
   <div class="workspace-shell wb-shell" data-purpose="workspace-shell">
@@ -750,6 +757,31 @@
         </div>
       </form>
     </header>
+
+    <!-- Static Prototype Disclosure & Cross-Page Walkthrough Bar -->
+    <div class="ord-walkthrough-bar ord-walkthrough-bar--boxed">
+      <div class="ord-preview-banner" role="region" aria-label="Static prototype disclosure" data-prototype-disclosure="static-preview">
+        <div class="ord-preview-banner-inner">
+          <span class="ord-preview-pill">Static Prototype</span>
+          <p class="ord-preview-copy">
+            <strong>Interactive browser walkthrough using simulated local fixtures</strong> — no live backend, daemon, or server is connected.
+          </p>
+        </div>
+      </div>
+      <div class="ord-walkthrough-nav-wrap">
+        <nav aria-label="Prototype walkthrough" class="ord-walkthrough-nav">
+          <div class="ord-walkthrough-links">
+            <span class="ord-walkthrough-label">Walkthrough</span>
+            <a class="ord-walkthrough-link is-current" href="Home.html" aria-current="page">Home Workbench</a>
+            <a class="ord-walkthrough-link" href="HowItWorks.html">How It Works</a>
+            <a class="ord-walkthrough-link" href="index.html">Core Suite</a>
+            <a class="ord-walkthrough-link" href="action-log-workbench/index.html">Action Log</a>
+            <a class="ord-walkthrough-link" href="TryIt.html">Try It</a>
+          </div>
+          <a class="ord-walkthrough-repo" href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>
+        </nav>
+      </div>
+    </div>
 
     <!-- 2. Upper Split Pane (300px Working Copy + 940px Diff & Command Output) -->
     <main class="upper-split-pane wb-split" data-purpose="upper-split-pane">
@@ -787,7 +819,7 @@
         </div>
 
         <!-- Inline Unified Diff View -->
-        <div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container"></div>
+        <div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" tabindex="0" role="region" aria-label="File diff code"></div>
 
         <!-- Live Command Output Strip -->
         <div class="command-output-panel" data-purpose="command-output-panel">
@@ -809,7 +841,7 @@
         </span>
       </div>
 
-      <div class="svg-dag-container wb-2d-scroll" data-purpose="svg-dag-container">
+      <div class="svg-dag-container wb-2d-scroll" data-purpose="svg-dag-container" tabindex="0" role="region" aria-label="Revision Action Graph timeline">
         <svg aria-label="Revision Action Graph" class="dag-svg" id="dag-svg" role="group" viewBox="0 0 1200 130">
           <!-- Connector Edges -->
           <line stroke="var(--graph-edge, #64748B)" stroke-width="2" x1="150" x2="450" y1="45" y2="45"></line>
@@ -874,6 +906,7 @@
   </div>
 
   <script src="./live-announcer.js"></script>
+  <script src="./keyboard-widgets.js"></script>
   <script src="./home-fixtures.js"></script>
   <script src="./home-workbench.js"></script>
 </body>

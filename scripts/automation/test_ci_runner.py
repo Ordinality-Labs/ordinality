@@ -16,6 +16,12 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
+
+from harness_helpers import write_executable  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 SCCACHE_PROBE = ROOT / "scripts" / "sccache-probe.sh"
 RUNNER_STALENESS = ROOT / "scripts" / "ci-runner" / "runner_staleness.py"
@@ -26,12 +32,6 @@ WARM_CACHE_SH = ROOT / "scripts" / "ci-runner" / "warm-cache.sh"
 
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 FROM_DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
-
-
-def write_executable(path: Path, content: str) -> None:
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
-    path.chmod(0o755)
 
 
 def parse_kv(text: str) -> dict[str, str]:
@@ -365,7 +365,6 @@ if [[ "$sub" == "stop" ]]; then
     exit 0
 fi
 if [[ "$sub" == "run" ]]; then
-    echo "run $*" >> "{self.podman_log}"
     is_warm=0
     cname=""
     prev=""
@@ -379,6 +378,7 @@ if [[ "$sub" == "run" ]]; then
         prev="$a"
     done
     if [[ "$is_warm" -eq 1 ]]; then
+        echo "run $*" >> "{self.podman_log}"
         cat >/dev/null
         delay="$(cat "{self.warm_delay_file}")"
         if [[ "$delay" != "0" ]]; then
@@ -387,14 +387,26 @@ if [[ "$sub" == "run" ]]; then
         echo "warm_done" >> "{self.podman_log}"
         exit 0
     fi
+    sleep_pid=""
+    cleanup_sleep() {{
+        if [[ -n "$sleep_pid" ]]; then
+            kill "$sleep_pid" 2>/dev/null || true
+            wait "$sleep_pid" 2>/dev/null || true
+        fi
+    }}
     if [[ -n "$cname" ]]; then
         echo "$$" > "{self.state_dir}/pid_$cname"
-        trap 'rm -f "{self.state_dir}/pid_$cname"; exit 143' TERM
+        trap 'cleanup_sleep; rm -f "{self.state_dir}/pid_$cname"; exit 143' TERM INT
+    else
+        trap 'cleanup_sleep; exit 143' TERM INT
     fi
     sleep_secs="$(cat "{self.container_sleep_file}")"
+    echo "run $*" >> "{self.podman_log}"
     if [[ "$sleep_secs" != "0" ]]; then
-        sleep "$sleep_secs" &
-        wait $! || true
+        sleep "$sleep_secs" </dev/null >/dev/null 2>&1 &
+        sleep_pid=$!
+        wait "$sleep_pid" || true
+        sleep_pid=""
     fi
     if [[ -n "$cname" ]]; then
         rm -f "{self.state_dir}/pid_$cname"
