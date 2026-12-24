@@ -87,7 +87,7 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         )
 
         self.assertIn(
-            'bg_pool_launch "$local_tail_jobs" "$local_tmp/automation_tests" "$python" -m unittest discover -s scripts/automation',
+            'bg_pool_launch "$local_tail_jobs" "$local_tmp/automation_tests" "$python" scripts/automation/run_tests.py -j "$local_tail_jobs"',
             local_tail_block,
         )
         self.assertIn(
