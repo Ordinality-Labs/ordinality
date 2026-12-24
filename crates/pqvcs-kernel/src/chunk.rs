@@ -943,4 +943,6 @@ pub fn verify_chunk(
 }
 
 #[cfg(test)]
+mod pipeline_tests;
+#[cfg(test)]
 mod tests;
