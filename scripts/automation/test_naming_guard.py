@@ -662,11 +662,18 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
 
         # Install real naming-guard.py and commit a baselined legacy file.
         shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")
+        shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
         write_text(
             self.repo / "docs" / "legacy-baselined.md",
             f"first: {LEGACY_WORD}\nsecond: {LEGACY_DOT}\n",
         )
-        git(self.repo, "add", "scripts/naming-guard.py", "docs/legacy-baselined.md")
+        git(
+            self.repo,
+            "add",
+            "scripts/naming-guard.py",
+            "scripts/guard_git.py",
+            "docs/legacy-baselined.md",
+        )
         git(self.repo, "commit", "-m", "add real guard and legacy doc")
         subprocess.run(
             [sys.executable, "scripts/naming-guard.py", "--update-baseline"],
