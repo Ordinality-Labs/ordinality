@@ -84,7 +84,7 @@ impl TopCommand {
                 .about("Pack loose objects into compressed packfiles and clean up stale files")
                 .long_about(None),
             Self::Doctor => cmd
-                .about("Inspect stranded local work, interrupted operations, and stale locks (read-only)")
+                .about("Check local environment, repository health, stranded work, and stale locks (read-only)")
                 .long_about(None),
             Self::Config => cmd
                 .about("Inspect or update repository configuration in `.ord/config`")
@@ -124,6 +124,9 @@ impl TopCommand {
                 .long_about(None),
             Self::Rehearse => cmd
                 .about("Rehearse integrating several candidates without changing anything")
+                .long_about(None),
+            Self::Completions => cmd
+                .about("Generate shell completion scripts for bash, zsh, fish, or powershell")
                 .long_about(None),
             Self::Bugreport => cmd
                 .about("Generate a sanitized diagnostic bundle for bug reports (read-only)")

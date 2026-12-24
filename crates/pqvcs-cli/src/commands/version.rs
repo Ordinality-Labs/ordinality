@@ -19,7 +19,7 @@ pub struct VersionArgs {}
 /// also the name of unrelated software; installers must not guess from the
 /// file name alone.
 pub fn version(_args: &VersionArgs, ctx: &super::RunContext) -> Result<(), CliError> {
-    version_with_options(ctx.json(), ctx.presentation().quiet)
+    version_with_options(ctx.json(), ctx.presentation().is_quiet())
 }
 
 /// Prints the CLI identity in either human-readable or `ordinality.cli.v1` JSON
