@@ -2205,7 +2205,9 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
         "{revset_agent:?}"
     );
 
-    // 9. Revset `diff_contains("TODO", "src/lib.rs")` matches r1 and r3.
+    // 9. Revset `diff_contains("TODO", "src/lib.rs")` matches r1 and r3,
+    // and Windows backslash separators work identically in `files(...)` and
+    // `diff_contains(..., path)` while absolute, drive, and `..` paths fail.
     let revset_file = lines(&ok(ord.run([
         "log",
         "--no-graph",
@@ -2213,6 +2215,29 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
         r#"diff_contains("TODO", "src/lib.rs")"#,
     ])));
     assert_eq!(revset_file.len(), 2, "{revset_file:?}");
+
+    let log_r = |rev: &str| lines(&ok(ord.run(["log", "--no-graph", "-r", rev])));
+    assert_eq!(
+        log_r(r#"diff_contains("TODO", "src\\lib.rs")"#),
+        revset_file
+    );
+    let files_slash = log_r(r#"files("src/lib.rs")"#);
+    assert!(!files_slash.is_empty());
+    assert_eq!(log_r(r#"files("src\\lib.rs")"#), files_slash);
+    assert_eq!(log_r(r"files(src\lib.rs)"), files_slash);
+
+    for bad in [
+        r#"files("\\abs")"#,
+        r#"files("C:\\abs")"#,
+        r#"files("..\\escape")"#,
+    ] {
+        let out = ord.run(["log", "--no-graph", "-r", bad]);
+        assert!(
+            !out.status.success(),
+            "expected {bad} to fail: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
 
     // 10. Read-only guarantee: `.ord/` was not mutated.
     assert_eq!(listing(&ord.work().join(".ord")), ord_dir_before);
