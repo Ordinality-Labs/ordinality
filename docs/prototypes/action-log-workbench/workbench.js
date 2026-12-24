@@ -153,6 +153,7 @@
     inspectorId: document.getElementById('inspector-action-id'),
     inspectorTitle: document.getElementById('inspector-action-title'),
     inspectorSubtitle: document.getElementById('inspector-action-subtitle'),
+    tablist: document.querySelector('.inspector-tabs'),
     tabs: Array.from(document.querySelectorAll('.inspector-tab')),
     tabPanels: Array.from(document.querySelectorAll('.tab-panel')),
     tabBtnDiffs: document.getElementById('tab-btn-diffs'),
@@ -318,10 +319,14 @@
     el.warrantTtl.textContent = action.warrant.ttl;
 
     // Tabs
+    if (inspectorTablist) {
+      inspectorTablist.sync(state.tab);
+    }
     el.tabs.forEach((tab) => {
       const active = tab.dataset.tab === state.tab;
       tab.classList.toggle('is-active', active);
       tab.setAttribute('aria-selected', String(active));
+      tab.setAttribute('tabindex', active ? '0' : '-1');
     });
     el.tabPanels.forEach((panel) => {
       panel.classList.toggle('is-hidden', panel.id !== `tab-${state.tab}`);
@@ -368,12 +373,28 @@
     });
   });
 
-  el.tabs.forEach((tab) => {
-    tab.addEventListener('click', () => {
-      state.tab = tab.dataset.tab;
-      renderInspector();
+  const inspectorTablist =
+    window.OrdKeyboardWidgets &&
+    typeof window.OrdKeyboardWidgets.bindTablist === 'function' &&
+    el.tablist
+      ? window.OrdKeyboardWidgets.bindTablist(el.tablist, {
+          activeId: state.tab,
+          onSelect: (tabId) => {
+            if (!tabId) return;
+            state.tab = tabId;
+            renderInspector();
+          },
+        })
+      : null;
+
+  if (!inspectorTablist) {
+    el.tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        state.tab = tab.dataset.tab;
+        renderInspector();
+      });
     });
-  });
+  }
 
   el.topbarVerifyBtn.addEventListener('click', () => {
     state.tab = 'proof';
