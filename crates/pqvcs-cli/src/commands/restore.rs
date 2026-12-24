@@ -66,7 +66,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return restore_dry_run(args, ctx);
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
@@ -78,7 +78,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
             if let Ok(source_revision) =
                 revset::resolve_with(&repo, repo.store(), &idx, Some(&current_view), from_expr)
             {
-                if source_revision == current_view.working_copy {
+                if source_revision == *repo.workspace_working_copy(&current_view)? {
                     return Err(CliError::RestoreFromWorkingCopy);
                 }
             }
@@ -103,20 +103,18 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         &paths,
     )?;
 
+    let active_wc = repo.workspace_working_copy(&view)?.clone();
     let restored_change = Change {
         id: plan.current.id,
         parents: plan.current.parents.clone(),
-        predecessors: vec![view.working_copy.clone()],
+        predecessors: vec![active_wc],
         tree: plan.target_tree.clone(),
         description: plan.current.description.clone(),
         time: SystemClock.now(),
     };
     let restored = repo.store().put(&restored_change.encode()?)?;
-    let next_view = View::new_with_tags(
-        restored.clone(),
-        view.branches().to_vec(),
-        view.tags().to_vec(),
-    )?;
+    let next_view =
+        view.with_workspace_revision(repo.workspace_name().as_bytes(), restored.clone())?;
 
     checkout::begin(&repo, &plan.current.tree, &plan.target_tree)?;
     let op = record(
@@ -248,11 +246,12 @@ fn plan_restore(
     from: Option<&str>,
     paths: &[Vec<u8>],
 ) -> Result<RestorePlan, CliError> {
-    let current = load_change(store, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let current = load_change(store, active_wc)?;
     let (source_tree, source_label) = match from {
         Some(from_expr) => {
             let source_revision = revset::resolve_with(repo, store, idx, Some(view), from_expr)?;
-            if source_revision == view.working_copy {
+            if source_revision == *active_wc {
                 return Err(CliError::RestoreFromWorkingCopy);
             }
             (
@@ -266,7 +265,7 @@ fn plan_restore(
         ),
         None => {
             let source_revision = revset::resolve_with(repo, store, idx, Some(view), "@-")?;
-            if source_revision == view.working_copy {
+            if source_revision == *active_wc {
                 return Err(CliError::RestoreFromWorkingCopy);
             }
             (load_change(store, &source_revision)?.tree, "@-".to_owned())
