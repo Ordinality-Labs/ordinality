@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::error::CliError;
 use crate::temp_name;
 
-use super::{io_err, open_file_nofollow, parse_size, FileAccess, LockMode};
+use super::{open_file_nofollow, parse_size, FileAccess, LockMode};
 
 /// How long a command waits for the lock by default (Requirement 6.8).
 pub(super) const LOCK_WAIT: Duration = Duration::from_secs(30);
@@ -216,7 +216,7 @@ pub(super) fn lock_open_file(
                 backoff_ms = next_ms;
                 std::thread::sleep(sleep_dur);
             }
-            Err(TryLockError::Error(e)) => return Err(io_err(path, e)),
+            Err(TryLockError::Error(e)) => return Err(CliError::io(path, e)),
         }
     }
 }
