@@ -1,7 +1,7 @@
 //! Bounded small-file blob batching and streamed file fallback for [`Scan`].
 
 use std::fs::Metadata;
-use std::io::{self, BufReader, Read as _};
+use std::io::{self, Read as _};
 use std::path::Path;
 
 use pqvcs_cli_core::error::CliError;
@@ -13,6 +13,7 @@ use pqvcs_kernel::KernelError;
 use crate::wc::conflict;
 use crate::wc::state::{Entry, PathState, WcFingerprint, WcRecord};
 
+use super::helpers::{ReusableBufReader, READ_BUF_CAPACITY};
 use super::Scan;
 
 /// Captures a platform file fingerprint when the bytes read match `meta.len()`.
@@ -85,30 +86,10 @@ impl<'a> Scan<'a> {
         prefix: Option<Vec<u8>>,
         file: R,
     ) -> Result<Read, CliError> {
-        struct SourceReader<R> {
-            inner: R,
-            read_err: Option<io::Error>,
+        if self.read_buf.len() != READ_BUF_CAPACITY {
+            self.read_buf.resize(READ_BUF_CAPACITY, 0);
         }
-
-        impl<R: io::Read> io::Read for SourceReader<R> {
-            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                match self.inner.read(buf) {
-                    Ok(n) => Ok(n),
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
-                    Err(e) => {
-                        let kind = e.kind();
-                        let msg = e.to_string();
-                        self.read_err = Some(e);
-                        Err(io::Error::new(kind, msg))
-                    }
-                }
-            }
-        }
-
-        let mut reader = SourceReader {
-            inner: BufReader::with_capacity(256 << 10, file),
-            read_err: None,
-        };
+        let mut reader = ReusableBufReader::new(file, &mut self.read_buf);
         let res = match prefix {
             Some(prefix) => {
                 let mut chained = io::Cursor::new(prefix).chain(&mut reader);
@@ -116,12 +97,14 @@ impl<'a> Scan<'a> {
             }
             None => store_file_reader(self.batch, self.alg, &mut reader, &self.params),
         };
+        let read_err = reader.read_err.take();
+        drop(reader);
         match res {
             Ok((id, len)) => Ok(Read::Stored(id, len)),
             Err(err) => {
-                if let Some(read_err) = reader.read_err {
+                if let Some(read_err) = read_err {
                     if read_err.kind() == io::ErrorKind::NotFound {
-                        self.seen.remove(path);
+                        self.unmark_seen(path);
                         return Ok(Read::Gone);
                     }
                     self.unreadable(path, &read_err);

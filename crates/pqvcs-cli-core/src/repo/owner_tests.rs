@@ -358,10 +358,16 @@ fn discover_dir_nested_and_non_repo_skips_owner_check_when_absent() {
     );
 
     let mut open_owner_checks = 0usize;
-    let opened = Repo::open_checked(&nested_no_repo, LockMode::Read, Duration::ZERO, |_, _| {
-        open_owner_checks += 1;
-        Ok(())
-    });
+    let opened = Repo::open_checked(
+        &nested_no_repo,
+        LockMode::Read,
+        Some(Duration::ZERO),
+        None,
+        |_, _| {
+            open_owner_checks += 1;
+            Ok(())
+        },
+    );
     assert!(matches!(opened, Err(CliError::NoRepository)));
     assert_eq!(
         open_owner_checks, 0,

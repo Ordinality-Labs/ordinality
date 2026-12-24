@@ -11,11 +11,11 @@
 use std::borrow::Cow;
 #[cfg(not(unix))]
 use std::fs::OpenOptions;
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::crypto::keys::Profile;
@@ -27,7 +27,7 @@ use crate::error::CliError;
 use crate::temp_name;
 
 mod config;
-use self::config::FORMAT;
+pub(crate) use self::config::FORMAT;
 pub use self::config::{
     bad, is_valid_tool_selector, parse_bool_setting, parse_hook_command, parse_size, Config,
     DEFAULT_AUTO_PACK_LOOSE_BYTES, DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
@@ -36,48 +36,62 @@ pub use self::config::{
 };
 
 /// The repository directory's name (`Repo_Dir`).
-const REPO_DIR: &str = ".ord";
+pub(crate) const REPO_DIR: &str = ".ord";
+/// The implicit primary workspace name.
+pub(crate) const DEFAULT_WORKSPACE_NAME: &str = "default";
 /// A config longer than this is refused unread: the real one is under 200 bytes.
 const MAX_CONFIG_LEN: u64 = 4096;
 /// Pre-sized buffer capacity for reading `config` (`MAX_CONFIG_LEN + 1`).
 const CONFIG_READ_CAP: usize = 4097;
 const _: () = assert!(CONFIG_READ_CAP as u64 == MAX_CONFIG_LEN.saturating_add(1));
-/// How long a command waits for the lock (Requirement 6.8).
-const LOCK_WAIT: Duration = Duration::from_secs(30);
-/// How often a waiting command retries the lock.
-#[cfg(not(test))]
-const LOCK_POLL: Duration = Duration::from_millis(100);
-/// Shorter retry cadence in unit tests so lock-contention tests stay fast.
-#[cfg(test)]
-const LOCK_POLL: Duration = Duration::from_millis(5);
 /// Test-only: the lock wait in milliseconds, in place of 30 seconds.
 pub const LOCK_WAIT_ENV: &str = "ORD_TEST_LOCK_WAIT_MS";
 
+mod lock;
+#[cfg(test)]
+use self::lock::lock_would_block_hook;
+pub(crate) use self::lock::{lock_open_file, resolve_lock_wait, write_lock_info, LOCK_INFO_FILE};
 mod nonblocking;
 pub use nonblocking::{LockMode, LockProbeStatus};
 
-/// An opened repository: its root, config, object store and lock.
+pub(crate) use crate::repo_workspace::{FileAccess, OpenedRepoFiles, OwnerCheckSubject};
+
+/// An opened repository: its workspace root, shared store directory, local
+/// workspace directory, config, object store and per-workspace lock.
 #[derive(Debug)]
 pub struct Repo {
-    root: PathBuf,
-    dir: PathBuf,
-    config: Config,
-    store: FsStore,
-    mode: LockMode,
-    /// Holds the lock until dropped (`None` only for non-blocking read probes).
-    _lock: Option<File>,
+    pub(crate) root: PathBuf,
+    pub(crate) dir: PathBuf,
+    pub(crate) workspace_dir: PathBuf,
+    pub(crate) workspace_name: String,
+    pub(crate) config: Config,
+    pub(crate) store: FsStore,
+    pub(crate) mode: LockMode,
+    /// Holds the per-workspace working-copy lock until `Repo` is dropped
+    /// (`None` only for non-blocking read probes).
+    pub(crate) _lock: Option<File>,
     /// Whether `.ord/oplog` has already passed reparse-point and owner checks.
-    oplog_owner_checked: AtomicBool,
+    pub(crate) oplog_owner_checked: AtomicBool,
 }
 
 /// Whether opening a repository verifies `.ord/oplog` ownership eagerly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OplogCheck {
+pub(crate) enum OplogCheck {
     /// Verify `.ord/oplog` reparse-point safety and ownership during open.
     Verify,
     /// Defer `.ord/oplog` verification until a log reader or writer calls
     /// [`Repo::verify_oplog_owner`].
     Defer,
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        if self.mode == LockMode::Write {
+            // Remove sidecar holder metadata while `_lock` is still held so
+            // clean exits do not leave stale metadata behind.
+            let _ = fs::remove_file(self.workspace_dir.join(LOCK_INFO_FILE));
+        }
+    }
 }
 
 impl Repo {
@@ -128,12 +142,13 @@ impl Repo {
             let _ = fs::remove_dir_all(&temp);
             return Err(e);
         }
-        Self::open_dir(root, &target, LockMode::Write, lock_wait(None))
+        Self::open_dir(root, &target, LockMode::Write, None, Some("init"))
     }
 
     /// Discovers the nearest `.ord` repository directory above `cwd` without
-    /// opening `.ord/config` or acquiring a lock. Returns `Ok(None)` when not
-    /// inside a repository.
+    /// opening `.ord/config` or acquiring a lock. For secondary workspaces,
+    /// resolves and returns the shared primary `.ord` directory. Returns
+    /// `Ok(None)` when not inside a repository.
     pub fn discover_dir(cwd: &Path) -> Result<Option<PathBuf>, CliError> {
         #[cfg(unix)]
         let uid = rustix::process::geteuid().as_raw();
@@ -158,6 +173,13 @@ impl Repo {
             let Some(dir_subject) = probe_repo_dir(&dir) else {
                 continue;
             };
+            if let Some(res) = crate::repo_workspace::try_discover_secondary_workspace_dir(
+                &dir,
+                &dir_subject,
+                &mut check_owner,
+            ) {
+                return res.map(Some);
+            }
             let config_path = dir.join("config");
             #[cfg(windows)]
             {
@@ -200,32 +222,54 @@ impl Repo {
 
     /// Opens the repository nearest to `cwd`, walking up through its parents,
     /// and takes the lock (Requirements 6.6 to 6.8). [`CliError::NoRepository`]
-    /// if there is none; [`CliError::Locked`] after the lock wait, 30 seconds
-    /// unless [`LOCK_WAIT_ENV`] shortens it.
+    /// if there is none; [`CliError::Locked`] after the resolved lock wait.
     pub fn open(cwd: &Path, mode: LockMode) -> Result<Self, CliError> {
-        let wait = lock_wait(std::env::var(LOCK_WAIT_ENV).ok().as_deref());
-        Self::open_with(cwd, mode, wait)
+        Self::open_with_options(cwd, mode, None, None)
     }
 
-    /// Same as [`Repo::open`], but defers `.ord/oplog` ownership and
-    /// reparse-point verification until [`Repo::verify_oplog_owner`] is called
-    /// (for example by `OpIndex::open` or `OpIndex::open_read_only`).
+    /// Opens the repository nearest to `cwd` with an optional CLI lock timeout
+    /// override and command label recorded in `.ord/lock.info` when holding
+    /// [`LockMode::Write`].
+    pub fn open_with_options(
+        cwd: &Path,
+        mode: LockMode,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
+    ) -> Result<Self, CliError> {
+        Self::open_with_options_and_oplog_check(
+            cwd,
+            mode,
+            lock_timeout,
+            command,
+            OplogCheck::Verify,
+        )
+    }
+
+    /// Same as [`Repo::open_with_options`], but defers `.ord/oplog` ownership
+    /// and reparse-point verification until [`Repo::verify_oplog_owner`] is
+    /// called (for example by `OpIndex::open` or `OpIndex::open_read_only`).
     ///
     /// Intended for commands that only inspect or update configuration and
     /// preferences and never touch `.ord/oplog`.
-    pub fn open_without_oplog_check(cwd: &Path, mode: LockMode) -> Result<Self, CliError> {
-        let wait = lock_wait(std::env::var(LOCK_WAIT_ENV).ok().as_deref());
-        Self::open_with_oplog_check(cwd, mode, wait, OplogCheck::Defer)
-    }
-
-    fn open_with(cwd: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
-        Self::open_with_oplog_check(cwd, mode, wait, OplogCheck::Verify)
-    }
-
-    fn open_with_oplog_check(
+    pub fn open_without_oplog_check_with_options(
         cwd: &Path,
         mode: LockMode,
-        wait: Duration,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
+    ) -> Result<Self, CliError> {
+        Self::open_with_options_and_oplog_check(cwd, mode, lock_timeout, command, OplogCheck::Defer)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_without_oplog_check(cwd: &Path, mode: LockMode) -> Result<Self, CliError> {
+        Self::open_without_oplog_check_with_options(cwd, mode, None, None)
+    }
+
+    fn open_with_options_and_oplog_check(
+        cwd: &Path,
+        mode: LockMode,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
         oplog_check: OplogCheck,
     ) -> Result<Self, CliError> {
         #[cfg(unix)]
@@ -238,23 +282,37 @@ impl Repo {
         let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
         #[cfg(not(any(unix, windows)))]
         let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
-        Self::open_checked_with(cwd, mode, wait, oplog_check, check_owner)
+        Self::open_checked_with(cwd, mode, lock_timeout, command, oplog_check, check_owner)
+    }
+
+    #[cfg(test)]
+    fn open_with(cwd: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
+        Self::open_with_options(cwd, mode, Some(wait), None)
     }
 
     #[cfg(test)]
     fn open_checked(
         cwd: &Path,
         mode: LockMode,
-        wait: Duration,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
         check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
     ) -> Result<Self, CliError> {
-        Self::open_checked_with(cwd, mode, wait, OplogCheck::Verify, check_owner)
+        Self::open_checked_with(
+            cwd,
+            mode,
+            lock_timeout,
+            command,
+            OplogCheck::Verify,
+            check_owner,
+        )
     }
 
     fn open_checked_with(
         cwd: &Path,
         mode: LockMode,
-        wait: Duration,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
         oplog_check: OplogCheck,
         mut check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
     ) -> Result<Self, CliError> {
@@ -271,6 +329,19 @@ impl Repo {
             let Some(dir_subject) = probe_repo_dir(&dir) else {
                 continue;
             };
+            if let Some(res) = crate::repo_workspace::try_open_secondary_workspace(
+                root,
+                &dir,
+                &dir_subject,
+                lock_access,
+                mode,
+                lock_timeout,
+                command,
+                oplog_check,
+                &mut check_owner,
+            ) {
+                return res;
+            }
             let config_path = dir.join("config");
             let (config_file, config_meta) =
                 match open_file_nofollow(&config_path, FileAccess::Read) {
@@ -302,6 +373,8 @@ impl Repo {
             return Self::finish_open(
                 root,
                 &dir,
+                &dir,
+                DEFAULT_WORKSPACE_NAME.to_owned(),
                 OpenedRepoFiles {
                     config_path,
                     config_file,
@@ -309,14 +382,21 @@ impl Repo {
                     lock_file,
                 },
                 mode,
-                wait,
+                lock_timeout,
+                command,
                 oplog_check == OplogCheck::Verify,
             );
         }
         Err(CliError::NoRepository)
     }
 
-    fn open_dir(root: &Path, dir: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
+    fn open_dir(
+        root: &Path,
+        dir: &Path,
+        mode: LockMode,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
+    ) -> Result<Self, CliError> {
         let config_path = dir.join("config");
         let (config_file, _) = open_file_nofollow(&config_path, FileAccess::Read)
             .map_err(|e| CliError::io(config_path.as_path(), e))?;
@@ -330,6 +410,8 @@ impl Repo {
         Self::finish_open(
             root,
             dir,
+            dir,
+            DEFAULT_WORKSPACE_NAME.to_owned(),
             OpenedRepoFiles {
                 config_path,
                 config_file,
@@ -337,37 +419,15 @@ impl Repo {
                 lock_file,
             },
             mode,
-            wait,
+            lock_timeout,
+            command,
             true,
         )
     }
 
-    fn finish_open(
-        root: &Path,
-        dir: &Path,
-        files: OpenedRepoFiles,
-        mode: LockMode,
-        wait: Duration,
-        oplog_owner_checked: bool,
-    ) -> Result<Self, CliError> {
-        // Config first, so a repository that must not run is refused without
-        // waiting for its lock.
-        let config = read_config_from_file(&files.config_path, files.config_file)?;
-        let lock = lock_open_file(&files.lock_path, files.lock_file, mode, wait)?;
-        Ok(Self {
-            root: root.to_path_buf(),
-            dir: dir.to_path_buf(),
-            store: FsStore::new(dir, config.hash),
-            config,
-            mode,
-            _lock: Some(lock),
-            oplog_owner_checked: AtomicBool::new(oplog_owner_checked),
-        })
-    }
-
     /// Verifies reparse-point safety and ownership of `.ord/oplog` if it was
     /// deferred when this repository handle was opened (for example via
-    /// [`Repo::open_without_oplog_check`]).
+    /// [`Repo::open_without_oplog_check_with_options`]).
     pub fn verify_oplog_owner(&self) -> Result<(), CliError> {
         if self.oplog_owner_checked.load(Ordering::Acquire) {
             return Ok(());
@@ -395,12 +455,13 @@ impl Repo {
         Ok(())
     }
 
-    /// The directory that holds `.ord`: the Working_Copy root.
+    /// The directory that holds `.ord`: this workspace's Working_Copy root.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// The `.ord` directory.
+    /// The shared primary `.ord` directory (object store, oplog, config,
+    /// signers, runs, Git bridge).
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -429,7 +490,7 @@ impl Repo {
     ) -> Result<T, CliError> {
         if self.mode != LockMode::Write {
             return Err(pqvcs_kernel::KernelError::InvalidParams(
-                "batched object store writes require LockMode::Write",
+                "internal error: attempted batched object store write without a repository write lock",
             )
             .into());
         }
@@ -453,7 +514,7 @@ impl Repo {
     pub fn write_config(&mut self, config: Config) -> Result<(), CliError> {
         if self.mode != LockMode::Write {
             return Err(pqvcs_kernel::KernelError::InvalidParams(
-                "writing .ord/config requires LockMode::Write",
+                "internal error: attempted to update repository configuration without a write lock",
             )
             .into());
         }
@@ -489,26 +550,6 @@ fn make_config_temp(repo_dir: &Path) -> Result<(PathBuf, File), CliError> {
         .map_err(|(path, source)| CliError::io(path, source))
 }
 
-struct OpenedRepoFiles {
-    config_path: PathBuf,
-    config_file: File,
-    lock_path: PathBuf,
-    lock_file: File,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FileAccess {
-    Read,
-    ReadWrite,
-    #[cfg(windows)]
-    SecurityOnly,
-}
-
-#[cfg(not(windows))]
-type OwnerCheckSubject = fs::Metadata;
-#[cfg(windows)]
-type OwnerCheckSubject = File;
-
 /// Returns `true` when `path` is already absolute and contains no `.` or `..`
 /// path segments, so `std::path::absolute` can be skipped safely.
 pub fn is_clean_absolute_path(path: &Path) -> bool {
@@ -541,7 +582,7 @@ fn not_regular_file_error() -> io::Error {
     )
 }
 
-fn not_repo_dir_error(path: &Path) -> CliError {
+pub(crate) fn not_repo_dir_error(path: &Path) -> CliError {
     CliError::io(
         path,
         io::Error::new(
@@ -563,7 +604,7 @@ fn owner_denied(path: &Path) -> CliError {
 }
 
 #[cfg(not(windows))]
-fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
+pub(crate) fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
     let metadata = fs::symlink_metadata(dir).ok()?;
     metadata.is_dir().then_some(metadata)
 }
@@ -581,7 +622,7 @@ fn probe_repo_dir_with_precheck<T>(
 }
 
 #[cfg(windows)]
-fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
+pub(crate) fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
     probe_repo_dir_with(dir, open_dir_handle)
 }
 
@@ -609,7 +650,7 @@ fn probe_config_regular_metadata(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn check_file_owner(
+pub(crate) fn check_file_owner(
     path: &Path,
     _file: &File,
     metadata: &fs::Metadata,
@@ -619,7 +660,7 @@ fn check_file_owner(
 }
 
 #[cfg(windows)]
-fn check_file_owner(
+pub(crate) fn check_file_owner(
     path: &Path,
     file: &File,
     _metadata: &fs::Metadata,
@@ -642,7 +683,7 @@ fn probe_repo_file(path: &Path) -> io::Result<OwnerCheckSubject> {
     open_file_nofollow(path, FileAccess::SecurityOnly).map(|(file, _)| file)
 }
 
-fn check_entry_owner(
+pub(crate) fn check_entry_owner(
     path: &Path,
     allow_missing: bool,
     check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
@@ -656,7 +697,7 @@ fn check_entry_owner(
     }
 }
 
-fn check_oplog_owner(
+pub(crate) fn check_oplog_owner(
     path: &Path,
     check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
@@ -664,7 +705,10 @@ fn check_oplog_owner(
 }
 
 #[cfg(unix)]
-fn open_file_nofollow(path: &Path, access: FileAccess) -> io::Result<(File, fs::Metadata)> {
+pub(crate) fn open_file_nofollow(
+    path: &Path,
+    access: FileAccess,
+) -> io::Result<(File, fs::Metadata)> {
     use rustix::fs::{open, Mode, OFlags};
     use rustix::io::Errno;
 
@@ -693,7 +737,10 @@ fn open_file_nofollow(path: &Path, access: FileAccess) -> io::Result<(File, fs::
 }
 
 #[cfg(windows)]
-fn open_file_nofollow(path: &Path, access: FileAccess) -> io::Result<(File, fs::Metadata)> {
+pub(crate) fn open_file_nofollow(
+    path: &Path,
+    access: FileAccess,
+) -> io::Result<(File, fs::Metadata)> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
@@ -730,7 +777,10 @@ fn open_file_nofollow(path: &Path, access: FileAccess) -> io::Result<(File, fs::
 }
 
 #[cfg(not(any(unix, windows)))]
-fn open_file_nofollow(path: &Path, access: FileAccess) -> io::Result<(File, fs::Metadata)> {
+pub(crate) fn open_file_nofollow(
+    path: &Path,
+    access: FileAccess,
+) -> io::Result<(File, fs::Metadata)> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() {
         return Err(not_regular_file_error());
@@ -848,13 +898,13 @@ fn for_each_init_metadata(
 }
 
 #[cfg(windows)]
-fn set_init_metadata_owner(temp: &Path) -> Result<(), CliError> {
+pub(crate) fn set_init_metadata_owner(temp: &Path) -> Result<(), CliError> {
     let user = crate::windows_owner::current_process_sid().map_err(|e| CliError::io(temp, e))?;
     for_each_init_metadata(temp, |path| set_owner(path, user))
 }
 
 #[cfg(not(windows))]
-fn set_init_metadata_owner(_temp: &Path) -> Result<(), CliError> {
+pub(crate) fn set_init_metadata_owner(_temp: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
@@ -1050,12 +1100,13 @@ pub fn flush_dir(dir: &Path) -> Result<(), CliError> {
 pub mod dir_flush_log;
 
 mod init_layout;
-use init_layout::{build_layout, claim, make_init_dir, unclaim};
+use init_layout::build_layout;
 pub use init_layout::{case_probe, normalization_probe};
+pub(crate) use init_layout::{claim, create_flushed, make_init_dir, unclaim};
 
 /// Reads and parses an already-opened config file, refusing one over
 /// [`MAX_CONFIG_LEN`].
-fn read_config_from_file(path: &Path, file: File) -> Result<Config, CliError> {
+pub(crate) fn read_config_from_file(path: &Path, file: File) -> Result<Config, CliError> {
     let mut bytes = Vec::with_capacity(CONFIG_READ_CAP);
     file.take(MAX_CONFIG_LEN.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -1073,76 +1124,8 @@ fn read_config(path: &Path) -> Result<Config, CliError> {
     read_config_from_file(path, file)
 }
 
-#[cfg(test)]
-mod lock_would_block_hook {
-    use std::cell::RefCell;
-
-    type Hook = Box<dyn FnMut()>;
-
-    thread_local! {
-        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
-    }
-
-    pub(super) struct Guard(Option<Hook>);
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            HOOK.with(|slot| *slot.borrow_mut() = self.0.take());
-        }
-    }
-
-    pub(super) fn install(hook: impl FnMut() + 'static) -> Guard {
-        let prev = HOOK.with(|slot| slot.borrow_mut().replace(Box::new(hook)));
-        Guard(prev)
-    }
-
-    pub(super) fn notify() {
-        HOOK.with(|slot| {
-            if let Some(hook) = slot.borrow_mut().as_mut() {
-                hook();
-            }
-        });
-    }
-}
-
-/// Takes the lock on an already-opened lock file, retrying every 100 ms until
-/// `wait` is up.
-fn lock_open_file(
-    path: &Path,
-    file: File,
-    mode: LockMode,
-    wait: Duration,
-) -> Result<File, CliError> {
-    let started = Instant::now();
-    loop {
-        let tried = match mode {
-            LockMode::Write => file.try_lock(),
-            LockMode::Read => file.try_lock_shared(),
-        };
-        match tried {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) => {
-                #[cfg(test)]
-                lock_would_block_hook::notify();
-                if started.elapsed() >= wait {
-                    return Err(CliError::Locked);
-                }
-                std::thread::sleep(LOCK_POLL.min(wait.saturating_sub(started.elapsed())));
-            }
-            Err(TryLockError::Error(e)) => return Err(CliError::io(path, e)),
-        }
-    }
-}
-
-/// The lock wait: [`LOCK_WAIT_ENV`]'s milliseconds if it is set to a number,
-/// else 30 seconds.
-fn lock_wait(var: Option<&str>) -> Duration {
-    var.and_then(|v| v.parse().ok())
-        .map_or(LOCK_WAIT, Duration::from_millis)
-}
-
 /// Whether anything, a dangling link included, is at `path`.
-fn exists(path: &Path) -> Result<bool, CliError> {
+pub(crate) fn exists(path: &Path) -> Result<bool, CliError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -1154,6 +1137,10 @@ fn exists(path: &Path) -> Result<bool, CliError> {
 /// because this crate has no random source of its own.
 fn random16() -> Result<[u8; 16], CliError> {
     Ok(ChangeId::random()?.0)
+}
+
+pub(crate) fn io_err(path: &Path, source: io::Error) -> CliError {
+    CliError::io(path, source)
 }
 
 #[cfg(test)]

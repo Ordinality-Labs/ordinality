@@ -27,13 +27,19 @@ use pqvcs_cli_core::wc::tree::{
 };
 use pqvcs_cli_core::CliError;
 
+mod scope;
+use self::scope::activates_delegated;
+
 /// Parsed attribute rules for one tree.
 #[derive(Debug)]
 pub struct Attributes {
     files: HashMap<Vec<u8>, Vec<Rule>>,
     tree_files: Vec<(Vec<u8>, Vec<u8>)>,
+    global_bytes: Vec<u8>,
+    info_bytes: Vec<u8>,
     info: Vec<Rule>,
     macros: HashMap<Vec<u8>, Vec<Assignment>>,
+    delegated_file_dirs: Vec<Vec<u8>>,
     ignore_case: bool,
 }
 
@@ -292,7 +298,7 @@ impl AttributesLoader {
             Some(file) => read_optional(&self.repo_root.join(file), true)?,
             None => Vec::new(),
         };
-        let info = read_optional(&self.repo_root.join(".git/info/attributes"), false)?;
+        let info = read_optional(&info_attributes_path(&self.repo_root), false)?;
         self.disk_attrs = Some((global, info));
         Ok(())
     }
@@ -321,6 +327,7 @@ impl AttributesLoader {
             .map_or((&[][..], &[][..]), |(g, i)| (g.as_slice(), i.as_slice()));
         let mut attrs = Attributes::new(self.ignore_case);
         if !global.is_empty() {
+            attrs.global_bytes = global.to_vec();
             attrs.add_file(b"", global);
         }
         let attr_files = self
@@ -336,6 +343,7 @@ impl AttributesLoader {
             attrs.add_file(&dir, contents);
             attrs.tree_files.push((dir, contents.clone()));
         }
+        attrs.info_bytes = info.to_vec();
         attrs.info = attrs.parse(info, true);
         Ok(attrs)
     }
@@ -413,7 +421,9 @@ impl Attributes {
         validate_ord_tree_budget_cached(cache, tree, b"")?;
         let mut attrs = Self::new(cfg.ignorecase);
         if let Some(file) = &cfg.attributes_file {
-            attrs.add_file(b"", &read_optional(&repo.root().join(file), true)?);
+            let global = read_optional(&repo.root().join(file), true)?;
+            attrs.global_bytes = global.clone();
+            attrs.add_file(b"", &global);
         }
         let mut pending = vec![(Vec::new(), tree.clone())];
         let mut budget = TreeBudget::default();
@@ -434,10 +444,9 @@ impl Attributes {
                 }
             }
         }
-        attrs.info = attrs.parse(
-            &read_optional(&repo.root().join(".git/info/attributes"), false)?,
-            true,
-        );
+        let info = read_optional(&info_attributes_path(repo.root()), false)?;
+        attrs.info_bytes = info.clone();
+        attrs.info = attrs.parse(&info, true);
         Ok(attrs)
     }
 
@@ -451,7 +460,9 @@ impl Attributes {
     ) -> Result<Self, CliError> {
         let mut attrs = Self::new(cfg.ignorecase);
         if let Some(file) = &cfg.attributes_file {
-            attrs.add_file(b"", &read_optional(&repo.root().join(file), true)?);
+            let global = read_optional(&repo.root().join(file), true)?;
+            attrs.global_bytes = global.clone();
+            attrs.add_file(b"", &global);
         }
         let mut pending = vec![(Vec::new(), tree.clone(), 0usize)];
         let mut budget = TreeBudget::default();
@@ -498,10 +509,9 @@ impl Attributes {
                 }
             }
         }
-        attrs.info = attrs.parse(
-            &read_optional(&repo.root().join(".git/info/attributes"), false)?,
-            true,
-        );
+        let info = read_optional(&info_attributes_path(repo.root()), false)?;
+        attrs.info_bytes = info.clone();
+        attrs.info = attrs.parse(&info, true);
         Ok(attrs)
     }
 
@@ -554,7 +564,7 @@ impl Attributes {
                 attrs.add_file(dir, &contents);
             }
         }
-        let info = read_optional(&git.git_dir().join("info").join("attributes"), false)?;
+        let info = read_optional(&git.common_dir().join("info").join("attributes"), false)?;
         attrs.info = attrs.parse(&info, true);
         Ok(attrs)
     }
@@ -563,47 +573,6 @@ impl Attributes {
     /// (empty for the root, otherwise `/`-separated without a trailing `/`).
     pub fn tree_files(&self) -> &[(Vec<u8>, Vec<u8>)] {
         &self.tree_files
-    }
-
-    /// Reports whether subtrees exported/imported under `other` can be reused
-    /// unchanged under `self`.
-    pub fn reusable_with(&self, other: &Self) -> bool {
-        other.tree_files() == self.tree_files()
-            && !self.has_delegated_rules()
-            && !other.has_delegated_rules()
-    }
-
-    /// Reports whether any loaded rule or macro can activate a delegated Git
-    /// conversion attribute (`filter`, `ident`, or `working-tree-encoding`).
-    pub fn has_delegated_rules(&self) -> bool {
-        self.any_assignment(|assignment| {
-            matches!(
-                assignment.name.as_slice(),
-                b"filter" | b"ident" | b"working-tree-encoding"
-            ) && matches!(assignment.value, Value::Set | Value::String(_))
-        })
-    }
-
-    /// Reports whether any loaded rule or macro assigns `filter=lfs`.
-    pub fn has_lfs_filter(&self) -> bool {
-        self.any_assignment(|assignment| {
-            assignment.name.as_slice() == b"filter"
-                && matches!(&assignment.value, Value::String(value) if value.as_slice() == b"lfs")
-        })
-    }
-
-    fn any_assignment(&self, predicate: impl Fn(&Assignment) -> bool) -> bool {
-        self.info
-            .iter()
-            .flat_map(|rule| &rule.assignments)
-            .any(&predicate)
-            || self
-                .files
-                .values()
-                .flatten()
-                .flat_map(|rule| &rule.assignments)
-                .any(&predicate)
-            || self.macros.values().flatten().any(predicate)
     }
 
     /// Resolves attributes independently, from highest to lowest precedence.
@@ -634,8 +603,11 @@ impl Attributes {
         let mut attrs = Self {
             files: HashMap::new(),
             tree_files: Vec::new(),
+            global_bytes: Vec::new(),
+            info_bytes: Vec::new(),
             info: Vec::new(),
             macros: HashMap::new(),
+            delegated_file_dirs: Vec::new(),
             ignore_case,
         };
         attrs.add_file(b"", b"[attr]binary -diff -merge -text");
@@ -645,6 +617,17 @@ impl Attributes {
     fn add_file(&mut self, dir: &[u8], contents: &[u8]) {
         let rules = self.parse(contents, dir.is_empty());
         if !rules.is_empty() {
+            if rules
+                .iter()
+                .flat_map(|rule| &rule.assignments)
+                .any(activates_delegated)
+                && !self
+                    .delegated_file_dirs
+                    .iter()
+                    .any(|existing| existing.as_slice() == dir)
+            {
+                self.delegated_file_dirs.push(dir.to_vec());
+            }
             self.files.entry(dir.to_vec()).or_default().extend(rules);
         }
     }
@@ -696,6 +679,13 @@ impl Attributes {
                 }
             }
         }
+    }
+}
+
+fn info_attributes_path(repo_root: &Path) -> PathBuf {
+    match super::colocate::resolve_git_dirs(repo_root) {
+        Ok(dirs) => dirs.common_dir.join("info/attributes"),
+        Err(_) => repo_root.join(".git/info/attributes"),
     }
 }
 
