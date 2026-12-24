@@ -25,6 +25,18 @@ and its before/after state as signed operations, a bad agent run can be rolled
 back in one command with `ord undo --run <run-prefix>` instead of making a
 human reconstruct it from pull requests.
 
+## Interactive walkthrough (no install required)
+
+Explore Ordinality's core workflows in your browser before installing Rust or cloning the repository:
+
+- **Launch hosted walkthrough:** [https://ordinality-labs.github.io/ordinality/](https://ordinality-labs.github.io/ordinality/) (step through the Core Workflow Suite, Home Workbench, How It Works, Action Log Inspector, and Try It Locally pages)
+- **Run the exact same pages offline:** clone the repository and open [`docs/prototypes/index.html`](docs/prototypes/index.html) directly in a browser, or serve locally with:
+  ```console
+  python3 -m http.server 8765 --directory docs/prototypes
+  ```
+
+> **Static prototype notice:** The walkthrough is a self-contained static HTML/CSS/JS prototype backed by simulated local fixtures modeled on `ord` CLI output. It makes zero external network or CDN requests and is not connected to a live backend, daemon, or server.
+
 ## How it works
 
 ```mermaid
@@ -172,7 +184,8 @@ Because macOS is not a supported native platform in this preview, macOS
 evaluators should use this Linux evaluation container or the Dev Container below.
 
 ```console
-docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord --version
+docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
+docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-demo
 docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview
 ```
 
@@ -187,10 +200,15 @@ latest `v0.1.0-preview.N` GitHub Prerelease on
 and verify the checksum before running `ord` or `pqvcs-sign`.
 
 The container builds `pqvcs-cli` and `pqvcs-sign` with the pinned Rust 1.100.1
-toolchain and includes `ord`, `ordinality`, `pqvcs-sign`, `git`, `bash`, and
-`python3` ready for the disposable-repository quickstart. VS Code Dev
+toolchain and includes `ord`, `ordinality`, `pqvcs-sign`, `ord-demo`, `git`,
+`bash`, and `python3` ready for the disposable-repository quickstart. The
+bundled `ord-demo` wrapper runs the five-minute proof demo under
+`/opt/ordinality`; pass `--network=none` so Step 6's offline verification
+succeeds cleanly when container seccomp restricts `unshare`. VS Code Dev
 Containers and GitHub Codespaces users can also open the repository directly
-using `.devcontainer/devcontainer.json`.
+using `.devcontainer/devcontainer.json` and run `bash scripts/m5-demo-contract.sh`
+immediately—`/usr/local/bin/ord` is already on `PATH` (if container seccomp
+restricts `unshare`, run with `--network=none` or `--offline-runner`).
 
 ## Build from source
 
@@ -287,23 +305,35 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ### Five-minute agent-proof demo
 
-After building `ord` with `cargo build --locked --release -p pqvcs-cli -p pqvcs-sign`,
-run the automated five-minute Ordinality Proof demo in one command (requires
-Python 3):
+Run the automated five-minute Ordinality Proof demo in one command—either in
+Docker without installing Rust locally, or from a source checkout after
+building `ord` with `cargo build --locked --release -p pqvcs-cli -p pqvcs-sign`
+(requires Python 3):
+
+```console
+# Docker (no local Rust toolchain required)
+docker build -t ordinality-eval .
+docker run --rm --network=none ordinality-eval ord-demo
+```
 
 ```bash
-# Linux
+# Linux / GitHub Codespaces / VS Code Dev Containers
 bash scripts/m5-demo-contract.sh
 ```
 
 ```powershell
-# Native Windows PowerShell
+# Native Windows PowerShell (auto-wires scripts/m7-offline.py for Step 6)
 pwsh scripts/m5-demo-contract.ps1
 ```
 
-The runner automatically detects `target/release/ord` (or `target\release\ord.exe`
-on Windows) and falls back to `target/debug/ord` when no release build is present;
-pass `--ord <path>` or set `ORD_BIN` to override the binary. It runs entirely
+The runner selects `ord` in precedence order: `--ord <path>`, `ORD_BIN`,
+`target/release/ord` (or `target\release\ord.exe` on Windows),
+`target/debug/ord`, and finally `ord` on `PATH` (such as `/usr/local/bin/ord`
+in Docker and Codespaces). On Linux, Step 6 isolates verification via `unshare`
+or verifies a `--network=none` container automatically; on Windows,
+`scripts/m5-demo-contract.ps1` automatically configures `scripts/m7-offline.py run`
+(Windows Sandbox or a zero-network AppContainer) when neither
+`--offline-runner` nor `ORD_M5_OFFLINE_RUNNER` is provided. It runs entirely
 locally in a temporary Git-colocated repository with disposable software keys,
 draft file formats, and no server or daemon—exercising an in-scope agent change
 with a portable proof receipt, an out-of-scope refusal (`ERR_ACW_SCOPE`) with

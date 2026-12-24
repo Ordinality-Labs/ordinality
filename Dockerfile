@@ -41,12 +41,23 @@ COPY --from=builder /src/target/release-dist/ord /usr/local/bin/ord
 COPY --from=builder /src/target/release-dist/ord /usr/local/bin/ordinality
 COPY --from=builder /src/target/release-dist/pqvcs-sign /usr/local/bin/pqvcs-sign
 
-RUN chmod 0755 /usr/local/bin/ord /usr/local/bin/ordinality /usr/local/bin/pqvcs-sign \
+COPY scripts/m5-demo-contract.sh /opt/ordinality/scripts/m5-demo-contract.sh
+COPY docs/harness_common.py /opt/ordinality/docs/harness_common.py
+COPY docs/m5/demo_contract.py /opt/ordinality/docs/m5/demo_contract.py
+COPY docs/m5/demo-contract-manifest.json /opt/ordinality/docs/m5/demo-contract-manifest.json
+
+RUN printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' 'exec /opt/ordinality/scripts/m5-demo-contract.sh "$@"' > /usr/local/bin/ord-demo \
+    && chmod 0755 \
+        /usr/local/bin/ord \
+        /usr/local/bin/ordinality \
+        /usr/local/bin/pqvcs-sign \
+        /usr/local/bin/ord-demo \
+        /opt/ordinality/scripts/m5-demo-contract.sh \
     && printf '%s\n' \
       'case $- in *i*)' \
       '  printf "\nOrdinality Evaluation Container (early developer preview)\n"' \
       '  printf "Local-first preview only: no server, draft unfrozen file formats, no CNSA 2.0/FIPS certification.\n"' \
-      '  printf "Try: ord --version | pqvcs-sign --version | ord init\n\n"' \
+      '  printf "Try: ord --version | pqvcs-sign --version | ord-demo | ord init\n\n"' \
       ';; esac' \
       >> /home/dev/.bashrc \
     && chown dev:dev /home/dev/.bashrc
