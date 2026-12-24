@@ -11,12 +11,12 @@ use pqvcs_cli_test_support::fixture::Hist;
 pub(super) use pqvcs_cli_test_support::git::{git_ok, git_sync_ids, ok, ord_command, GitProbe};
 use pqvcs_cli_test_support::OrdHarness;
 
-#[allow(clippy::disallowed_methods)]
 mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
     use pqvcs_cli::repo::{LockMode, Repo};
+    use pqvcs_kernel::atomic_rename::rename_with_retry;
     use pqvcs_kernel::encoding::Canonical;
     use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord, Origin};
     use pqvcs_kernel::history::{Change, View};
@@ -463,7 +463,7 @@ mod tests {
     #[test]
     fn verify_works_offline_on_a_colocated_repo_without_running_the_bridge() {
         let ord = colocated_repo("colocate-offline-verify");
-        fs::rename(ord.work().join(".git"), ord.dir().join("offline-git")).unwrap();
+        rename_with_retry(&ord.work().join(".git"), &ord.dir().join("offline-git")).unwrap();
         let probe = GitProbe::new(&ord);
         let oplog = ord.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
@@ -800,7 +800,7 @@ mod tests {
 
         // 2. Replacing .git with a gitfile fails closed.
         let backup = ord.dir().join("git-backup");
-        fs::rename(ord.work().join(".git"), &backup).unwrap();
+        rename_with_retry(&ord.work().join(".git"), &backup).unwrap();
         fs::write(
             ord.work().join(".git"),
             format!("gitdir: {}\n", backup.display()),
@@ -894,15 +894,12 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let ord = colocated_with_save_repo("runtime-symlink-parent");
-
         let link_work = ord.dir().join("work-link");
         symlink(ord.work(), &link_work).unwrap();
-
         fs::write(link_work.join("a.txt"), b"two\n").unwrap();
         let mut status_cmd = ord_command(&ord, &["status"]);
         status_cmd.current_dir(&link_work);
         ok(status_cmd);
-
         let mut save_cmd = ord_command(&ord, &["save", "-m", "via symlink parent"]);
         save_cmd.current_dir(&link_work);
         ok(save_cmd);
@@ -920,12 +917,10 @@ mod tests {
 
         let ord = OrdHarness::new("colocate-git-core-editor");
         ok(ord_command(&ord, &["init"]));
-
         // Remove any config-cache written by `ord init` to verify read-only editor lookup.
         let cache_path = ord.work().join(".ord/git/config-cache");
         let _ = fs::remove_file(&cache_path);
         assert!(!cache_path.exists());
-
         let helper_dir = pqvcs_cli_test_support::TestDir::new("colocate-git-editor-helper");
         let abort_editor = helper_dir.path().join("git-abort-editor.sh");
         fs::write(&abort_editor, "#!/bin/sh\nexit 1\n").unwrap();
@@ -953,6 +948,7 @@ mod tests {
             include: Vec::new(),
             allow_empty: false,
             no_verify: false,
+            amend: false,
             verbose: false,
             json: false,
             paths: Vec::new(),

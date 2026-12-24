@@ -111,6 +111,28 @@ def read_aws_lc_sys_dev_opt_level(cargo_toml: Path) -> str:
     return match.group(1).strip('"\'') if match else "default"
 
 
+def read_aws_lc_sys_no_jitter_entropy(cargo_config: Path) -> str:
+    env_override = os.environ.get("AWS_LC_SYS_NO_JITTER_ENTROPY")
+    if env_override is not None and env_override.strip() != "":
+        return env_override.strip()
+    if not cargo_config.is_file():
+        return "0"
+    text = cargo_config.read_text(encoding="utf-8")
+    if tomllib is not None:
+        data = tomllib.loads(text)
+        val = data.get("env", {}).get("AWS_LC_SYS_NO_JITTER_ENTROPY")
+        if isinstance(val, dict):
+            val = val.get("value")
+        if val is not None and str(val).strip() != "":
+            return str(val).strip()
+        return "0"
+    match = re.search(
+        r'(?ms)^\[env\]\s*\n(?:[^\[]*\n)*?AWS_LC_SYS_NO_JITTER_ENTROPY\s*=\s*"([^"]+)"',
+        text,
+    )
+    return match.group(1).strip() if match else "0"
+
+
 def _run_version_cmd(argv: list[str]) -> str | None:
     try:
         proc = subprocess.run(
@@ -186,19 +208,28 @@ def compute_cache_key(
     runner_os: str,
     runner_arch: str,
     compiler_version: str | None = None,
+    cargo_config: Path | None = None,
 ) -> dict[str, str]:
     version = read_aws_lc_sys_version(cargo_lock)
     opt_level = read_aws_lc_sys_dev_opt_level(cargo_toml)
+    resolved_cargo_config = (
+        cargo_config if cargo_config is not None else cargo_toml.parent / ".cargo" / "config.toml"
+    )
+    no_jitter = read_aws_lc_sys_no_jitter_entropy(resolved_cargo_config)
     norm_os = normalize_os(runner_os)
     norm_arch = normalize_arch(runner_arch)
     cc_ver = compiler_version if compiler_version is not None else detect_compiler_version(norm_os)
-    digest_input = f"{PREFIX_SCHEMA_VERSION}|{norm_os}|{norm_arch}|{version}|opt={opt_level}|{cc_ver}"
+    digest_input = (
+        f"{PREFIX_SCHEMA_VERSION}|{norm_os}|{norm_arch}|{version}"
+        f"|opt={opt_level}|no_jitter={no_jitter}|{cc_ver}"
+    )
     cc_hash = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()[:16]
     key = f"aws-lc-prefix-{PREFIX_SCHEMA_VERSION}-{runner_os}-{runner_arch}-{version}-{cc_hash}"
     return {
         "key": key,
         "version": version,
         "opt_level": opt_level,
+        "no_jitter_entropy": no_jitter,
         "compiler_version": cc_ver,
         "compiler_hash": cc_hash,
     }
@@ -502,6 +533,7 @@ def main(argv: list[str] | None = None) -> int:
     p_key = sub.add_parser("cache-key", help="Compute version- and compiler-pinned cache key.")
     p_key.add_argument("--cargo-lock", default="Cargo.lock")
     p_key.add_argument("--cargo-toml", default="Cargo.toml")
+    p_key.add_argument("--cargo-config", default=None)
     p_key.add_argument("--os", dest="runner_os", default=platform.system())
     p_key.add_argument("--arch", dest="runner_arch", default=platform.machine())
     p_key.add_argument("--compiler-version", default=None)
@@ -546,6 +578,7 @@ def main(argv: list[str] | None = None) -> int:
             runner_os=args.runner_os,
             runner_arch=args.runner_arch,
             compiler_version=args.compiler_version,
+            cargo_config=Path(args.cargo_config) if args.cargo_config else None,
         )
         print(f"key={info['key']}")
         print(f"version={info['version']}")

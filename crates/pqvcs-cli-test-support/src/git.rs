@@ -349,6 +349,7 @@ pub fn colocated_with_save_repo(name: &str) -> OrdHarness {
                     include: Vec::new(),
                     allow_empty: false,
                     no_verify: false,
+                    amend: false,
                     verbose: false,
                     json: false,
                     paths: Vec::new(),
