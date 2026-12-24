@@ -12,15 +12,20 @@ Zero-clutter 1280px HTML prototypes for Ordinality, standardized on the flat Ord
 - `Home.html` (`home-fixtures.js`, `home-workbench.js`): Coupled 1280px direct-manipulation workspace with Top Command Bar (`$ ord status --json`), 300px Working Copy with staging checkboxes, 940px inline unified diff with per-hunk `Stage Hunk` / `Revert Hunk` actions and live `ord` verb toolbar, and a clickable/scrubbable 1280px Action Graph & Timeline.
 - `HowItWorks.html`, `TryIt.html`: Static 1280px zero-clutter screens for architecture walkthrough and quickstart commands.
 
-## Core Workflow Prototype Suite (`index.html`) — Covered Core Views (5/5)
+## Core Workflow Prototype Suite (`index.html`) — Covered Core Views (10/10)
 
-Self-contained, zero-dependency desktop interactive prototype suite (`index.html`, `styles.css`, `fixtures.js`, `app.js`) covering core `ord` CLI workflows:
+Self-contained, zero-dependency desktop interactive prototype suite (`index.html`, `styles.css`, `fixtures.js`, `app.js`) covering all ten `ord` CLI workflow families:
 
 1. **Action Log (`#action-log`)**: Chronological `ord log` history with actor filtering (`Human`, `Agent Runs`, `Git Bridge`), touched-path inspection, proof jump links, and `ord undo --dry-run` preview.
 2. **Conflict Resolver (`#conflict-resolver`)**: 3-way `ord resolve --3way` workbench with conflict queue (`220px`), split `Base | Ours | Theirs` comparison, per-hunk `Keep Ours` / `Keep Theirs` / `Combine Both` actions, editable `Resolved Output Preview`, and inline `ord proof verify --offline` receipt pane (`340px`).
 3. **Offline Proofs (`#offline-proofs`)**: Dedicated `ord proof verify --offline` and `ord proof show --json` inspector for local `.ocp` PCC proof bundles, Ed25519 signatures, BLAKE3 tree hashes, and local ACW warrant scopes.
 4. **Git Bridge (`#git-bridge`)**: Colocated `.ord <-> .git` drift inspector (`260px` sync rail, `560px` parked/diverged revisions table, `420px` side-by-side `.git tree` vs `.ord tree` inspector and `ord git sync --dry-run` preview).
-5. **Interactive CLI Command Drawer**: Live log of `ord` commands emitted by direct-manipulation actions across all views.
+5. **Rehearsal Matrix (`#rehearsal-matrix`)**: Read-only multi-candidate integration rehearsal (`ord rehearse inventory --json`, `ord rehearse pairs --base <rev> --json`) with a `220px` candidate rail (`pqvcs/rehearsal-inventory/v1`), central pairwise merge matrix (`pqvcs/rehearsal/v1`), right-hand conflict path and overlay-cap inspector, and bottom `ordinality.cli.v1` JSON strip.
+6. **Agent Guardrails (`#agent-guardrails`)**: Agent run lifecycle and guardrail audit (`ord agent list`, `ord agent show --stat`, `ord agent diff`, `ord agent policy`, `ord agent close`) with status filters (`active`, `ended`, `closed`, `dead`), unified diff / file-stat toggle, layered scope and deny-path policy inspector, and dead-run close action.
+7. **Op Diff & Evolog (`#op-diff-evolog`)**: Read-only operation history and change evolution (`ord op log`, `ord op show --stat`, `ord op diff --from --to --stat`, `ord evolog --stat`, `ord redo`) with cross-operation branch and working-copy path deltas, redo simulation, and predecessor evolution timeline.
+8. **Key Trust & Blame (`#key-trust-blame`)**: Local signer trust store, line attribution, and offline provenance (`ord key list`, `ord key trust`, `ord key untrust`, `ord blame`, `ord provenance --format json`) with `--local` trust toggling, per-line signer blame table, and advisory Git metadata notice.
+9. **Hosted Policy Gates (`#hosted-policy-gates`)**: Strictly local enrollment pins, signed policy import, and offline transfer gate (`ord hosted status`, `ord hosted preview`, `ord hosted policy-import --dry-run`, `ord hosted enable-sync`, `ord hosted disable-sync`).
+10. **Interactive CLI Command Drawer**: Live log of `ord` commands and `ordinality.cli.v1` JSON envelopes emitted by direct-manipulation actions across all views, with full Reset Fixtures support.
 
 ## Running Locally
 
@@ -40,7 +45,7 @@ python3 docs/prototypes/prototype_audit.py --json
 python3 -m unittest docs/prototypes/test_prototype_audit.py
 ```
 
-The gate asserts `TOTAL: clutter=0, legacy_sor=0` and `5/5` (`100.0%`) core view coverage, failing with a non-zero exit code if decorative clutter, legacy CLI naming, or unshipped/unverified claims are reintroduced.
+The gate asserts `TOTAL: clutter=0, legacy_sor=0` and `10/10` (`100.0%`) core view coverage, failing with a non-zero exit code if decorative clutter, legacy CLI naming, missing workflow panels, or unshipped/unverified claims are reintroduced.
 
 ## Local-First Preview Scope
 
