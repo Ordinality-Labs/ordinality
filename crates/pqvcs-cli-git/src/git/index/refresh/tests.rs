@@ -126,6 +126,8 @@ fn make_cfg(autocrlf: AutoCrlf) -> GitConfig {
         worktree: None,
         bare: false,
         filters: std::collections::BTreeMap::new(),
+        lfs_storage: None,
+        hooks_path: None,
     }
 }
 
