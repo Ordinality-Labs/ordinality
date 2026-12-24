@@ -1,6 +1,7 @@
 //! Git bridge, resolution, and proof integration tests for `pqvcs-cli`.
 
 mod cli_branch_switch;
+mod cli_daily_vcs;
 mod cli_git_colocate;
 #[cfg(unix)]
 mod cli_git_colocate_editor;

@@ -51,6 +51,7 @@ fn save_tty_uses_colocated_git_core_editor_read_only_without_writing_config_cach
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
+        amend: false,
         verbose: false,
         json: false,
         paths: Vec::new(),

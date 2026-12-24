@@ -894,15 +894,12 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let ord = colocated_with_save_repo("runtime-symlink-parent");
-
         let link_work = ord.dir().join("work-link");
         symlink(ord.work(), &link_work).unwrap();
-
         fs::write(link_work.join("a.txt"), b"two\n").unwrap();
         let mut status_cmd = ord_command(&ord, &["status"]);
         status_cmd.current_dir(&link_work);
         ok(status_cmd);
-
         let mut save_cmd = ord_command(&ord, &["save", "-m", "via symlink parent"]);
         save_cmd.current_dir(&link_work);
         ok(save_cmd);

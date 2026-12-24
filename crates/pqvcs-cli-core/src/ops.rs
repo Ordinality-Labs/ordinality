@@ -206,10 +206,9 @@ impl IndexData {
 }
 
 impl OpIndex {
-    /// Opens `.ord/oplog` (the Requirement 4 recovery rules apply) and
-    /// replays it in a single streaming pass. A record whose payload doesn't
-    /// decode, or that has no output View, is [`KernelError::Corrupt`] at its
-    /// position. Git sync Operations must also name a decodable Git_Sync_Record.
+    /// Opens `.ord/oplog` (Requirement 4 recovery rules) and replays it in one streaming pass.
+    /// Records with undecodable payloads or no output View fail with [`KernelError::Corrupt`].
+    /// Git sync Operations must also name a decodable Git_Sync_Record.
     pub fn open(repo: &Repo) -> Result<(Self, OpenReport), CliError> {
         if repo.lock_mode() != LockMode::Write {
             return Err(KernelError::InvalidParams(
@@ -424,7 +423,12 @@ fn is_undoable_op(op: &IndexedOp) -> bool {
         | op_type::TAG
         | op_type::OP_RESTORE
         | op_type::UNDO_SELECTIVE
-        | op_type::WORKSPACE => true,
+        | op_type::WORKSPACE
+        | op_type::BRANCH
+        | op_type::SWITCH
+        | op_type::STASH_PUSH
+        | op_type::STASH_POP
+        | op_type::STASH_DROP => true,
         op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
         _ => false,
     }
@@ -489,24 +493,25 @@ fn shape(t: u64) -> Option<Shape> {
     };
     Some(match t {
         op_type::INIT => s(OutputCount::Exact(&[1]), false, false, Some(false)),
-        op_type::SNAPSHOT | op_type::RESTORE => s(OutputCount::Exact(&[1]), false, false, None),
-        op_type::SAVE => s(OutputCount::Exact(&[2]), false, false, None),
-        op_type::UNDO => s(OutputCount::Exact(&[0]), true, false, None),
+        op_type::SNAPSHOT | op_type::RESTORE | op_type::GIT_IMPORT | op_type::SWITCH => {
+            s(OutputCount::Exact(&[1]), false, false, None)
+        }
+        op_type::SAVE | op_type::STASH_PUSH => s(OutputCount::Exact(&[2]), false, false, None),
+        op_type::UNDO | op_type::OP_RESTORE => s(OutputCount::Exact(&[0]), true, false, None),
         op_type::RUN_START | op_type::RUN_END => {
             s(OutputCount::Exact(&[0]), false, true, Some(true))
         }
-        op_type::UNDO_RUN => s(OutputCount::Exact(&[1]), true, false, None),
-        op_type::RESCUE => s(OutputCount::Exact(&[1]), false, true, None),
+        op_type::UNDO_RUN | op_type::UNDO_SELECTIVE | op_type::STASH_POP => {
+            s(OutputCount::Exact(&[1]), true, false, None)
+        }
+        op_type::RESCUE | op_type::GIT_EXPORT => s(OutputCount::Exact(&[1]), false, true, None),
         op_type::RUN_CLOSED => s(OutputCount::Exact(&[0, 1]), true, false, Some(false)),
-        op_type::GIT_IMPORT => s(OutputCount::Exact(&[1]), false, false, None),
-        op_type::GIT_EXPORT => s(OutputCount::Exact(&[1]), false, true, None),
         op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => {
             s(OutputCount::AtLeast(1), false, false, None)
         }
-        op_type::TAG => s(OutputCount::Exact(&[0]), false, false, None),
-        op_type::OP_RESTORE => s(OutputCount::Exact(&[0]), true, false, None),
-        op_type::UNDO_SELECTIVE => s(OutputCount::Exact(&[1]), true, false, None),
+        op_type::TAG | op_type::BRANCH => s(OutputCount::Exact(&[0]), false, false, None),
         op_type::WORKSPACE => s(OutputCount::Exact(&[0, 1]), false, false, None),
+        op_type::STASH_DROP => s(OutputCount::Exact(&[0]), true, true, None),
         _ => return None,
     })
 }
