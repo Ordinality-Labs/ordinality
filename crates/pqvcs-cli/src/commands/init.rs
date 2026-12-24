@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::encoding::Canonical;
@@ -21,14 +22,19 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::write_warning;
+use crate::json;
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
 use crate::ops::{record, OpIndex};
-use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
+use crate::repo::{flush_dir, LockMode, Repo};
 use crate::temp_name;
+use crate::term::Style;
 use crate::wc::scan;
 use crate::wc::tree::{flatten, EmptyDirs};
 
 const KEY_PREFIX_CHARS: usize = 12;
+
+/// Stable schema tag for `ord init --json` payloads.
+pub(crate) const INIT_JSON_SCHEMA: &str = "pqvcs/init/v1";
 
 /// Arguments of `ord init`.
 #[derive(Debug, Args)]
@@ -45,6 +51,9 @@ pub struct InitArgs {
     /// Use SHA-512 instead of SHA-384 for object IDs.
     #[arg(long)]
     pub sha512: bool,
+    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
+    #[arg(long)]
+    pub json: bool,
     /// Directory to initialize (defaults to the current directory).
     #[arg(value_name = "DIRECTORY")]
     pub directory: Option<PathBuf>,
@@ -88,11 +97,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
     let staged_repo = staging.join(".ord");
-    if let Err(error) = validate_repo_owner(&staged_repo) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error);
-    }
-    if let Err(source) = fs::rename(&staged_repo, &target) {
+    if let Err(source) = rename_with_retry(&staged_repo, &target) {
         let error = match exists(&target) {
             Ok(true) => CliError::RepositoryExists(target.clone()),
             _ => CliError::io(target.as_path(), source),
@@ -104,7 +109,15 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| CliError::io(staging.as_path(), source))?;
-        finish_snapshot(&root, &signer, !args.no_git, preflight, ctx.presentation())
+        finish_snapshot(
+            &root,
+            &op,
+            &signer,
+            !args.no_git,
+            preflight,
+            args.json,
+            ctx.presentation(),
+        )
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -182,9 +195,11 @@ fn build_repository(
 /// warning names the explicit retry command (Requirement 4).
 fn finish_snapshot(
     cwd: &Path,
+    init_op: &ObjectId,
     signer: &crate::keys::Signer,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
+    as_json: bool,
     presentation: crate::term::Presentation,
 ) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
@@ -206,9 +221,10 @@ fn finish_snapshot(
     for warning in &report.warnings {
         write_warning(&warning.to_string());
     }
+    let colocated = colocate && crate::git::colocate::is_colocated(&repo);
     let git_status = if !colocate {
         "off (skipped with --no-git)"
-    } else if crate::git::colocate::is_colocated(&repo) {
+    } else if colocated {
         "active"
     } else {
         "off (git unavailable)"
@@ -217,21 +233,47 @@ fn finish_snapshot(
         Profile::Default => "default",
         Profile::Strict => "strict",
     };
-    let key_prefix: String = hex::encode(signer.key().key_id().as_bytes())
-        .chars()
-        .take(KEY_PREFIX_CHARS)
-        .collect();
+    let hash_name = match repo.config().hash {
+        HashAlgorithm::Sha384 => "sha384",
+        HashAlgorithm::Sha512 => "sha512",
+    };
+    let full_key_id = hex::encode(signer.key().key_id().as_bytes());
+    let key_prefix: String = full_key_id.chars().take(KEY_PREFIX_CHARS).collect();
     let tracked_files = count_tracked_files(&repo, &idx)?;
-    let root_shown = escape(repo.root().as_os_str().as_encoded_bytes());
-    let mut text = format!(
-        "initialized ord repository at {root_shown}\n\
-         \x20 git colocation: {git_status}\n\
-         \x20 signing profile: {profile}\n\
-         \x20 device key: {key_prefix}\n\
-         \x20 tracked files: {tracked_files}\n\
-         next: ord status, ord save -m \"<message>\", ord verify\n"
+    if as_json {
+        super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))?;
+        let git_status_code = if !colocate {
+            "off_no_git"
+        } else if colocated {
+            "active"
+        } else {
+            "off_git_unavailable"
+        };
+        let out = json::success_stream("init", 320, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", INIT_JSON_SCHEMA);
+                obj.field_str("root", &repo.root().to_string_lossy());
+                obj.field_str("op_id", &init_op.render());
+                obj.field_bool("colocated", colocated);
+                obj.field_str("git_colocation", git_status_code);
+                obj.field_str("signing_profile", profile);
+                obj.field_str("hash", hash_name);
+                obj.field_str("device_key_id", &full_key_id);
+                obj.field_u64("tracked_files", tracked_files as u64);
+            });
+        });
+        return crate::term::print_direct(&out);
+    }
+    let mut text = format_init_summary(
+        repo.root(),
+        git_status,
+        colocated,
+        profile,
+        &key_prefix,
+        tracked_files,
+        presentation.style(),
     );
-    if colocate && crate::git::colocate::is_colocated(&repo) {
+    if colocated {
         text.push_str(&super::git::format_colocation_interop_notices(
             &repo,
             &idx,
@@ -241,6 +283,42 @@ fn finish_snapshot(
     }
     crate::term::print_human(&text, presentation)?;
     super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))
+}
+
+fn format_init_summary(
+    root: &Path,
+    git_status: &str,
+    colocated: bool,
+    profile: &str,
+    key_prefix: &str,
+    tracked_files: usize,
+    style: Style,
+) -> String {
+    let root_shown = escape(root.as_os_str().as_encoded_bytes());
+    let styled_status = if colocated {
+        style.ok(git_status)
+    } else if git_status.contains("unavailable") {
+        style.warning(git_status)
+    } else {
+        style.dim(git_status)
+    };
+    format!(
+        "{} {}\n\
+         \x20 {} {styled_status}\n\
+         \x20 {} {profile}\n\
+         \x20 {} {}\n\
+         \x20 {} {tracked_files}\n\
+         {} {}\n",
+        style.ok("initialized ord repository at"),
+        style.path(&root_shown),
+        style.header("git colocation:"),
+        style.header("signing profile:"),
+        style.header("device key:"),
+        style.revision_id_unique(key_prefix),
+        style.header("tracked files:"),
+        style.header("next:"),
+        style.dim("ord status, ord save -m \"<message>\", ord verify"),
+    )
 }
 
 fn count_tracked_files(repo: &Repo, idx: &OpIndex) -> Result<usize, CliError> {
@@ -276,7 +354,7 @@ fn colocate_after_init(
 }
 
 fn make_staging_dir(root: &Path) -> Result<PathBuf, CliError> {
-    temp_name::create_temp_dir(root, |suffix| format!(".ord-init-{suffix}"))
+    temp_name::create_prefixed_temp_dir(root, temp_name::INIT_DIR_PREFIX)
         .map_err(|(path, source)| CliError::io(path, source))
 }
 
@@ -285,5 +363,61 @@ fn exists(path: &Path) -> Result<bool, CliError> {
         Ok(_) => Ok(true),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(source) => Err(CliError::io(path, source)),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_init_summary_preserves_plain_and_emits_ansi_when_colored() {
+        let root = Path::new("/tmp/demo-repo");
+        let plain = format_init_summary(
+            root,
+            "active",
+            true,
+            "default",
+            "000000000001",
+            3,
+            Style::plain(),
+        );
+        assert_eq!(
+            plain,
+            concat!(
+                "initialized ord repository at /tmp/demo-repo\n",
+                "  git colocation: active\n",
+                "  signing profile: default\n",
+                "  device key: 000000000001\n",
+                "  tracked files: 3\n",
+                "next: ord status, ord save -m \"<message>\", ord verify\n",
+            )
+        );
+        assert!(!plain.contains('\x1b'));
+
+        let colored = format_init_summary(
+            root,
+            "active",
+            true,
+            "default",
+            "000000000001",
+            3,
+            Style::colored(),
+        );
+        assert!(colored.contains("\x1b[1;32minitialized ord repository at\x1b[0m"));
+        assert!(colored.contains("\x1b[35m/tmp/demo-repo\x1b[0m"));
+        assert!(colored.contains("\x1b[1mgit colocation:\x1b[0m \x1b[1;32mactive\x1b[0m"));
+        assert!(colored.contains("\x1b[1;34m000000000001\x1b[0m"));
+        assert!(colored.contains("\x1b[1mnext:\x1b[0m"));
+
+        let off = format_init_summary(
+            root,
+            "off (skipped with --no-git)",
+            false,
+            "strict",
+            "000000000002",
+            0,
+            Style::colored(),
+        );
+        assert!(off.contains("\x1b[2moff (skipped with --no-git)\x1b[0m"));
     }
 }

@@ -96,7 +96,7 @@ ord: the repository is locked by another ord process
 
 Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot the working copy, and record no operations. These are:
 
-- `ord diff`, `ord log`, `ord evolog`, `ord op` (`log`, `show`, `diff`), `ord who`, and `ord verify`;
+- `ord status --no-snapshot`, `ord diff`, `ord log`, `ord evolog`, `ord op` (`log`, `show`, `diff`), `ord who`, and `ord verify`;
 - `ord file` (`annotate`, `show`, `list`, `search`) and `ord blame`;
 - `ord agent list`, `ord agent show`, `ord agent diff`, and `ord agent policy`;
 - `ord config list`, `ord config get`, and `ord config path`;
@@ -263,9 +263,11 @@ Created device key <Key_ID> (stored in <key-store directory>)
 
 The private key is not stored in the repository. See [Device keys and backups](#device-keys-and-backups).
 
-### `ord status [--json]`
+### `ord status [--no-snapshot] [--json]`
 
 Snapshots the working copy, then shows the working-copy change and its parent.
+
+Pass `--no-snapshot` to inspect the working copy under a shared read lock (`LockMode::Read`) without recording a snapshot operation, accessing the device signing key, or writing to `.ord/` or `.git/`. Unsaved working-copy edits are scanned into an ephemeral in-memory overlay so the output still reflects live disk state.
 
 Changed paths are listed as `added`, `modified`, `deleted` or `kind changed`. A modified file whose bytes differ only in CRLF against LF line endings is labeled `(line endings only)`. The output also lists every conflict, every unmaterialized path with its reason, every pending path with its reason, files too large to add automatically, rescues and portability warnings. In a colocated repository it also lists submodules that are not at their recorded commit (`submodules (read-only; ord never writes them):`, with the `git submodule update` command to run) and Git LFS pointer files whose object is absent from `.git/lfs/objects` (`lfs objects missing (pointer kept as is):`, with `git lfs pull`). Ord never writes a submodule path and never fetches an LFS object.
 
@@ -879,6 +881,29 @@ Subcommands:
 - `ord tag delete <name>`: opens with an exclusive write lock (`LockMode::Write`), removes an existing tag from the current view, records a signed `tag` operation, and syncs with colocated Git `refs/tags/*`.
 
 Tags can be referenced in revsets by exact name (when a branch and tag share a name, the branch takes precedence) or unambiguously as `tag:<name>`. `ord log` displays tag badges alongside branch badges.
+
+### `ord branch <list | set | delete>`
+
+Creates, lists, moves, or deletes local named branches stored in the repository view and synced with colocated Git `refs/heads/*`.
+
+Subcommands:
+
+- `ord branch list [--json]`: opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and lists all local branches in the current view, marking the active branch (from local `.ord/head` or colocated Git `HEAD`) with `*`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"branch list"`) with `data.active_branch` and `data.branches`.
+- `ord branch set <name> [-r <revision> | --revision <revision>] [-f | --force] [--json]`: opens with an exclusive write lock (`LockMode::Write`) and creates or moves a local branch pointing to a saved revision (defaults to `@-`; pointing a branch at the working-copy change `@` is refused). `<name>` must be a valid Git ref name under `refs/heads/`, cannot begin with `-`, cannot be `@` or `HEAD`, and cannot collide as a path prefix with an existing branch (for example `feat` and `feat/a`). Pass `-f` / `--force` to move an existing branch. Records a signed operation and syncs with colocated Git `refs/heads/*`.
+- `ord branch delete <name> [-f | --force] [--json]`: opens with an exclusive write lock (`LockMode::Write`), removes an existing branch from the current view, records a signed operation, and syncs with colocated Git `refs/heads/*`. Deleting the currently active branch is refused unless `-f` / `--force` is passed (which detaches local `.ord/head`).
+
+### `ord switch <target> [-c | --create] [--detach] [-r <revision>] [-n | --dry-run] [-f | --force] [--json]`
+
+Switches the active local branch (tracked in local-only `.ord/head`) or detaches `HEAD` at a revision, snapshotting working-copy changes first, materializing the target tree crash-safely, creating a new working-copy change parented on the target revision, and syncing colocated Git `HEAD` in one step.
+
+- `ord switch <branch>`: switches to an existing local branch `<branch>` and attaches `.ord/head` (and colocated Git `HEAD`) to it.
+- `ord switch -c <branch> [-r <revision> | --revision <revision>]` (or `--create`): creates a new local branch `<branch>` at `<revision>` (defaults to `@-`; `@` is refused) and switches to it.
+- `ord switch --detach [<revision>]`: detaches `.ord/head` (and colocated Git `HEAD`) at `<revision>` (defaults to `@-`; `@` is refused).
+- `-n` / `--dry-run`: previews the planned branch, HEAD, and working-copy changes under a shared read lock without mutating `.ord/`, `.git/`, or the working copy.
+- `-f` / `--force`: allows switching during an active Git merge or rebase (otherwise refused).
+- `--json`: emits the `ordinality.cli.v1` envelope (`"command":"switch"`).
+
+Subsequent `ord save` commands advance the active branch recorded in `.ord/head` (or leave HEAD detached when detached), and `ord undo` / `ord redo` reconcile `.ord/head` against the restored view.
 
 ### `ord key <export | list | label | trust | untrust>`
 

@@ -26,7 +26,7 @@ pub(super) fn create_agent_proof(
     signer: &crate::keys::Signer,
     key_store: &KeyStore,
     snapshot: &proof::ProofSnapshot,
-) -> Result<PathBuf, CliError> {
+) -> Result<(PathBuf, ObjectId), CliError> {
     let crate::keys::Signer::Agent {
         key: agent_key,
         delegation,
@@ -51,7 +51,7 @@ pub(super) fn create_agent_proof(
     let warrant_id = HashAlgorithm::Sha384.digest(&nonce);
     let id = |digest: &[u8]| ObjectId::from_digest(HashAlgorithm::Sha384, digest);
     let policy_bytes = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
-    let policy_digest = pqvcs_wire::change_proof::canonical_policy_digest(policy_bytes);
+    let policy_digest = pqvcs_wire_proofs::change_proof::canonical_policy_digest(policy_bytes);
     let target = if snapshot.repository.git.branch.is_empty() {
         b"local".to_vec()
     } else {
@@ -150,5 +150,5 @@ pub(super) fn create_agent_proof(
     // Stage the validated device-signed ACW in the caller's store/batch before
     // the save commits its reference in the agent authorization evidence.
     store.put(&signed_warrant.payload)?;
-    Ok(repo.store().object_path(&warrant_object))
+    Ok((repo.store().object_path(&warrant_object), warrant_object))
 }

@@ -15,12 +15,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 use pqvcs_kernel::crypto::KeyId;
-use pqvcs_kernel::history::ChangeId;
 use pqvcs_keystore::KeyStore;
 
 use crate::display::escape;
@@ -313,13 +313,32 @@ impl TrustStore {
     }
 
     /// Loads the merged local trust store for listing labels, warning and falling
-    /// back to an empty store if it cannot be read.
+    /// back to repo-local or empty entries if the global key store or trust store
+    /// cannot be read.
     pub fn load_merged_or_warn(repo: &Repo) -> Self {
-        let global_store = KeyStore::device_default().ok();
+        Self::load_merged_or_warn_with(repo, KeyStore::device_default(), &mut io::stderr())
+    }
+
+    fn load_merged_or_warn_with(
+        repo: &Repo,
+        global_store: Result<KeyStore, pqvcs_keystore::KeyStoreError>,
+        err_out: &mut dyn Write,
+    ) -> Self {
+        let global_store = match global_store {
+            Ok(store) => Some(store),
+            Err(e) => {
+                let _ = writeln!(
+                    err_out,
+                    "ord: warning: can't locate the global key store, so global signer labels are not shown: {e}"
+                );
+                None
+            }
+        };
         match Self::load_merged(Some(repo), global_store.as_ref()) {
             Ok(store) => store,
             Err(e) => {
-                eprintln!(
+                let _ = writeln!(
+                    err_out,
                     "ord: warning: can't read the local trust store, so signer labels are not shown: {e}"
                 );
                 Self::default()
@@ -427,38 +446,25 @@ pub fn validate_label(label: &str) -> Result<(), CliError> {
 }
 
 /// Writes `bytes` atomically to `path` via a sibling temp file, `sync_all`,
-/// `fs::rename`, and `flush_dir` on the parent directory.
+/// `rename_with_retry`, and `flush_dir` on the parent directory.
 pub fn write_atomic(path: &Path, bytes: &[u8], private_mode: bool) -> Result<(), CliError> {
-    let random = hex::encode(ChangeId::random()?.0);
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(TRUST_STORE_FILE);
-    let temp = path.with_file_name(format!("{file_name}.tmp-{}-{random}", std::process::id()));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    if private_mode {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    #[cfg(not(unix))]
-    let _ = private_mode;
-
-    let written = opts
-        .open(&temp)
-        .and_then(|mut file| {
-            file.write_all(bytes)?;
-            file.sync_all()
-        })
-        .and_then(|()| fs::rename(&temp, path));
-    if let Err(source) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        });
-    }
+    let prefix = format!("{file_name}.tmp");
+    atomic_publish_file(
+        path,
+        bytes,
+        AtomicPublishOptions::default()
+            .with_temp_prefix(&prefix)
+            .with_private_mode(private_mode)
+            .with_sync_parent_dir(false),
+    )
+    .map_err(|err| CliError::Io {
+        path: path.to_path_buf(),
+        source: err.source,
+    })?;
     let parent = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
@@ -581,5 +587,40 @@ mod tests {
         assert!(validate_label("").is_err());
         assert!(validate_label(&"a".repeat(MAX_LABEL_LEN + 1)).is_err());
         assert!(validate_label(&"a".repeat(MAX_LABEL_LEN)).is_ok());
+    }
+
+    #[test]
+    fn load_merged_or_warn_reports_global_keystore_error_and_keeps_local_entries() {
+        let dir = crate::ops::test_support::TestDir::new();
+        let repo = Repo::init(
+            &dir.0,
+            pqvcs_kernel::hash::HashAlgorithm::Sha384,
+            pqvcs_kernel::crypto::Profile::Default,
+        )
+        .unwrap();
+        let local_key = key_id(0x44);
+        let mut local = ScopeStore::default();
+        local
+            .set_trusted(local_key, Some("repo-signer".to_owned()))
+            .unwrap();
+        local.save(&local_store_path(&repo), false).unwrap();
+
+        let mut stderr_buf = Vec::new();
+        let merged = TrustStore::load_merged_or_warn_with(
+            &repo,
+            Err(pqvcs_keystore::KeyStoreError::NoLocation),
+            &mut stderr_buf,
+        );
+        let warning = String::from_utf8(stderr_buf).unwrap();
+        assert!(
+            warning.contains("ord: warning:"),
+            "expected warning prefix: {warning}"
+        );
+        assert!(
+            warning.contains("PQVCS_KEY_DIR") || warning.contains("key store"),
+            "expected keystore error details: {warning}"
+        );
+        assert_eq!(merged.label(&local_key), Some("repo-signer"));
+        assert!(merged.is_trusted(&local_key));
     }
 }

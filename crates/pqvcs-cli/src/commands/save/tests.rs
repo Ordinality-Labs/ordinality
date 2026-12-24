@@ -1,4 +1,9 @@
+use std::path::Path;
+
+use super::template::draft_recovery_hint;
 use super::*;
+use crate::helpers::strip_repo_prefix;
+use crate::term::Style;
 
 #[test]
 fn strip_repo_prefix_verifies_root_identity() {
@@ -207,4 +212,186 @@ fn diff_trees_matches_flatten_oracle_for_added_modified_deleted_and_empty_dirs()
     assert_eq!(init_diff.added, exp_add);
     assert_eq!(init_diff.modified, exp_mod);
     assert_eq!(init_diff.deleted, exp_del);
+}
+
+#[test]
+fn save_editor_template_prefills_description_and_renders_branch_and_parent_headers() {
+    let diff = TreeDiffSummary {
+        added: vec![b"added.txt".to_vec()],
+        modified: vec![b"mod.txt".to_vec()],
+        deleted: vec![b"del.txt".to_vec()],
+    };
+    let parent_change = Change {
+        id: ChangeId([0xab; 16]),
+        parents: Vec::new(),
+        predecessors: Vec::new(),
+        tree: branch_id(1),
+        description: b"parent subject\n\nmore details".to_vec(),
+        time: 0,
+    };
+    let parent = ParentDisplay::from_change(&parent_change);
+    let expected_parent_id: String = parent_change
+        .id
+        .render()
+        .chars()
+        .take(CHANGE_PREFIX_CHARS)
+        .collect();
+
+    let rendered = save_editor_template(&SaveTemplateContext {
+        diff: &diff,
+        existing_description: b"existing draft \xff\n",
+        target_branch: TargetBranchDisplay::Branch(b"feature/test"),
+        parent: Some(parent),
+        verbose_diff: None,
+    });
+
+    assert!(
+        rendered.starts_with("existing draft \u{FFFD}\n\n# Please enter"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("# Target branch: feature/test\n"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("# Parent: {expected_parent_id} parent subject\n")),
+        "{rendered}"
+    );
+    assert!(rendered.contains("#   A added.txt\n"), "{rendered}");
+    assert!(rendered.contains("#   M mod.txt\n"), "{rendered}");
+    assert!(rendered.contains("#   D del.txt\n"), "{rendered}");
+    assert!(!rendered.contains(editor::SCISSOR_LINE), "{rendered}");
+}
+
+#[test]
+fn save_editor_template_handles_root_parent_detached_branch_and_verbose_diff() {
+    let empty_diff = TreeDiffSummary {
+        added: Vec::new(),
+        modified: Vec::new(),
+        deleted: Vec::new(),
+    };
+    let rendered = save_editor_template(&SaveTemplateContext {
+        diff: &empty_diff,
+        existing_description: b"",
+        target_branch: TargetBranchDisplay::Detached,
+        parent: None,
+        verbose_diff: Some("diff --git a/a.txt b/a.txt\n+hello\n"),
+    });
+
+    assert!(rendered.starts_with("\n# Please enter"), "{rendered}");
+    assert!(
+        rendered.contains("# Target branch: (detached)\n"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("# Parent: (root)\n"), "{rendered}");
+    assert!(rendered.contains("#   (no file changes)\n"), "{rendered}");
+    assert!(rendered.contains(editor::SCISSOR_LINE), "{rendered}");
+    assert!(
+        rendered.contains("diff --git a/a.txt b/a.txt\n+hello\n"),
+        "{rendered}"
+    );
+
+    let no_branch = save_editor_template(&SaveTemplateContext {
+        diff: &empty_diff,
+        existing_description: b"",
+        target_branch: TargetBranchDisplay::None,
+        parent: Some(ParentDisplay {
+            short_id: "12345678".to_owned(),
+            summary: None,
+        }),
+        verbose_diff: None,
+    });
+    assert!(
+        no_branch.contains("# Target branch: (none)\n"),
+        "{no_branch}"
+    );
+    assert!(
+        no_branch.contains("# Parent: 12345678 (no description)\n"),
+        "{no_branch}"
+    );
+}
+
+#[test]
+fn build_verbose_diff_renders_text_patch_and_hides_binary_bytes() {
+    use std::collections::BTreeMap;
+
+    use pqvcs_kernel::history::EntryKind;
+
+    use crate::wc::state::Entry;
+    use crate::wc::tree::build_tree;
+
+    let f = crate::ops::test_support::fixture();
+    let store = f.repo.store();
+    let blob = |data: &[u8]| {
+        let mut enc = pqvcs_kernel::encoding::Encoder::new(pqvcs_kernel::encoding::DomainTag::BLOB);
+        enc.bytes(data);
+        store.put(&enc.finish().unwrap()).unwrap()
+    };
+    let empty_tree = store.put(&Tree::empty().encode().unwrap()).unwrap();
+    let file = |data: &[u8]| Entry {
+        kind: EntryKind::File,
+        target: blob(data),
+    };
+
+    let mut old_map = BTreeMap::new();
+    old_map.insert(b"note.txt".to_vec(), file(b"line one\n"));
+    let old_root = build_tree(store, &old_map).unwrap();
+
+    let mut new_map = BTreeMap::new();
+    new_map.insert(b"note.txt".to_vec(), file(b"line one\nline two\n"));
+    new_map.insert(b"bin.dat".to_vec(), file(&[0x00, 0x01, 0x02, 0xff]));
+    let new_root = build_tree(store, &new_map).unwrap();
+
+    let patch = build_verbose_diff(store, Some(&old_root), &new_root, &empty_tree).unwrap();
+    assert!(patch.contains("note.txt"), "{patch}");
+    assert!(patch.contains("+line two"), "{patch}");
+    assert!(patch.contains("bin.dat"), "{patch}");
+    assert!(patch.contains("Binary"), "{patch}");
+    assert!(
+        !patch.contains('\0'),
+        "binary NUL byte leaked into template"
+    );
+}
+
+#[test]
+fn draft_recovery_hint_mentions_last_editmsg_path() {
+    let hint = draft_recovery_hint(Path::new("/tmp/repo/.ord/LAST_EDITMSG"));
+    assert!(hint.contains("/tmp/repo/.ord/LAST_EDITMSG"), "{hint}");
+    assert!(hint.contains("ord save -m"), "{hint}");
+}
+
+#[test]
+fn format_save_confirmation_preserves_plain_and_emits_ansi_when_colored() {
+    let proof_path = Path::new(".ord/proofs/abc123.ocp");
+    let plain = format_save_confirmation(
+        "kmnopqrs",
+        1,
+        2,
+        3,
+        b"fix\x1b[31mmsg",
+        Some(proof_path),
+        Style::plain(),
+    );
+    assert_eq!(
+        plain,
+        "saved kmnopqrs (1 added, 2 modified, 3 deleted): fix\\x1b[31mmsg\nproof .ord/proofs/abc123.ocp\n"
+    );
+    assert!(!plain.contains('\x1b'));
+
+    let colored = format_save_confirmation(
+        "kmnopqrs",
+        1,
+        2,
+        3,
+        b"fix\x1b[31mmsg",
+        Some(proof_path),
+        Style::colored(),
+    );
+    assert!(colored.contains("\x1b[1;32msaved\x1b[0m"));
+    assert!(colored.contains("\x1b[1;35mkmnopqrs\x1b[0m"));
+    assert!(colored.contains("\x1b[32m1 added\x1b[0m"));
+    assert!(colored.contains("\x1b[33m2 modified\x1b[0m"));
+    assert!(colored.contains("\x1b[31m3 deleted\x1b[0m"));
+    assert!(colored.contains("fix\\x1b[31mmsg"));
+    assert!(colored.contains("\x1b[1mproof\x1b[0m \x1b[35m.ord/proofs/abc123.ocp\x1b[0m"));
 }

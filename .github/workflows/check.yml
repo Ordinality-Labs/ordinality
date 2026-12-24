@@ -43,6 +43,7 @@ jobs:
       cache_pruning: ${{ steps.scope.outputs.cache_pruning }}
       sign_action: ${{ steps.scope.outputs.sign_action }}
       verify_proof_action: ${{ steps.scope.outputs.verify_proof_action }}
+      sentry_sidecar: ${{ steps.scope.outputs.sentry_sidecar }}
       pulumi: ${{ steps.scope.outputs.pulumi }}
       tier: ${{ steps.scope.outputs.tier }}
       fault: ${{ steps.scope.outputs.fault }}
@@ -50,6 +51,8 @@ jobs:
       e5: ${{ steps.scope.outputs.e5 }}
       linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}
       windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}
+      windows_secondary_build_lanes: ${{ steps.scope.outputs.windows_secondary_build_lanes }}
+      windows_secondary_shards: ${{ steps.scope.outputs.windows_secondary_shards }}
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -121,25 +124,76 @@ jobs:
     if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.conformance_static == 'true' && needs.scope.outputs.linux_rust != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      PQVCS_RUN_AWS_LC_INTEGRATION: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+      - name: Cache aws_lc_primitive_boundary binary
+        id: boundary_cache
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/examples/aws_lc_primitive_boundary
+          key: aws-lc-primitive-boundary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+      - name: Setup pinned Rust toolchain
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache Cargo registry and tools
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
+        uses: ./actions/cargo-registry-cache
+      - name: Prebuild aws_lc_primitive_boundary
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
+        env:
+          CARGO_INCREMENTAL: 0
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: cargo build --locked -p pqvcs-server-sim --example aws_lc_primitive_boundary
       - name: Run wire-table and static conformance suites
         shell: bash
         run: |
           set -euo pipefail
           python3 docs/m4/gen_wire_table.py --check
           python3 docs/m7/gen_wire_table.py --check
-          for suite_dir in docs/m4 docs/m5 docs/m6 docs/m7 docs/m9; do
-            python3 -m unittest discover -s "$suite_dir" -p 'test_*.py'
-          done
           mapfile -t m8_static_suites < <(LC_ALL=C find docs/m8 -maxdepth 1 -type f -name 'test_*.py' ! -name 'test_qualification_cases.py' | LC_ALL=C sort)
           if [[ ${#m8_static_suites[@]} -eq 0 ]]; then
             echo "No static conformance suites found in docs/m8." >&2
             exit 1
           fi
-          python3 -m unittest "${m8_static_suites[@]}"
+
+          log_dir="$(mktemp -d)"
+          trap 'rm -rf "$log_dir"' EXIT
+
+          suites=(docs/m4 docs/m5 docs/m6 docs/m7 docs/m9 docs/m8)
+          pids=()
+          logs=()
+          for suite_dir in docs/m4 docs/m5 docs/m6 docs/m7 docs/m9; do
+            log_file="$log_dir/${suite_dir//\//_}.log"
+            python3 -m unittest discover -s "$suite_dir" -p 'test_*.py' >"$log_file" 2>&1 &
+            pids+=("$!")
+            logs+=("$log_file")
+          done
+          m8_log="$log_dir/docs_m8.log"
+          python3 -m unittest "${m8_static_suites[@]}" >"$m8_log" 2>&1 &
+          pids+=("$!")
+          logs+=("$m8_log")
+
+          rcs=()
+          for i in "${!pids[@]}"; do
+            rc=0
+            wait "${pids[$i]}" || rc=$?
+            rcs+=("$rc")
+          done
+
+          failed=0
+          for i in "${!suites[@]}"; do
+            echo "=== ${suites[$i]} (exit ${rcs[$i]}) ==="
+            cat "${logs[$i]}"
+            if [[ "${rcs[$i]}" -ne 0 ]]; then
+              failed=1
+            fi
+          done
+          exit "$failed"
 
   linux_docs_static:
     name: check (linux docs static)
@@ -158,7 +212,6 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
           python3 scripts/check-cli-docs-coverage.py
           python3 docs/prototypes/prototype_audit.py
-          python3 docs/prototypes/action-log-workbench/prototype_audit.py
 
   linux_pulumi:
     name: check (linux pulumi)
@@ -283,6 +336,21 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
+      - name: Compute AWS-LC prefix cache key
+        id: aws_lc_key
+        if: runner.environment == 'github-hosted'
+        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
+      - name: Restore AWS-LC static prefix cache
+        id: aws_lc_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Activate AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -358,6 +426,15 @@ jobs:
             prune_args+=(--dry-run)
           fi
           python3 scripts/prune-target-cache.py "${prune_args[@]}"
+      - name: Extract AWS-LC static prefix
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
+        run: python3 scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix --target-dir target --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
+      - name: Save AWS-LC static prefix cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -461,6 +538,21 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
+      - name: Compute AWS-LC prefix cache key
+        id: aws_lc_key
+        if: runner.environment == 'github-hosted'
+        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
+      - name: Restore AWS-LC static prefix cache
+        id: aws_lc_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Activate AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -510,7 +602,10 @@ jobs:
           restore-keys: |
             cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-
       - name: Run Linux static checks
-        run: scripts/check.sh --ci-static --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
+        env:
+          SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
+          SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
+        run: scripts/check.sh --ci-static --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         env:
@@ -633,6 +728,21 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
+      - name: Compute AWS-LC prefix cache key
+        id: aws_lc_key
+        if: runner.environment == 'github-hosted'
+        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
+      - name: Restore AWS-LC static prefix cache
+        id: aws_lc_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Activate AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
       - name: Compute lane target cache hash
         id: lane_cache_key
         if: runner.environment == 'github-hosted'
@@ -1032,6 +1142,154 @@ jobs:
             fi
             "$pqvcs_sign_bin" verify --key "$EXPECTED_KEY_ID" -- "$file"
           done
+      - name: Package test preview archive for cold-runner verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg="ordinality-v0.1.0-preview.0-x86_64-unknown-linux-gnu"
+          stage="$RUNNER_TEMP/$pkg"
+          out="$RUNNER_TEMP/sign-cold-fixtures"
+          rm -rf "$stage" "$out"
+          mkdir -p "$stage" "$out"
+          install -m 0755 "$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign" "$stage/pqvcs-sign"
+          tar -C "$RUNNER_TEMP" -czf "$out/${pkg}.tar.gz" "$pkg"
+          (
+            cd "$out"
+            sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt
+          )
+      - name: Upload test preview archive for cold-runner sign job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sign-action-cold-fixtures
+          path: ${{ runner.temp }}/sign-cold-fixtures
+          retention-days: 1
+          if-no-files-found: error
+
+  linux_sign_action_cold:
+    name: check (linux sign action cold runner)
+    needs: [scope, linux_sign_action]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sign_action == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download test preview archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sign-action-cold-fixtures
+          path: ${{ runner.temp }}/cold-server
+      - name: Start local preview server, test checksum mismatch fail-closed, and prepare fixtures
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          server_dir="$RUNNER_TEMP/cold-server"
+          port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          python3 -m http.server "$port" --bind 127.0.0.1 --directory "$server_dir" >/dev/null 2>&1 &
+          server_pid=$!
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+
+          # Verify fail-closed behavior on checksum mismatch before signing.
+          bad_dir="$RUNNER_TEMP/cold-server-bad"
+          rm -rf "$bad_dir"
+          cp -r "$server_dir" "$bad_dir"
+          sed -i 's/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' "$bad_dir/SHA256SUMS.txt"
+          bad_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          python3 -m http.server "$bad_port" --bind 127.0.0.1 --directory "$bad_dir" >/dev/null 2>&1 &
+          bad_pid=$!
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${bad_port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+          if ORDINALITY_RELEASE_BASE_URL="http://127.0.0.1:${bad_port}" \
+             ORDINALITY_RELEASE_TAG="v0.1.0-preview.0" \
+             bash actions/fetch-preview-binary.sh --binary pqvcs-sign --dest "$RUNNER_TEMP/should-not-exist"; then
+            kill "$bad_pid" "$server_pid" 2>/dev/null || true
+            echo "Expected fetch-preview-binary.sh to fail closed on checksum mismatch." >&2
+            exit 1
+          fi
+          kill "$bad_pid" 2>/dev/null || true
+
+          # Extract throwaway binary from the archive to generate a throwaway key without Rust.
+          keygen_dir="$RUNNER_TEMP/cold-keygen"
+          rm -rf "$keygen_dir"
+          mkdir -p "$keygen_dir"
+          tar -xzf "$server_dir/ordinality-v0.1.0-preview.0-x86_64-unknown-linux-gnu.tar.gz" -C "$keygen_dir"
+          key_file="$RUNNER_TEMP/cold-smoke-key"
+          rm -f "$key_file"
+          keygen_out="$("$keygen_dir/ordinality-v0.1.0-preview.0-x86_64-unknown-linux-gnu/pqvcs-sign" keygen --profile default --out "$key_file")"
+          key="$(cat "$key_file")"
+          echo "::add-mask::$key"
+          rm -f "$key_file"
+          key_id="$(printf '%s\n' "$keygen_out" | awk '/^Created CI signing key / { print $5 }')"
+
+          smoke_dir="$(mktemp -d "${GITHUB_WORKSPACE}/sign-cold-smoke.XXXXXX")"
+          printf 'cold-runner binary payload\n' > "$smoke_dir/binary-path.bin"
+          printf 'cold-runner source fallback payload\n' > "$smoke_dir/source-path.bin"
+          fixture_dir="$(basename "$smoke_dir")"
+
+          {
+            echo "key=$key"
+            echo "key-id=$key_id"
+            echo "fixture-dir=$fixture_dir"
+            echo "base-url=http://127.0.0.1:${port}"
+            echo "server-pid=$server_pid"
+          } >> "$GITHUB_OUTPUT"
+      - name: Run actions/sign (cold runner prebuilt binary path)
+        id: sign_binary
+        uses: ./actions/sign
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.prepare.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          files: ${{ steps.prepare.outputs.fixture-dir }}/binary-path.bin
+          key: ${{ steps.prepare.outputs.key }}
+          upload: none
+      - name: Verify prebuilt binary path and stop local server
+        shell: bash
+        env:
+          EXPECTED_KEY_ID: ${{ steps.prepare.outputs.key-id }}
+          ACTUAL_KEY_ID: ${{ steps.sign_binary.outputs.key-id }}
+          FIXTURE_DIR: ${{ steps.prepare.outputs.fixture-dir }}
+          SERVER_PID: ${{ steps.prepare.outputs.server-pid }}
+        run: |
+          set -euo pipefail
+          kill "$SERVER_PID" 2>/dev/null || true
+          [[ "$ACTUAL_KEY_ID" == "$EXPECTED_KEY_ID" ]]
+          [[ -x "$RUNNER_TEMP/pqvcs-sign-prebuilt/pqvcs-sign" ]]
+          if [[ -e "$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign" ]]; then
+            echo "Unexpected source build during prebuilt binary path." >&2
+            exit 1
+          fi
+          "$RUNNER_TEMP/pqvcs-sign-prebuilt/pqvcs-sign" verify --key "$EXPECTED_KEY_ID" -- "$FIXTURE_DIR/binary-path.bin"
+      - name: Run actions/sign (cold runner source-build fallback path)
+        id: sign_source
+        uses: ./actions/sign
+        with:
+          files: ${{ steps.prepare.outputs.fixture-dir }}/source-path.bin
+          key: ${{ steps.prepare.outputs.key }}
+          upload: none
+          build-from-source: "true"
+      - name: Verify cold-runner source-build fallback path
+        shell: bash
+        env:
+          EXPECTED_KEY_ID: ${{ steps.prepare.outputs.key-id }}
+          ACTUAL_KEY_ID: ${{ steps.sign_source.outputs.key-id }}
+          FIXTURE_DIR: ${{ steps.prepare.outputs.fixture-dir }}
+        run: |
+          set -euo pipefail
+          [[ "$ACTUAL_KEY_ID" == "$EXPECTED_KEY_ID" ]]
+          [[ -x "$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign" ]]
+          "$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign" verify --key "$EXPECTED_KEY_ID" -- "$FIXTURE_DIR/source-path.bin"
 
   linux_verify_proof_action:
     name: check (linux verify-proof action)
@@ -1288,10 +1546,212 @@ jobs:
           assert by_file[accepted_path]["status"] == "accepted" and by_file[accepted_path]["exit_code"] == 0
           assert by_file[refused_path]["status"] == "refused" and by_file[refused_path]["exit_code"] == 1
           PY
+      - name: Package test preview archive for cold-runner verification
+        shell: bash
+        env:
+          FIXTURE_DIR: ${{ steps.prepare.outputs.fixture-dir }}
+        run: |
+          set -euo pipefail
+          pkg="ordinality-v0.1.0-preview.0-x86_64-unknown-linux-gnu"
+          stage="$RUNNER_TEMP/$pkg"
+          out="$RUNNER_TEMP/verify-cold-fixtures"
+          rm -rf "$stage" "$out"
+          mkdir -p "$stage" "$out"
+          install -m 0755 "$RUNNER_TEMP/ord-verify-proof-target/release/ord" "$stage/ord"
+          tar -C "$RUNNER_TEMP" -czf "$out/${pkg}.tar.gz" "$pkg"
+          (
+            cd "$out"
+            sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt
+          )
+          cp "$FIXTURE_DIR/valid.ocp" "$out/valid.ocp"
+          cp "$FIXTURE_DIR/refused.ocp" "$out/refused.ocp"
+      - name: Upload test preview archive for cold-runner verify-proof job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-proof-action-cold-fixtures
+          path: ${{ runner.temp }}/verify-cold-fixtures
+          retention-days: 1
+          if-no-files-found: error
+
+  linux_verify_proof_action_cold:
+    name: check (linux verify-proof action cold runner)
+    needs: [scope, linux_verify_proof_action]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_proof_action == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download test preview archive and proof fixtures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verify-proof-action-cold-fixtures
+          path: ${{ runner.temp }}/cold-verify-server
+      - name: Start local preview server, test checksum mismatch fail-closed, and stage proofs
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          server_dir="$RUNNER_TEMP/cold-verify-server"
+          port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          python3 -m http.server "$port" --bind 127.0.0.1 --directory "$server_dir" >/dev/null 2>&1 &
+          server_pid=$!
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+
+          # Verify fail-closed behavior on checksum mismatch.
+          bad_dir="$RUNNER_TEMP/cold-verify-bad"
+          rm -rf "$bad_dir"
+          cp -r "$server_dir" "$bad_dir"
+          sed -i 's/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' "$bad_dir/SHA256SUMS.txt"
+          bad_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          python3 -m http.server "$bad_port" --bind 127.0.0.1 --directory "$bad_dir" >/dev/null 2>&1 &
+          bad_pid=$!
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${bad_port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+          if ORDINALITY_RELEASE_BASE_URL="http://127.0.0.1:${bad_port}" \
+             ORDINALITY_RELEASE_TAG="v0.1.0-preview.0" \
+             bash actions/fetch-preview-binary.sh --binary ord --dest "$RUNNER_TEMP/should-not-exist"; then
+            kill "$bad_pid" "$server_pid" 2>/dev/null || true
+            echo "Expected fetch-preview-binary.sh to fail closed on checksum mismatch." >&2
+            exit 1
+          fi
+          kill "$bad_pid" 2>/dev/null || true
+
+          smoke_dir="$(mktemp -d "${GITHUB_WORKSPACE}/verify-cold-smoke.XXXXXX")"
+          cp "$server_dir/valid.ocp" "$smoke_dir/valid.ocp"
+          cp "$server_dir/refused.ocp" "$smoke_dir/refused.ocp"
+          fixture_dir="$(basename "$smoke_dir")"
+
+          {
+            echo "fixture-dir=$fixture_dir"
+            echo "base-url=http://127.0.0.1:${port}"
+            echo "server-pid=$server_pid"
+          } >> "$GITHUB_OUTPUT"
+      - name: Run actions/verify-proof (cold runner prebuilt binary path - accepted)
+        id: verify_binary_accept
+        uses: ./actions/verify-proof
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.prepare.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          files: ${{ steps.prepare.outputs.fixture-dir }}/valid.ocp
+      - name: Run actions/verify-proof (cold runner prebuilt binary path - refused)
+        id: verify_binary_refuse
+        continue-on-error: true
+        uses: ./actions/verify-proof
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.prepare.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          files: ${{ steps.prepare.outputs.fixture-dir }}/refused.ocp
+      - name: Verify prebuilt binary outcomes and stop local server
+        shell: bash
+        env:
+          ACCEPT_STATUS: ${{ steps.verify_binary_accept.outputs.status }}
+          ACCEPT_COUNT: ${{ steps.verify_binary_accept.outputs.verified-count }}
+          REFUSE_OUTCOME: ${{ steps.verify_binary_refuse.outcome }}
+          REFUSE_STATUS: ${{ steps.verify_binary_refuse.outputs.status }}
+          SERVER_PID: ${{ steps.prepare.outputs.server-pid }}
+        run: |
+          set -euo pipefail
+          kill "$SERVER_PID" 2>/dev/null || true
+          [[ "$ACCEPT_STATUS" == "accepted" && "$ACCEPT_COUNT" == "1" ]]
+          [[ "$REFUSE_OUTCOME" == "failure" && "$REFUSE_STATUS" == "refused" ]]
+          [[ -x "$RUNNER_TEMP/ord-verify-proof-prebuilt/ord" ]]
+          if [[ -e "$RUNNER_TEMP/ord-verify-proof-target/release/ord" ]]; then
+            echo "Unexpected source build during prebuilt binary path." >&2
+            exit 1
+          fi
+      - name: Run actions/verify-proof (cold runner source-build fallback path)
+        id: verify_source
+        uses: ./actions/verify-proof
+        with:
+          files: ${{ steps.prepare.outputs.fixture-dir }}/valid.ocp
+          cache: "false"
+          build-from-source: "true"
+      - name: Verify cold-runner source-build fallback outcome
+        shell: bash
+        env:
+          SOURCE_STATUS: ${{ steps.verify_source.outputs.status }}
+          SOURCE_COUNT: ${{ steps.verify_source.outputs.verified-count }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_STATUS" == "accepted" && "$SOURCE_COUNT" == "1" ]]
+          [[ -x "$RUNNER_TEMP/ord-verify-proof-target/release/ord" ]]
+
+  linux_sentry_sidecar:
+    name: check (linux sentry sidecar)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sentry_sidecar == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache sidecar Cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: sentry-sidecar-cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}
+          restore-keys: |
+            sentry-sidecar-cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Cache sidecar target directory
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sidecars/sentry-telemetry/target
+          key: sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.toml', 'sidecars/sentry-telemetry/src/**/*.rs', 'sidecars/sentry-telemetry/tests/**/*.rs') }}
+          restore-keys: |
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Cache cargo-nextest
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest*
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
+      - name: Check preinstalled cargo-nextest
+        id: preinstalled
+        shell: bash
+        run: |
+          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
+            echo "nextest=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install cargo-nextest
+        if: steps.preinstalled.outputs.nextest != 'true'
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
+        with:
+          tool: nextest@0.9.152
+      - name: Validate Sentry telemetry sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
+          cargo check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+          cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
+          cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
 
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_pulumi, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_sign_action, linux_verify_proof_action, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_pulumi, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, prune_target_caches_dry_run]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -1313,6 +1773,7 @@ jobs:
           SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_SIGN_ACTION: ${{ needs.scope.outputs.sign_action }}
           SCOPE_VERIFY_PROOF_ACTION: ${{ needs.scope.outputs.verify_proof_action }}
+          SCOPE_SENTRY_SIDECAR: ${{ needs.scope.outputs.sentry_sidecar }}
           SCOPE_PULUMI: ${{ needs.scope.outputs.pulumi }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
@@ -1329,10 +1790,15 @@ jobs:
           LINUX_REFUSALS_RESULT: ${{ needs.linux_refusals.result }}
           LINUX_E5_RESULT: ${{ needs.linux_e5.result }}
           LINUX_SIGN_ACTION_RESULT: ${{ needs.linux_sign_action.result }}
+          LINUX_SIGN_ACTION_COLD_RESULT: ${{ needs.linux_sign_action_cold.result }}
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
+          LINUX_VERIFY_PROOF_ACTION_COLD_RESULT: ${{ needs.linux_verify_proof_action_cold.result }}
+          LINUX_SENTRY_SIDECAR_RESULT: ${{ needs.linux_sentry_sidecar.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, pulumi=$SCOPE_PULUMI, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          LINUX_SIGN_ACTION_COLD_RESULT="${LINUX_SIGN_ACTION_COLD_RESULT:-$LINUX_SIGN_ACTION_RESULT}"
+          LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="${LINUX_VERIFY_PROOF_ACTION_COLD_RESULT:-$LINUX_VERIFY_PROOF_ACTION_RESULT}"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, pulumi=$SCOPE_PULUMI, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
@@ -1344,7 +1810,10 @@ jobs:
           echo "linux_refusals result: $LINUX_REFUSALS_RESULT"
           echo "linux_e5 result: $LINUX_E5_RESULT"
           echo "linux_sign_action result: $LINUX_SIGN_ACTION_RESULT"
+          echo "linux_sign_action_cold result: $LINUX_SIGN_ACTION_COLD_RESULT"
           echo "linux_verify_proof_action result: $LINUX_VERIFY_PROOF_ACTION_RESULT"
+          echo "linux_verify_proof_action_cold result: $LINUX_VERIFY_PROOF_ACTION_COLD_RESULT"
+          echo "linux_sentry_sidecar result: $LINUX_SENTRY_SIDECAR_RESULT"
           echo "prune_target_caches_dry_run result: $PRUNE_TARGET_CACHES_DRY_RUN_RESULT"
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "Scope classification failed, was cancelled, or did not complete."
@@ -1376,11 +1845,12 @@ jobs:
           fi
           sign_action_ok=false
           if [[ "$need_sign_action" == "true" ]]; then
-            if [[ "$LINUX_SIGN_ACTION_RESULT" == "success" ]]; then
+            if [[ "$LINUX_SIGN_ACTION_RESULT" == "success" && "$LINUX_SIGN_ACTION_COLD_RESULT" == "success" ]]; then
               sign_action_ok=true
             fi
           else
-            if [[ "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ]]; then
+            if [[ ( "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ) &&
+                  ( "$LINUX_SIGN_ACTION_COLD_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_COLD_RESULT" == "success" ) ]]; then
               sign_action_ok=true
             fi
           fi
@@ -1390,12 +1860,27 @@ jobs:
           fi
           verify_proof_action_ok=false
           if [[ "$need_verify_proof_action" == "true" ]]; then
-            if [[ "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ]]; then
+            if [[ "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" && "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "success" ]]; then
               verify_proof_action_ok=true
             fi
           else
-            if [[ "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ]]; then
+            if [[ ( "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ) &&
+                  ( "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "success" ) ]]; then
               verify_proof_action_ok=true
+            fi
+          fi
+          need_sentry_sidecar=false
+          if [[ "$SCOPE_SENTRY_SIDECAR" == "true" ]]; then
+            need_sentry_sidecar=true
+          fi
+          sentry_sidecar_ok=false
+          if [[ "$need_sentry_sidecar" == "true" ]]; then
+            if [[ "$LINUX_SENTRY_SIDECAR_RESULT" == "success" ]]; then
+              sentry_sidecar_ok=true
+            fi
+          else
+            if [[ "$LINUX_SENTRY_SIDECAR_RESULT" == "skipped" || "$LINUX_SENTRY_SIDECAR_RESULT" == "success" ]]; then
+              sentry_sidecar_ok=true
             fi
           fi
           need_linux_pulumi=false
@@ -1424,7 +1909,10 @@ jobs:
                   ( "$LINUX_REFUSALS_RESULT" == "skipped" || "$LINUX_REFUSALS_RESULT" == "success" ) &&
                   ( "$LINUX_E5_RESULT" == "skipped" || "$LINUX_E5_RESULT" == "success" ) &&
                   ( "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ) &&
-                  ( "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ) ]]; then
+                  ( "$LINUX_SIGN_ACTION_COLD_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_COLD_RESULT" == "success" ) &&
+                  ( "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ) &&
+                  ( "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "success" ) &&
+                  ( "$LINUX_SENTRY_SIDECAR_RESULT" == "skipped" || "$LINUX_SENTRY_SIDECAR_RESULT" == "success" ) ]]; then
               echo "Linux checks were skipped for draft pull request."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -1473,7 +1961,8 @@ jobs:
                   ( "$LINUX_REFUSALS_RESULT" == "skipped" || "$LINUX_REFUSALS_RESULT" == "success" ) &&
                   ( "$LINUX_E5_RESULT" == "skipped" || "$LINUX_E5_RESULT" == "success" ) &&
                   "$sign_action_ok" == "true" &&
-                  "$verify_proof_action_ok" == "true" ]]; then
+                  "$verify_proof_action_ok" == "true" &&
+                  "$sentry_sidecar_ok" == "true" ]]; then
               echo "Linux Rust checks were skipped because this run did not require Linux Rust checks."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -1498,6 +1987,9 @@ jobs:
             fi
             if [[ "$verify_proof_action_ok" != "true" ]]; then
               echo "linux_verify_proof_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROOF_ACTION_RESULT, required=$need_verify_proof_action)."
+            fi
+            if [[ "$sentry_sidecar_ok" != "true" ]]; then
+              echo "linux_sentry_sidecar failed, was cancelled, or did not complete (result=$LINUX_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
             fi
             exit 1
           fi
@@ -1547,6 +2039,10 @@ jobs:
           fi
           if [[ "$verify_proof_action_ok" != "true" ]]; then
             echo "linux_verify_proof_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROOF_ACTION_RESULT, required=$need_verify_proof_action)."
+            failed=1
+          fi
+          if [[ "$sentry_sidecar_ok" != "true" ]]; then
+            echo "linux_sentry_sidecar failed, was cancelled, or did not complete (result=$LINUX_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
             failed=1
           fi
           if [[ "$SCOPE_FAULT" == "true" || "$SCOPE_NO_DEFAULT" == "true" ]]; then
@@ -1710,6 +2206,23 @@ jobs:
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Configure lld-link
         uses: ./actions/configure-windows-lld-link
+      - name: Compute AWS-LC prefix cache key
+        id: aws_lc_key
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: python scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$env:GITHUB_OUTPUT"
+      - name: Restore AWS-LC static prefix cache
+        id: aws_lc_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Activate AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -1852,7 +2365,7 @@ jobs:
   windows_static:
     name: check (windows static)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.windows_rust == 'true' || needs.scope.outputs.static_scripts == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -1958,6 +2471,23 @@ jobs:
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Configure lld-link
         uses: ./actions/configure-windows-lld-link
+      - name: Compute AWS-LC prefix cache key
+        id: aws_lc_key
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: python scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$env:GITHUB_OUTPUT"
+      - name: Restore AWS-LC static prefix cache
+        id: aws_lc_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Activate AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -1981,34 +2511,6 @@ jobs:
           Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
           python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
           "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Check preinstalled cargo-deny
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo deny --version 2>/dev/null)" == "cargo-deny 0.22.3" ]]; then
-            echo "deny=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Cache cargo-deny
-        id: cargo_deny_cache
-        if: runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-deny*
-          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
-      - name: Install cargo-deny
-        if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: cargo-deny@0.22.3
-      - name: Restore cargo-deny advisory-db cache
-        id: cargo_deny_advisory_db_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/advisory-dbs
-          key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ needs.scope.outputs.cache_bucket }}
-          restore-keys: |
-            cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2030,7 +2532,10 @@ jobs:
           tool: nextest@0.9.152
       - name: Run Windows static checks
         shell: pwsh
-        run: ./scripts/check.ps1 -CiStatic -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+        env:
+          SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
+          SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
+        run: ./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Run Windows E5 checks
         if: needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'
         shell: pwsh
@@ -2061,20 +2566,24 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/git/db
           key: ${{ steps.cargo_registry_cache.outputs.cache-primary-key }}
-      - name: Save cargo-deny advisory-db cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo_deny_advisory_db_cache.outputs.cache-hit != 'true'
+      - name: Extract AWS-LC static prefix
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
+        shell: pwsh
+        run: python scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix --target-dir target --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
+      - name: Save AWS-LC static prefix cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cargo/advisory-dbs
-          key: ${{ steps.cargo_deny_advisory_db_cache.outputs.cache-primary-key }}
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
         shell: pwsh
         run: sccache --show-stats
 
-  windows_secondary:
-    name: check (windows ${{ matrix.lane }})
+  windows_secondary_build:
+    name: check (windows ${{ matrix.lane }} build)
     needs: [scope]
     if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')
     runs-on: windows-latest
@@ -2082,7 +2591,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_lanes || '[]') }}
+        lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_build_lanes || '[]') }}
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -2186,6 +2695,23 @@ jobs:
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Configure lld-link
         uses: ./actions/configure-windows-lld-link
+      - name: Compute AWS-LC prefix cache key
+        id: aws_lc_key
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: python scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$env:GITHUB_OUTPUT"
+      - name: Restore AWS-LC static prefix cache
+        id: aws_lc_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Activate AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
       - name: Compute lane target cache hash
         id: lane_cache_key
         if: runner.environment == 'github-hosted'
@@ -2234,9 +2760,17 @@ jobs:
         uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
-      - name: Run scripts/check.ps1 (-CiLane ${{ matrix.lane }})
+      - name: Build Windows ${{ matrix.lane }} nextest archive
         shell: pwsh
-        run: ./scripts/check.ps1 -CiLane ${{ matrix.lane }} -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+        run: ./scripts/check.ps1 -CiBuild -CiLane ${{ matrix.lane }} -ArchiveFile "$env:RUNNER_TEMP\windows-${{ matrix.lane }}-archive.tar.zst" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+      - name: Upload Windows ${{ matrix.lane }} nextest archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-${{ matrix.lane }}-archive
+          path: ${{ runner.temp }}/windows-${{ matrix.lane }}-archive.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
@@ -2259,6 +2793,79 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: sccache --show-stats
+
+  windows_secondary_shard:
+    name: check (windows ${{ matrix.entry.lane }} shard ${{ matrix.entry.shard }}/${{ matrix.entry.shard_count }})
+    needs: [scope, windows_secondary_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        entry: ${{ fromJSON(needs.scope.outputs.windows_secondary_shards || '[]') }}
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - name: Disable Defender real-time scanning
+        shell: pwsh
+        run: |
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            Write-Host "Windows Defender real-time monitoring disabled for this ephemeral runner."
+          } catch {
+            Write-Warning "Could not disable Windows Defender real-time monitoring; adding path exclusions instead. $($_.Exception.Message)"
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+            $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+            $sccacheLocal = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Mozilla\sccache" } else { $null }
+            $paths = @(
+              $env:TEMP,
+              $env:TMP,
+              $env:RUNNER_TEMP,
+              $env:GITHUB_WORKSPACE,
+              $cargoHome,
+              $rustupHome,
+              $env:SCCACHE_DIR,
+              $sccacheLocal
+            ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+            foreach ($path in $paths) {
+              try {
+                Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+                Write-Host "Defender exclusion added: $path"
+              } catch {
+                Write-Warning "Could not add Windows Defender path exclusion '$path'. $($_.Exception.Message)"
+              }
+            }
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Restore cargo-nextest cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest*
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
+      - name: Check preinstalled cargo-nextest
+        id: preinstalled
+        shell: bash
+        run: |
+          if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
+            echo "nextest=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install cargo-nextest
+        if: steps.preinstalled.outputs.nextest != 'true'
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
+        with:
+          tool: nextest@0.9.152
+      - name: Download Windows ${{ matrix.entry.lane }} nextest archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-${{ matrix.entry.lane }}-archive
+          path: ${{ runner.temp }}
+      - name: Run scripts/check.ps1 (-CiLane ${{ matrix.entry.lane }} shard ${{ matrix.entry.shard }}/${{ matrix.entry.shard_count }})
+        shell: pwsh
+        run: ./scripts/check.ps1 -CiLane ${{ matrix.entry.lane }} -CiShard ${{ matrix.entry.shard }} -CiShardCount ${{ matrix.entry.shard_count }} -ArchiveFile "$env:RUNNER_TEMP\windows-${{ matrix.entry.lane }}-archive.tar.zst"
 
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})
@@ -2345,9 +2952,69 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+  windows_sentry_sidecar:
+    name: check (windows sentry sidecar)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sentry_sidecar == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache sidecar Cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: sentry-sidecar-cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}
+          restore-keys: |
+            sentry-sidecar-cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Cache sidecar target directory
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sidecars/sentry-telemetry/target
+          key: sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.toml', 'sidecars/sentry-telemetry/src/**/*.rs', 'sidecars/sentry-telemetry/tests/**/*.rs') }}
+          restore-keys: |
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Cache cargo-nextest
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest*
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
+      - name: Check preinstalled cargo-nextest
+        id: preinstalled
+        shell: bash
+        run: |
+          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
+            echo "nextest=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install cargo-nextest
+        if: steps.preinstalled.outputs.nextest != 'true'
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
+        with:
+          tool: nextest@0.9.152
+      - name: Validate Sentry telemetry sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
+          cargo check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+          cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
+          cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+
   windows:
     name: check (windows)
-    needs: [scope, windows_build, windows_static, windows_secondary, windows_shard]
+    needs: [scope, windows_build, windows_static, windows_secondary_build, windows_secondary_shard, windows_shard, windows_sentry_sidecar]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -2359,6 +3026,7 @@ jobs:
           SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
           SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}
           SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}
+          SCOPE_SENTRY_SIDECAR: ${{ needs.scope.outputs.sentry_sidecar }}
           SCOPE_TIER: ${{ needs.scope.outputs.tier }}
           EVENT_NAME: ${{ github.event_name }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
@@ -2369,49 +3037,62 @@ jobs:
           WINDOWS_SECONDARY_LANES: ${{ needs.scope.outputs.windows_secondary_lanes }}
           WINDOWS_BUILD_RESULT: ${{ needs.windows_build.result }}
           WINDOWS_STATIC_RESULT: ${{ needs.windows_static.result }}
-          WINDOWS_SECONDARY_RESULT: ${{ needs.windows_secondary.result }}
+          WINDOWS_SECONDARY_BUILD_RESULT: ${{ needs.windows_secondary_build.result }}
+          WINDOWS_SECONDARY_SHARD_RESULT: ${{ needs.windows_secondary_shard.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
+          WINDOWS_SENTRY_SIDECAR_RESULT: ${{ needs.windows_sentry_sidecar.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
-          echo "windows_secondary result: $WINDOWS_SECONDARY_RESULT"
+          echo "windows_secondary_build result: $WINDOWS_SECONDARY_BUILD_RESULT"
+          echo "windows_secondary_shard result: $WINDOWS_SECONDARY_SHARD_RESULT"
           echo "windows_shard result: $WINDOWS_SHARD_RESULT"
+          echo "windows_sentry_sidecar result: $WINDOWS_SENTRY_SIDECAR_RESULT"
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "Scope classification failed, was cancelled, or did not complete."
             exit 1
           fi
+          need_sentry_sidecar=false
+          if [[ "$SCOPE_SENTRY_SIDECAR" == "true" ]]; then
+            need_sentry_sidecar=true
+          fi
+          sentry_sidecar_ok=false
+          if [[ "$need_sentry_sidecar" == "true" ]]; then
+            if [[ "$WINDOWS_SENTRY_SIDECAR_RESULT" == "success" ]]; then
+              sentry_sidecar_ok=true
+            fi
+          else
+            if [[ "$WINDOWS_SENTRY_SIDECAR_RESULT" == "skipped" || "$WINDOWS_SENTRY_SIDECAR_RESULT" == "success" ]]; then
+              sentry_sidecar_ok=true
+            fi
+          fi
           if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
+                  ( "$WINDOWS_SECONDARY_BUILD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_BUILD_RESULT" == "success" ) &&
+                  ( "$WINDOWS_SECONDARY_SHARD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_SHARD_RESULT" == "success" ) &&
+                  ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) &&
+                  ( "$WINDOWS_SENTRY_SIDECAR_RESULT" == "skipped" || "$WINDOWS_SENTRY_SIDECAR_RESULT" == "success" ) ]]; then
               echo "Windows checks were skipped for draft pull request."
               exit 0
             fi
             echo "Draft pull request had unexpected Windows job result."
             exit 1
           elif [[ "$SCOPE_WINDOWS_RUST" != "true" ]]; then
-            windows_static_ok=false
-            if [[ "$SCOPE_STATIC_SCRIPTS" == "true" ]]; then
-              if [[ "$WINDOWS_STATIC_RESULT" == "success" ]]; then
-                windows_static_ok=true
-              fi
-            else
-              if [[ "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ]]; then
-                windows_static_ok=true
-              fi
-            fi
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
-                  "$windows_static_ok" == "true" &&
-                  ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
+                  ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
+                  ( "$WINDOWS_SECONDARY_BUILD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_BUILD_RESULT" == "success" ) &&
+                  ( "$WINDOWS_SECONDARY_SHARD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_SHARD_RESULT" == "success" ) &&
+                  ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) &&
+                  "$sentry_sidecar_ok" == "true" ]]; then
               echo "Windows Rust checks were skipped because this run did not require Windows Rust checks."
               exit 0
             fi
-            if [[ "$windows_static_ok" != "true" ]]; then
-              echo "windows_static failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_STATIC_RESULT, static_scripts=$SCOPE_STATIC_SCRIPTS)."
+            if [[ "$sentry_sidecar_ok" != "true" ]]; then
+              echo "windows_sentry_sidecar failed, was cancelled, or did not complete (result=$WINDOWS_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
             fi
+            echo "Windows job had unexpected result when Windows Rust checks were not required (build=$WINDOWS_BUILD_RESULT, static=$WINDOWS_STATIC_RESULT, secondary_build=$WINDOWS_SECONDARY_BUILD_RESULT, secondary_shard=$WINDOWS_SECONDARY_SHARD_RESULT, shard=$WINDOWS_SHARD_RESULT, sentry_sidecar=$WINDOWS_SENTRY_SIDECAR_RESULT)."
             exit 1
           fi
           for flag_pair in \
@@ -2442,15 +3123,27 @@ jobs:
             fi
           fi
           if [[ "$SCOPE_FAULT" == "true" || "$SCOPE_NO_DEFAULT" == "true" ]]; then
-            if [[ "$WINDOWS_SECONDARY_RESULT" != "success" ]]; then
-              echo "windows_secondary failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_SECONDARY_RESULT)."
-              failed=1
-            fi
+            for pair in \
+              "windows_secondary_build:$WINDOWS_SECONDARY_BUILD_RESULT" \
+              "windows_secondary_shard:$WINDOWS_SECONDARY_SHARD_RESULT"; do
+              job="${pair%%:*}"
+              result="${pair#*:}"
+              if [[ "$result" != "success" ]]; then
+                echo "$job failed, was cancelled, or was unexpectedly skipped (result=$result)."
+                failed=1
+              fi
+            done
           else
-            if [[ "$WINDOWS_SECONDARY_RESULT" != "skipped" && "$WINDOWS_SECONDARY_RESULT" != "success" ]]; then
-              echo "windows_secondary failed or was cancelled (result=$WINDOWS_SECONDARY_RESULT)."
-              failed=1
-            fi
+            for pair in \
+              "windows_secondary_build:$WINDOWS_SECONDARY_BUILD_RESULT" \
+              "windows_secondary_shard:$WINDOWS_SECONDARY_SHARD_RESULT"; do
+              job="${pair%%:*}"
+              result="${pair#*:}"
+              if [[ "$result" != "skipped" && "$result" != "success" ]]; then
+                echo "$job failed or was cancelled (result=$result)."
+                failed=1
+              fi
+            done
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_CACHE_PRUNING" != "true" ]]; then
             if [[ "$WINDOWS_BUILD_RESULT" != "skipped" && "$WINDOWS_BUILD_RESULT" != "success" ]]; then
@@ -2468,6 +3161,10 @@ jobs:
             fi
           elif [[ "$WINDOWS_SHARD_RESULT" != "success" ]]; then
             echo "windows_shard failed, was cancelled, or did not complete (result=$WINDOWS_SHARD_RESULT)."
+            failed=1
+          fi
+          if [[ "$sentry_sidecar_ok" != "true" ]]; then
+            echo "windows_sentry_sidecar failed, was cancelled, or did not complete (result=$WINDOWS_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
             failed=1
           fi
           exit "$failed"
@@ -2640,7 +3337,7 @@ jobs:
 
   prune_target_caches:
     name: prune target caches
-    needs: [linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, windows_build, windows_static, windows_secondary, macos]
+    needs: [linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, windows_build, windows_static, windows_secondary_build, macos]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5

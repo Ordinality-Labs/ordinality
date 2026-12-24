@@ -10,27 +10,43 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+#[cfg(feature = "postgres")]
 use std::collections::BTreeMap;
+#[cfg(feature = "postgres")]
 use std::io::{Read as _, Write as _};
+#[cfg(feature = "postgres")]
 use std::net::{TcpStream, ToSocketAddrs};
-use std::{fmt, str::FromStr, time::Duration};
+use std::time::Duration;
+#[cfg(feature = "postgres")]
+use std::{fmt, str::FromStr};
 
-use aws_lc_rs::digest;
+#[cfg(feature = "postgres")]
 use native_tls::{Certificate, Protocol, TlsConnector};
+#[cfg(feature = "postgres")]
 use postgres::{config::SslMode, Config as PgConfig};
 use pqvcs_server_error::{BackendError, BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::storage::FenceToken;
+#[cfg(any(feature = "postgres", test))]
+use pqvcs_server_foundation::storage::StoragePath;
+#[cfg(feature = "postgres")]
 use pqvcs_server_foundation::{
     seams::{AdapterKind, SeamAdapter},
     storage::{
-        CreateExclusiveOutcome, FenceToken, FloorStorageFs, HostedArchiveStore, PublishMode,
-        PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath, DEFAULT_MAX_OBJECT_BYTES,
+        CreateExclusiveOutcome, FloorStorageFs, HostedArchiveStore, PublishMode, PublishReceipt,
+        StorageFs, StorageObjectMetadata, DEFAULT_MAX_OBJECT_BYTES,
     },
 };
+#[cfg(feature = "postgres")]
 use pqvcs_wire::hosted_enrollment::HostedScope;
+use pqvcs_wire::sha384;
 
+#[cfg(feature = "postgres")]
 mod export_batch;
+#[cfg(feature = "postgres")]
 mod pool;
+#[cfg(feature = "postgres")]
 use pool::{ConnectionPool, DurableTx, PgBackend, PoolSettings, PooledClient};
+#[cfg(feature = "postgres")]
 pub use pool::{
     PoolStats, DEFAULT_POOL_CHECKOUT_TIMEOUT, DEFAULT_POOL_IDLE_TIMEOUT, DEFAULT_POOL_MAX_SIZE,
     DEFAULT_PROBE_CACHE_TTL,
@@ -57,8 +73,10 @@ pub const MAX_OUTBOX_ITEMS: usize = 256;
 /// Default lease duration before an orphaned pending reservation may be reaped.
 pub const DEFAULT_PENDING_RESERVATION_TTL: Duration = Duration::from_secs(30);
 
+#[cfg(feature = "postgres")]
 const PG_CHUNKED_EXPORT_TAG: &[u8] = b"pqvcs/pg-chunked-export/v1\0";
 
+#[cfg(any(feature = "postgres", test))]
 const SCHEMA_SQL: &str = "
 CREATE SCHEMA IF NOT EXISTS pqvcs_hosted_store;
 CREATE SEQUENCE IF NOT EXISTS pqvcs_hosted_store.fence_seq AS BIGINT NO CYCLE;
@@ -88,17 +106,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS pending_scope_operation_subject
  ON pqvcs_hosted_store.pending(scope_key,operation,subject) WHERE status=0;
 ";
 
+#[cfg(any(feature = "postgres", test))]
 const LIST_PREFIX_NON_EMPTY_SQL: &str = "SELECT path FROM ((SELECT path FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path=$2) UNION ALL (SELECT path FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path>=$3 AND path<$4 ORDER BY path LIMIT $5)) AS matched ORDER BY path LIMIT $5";
+#[cfg(feature = "postgres")]
 const VERIFY_CREATED_BATCH_SQL: &str = "SELECT path,generation,fence,digest FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path = ANY($2::bytea[])";
 
 const UNAVAILABLE: StorageFailure =
     StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable));
+#[cfg(any(feature = "postgres", test))]
 const CORRUPT: StorageFailure =
     StorageFailure::Backend(BackendError::new(BackendErrorKind::CorruptedState));
+#[cfg(feature = "postgres")]
 const REQUIRED_TLS_VERSION: &str = "TLSv1.3";
 
 /// PostgreSQL connection and resource limits. The connection field is redacted
 /// from Debug output because it may contain credentials.
+#[cfg(feature = "postgres")]
 #[derive(Clone)]
 pub struct StoreConfig {
     connection: String,
@@ -115,6 +138,7 @@ pub struct StoreConfig {
     probe_cache_ttl: Duration,
 }
 
+#[cfg(feature = "postgres")]
 impl fmt::Debug for StoreConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StoreConfig")
@@ -140,6 +164,7 @@ impl fmt::Debug for StoreConfig {
     }
 }
 
+#[cfg(feature = "postgres")]
 impl StoreConfig {
     /// Creates a TLS-verified configuration with finite default budgets.
     pub fn new(connection: impl Into<String>) -> Result<Self, StoreConfigError> {
@@ -247,17 +272,20 @@ impl StoreConfig {
 }
 
 /// Invalid store configuration.
+#[cfg(feature = "postgres")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreConfigError {
     /// A connection string, timeout or bound is invalid.
     Invalid,
 }
 
+#[cfg(feature = "postgres")]
 impl fmt::Display for StoreConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("invalid hosted-store configuration")
     }
 }
+#[cfg(feature = "postgres")]
 impl std::error::Error for StoreConfigError {}
 
 /// Redacted PostgreSQL TLS endpoint facts observed before authentication.
@@ -265,6 +293,7 @@ impl std::error::Error for StoreConfigError {}
 /// The digest is SHA-384 of the exact leaf certificate presented after the
 /// PostgreSQL SSLRequest upgrade. No credential, query or payload bytes are
 /// carried in this observation.
+#[cfg(feature = "postgres")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PgTlsEndpointObservation {
     /// SHA-384 of the authenticated leaf certificate.
@@ -272,6 +301,7 @@ pub struct PgTlsEndpointObservation {
 }
 
 /// Redacted PostgreSQL TLS session facts reread from the live backend.
+#[cfg(feature = "postgres")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PgTlsSessionObservation {
     /// Whether PostgreSQL reports SSL/TLS active for the backend.
@@ -283,6 +313,7 @@ pub struct PgTlsSessionObservation {
 }
 
 /// PostgreSQL adapter pinned to one validated hosted scope.
+#[cfg(feature = "postgres")]
 #[derive(Clone)]
 pub struct PgHostedStore {
     config: StoreConfig,
@@ -291,6 +322,7 @@ pub struct PgHostedStore {
     pool: ConnectionPool,
 }
 
+#[cfg(feature = "postgres")]
 impl fmt::Debug for PgHostedStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PgHostedStore")
@@ -300,6 +332,7 @@ impl fmt::Debug for PgHostedStore {
     }
 }
 
+#[cfg(feature = "postgres")]
 impl PgHostedStore {
     /// Creates a scope-bound adapter. The scope digest is domain-separated and
     /// is included in every data query. PostgreSQL connection parameters and
@@ -614,10 +647,12 @@ impl PgHostedStore {
     }
 }
 
+#[cfg(feature = "postgres")]
 impl SeamAdapter for PgHostedStore {
     const ADAPTER_KIND: AdapterKind = AdapterKind::Production;
 }
 
+#[cfg(feature = "postgres")]
 impl StorageFs for PgHostedStore {
     fn max_read_bytes(&self) -> usize {
         self.config.max_read_bytes
@@ -773,6 +808,7 @@ impl StorageFs for PgHostedStore {
     }
 }
 
+#[cfg(feature = "postgres")]
 impl FloorStorageFs for PgHostedStore {
     fn object_metadata(&self, path: &StoragePath) -> Result<(u64, FenceToken), StorageFailure> {
         check_file(path)?;
@@ -782,6 +818,7 @@ impl FloorStorageFs for PgHostedStore {
     }
 }
 
+#[cfg(feature = "postgres")]
 impl HostedArchiveStore for PgHostedStore {
     fn stage_package(
         &mut self,
@@ -1101,6 +1138,7 @@ pub trait HostedAuditReplay {
     fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure>;
 }
 
+#[cfg(feature = "postgres")]
 impl HostedStateStore for PgHostedStore {
     fn load(&mut self, subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
         check_record(subject)?;
@@ -1557,6 +1595,7 @@ impl HostedStateStore for PgHostedStore {
     }
 }
 
+#[cfg(feature = "postgres")]
 fn build_tls_connector(config: &StoreConfig) -> Result<TlsConnector, StorageFailure> {
     let mut tls_builder = TlsConnector::builder();
     // native-tls 0.2 does not expose a Tlsv13 enum variant; enforce TLS 1.2
@@ -1568,6 +1607,7 @@ fn build_tls_connector(config: &StoreConfig) -> Result<TlsConnector, StorageFail
     tls_builder.build().map_err(|_| UNAVAILABLE)
 }
 
+#[cfg(feature = "postgres")]
 pub(crate) fn probe_leaf_digest_with(
     parsed: &PgConfig,
     tls_connector: &TlsConnector,
@@ -1620,6 +1660,7 @@ pub(crate) fn probe_leaf_digest_with(
     let der = certificate.to_der().map_err(|_| UNAVAILABLE)?;
     Ok(sha384(&der))
 }
+#[cfg(feature = "postgres")]
 impl HostedAuditReplay for PgHostedStore {
     fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
         check_record(subject)?;
@@ -1635,6 +1676,7 @@ impl HostedAuditReplay for PgHostedStore {
     }
 }
 
+#[cfg(any(feature = "postgres", test))]
 fn prefix_range_bounds(prefix: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut lower = Vec::with_capacity(prefix.len() + 1);
     lower.extend_from_slice(prefix);
@@ -1645,6 +1687,7 @@ fn prefix_range_bounds(prefix: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (lower, upper)
 }
 
+#[cfg(any(feature = "postgres", test))]
 fn check_file(path: &StoragePath) -> Result<(), StorageFailure> {
     if path.is_root() {
         Err(StorageFailure::InvalidPath)
@@ -1652,6 +1695,7 @@ fn check_file(path: &StoragePath) -> Result<(), StorageFailure> {
         Ok(())
     }
 }
+#[cfg(any(feature = "postgres", test))]
 fn check_id(v: &[u8]) -> Result<(), StorageFailure> {
     if v.is_empty() || v.len() > MAX_ID_BYTES {
         Err(StorageFailure::BoundsExceeded)
@@ -1659,6 +1703,7 @@ fn check_id(v: &[u8]) -> Result<(), StorageFailure> {
         Ok(())
     }
 }
+#[cfg(any(feature = "postgres", test))]
 fn check_record(v: &[u8]) -> Result<(), StorageFailure> {
     if v.is_empty() || v.len() > MAX_RECORD_BYTES {
         Err(StorageFailure::BoundsExceeded)
@@ -1666,6 +1711,7 @@ fn check_record(v: &[u8]) -> Result<(), StorageFailure> {
         Ok(())
     }
 }
+#[cfg(any(feature = "postgres", test))]
 fn check_outbox(v: &[Vec<u8>]) -> Result<(), StorageFailure> {
     if v.len() > MAX_OUTBOX_ITEMS {
         return Err(StorageFailure::BoundsExceeded);
@@ -1682,12 +1728,15 @@ fn check_outbox(v: &[Vec<u8>]) -> Result<(), StorageFailure> {
     }
     Ok(())
 }
+#[cfg(any(feature = "postgres", test))]
 fn decode_u64(bytes: &[u8]) -> Result<u64, StorageFailure> {
     Ok(u64::from_be_bytes(bytes.try_into().map_err(|_| CORRUPT)?))
 }
+#[cfg(feature = "postgres")]
 fn decode_digest(bytes: &[u8]) -> Result<[u8; 48], StorageFailure> {
     bytes.try_into().map_err(|_| CORRUPT)
 }
+#[cfg(feature = "postgres")]
 fn decode_object_metadata(
     generation: &[u8],
     fence: &[u8],
@@ -1701,6 +1750,7 @@ fn decode_object_metadata(
         decode_digest(digest)?,
     ))
 }
+#[cfg(any(feature = "postgres", test))]
 fn pg_read_at_slice_bounds(offset: u64, requested_len: usize) -> (i32, i32) {
     if requested_len == 0 {
         return (1, 0);
@@ -1716,6 +1766,7 @@ fn pg_read_at_slice_bounds(offset: u64, requested_len: usize) -> (i32, i32) {
         None => (1, 0),
     }
 }
+#[cfg(any(feature = "postgres", test))]
 fn finalize_read_at_slice(
     offset: u64,
     total_len: i32,
@@ -1734,12 +1785,14 @@ fn finalize_read_at_slice(
     buf[..expected].copy_from_slice(slice);
     Ok(expected)
 }
+#[cfg(feature = "postgres")]
 struct ExpectedBatchObject {
     path_bytes: Vec<u8>,
     digest: [u8; 48],
     fence: FenceToken,
 }
 
+#[cfg(feature = "postgres")]
 #[derive(Clone)]
 struct ObservedBatchRow {
     path_bytes: Vec<u8>,
@@ -1748,6 +1801,7 @@ struct ObservedBatchRow {
     digest: Vec<u8>,
 }
 
+#[cfg(feature = "postgres")]
 fn verify_created_batch_metadata(
     expected: &[ExpectedBatchObject],
     observed_rows: &[ObservedBatchRow],
@@ -1776,18 +1830,14 @@ fn verify_created_batch_metadata(
     Ok(())
 }
 
+#[cfg(feature = "postgres")]
 fn fresh_fence(tx: &mut DurableTx<'_>) -> Result<u64, StorageFailure> {
     let v: i64 = tx
         .query_one("SELECT nextval('pqvcs_hosted_store.fence_seq')", &[])?
         .get(0);
     u64::try_from(v).map_err(|_| StorageFailure::BoundsExceeded)
 }
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let hash = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0; 48];
-    out.copy_from_slice(hash.as_ref());
-    out
-}
+#[cfg(feature = "postgres")]
 fn verify_leaf_pin(expected: Option<[u8; 48]>, actual: &[u8; 48]) -> Result<(), StorageFailure> {
     if let Some(pin) = expected {
         if actual != &pin {
@@ -1797,6 +1847,7 @@ fn verify_leaf_pin(expected: Option<[u8; 48]>, actual: &[u8; 48]) -> Result<(), 
     Ok(())
 }
 
+#[cfg(feature = "postgres")]
 fn validate_tls_session(
     ssl: bool,
     protocol_version: Option<String>,
@@ -1820,6 +1871,7 @@ fn validate_tls_session(
     })
 }
 
+#[cfg(feature = "postgres")]
 fn map_pg_error(error: postgres::Error) -> StorageFailure {
     if error.is_closed() {
         return UNAVAILABLE;
@@ -1839,6 +1891,7 @@ fn map_pg_error(error: postgres::Error) -> StorageFailure {
     UNAVAILABLE
 }
 
+#[cfg(feature = "postgres")]
 pub(crate) fn export_part_path(
     export_digest: &[u8; 48],
     part_index: u32,
@@ -1851,6 +1904,7 @@ pub(crate) fn export_part_path(
     StoragePath::parse(&p).map_err(|_| StorageFailure::InvalidPath)
 }
 
+#[cfg(feature = "postgres")]
 fn encode_chunked_export_manifest(
     total_len: u64,
     whole_digest: [u8; 48],
@@ -1873,12 +1927,14 @@ fn encode_chunked_export_manifest(
     Ok(out)
 }
 
+#[cfg(feature = "postgres")]
 struct ChunkedExportManifest {
     total_len: u64,
     whole_digest: [u8; 48],
     chunk_digests: Vec<[u8; 48]>,
 }
 
+#[cfg(feature = "postgres")]
 fn decode_chunked_export_manifest(bytes: &[u8]) -> Result<ChunkedExportManifest, StorageFailure> {
     let rest = bytes.strip_prefix(PG_CHUNKED_EXPORT_TAG).ok_or(CORRUPT)?;
     if rest.len() < 8 + 48 + 4 {

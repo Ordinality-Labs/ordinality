@@ -77,8 +77,8 @@ def verify_core_suite(browser, port: int, screenshots_dir: Path | None) -> None:
     page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
     page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-    page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
-    assert_focus_manager_loaded(page, "index.html")
+    page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="load")
+    assert_focus_manager_loaded(page, "index.html#conflict-resolver")
 
     # Flow 1: Conflict Queue (.queue-item-btn) preserves focus on Enter
     second_conflict = page.locator("#conflict-queue-list .queue-item-btn").nth(1)
@@ -236,8 +236,8 @@ def verify_action_log_workbench(browser, port: int, screenshots_dir: Path | None
     page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
     page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-    page.goto(f"http://127.0.0.1:{port}/action-log-workbench/index.html", wait_until="load")
-    assert_focus_manager_loaded(page, "action-log-workbench/index.html")
+    page.goto(f"http://127.0.0.1:{port}/index.html#action-log", wait_until="load")
+    assert_focus_manager_loaded(page, "index.html#action-log")
 
     # Flow 7: Diff file switcher preserves focus on activated .diff-file-btn
     second_file = page.locator('#diff-file-switcher .diff-file-btn[data-file-path="src/auth/session.rs"]')
@@ -281,8 +281,8 @@ def verify_action_log_workbench(browser, port: int, screenshots_dir: Path | None
     )
     assert info["hasIndicator"], f"Missing visible focus indicator on .action-card-select: {info}"
 
-    assert not console_errors, f"action-log-workbench console errors: {console_errors}"
-    assert not page_errors, f"action-log-workbench page errors: {page_errors}"
+    assert not console_errors, f"index.html#action-log console errors: {console_errors}"
+    assert not page_errors, f"index.html#action-log page errors: {page_errors}"
     page.close()
 
 
