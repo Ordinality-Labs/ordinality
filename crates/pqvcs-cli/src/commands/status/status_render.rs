@@ -158,7 +158,7 @@ pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String 
         }
     }
     if !status.submodules.is_empty() {
-        line(&mut out, "submodules (read-only; ord never writes them):");
+        line(&mut out, "submodules (use 'ord git submodule' to update):");
         for item in &status.submodules {
             line(
                 &mut out,
@@ -172,7 +172,7 @@ pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String 
             line(
                 &mut out,
                 &format!(
-                    "  {} (oid {}, {} bytes); run: git lfs pull",
+                    "  {} (oid {}, {} bytes); run: ord git lfs pull",
                     escape(&item.path),
                     item.oid_prefix,
                     item.size
