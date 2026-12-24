@@ -17,46 +17,18 @@ LEGACY_WORD = "s" + "or"
 LEGACY_DOT = "." + LEGACY_WORD
 LEGACY_BRAND = "successor-" + "ordinal"
 
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
 
-def write_executable(path, content):
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
-    path.chmod(0o755)
-    if os.name == "nt" and content.startswith("#!") and path.suffix == "":
-        sh_exe = shutil.which("sh")
-        if sh_exe:
-            cmd_path = path.with_suffix(".cmd")
-            with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as handle:
-                handle.write(f'@echo off\n"{sh_exe}" "%~dp0{path.name}" %*\n')
-
-
-def link_tool(found, target):
-    if target.exists():
-        return
-    if os.name == "nt":
-        write_executable(target, f'#!/bin/sh\nexec "{shell_path(found)}" "$@"\n')
-    else:
-        os.symlink(found, target)
-
-
-def write_text(path, content):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
-
-
-def shell_path(path):
-    return str(path).replace("\\", "/")
-
-
-def git(repo, *args):
-    result = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout.strip()
+from githooks_test_support import (  # noqa: E402
+    copy_hook_support_into,
+    git,
+    link_tool,
+    shell_path,
+    write_executable,
+    write_text,
+)
 
 
 @unittest.skipUnless(
@@ -64,47 +36,7 @@ def git(repo, *args):
     "hook regression tests need git, sh, and bash",
 )
 class GitHooksTest(unittest.TestCase):
-    @classmethod
-    def _copy_hook_support_into(
-        cls,
-        repo,
-        *,
-        real_privacy_guard=False,
-        real_naming_guard=False,
-        real_action_pins=False,
-        real_automation_runner=False,
-        real_m8_lab=False,
-    ):
-        for relative in (
-            ".githooks/pre-commit",
-            ".githooks/pre-push",
-            "scripts/ci-scope.sh",
-            "scripts/cargo-env.sh",
-        ):
-            source = ROOT / relative
-            target = repo / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-
-        for relative, use_real in (
-            ("scripts/privacy-guard.py", real_privacy_guard),
-            ("scripts/naming-guard.py", real_naming_guard),
-            ("scripts/check-action-pins.py", real_action_pins),
-            ("scripts/automation/run_tests.py", real_automation_runner),
-        ):
-            target = repo / relative
-            if use_real:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(ROOT / relative, target)
-            else:
-                write_text(target, "# no-op test stub\n")
-
-        write_text(repo / "scripts" / "m8-lab" / ".gitkeep", "")
-        if real_m8_lab:
-            write_text(
-                repo / "scripts" / "m8-lab" / "test_sample.py",
-                "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
-            )
+    _copy_hook_support_into = staticmethod(copy_hook_support_into)
 
     @classmethod
     def setUpClass(cls):
@@ -2845,144 +2777,4 @@ class PrePushLauncherTest(unittest.TestCase):
                         self.assertIn("child-stdout-line", result.stdout)
                         self.assertIn("child-stderr-line", result.stderr)
                         self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
-
-
-@unittest.skipUnless(
-    shutil.which("sh"),
-    "cargo-env regression tests need sh",
-)
-class CargoEnvWindowsLinkerTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.tmp_root = Path(self.tmp.name)
-        self.sh = shutil.which("sh")
-
-    def make_stub_bin(
-        self,
-        name,
-        *,
-        uname_s="MINGW64_NT-10.0",
-        with_lld_link=False,
-        rustc_script=None,
-    ):
-        bin_dir = self.tmp_root / name
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        write_executable(
-            bin_dir / "uname",
-            f"#!/bin/sh\nif [ \"${{1:-}}\" = \"-m\" ]; then\n  printf 'x86_64\\n'\nelse\n  printf '{uname_s}\\n'\nfi\n",
-        )
-        if with_lld_link:
-            write_executable(bin_dir / "lld-link", "#!/bin/sh\nexit 0\n")
-        if rustc_script is not None:
-            write_executable(bin_dir / "rustc", rustc_script)
-        return bin_dir
-
-    def make_sysroot(self, name, *, with_gcc_ld=False, with_rust_lld=False):
-        sysroot = self.tmp_root / name
-        bin_dir = sysroot / "lib" / "rustlib" / "x86_64-pc-windows-msvc" / "bin"
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        if with_gcc_ld:
-            write_text(bin_dir / "gcc-ld" / "lld-link.exe", "stub")
-        if with_rust_lld:
-            write_text(bin_dir / "rust-lld.exe", "stub")
-        return sysroot
-
-    def source_cargo_env(self, bin_dir, *, preset_linker=None):
-        env = {"PATH": str(bin_dir)}
-        if preset_linker is not None:
-            env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"] = preset_linker
-        script = (
-            "set -eu\n"
-            f'. "{shell_path(ROOT / "scripts" / "cargo-env.sh")}"\n'
-            'printf \'LINKER=%s\\n\' "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER-<unset>}"\n'
-            "if command -v _cargo_env_mold_link_works >/dev/null 2>&1; then\n"
-            "  printf 'LEAKED_FN=_cargo_env_mold_link_works\\n'\n"
-            "fi\n"
-            "printf '===VARS===\\n'\n"
-            "set\n"
-        )
-        result = subprocess.run(
-            [self.sh, "-c", script],
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        header, _, vars_dump = result.stdout.partition("===VARS===\n")
-        linker = None
-        for line in header.splitlines():
-            if line.startswith("LINKER="):
-                linker = line.split("=", 1)[1]
-            self.assertFalse(line.startswith("LEAKED_FN="), f"leaked helper function: {line}")
-        leaked_vars = [
-            line.split("=", 1)[0]
-            for line in vars_dump.splitlines()
-            if line.startswith("_cargo_env_")
-        ]
-        self.assertEqual(leaked_vars, [], f"leaked temporary variables: {leaked_vars}")
-        return linker
-
-    def test_preserves_caller_override(self):
-        sysroot = self.make_sysroot("sysroot_override", with_gcc_ld=True, with_rust_lld=True)
-        bin_dir = self.make_stub_bin(
-            "bin_override",
-            with_lld_link=True,
-            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
-        )
-        linker = self.source_cargo_env(bin_dir, preset_linker="custom-linker.exe")
-        self.assertEqual(linker, "custom-linker.exe")
-
-    def test_prefers_path_lld_link_over_sysroot(self):
-        sysroot = self.make_sysroot("sysroot_path_first", with_gcc_ld=True, with_rust_lld=True)
-        bin_dir = self.make_stub_bin(
-            "bin_path_first",
-            with_lld_link=True,
-            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
-        )
-        linker = self.source_cargo_env(bin_dir)
-        self.assertEqual(linker, "lld-link")
-
-    def test_falls_back_to_sysroot_gcc_ld_lld_link_with_crlf_output(self):
-        sysroot = self.make_sysroot("sysroot_gcc_ld", with_gcc_ld=True, with_rust_lld=True)
-        bin_dir = self.make_stub_bin(
-            "bin_gcc_ld",
-            with_lld_link=False,
-            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
-        )
-        linker = self.source_cargo_env(bin_dir)
-        self.assertEqual(
-            linker,
-            f"{shell_path(sysroot)}/lib/rustlib/x86_64-pc-windows-msvc/bin/gcc-ld/lld-link.exe",
-        )
-
-    def test_falls_back_to_sysroot_rust_lld_when_gcc_ld_is_absent(self):
-        sysroot = self.make_sysroot("sysroot_rust_lld", with_gcc_ld=False, with_rust_lld=True)
-        bin_dir = self.make_stub_bin(
-            "bin_rust_lld",
-            with_lld_link=False,
-            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
-        )
-        linker = self.source_cargo_env(bin_dir)
-        self.assertEqual(
-            linker,
-            f"{shell_path(sysroot)}/lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe",
-        )
-
-    def test_noop_when_sysroot_binaries_and_rustc_are_absent_or_failing(self):
-        empty_sysroot = self.make_sysroot("sysroot_empty", with_gcc_ld=False, with_rust_lld=False)
-        cases = (
-            ("missing_binaries", f"#!/bin/sh\nprintf '{shell_path(empty_sysroot)}\\r\\n'\n"),
-            ("failing_rustc", "#!/bin/sh\nexit 1\n"),
-            ("missing_rustc", None),
-        )
-        for name, rustc_script in cases:
-            with self.subTest(case=name):
-                bin_dir = self.make_stub_bin(
-                    f"bin_{name}",
-                    with_lld_link=False,
-                    rustc_script=rustc_script,
-                )
-                linker = self.source_cargo_env(bin_dir)
-                self.assertEqual(linker, "<unset>")
 
