@@ -25,12 +25,12 @@ pub(crate) use barriers::file_sync_log;
 pub(crate) use barriers::flush_barriers;
 use barriers::{flush_transaction_dirs_scoped, BarrierSnapshot};
 pub(crate) use txn::can_unify_transaction;
-#[cfg(test)]
-use txn::moved_error;
 use txn::{
-    head_link_matches, plan_unified_head, ref_error, transaction_input,
-    transaction_input_with_head, update_head, HeadTxnOp,
+    expected_absence_holds, head_link_matches, plan_unified_head, raw_ref_present, ref_error,
+    skip_absence_precheck, transaction_input, transaction_input_with_head, update_head, HeadTxnOp,
 };
+#[cfg(test)]
+use txn::{files_ref_present, moved_error};
 
 /// Git 2.46 added `symref-update` and `symref-verify` to `update-ref --stdin`.
 const SYMREF_TXN_VERSION: (u32, u32, u32) = (2, 46, 0);
@@ -1291,79 +1291,6 @@ fn exact_loose_ref_spelling(git_dir: &Path, name: &[u8]) -> Result<bool, CliErro
         dir.push(os);
     }
     Ok(true)
-}
-
-// A symbolic ref whose target is missing still has its loose file, though
-// `for-each-ref` leaves it out. On case-insensitive filesystems, verify exact
-// on-disk component spelling so a case-colliding loose ref does not trigger
-// false `RefError::Moved` retry loops.
-fn files_ref_present(git_dir: &Path, name: &[u8], ignorecase: bool) -> Result<bool, CliError> {
-    let path = loose_ref_path(git_dir, name)?;
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.is_dir() => Ok(false),
-        Ok(_) => {
-            if ignorecase {
-                exact_loose_ref_spelling(git_dir, name)
-            } else {
-                Ok(true)
-            }
-        }
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(false)
-        }
-        Err(e) => Err(CliError::io(path.as_path(), e)),
-    }
-}
-
-// Reftable needs Git 2.45 or later, so `--no-recurse` (Git 2.39) is always
-// there. A direct ref is left to `update-ref`'s own existence check.
-fn reftable_symbolic_ref_present(git: &Git, name: &[u8]) -> Result<bool, CliError> {
-    let Some(name_os) = os_name(name) else {
-        return Err(CliError::GitData("Git ref name is not representable"));
-    };
-    let command = OsStr::new("symbolic-ref");
-    let no_recurse = OsStr::new("--no-recurse");
-    let quiet = OsStr::new("-q");
-    let end_of_options = OsStr::new("--");
-    match git.run(&[command, no_recurse, quiet, end_of_options, name_os], &[]) {
-        Ok(_) => Ok(true),
-        Err(error) if cli_git_status(&error) == Some(1) => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
-fn raw_ref_present(cfg: &GitConfig, git: &Git, name: &[u8]) -> Result<bool, CliError> {
-    match &cfg.ref_storage {
-        RefStorage::Files => files_ref_present(git.git_dir(), name, cfg.ignorecase),
-        RefStorage::Reftable => reftable_symbolic_ref_present(git, name),
-    }
-}
-
-// Before Git 2.52, a no-deref `create` or zero-old `verify` passes over a
-// symbolic ref whose target is missing, and `create` replaces it. So each ref
-// expected to be absent is checked without following it before the batch is
-// sent. Git 2.52 also checks under its ref lock; older Git leaves the window
-// between this check and `prepare`.
-fn expected_absence_holds(
-    updates: &[RefUpdate],
-    mut present: impl FnMut(&[u8]) -> Result<bool, CliError>,
-) -> Result<bool, CliError> {
-    for update in updates.iter().filter(|update| update.old.is_none()) {
-        if present(&update.name)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-fn skip_absence_precheck(cfg: &GitConfig, git: &Git) -> bool {
-    matches!(cfg.ref_storage, RefStorage::Reftable)
-        && git.version() >= DANGLING_SYMREF_CHECK_VERSION
 }
 
 /// Applies ref updates atomically, then applies a requested HEAD update.
