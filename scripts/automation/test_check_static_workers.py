@@ -9,6 +9,12 @@ import textwrap
 import unittest
 from pathlib import Path
 
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
+
+from harness_helpers import write_stub_binary as _write_stub_binary  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
@@ -18,24 +24,6 @@ def _extract_block(text: str, start_marker: str, end_marker: str) -> str:
     start = text.index(start_marker)
     end = text.index(end_marker, start)
     return text[start:end]
-
-
-def _write_stub_binary(bin_dir: Path, name: str, python_body: str) -> None:
-    impl_path = bin_dir / f"{name}_stub.py"
-    impl_path.write_text(python_body, encoding="utf-8")
-    if os.name == "nt":
-        wrapper = bin_dir / f"{name}.cmd"
-        wrapper.write_text(
-            f'@echo off\r\n"{sys.executable}" "{impl_path}" %*\r\n',
-            encoding="utf-8",
-        )
-    else:
-        wrapper = bin_dir / name
-        wrapper.write_text(
-            f'#!/bin/sh\nexec "{sys.executable}" "{impl_path}" "$@"\n',
-            encoding="utf-8",
-        )
-        wrapper.chmod(0o755)
 
 
 class CheckStaticWorkersContractTest(unittest.TestCase):
