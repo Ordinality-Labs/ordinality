@@ -29,9 +29,11 @@ use crate::common::TestDir;
 
 const CONTROL: [&str; 3] = ["control/a.txt", "control/b.txt", "control/c.txt"];
 
-/// Windows-invalid names that Unix can hold. None is a Tree-format violation:
-/// they have no `/` or zero byte, are not `.` or `..`, and fit 255 bytes.
-/// `/` and NUL, the names Unix can't hold, cannot be represented in a Tree.
+/// Names that at least one target filesystem cannot hold. None is a Tree-format
+/// violation: they have no `/` or zero byte, are not `.` or `..`, and fit 255
+/// bytes. `/` and NUL, the names Unix can't hold, cannot be represented in a
+/// Tree. All of these are invalid on Windows; `nonutf8-\xff` is also rejected
+/// by macOS APFS (`EILSEQ`), while Linux filesystems accept all of them.
 const WINDOWS_ONLY_NAMES: &[&[u8]] = &[
     b"nul.txt",
     b"CON",
@@ -370,8 +372,9 @@ fn run_case(case: CaseInput, signer: &Signer) {
     let mut map = BTreeMap::new();
     let mut specials = Vec::new();
 
-    // One to three Windows-only-invalid names. On Unix they are ordinary
-    // names; on Windows checkout must leave exactly these leaves unwritten.
+    // One to three platform-restricted names. On Linux they are ordinary names;
+    // on Windows checkout must leave all of them unwritten; on macOS APFS
+    // non-UTF-8 names must remain unmaterialized.
     let mut seen = BTreeSet::new();
     for name in names {
         if !seen.insert(name.clone()) {
@@ -381,7 +384,9 @@ fn run_case(case: CaseInput, signer: &Signer) {
         path.extend_from_slice(&name);
         let bytes = seeded_bytes(seed, &format!("name-{name:?}"));
         let entry = file_entry(&f, &bytes);
-        let expect = if cfg!(windows) && windows_name_problem(&name).is_some() {
+        let expect = if (cfg!(windows) && windows_name_problem(&name).is_some())
+            || (cfg!(target_os = "macos") && std::str::from_utf8(&name).is_err())
+        {
             Expect::Unmaterialized
         } else {
             Expect::Materialized
