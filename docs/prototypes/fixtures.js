@@ -551,5 +551,550 @@ window.ORD_FIXTURES = {
       summary: 'Synchronized refs/ord/heads/main -> refs/heads/main (tree 72b09f3e55c0).',
       proofId: 'pcc_1b049a12'
     }
-  ]
+  ],
+
+  rehearsal: {
+    base: 'main',
+    bases: {
+      main: {
+        head: 'sha384:4a91e0c8f2a1d3b0917e44c2',
+        tree: 'sha384:9f2e10a4c8b133e2801f55a9'
+      },
+      'release/1.4': {
+        head: 'sha384:72b09f3e55c08a19b2d04e67',
+        tree: 'sha384:72b09f3e55c08a19b2d04e67'
+      }
+    },
+    overlayCapMib: 64,
+    candidates: [
+      {
+        id: '#4091',
+        name: 'auth-leeway',
+        source: 'local',
+        head: 'sha384:4091a8c2f3e190b7d411c20e',
+        base: 'main',
+        state: 'ready',
+        availability: 'available',
+        overlayMib: 4,
+        selected: true,
+        reason: null,
+        next_step: null
+      },
+      {
+        id: '#4093',
+        name: 'pr-118-oauth',
+        source: 'local',
+        head: 'sha384:4093b1d7a9c281e5f022d31f',
+        base: 'main',
+        state: 'ready',
+        availability: 'available',
+        overlayMib: 5,
+        selected: true,
+        reason: null,
+        next_step: null
+      },
+      {
+        id: '#4094',
+        name: 'pr-121-audit',
+        source: 'local',
+        head: 'sha384:4094c4e8b2d392f6a133e420',
+        base: 'main',
+        state: 'ready',
+        availability: 'available',
+        overlayMib: 3,
+        selected: true,
+        reason: null,
+        next_step: null
+      },
+      {
+        id: '#4095',
+        name: 'pr-124-sync',
+        source: 'github',
+        head: null,
+        base: 'main',
+        state: 'missing head',
+        availability: 'unavailable',
+        overlayMib: 0,
+        selected: false,
+        reason: 'head commit is not present in local .git or .ord object store',
+        next_step: 'git fetch origin pull/124/head'
+      }
+    ],
+    pairMatrix: {
+      '#4091|#4093': {
+        a: '#4091',
+        b: '#4093',
+        class: 'conflict',
+        shared_paths: ['src/auth/token.rs'],
+        conflicts: [
+          {
+            path: 'src/auth/token.rs',
+            kind: 'content',
+            line: 15,
+            leftLabel: '#4091 (auth-leeway)',
+            leftCode: 'let leeway = Duration::seconds(15);',
+            rightLabel: '#4093 (pr-118-oauth)',
+            rightCode: 'let leeway = Duration::seconds(30);'
+          }
+        ],
+        error: null
+      },
+      '#4091|#4094': {
+        a: '#4091',
+        b: '#4094',
+        class: 'clean_disjoint',
+        shared_paths: [],
+        conflicts: [],
+        error: null
+      },
+      '#4093|#4094': {
+        a: '#4093',
+        b: '#4094',
+        class: 'clean_overlap',
+        shared_paths: ['src/audit/events.rs'],
+        conflicts: [],
+        error: null
+      }
+    }
+  },
+
+  agentGuardrails: {
+    activeProfile: 'default',
+    runs: [
+      {
+        run_id: 'dc1b867b08551005a822c134434a93e6',
+        prefix: 'dc1b867b',
+        workload: 'local:coder',
+        status: 'active',
+        exit_code: null,
+        ops: 5,
+        started_at: '2026-12-23T14:12:04Z',
+        ended_at: null,
+        message: 'add token leeway helper and unit coverage',
+        scope: ['src/auth/**', 'tests/auth/**'],
+        deny_paths: ['.ord/**', '.github/workflows/**'],
+        files: [
+          { path: 'src/auth/token.rs', kind: 'modified', added: 14, removed: 3 },
+          { path: 'tests/auth/ttl.rs', kind: 'added', added: 28, removed: 0 }
+        ],
+        diff: [
+          { type: 'meta', text: '--- a/src/auth/token.rs' },
+          { type: 'meta', text: '+++ b/src/auth/token.rs' },
+          { type: 'hunk', text: '@@ -12,6 +12,9 @@ pub fn check_expiry(claims: &Claims) -> bool {' },
+          { type: 'ctx', text: '    let now = monotonic_clock_secs();' },
+          { type: 'del', text: '-   claims.exp > now' },
+          { type: 'add', text: '+   let leeway = Duration::seconds(15);' },
+          { type: 'add', text: '+   claims.exp.saturating_add(leeway.as_secs()) >= now' },
+          { type: 'ctx', text: '}' }
+        ]
+      },
+      {
+        run_id: '8f2a9c417e3041b9d204a6c8e910f3b2',
+        prefix: '8f2a9c41',
+        workload: 'local:auth-bot',
+        status: 'dead',
+        exit_code: null,
+        ops: 3,
+        started_at: '2026-12-23T13:40:11Z',
+        ended_at: null,
+        message: 'oauth session store cleanup (wrapper interrupted)',
+        scope: ['src/session/**'],
+        deny_paths: ['.ord/**', 'Cargo.lock'],
+        files: [
+          { path: 'src/session/store.rs', kind: 'modified', added: 9, removed: 2 }
+        ],
+        diff: [
+          { type: 'meta', text: '--- a/src/session/store.rs' },
+          { type: 'meta', text: '+++ b/src/session/store.rs' },
+          { type: 'hunk', text: '@@ -112,5 +112,8 @@ pub fn evict_expired(&mut self, cutoff: u64) {' },
+          { type: 'del', text: '-   self.entries.retain(|_, v| v.expires_at > cutoff);' },
+          { type: 'add', text: '+   let before = self.entries.len();' },
+          { type: 'add', text: '+   self.entries.retain(|_, v| v.expires_at >= cutoff);' },
+          { type: 'add', text: '+   self.evicted_total += before.saturating_sub(self.entries.len());' },
+          { type: 'ctx', text: '}' }
+        ]
+      },
+      {
+        run_id: '4e10a7b29c0142d8e511b3a0f728c901',
+        prefix: '4e10a7b2',
+        workload: 'local:lint-fix',
+        status: 'ended',
+        exit_code: 0,
+        ops: 2,
+        started_at: '2026-12-23T12:18:30Z',
+        ended_at: '2026-12-23T12:19:02Z',
+        message: 'format docs and clippy cleanups',
+        scope: ['src/**', 'docs/**'],
+        deny_paths: ['.ord/**'],
+        files: [
+          { path: 'src/git/bridge.rs', kind: 'modified', added: 4, removed: 4 }
+        ],
+        diff: [
+          { type: 'meta', text: '--- a/src/git/bridge.rs' },
+          { type: 'meta', text: '+++ b/src/git/bridge.rs' },
+          { type: 'hunk', text: '@@ -64,4 +64,4 @@ pub fn map_ref(name: &str) -> String {' },
+          { type: 'del', text: '-   format!("refs/ord/heads/{}", name.to_string())' },
+          { type: 'add', text: '+   format!("refs/ord/heads/{name}")' },
+          { type: 'ctx', text: '}' }
+        ]
+      },
+      {
+        run_id: '9c3f11d05a6249c1b802e4d1a093f847',
+        prefix: '9c3f11d0',
+        workload: 'local:test-gen',
+        status: 'closed',
+        exit_code: 137,
+        ops: 4,
+        started_at: '2026-12-23T11:02:19Z',
+        ended_at: '2026-12-23T11:15:00Z',
+        message: 'closed dead run after runner timeout',
+        scope: ['tests/**'],
+        deny_paths: ['.ord/**', 'src/**'],
+        files: [
+          { path: 'tests/rehearse/pairs.rs', kind: 'added', added: 19, removed: 0 }
+        ],
+        diff: [
+          { type: 'meta', text: '--- /dev/null' },
+          { type: 'meta', text: '+++ b/tests/rehearse/pairs.rs' },
+          { type: 'hunk', text: '@@ -0,0 +1,5 @@' },
+          { type: 'add', text: '+#[test]' },
+          { type: 'add', text: '+fn pairs_is_read_only() {' },
+          { type: 'add', text: '+    assert!(rehearse_pairs_writes_zero_objects());' },
+          { type: 'add', text: '+}' }
+        ]
+      }
+    ],
+    policies: {
+      default: {
+        profile: null,
+        name: 'coder',
+        name_source: 'local',
+        hours: 8,
+        hours_source: 'default',
+        scope: ['src/**', 'tests/**'],
+        scope_source: 'local',
+        deny_rules: [
+          { pattern: '.ord/**', source: 'default' },
+          { pattern: '.github/workflows/**', source: 'global' },
+          { pattern: 'Cargo.lock', source: 'local' }
+        ],
+        profiles: ['strict-auth']
+      },
+      'strict-auth': {
+        profile: 'strict-auth',
+        name: 'auth-bot',
+        name_source: 'profile:strict-auth (local)',
+        hours: 2,
+        hours_source: 'profile:strict-auth (local)',
+        scope: ['src/auth/**', 'tests/auth/**'],
+        scope_source: 'profile:strict-auth (local)',
+        deny_rules: [
+          { pattern: '.ord/**', source: 'default' },
+          { pattern: '.github/workflows/**', source: 'global' },
+          { pattern: 'Cargo.lock', source: 'local' },
+          { pattern: 'src/crypto/**', source: 'profile:strict-auth (local)' }
+        ],
+        profiles: ['strict-auth']
+      }
+    }
+  },
+
+  opDiffEvolog: {
+    operations: [
+      {
+        op_id: 'op_91f4c2',
+        op_type: 'run_end',
+        timestamp: '2026-12-23T15:52:10Z',
+        signer: 'local:coder',
+        working_copy: 'ord-change-3e90',
+        description: 'agent run ended with 2 modified files'
+      },
+      {
+        op_id: 'op_91f3a8',
+        op_type: 'save',
+        timestamp: '2026-12-23T15:49:22Z',
+        signer: 'human-local-4092',
+        working_copy: 'ord-change-4092',
+        description: 'add 30s clock skew to verify_ttl'
+      },
+      {
+        op_id: 'op_91f1d0',
+        op_type: 'undo',
+        timestamp: '2026-12-23T15:41:05Z',
+        signer: 'human-local-4092',
+        working_copy: 'ord-change-7c1b',
+        description: 'undo experimental token cache rewrite'
+      },
+      {
+        op_id: 'op_91e902',
+        op_type: 'rebase',
+        timestamp: '2026-12-23T15:20:41Z',
+        signer: 'human-local-4092',
+        working_copy: 'ord-change-1b04',
+        description: 'rebase auth-leeway onto main'
+      }
+    ],
+    diffs: {
+      'op_91f1d0..op_91f4c2': {
+        from: 'op_91f1d0',
+        to: 'op_91f4c2',
+        working_copy_changed: true,
+        before_wc: 'ord-change-7c1b',
+        after_wc: 'ord-change-3e90',
+        branches: [
+          { name: 'main', kind: 'moved', before: 'sha384:72b09f3e55c0', after: 'sha384:4a91e0c8f2a1' },
+          { name: 'auth-leeway', kind: 'added', before: null, after: 'sha384:4091a8c2f3e1' }
+        ],
+        stat: [
+          { status: 'modified', code: 'M', path: 'src/auth/token.rs' },
+          { status: 'added', code: 'A', path: 'src/auth/clock.rs' },
+          { status: 'modified', code: 'M', path: 'src/session/store.rs' }
+        ]
+      },
+      'op_91e902..op_91f3a8': {
+        from: 'op_91e902',
+        to: 'op_91f3a8',
+        working_copy_changed: true,
+        before_wc: 'ord-change-1b04',
+        after_wc: 'ord-change-4092',
+        branches: [
+          { name: 'main', kind: 'moved', before: 'sha384:72b09f3e55c0', after: 'sha384:88c1e04d71a2' }
+        ],
+        stat: [
+          { status: 'modified', code: 'M', path: 'src/auth/token.rs' },
+          { status: 'deleted', code: 'D', path: 'src/auth/legacy_skew.rs' }
+        ]
+      }
+    },
+    redoResult: {
+      redone_op: 'op_91f1d0',
+      new_op_id: 'op_91f5d9',
+      restored_working_copy: 'ord-change-3e90',
+      paths: ['src/auth/token.rs', 'src/auth/clock.rs']
+    },
+    evologByRev: {
+      '@': {
+        revision: 'sha384:4091a8c2f3e190b7d411c20e',
+        entries: [
+          {
+            change_id: 'ord-change-3e90',
+            revision: 'sha384:4091a8c2f3e1',
+            timestamp: '2026-12-23T15:52:10Z',
+            signer: 'local:coder',
+            op_id: 'op_91f4c2',
+            op_type: 'save',
+            description: 'tighten leeway bounds with monotonic clock',
+            predecessors: ['sha384:88c1e04d71a2'],
+            is_working_copy: true,
+            stat: [
+              { status: 'modified', path: 'src/auth/token.rs' },
+              { status: 'added', path: 'src/auth/clock.rs' }
+            ]
+          },
+          {
+            change_id: 'ord-change-3e90',
+            revision: 'sha384:88c1e04d71a2',
+            timestamp: '2026-12-23T15:49:22Z',
+            signer: 'human-local-4092',
+            op_id: 'op_91f3a8',
+            op_type: 'rebase',
+            description: 'rebase onto main after bridge sync',
+            predecessors: ['sha384:72b09f3e55c0'],
+            is_working_copy: false,
+            stat: [
+              { status: 'modified', path: 'src/auth/token.rs' }
+            ]
+          },
+          {
+            change_id: 'ord-change-3e90',
+            revision: 'sha384:72b09f3e55c0',
+            timestamp: '2026-12-23T15:20:41Z',
+            signer: 'human-local-4092',
+            op_id: 'op_91e902',
+            op_type: 'save',
+            description: 'initial verify_ttl draft',
+            predecessors: [],
+            is_working_copy: false,
+            stat: [
+              { status: 'added', path: 'src/auth/token.rs' }
+            ]
+          }
+        ]
+      },
+      'ord-change-4092': {
+        revision: 'sha384:88c1e04d71a277c3e901a4b5',
+        entries: [
+          {
+            change_id: 'ord-change-4092',
+            revision: 'sha384:88c1e04d71a2',
+            timestamp: '2026-12-23T15:49:22Z',
+            signer: 'human-local-4092',
+            op_id: 'op_91f3a8',
+            op_type: 'save',
+            description: 'add 30s clock skew to verify_ttl',
+            predecessors: ['sha384:4c8b19f2e10a'],
+            is_working_copy: false,
+            stat: [
+              { status: 'modified', path: 'src/auth/token.rs' },
+              { status: 'modified', path: 'src/session/store.rs' }
+            ]
+          },
+          {
+            change_id: 'ord-change-4092',
+            revision: 'sha384:4c8b19f2e10a',
+            timestamp: '2026-12-23T15:10:09Z',
+            signer: 'human-local-4092',
+            op_id: 'op_91e7a1',
+            op_type: 'restore',
+            description: 'restore token.rs from v1.4.0 baseline',
+            predecessors: [],
+            is_working_copy: false,
+            stat: [
+              { status: 'modified', path: 'src/auth/token.rs' }
+            ]
+          }
+        ]
+      }
+    }
+  },
+
+  keyTrustBlame: {
+    keys: [
+      {
+        key_id: '4a91e0c8f2a1d3b0917e44c28810ab34cd56ef78901234567890abcdef1234567890abcdef1234567890abcdef123456',
+        short_id: '4a91e0c8f2a1',
+        label: 'workstation-primary',
+        trusted: true,
+        scope: 'global',
+        active_device: true,
+        in_repository: true
+      },
+      {
+        key_id: '8f2a9c8f2a3041b9d204a6c8e910f3b211223344556677889900aabbccddeeff11223344556677889900aabbccddeeff',
+        short_id: '8f2a9c8f2a30',
+        label: 'ci-release-signer',
+        trusted: true,
+        scope: 'local',
+        active_device: false,
+        in_repository: true
+      },
+      {
+        key_id: '9c3f11d05a6249c1b802e4d1a093f847aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899',
+        short_id: '9c3f11d05a62',
+        label: 'teammate-laptop',
+        trusted: false,
+        scope: 'none',
+        active_device: false,
+        in_repository: true
+      }
+    ],
+    blameFiles: {
+      'src/auth/token.rs': [
+        { line: 42, rev: '72b09f3e', signer: 'workstation-primary', key_short: '4a91e0c8f2a1', code: 'pub fn verify_ttl(claims: &Claims) -> bool {' },
+        { line: 43, rev: '4091a8c2', signer: 'local:coder', key_short: '8f2a9c8f2a30', code: '    let skew = Duration::from_secs(30);' },
+        { line: 44, rev: '4091a8c2', signer: 'local:coder', key_short: '8f2a9c8f2a30', code: '    claims.exp + skew > now_utc()' },
+        { line: 45, rev: '72b09f3e', signer: 'workstation-primary', key_short: '4a91e0c8f2a1', code: '}' },
+        { line: 78, rev: '88c1e04d', signer: 'teammate-laptop', key_short: '9c3f11d05a62', code: 'fn on_claim_mismatch(claims: &Claims) -> Result<()> {' },
+        { line: 79, rev: '88c1e04d', signer: 'teammate-laptop', key_short: '9c3f11d05a62', code: '    revoke_token_on_mismatch(&claims.jti)?;' }
+      ],
+      'src/session/store.rs': [
+        { line: 114, rev: '72b09f3e', signer: 'workstation-primary', key_short: '4a91e0c8f2a1', code: 'pub fn evict_expired(&mut self, cutoff: u64) {' },
+        { line: 115, rev: '4093b1d7', signer: 'local:auth-bot', key_short: '8f2a9c8f2a30', code: '    let before = self.entries.len();' },
+        { line: 116, rev: '4093b1d7', signer: 'local:auth-bot', key_short: '8f2a9c8f2a30', code: '    self.entries.retain(|_, v| v.expires_at >= cutoff);' },
+        { line: 117, rev: '72b09f3e', signer: 'workstation-primary', key_short: '4a91e0c8f2a1', code: '}' }
+      ],
+      'src/git/bridge.rs': [
+        { line: 41, rev: '9f2e10a4', signer: 'workstation-primary', key_short: '4a91e0c8f2a1', code: 'export_ref("refs/ord/heads/main", "refs/heads/main")?;' },
+        { line: 42, rev: '4e10a7b2', signer: 'local:lint-fix', key_short: '8f2a9c8f2a30', code: 'record_parked_revision("ord-change-7c1b")?;' }
+      ]
+    },
+    provenanceByRevset: {
+      'main..@': {
+        revset: 'main..@',
+        verified_offline: true,
+        advisory_note: "Git author fields and Git trailers are advisory claims until verified offline by 'ord verify' or 'ord proof verify'.",
+        human_signers: [
+          { key_short: '4a91e0c8f2a1', label: 'workstation-primary', revisions: 2, files: ['src/auth/token.rs', 'src/session/store.rs'] }
+        ],
+        agent_runs: [
+          { run_prefix: 'dc1b867b', workload: 'local:coder', revisions: 1, files: ['src/auth/token.rs', 'tests/auth/ttl.rs'] }
+        ]
+      },
+      'HEAD~3..@': {
+        revset: 'HEAD~3..@',
+        verified_offline: true,
+        advisory_note: "Git author fields and Git trailers are advisory claims until verified offline by 'ord verify' or 'ord proof verify'.",
+        human_signers: [
+          { key_short: '4a91e0c8f2a1', label: 'workstation-primary', revisions: 3, files: ['src/auth/token.rs', 'src/git/bridge.rs'] },
+          { key_short: '9c3f11d05a62', label: 'teammate-laptop', revisions: 1, files: ['src/auth/token.rs'] }
+        ],
+        agent_runs: [
+          { run_prefix: 'dc1b867b', workload: 'local:coder', revisions: 1, files: ['src/auth/token.rs', 'tests/auth/ttl.rs'] },
+          { run_prefix: '4e10a7b2', workload: 'local:lint-fix', revisions: 1, files: ['src/git/bridge.rs'] }
+        ]
+      }
+    }
+  },
+
+  hostedPolicy: {
+    status: {
+      enrolled: true,
+      sync_enabled: true,
+      team: '00112233445566778899aabbccddeeff',
+      target: 'refs/heads/main',
+      authority_journal: 'aa11bb22cc33dd44ee55ff6677889900',
+      trusted_policy_publisher: '5f1e2d3c4b5a69788796a5b4c3d2e1f0',
+      witness_roster_digest: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d',
+      active_policy_version: 3
+    },
+    previewPresets: {
+      'strict-evidence': {
+        label: 'Strict Evidence Only',
+        target: 'refs/heads/main',
+        grants: ['enrolled_reader', 'policy_publisher', 'evidence_writer'],
+        transfers: ['policy_distribution', 'evidence_retention'],
+        evidence: ['enrollment_metadata', 'policy_releases', 'accepted_proof_bytes'],
+        retention_days: 90,
+        cancellation_export_days: 30,
+        preview_digest: '7c4e91a20b8f34d65e12a9c0f8b7d6e5432109fedcba8765432109fedcba8765'
+      },
+      'full-audit': {
+        label: 'Full Team Audit',
+        target: 'refs/heads/main',
+        grants: ['enrolled_reader', 'policy_publisher', 'witness_submitter', 'evidence_writer', 'audit_reader'],
+        transfers: ['policy_distribution', 'witness_operations', 'evidence_retention', 'review_sharing'],
+        evidence: ['enrollment_metadata', 'policy_releases', 'accepted_proof_bytes', 'acw_evidence', 'witness_evidence'],
+        retention_days: 365,
+        cancellation_export_days: 60,
+        preview_digest: '2a9f44c81e0d73b56c21f8a9e7d6c5b4321098abcdef7654321098abcdef7654'
+      }
+    },
+    policyReleases: [
+      {
+        id: 'policy-release-v3.rec',
+        version: 3,
+        publisher: '5f1e2d3c4b5a6978',
+        signature_valid: true,
+        chain_continuous: true,
+        activated: true,
+        rule_deltas: [
+          '+ require offline .ocp proof on refs/heads/main',
+          '~ deny_paths += .github/workflows/**'
+        ]
+      },
+      {
+        id: 'policy-release-v4-draft.rec',
+        version: 4,
+        publisher: '5f1e2d3c4b5a6978',
+        signature_valid: true,
+        chain_continuous: true,
+        activated: false,
+        rule_deltas: [
+          '+ require max agent delegation <= 8h on release/*',
+          '+ deny_paths += src/crypto/**',
+          '~ witness_quorum: 2 of 3 pinned witnesses'
+        ]
+      }
+    ]
+  }
 };
