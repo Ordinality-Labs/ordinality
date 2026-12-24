@@ -99,6 +99,70 @@ impl SignerProvider for Signer {
     }
 }
 
+/// Explicit agent-credential override for in-process command execution.
+///
+/// Secret key text is stored in a [`Zeroizing`] buffer and redacted in
+/// [`fmt::Debug`] output (Requirement 7.9).
+#[derive(Clone, PartialEq, Eq)]
+pub enum AgentCredentials {
+    /// Explicitly sign as the device key, ignoring process-global
+    /// [`AGENT_RUN_VAR`] and [`AGENT_KEY_VAR`] environment variables.
+    DeviceOnly,
+    /// Explicitly sign as an agent with the supplied [`AGENT_RUN_VAR`] and
+    /// [`AGENT_KEY_VAR`] values.
+    Agent {
+        /// The `ORD_AGENT_RUN` value (32-digit hex `Run_ID`).
+        run: String,
+        /// The `ORD_AGENT_KEY` value (`Secret_Key_Text`), zeroized on drop and
+        /// never printed in [`fmt::Debug`] output.
+        key: Zeroizing<String>,
+    },
+}
+
+impl AgentCredentials {
+    /// Creates explicit agent credentials from a `Run_ID` hex string and a
+    /// zeroizing `Secret_Key_Text` buffer.
+    pub fn new(run: impl Into<String>, key: Zeroizing<String>) -> Self {
+        Self::Agent {
+            run: run.into(),
+            key,
+        }
+    }
+
+    /// Creates explicit agent credentials from string slices, immediately
+    /// storing `key` in a [`Zeroizing`] buffer.
+    pub fn from_str_pair(run: impl Into<String>, key: &str) -> Self {
+        Self::new(run, Zeroizing::new(key.to_owned()))
+    }
+
+    /// Explicitly selects the device signer and ignores process-global
+    /// `ORD_AGENT_*` environment variables.
+    pub const fn device_only() -> Self {
+        Self::DeviceOnly
+    }
+
+    /// Returns the explicit `Run_ID` string when configured for an agent run.
+    pub fn run(&self) -> Option<&str> {
+        match self {
+            Self::DeviceOnly => None,
+            Self::Agent { run, .. } => Some(run.as_str()),
+        }
+    }
+}
+
+impl fmt::Debug for AgentCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DeviceOnly => f.write_str("AgentCredentials::DeviceOnly"),
+            Self::Agent { run, key: _ } => f
+                .debug_struct("AgentCredentials::Agent")
+                .field("run", run)
+                .field("key", &"<redacted>")
+                .finish(),
+        }
+    }
+}
+
 enum LazySignerMode {
     Device,
     Agent {
@@ -133,7 +197,58 @@ impl<'a> LazySigner<'a> {
     /// and valid UTF-8 if set. Does not read or create the device key file or
     /// expand any cryptographic key pair until [`Self::resolve`] is called.
     pub fn new(repo: &'a Repo, store: &'a KeyStore, now: u64) -> Result<Self, CliError> {
-        Self::from_env(repo, store, now, |name| std::env::var_os(name))
+        Self::with_credentials(repo, store, now, None)
+    }
+
+    /// Like [`Self::new`], using explicit `credentials` when provided and
+    /// falling back to process-global [`AGENT_RUN_VAR`] and [`AGENT_KEY_VAR`]
+    /// when `credentials` is `None`.
+    pub fn with_credentials(
+        repo: &'a Repo,
+        store: &'a KeyStore,
+        now: u64,
+        credentials: Option<&AgentCredentials>,
+    ) -> Result<Self, CliError> {
+        match credentials {
+            None => Self::from_env(repo, store, now, |name| std::env::var_os(name)),
+            Some(AgentCredentials::DeviceOnly) => {
+                ensure_key_store_outside_repo(repo.root(), store)?;
+                Ok(Self {
+                    repo,
+                    store,
+                    now,
+                    mode: LazySignerMode::Device,
+                    resolved: OnceCell::new(),
+                })
+            }
+            Some(AgentCredentials::Agent { run, key }) => {
+                ensure_key_store_outside_repo(repo.root(), store)?;
+                let mode = match (run.is_empty(), key.is_empty()) {
+                    (true, true) => LazySignerMode::Device,
+                    (false, false) => LazySignerMode::Agent {
+                        run: OsString::from(run),
+                        key_text: RefCell::new(Some(key.clone())),
+                    },
+                    (false, true) => {
+                        return Err(CliError::AgentEnv(
+                            "ORD_AGENT_RUN is set but ORD_AGENT_KEY is not",
+                        ));
+                    }
+                    (true, false) => {
+                        return Err(CliError::AgentEnv(
+                            "ORD_AGENT_KEY is set but ORD_AGENT_RUN is not",
+                        ));
+                    }
+                };
+                Ok(Self {
+                    repo,
+                    store,
+                    now,
+                    mode,
+                    resolved: OnceCell::new(),
+                })
+            }
+        }
     }
 
     /// Like [`Self::new`], reading variables through `env`.
@@ -213,13 +328,42 @@ impl SignerProvider for LazySigner<'_> {
 /// [`AGENT_KEY_VAR`] are both set, else the Device_Key from `store`, created
 /// if missing. `now` is the current time in milliseconds since the Unix epoch.
 pub fn current_signer(repo: &Repo, store: &KeyStore, now: u64) -> Result<Signer, CliError> {
-    signer_from(
-        repo,
-        store,
-        now,
-        |name| std::env::var_os(name),
-        &mut io::stderr(),
-    )
+    signer_with_credentials(repo, store, now, None)
+}
+
+/// Resolves the signer using explicit `credentials` when provided, falling back
+/// to process-global [`AGENT_RUN_VAR`] and [`AGENT_KEY_VAR`] when `credentials`
+/// is `None`.
+pub fn signer_with_credentials(
+    repo: &Repo,
+    store: &KeyStore,
+    now: u64,
+    credentials: Option<&AgentCredentials>,
+) -> Result<Signer, CliError> {
+    signer_with_credentials_and_notice(repo, store, now, credentials, &mut io::stderr())
+}
+
+fn signer_with_credentials_and_notice(
+    repo: &Repo,
+    store: &KeyStore,
+    now: u64,
+    credentials: Option<&AgentCredentials>,
+    notice: &mut dyn Write,
+) -> Result<Signer, CliError> {
+    match credentials {
+        None => signer_from(repo, store, now, |name| std::env::var_os(name), notice),
+        Some(AgentCredentials::DeviceOnly) => device_signer(repo, store, notice),
+        Some(AgentCredentials::Agent { run, key }) => match (run.is_empty(), key.is_empty()) {
+            (true, true) => device_signer(repo, store, notice),
+            (false, false) => agent_signer(repo, now, &OsString::from(run), key.clone()),
+            (false, true) => Err(CliError::AgentEnv(
+                "ORD_AGENT_RUN is set but ORD_AGENT_KEY is not",
+            )),
+            (true, false) => Err(CliError::AgentEnv(
+                "ORD_AGENT_KEY is set but ORD_AGENT_RUN is not",
+            )),
+        },
+    }
 }
 
 /// [`current_signer`], reading variables through `env` and writing the

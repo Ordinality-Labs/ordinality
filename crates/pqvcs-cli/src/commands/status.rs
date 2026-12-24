@@ -13,7 +13,6 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::integrate::load_change;
 use super::log::{prefix, print};
@@ -27,7 +26,6 @@ use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
 use crate::git::{colocate, index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
 use crate::helpers::{load_view, write_warning};
-use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
@@ -61,8 +59,8 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
             write_warning(&warning);
         }
     }
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let ops_before = idx.ops().len();
     let snapshot = super::prepare(&repo, &mut idx, &signer, &key_store, &[]);
     let snapshot_op = if idx.ops().len() == ops_before {
