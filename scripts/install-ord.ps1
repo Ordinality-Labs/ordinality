@@ -4,18 +4,28 @@
   Installs Ordinality's ord without overwriting or shadowing an unrelated ord.
 
 .DESCRIPTION
-  The default builds target/release/ord(.exe) and installs it as both
-  <prefix>/ord(.exe) and <prefix>/ordinality(.exe). `ordinality` is the
-  explicit, collision-free way to invoke Ordinality's CLI. If another ord
-  already wins PATH resolution, the default mode refuses before writing
-  anything; -AliasOnly installs only <prefix>/ordinality(.exe). Existing files
-  are never overwritten unless -Upgrade is given and the existing file
-  positively identifies itself as Ordinality's ord through `ord version --json`.
+  By default, downloads the matching prebuilt GitHub Release archive, verifies
+  its SHA-256 digest against SHA256SUMS, checks `ord version --json`, and
+  installs it as both <prefix>/ord(.exe) and <prefix>/ordinality(.exe). Pass
+  -FromSource to build target/release/ord(.exe) locally, or -Bin PATH to
+  install an existing local binary. `ordinality` is the explicit,
+  collision-free way to invoke Ordinality's CLI. If another ord already wins
+  PATH resolution, the default mode refuses before writing anything;
+  -AliasOnly installs only <prefix>/ordinality(.exe). Existing files are never
+  overwritten unless -Upgrade is given and the existing file positively
+  identifies itself as Ordinality's ord through `ord version --json`.
 
   Exit codes: 0 success, 1 install or collision failure, 2 usage error.
 
 .PARAMETER Bin
-  Install this already-built ord binary instead of building.
+  Install this already-built ord binary instead of downloading.
+
+.PARAMETER FromSource
+  Compile pqvcs-cli from the local repository instead of downloading a prebuilt
+  GitHub Release archive.
+
+.PARAMETER Version
+  Release tag to download (default: latest).
 
 .PARAMETER Prefix
   Installation directory (default: $env:LOCALAPPDATA\Ordinality\bin on Windows,
@@ -34,6 +44,8 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Bin = "",
+    [switch]$FromSource,
+    [string]$Version = "latest",
     [string]$Prefix = "",
     [switch]$AliasOnly,
     [switch]$Upgrade,
@@ -47,10 +59,13 @@ $ErrorActionPreference = 'Stop'
 
 function Show-Usage {
     @"
-Usage: pwsh scripts/install-ord.ps1 [-Bin PATH] [-Prefix DIR] [-AliasOnly] [-Upgrade] [-Help]
+Usage: pwsh scripts/install-ord.ps1 [-Bin PATH | -FromSource] [-Version TAG] [-Prefix DIR] [-AliasOnly] [-Upgrade] [-Help]
 
 Options:
-  -Bin PATH      Install this already-built ord binary instead of building.
+  -Bin PATH      Install this already-built ord binary instead of downloading.
+  -FromSource    Compile pqvcs-cli from the local repository instead of
+                 downloading a prebuilt GitHub Release archive.
+  -Version TAG   Release tag to download (default: latest).
   -Prefix DIR    Installation directory (default: %LOCALAPPDATA%\Ordinality\bin on Windows, ~/.local/bin on POSIX).
   -AliasOnly     Install only the explicit ``ordinality`` command, not ``ord``.
   -Upgrade       Replace existing files only when they positively identify as
@@ -59,7 +74,17 @@ Options:
 "@
 }
 
+$downloadStage = $null
+
+function Remove-DownloadStage {
+    if (-not [string]::IsNullOrWhiteSpace($script:downloadStage)) {
+        Remove-Item -LiteralPath $script:downloadStage -Recurse -Force -ErrorAction SilentlyContinue
+        $script:downloadStage = $null
+    }
+}
+
 function Exit-InstallFailure([string]$Message) {
+    Remove-DownloadStage
     [Console]::Error.WriteLine("install-ord: $Message")
     exit 1
 }
@@ -81,6 +106,14 @@ if ($ExtraArgs -and $ExtraArgs.Count -gt 0) {
 
 if ($PSBoundParameters.ContainsKey('Bin') -and [string]::IsNullOrWhiteSpace($Bin)) {
     Exit-UsageError '-Bin needs a path'
+}
+
+if ($FromSource -and -not [string]::IsNullOrWhiteSpace($Bin)) {
+    Exit-UsageError '-Bin and -FromSource cannot be used together'
+}
+
+if ($PSBoundParameters.ContainsKey('Version') -and [string]::IsNullOrWhiteSpace($Version)) {
+    Exit-UsageError '-Version needs a release tag'
 }
 
 if ($PSBoundParameters.ContainsKey('Prefix') -and [string]::IsNullOrWhiteSpace($Prefix)) {
@@ -173,8 +206,118 @@ if ([string]::IsNullOrWhiteSpace($Prefix)) {
     }
 }
 
+function Get-ReleaseTargetInfo {
+    $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+    if ($IsWindows) {
+        if ($arch -eq 'X64') {
+            return @{ Target = 'x86_64-pc-windows-msvc'; Ext = 'zip'; Exe = '.exe' }
+        }
+        Exit-InstallFailure "no prebuilt release for Windows/$arch; rerun with -FromSource or -Bin PATH"
+    } elseif ($IsMacOS) {
+        if ($arch -eq 'Arm64') {
+            return @{ Target = 'aarch64-apple-darwin'; Ext = 'tar.gz'; Exe = '' }
+        }
+        Exit-InstallFailure "no prebuilt release for macOS/$arch (only Apple Silicon arm64 is published); rerun with -FromSource or -Bin PATH"
+    } elseif ($IsLinux) {
+        if ($arch -eq 'X64') {
+            return @{ Target = 'x86_64-unknown-linux-gnu'; Ext = 'tar.gz'; Exe = '' }
+        }
+        Exit-InstallFailure "no prebuilt release for Linux/$arch; rerun with -FromSource or -Bin PATH"
+    }
+    Exit-InstallFailure "unsupported platform; rerun with -FromSource or -Bin PATH"
+}
+
+function Resolve-LatestReleaseTag([string]$Repo) {
+    try {
+        $resp = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'ordinality-install-ord' } -ErrorAction Stop
+        if ($resp -and -not [string]::IsNullOrWhiteSpace($resp.tag_name)) {
+            return $resp.tag_name
+        }
+    } catch {
+        Exit-InstallFailure "could not resolve latest GitHub Release for ${Repo}: $($_.Exception.Message); rerun with -FromSource or -Bin PATH"
+    }
+    Exit-InstallFailure "no published GitHub Release found for ${Repo}; rerun with -FromSource or -Bin PATH"
+}
+
+function Get-PrebuiltOrdBinary([string]$RequestedVersion) {
+    $info = Get-ReleaseTargetInfo
+    $repo = if (-not [string]::IsNullOrWhiteSpace($env:ORD_RELEASE_REPO)) { $env:ORD_RELEASE_REPO } else { 'Ordinality-Labs/ordinality' }
+
+    if (-not [string]::IsNullOrWhiteSpace($env:ORD_RELEASE_BASE_URL)) {
+        if ([string]::IsNullOrWhiteSpace($RequestedVersion) -or $RequestedVersion -eq 'latest') {
+            Exit-InstallFailure 'ORD_RELEASE_BASE_URL requires an explicit -Version TAG'
+        }
+        $tag = $RequestedVersion
+        $baseUrl = $env:ORD_RELEASE_BASE_URL.TrimEnd('/')
+    } else {
+        $tag = if ([string]::IsNullOrWhiteSpace($RequestedVersion) -or $RequestedVersion -eq 'latest') {
+            Resolve-LatestReleaseTag $repo
+        } else {
+            $RequestedVersion
+        }
+        $baseUrl = "https://github.com/$repo/releases/download/$tag"
+    }
+
+    $archiveName = "ord-$tag-$($info.Target).$($info.Ext)"
+    $stagePath = Join-Path ([IO.Path]::GetTempPath()) ("install-ord-{0}" -f ([Guid]::NewGuid().ToString('N')))
+    New-Item -ItemType Directory -Path $stagePath -Force | Out-Null
+    $script:downloadStage = $stagePath
+
+    $sumsPath = Join-Path $stagePath 'SHA256SUMS'
+    $archivePath = Join-Path $stagePath $archiveName
+
+    try {
+        Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS" -OutFile $sumsPath -ErrorAction Stop
+    } catch {
+        Exit-InstallFailure "failed to download SHA256SUMS from $baseUrl/SHA256SUMS"
+    }
+    try {
+        Invoke-WebRequest -Uri "$baseUrl/$archiveName" -OutFile $archivePath -ErrorAction Stop
+    } catch {
+        Exit-InstallFailure "failed to download $archiveName from $baseUrl/$archiveName"
+    }
+
+    $expectedSha = $null
+    foreach ($line in Get-Content -LiteralPath $sumsPath) {
+        if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+            if ($Matches[2] -ceq $archiveName) {
+                $expectedSha = $Matches[1].ToLowerInvariant()
+                break
+            }
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($expectedSha)) {
+        Exit-InstallFailure "SHA256SUMS does not contain a valid SHA-256 digest for $archiveName"
+    }
+
+    $actualSha = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualSha -cne $expectedSha) {
+        Exit-InstallFailure "SHA-256 checksum mismatch for ${archiveName}: expected $expectedSha, got $actualSha"
+    }
+
+    $extractDir = Join-Path $stagePath 'extract'
+    New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+    if ($info.Ext -eq 'zip') {
+        Expand-Archive -LiteralPath $archivePath -DestinationPath $extractDir -Force
+    } else {
+        & tar -xzf $archivePath -C $extractDir
+        if ($LASTEXITCODE -ne 0) {
+            Exit-InstallFailure "failed to extract $archiveName (tar exit code $LASTEXITCODE)"
+        }
+    }
+
+    $binPath = Join-Path $extractDir ("ord$($info.Exe)")
+    if (-not (Test-Path -LiteralPath $binPath -PathType Leaf)) {
+        Exit-InstallFailure "archive $archiveName did not contain ord$($info.Exe)"
+    }
+    if (-not $IsWindows) {
+        & chmod 755 $binPath
+    }
+    return $binPath
+}
+
 $sourceBin = $Bin
-if ([string]::IsNullOrWhiteSpace($sourceBin)) {
+if ($FromSource) {
     $hadBuildJobs = Test-Path Env:CARGO_BUILD_JOBS
     $originalBuildJobs = $env:CARGO_BUILD_JOBS
     Push-Location $repoRoot
@@ -206,6 +349,8 @@ if ([string]::IsNullOrWhiteSpace($sourceBin)) {
     } else {
         Exit-InstallFailure "built ord binary not found under $releaseDir"
     }
+} elseif ([string]::IsNullOrWhiteSpace($sourceBin)) {
+    $sourceBin = Get-PrebuiltOrdBinary $Version
 }
 
 $resolvedSource = Resolve-ExistingFile $sourceBin
@@ -344,4 +489,5 @@ if (-not $AliasOnly) {
 }
 Install-TargetBinary $aliasTarget
 
+Remove-DownloadStage
 Write-Output "install-ord: explicit Ordinality invocation: $aliasTarget"

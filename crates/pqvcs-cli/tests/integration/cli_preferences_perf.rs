@@ -1,5 +1,5 @@
-//! Regression tests ensuring `ord config path` and `ord config set` avoid
-//! redundant repository locks and preference reloads.
+//! Regression tests ensuring `ord config path`, `ord config set`, `ord log --ops`,
+//! and `ord log -r` avoid redundant repository locks and preference reloads.
 
 use std::fs;
 
@@ -160,4 +160,73 @@ fn local_merge_tool_set_reuses_local_prefs_and_falls_back_to_global() {
         "{}",
         stderr(&set_local_editor)
     );
+}
+
+#[test]
+fn log_ops_skips_preferences_and_log_revset_uses_preloaded_aliases() {
+    let ord = OrdHarness::new("log-prefs-lazy");
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+    fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
+    let save1 = ord.run(["save", "-m", "first commit"]);
+    assert_eq!(save1.status.code(), Some(0), "{}", stderr(&save1));
+    fs::write(ord.work().join("b.txt"), b"world\n").unwrap();
+    let save2 = ord.run(["save", "-m", "second commit"]);
+    assert_eq!(save2.status.code(), Some(0), "{}", stderr(&save2));
+
+    let set_alias = ord.run([
+        "config",
+        "set",
+        "--local",
+        "revset-alias.first",
+        "description(\"first commit\")",
+    ]);
+    assert_eq!(set_alias.status.code(), Some(0), "{}", stderr(&set_alias));
+
+    let by_alias_out = ord.run(["log", "--no-graph", "-r", "first"]);
+    assert_eq!(
+        by_alias_out.status.code(),
+        Some(0),
+        "{}",
+        stderr(&by_alias_out)
+    );
+    let by_alias: Vec<String> = stdout(&by_alias_out).lines().map(str::to_owned).collect();
+    assert_eq!(by_alias.len(), 1, "{by_alias:?}");
+    assert!(by_alias[0].contains("first commit"), "{by_alias:?}");
+
+    let all_with_alias_out = ord.run(["log", "--no-graph", "--all", "-r", "first"]);
+    assert_eq!(
+        all_with_alias_out.status.code(),
+        Some(0),
+        "{}",
+        stderr(&all_with_alias_out)
+    );
+    let all_with_alias: Vec<String> = stdout(&all_with_alias_out)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        all_with_alias.iter().any(|l| l.contains("first commit")),
+        "{all_with_alias:?}"
+    );
+
+    // Corrupt both local and global preferences files; `ord log -r @` fails when
+    // loading preferences, while `ord log --ops` skips preference I/O and succeeds.
+    fs::write(
+        ord.work().join(".ord").join("preferences"),
+        "invalid pref syntax\n",
+    )
+    .unwrap();
+    let global_dir = ord.dir().join("config-home");
+    fs::create_dir_all(&global_dir).unwrap();
+    fs::write(global_dir.join("preferences"), "invalid pref syntax\n").unwrap();
+
+    let rev_log_fail = ord.run(["log", "-r", "@"]);
+    assert!(!rev_log_fail.status.success());
+
+    let ops_res = ord.run(["log", "--ops"]);
+    assert_eq!(ops_res.status.code(), Some(0), "{}", stderr(&ops_res));
+    let ops_out: Vec<String> = stdout(&ops_res).lines().map(str::to_owned).collect();
+    assert!(ops_out.iter().any(|l| l.contains("save")), "{ops_out:?}");
+    assert!(ops_out.iter().any(|l| l.contains("init")), "{ops_out:?}");
 }

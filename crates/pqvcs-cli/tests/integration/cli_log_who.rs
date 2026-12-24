@@ -2219,47 +2219,58 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
 }
 
 #[test]
-fn log_ops_skips_preferences_and_log_revset_uses_preloaded_aliases() {
-    let ord = OrdHarness::new("log-prefs-lazy");
+fn log_patch_renders_unified_diffs_with_limits_stat_and_path_filters() {
+    let ord = OrdHarness::new("log-patch-e2e");
     ok(ord.run(["init", "--no-git"]));
-    std::fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
-    ok(ord.run(["save", "-m", "first commit"]));
-    std::fs::write(ord.work().join("b.txt"), b"world\n").unwrap();
-    ok(ord.run(["save", "-m", "second commit"]));
 
-    ok(ord.run([
-        "config",
-        "set",
-        "--local",
-        "revset-alias.first",
-        "description(\"first commit\")",
-    ]));
+    std::fs::write(ord.work().join("a.txt"), b"alpha1\n").unwrap();
+    std::fs::write(ord.work().join("b.txt"), b"beta1\n").unwrap();
+    ok(ord.run(["save", "-m", "r1 add files"]));
 
-    let by_alias = lines(&ok(ord.run(["log", "--no-graph", "-r", "first"])));
-    assert_eq!(by_alias.len(), 1, "{by_alias:?}");
-    assert!(by_alias[0].contains("first commit"), "{by_alias:?}");
+    std::fs::write(ord.work().join("a.txt"), b"alpha1\nalpha2\n").unwrap();
+    std::fs::write(ord.work().join("b.txt"), b"beta1\nbeta2\n").unwrap();
+    ok(ord.run(["save", "-m", "r2 update both"]));
 
-    let all_with_alias = lines(&ok(ord.run(["log", "--no-graph", "--all", "-r", "first"])));
+    let ord_dir_before = listing(&ord.work().join(".ord"));
+
+    // `ord log -p` renders unified diffs for listed revisions.
+    let full = text(&ok(ord.run([
+        "--color=never",
+        "log",
+        "--no-graph",
+        "-p",
+        "-n",
+        "2",
+        "-r",
+        "@-",
+    ])));
+    assert!(full.contains("r2 update both"), "{full}");
+    assert!(full.contains("diff --ord a/a.txt b/a.txt"), "{full}");
+    assert!(full.contains("+alpha2"), "{full}");
+    assert!(full.contains("diff --ord a/b.txt b/b.txt"), "{full}");
+    assert!(full.contains("+beta2"), "{full}");
+
+    // `ord log --patch --stat` renders both stat and patch, respecting path filter.
+    let filtered = text(&ok(ord.run([
+        "--color=never",
+        "log",
+        "--no-graph",
+        "--patch",
+        "--stat",
+        "-n",
+        "1",
+        "-r",
+        "@-",
+        "a.txt",
+    ])));
+    assert!(filtered.contains("a.txt | 1 +"), "{filtered}");
     assert!(
-        all_with_alias.iter().any(|l| l.contains("first commit")),
-        "{all_with_alias:?}"
+        filtered.contains("diff --ord a/a.txt b/a.txt"),
+        "{filtered}"
     );
+    assert!(filtered.contains("+alpha2"), "{filtered}");
+    assert!(!filtered.contains("diff --ord a/b.txt"), "{filtered}");
 
-    // Corrupt both local and global preferences files; `ord log -r @` fails when
-    // loading preferences, while `ord log --ops` skips preference I/O and succeeds.
-    std::fs::write(
-        ord.work().join(".ord").join("preferences"),
-        "invalid pref syntax\n",
-    )
-    .unwrap();
-    let global_dir = ord.dir().join("config-home");
-    std::fs::create_dir_all(&global_dir).unwrap();
-    std::fs::write(global_dir.join("preferences"), "invalid pref syntax\n").unwrap();
-
-    let rev_log_fail = ord.run(["log", "-r", "@"]);
-    assert!(!rev_log_fail.status.success());
-
-    let ops_out = lines(&ok(ord.run(["log", "--ops"])));
-    assert!(ops_out.iter().any(|l| l.contains("save")), "{ops_out:?}");
-    assert!(ops_out.iter().any(|l| l.contains("init")), "{ops_out:?}");
+    // Read-only guarantee.
+    assert_eq!(listing(&ord.work().join(".ord")), ord_dir_before);
 }

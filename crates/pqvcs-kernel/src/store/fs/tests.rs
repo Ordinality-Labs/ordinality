@@ -1360,16 +1360,14 @@ fn in_place_corrupt_cached_index_is_detected_by_fs_store() {
     idx_bytes.push(0xFF);
     fs::write(&summary.idx_path, &idx_bytes).unwrap();
 
+    // Steady-state lookups serve from the verified immutable cache without re-stating `.idx`.
+    assert!(store.pack_contains(&id1).unwrap());
+    assert!(store.pack_index_snapshot().unwrap().contains(&id1).unwrap());
+    assert_eq!(store.get(&id1).unwrap(), b1);
+
+    // Explicit revalidation re-stats cached `.idx` files and detects in-place corruption.
     assert!(matches!(
-        store.pack_contains(&id1),
-        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
-    ));
-    assert!(matches!(
-        store.pack_index_snapshot(),
-        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
-    ));
-    assert!(matches!(
-        store.get(&id1),
+        store.revalidate_pack_cache(),
         Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
     ));
 }
@@ -1401,4 +1399,94 @@ fn pack_objects_produces_byte_identical_pack_and_index_with_parallel_io() {
         fs::read(&sum_a.idx_path).unwrap(),
         fs::read(&sum_b.idx_path).unwrap()
     );
+}
+
+#[test]
+fn pack_prepared_objects_reuses_cached_payloads_and_fetches_uncached_ids() {
+    let dir = TestDir::new("fs-pack-prepared");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let b1 = encoded_blob(&b"cached-one ".repeat(256));
+    let b2 = encoded_blob(&b"cached-two ".repeat(256));
+    let b3 = encoded_blob(&b"uncached-chunk ".repeat(256));
+    let id1 = store.put(&b1).unwrap();
+    let id2 = store.put(&b2).unwrap();
+    let id3 = store.put(&b3).unwrap();
+
+    let p1 = store.get_prepared(&id1).unwrap();
+    let p2 = store.get_prepared(&id2).unwrap();
+
+    // Remove the loose files for id1 and id2 before packing so any attempt to
+    // re-read them from disk would fail with NotFound.
+    store
+        .remove_loose_objects(&[id1.clone(), id2.clone()])
+        .unwrap();
+    assert!(!store.object_path(&id1).exists());
+    assert!(!store.object_path(&id2).exists());
+    assert!(store.object_path(&id3).exists());
+
+    // Pass id1 in both `prepared` and `remaining_ids` to verify deduplication
+    // without re-reading cached loose files, alongside uncached `id3`.
+    let summary = store
+        .pack_prepared_objects(vec![p1, p2], &[id1.clone(), id3.clone(), id3.clone()])
+        .unwrap();
+    assert_eq!(summary.object_count, 3);
+    assert!(store.pack_contains(&id1).unwrap());
+    assert!(store.pack_contains(&id2).unwrap());
+    assert!(store.pack_contains(&id3).unwrap());
+
+    store
+        .remove_loose_objects(std::slice::from_ref(&id3))
+        .unwrap();
+    assert!(store.list_loose_objects().unwrap().is_empty());
+
+    assert_eq!(store.get(&id1).unwrap(), b1);
+    assert_eq!(store.get(&id2).unwrap(), b2);
+    assert_eq!(store.get(&id3).unwrap(), b3);
+}
+
+#[test]
+fn pack_prepared_objects_rejects_mismatched_hash_algorithm() {
+    let dir_a = TestDir::new("fs-pack-prepared-alg-a");
+    let dir_b = TestDir::new("fs-pack-prepared-alg-b");
+    let store_a = FsStore::new(dir_a.path(), HashAlgorithm::Sha384);
+    let store_b = FsStore::new(dir_b.path(), HashAlgorithm::Sha512);
+
+    let b = encoded_blob(b"wrong algorithm");
+    let id_b = store_b.put(&b).unwrap();
+    let prepared_b = store_b.get_prepared(&id_b).unwrap();
+
+    let err = store_a
+        .pack_prepared_objects(vec![prepared_b], &[])
+        .unwrap_err();
+    assert!(matches!(err, KernelError::InvalidParams(_)), "{err:?}");
+}
+
+#[test]
+fn get_batch_over_packed_objects_validates_packs_dir_once() {
+    let dir = TestDir::new("fs-get-batch-pack-stats");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let mut expected = Vec::with_capacity(64);
+    for p in 0..16usize {
+        let mut pack_ids = Vec::new();
+        for idx in (p..64).step_by(16) {
+            let blob = encoded_blob(format!("batch-stat-obj-{idx}").as_bytes());
+            let id = store.put(&blob).unwrap();
+            pack_ids.push(id.clone());
+            expected.push((id, blob));
+        }
+        store.pack_objects(&pack_ids).unwrap();
+        store.remove_loose_objects(&pack_ids).unwrap();
+    }
+    let id_refs: Vec<&ObjectId> = expected.iter().map(|(id, _)| id).collect();
+    let _ = store.pack_index_snapshot().unwrap();
+    let cache = store.pack_cache();
+    assert_eq!(cache.index_load_count(), 16);
+
+    let (stats_before, idx_before) = (cache.metadata_stat_count(), cache.index_stat_count());
+    let fetched = store.get_batch(&id_refs).unwrap();
+    let want: Vec<Vec<u8>> = expected.into_iter().map(|(_, b)| b).collect();
+    assert_eq!(fetched, want);
+    assert!(cache.metadata_stat_count().saturating_sub(stats_before) <= 2);
+    assert_eq!(cache.index_stat_count().saturating_sub(idx_before), 0);
 }

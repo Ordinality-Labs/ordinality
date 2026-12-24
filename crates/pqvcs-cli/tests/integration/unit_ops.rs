@@ -38,7 +38,7 @@ mod git_tests {
         record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_IMPORT,
             &imported_view,
             std::slice::from_ref(&sync),
@@ -63,7 +63,7 @@ mod git_tests {
         record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_IMPORT,
             &imported_view,
             std::slice::from_ref(&sync),
@@ -93,7 +93,7 @@ mod git_tests {
         let error = record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_EXPORT,
             &changed,
             &[sync],
@@ -125,7 +125,7 @@ mod git_tests {
         let imported = record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_IMPORT,
             &imported_view,
             std::slice::from_ref(&sync),
@@ -173,7 +173,7 @@ mod git_tests {
         let imported = record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_IMPORT,
             &imported_view,
             &[sync],
@@ -187,7 +187,7 @@ mod git_tests {
         let exported = record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_EXPORT,
             &imported_view,
             &[sync],
@@ -200,7 +200,7 @@ mod git_tests {
         record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_IMPORT,
             &imported_view,
             &[sync],
@@ -221,7 +221,7 @@ mod git_tests {
         record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_EXPORT,
             &post_undo_view,
             &[post_sync],
