@@ -143,6 +143,27 @@ fn run_git(cwd: &Path, args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+fn run_proof_verify(
+    ord: &Path,
+    cwd: &Path,
+    proof: &Path,
+    object_root: Option<&Path>,
+    signers: &Path,
+    label: &str,
+) -> Result<std::process::Output, String> {
+    let mut cmd = Command::new(ord);
+    cmd.args(["proof", "verify"]).arg(proof);
+    if let Some(root) = object_root {
+        cmd.arg("--object-root").arg(root);
+    }
+    cmd.arg("--trust-anchors")
+        .arg(signers)
+        .args(["--evaluation-time", &EXPORT_CUTOFF_MS.to_string(), "--json"])
+        .current_dir(cwd)
+        .output()
+        .map_err(|err| format!("ERR_M8_ADAPTER_CASE: {label}: {err}"))
+}
+
 struct LiveExportBundles {
     _temp: TempExportDir,
     ord: PathBuf,
@@ -299,22 +320,14 @@ fn build_live_export_bundles(request: &Value, case_id: &str) -> Result<LiveExpor
     fs::create_dir_all(&disconnected)
         .map_err(|err| format!("ERR_M8_ADAPTER_CASE: create disconnected dir: {err}"))?;
     let signers_dir = work.join(".ord").join("signers");
-    let signers_arg = signers_dir.to_string_lossy().into_owned();
-    let eval_time_arg = EXPORT_CUTOFF_MS.to_string();
-    let self_verify = Command::new(&ord)
-        .args([
-            "proof",
-            "verify",
-            &proof_arg,
-            "--trust-anchors",
-            &signers_arg,
-            "--evaluation-time",
-            &eval_time_arg,
-            "--json",
-        ])
-        .current_dir(&disconnected)
-        .output()
-        .map_err(|err| format!("ERR_M8_ADAPTER_CASE: spawn ord proof verify: {err}"))?;
+    let self_verify = run_proof_verify(
+        &ord,
+        &disconnected,
+        &proof_path,
+        None,
+        &signers_dir,
+        "spawn ord proof verify",
+    )?;
     if !self_verify.status.success() {
         return error(
             "ERR_M8_ADAPTER_CASE",
@@ -328,26 +341,14 @@ fn build_live_export_bundles(request: &Value, case_id: &str) -> Result<LiveExpor
     let self_contained_verify_stdout = String::from_utf8_lossy(&self_verify.stdout).into_owned();
 
     // Run real `ord proof verify` with `--object-root`.
-    let obj_proof_arg = obj_proof_path.to_string_lossy().into_owned();
-    let obj_root_arg = objects_out.to_string_lossy().into_owned();
-    let obj_verify = Command::new(&ord)
-        .args([
-            "proof",
-            "verify",
-            &obj_proof_arg,
-            "--object-root",
-            &obj_root_arg,
-            "--trust-anchors",
-            &signers_arg,
-            "--evaluation-time",
-            &eval_time_arg,
-            "--json",
-        ])
-        .current_dir(&disconnected)
-        .output()
-        .map_err(|err| {
-            format!("ERR_M8_ADAPTER_CASE: spawn ord proof verify --object-root: {err}")
-        })?;
+    let obj_verify = run_proof_verify(
+        &ord,
+        &disconnected,
+        &obj_proof_path,
+        Some(&objects_out),
+        &signers_dir,
+        "spawn ord proof verify --object-root",
+    )?;
     if !obj_verify.status.success() {
         return error(
             "ERR_M8_ADAPTER_CASE",
@@ -640,23 +641,14 @@ fn execute_exit_003(
     }
     fs::write(&tampered_path, &tampered_bytes)
         .map_err(|err| format!("ERR_M8_ADAPTER_CASE: write tampered proof: {err}"))?;
-    let tampered_arg = tampered_path.to_string_lossy().into_owned();
-    let signers_arg = bundles.signers_dir.to_string_lossy().into_owned();
-    let eval_time_arg = EXPORT_CUTOFF_MS.to_string();
-    let tampered_verify = Command::new(&bundles.ord)
-        .args([
-            "proof",
-            "verify",
-            &tampered_arg,
-            "--trust-anchors",
-            &signers_arg,
-            "--evaluation-time",
-            &eval_time_arg,
-            "--json",
-        ])
-        .current_dir(bundles._temp.path())
-        .output()
-        .map_err(|err| format!("ERR_M8_ADAPTER_CASE: spawn tampered ord proof verify: {err}"))?;
+    let tampered_verify = run_proof_verify(
+        &bundles.ord,
+        bundles._temp.path(),
+        &tampered_path,
+        None,
+        &bundles.signers_dir,
+        "spawn tampered ord proof verify",
+    )?;
     if tampered_verify.status.success() {
         return error(
             "ERR_M8_ADAPTER_CASE",
@@ -774,23 +766,14 @@ fn execute_exit_004(
     }
 
     // Re-run real `ord proof verify` on the earlier downloaded copy after purge.
-    let proof_arg = bundles.proof_path.to_string_lossy().into_owned();
-    let signers_arg = bundles.signers_dir.to_string_lossy().into_owned();
-    let eval_time_arg = EXPORT_CUTOFF_MS.to_string();
-    let post_purge_verify = Command::new(&bundles.ord)
-        .args([
-            "proof",
-            "verify",
-            &proof_arg,
-            "--trust-anchors",
-            &signers_arg,
-            "--evaluation-time",
-            &eval_time_arg,
-            "--json",
-        ])
-        .current_dir(bundles._temp.path())
-        .output()
-        .map_err(|err| format!("ERR_M8_ADAPTER_CASE: post-purge ord proof verify: {err}"))?;
+    let post_purge_verify = run_proof_verify(
+        &bundles.ord,
+        bundles._temp.path(),
+        &bundles.proof_path,
+        None,
+        &bundles.signers_dir,
+        "post-purge ord proof verify",
+    )?;
     if !post_purge_verify.status.success() {
         return error(
             "ERR_M8_ADAPTER_CASE",
@@ -806,21 +789,14 @@ fn execute_exit_004(
     }
     fs::write(&rewritten_path, &rewritten)
         .map_err(|err| format!("ERR_M8_ADAPTER_CASE: write rewritten download: {err}"))?;
-    let rewritten_arg = rewritten_path.to_string_lossy().into_owned();
-    let rewritten_verify = Command::new(&bundles.ord)
-        .args([
-            "proof",
-            "verify",
-            &rewritten_arg,
-            "--trust-anchors",
-            &signers_arg,
-            "--evaluation-time",
-            &eval_time_arg,
-            "--json",
-        ])
-        .current_dir(bundles._temp.path())
-        .output()
-        .map_err(|err| format!("ERR_M8_ADAPTER_CASE: rewritten ord proof verify: {err}"))?;
+    let rewritten_verify = run_proof_verify(
+        &bundles.ord,
+        bundles._temp.path(),
+        &rewritten_path,
+        None,
+        &bundles.signers_dir,
+        "rewritten ord proof verify",
+    )?;
     if rewritten_verify.status.success() {
         return error(
             "ERR_M8_ADAPTER_CASE",

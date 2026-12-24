@@ -1730,6 +1730,7 @@ def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary
     export.mkdir()
     shutil.copy2(protected, export / "change.ocp")
     shutil.copy2(trust_anchors, export / "trust-anchors.bin")
+    shutil.copytree(work / ".ord" / "signers", export / "signers")
     if not self_contained:
         object_target = export / "objects"
         object_target.mkdir()
