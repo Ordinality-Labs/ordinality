@@ -959,6 +959,7 @@ fn lazy_signer_validates_eagerly_and_defers_key_creation_until_resolve() {
     assert_eq!(first_id, second_id);
 }
 
+mod credentials_tests;
 mod verified_store_tests;
 
 #[test]

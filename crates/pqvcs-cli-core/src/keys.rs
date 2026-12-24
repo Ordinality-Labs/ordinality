@@ -24,7 +24,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::atomic_rename::{atomic_publish_file, rename_with_retry, AtomicPublishOptions};
 use pqvcs_kernel::crypto::{
@@ -35,13 +35,20 @@ use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::identity::verify_delegation;
 use pqvcs_kernel::record::{DelegationRecord, PublicKeyFile, SignedRecord, StoredRecord};
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::file::{DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR};
 use pqvcs_keystore::{device_entry_name, Created, KeyStore, KeyStoreError};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::display::escape;
-#[cfg(not(windows))]
-use crate::display::shell_quote;
+mod boundary;
+
+pub use boundary::{ensure_key_store_outside_repo, VerifiedKeyStore};
+#[cfg(test)]
+use boundary::{
+    ensure_key_store_outside_repo_in, ensure_key_store_outside_repo_with, env_setting_hint,
+    env_setting_placeholder, escape_path, key_store_in_wc_error,
+};
+#[cfg(any(test, debug_assertions))]
+pub use boundary::{key_store_check_count, reset_key_store_check_count};
+
 use crate::error::CliError;
 use crate::helpers::read_bounded;
 use crate::repo::{flush_dir, Repo};
@@ -106,58 +113,75 @@ impl SignerProvider for Signer {
     }
 }
 
-/// Proof that a [`KeyStore`] resolves outside a specific repository root.
+/// Explicit agent-credential override for in-process command execution.
 ///
-/// Can only be constructed inside `keys` after [`ensure_key_store_outside_repo`]
-/// confirms the boundary invariant, and binds its proof to the validated
-/// repository root so a token from one repository cannot bypass checks for
-/// another.
-#[derive(Debug, Clone)]
-pub struct VerifiedKeyStore<'a> {
-    store: &'a KeyStore,
-    repo_root: PathBuf,
+/// Secret key text is stored in a [`Zeroizing`] buffer and redacted in
+/// [`fmt::Debug`] output (Requirement 7.9).
+#[derive(Clone, PartialEq, Eq)]
+pub enum AgentCredentials {
+    /// Explicitly sign as the device key, ignoring process-global
+    /// [`AGENT_RUN_VAR`] and [`AGENT_KEY_VAR`] environment variables.
+    DeviceOnly,
+    /// Explicitly sign as an agent with the supplied [`AGENT_RUN_VAR`] and
+    /// [`AGENT_KEY_VAR`] values.
+    Agent {
+        /// The `ORD_AGENT_RUN` value (32-digit hex `Run_ID`).
+        run: String,
+        /// The `ORD_AGENT_KEY` value (`Secret_Key_Text`), zeroized on drop and
+        /// never printed in [`fmt::Debug`] output.
+        key: Zeroizing<String>,
+    },
 }
 
-impl<'a> VerifiedKeyStore<'a> {
-    /// Verifies that `store` resolves outside `repo_root` and returns a
-    /// proof token bound to `repo_root`.
-    pub fn verify(repo_root: &Path, store: &'a KeyStore) -> Result<Self, CliError> {
-        ensure_key_store_outside_repo(repo_root, store)
-    }
-
-    /// The underlying verified [`KeyStore`].
-    pub fn store(&self) -> &'a KeyStore {
-        self.store
-    }
-
-    /// The repository root path this proof token was validated against.
-    pub fn repo_root(&self) -> &Path {
-        &self.repo_root
-    }
-
-    /// Returns `true` when this proof covers the exact `(repo_root, store)` pair.
-    pub fn matches(&self, repo_root: &Path, store: &KeyStore) -> bool {
-        self.repo_root == repo_root && self.store.dir() == store.dir()
-    }
-
-    /// Confirms this proof covers `repo_root`, performing zero filesystem
-    /// syscalls when `repo_root` matches the validated root and re-verifying
-    /// otherwise.
-    pub fn ensure_for_repo(&self, repo_root: &Path) -> Result<(), CliError> {
-        if self.repo_root == repo_root {
-            return Ok(());
+impl AgentCredentials {
+    /// Creates explicit agent credentials from a `Run_ID` hex string and a
+    /// zeroizing `Secret_Key_Text` buffer.
+    pub fn new(run: impl Into<String>, key: Zeroizing<String>) -> Self {
+        Self::Agent {
+            run: run.into(),
+            key,
         }
-        ensure_key_store_outside_repo(repo_root, self.store)?;
-        Ok(())
     }
 
-    /// Returns a [`VerifiedKeyStore`] bound to `repo_root`, reusing `self`
-    /// without filesystem syscalls when `repo_root` already matches.
-    fn for_repo(self, repo_root: &Path) -> Result<Self, CliError> {
-        if self.repo_root == repo_root {
-            return Ok(self);
+    /// Creates explicit agent credentials from string slices, immediately
+    /// storing `key` in a [`Zeroizing`] buffer.
+    pub fn from_str_pair(run: impl Into<String>, key: &str) -> Self {
+        Self::new(run, Zeroizing::new(key.to_owned()))
+    }
+
+    /// Explicitly selects the device signer and ignores process-global
+    /// `ORD_AGENT_*` environment variables.
+    pub const fn device_only() -> Self {
+        Self::DeviceOnly
+    }
+
+    /// Returns the explicit `Run_ID` string when configured for an agent run.
+    pub fn run(&self) -> Option<&str> {
+        match self {
+            Self::DeviceOnly => None,
+            Self::Agent { run, .. } => Some(run.as_str()),
         }
-        ensure_key_store_outside_repo(repo_root, self.store)
+    }
+
+    /// Returns whether these explicit credentials represent an active agent run.
+    pub fn has_agent_credentials(&self) -> bool {
+        match self {
+            Self::DeviceOnly => false,
+            Self::Agent { run, key } => !run.is_empty() || !key.is_empty(),
+        }
+    }
+}
+
+impl fmt::Debug for AgentCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DeviceOnly => f.write_str("AgentCredentials::DeviceOnly"),
+            Self::Agent { run, key: _ } => f
+                .debug_struct("AgentCredentials::Agent")
+                .field("run", run)
+                .field("key", &"<redacted>")
+                .finish(),
+        }
     }
 }
 
@@ -195,7 +219,20 @@ impl<'a> LazySigner<'a> {
     /// and valid UTF-8 if set. Does not read or create the device key file or
     /// expand any cryptographic key pair until [`Self::resolve`] is called.
     pub fn new(repo: &'a Repo, store: &'a KeyStore, now: u64) -> Result<Self, CliError> {
-        Self::from_env(repo, store, now, crate::env::var_os)
+        Self::with_credentials(repo, store, now, None)
+    }
+
+    /// Like [`Self::new`], using explicit `credentials` when provided and
+    /// falling back to process-global [`AGENT_RUN_VAR`] and [`AGENT_KEY_VAR`]
+    /// when `credentials` is `None`.
+    pub fn with_credentials(
+        repo: &'a Repo,
+        store: &'a KeyStore,
+        now: u64,
+        credentials: Option<&AgentCredentials>,
+    ) -> Result<Self, CliError> {
+        let verified = ensure_key_store_outside_repo(repo.root(), store)?;
+        Self::from_verified_with_credentials(repo, verified, now, credentials)
     }
 
     /// Creates a lazy signer handle from an already-verified key store token,
@@ -206,10 +243,62 @@ impl<'a> LazySigner<'a> {
         store: VerifiedKeyStore<'a>,
         now: u64,
     ) -> Result<Self, CliError> {
-        Self::from_verified_env(repo, store, now, crate::env::var_os)
+        Self::from_verified_with_credentials(repo, store, now, None)
+    }
+
+    /// Like [`Self::from_verified`], using explicit `credentials` when provided
+    /// and falling back to process-global [`AGENT_RUN_VAR`] and
+    /// [`AGENT_KEY_VAR`] when `credentials` is `None`.
+    pub fn from_verified_with_credentials(
+        repo: &'a Repo,
+        store: VerifiedKeyStore<'a>,
+        now: u64,
+        credentials: Option<&AgentCredentials>,
+    ) -> Result<Self, CliError> {
+        match credentials {
+            None => Self::from_verified_env(repo, store, now, crate::env::var_os),
+            Some(AgentCredentials::DeviceOnly) => {
+                let store = store.for_repo(repo.root())?;
+                Ok(Self {
+                    repo,
+                    store,
+                    now,
+                    mode: LazySignerMode::Device,
+                    resolved: OnceCell::new(),
+                })
+            }
+            Some(AgentCredentials::Agent { run, key }) => {
+                let store = store.for_repo(repo.root())?;
+                let mode = match (run.is_empty(), key.is_empty()) {
+                    (true, true) => LazySignerMode::Device,
+                    (false, false) => LazySignerMode::Agent {
+                        run: OsString::from(run),
+                        key_text: RefCell::new(Some(key.clone())),
+                    },
+                    (false, true) => {
+                        return Err(CliError::AgentEnv(
+                            "ORD_AGENT_RUN is set but ORD_AGENT_KEY is not",
+                        ));
+                    }
+                    (true, false) => {
+                        return Err(CliError::AgentEnv(
+                            "ORD_AGENT_KEY is set but ORD_AGENT_RUN is not",
+                        ));
+                    }
+                };
+                Ok(Self {
+                    repo,
+                    store,
+                    now,
+                    mode,
+                    resolved: OnceCell::new(),
+                })
+            }
+        }
     }
 
     /// Like [`Self::new`], reading variables through `env`.
+    #[cfg(test)]
     fn from_env(
         repo: &'a Repo,
         store: &'a KeyStore,
@@ -305,7 +394,42 @@ impl SignerProvider for LazySigner<'_> {
 /// [`AGENT_KEY_VAR`] are both set, else the Device_Key from `store`, created
 /// if missing. `now` is the current time in milliseconds since the Unix epoch.
 pub fn current_signer(repo: &Repo, store: &KeyStore, now: u64) -> Result<Signer, CliError> {
-    signer_from(repo, store, now, crate::env::var_os, &mut io::stderr())
+    signer_with_credentials(repo, store, now, None)
+}
+
+/// Resolves the signer using explicit `credentials` when provided, falling back
+/// to process-global [`AGENT_RUN_VAR`] and [`AGENT_KEY_VAR`] when `credentials`
+/// is `None`.
+pub fn signer_with_credentials(
+    repo: &Repo,
+    store: &KeyStore,
+    now: u64,
+    credentials: Option<&AgentCredentials>,
+) -> Result<Signer, CliError> {
+    signer_with_credentials_and_notice(repo, store, now, credentials, &mut io::stderr())
+}
+
+fn signer_with_credentials_and_notice(
+    repo: &Repo,
+    store: &KeyStore,
+    now: u64,
+    credentials: Option<&AgentCredentials>,
+    notice: &mut dyn Write,
+) -> Result<Signer, CliError> {
+    match credentials {
+        None => signer_from(repo, store, now, crate::env::var_os, notice),
+        Some(AgentCredentials::DeviceOnly) => device_signer(repo, store, notice),
+        Some(AgentCredentials::Agent { run, key }) => match (run.is_empty(), key.is_empty()) {
+            (true, true) => device_signer(repo, store, notice),
+            (false, false) => agent_signer(repo, now, &OsString::from(run), key.clone()),
+            (false, true) => Err(CliError::AgentEnv(
+                "ORD_AGENT_RUN is set but ORD_AGENT_KEY is not",
+            )),
+            (true, false) => Err(CliError::AgentEnv(
+                "ORD_AGENT_KEY is set but ORD_AGENT_RUN is not",
+            )),
+        },
+    }
 }
 
 /// [`current_signer`], reading variables through `env` and writing the
@@ -668,303 +792,6 @@ fn corrupt_signer(path: &Path) -> CliError {
             "corrupt signer file: it doesn't hold this signer's public key",
         ),
     )
-}
-
-#[cfg(any(test, debug_assertions))]
-std::thread_local! {
-    static KEY_STORE_CHECK_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(any(test, debug_assertions))]
-fn note_key_store_check() {
-    KEY_STORE_CHECK_COUNT.with(|c| c.set(c.get().saturating_add(1)));
-}
-
-/// Resets the test-only `ensure_key_store_outside_repo` invocation counter on
-/// the current thread.
-#[cfg(any(test, debug_assertions))]
-pub fn reset_key_store_check_count() {
-    KEY_STORE_CHECK_COUNT.with(|c| c.set(0));
-}
-
-/// Returns the number of `ensure_key_store_outside_repo` invocations recorded
-/// on the current thread since the last reset.
-#[cfg(any(test, debug_assertions))]
-pub fn key_store_check_count() -> usize {
-    KEY_STORE_CHECK_COUNT.with(std::cell::Cell::get)
-}
-
-/// Lazily fetches and caches the current working directory only when a
-/// relative path needs to be resolved.
-struct LazyCwd<F> {
-    cached: Option<PathBuf>,
-    fetch: F,
-}
-
-impl<F> LazyCwd<F>
-where
-    F: FnMut() -> Result<PathBuf, CliError>,
-{
-    fn new(fetch: F) -> Self {
-        Self {
-            cached: None,
-            fetch,
-        }
-    }
-
-    fn get(&mut self) -> Result<&Path, CliError> {
-        if self.cached.is_none() {
-            self.cached = Some((self.fetch)()?);
-        }
-        self.cached.as_deref().ok_or_else(|| CliError::Io {
-            path: PathBuf::from("<current directory>"),
-            source: io::Error::other("current directory unavailable"),
-        })
-    }
-}
-
-/// Refuses to use `store` if it resolves inside `repo_root`, returning a
-/// [`VerifiedKeyStore`] proof bound to `repo_root` on success.
-///
-/// The error carries display-escaped paths and a full copyable
-/// `PQVCS_KEY_DIR` setting pointing to a safe platform default outside the
-/// repository (or a placeholder when no platform default lies outside it).
-pub fn ensure_key_store_outside_repo<'a>(
-    repo_root: &Path,
-    store: &'a KeyStore,
-) -> Result<VerifiedKeyStore<'a>, CliError> {
-    #[cfg(any(test, debug_assertions))]
-    note_key_store_check();
-    ensure_key_store_outside_repo_with(
-        repo_root,
-        store,
-        || {
-            std::env::current_dir().map_err(|source| CliError::Io {
-                path: PathBuf::from("<current directory>"),
-                source,
-            })
-        },
-        crate::env::var_os,
-    )
-}
-
-#[cfg(test)]
-fn ensure_key_store_outside_repo_in<'a>(
-    repo_root: &Path,
-    cwd: &Path,
-    store: &'a KeyStore,
-    env: impl Fn(&str) -> Option<OsString>,
-) -> Result<VerifiedKeyStore<'a>, CliError> {
-    ensure_key_store_outside_repo_with(repo_root, store, || Ok(cwd.to_path_buf()), env)
-}
-
-fn ensure_key_store_outside_repo_with<'a>(
-    repo_root: &Path,
-    store: &'a KeyStore,
-    fetch_cwd: impl FnMut() -> Result<PathBuf, CliError>,
-    env: impl Fn(&str) -> Option<OsString>,
-) -> Result<VerifiedKeyStore<'a>, CliError> {
-    let mut cwd = LazyCwd::new(fetch_cwd);
-    let resolved_root = resolve_path(repo_root, &mut cwd)?;
-    let resolved_store = resolve_path(store.dir(), &mut cwd)?;
-    if !path_starts_with(&resolved_store, &resolved_root) {
-        return Ok(VerifiedKeyStore {
-            store,
-            repo_root: repo_root.to_path_buf(),
-        });
-    }
-    let safe_default = safe_default_outside(&resolved_root, &mut cwd, &env)?;
-    Err(key_store_in_wc_error(
-        store.dir(),
-        repo_root,
-        safe_default.as_deref(),
-    ))
-}
-
-/// Platform default key-store candidates (ignoring `PQVCS_KEY_DIR`), returning
-/// the first one that resolves outside `resolved_root`.
-fn safe_default_outside<F>(
-    resolved_root: &Path,
-    cwd: &mut LazyCwd<F>,
-    env: &impl Fn(&str) -> Option<OsString>,
-) -> Result<Option<PathBuf>, CliError>
-where
-    F: FnMut() -> Result<PathBuf, CliError>,
-{
-    let non_empty = |name: &str| env(name).filter(|v| !v.is_empty());
-    let mut candidates = Vec::new();
-    #[cfg(windows)]
-    if let Some(base) = non_empty("LOCALAPPDATA") {
-        candidates.push(PathBuf::from(base).join(DEVICE_KEY_DIR_NAME));
-    }
-    #[cfg(not(windows))]
-    {
-        if let Some(base) = non_empty("XDG_DATA_HOME") {
-            candidates.push(PathBuf::from(base).join(DEVICE_KEY_DIR_NAME));
-        }
-        if let Some(home) = non_empty("HOME") {
-            candidates.push(
-                PathBuf::from(home)
-                    .join(".local")
-                    .join("share")
-                    .join(DEVICE_KEY_DIR_NAME),
-            );
-        }
-    }
-
-    for candidate in candidates {
-        let resolved = resolve_path(&candidate, cwd)?;
-        if !path_starts_with(&resolved, resolved_root) {
-            return Ok(Some(candidate));
-        }
-    }
-    Ok(None)
-}
-
-fn escape_path(path: &Path) -> String {
-    escape(path.as_os_str().as_encoded_bytes())
-}
-
-fn key_store_in_wc_error(
-    key_dir: &Path,
-    repo_root: &Path,
-    safe_default: Option<&Path>,
-) -> CliError {
-    let guidance = match safe_default.and_then(env_setting_hint) {
-        Some(hint) => format!("move any existing key files outside the repository and set {hint}"),
-        None => format!(
-            "set {DEVICE_KEY_DIR_VAR} to a private directory outside the repository (for example: {})",
-            env_setting_placeholder()
-        ),
-    };
-    CliError::KeyStoreInWorkingCopy {
-        key_dir: escape_path(key_dir),
-        repo_root: escape_path(repo_root),
-        guidance,
-    }
-}
-
-fn env_setting_hint(dir: &Path) -> Option<String> {
-    let text = dir.to_str()?;
-    if text.chars().any(char::is_control) {
-        return None;
-    }
-    #[cfg(windows)]
-    {
-        Some(format!(
-            "$env:{DEVICE_KEY_DIR_VAR} = '{}'",
-            ps_single_quote(text)
-        ))
-    }
-    #[cfg(not(windows))]
-    {
-        Some(format!("export {DEVICE_KEY_DIR_VAR}={}", shell_quote(text)))
-    }
-}
-
-#[cfg(windows)]
-fn ps_single_quote(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
-            out.push(ch);
-            out.push(ch);
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn env_setting_placeholder() -> &'static str {
-    #[cfg(windows)]
-    {
-        "$env:PQVCS_KEY_DIR = 'C:\\path\\outside\\repo'"
-    }
-    #[cfg(not(windows))]
-    {
-        "export PQVCS_KEY_DIR=/path/outside/repo"
-    }
-}
-
-/// Resolves `path` (relative to `cwd` if not absolute) by canonicalizing its
-/// deepest existing ancestor and replaying any non-existent trailing components.
-fn resolve_path<F>(path: &Path, cwd: &mut LazyCwd<F>) -> Result<PathBuf, CliError>
-where
-    F: FnMut() -> Result<PathBuf, CliError>,
-{
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        cwd.get()?.join(path)
-    };
-    let mut comps = abs.components();
-    let mut tail = Vec::new();
-    let mut resolved = loop {
-        let cur = comps.as_path();
-        match fs::canonicalize(cur) {
-            Ok(canon) => break canon,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                let Some(comp) = comps.next_back() else {
-                    return Ok(normalize_lexical(&abs));
-                };
-                tail.push(comp);
-            }
-            Err(source) => return Err(CliError::io(cur, source)),
-        }
-    };
-    for comp in tail.into_iter().rev() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::Normal(part) => resolved.push(part),
-            Component::RootDir | Component::Prefix(_) => {}
-        }
-    }
-    Ok(resolved)
-}
-
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
-fn path_starts_with(candidate: &Path, root: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        let mut c_iter = candidate.components();
-        for r_comp in root.components() {
-            let Some(c_comp) = c_iter.next() else {
-                return false;
-            };
-            if c_comp.as_os_str().to_string_lossy().to_lowercase()
-                != r_comp.as_os_str().to_string_lossy().to_lowercase()
-            {
-                return false;
-            }
-        }
-        true
-    }
-    #[cfg(not(windows))]
-    {
-        candidate.starts_with(root)
-    }
 }
 
 /// Signature-dependent tests: they generate, load and verify keys, so they

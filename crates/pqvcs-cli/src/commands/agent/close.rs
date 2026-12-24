@@ -10,6 +10,7 @@ use pqvcs_cli_core::keys::{existing_device_signer_verified, VerifiedKeyStore};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::KernelError;
+#[cfg(test)]
 use pqvcs_keystore::KeyStore;
 
 use super::metadata::{write_run_metadata, RunMetadata};
@@ -21,7 +22,7 @@ use crate::helpers::corrupt;
 use crate::json::{self, Json};
 #[cfg(test)]
 use crate::keys::existing_device_signer;
-use crate::keys::{device_signer, Signer, SignerProvider, AGENT_KEY_VAR, AGENT_RUN_VAR};
+use crate::keys::{device_signer, Signer, SignerProvider};
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc;
@@ -175,10 +176,8 @@ fn close_dead_runs_with(
 /// working-copy edits remain outside the dead run. Passing `--snapshot` opts
 /// into snapshotting the current working copy into `RUN_CLOSED`.
 pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(), CliError> {
-    if [AGENT_RUN_VAR, AGENT_KEY_VAR]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
-    {
+    let _git_guard = ctx.scope_git_executable();
+    if ctx.in_agent_run() {
         return Err(CliError::BadAgentArgs(
             "ord agent close must be run outside an agent run",
         ));
@@ -198,7 +197,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = crate::commands::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
+    let key_store = ctx.key_store()?;
     let mut stderr = io::stderr();
     let device = device_signer(&repo, &key_store, &mut stderr)?;
 
