@@ -508,7 +508,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 4512,
-      "sha384": "sha384:e8bd7de7de33ad706db83ef70717af029517ba0f5a88ed3324bccd2a92ce0b9b6acbe44ae2d94fcf7c954c2eb6d37a88",
+      "sha384": "sha384:28a1bbb37a619fabe336c618fd267c8de38ee387f0f14d4c17b5711a15feb73799e3699e8f536a58d52a3d8fc016ef99",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -1220,8 +1220,8 @@
       "path": "crates/pqvcs-wire/src/roster_transition/tests.rs",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 27635,
-      "sha384": "sha384:d004e7e75b8bf29118c94aa521e7eef19fdfbc15a8401bd0e96e8cd3e9dbef1d847600c417b7b8afbb9c2fe668c1f964",
+      "bytes": 27537,
+      "sha384": "sha384:8d2d4eb01ea3c884b7c50dfc4fb69e9eee938fb7b4ff2e57184392bedc613c87f7ad00199e2695db9315de0d84c24d52",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     }
   ],
