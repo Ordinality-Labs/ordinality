@@ -1,6 +1,7 @@
 //! `ord undo [--op X] [--force]` (Requirement 12). `ord undo --run` is in
 //! [`undo_run`](super::undo_run).
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::Args;
@@ -14,31 +15,42 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
+use super::redo::redo_target_label;
 use super::save::id_prefix;
 use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
 use crate::commands::{prepare, prepare_for_recovery, RunContext};
+use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::keys::LazySigner;
 use crate::op_resolve::resolve_op;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
+use crate::term::Style;
 use crate::wc::checkout;
 
-/// Arguments of `ord undo`, shared with `ord undo --run`.
+/// Arguments of `ord undo`, shared with `ord undo --run` and `ord undo --op <OP> --selective`.
 #[derive(Debug, Args)]
 pub struct UndoArgs {
     /// Undo this Operation (an Op_ID prefix) instead of the latest one.
     #[arg(long, conflicts_with = "run")]
     pub op: Option<String>,
+    /// Undo only the target operation's file changes via 3-way merge, keeping newer operations.
+    #[arg(
+        long,
+        requires = "op",
+        conflicts_with = "run",
+        group = "confirmable_undo"
+    )]
+    pub selective: bool,
     /// Undo one agent run's file changes (a Run_ID prefix).
-    #[arg(long)]
+    #[arg(long, group = "confirmable_undo")]
     pub run: Option<String>,
-    /// Apply an undo by agent run without asking.
-    #[arg(long, requires = "run")]
+    /// Apply an undo by agent run or selective undo without asking.
+    #[arg(short = 'y', long, requires = "confirmable_undo")]
     pub yes: bool,
     /// Allow undo during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what undo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
@@ -112,6 +124,9 @@ pub(crate) enum UndoTargetKind<'a> {
 
 /// Undoes the latest Operation, or the one `--op` names.
 pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.selective {
+        return super::undo_selective::undo_selective(args, ctx);
+    }
     if args.dry_run {
         return undo_dry_run(args, ctx);
     }
@@ -136,7 +151,7 @@ pub(crate) fn apply_undo_operation(
 
     // Every writing command starts with `prepare`; `ord undo` uses recovery
     // preparation so an unexportable pending Git export cannot block recovery.
-    let (report, _) = match kind {
+    let (report, mut bridge) = match kind {
         UndoTargetKind::LatestUndo | UndoTargetKind::OpPrefix(_) => {
             prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?
         }
@@ -173,6 +188,18 @@ pub(crate) fn apply_undo_operation(
     })()
     .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
+    let (action, display_id, display_type) = match kind {
+        UndoTargetKind::LatestUndo | UndoTargetKind::OpPrefix(_) => (
+            "undid",
+            id_prefix(&target.op_id),
+            super::log::type_name(target.op_type),
+        ),
+        UndoTargetKind::Redo => {
+            let (id, op_type_name) = redo_target_label(&idx, &target);
+            ("redid", id, op_type_name)
+        }
+    };
+
     let op = record(
         &repo,
         &mut idx,
@@ -182,12 +209,92 @@ pub(crate) fn apply_undo_operation(
         &[],
         Some(&target.op_id),
     )?;
-    checkout::checkout(&repo, &mut idx, &signer, &from, &to)
-        .and_then(|_| super::finish(&repo, &mut idx, &signer))
+    let (checkout_report, wc_state) =
+        checkout::checkout_with_state(&repo, &mut idx, &signer, &from, &to, bridge.take_wc_state())
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })?;
+    bridge.set_wc_state(wc_state);
+
+    let text = render_undo_done(
+        action,
+        &display_id,
+        &display_type,
+        &checkout_report,
+        ctx.presentation().style(),
+    );
+    crate::term::print_human(&text, ctx.presentation())
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
         })
+}
+
+/// Appends recovery and working-copy notices from a [`checkout::CheckoutReport`]
+/// (`rescues`, `unmaterialized`, `pending`, and `left`) to `out`, escaping all
+/// paths before applying `style`.
+pub(crate) fn write_checkout_notices(
+    out: &mut String,
+    report: &checkout::CheckoutReport,
+    style: Style,
+) {
+    for rescue in &report.rescues {
+        let change: String = rescue.change.render().chars().take(8).collect();
+        let _ = writeln!(
+            out,
+            "{} {} files into {}",
+            style.warning("rescued"),
+            rescue.paths.len(),
+            style.change_id_unique(&change),
+        );
+    }
+    for path in &report.unmaterialized {
+        let escaped = escape(path);
+        let _ = writeln!(out, "{} {escaped}", style.warning("unmaterialized"));
+    }
+    for path in &report.pending {
+        let escaped = escape(path);
+        let _ = writeln!(out, "{} {escaped}", style.warning("pending"));
+    }
+    for path in &report.left {
+        let escaped = escape(path);
+        let _ = writeln!(out, "{} {escaped}", style.warning("left"));
+    }
+}
+
+/// Renders the completion summary and checkout notices for live `ord undo` and
+/// `ord redo`.
+fn render_undo_done(
+    action: &str,
+    target_id: &str,
+    target_type: &str,
+    report: &checkout::CheckoutReport,
+    style: Style,
+) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{} {} {}",
+        style.ok(action),
+        style.revision_id_unique(target_id),
+        style.dim(&format!("({target_type})")),
+    );
+    let written = report.written.len();
+    let removed = report.removed.len();
+    let total = written.saturating_add(removed);
+    if total == 0 {
+        let _ = writeln!(out, "{}", style.dim("no working-copy path changes"));
+    } else {
+        let _ = writeln!(
+            out,
+            "{total} {} changed: {written} written, {removed} removed",
+            if total == 1 { "path" } else { "paths" },
+        );
+    }
+    write_checkout_notices(&mut out, report, style);
+    out
 }
 
 /// Read-only preview of `ord undo [--op <prefix>] --dry-run`. Opens under the
@@ -262,8 +369,14 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 
         let from = working_copy_tree(state.overlay, &from_view)?;
         let to = working_copy_tree(state.overlay, &to_view)?;
-        let out = render_dry_run_preview(state.overlay, &header, &from, &to)?;
-        super::log::print(&out)
+        let out = render_dry_run_preview(
+            state.overlay,
+            &header,
+            &from,
+            &to,
+            ctx.presentation().style(),
+        )?;
+        crate::term::print_human(&out, ctx.presentation())
     })
 }
 
@@ -397,8 +510,14 @@ mod tests {
             inner: &store,
             gets: std::cell::RefCell::new(Vec::new()),
         };
-        let rendered =
-            render_dry_run_preview(&counting, "would undo test", &from_root, &to_root).unwrap();
+        let rendered = render_dry_run_preview(
+            &counting,
+            "would undo test",
+            &from_root,
+            &to_root,
+            Style::plain(),
+        )
+        .unwrap();
         assert_eq!(
             rendered,
             "would undo test\n\
@@ -410,6 +529,190 @@ mod tests {
         assert!(
             !counting.gets.borrow().contains(&untouched),
             "untouched sibling directory must not be decoded during undo --dry-run"
+        );
+
+        let colored = render_dry_run_preview(
+            &store,
+            "would undo test",
+            &from_root,
+            &to_root,
+            Style::colored(),
+        )
+        .unwrap();
+        assert!(
+            colored.contains("\x1b["),
+            "expected ANSI escapes: {colored}"
+        );
+        assert_eq!(strip_ansi(&colored), rendered);
+    }
+
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' && chars.peek() == Some(&'[') {
+                chars.next();
+                for ch in chars.by_ref() {
+                    if ch == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn render_undo_done_formats_counts_and_all_checkout_notices() {
+        use pqvcs_kernel::history::ChangeId;
+
+        let rescue_op = ObjectId::of_encoded(HashAlgorithm::Sha384, b"rescue-op");
+        let rescue_rev = ObjectId::of_encoded(HashAlgorithm::Sha384, b"rescue-rev");
+        let rescue_change = ChangeId([0xab; 16]);
+        let rescue_prefix: String = rescue_change.render().chars().take(8).collect();
+
+        let report = checkout::CheckoutReport {
+            rescued: vec![rescue_rev.clone()],
+            rescues: vec![checkout::Rescue {
+                op: rescue_op,
+                revision: rescue_rev,
+                change: rescue_change,
+                paths: vec![b"dirty.txt".to_vec(), b"other.txt".to_vec()],
+            }],
+            unmaterialized: vec![b"bad\npath.txt".to_vec()],
+            pending: vec![b"locked.txt".to_vec()],
+            written: vec![b"a.txt".to_vec(), b"b.txt".to_vec()],
+            removed: vec![b"c.txt".to_vec()],
+            left: vec![b"left\x1bfile.txt".to_vec()],
+        };
+
+        let plain = render_undo_done(
+            "undid",
+            "sha384:0123456789ab",
+            "snapshot",
+            &report,
+            Style::plain(),
+        );
+        assert_eq!(
+            plain,
+            format!(
+                "undid sha384:0123456789ab (snapshot)\n\
+                 3 paths changed: 2 written, 1 removed\n\
+                 rescued 2 files into {rescue_prefix}\n\
+                 unmaterialized bad\\x0apath.txt\n\
+                 pending locked.txt\n\
+                 left left\\x1bfile.txt\n"
+            )
+        );
+        assert!(!plain.contains('\x1b'), "plain output must have no ANSI");
+
+        let colored = render_undo_done(
+            "undid",
+            "sha384:0123456789ab",
+            "snapshot",
+            &report,
+            Style::colored(),
+        );
+        assert!(
+            colored.contains("\x1b["),
+            "expected ANSI escapes: {colored}"
+        );
+        assert_eq!(strip_ansi(&colored), plain);
+    }
+
+    #[test]
+    fn render_undo_done_handles_zero_changes_and_redo_action() {
+        let report = checkout::CheckoutReport::default();
+        let plain = render_undo_done(
+            "redid",
+            "sha384:fedcba987654",
+            "save",
+            &report,
+            Style::plain(),
+        );
+        assert_eq!(
+            plain,
+            "redid sha384:fedcba987654 (save)\nno working-copy path changes\n"
+        );
+        let colored = render_undo_done(
+            "redid",
+            "sha384:fedcba987654",
+            "save",
+            &report,
+            Style::colored(),
+        );
+        assert!(colored.contains("\x1b["));
+        assert_eq!(strip_ansi(&colored), plain);
+    }
+
+    #[test]
+    fn redo_target_label_resolves_original_and_falls_back_cleanly() {
+        use std::collections::HashMap;
+
+        use pqvcs_kernel::crypto::KeyId;
+
+        use super::super::redo::redo_target_label_with;
+        use crate::ops::IndexedOp;
+
+        let make_op =
+            |position: usize, tag: &[u8], op_type: u64, second_input: Option<ObjectId>| IndexedOp {
+                position,
+                op_id: ObjectId::of_encoded(HashAlgorithm::Sha384, tag),
+                signer: KeyId([0u8; 48]),
+                op_type,
+                run: None,
+                input_view: Some(ObjectId::of_encoded(HashAlgorithm::Sha384, b"in")),
+                second_input,
+                output_view: ObjectId::of_encoded(HashAlgorithm::Sha384, b"out"),
+                created: Vec::new(),
+                client_time: 0,
+                undone: false,
+            };
+
+        let save_op = make_op(1, b"save-op", op_type::SAVE, None);
+        let undo_of_save = make_op(2, b"undo-save", op_type::UNDO, Some(save_op.op_id.clone()));
+        let undo_without_second = make_op(3, b"undo-none", op_type::UNDO, None);
+        let undo_unknown = make_op(
+            4,
+            b"undo-unknown",
+            op_type::UNDO,
+            Some(ObjectId::of_encoded(HashAlgorithm::Sha384, b"missing")),
+        );
+        let nested_undo = make_op(
+            5,
+            b"nested-undo",
+            op_type::UNDO,
+            Some(undo_of_save.op_id.clone()),
+        );
+
+        let ops: HashMap<ObjectId, &IndexedOp> = [
+            (save_op.op_id.clone(), &save_op),
+            (undo_of_save.op_id.clone(), &undo_of_save),
+            (undo_without_second.op_id.clone(), &undo_without_second),
+            (undo_unknown.op_id.clone(), &undo_unknown),
+            (nested_undo.op_id.clone(), &nested_undo),
+        ]
+        .into_iter()
+        .collect();
+        let lookup = |id: &ObjectId| ops.get(id).copied();
+
+        assert_eq!(
+            redo_target_label_with(lookup, &undo_of_save),
+            (id_prefix(&save_op.op_id), "save".to_owned())
+        );
+        assert_eq!(
+            redo_target_label_with(lookup, &undo_without_second),
+            (id_prefix(&undo_without_second.op_id), "undo".to_owned())
+        );
+        assert_eq!(
+            redo_target_label_with(lookup, &undo_unknown),
+            (id_prefix(&undo_unknown.op_id), "undo".to_owned())
+        );
+        assert_eq!(
+            redo_target_label_with(lookup, &nested_undo),
+            (id_prefix(&nested_undo.op_id), "undo".to_owned())
         );
     }
 }

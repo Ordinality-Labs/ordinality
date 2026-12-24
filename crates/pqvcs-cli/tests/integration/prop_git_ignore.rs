@@ -22,7 +22,7 @@ use proptest::prelude::*;
 
 use crate::common::git::git_stdin;
 use crate::common::{self, assert_checked_action, OrdHarness};
-use crate::git_common::{append_git_config, git, init_git, isolate_git, RepoTemplate};
+use crate::git_common::{append_git_config, init_git, isolate_git, RepoTemplate};
 
 const CASES: u32 = 100;
 
@@ -37,13 +37,13 @@ const MARK_CONFIG: &str = "format = 1\nobject_format = sha1\n";
 
 /// Paths no ignore rule may let in: `.ord` holds the Repository's own files,
 /// which never belong in a Tree (Requirement 5.2).
-const SOR_PATHS: &[&str] = &[".ord/prop-probe/one", ".ord/prop-probe/two"];
+const ORD_PATHS: &[&str] = &[".ord/prop-probe/one", ".ord/prop-probe/two"];
 
 /// Git's private directory, which the Snapshot must skip as well.
 const GIT_DIR: &str = ".git";
 
 /// The Repository's own directory.
-const SOR_DIR: &str = ".ord";
+const ORD_DIR: &str = ".ord";
 
 /// Names a generated path can end in, chosen to overlap the pattern segments.
 const NAMES: &[&str] = &[
@@ -127,7 +127,7 @@ enum Excludes {
     Default(Vec<String>),
     /// `core.excludesFile` in the Repository's own `.git/config`.
     Local(Vec<String>),
-    /// `core.excludesFile` in the global `$HOME/.gitconfig`.
+    /// `core.excludesFile` in the global `$XDG_CONFIG_HOME/git/config`.
     Global(Vec<String>),
     /// An empty value: Git reads no exclude file at all, not even the default
     /// one, although that file is there.
@@ -402,18 +402,45 @@ fn default_excludes(ord: &OrdHarness) -> PathBuf {
     ord.dir().join(".config").join("git").join("ignore")
 }
 
-fn set_excludes(ord: &OrdHarness, scope: &str, file: &Path) {
-    let value = file.to_string_lossy().into_owned();
-    let output = git(ord, ["config", scope, "core.excludesFile", value.as_str()]);
-    assert_checked_action(&output, "set core.excludesFile");
+/// Formats a value as a double-quoted Git config string, escaping backslashes
+/// and quotes so Windows paths and special characters round-trip cleanly.
+fn git_config_quote(value: &str) -> String {
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            _ => quoted.push(ch),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
-/// Points `core.excludesFile` in `scope` at a file beside the work tree, so
-/// that the Snapshot never sees the file itself, and fills that file.
-fn write_scoped(ord: &OrdHarness, scope: &str, name: &str, lines: &[String], endings: Endings) {
+fn excludes_config_entry(file: &Path) -> String {
+    let value = file.to_string_lossy();
+    format!("\n[core]\n\texcludesFile = {}\n", git_config_quote(&value))
+}
+
+/// Points `core.excludesFile` in `.git/config` or `$XDG_CONFIG_HOME/git/config`
+/// at a file beside the work tree, so that the Snapshot never sees the file
+/// itself, and fills that file.
+fn write_scoped(ord: &OrdHarness, global: bool, name: &str, lines: &[String], endings: Endings) {
     let file = ord.dir().join(format!("{name}-excludes"));
     write_patterns(&file, lines, endings);
-    set_excludes(ord, scope, &file);
+    let entry = excludes_config_entry(&file);
+    if global {
+        let config_path = ord.dir().join(".config").join("git").join("config");
+        if let Some(parent) = config_path.parent() {
+            fs::create_dir_all(parent).expect("create isolated XDG git config directory");
+        }
+        fs::write(&config_path, entry).expect("write isolated XDG git config");
+    } else {
+        append_git_config(ord, &entry);
+    }
 }
 
 fn write_ignore_files(ord: &OrdHarness, case: &Case) {
@@ -431,12 +458,11 @@ fn write_ignore_files(ord: &OrdHarness, case: &Case) {
     match &case.excludes {
         Excludes::Absent => {}
         Excludes::Default(lines) => write_patterns(&default_excludes(ord), lines, endings),
-        Excludes::Local(lines) => write_scoped(ord, "--local", "local", lines, endings),
-        Excludes::Global(lines) => write_scoped(ord, "--global", "global", lines, endings),
+        Excludes::Local(lines) => write_scoped(ord, false, "local", lines, endings),
+        Excludes::Global(lines) => write_scoped(ord, true, "global", lines, endings),
         Excludes::Off(lines) => {
             write_patterns(&default_excludes(ord), lines, endings);
-            let off = git(ord, ["config", "--local", "core.excludesFile", ""]);
-            assert_checked_action(&off, "turn core.excludesFile off");
+            append_git_config(ord, "\n[core]\n\texcludesFile = \"\"\n");
         }
     }
 }
@@ -464,7 +490,7 @@ fn run_case(
     // `.ord` holding files of its own is the one place the CLI must differ from
     // Git, whose "no pattern matches" answer would record them; that half of
     // the property is Requirement 5.2, checked after the comparison.
-    for path in SOR_PATHS {
+    for path in ORD_PATHS {
         write_file(&ord, path);
     }
 
@@ -491,7 +517,7 @@ fn run_case(
     }
 
     for path in &from_cli {
-        let private = [GIT_DIR, SOR_DIR].iter().any(|dir| is_under(path, dir));
+        let private = [GIT_DIR, ORD_DIR].iter().any(|dir| is_under(path, dir));
         prop_assert!(
             !private,
             "the CLI recorded {path:?}, which is Git's or the Repository's own:\n{case:#?}"
@@ -608,4 +634,196 @@ fn ignore_rules_match_git_shard_6() {
 #[test]
 fn ignore_rules_match_git_shard_7() {
     ignore_rules_match_git_shard(7);
+}
+
+const MIXED_NAMES: &[&str] = &[
+    "a",
+    "A",
+    "B",
+    "c",
+    "Ab",
+    "a.O",
+    "B.o",
+    "KEEP.O",
+    "Notes.txt",
+    "X.LOG",
+    "b.Log",
+    "Data",
+    "abxO",
+    ".ENV",
+];
+
+const MIXED_DIRS: &[&str] = &["", "", "A", "b", "Ab", "Sub", "Sub/Deep", "X", "A/b"];
+
+const MIXED_NESTED_DIRS: &[&str] = &["A", "b", "Sub", "Sub/Deep", "X", "A/b"];
+
+const MIXED_SEGMENTS: &[&str] = &[
+    "a",
+    "A",
+    "b",
+    "B",
+    "c",
+    "ab",
+    "AB",
+    "sub",
+    "DEEP",
+    "x",
+    "a.o",
+    "KEEP.O",
+    "notes.TXT",
+    ".env",
+    "*",
+    "?",
+    "[a-b]",
+    "[A-C]",
+    "[!a-b]",
+    "A*",
+    "*b",
+    "a*O",
+    "*.o",
+    "*.LOG",
+    "*.Txt",
+    "A?",
+];
+
+fn mixed_segments() -> impl Strategy<Value = Vec<&'static str>> {
+    let seg = || prop::sample::select(MIXED_SEGMENTS.to_vec());
+    prop_oneof![
+        6 => seg().prop_map(|one| vec![one]),
+        5 => (seg(), seg()).prop_map(|(one, two)| vec![one, two]),
+        2 => (seg(), seg(), seg()).prop_map(|(one, two, three)| vec![one, two, three]),
+        3 => seg().prop_map(|last| vec!["**", last]),
+        3 => (seg(), seg()).prop_map(|(one, two)| vec![one, "**", two]),
+        2 => seg().prop_map(|first| vec![first, "**"]),
+    ]
+}
+
+fn mixed_line() -> impl Strategy<Value = String> {
+    let shape = (
+        mixed_segments(),
+        prop::bool::weighted(0.25),
+        prop::bool::weighted(0.3),
+        prop::bool::weighted(0.25),
+    );
+    let generated = shape.prop_map(|(parts, negated, anchored, dir_only)| {
+        pattern(&parts, negated, anchored, dir_only)
+    });
+    prop_oneof![
+        1 => Just(String::new()),
+        1 => Just("# a comment line".to_owned()),
+        10 => generated,
+    ]
+}
+
+fn mixed_excludes() -> impl Strategy<Value = Excludes> {
+    let lines = || prop::collection::vec(mixed_line(), 0..4);
+    prop_oneof![
+        2 => Just(Excludes::Absent),
+        3 => lines().prop_map(Excludes::Default),
+        2 => lines().prop_map(Excludes::Local),
+        2 => lines().prop_map(Excludes::Global),
+        2 => prop::collection::vec(mixed_line(), 1..4).prop_map(Excludes::Off),
+    ]
+}
+
+fn mixed_nested_file() -> impl Strategy<Value = (String, Vec<String>)> {
+    let dir = prop::sample::select(MIXED_NESTED_DIRS.to_vec());
+    let lines = prop::collection::vec(mixed_line(), 1..4);
+    (dir, lines).prop_map(|(dir, lines)| (dir.to_owned(), lines))
+}
+
+fn mixed_path() -> impl Strategy<Value = String> {
+    let dir = prop::sample::select(MIXED_DIRS.to_vec());
+    let name = prop::sample::select(MIXED_NAMES.to_vec());
+    (dir, name).prop_map(|(dir, name)| {
+        if dir.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{dir}/{name}")
+        }
+    })
+}
+
+/// Case-insensitive path layout deduplication so mixed-case generated paths
+/// never collide on case-insensitive filesystems (Windows / macOS).
+fn layout_ignorecase(paths: Vec<String>, forced: &BTreeSet<String>) -> Vec<String> {
+    let forced_ci: BTreeSet<String> = forced.iter().map(|p| p.to_ascii_lowercase()).collect();
+    let mut seen_ci = BTreeSet::new();
+    let mut unique = Vec::new();
+    for path in paths {
+        if seen_ci.insert(path.to_ascii_lowercase()) {
+            unique.push(path);
+        }
+    }
+    unique.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| a.cmp(b)));
+    let mut kept: Vec<String> = Vec::new();
+    let mut kept_ci: Vec<String> = Vec::new();
+    for path in unique {
+        let lower = path.to_ascii_lowercase();
+        if forced_ci.contains(&lower)
+            || has_ancestor(&lower, &kept_ci)
+            || holds_kept(&lower, &kept_ci)
+        {
+            continue;
+        }
+        kept_ci.push(lower);
+        kept.push(path);
+    }
+    kept
+}
+
+fn mixed_case() -> impl Strategy<Value = Case> {
+    let root = prop::collection::vec(mixed_line(), 0..5);
+    let nested = prop::collection::vec(mixed_nested_file(), 0..3);
+    let info = prop::collection::vec(mixed_line(), 0..4);
+    let paths = prop::collection::vec(mixed_path(), MIN_FILES..MAX_FILES);
+    let shape = (root, nested, info, mixed_excludes(), endings(), paths);
+    shape.prop_map(|(root, nested, info, excludes, endings, paths)| {
+        let nested = merge(nested);
+        let mut forced = BTreeSet::new();
+        for (dir, _) in &nested {
+            for prefix in prefixes(dir) {
+                forced.insert(prefix);
+            }
+        }
+        Case {
+            root,
+            nested,
+            info,
+            excludes,
+            endings,
+            paths: layout_ignorecase(paths, &forced),
+        }
+    })
+}
+
+#[test]
+fn ignore_rules_match_git_ignorecase_true() {
+    let count = common::cases(24);
+    let template = RepoTemplate::new("git-ignore-ci-template", |ord| {
+        init_git(ord, "false");
+        append_git_config(ord, "\n[core]\n\tignorecase = true\n");
+
+        let init = run_ord(ord, &["init"]);
+        assert_checked_action(&init, "ord init");
+
+        let mark = ord.work().join(".ord").join("git");
+        fs::create_dir_all(&mark).expect("create .ord/git");
+        fs::write(mark.join("config"), MARK_CONFIG).expect("write .ord/git/config");
+    });
+    let ignored = AtomicUsize::new(0);
+    let recorded = AtomicUsize::new(0);
+    common::run_property_shard(count, 0x91e4_7b20_c5a3_8d6f, mixed_case, |case| {
+        run_case(case, &template, &ignored, &recorded)
+    })
+    .unwrap_or_else(|failure| panic!("{failure}"));
+    if std::env::var_os("ORD_TEST_SEEDS").is_none() && count >= 8 {
+        let floor = usize::try_from(count / 2).unwrap_or(usize::MAX);
+        let ignored = ignored.into_inner();
+        let recorded = recorded.into_inner();
+        assert!(
+            ignored > floor && recorded > floor,
+            "the ignorecase generator reached both answers too rarely"
+        );
+    }
 }
