@@ -20,6 +20,11 @@
   max-width: 100%;
 }
 
+.wb-2d-scroll:focus-visible {
+  outline: 2px solid var(--cobalt);
+  outline-offset: 1px;
+}
+
 .wb-wrap-text {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -43,6 +48,10 @@
   }
 
   /* Wrapping top bars with static positioning at narrow widths */
+  html {
+    scroll-padding-top: 0;
+  }
+
   .wb-topbar,
   .topbar,
   .top-bar {
@@ -90,8 +99,7 @@
   /* Technique C31: Collapse flex split-pane workbenches into vertical column */
   .wb-split,
   .resolver-workbench,
-  .upper-split-pane,
-  .workbench-grid {
+  .upper-split-pane {
     flex-direction: column;
     min-height: auto;
     overflow: visible;
@@ -138,6 +146,7 @@
 
   /* Technique C32: Collapse multi-column CSS grids to single column */
   .wb-grid,
+  .workbench-grid,
   .bridge-grid,
   .proofs-grid,
   .log-grid,
@@ -148,6 +157,11 @@
   .hosted-grid,
   .diff-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workbench-grid {
+    min-height: auto;
+    overflow: visible;
   }
 
   .diff-col {
@@ -162,6 +176,7 @@
   /* Ensure cards and grid children cannot expand past viewport width */
   .card,
   .wb-grid > *,
+  .workbench-grid > *,
   .bridge-grid > *,
   .proofs-grid > *,
   .log-grid > *,

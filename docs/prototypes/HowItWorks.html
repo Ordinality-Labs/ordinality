@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="has-sticky-header">
 <head>
   <meta charset="utf-8">
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
@@ -105,9 +105,12 @@
           <button type="button" data-stage="1" class="stage-card ord-stage-card is-active" aria-pressed="true">
             <div class="ord-row-between">
               <span class="ord-mono ord-text-cobalt" style="font-size:11px;font-weight:600;">STAGE 01 · CAPTURE</span>
-              <svg class="ord-icon ord-text-cobalt" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-                <path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8l1-5.5z"></path>
-              </svg>
+              <span class="ord-stage-header-right">
+                <span class="stage-active-badge ord-stage-active-badge">ACTIVE</span>
+                <svg class="ord-icon ord-text-cobalt" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8l1-5.5z"></path>
+                </svg>
+              </span>
             </div>
             <h2 class="ord-h3">Auto-snapshot first</h2>
             <p class="ord-body-sm">Every command saves your working copy before making changes, so nothing unsaved is ever lost.</p>
@@ -116,10 +119,13 @@
           <button type="button" data-stage="2" class="stage-card ord-stage-card" aria-pressed="false">
             <div class="ord-row-between">
               <span class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">STAGE 02 · ISOLATE</span>
-              <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-                <rect x="2.5" y="4" width="11" height="8.5" rx="1.5"></rect>
-                <path d="M8 1.5V4M5.5 8h.01M10.5 8h.01M5.5 10.5h5"></path>
-              </svg>
+              <span class="ord-stage-header-right">
+                <span class="stage-active-badge ord-stage-active-badge hidden">ACTIVE</span>
+                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <rect x="2.5" y="4" width="11" height="8.5" rx="1.5"></rect>
+                  <path d="M8 1.5V4M5.5 8h.01M10.5 8h.01M5.5 10.5h5"></path>
+                </svg>
+              </span>
             </div>
             <h2 class="ord-h3">Scoped agent keys</h2>
             <p class="ord-body-sm">AI tools run under a temporary delegation tied to you, making their edits easy to inspect or undo.</p>
@@ -128,10 +134,13 @@
           <button type="button" data-stage="3" class="stage-card ord-stage-card" aria-pressed="false">
             <div class="ord-row-between">
               <span class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">STAGE 03 · VERIFY</span>
-              <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-                <path d="M8 1.8l5 2v4.3c0 3.1-2.1 5.4-5 6.3-2.9-.9-5-3.2-5-6.3V3.8l5-2z"></path>
-                <path d="M5.7 8.1l1.6 1.6 3-3.2"></path>
-              </svg>
+              <span class="ord-stage-header-right">
+                <span class="stage-active-badge ord-stage-active-badge hidden">ACTIVE</span>
+                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <path d="M8 1.8l5 2v4.3c0 3.1-2.1 5.4-5 6.3-2.9-.9-5-3.2-5-6.3V3.8l5-2z"></path>
+                  <path d="M5.7 8.1l1.6 1.6 3-3.2"></path>
+                </svg>
+              </span>
             </div>
             <h2 class="ord-h3">Signed offline proofs</h2>
             <p class="ord-body-sm">Every action is signed locally and can be verified offline with one command.</p>
@@ -296,6 +305,16 @@
           menuBtn.setAttribute('aria-expanded', willExpand ? 'true' : 'false');
         }
       });
+      document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && !mobileMenu.classList.contains('hidden')) {
+          var focusInMenu = mobileMenu.contains(document.activeElement);
+          mobileMenu.classList.add('hidden');
+          menuBtn.setAttribute('aria-expanded', 'false');
+          if (focusInMenu) {
+            menuBtn.focus();
+          }
+        }
+      });
     }
     var stageCopy = {
       '1': ['Stage 01:', 'Before any edit or agent run starts, <code class="ord-code">ord</code> captures a local snapshot so you can always step back.', 'Automatic · Local'],
@@ -315,6 +334,12 @@
             c.setAttribute('aria-pressed', c === card ? 'true' : 'false');
           });
         }
+        stageCards.forEach(function (c) {
+          var badge = c.querySelector('.stage-active-badge');
+          if (badge) {
+            badge.classList.toggle('hidden', c !== card);
+          }
+        });
         if (readout && stageCopy[s]) {
           readout.innerHTML = '<div><span class="ord-mono ord-text-cobalt" style="margin-right:8px;font-weight:600;">' + stageCopy[s][0] + '</span> ' + stageCopy[s][1] + '</div><span class="ord-badge-chip">' + stageCopy[s][2] + '</span>';
           if (window.OrdLiveAnnouncer) {
