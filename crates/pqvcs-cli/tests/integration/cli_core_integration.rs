@@ -18,6 +18,7 @@ mod cli_git_verify;
 mod cli_hooks;
 mod cli_hosted;
 mod cli_init;
+mod cli_inline_patches;
 mod cli_integrate;
 mod cli_json;
 mod cli_key;

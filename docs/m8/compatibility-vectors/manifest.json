@@ -3585,8 +3585,8 @@
       "bytes": 154897,
       "path": "docs/m8/compatibility-manifest.json",
       "role": "M8-0.1 compatibility inventory",
-      "sha256": "b6c1de5a8e6b46b536aa8d7c9f84077eac5b4b3006949cc8b737164a21cd60ae",
-      "sha384": "04bb55bb4a276162e9e149a3743ba2fae61ce07d988e8abd4b219e20b8337f98c1c09fbb6211de98dc5a7831f78c3f81"
+      "sha256": "bc1290d9b812bbcb8482aeed47ad6c5d045b146d194264c4d909c1064b5d97eb",
+      "sha384": "f26a04b3ec15fa53cb93ab967d72ff26164dfe9427e49f2d422dd9d1bcb3729c1bbc32ad9530d44a69129ae26b15e567"
     },
     "rosterTransitionVectors": {
       "bytes": 118870,
@@ -3599,8 +3599,8 @@
       "bytes": 1517092,
       "path": "docs/m7/wire-vectors/manifest.json",
       "role": "immutable M7 wire vector manifest",
-      "sha256": "0893bab16374100455faf3c13bf316c356419a44e4b56ebe6d6ea5a7d16b5f7b",
-      "sha384": "3cb0e833aaeea518b59dc458b283a703f761299413fbf6a7b20924687774c1ce00a8a7bb5353f7a5d721ec241ec81447"
+      "sha256": "d06622211d023d6aca187539dc77c69575e1f4807c7ddb4b0d941776745a5815",
+      "sha384": "bb8916bd0269ffbd47b674fead11b5d60dcd1d8da1673c88a83f2580ebc2d7d4de6e736fac6c420d1c3c3868d5ecca78"
     }
   },
   "status": "synthetic local independent-reader corpus; not a wire freeze",
