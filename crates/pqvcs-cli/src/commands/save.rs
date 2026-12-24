@@ -22,7 +22,6 @@ mod agent_proof;
 use super::editor;
 use super::integrate::load_change;
 use super::RunContext;
-use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::keys::LazySigner;
@@ -32,9 +31,11 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::scan::{RevisionScan, SnapshotReport};
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
+mod format;
 mod paths;
 mod template;
 
+use format::format_save_confirmation;
 pub(crate) use paths::paths_for_repo;
 use template::{
     build_verbose_diff, save_editor_template, DraftRecoveryGuard, ParentDisplay,
@@ -387,7 +388,7 @@ fn save_with_terminal(
         now,
     )?;
     let mut scan = scan;
-    let proof_path = if signer.is_agent() {
+    let (proof_path, preserve_loose) = if signer.is_agent() {
         let resolved = signer.resolve()?;
         let intent = message.as_deref().unwrap_or("").as_bytes();
         let capture_input = CaptureInput {
@@ -411,11 +412,11 @@ fn save_with_terminal(
             proof::ProofSnapshotError::Cli(error) => error,
             error => CliError::Proof(error.to_string()),
         })?;
-        Some(agent_proof::create_agent_proof(
-            &repo, &batch, resolved, key_store, &snapshot,
-        )?)
+        let (path, warrant_id) =
+            agent_proof::create_agent_proof(&repo, &batch, resolved, key_store, &snapshot)?;
+        (Some(path), Some(warrant_id))
     } else {
-        None
+        (None, None)
     };
     batch.finish()?;
 
@@ -450,21 +451,15 @@ fn save_with_terminal(
         .chars()
         .take(CHANGE_PREFIX_CHARS)
         .collect();
-    let mut text = format!(
-        "saved {short_id} ({} added, {} modified, {} deleted)",
+    let text = format_save_confirmation(
+        &short_id,
         diff.added.len(),
         diff.modified.len(),
         diff.deleted.len(),
+        &description,
+        proof_path.as_deref(),
+        ctx.presentation().style(),
     );
-    if !description.is_empty() {
-        text.push_str(": ");
-        text.push_str(&escape(&description));
-    }
-    if let Some(path) = proof_path {
-        text.push_str("\nproof ");
-        text.push_str(&path.display().to_string());
-    }
-    text.push('\n');
     let persist_wc_state = || -> Result<(), CliError> {
         if scan.changed.is_some() || scan.save_state() {
             scan.persist_state(&repo)?;
@@ -481,6 +476,9 @@ fn save_with_terminal(
             op: id_prefix(&op),
             source: Box::new(source),
         })?;
+    if let Err(err) = super::auto_pack::maybe_auto_pack(&repo, preserve_loose.as_ref()) {
+        eprintln!("ord: warning: automatic packfile compaction skipped: {err}");
+    }
     // Release the repository write lock before running `post-save` hooks so
     // hooks can invoke read-only `ord` commands without lock contention.
     drop(bridge);

@@ -7,6 +7,9 @@ BASE_LINUX_GATE_ENV = {
     "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
     "SCOPE_DOCS_STATIC": "false",
     "LINUX_DOCS_STATIC_RESULT": "skipped",
+    "SCOPE_VERIFY_PROOF_ACTION": "false",
+    "SCOPE_SENTRY_SIDECAR": "false",
+    "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
     "LINUX_E5_RESULT": "skipped",
 }
 

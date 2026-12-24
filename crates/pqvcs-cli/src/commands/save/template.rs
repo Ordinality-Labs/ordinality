@@ -8,11 +8,12 @@ use pqvcs_kernel::history::{Change, Tree};
 use pqvcs_kernel::store::ObjectStore;
 
 use super::{TreeDiffSummary, CHANGE_PREFIX_CHARS};
-use crate::commands::diff::{diff_path_entries, render_patches};
+use crate::commands::diff::{diff_path_entries, render_patches_styled};
 use crate::commands::editor;
 use crate::commands::file_diff::DEFAULT_CONTEXT_LINES;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::term::Style;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
 /// Resolved target branch display state for the interactive save template.
@@ -166,7 +167,7 @@ pub(super) fn build_verbose_diff(
         )?);
     }
     let mut out = String::new();
-    render_patches(&mut out, &patches);
+    render_patches_styled(&mut out, &patches, Style::plain());
     Ok(out)
 }
 

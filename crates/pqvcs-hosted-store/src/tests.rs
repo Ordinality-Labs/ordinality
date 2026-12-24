@@ -46,6 +46,7 @@ fn outbox_is_bounded_by_aggregate_bytes() {
     assert_eq!(check_outbox(&outbox), Err(StorageFailure::BoundsExceeded));
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn tls_session_accepts_tls13() {
     let obs = validate_tls_session(
@@ -59,6 +60,7 @@ fn tls_session_accepts_tls13() {
     assert_eq!(obs.cipher, "TLS_AES_256_GCM_SHA384");
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn tls_session_rejects_tls12_plaintext_and_missing_version() {
     assert_eq!(
@@ -95,6 +97,7 @@ fn tls_session_rejects_tls12_plaintext_and_missing_version() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn leaf_pin_verification_fails_closed_on_mismatch() {
     let expected = [0x11; 48];
@@ -104,6 +107,7 @@ fn leaf_pin_verification_fails_closed_on_mismatch() {
     assert_eq!(verify_leaf_pin(Some(expected), &actual), Err(UNAVAILABLE));
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn store_config_redacts_leaf_pin_in_debug() {
     let config = StoreConfig::new("host=127.0.0.1 dbname=test")
@@ -116,6 +120,7 @@ fn store_config_redacts_leaf_pin_in_debug() {
     assert!(rendered.contains("probe_cache_ttl"));
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn store_config_validates_pool_bounds() {
     let base = StoreConfig::new("host=127.0.0.1 dbname=test").expect("valid config");
@@ -149,6 +154,7 @@ fn store_config_validates_pool_bounds() {
     assert_eq!(configured.probe_cache_ttl, Duration::from_secs(2));
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn store_new_pre_parses_pg_config_and_tls_connector() {
     let repo = pqvcs_wire::hosted_enrollment::HostedRepositoryIdentity::new(
@@ -243,6 +249,7 @@ fn finalize_read_at_slice_handles_ranges_eof_out_of_range_and_corruption() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn object_metadata_decoding_validates_generation_fence_and_digest() {
     let digest = sha384(b"payload");
@@ -267,6 +274,7 @@ fn object_metadata_decoding_validates_generation_fence_and_digest() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn read_at_and_metadata_reject_bounds_and_root_path_before_db() {
     let config = StoreConfig::with_limits(
@@ -382,6 +390,7 @@ fn schema_drops_duplicate_objects_scope_path_index() {
     assert!(SCHEMA_SQL.contains("DROP INDEX IF EXISTS pqvcs_hosted_store.objects_scope_path;"));
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn chunked_export_manifest_roundtrip_and_corruption_rejection() {
     let whole = sha384(b"whole-export-payload");
@@ -403,6 +412,7 @@ fn chunked_export_manifest_roundtrip_and_corruption_rejection() {
     assert!(decode_chunked_export_manifest(&trailing).is_err());
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn create_exclusive_batch_validates_inputs_before_database_access() {
     let config = StoreConfig::with_limits(
@@ -451,6 +461,7 @@ fn create_exclusive_batch_validates_inputs_before_database_access() {
     assert_eq!(store.pool_stats().pool_checkouts, 0);
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn verify_created_batch_metadata_checks_all_rows_in_one_query() {
     assert!(VERIFY_CREATED_BATCH_SQL.contains("path = ANY($2::bytea[])"));

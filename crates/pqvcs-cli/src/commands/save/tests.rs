@@ -3,6 +3,7 @@ use std::path::Path;
 use super::template::draft_recovery_hint;
 use super::*;
 use crate::helpers::strip_repo_prefix;
+use crate::term::Style;
 
 #[test]
 fn strip_repo_prefix_verifies_root_identity() {
@@ -357,4 +358,40 @@ fn draft_recovery_hint_mentions_last_editmsg_path() {
     let hint = draft_recovery_hint(Path::new("/tmp/repo/.ord/LAST_EDITMSG"));
     assert!(hint.contains("/tmp/repo/.ord/LAST_EDITMSG"), "{hint}");
     assert!(hint.contains("ord save -m"), "{hint}");
+}
+
+#[test]
+fn format_save_confirmation_preserves_plain_and_emits_ansi_when_colored() {
+    let proof_path = Path::new(".ord/proofs/abc123.ocp");
+    let plain = format_save_confirmation(
+        "kmnopqrs",
+        1,
+        2,
+        3,
+        b"fix\x1b[31mmsg",
+        Some(proof_path),
+        Style::plain(),
+    );
+    assert_eq!(
+        plain,
+        "saved kmnopqrs (1 added, 2 modified, 3 deleted): fix\\x1b[31mmsg\nproof .ord/proofs/abc123.ocp\n"
+    );
+    assert!(!plain.contains('\x1b'));
+
+    let colored = format_save_confirmation(
+        "kmnopqrs",
+        1,
+        2,
+        3,
+        b"fix\x1b[31mmsg",
+        Some(proof_path),
+        Style::colored(),
+    );
+    assert!(colored.contains("\x1b[1;32msaved\x1b[0m"));
+    assert!(colored.contains("\x1b[1;35mkmnopqrs\x1b[0m"));
+    assert!(colored.contains("\x1b[32m1 added\x1b[0m"));
+    assert!(colored.contains("\x1b[33m2 modified\x1b[0m"));
+    assert!(colored.contains("\x1b[31m3 deleted\x1b[0m"));
+    assert!(colored.contains("fix\\x1b[31mmsg"));
+    assert!(colored.contains("\x1b[1mproof\x1b[0m \x1b[35m.ord/proofs/abc123.ocp\x1b[0m"));
 }
