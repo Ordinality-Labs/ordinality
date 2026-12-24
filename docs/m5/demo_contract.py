@@ -996,7 +996,7 @@ def render_demand_transcript(
         f"   The agent wrote exactly {ALLOWED_PATH} inside its approved lane.",
         "",
         "3. Proof-producing save/sync flow: passed",
-        "   Inside the same agent run: ord proof create --json",
+        "   Inside the same agent run: ord proof create --json --warrant <issued warrant_path>",
         f"   Warrant: {positive['warrant_path']}",
         f"   Proof bundle: {positive['proof_path']}",
         f"   Proof fingerprint (SHA-384 digest): {summary['proof_digest']}",
