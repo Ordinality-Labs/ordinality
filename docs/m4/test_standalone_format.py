@@ -129,7 +129,7 @@ class StandaloneFormatPositiveTests(unittest.TestCase):
         self.assertEqual(summary["caseCount"], 144)
         self.assertEqual(summary["decodePositiveRecordTypeCount"], 35)
         self.assertEqual(summary["familyCounts"]["decode-negative"], 72)
-        self.assertEqual(summary["fixtureManifest"]["sha256"], "45d291af5c1aa495697fd2349fab8c5d12a711287446046613836eb4a22beb20")
+        self.assertEqual(summary["fixtureManifest"]["sha256"], "d55b1425359af6bea50dbd0ea0fc0055a745ea4582858b484cde20c4aab28e26")
         problems = full_verifier.conformance_problems(load_manifest(), wire_hash)
         self.assertEqual(problems, ())
 

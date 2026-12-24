@@ -81,11 +81,12 @@ paths = ['''^docs/m4/test_python_reader\.py$''']
 regexes = ['''^logkeycert/v1$''']
 
 [[rules.allowlists]]
-description = "Allowlist historical DF-09 golden vector manifest digests in commits 0b6b163f and 9aaec47c"
+description = "Allowlist historical DF-09 golden vector manifest digests in commits 0b6b163f, 9aaec47c, and e01d30b2"
 condition = "AND"
 commits = [
   "0b6b163ffa917410c3d67c989f3203eac4376db2",
   "9aaec47c83b8ffb7f60081274a7582036c3b33b1",
+  "e01d30b2f519719551fb42957ab8ff4767407e8a",
 ]
 paths = ['''^docs/m4/df09-vectors/manifest\.json$''']
 regexes = [

@@ -575,7 +575,7 @@
   "sourceWireTable": {
     "path": "docs/m4/approved-wire-table.json",
     "schema": "m4-approved-wire-table/v1",
-    "sha256": "75e6827348e651292a2d9d1585bece5e5817107b4d26247d24450463a9d7a069",
+    "sha256": "10ec746cb187c5b07c4ced33cd28521c0423b569ba13e4929d06d00b0a5ef549",
     "specRevision": "f54ac66424d770302dee747409e1f2048fa5d5e9"
   },
   "status": "private-candidate"

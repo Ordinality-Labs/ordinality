@@ -1428,8 +1428,8 @@
       "id": "legacy/m4-approved-wire-table",
       "outcome": "unchanged input; M7 does not mutate the approved table",
       "path": "docs/m4/approved-wire-table.md",
-      "sha256": "63b17fd85bf6c458676c0b9f07fea47449ef6db1f8e7084fc3bc777da13a7f83",
-      "sha384": "5cde746456e79755023af6b3b90f2d95ed76953abd5070ed242e8323e0e5df1a23bee7b9e4515aa97d9d315840987b53"
+      "sha256": "acc15a937965279cad5de957219fc4f665d7220943f924a1c70e95f4a90bddb1",
+      "sha384": "7a132639bbe7777040f4d867dda58595850db96753d2699c471c2a15ca933333e860387745dc32424005e66d3930a8f8"
     },
     {
       "id": "legacy/m5-positive-agent-change-ocp",
