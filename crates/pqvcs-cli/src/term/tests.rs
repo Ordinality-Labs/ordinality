@@ -602,6 +602,23 @@ fn resolve_pager_command_discovers_git_for_windows_less_when_unset() {
 }
 
 #[test]
+fn intraline_emphasis_styles_respect_enabled_flag() {
+    let colored = Style::colored();
+    assert_eq!(colored.added_emphasis("new"), "\x1b[1;7;32mnew\x1b[0m");
+    assert_eq!(colored.deleted_emphasis("old"), "\x1b[1;7;31mold\x1b[0m");
+    assert_eq!(colored.added_emphasis(""), "");
+    assert_eq!(colored.deleted_emphasis(""), "");
+
+    let plain = Style::plain();
+    let added = plain.added_emphasis("new");
+    let deleted = plain.deleted_emphasis("old");
+    assert_eq!(added, "new");
+    assert_eq!(deleted, "old");
+    assert!(!added.as_bytes().contains(&0x1b));
+    assert!(!deleted.as_bytes().contains(&0x1b));
+}
+
+#[test]
 fn resolve_skips_tty_probe_when_json_or_settings_are_fixed() {
     use std::cell::Cell;
 

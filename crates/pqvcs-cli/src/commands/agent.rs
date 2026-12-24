@@ -1496,14 +1496,10 @@ fn classify_run_status_with_open(
 }
 
 fn decode_record(idx: &OpIndex, position: usize) -> Result<LocalOperationRecord, CliError> {
-    let stored = idx
-        .records()
-        .get(position)
-        .ok_or_else(|| corrupt(position))?;
-    let signed = stored
-        .to_signed::<LocalOperationRecord>()
-        .map_err(|_| corrupt(position))?;
-    signed.decode_record().map_err(|_| corrupt(position))
+    idx.operation(position).map_err(|err| match err {
+        KernelError::Io(source) => CliError::Kernel(KernelError::Io(source)),
+        _ => corrupt(position),
+    })
 }
 
 pub(crate) use crate::ops::{resolve_run, run_end};

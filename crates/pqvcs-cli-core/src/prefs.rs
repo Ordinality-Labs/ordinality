@@ -76,6 +76,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "duplicate",
     "resolve",
     "restore",
+    "shelve",
     "apply",
     "undo",
     "redo",
@@ -86,6 +87,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "verify",
     "provenance",
     "gc",
+    "doctor",
     "config",
     "proof",
     "version",
@@ -98,7 +100,6 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "key",
     "rehearse",
     "completions",
-    "doctor",
     "bugreport",
     "help",
 ];

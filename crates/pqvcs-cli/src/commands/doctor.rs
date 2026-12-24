@@ -1,5 +1,12 @@
-//! `ord doctor [--json]`: checks local environment, device key store,
-//! preferences, Git binary/colocation, and repository health.
+//! `ord doctor [--json]`: strictly read-only, non-blocking diagnostics for
+//! local environment, device key store, preferences, Git binary/colocation,
+//! repository health, and stranded local work across all seven M9b R13 orphan
+//! classes (SCRUM-333).
+//!
+//! Strictly read-only: when inside a repository, opens it via
+//! [`Repo::open_read_only_nonblocking`], opens the operation index read-only,
+//! scans unsaved working-copy edits through an ephemeral `ScanOverlayStore`,
+//! and never mutates `.ord` or blocks behind an active writer.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -7,8 +14,8 @@ use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_kernel::crypto::keys::Profile;
-use pqvcs_keystore::KeyStore;
 
+use super::orphan::{self, OrphanClass, OrphanReport};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -16,15 +23,17 @@ use crate::git::binary::Git;
 use crate::git::colocate;
 use crate::json::{self, Json};
 use crate::keys::ensure_key_store_outside_repo;
-use crate::ops::OpIndex;
 use crate::prefs::{global_preferences_path, LayeredPreferences, PrefKey};
-use crate::repo::{LockMode, Repo};
-use crate::term::print_direct;
+use crate::repo::Repo;
+use crate::term::{print_direct, print_human};
+
+/// Payload schema identifier inside the `ordinality.cli.v1` envelope.
+pub const DOCTOR_PAYLOAD_SCHEMA: &str = "ordinality.doctor.v1";
 
 /// Arguments of `ord doctor`.
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 pub struct DoctorArgs {
-    /// Write the stable JSON envelope instead of human-readable text.
+    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
     #[arg(long)]
     pub json: bool,
 }
@@ -64,8 +73,9 @@ struct DoctorCheck {
     message: String,
 }
 
-/// Runs environment and repository health checks without mutating repository
-/// state or requiring an initialized `.ord` repository.
+/// Runs `ord doctor` in strictly read-only, non-blocking mode, checking the
+/// local environment (device key store, preferences, Git) and, when inside an
+/// `.ord` repository, repository health and stranded local work.
 pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
     let presentation = ctx.presentation();
     let work_dir = ctx.repo_dir();
@@ -77,7 +87,7 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut checks = Vec::with_capacity(4);
 
     // 1. Device key store check.
-    let key_store = match KeyStore::device_default() {
+    let key_store = match ctx.key_store() {
         Ok(store) => {
             let dir_display = escape(store.dir().as_os_str().as_encoded_bytes());
             let message = match fs::metadata(store.dir()) {
@@ -90,7 +100,7 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
                         status: CheckStatus::Error,
                         message: format!("device key store path is not a directory: {dir_display}"),
                     });
-                    return emit_report(args, ctx, false, &checks);
+                    return emit_report(args, ctx, false, &checks, None);
                 }
                 Err(_) => {
                     format!("device key store path {dir_display} (will be created on first init)")
@@ -113,10 +123,11 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
 
-    // 2. Repository discovery and health check.
+    // 2. Repository discovery, read-only health check, and M9b R13 orphan scan.
     let mut in_repository = false;
     let mut discovered_repo_dir: Option<PathBuf> = None;
     let mut opened_repo: Option<Repo> = None;
+    let mut orphan_report: Option<OrphanReport> = None;
 
     match Repo::discover_dir(work_dir) {
         Ok(None) => {
@@ -129,14 +140,14 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
         Ok(Some(repo_dir)) => {
             in_repository = true;
             discovered_repo_dir = Some(repo_dir);
-            match Repo::open(work_dir, LockMode::Read) {
-                Ok(repo) => {
+            match Repo::open_read_only_nonblocking(work_dir) {
+                Ok((repo, lock_status)) => {
                     let root_display = escape(repo.root().as_os_str().as_encoded_bytes());
                     let key_outside = match &key_store {
                         Some(store) => ensure_key_store_outside_repo(repo.root(), store),
                         None => Ok(()),
                     };
-                    match (key_outside, OpIndex::open_read_only(&repo)) {
+                    match (key_outside, super::open_index_read_only(&repo)) {
                         (Err(err), _) => {
                             checks.push(DoctorCheck {
                                 name: "repository",
@@ -151,7 +162,7 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
                                 message: format!("repository at {root_display}: {err}"),
                             });
                         }
-                        (Ok(()), Ok((idx, _))) => {
+                        (Ok(()), Ok(idx)) => {
                             let profile = match repo.config().profile {
                                 Profile::Default => "default",
                                 Profile::Strict => "strict",
@@ -165,6 +176,7 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
                                     "healthy at {root_display} (profile={profile}, hash={hash}, ops={ops})"
                                 ),
                             });
+                            orphan_report = Some(orphan::scan_repo(&repo, &idx, lock_status)?);
                         }
                     }
                     opened_repo = Some(repo);
@@ -254,7 +266,7 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
 
-    emit_report(args, ctx, in_repository, &checks)
+    emit_report(args, ctx, in_repository, &checks, orphan_report.as_ref())
 }
 
 fn emit_report(
@@ -262,8 +274,10 @@ fn emit_report(
     ctx: &RunContext,
     in_repository: bool,
     checks: &[DoctorCheck],
+    orphan_report: Option<&OrphanReport>,
 ) -> Result<(), CliError> {
-    let healthy = !checks.iter().any(|c| c.status == CheckStatus::Error);
+    let env_healthy = !checks.iter().any(|c| c.status == CheckStatus::Error);
+    let healthy = env_healthy && orphan_report.is_none_or(OrphanReport::is_clean);
     if args.json {
         let items: Vec<Json> = checks
             .iter()
@@ -275,17 +289,42 @@ fn emit_report(
                 ])
             })
             .collect();
-        let data = Json::Object(vec![
-            ("healthy", Json::Bool(healthy)),
-            ("in_repository", Json::Bool(in_repository)),
-            ("checks", Json::Array(items)),
-        ]);
+        let data = match orphan_report {
+            Some(report) => {
+                let root_display = escape(report.root.as_os_str().as_encoded_bytes());
+                Json::Object(vec![
+                    ("schema", Json::text(DOCTOR_PAYLOAD_SCHEMA)),
+                    ("healthy", Json::Bool(healthy)),
+                    ("in_repository", Json::Bool(true)),
+                    ("blocking_gc", Json::Bool(report.has_blocking_items())),
+                    ("root", Json::text(&root_display)),
+                    ("colocated", Json::Bool(report.colocated)),
+                    ("counts", orphan_counts_json(report)),
+                    (
+                        "orphans",
+                        Json::Array(report.items.iter().map(|i| i.to_json()).collect()),
+                    ),
+                    ("checks", Json::Array(items)),
+                ])
+            }
+            None => Json::Object(vec![
+                ("schema", Json::text(DOCTOR_PAYLOAD_SCHEMA)),
+                ("healthy", Json::Bool(healthy)),
+                ("in_repository", Json::Bool(in_repository)),
+                ("blocking_gc", Json::Bool(false)),
+                ("orphans", Json::Array(Vec::new())),
+                ("checks", Json::Array(items)),
+            ]),
+        };
         return print_direct(&json::success("doctor", data));
     }
 
     let presentation = ctx.presentation();
     let style = presentation.style();
     let mut out = String::new();
+    if let Some(report) = orphan_report {
+        out.push_str(&render(report));
+    }
     for check in checks {
         if presentation.is_quiet() && matches!(check.status, CheckStatus::Info | CheckStatus::Warn)
         {
@@ -305,5 +344,102 @@ fn emit_report(
             check.message
         );
     }
-    print_direct(&out)
+    print_human(&out, presentation)
+}
+
+/// Renders the human-readable `ord doctor` orphan report following R11 guidance
+/// (what happened, what was kept, what to do next).
+pub fn render(report: &OrphanReport) -> String {
+    let mut out = String::new();
+    let root_display = escape(report.root.as_os_str().as_encoded_bytes());
+    if report.is_clean() {
+        let _ = writeln!(out, "doctor: healthy (0 orphan items) in {root_display}");
+        let _ = writeln!(
+            out,
+            "kept: repository inspected read-only; no files or metadata were modified"
+        );
+        return out;
+    }
+
+    let total = report.items.len();
+    let blocking = report.blocking_items().len();
+    let _ = writeln!(
+        out,
+        "doctor: found {total} orphan item(s) ({blocking} blocking gc) in {root_display}"
+    );
+    let _ = writeln!(
+        out,
+        "kept: repository inspected read-only; no files or metadata were modified"
+    );
+
+    for item in &report.items {
+        let reachability = if item.reachable_elsewhere {
+            format!(
+                "reachable elsewhere ({})",
+                item.reachability_locations.join(", ")
+            )
+        } else {
+            "local-only (not reachable elsewhere)".to_owned()
+        };
+        let gc_note = if item.blocks_gc { " [blocks gc]" } else { "" };
+        let _ = writeln!(
+            out,
+            "  - [{}] {}: {} ({reachability}){gc_note}",
+            item.class.label(),
+            item.id,
+            item.summary,
+        );
+        let _ = writeln!(out, "    next: run '{}'", item.recovery_command);
+    }
+    out
+}
+
+fn orphan_counts_json(report: &OrphanReport) -> Json {
+    Json::Object(vec![
+        (
+            "dead_agent_run",
+            Json::Number(report.count_by_class(OrphanClass::DeadAgentRun)),
+        ),
+        (
+            "unsaved_files",
+            Json::Number(report.count_by_class(OrphanClass::UnsavedFiles)),
+        ),
+        (
+            "unpublished_revision",
+            Json::Number(report.count_by_class(OrphanClass::UnpublishedRevision)),
+        ),
+        (
+            "interrupted_checkout",
+            Json::Number(report.count_by_class(OrphanClass::InterruptedCheckout)),
+        ),
+        (
+            "interrupted_git_export",
+            Json::Number(report.count_by_class(OrphanClass::InterruptedGitExport)),
+        ),
+        (
+            "parked_git_commit",
+            Json::Number(report.count_by_class(OrphanClass::ParkedGitCommit)),
+        ),
+        (
+            "stale_lock_or_root",
+            Json::Number(report.count_by_class(OrphanClass::StaleLockOrRoot)),
+        ),
+    ])
+}
+
+/// Serializes an [`OrphanReport`] into the `ordinality.cli.v1` JSON payload.
+pub fn report_json(report: &OrphanReport) -> Json {
+    let root_display = escape(report.root.as_os_str().as_encoded_bytes());
+    Json::Object(vec![
+        ("schema", Json::text(DOCTOR_PAYLOAD_SCHEMA)),
+        ("healthy", Json::Bool(report.is_clean())),
+        ("blocking_gc", Json::Bool(report.has_blocking_items())),
+        ("root", Json::text(&root_display)),
+        ("colocated", Json::Bool(report.colocated)),
+        ("counts", orphan_counts_json(report)),
+        (
+            "orphans",
+            Json::Array(report.items.iter().map(|i| i.to_json()).collect()),
+        ),
+    ])
 }
