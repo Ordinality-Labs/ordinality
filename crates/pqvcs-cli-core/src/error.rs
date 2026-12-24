@@ -291,6 +291,13 @@ pub enum CliError {
         /// Verifier contract exit status.
         exit_code: u8,
     },
+    /// A rehearsal run that already printed its report and exits with a
+    /// non-zero contract status (for example, 2 for incomplete or 1 for error).
+    #[error("rehearsal exited with status {exit_code}")]
+    RehearseExit {
+        /// Rehearsal contract exit status.
+        exit_code: u8,
+    },
 }
 
 impl CliError {
@@ -357,6 +364,7 @@ impl CliError {
             Self::Io { .. } => "io_error",
             Self::ProofCreate { .. } => "proof_creation_failed",
             Self::ProofVerify { .. } => "proof_verification_failed",
+            Self::RehearseExit { .. } => "rehearse_exit",
         }
     }
 }

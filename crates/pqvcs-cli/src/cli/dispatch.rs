@@ -45,7 +45,9 @@ use crate::commands::provenance::ProvenanceArgs;
 use crate::commands::range_diff::RangeDiffArgs;
 use crate::commands::rebase::RebaseArgs;
 use crate::commands::redo::RedoArgs;
-use crate::commands::rehearse::{InventoryArgs, PairsArgs, PrArgs, RehearseCommand};
+use crate::commands::rehearse::{
+    InventoryArgs, PackageArgs, PairsArgs, PlanArgs, PrArgs, RehearseCommand,
+};
 use crate::commands::resolve::ResolveArgs;
 use crate::commands::restore::RestoreArgs;
 use crate::commands::save::SaveArgs;
@@ -335,6 +337,8 @@ pub(super) enum NestedChild {
     KeyUntrust,
     RehearseInventory,
     RehearsePairs,
+    RehearsePlan,
+    RehearsePackage,
     RehearsePr,
 }
 
@@ -384,6 +388,8 @@ impl NestedChild {
             (TopCommand::Key, "untrust") => Some(Self::KeyUntrust),
             (TopCommand::Rehearse, "inventory") => Some(Self::RehearseInventory),
             (TopCommand::Rehearse, "pairs") => Some(Self::RehearsePairs),
+            (TopCommand::Rehearse, "plan") => Some(Self::RehearsePlan),
+            (TopCommand::Rehearse, "package") => Some(Self::RehearsePackage),
             (TopCommand::Rehearse, "pr") => Some(Self::RehearsePr),
             _ => None,
         }
@@ -438,6 +444,8 @@ impl NestedChild {
             Self::KeyUntrust => KeyUntrustArgs::augment_args(ClapCommand::new("untrust")),
             Self::RehearseInventory => InventoryArgs::augment_args(ClapCommand::new("inventory")),
             Self::RehearsePairs => PairsArgs::augment_args(ClapCommand::new("pairs")),
+            Self::RehearsePlan => PlanArgs::augment_args(ClapCommand::new("plan")),
+            Self::RehearsePackage => PackageArgs::augment_args(ClapCommand::new("package")),
             Self::RehearsePr => PrArgs::augment_args(ClapCommand::new("pr")),
         }
     }
@@ -552,6 +560,12 @@ impl NestedChild {
             )),
             Self::RehearsePairs => Command::Rehearse(RehearseCommand::Pairs(
                 PairsArgs::from_arg_matches(matches)?,
+            )),
+            Self::RehearsePlan => {
+                Command::Rehearse(RehearseCommand::Plan(PlanArgs::from_arg_matches(matches)?))
+            }
+            Self::RehearsePackage => Command::Rehearse(RehearseCommand::Package(
+                PackageArgs::from_arg_matches(matches)?,
             )),
             Self::RehearsePr => {
                 Command::Rehearse(RehearseCommand::Pr(PrArgs::from_arg_matches(matches)?))
