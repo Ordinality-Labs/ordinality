@@ -298,7 +298,7 @@ fn at02_retention_error_reports_the_limit_that_was_reached() {
 #[test]
 fn at02_rejects_signature_from_unpinned_signer_before_ticket_persistence() {
     let fixture = MonitorFixture::new();
-    let other_signer = MonitorFixture::new();
+    let other_signer = MonitorFixture::other();
     let mut fs = SimFs::new();
     let mut monitor = bootstrap(&mut fs, &fixture, "m4/at02-wrong-signer");
     let mut signer = other_signer.signer();

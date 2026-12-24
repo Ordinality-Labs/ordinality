@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::common::test_keys::{load_key_pair, TEST_ONLY_DEFAULT_PUBLISHER_KEY};
 use pqvcs_evidence_gate_adapter::hosted_policy::{
     evaluate_hosted_policy_response, HostedPolicyTrustedKeys, HOSTED_POLICY_ADAPTER_SCHEMA,
 };
@@ -313,7 +314,7 @@ fn publish_genesis_and_update(fx: &mut Fixture) -> (ScopedPolicyRelease, ScopedP
 #[test]
 fn m6_policy_signed_publish_sync_import_activates_both_clients_through_adapter() {
     let scope = scope();
-    let key = KeyPair::generate(Profile::Default).unwrap();
+    let key = load_key_pair(TEST_ONLY_DEFAULT_PUBLISHER_KEY);
     let publisher_key_id = *key.key_id().as_bytes();
     let mut service = HostedScopeService::new();
     let enrolled = service

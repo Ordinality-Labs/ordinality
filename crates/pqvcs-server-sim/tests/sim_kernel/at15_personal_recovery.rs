@@ -1,13 +1,14 @@
 //! AT-15 personal recovery client evidence.
 //!
-//! Runtime-generated strict ML-DSA keys sign the exact clean-client recovery
-//! challenges. The test composes the new client constructor with the already
-//! merged task-2.18 authorization predicate and task-2.19 redemption planner;
-//! no private key bytes are persisted or embedded in the test.
+//! Public `TEST_ONLY_*` strict ML-DSA-87 key fixtures (zero security value)
+//! sign the exact clean-client recovery challenges. The test composes the new
+//! client constructor with the already merged task-2.18 authorization predicate
+//! and task-2.19 redemption planner using real `pqvcs-kernel` signing and
+//! verification.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pqvcs_kernel::crypto::{verify_signature, KeyPair, Profile, Signature};
+use pqvcs_kernel::crypto::{verify_signature, KeyPair, Signature};
 use pqvcs_server_foundation::id::Digest48;
 use pqvcs_server_governance::personal_recovery::{
     build_personal_recovery, PersonalRecoveryError, PersonalRecoveryInput, PersonalRecoveryPins,
@@ -36,6 +37,11 @@ const SAFE: [u8; 16] = [0x22; 16];
 const CLEAN: [u8; 16] = [0x33; 16];
 
 use crate::common::encoding::typed_keypair as typed;
+use crate::common::test_keys::{
+    load_key_pair, TEST_ONLY_STRICT_RECOVERY_LOST_DEVICE_KEY, TEST_ONLY_STRICT_RECOVERY_NEW_KEY,
+    TEST_ONLY_STRICT_RECOVERY_NOTICE_KEY, TEST_ONLY_STRICT_RECOVERY_OLD_KEY,
+    TEST_ONLY_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY, TEST_ONLY_STRICT_RECOVERY_SAFE_DEVICE_KEY,
+};
 
 fn id(key: &KeyPair) -> [u8; 48] {
     *key.key_id().as_bytes()
@@ -58,12 +64,12 @@ pub(crate) struct Fixture {
 }
 
 pub(crate) fn fixture() -> Fixture {
-    let old_recovery = KeyPair::generate(Profile::Strict).unwrap();
-    let new_recovery = KeyPair::generate(Profile::Strict).unwrap();
-    let replacement_device = KeyPair::generate(Profile::Strict).unwrap();
-    let notice = KeyPair::generate(Profile::Strict).unwrap();
-    let lost_device = KeyPair::generate(Profile::Strict).unwrap();
-    let safe_device = KeyPair::generate(Profile::Strict).unwrap();
+    let old_recovery = load_key_pair(TEST_ONLY_STRICT_RECOVERY_OLD_KEY);
+    let new_recovery = load_key_pair(TEST_ONLY_STRICT_RECOVERY_NEW_KEY);
+    let replacement_device = load_key_pair(TEST_ONLY_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY);
+    let notice = load_key_pair(TEST_ONLY_STRICT_RECOVERY_NOTICE_KEY);
+    let lost_device = load_key_pair(TEST_ONLY_STRICT_RECOVERY_LOST_DEVICE_KEY);
+    let safe_device = load_key_pair(TEST_ONLY_STRICT_RECOVERY_SAFE_DEVICE_KEY);
     let lost_key = id(&lost_device);
     let safe_key = id(&safe_device);
 

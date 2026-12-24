@@ -1,4 +1,4 @@
-//! Runtime-key fixtures for independent monitor/F3 tests.
+//! Deterministic `TEST_ONLY_*` seed fixtures for independent monitor/F3 tests.
 
 use aws_lc_rs::digest;
 use aws_lc_rs::signature::{
@@ -74,6 +74,18 @@ pub fn verifies(public: &[u8], payload: &[u8], signature: &[u8]) -> bool {
         .is_ok()
 }
 
+/// Public `TEST_ONLY_*` ML-DSA-87 monitor key seed for F3 tests.
+/// Zero security value — never use outside tests.
+pub const TEST_ONLY_F3_MONITOR_SEED: [u8; 32] = [0x61; 32];
+
+/// Public `TEST_ONLY_*` ML-DSA-87 acknowledgement key seed for F3 tests.
+/// Zero security value — never use outside tests.
+pub const TEST_ONLY_F3_ACK_SEED: [u8; 32] = [0x62; 32];
+
+/// Public `TEST_ONLY_*` ML-DSA-87 untrusted ("other") key seed for F3 tests.
+/// Zero security value — never use outside tests.
+pub const TEST_ONLY_F3_OTHER_SEED: [u8; 32] = [0x63; 32];
+
 pub struct F3Fixture {
     pub monitor_pair: PqdsaKeyPair,
     pub monitor_public: Vec<u8>,
@@ -87,11 +99,14 @@ pub struct F3Fixture {
 
 impl F3Fixture {
     pub fn new() -> Self {
-        let monitor_pair = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).expect("monitor key");
+        let monitor_pair = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, &TEST_ONLY_F3_MONITOR_SEED)
+            .expect("load monitor key from static seed");
         let monitor_public = monitor_pair.public_key().as_ref().to_vec();
-        let ack_pair = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).expect("ack key");
+        let ack_pair = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, &TEST_ONLY_F3_ACK_SEED)
+            .expect("load ack key from static seed");
         let ack_public = ack_pair.public_key().as_ref().to_vec();
-        let other_pair = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).expect("other key");
+        let other_pair = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, &TEST_ONLY_F3_OTHER_SEED)
+            .expect("load other key from static seed");
         let other_public = other_pair.public_key().as_ref().to_vec();
         let pin = MonitorF3Pin {
             domain: DOMAIN,

@@ -1,14 +1,14 @@
 //! AT-14/AT-15 enrollment notice client evidence.
 //!
-//! Runtime-generated strict ML-DSA keys sign the exact delivery and
-//! owner-release challenges for one pending enrollment. The evidence composes
-//! the task-4.34 client constructor with real `pqvcs-kernel` signature
-//! verification: a delivery acknowledgement never releases the wait, only an
-//! explicit owner-release by the independently enrolled notice key does, and
-//! cancellation, replacement and lost-all-factors states have no fallback.
-//! No private key bytes are persisted or embedded in the test.
+//! Public `TEST_ONLY_*` strict ML-DSA-87 key fixtures (zero security value)
+//! sign the exact delivery and owner-release challenges for one pending
+//! enrollment. The evidence composes the task-4.34 client constructor with real
+//! `pqvcs-kernel` signature verification: a delivery acknowledgement never
+//! releases the wait, only an explicit owner-release by the independently
+//! enrolled notice key does, and cancellation, replacement and lost-all-factors
+//! states have no fallback.
 
-use pqvcs_kernel::crypto::{verify_signature, KeyPair, Profile, Signature};
+use pqvcs_kernel::crypto::{verify_signature, KeyPair, Signature};
 use pqvcs_server_foundation::id::Digest48;
 use pqvcs_server_governance::enrollment_notices::{
     build_enrollment_notice, evaluate_enrollment_wait, verify_enrollment_notice,
@@ -27,6 +27,10 @@ const PARENT: [u8; 48] = [0x06; 48];
 const PRIOR_POLICY: [u8; 48] = [0x07; 48];
 
 use crate::common::encoding::typed_keypair as typed;
+use crate::common::test_keys::{
+    load_key_pair, TEST_ONLY_STRICT_RECOVERY_NOTICE_KEY, TEST_ONLY_STRICT_RECOVERY_OLD_KEY,
+    TEST_ONLY_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY,
+};
 
 fn id(key: &KeyPair) -> [u8; 48] {
     *key.key_id().as_bytes()
@@ -51,9 +55,9 @@ struct Fixture {
 }
 
 fn fixture(decision: NoticeDecision) -> Fixture {
-    let notice = KeyPair::generate(Profile::Strict).unwrap();
-    let device = KeyPair::generate(Profile::Strict).unwrap();
-    let recovery = KeyPair::generate(Profile::Strict).unwrap();
+    let notice = load_key_pair(TEST_ONLY_STRICT_RECOVERY_NOTICE_KEY);
+    let device = load_key_pair(TEST_ONLY_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY);
+    let recovery = load_key_pair(TEST_ONLY_STRICT_RECOVERY_OLD_KEY);
     let input = EnrollmentNoticeInput {
         pins: EnrollmentNoticePins {
             journal: JOURNAL,

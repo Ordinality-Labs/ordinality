@@ -4,6 +4,7 @@
 //! explicit logical clock; they never sleep or consult the host wall clock.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 use crate::common::m6_signed_proof::{
     forge_zeroed_expired_proof, signed_agent_proof_for_scope, SignedM6Proof, POSITIVE_PROOF,
@@ -149,7 +150,7 @@ struct Fixture {
     admin_a: HostedCaller,
     a1: HostedCaller,
     b1: HostedCaller,
-    signed: SignedM6Proof,
+    signed: &'static SignedM6Proof,
 }
 
 impl Fixture {
@@ -185,10 +186,18 @@ impl Fixture {
     }
 }
 
+fn cached_signed_proof() -> &'static SignedM6Proof {
+    static SIGNED: LazyLock<SignedM6Proof> = LazyLock::new(|| {
+        let alpha = alpha_scope();
+        signed_agent_proof_for_scope(&alpha, 1_000, FIXTURE_RETENTION_MS + 10_000_000)
+    });
+    &SIGNED
+}
+
 fn m6_fixture() -> Fixture {
     let alpha = alpha_scope();
     let beta = beta_scope();
-    let signed = signed_agent_proof_for_scope(&alpha, 1_000, FIXTURE_RETENTION_MS + 10_000_000);
+    let signed = cached_signed_proof();
     let mut scopes = HostedScopeService::new();
     for (scope, request_id, admin, clients) in [
         (&alpha, "alpha-enroll", ADMIN_A, [CLIENT_A1, CLIENT_A2]),
@@ -1438,7 +1447,7 @@ fn m6_archive_pending_quota_enforced_per_scope_and_released_after_reconcile() {
 
     let mut inputs = Vec::new();
     for i in 0..MAX_OUTSTANDING_ARCHIVE_JOBS {
-        let input = distinct_proof_input(&fixture.signed, &fixture.alpha, i as u32 + 1);
+        let input = distinct_proof_input(fixture.signed, &fixture.alpha, i as u32 + 1);
         let outcome = archive
             .retain_proof_set(
                 fixture.a1,
@@ -1453,7 +1462,7 @@ fn m6_archive_pending_quota_enforced_per_scope_and_released_after_reconcile() {
         inputs.push(input);
     }
 
-    let overflow_input = distinct_proof_input(&fixture.signed, &fixture.alpha, 100);
+    let overflow_input = distinct_proof_input(fixture.signed, &fixture.alpha, 100);
     let overflow = archive
         .retain_proof_set(
             fixture.a1,
@@ -1470,7 +1479,7 @@ fn m6_archive_pending_quota_enforced_per_scope_and_released_after_reconcile() {
     );
 
     // Pending quota is scoped: a peer scope is unaffected by alpha reaching the limit.
-    let peer_input = distinct_proof_input(&fixture.signed, &peer_scope, 200);
+    let peer_input = distinct_proof_input(fixture.signed, &peer_scope, 200);
     let peer_outcome = archive
         .retain_proof_set(
             peer_caller,
@@ -1530,7 +1539,7 @@ fn m6_archive_pending_quota_enforced_per_scope_and_released_after_reconcile() {
         .retain_proof_set(
             fixture.a1,
             &request("alpha-pending-overflow-2"),
-            &distinct_proof_input(&fixture.signed, &fixture.alpha, 101),
+            &distinct_proof_input(fixture.signed, &fixture.alpha, 101),
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
             &mut store,
@@ -1552,7 +1561,7 @@ fn m6_archive_expiry_deletion_of_pending_entries_releases_quota_and_leaves_tombs
     let mut pending_inputs = Vec::new();
     let mut expected_ids = Vec::new();
     for i in 0..MAX_OUTSTANDING_ARCHIVE_JOBS {
-        let input = distinct_proof_input(&fixture.signed, &fixture.alpha, i as u32 + 10);
+        let input = distinct_proof_input(fixture.signed, &fixture.alpha, i as u32 + 10);
         expected_ids.push(sha384(&input.proof_bytes));
         let outcome = archive
             .retain_proof_set(
@@ -1573,7 +1582,7 @@ fn m6_archive_expiry_deletion_of_pending_entries_releases_quota_and_leaves_tombs
         .retain_proof_set(
             fixture.a1,
             &request("pending-expiry-blocked"),
-            &distinct_proof_input(&fixture.signed, &fixture.alpha, 99),
+            &distinct_proof_input(fixture.signed, &fixture.alpha, 99),
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
             &mut store,
@@ -1611,7 +1620,7 @@ fn m6_archive_expiry_deletion_of_pending_entries_releases_quota_and_leaves_tombs
 
     // Pending quota was released when expired pending entries were deleted.
     store.clear_failure(SimArchiveOperation::SyncParent);
-    let fresh_input = distinct_proof_input(&fixture.signed, &fixture.alpha, 100);
+    let fresh_input = distinct_proof_input(fixture.signed, &fixture.alpha, 100);
     let fresh_outcome = archive
         .retain_proof_set(
             fixture.a1,
@@ -1639,7 +1648,7 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
 
-    let alpha_input = distinct_proof_input(&fixture.signed, &fixture.alpha, 1);
+    let alpha_input = distinct_proof_input(fixture.signed, &fixture.alpha, 1);
     let alpha_receipt = archive_receipt(
         &mut archive,
         &fixture,
@@ -1663,7 +1672,7 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
         HostOutcome::Accepted(_)
     ));
 
-    let peer_input = distinct_proof_input(&fixture.signed, &peer_scope, 2);
+    let peer_input = distinct_proof_input(fixture.signed, &peer_scope, 2);
     let peer_receipt = match archive
         .retain_proof_set(
             peer_caller,
@@ -1694,7 +1703,7 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
     ));
 
     store.inject_failure(SimArchiveOperation::SyncParent, StorageFailure::Corrupted);
-    let peer_pending = distinct_proof_input(&fixture.signed, &peer_scope, 3);
+    let peer_pending = distinct_proof_input(fixture.signed, &peer_scope, 3);
     let peer_pending_id = sha384(&peer_pending.proof_bytes);
     assert!(matches!(
         archive
@@ -1775,7 +1784,7 @@ fn m6_archive_deletion_report_ordering_is_deterministic_and_purges_only_affected
 
     let mut expiring_ids = Vec::new();
     for seed in [50_u32, 12, 99, 3, 77] {
-        let input = distinct_proof_input(&fixture.signed, &fixture.alpha, seed);
+        let input = distinct_proof_input(fixture.signed, &fixture.alpha, seed);
         let receipt = archive_receipt(
             &mut archive,
             &fixture,
@@ -1787,7 +1796,7 @@ fn m6_archive_deletion_report_ordering_is_deterministic_and_purges_only_affected
         expiring_ids.push(receipt.proof_id);
     }
     let fresh_intake_ms = SVC_T6_ARCHIVE_INTAKE_MS + 10_000;
-    let fresh_input = distinct_proof_input(&fixture.signed, &fixture.alpha, 500);
+    let fresh_input = distinct_proof_input(fixture.signed, &fixture.alpha, 500);
     let fresh_receipt = archive_receipt(
         &mut archive,
         &fixture,

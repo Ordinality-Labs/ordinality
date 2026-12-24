@@ -1,5 +1,9 @@
 //! Contract tests for the M5 hosted-policy adapter boundary.
 
+use crate::common::test_keys::{
+    load_key_pair, TEST_ONLY_DEFAULT_HOSTED_POLICY_TRUSTED_KEY,
+    TEST_ONLY_DEFAULT_HOSTED_POLICY_WRONG_KEY,
+};
 use pqvcs_evidence_gate_adapter::hosted_policy::{
     evaluate_hosted_policy_response, HostedPolicyTrustedKeys, HOSTED_POLICY_ADAPTER_SCHEMA,
 };
@@ -73,7 +77,7 @@ fn response_json(release_hex: &str, decision_hex: &str) -> Vec<u8> {
 }
 
 fn fixture() -> Fixture {
-    let key = KeyPair::generate(Profile::Default).unwrap();
+    let key = load_key_pair(TEST_ONLY_DEFAULT_HOSTED_POLICY_TRUSTED_KEY);
     let policy_bytes = b"m5 hosted adapter portable policy bytes\n".to_vec();
     let policy_digest = canonical_policy_digest(&policy_bytes);
     // Canonical byte lists are strictly byte-ordered. Because each frame's
@@ -326,7 +330,7 @@ fn malformed_hex_and_stored_record_bytes_are_rejected() {
 #[test]
 fn signatures_must_verify_under_a_locally_trusted_key() {
     let fixture = fixture();
-    let wrong_key = KeyPair::generate(Profile::Default).unwrap();
+    let wrong_key = load_key_pair(TEST_ONLY_DEFAULT_HOSTED_POLICY_WRONG_KEY);
     let error = evaluate_hosted_policy_response(
         &fixture.response,
         HostedPolicyTrustedKeys {

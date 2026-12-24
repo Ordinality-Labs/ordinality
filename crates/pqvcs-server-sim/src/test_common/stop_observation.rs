@@ -1,4 +1,4 @@
-//! Shared runtime-key fixtures for independent stop-observation tests.
+//! Shared deterministic `TEST_ONLY_*` seed fixtures for independent stop-observation tests.
 
 use aws_lc_rs::digest;
 use aws_lc_rs::signature::{
@@ -47,6 +47,22 @@ pub fn typed_strict(public: &[u8]) -> Vec<u8> {
 
 pub use super::fill_id as id;
 
+/// Public `TEST_ONLY_*` ML-DSA-87 monitor signing seed for stop-observation
+/// tests. Zero security value — never use outside tests.
+pub const TEST_ONLY_STOP_MONITOR_SEED: [u8; 32] = [0x51; 32];
+
+/// Public `TEST_ONLY_*` ML-DSA-87 strict operator key seed for stop-observation
+/// tests. Zero security value — never use outside tests.
+pub const TEST_ONLY_STOP_STRICT_SEED: [u8; 32] = [0x52; 32];
+
+/// Public `TEST_ONLY_*` ML-DSA-87 secondary monitor signing seed for unpinned
+/// signer rejection tests. Zero security value — never use outside tests.
+pub const TEST_ONLY_STOP_OTHER_MONITOR_SEED: [u8; 32] = [0x53; 32];
+
+/// Public `TEST_ONLY_*` ML-DSA-87 secondary strict operator key seed for
+/// unpinned signer rejection tests. Zero security value — never use outside tests.
+pub const TEST_ONLY_STOP_OTHER_STRICT_SEED: [u8; 32] = [0x54; 32];
+
 pub struct MonitorFixture {
     pub pair: PqdsaKeyPair,
     pub public: Vec<u8>,
@@ -56,10 +72,12 @@ pub struct MonitorFixture {
 }
 
 impl MonitorFixture {
-    pub fn new() -> Self {
-        let pair = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).expect("generate monitor key");
+    pub fn from_seeds(monitor_seed: &[u8; 32], strict_seed: &[u8; 32]) -> Self {
+        let pair = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, monitor_seed)
+            .expect("load monitor key from static seed");
         let public = pair.public_key().as_ref().to_vec();
-        let strict_pair = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).expect("generate strict key");
+        let strict_pair = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, strict_seed)
+            .expect("load strict key from static seed");
         let strict_public = strict_pair.public_key().as_ref().to_vec();
         let roster = Roster {
             log: [8; 16],
@@ -96,6 +114,17 @@ impl MonitorFixture {
             pin,
             profiles: ProfileSet::all(),
         }
+    }
+
+    pub fn new() -> Self {
+        Self::from_seeds(&TEST_ONLY_STOP_MONITOR_SEED, &TEST_ONLY_STOP_STRICT_SEED)
+    }
+
+    pub fn other() -> Self {
+        Self::from_seeds(
+            &TEST_ONLY_STOP_OTHER_MONITOR_SEED,
+            &TEST_ONLY_STOP_OTHER_STRICT_SEED,
+        )
     }
 
     pub fn signer(&self) -> impl StopObservationSigner + '_ {

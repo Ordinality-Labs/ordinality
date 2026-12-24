@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Instant;
 
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use crate::common::test_keys::{load_key_pair, TEST_ONLY_DEFAULT_PUBLISHER_KEY};
 use pqvcs_server_hosted::hosted_archive::{
     decode_export_package, preview_proof_set, ArchiveObjectInput, ArchiveObjectKind,
     HostedArchiveService, ProofSetInput,
@@ -433,7 +433,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     let alpha = scope_from_proof(&pilot.produced.proof_bytes, 1);
     let mut beta = alpha.clone();
     beta.team_id = [2; 16];
-    let publisher_key = KeyPair::generate(Profile::Default).expect("publisher key");
+    let publisher_key = load_key_pair(TEST_ONLY_DEFAULT_PUBLISHER_KEY);
     let trusted_publisher = *publisher_key.key_id().as_bytes();
     let mut scopes = enroll_alpha_beta(&alpha, &beta, trusted_publisher);
     let alpha_admin = HostedCaller::enrolled(alpha.team_id, ADMIN_A);

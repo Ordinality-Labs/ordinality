@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod test_keys;
+
 use std::fs;
 use std::path::PathBuf;
 
