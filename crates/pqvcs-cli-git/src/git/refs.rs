@@ -451,7 +451,7 @@ fn scan_loose_dir(
 }
 
 mod loose_commit;
-use loose_commit::loose_object_is_commit;
+use loose_commit::{inspect_loose_tag_object, loose_object_is_commit, LooseTagTarget};
 
 fn is_verified_commit(
     git_dir: &Path,
@@ -574,10 +574,23 @@ fn scan_loose_tags(
                     let Some(id) = parse_git_id(format, line) else {
                         return Ok(true);
                     };
-                    if !is_verified_commit(git_dir, &id, &known_commits, mapping) {
-                        return Ok(true);
-                    }
-                    known_commits.insert(id.clone());
+                    let (commit_id, raw_tag_oid) = if known_commits.contains(&id)
+                        || mapping.is_some_and(|m| m.revision_for_git(&id).is_some())
+                    {
+                        (id, None)
+                    } else {
+                        match inspect_loose_tag_object(git_dir, format, &id) {
+                            Some(LooseTagTarget::Commit) => (id, None),
+                            Some(LooseTagTarget::PeeledCommit(peeled)) => {
+                                if !is_verified_commit(git_dir, &peeled, &known_commits, mapping) {
+                                    return Ok(true);
+                                }
+                                (peeled, Some(id))
+                            }
+                            None => return Ok(true),
+                        }
+                    };
+                    known_commits.insert(commit_id.clone());
                     if let Some(folded) = folded_keys.as_deref_mut() {
                         let key = fold_key(&ref_name);
                         if let Some(existing) = folded.remove(&key) {
@@ -590,8 +603,12 @@ fn scan_loose_tags(
                         }
                         folded.insert(key, vec![ref_name.clone()]);
                     }
-                    raw_tag_oids.remove(&ref_name);
-                    refs.insert(ref_name, id);
+                    if let Some(raw_oid) = raw_tag_oid {
+                        raw_tag_oids.insert(ref_name.clone(), raw_oid);
+                    } else {
+                        raw_tag_oids.remove(&ref_name);
+                    }
+                    refs.insert(ref_name, commit_id);
                 } else {
                     return Err(CliError::GitData("Git loose ref is not a regular file"));
                 }
