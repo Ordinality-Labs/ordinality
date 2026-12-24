@@ -19,6 +19,7 @@ use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::describe::{self, DescribeArgs};
 use crate::commands::diff::{self, DiffArgs};
+use crate::commands::doctor::{self, DoctorArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
@@ -166,6 +167,8 @@ enum Command {
     Provenance(ProvenanceArgs),
     /// Pack loose objects into compressed packfiles and clean up stale files.
     Gc(GcArgs),
+    /// Inspect stranded local work, interrupted operations, and stale locks (read-only).
+    Doctor(DoctorArgs),
     /// Inspect or update repository configuration in `.ord/config`.
     #[command(subcommand)]
     Config(ConfigCommand),
@@ -333,6 +336,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Verify(a) => verify::verify(a, &ctx),
         Command::Provenance(a) => provenance::provenance(a, &ctx),
         Command::Gc(a) => gc::gc(a, &ctx),
+        Command::Doctor(a) => doctor::doctor(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
         Command::Version(a) => version::version_with_quiet(a, cli.global.quiet && !a.json),
@@ -367,6 +371,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Verify(args) if args.json => Some("verify"),
         Command::Provenance(args) if args.is_json() => Some("provenance"),
         Command::Gc(args) if args.json => Some("gc"),
+        Command::Doctor(args) if args.json => Some("doctor"),
         Command::Config(command) => match command {
             ConfigCommand::List(args) if args.json => Some("config list"),
             ConfigCommand::Get(args) if args.json => Some("config get"),
