@@ -17,6 +17,27 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PATH_ATTR_RE = re.compile(r"#\s*!?\s*\[\s*path\s*=")
+_LINE_WS = r"\s*(?:(?://[^\n]*)\s*)*"
+# Conservative pre-filter: matches any #[path = ...] / #![path = ...] with
+# arbitrary whitespace or line comments, or any block comment starting between
+# `#`, `!`, `[`, `path`, and `=` (delegating comment/string verification to
+# strip_comments_and_strings). Anchored on literal `#` with disjoint branches
+# for fast C-engine scanning without backtracking.
+PATH_ATTR_CANDIDATE_RE = re.compile(
+    rf"#{_LINE_WS}(?:/\*|!?{_LINE_WS}(?:/\*|\[{_LINE_WS}(?:/\*|path{_LINE_WS}(?:=|/\*))))"
+)
+
+
+def has_path_attr_candidate(raw_text: str) -> bool:
+    """Return True if raw Rust source could contain a #[path = ...] attribute."""
+    if (
+        "path" not in raw_text
+        or "#" not in raw_text
+        or "[" not in raw_text
+        or "=" not in raw_text
+    ):
+        return False
+    return PATH_ATTR_CANDIDATE_RE.search(raw_text) is not None
 
 
 def strip_comments_and_strings(source: str) -> str:
@@ -178,6 +199,8 @@ def check_file(path: Path) -> list[str]:
     except ValueError:
         rel = path
     raw_text = path.read_bytes().decode("utf-8", errors="surrogateescape")
+    if not has_path_attr_candidate(raw_text):
+        return []
     stripped = strip_comments_and_strings(raw_text)
     violations: list[str] = []
     for match in PATH_ATTR_RE.finditer(stripped):
