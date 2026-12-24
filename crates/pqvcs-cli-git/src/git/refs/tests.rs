@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -231,12 +230,12 @@ fn files_ref_store_reads_unborn_head() {
 }
 
 #[test]
-fn unmanaged_refs_sor_parked_file_is_ignored() {
-    let scratch = init_scratch("sor-parked-file");
+fn unmanaged_refs_ord_parked_file_is_ignored() {
+    let scratch = init_scratch("ord-parked-file");
     let id = commit_file(&scratch, "x", "x");
-    let sor = scratch.git_dir().join("refs").join("sor");
-    fs::create_dir_all(&sor).unwrap();
-    fs::write(sor.join("parked"), hex::encode(id.bytes())).unwrap();
+    let ord = scratch.git_dir().join("refs").join("ord");
+    fs::create_dir_all(&ord).unwrap();
+    fs::write(ord.join("parked"), hex::encode(id.bytes())).unwrap();
     let state = files_state(&scratch);
     assert!(ref_get(&state.refs, b"refs/ord/parked").is_none());
     assert_eq!(ref_get(&state.refs, b"refs/heads/main"), Some(&id));
@@ -2751,7 +2750,7 @@ fn flush_barriers_skips_unchanged_historical_reftable_files() {
     let reftable_dir = scratch.git_dir().join("reftable");
 
     // Record existing table files before the transaction.
-    let before_tables: BTreeSet<OsString> = fs::read_dir(&reftable_dir)
+    let before_tables: BTreeSet<std::ffi::OsString> = fs::read_dir(&reftable_dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name())
@@ -2776,7 +2775,7 @@ fn flush_barriers_skips_unchanged_historical_reftable_files() {
         synced.contains(&tables_list),
         "tables.list must be fsynced: {synced:?}"
     );
-    let after_tables: BTreeSet<OsString> = fs::read_dir(&reftable_dir)
+    let after_tables: BTreeSet<std::ffi::OsString> = fs::read_dir(&reftable_dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name())

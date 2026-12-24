@@ -28,8 +28,8 @@ pub(crate) use txn::can_unify_transaction;
 #[cfg(test)]
 use txn::moved_error;
 use txn::{
-    head_link_matches, plan_unified_head, ref_error, transaction_input,
-    transaction_input_with_head, update_head, HeadTxnOp,
+    head_link_matches, is_mixed_case_head, plan_unified_head, run_update_ref_stdin,
+    transaction_input, transaction_input_with_head, update_head, HeadTxnOp,
 };
 
 /// Git 2.46 added `symref-update` and `symref-verify` to `update-ref --stdin`.

@@ -519,11 +519,12 @@ resulting history offline against byte-exact golden vectors.
   development.
 - **Synthetic hosted-transport qualification binaries:** The source tree also
   contains optional `pqvcs-hosted-service` service, adapter, and daemon
-  binaries (`pqvcs-m8-production-service`, `pqvcs-m8-production-adapter`,
-  `backup_custody`, `telemetry_server`, and `witness_operator`) for synthetic,
-  local-only hosted-transport qualification. They are not part of the default
-  `ord` preview or a production service, and no external tenant data is in
-  scope.
+  binaries (`pqvcs-hosted-service`, including its `daemon backup-custody`,
+  `daemon telemetry-server`, and `daemon witness-operator` subcommands, plus
+  `pqvcs-m8-production-service` and `pqvcs-m8-production-adapter`) for
+  synthetic, local-only hosted-transport qualification. They are not part of the
+  default `ord` preview or a production service, and no external tenant data is
+  in scope.
 
 > Ordinality uses `.ord`, `refs/ord/`, and `ord-change` for its repository
 > layout, Git bridge refs, and commit headers. The internal `pqvcs-*` crate and

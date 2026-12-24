@@ -1,14 +1,12 @@
-use std::ffi::{OsStr, OsString};
-
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::HeadState;
 
 use super::{
     can_unify_transaction, expected_absence_holds, files_ignorecase, flush_transaction_dirs_scoped,
-    head_link_matches, plan_unified_head, raw_ref_present, read_head_link, ref_error,
-    skip_absence_precheck, transaction_input, transaction_input_with_head, update_head,
-    valid_head_ref_name, valid_update_name, BarrierSnapshot, HeadTxnOp, HeadUpdate, RefError,
-    RefUpdate,
+    head_link_matches, is_mixed_case_head, plan_unified_head, raw_ref_present, read_head_link,
+    run_update_ref_stdin, skip_absence_precheck, transaction_input, transaction_input_with_head,
+    update_head, valid_head_ref_name, valid_update_name, BarrierSnapshot, HeadTxnOp, HeadUpdate,
+    RefError, RefUpdate,
 };
 use crate::git::binary::Git;
 use crate::git::config::GitConfig;
@@ -37,22 +35,7 @@ pub(crate) fn transaction_reporting_atomic(
     let snapshot = BarrierSnapshot::capture(cfg, git.git_dir(), updates);
     let reason = format!("ord: {message}");
 
-    let mixed_case_head = if files_ignorecase(cfg) {
-        if let Some(update) = head {
-            if matches!(update.old, HeadState::Attached(_) | HeadState::Unborn(_)) {
-                let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-                !head_link_matches(&link, &update.old, false)
-            } else {
-                false
-            }
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-
-    if !mixed_case_head && can_unify_transaction(git, updates, head) {
+    if !is_mixed_case_head(cfg, git, head)? && can_unify_transaction(git, updates, head) {
         let head_op = head.and_then(|h| plan_unified_head(updates, h));
         if let Some(update) = head {
             if let HeadState::Attached(name) | HeadState::Unborn(name) = &update.new {
@@ -87,16 +70,7 @@ pub(crate) fn transaction_reporting_atomic(
             head_op.is_some() && !matches!(head_op, Some(HeadTxnOp::AlreadySymbolicVerifyPre));
         if !updates.is_empty() || emits_head_cmd {
             let input = transaction_input_with_head(updates, head_op.as_ref());
-            let update_ref = OsStr::new("update-ref");
-            let stdin = OsStr::new("--stdin");
-            let nul = OsStr::new("-z");
-            let message_arg = OsStr::new("-m");
-            let reason_os = OsString::from(reason);
-            let result = git.run(
-                &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
-                &input,
-            );
-            result.map_err(ref_error)?;
+            run_update_ref_stdin(git, &input, &reason)?;
         }
         if !updates.is_empty() {
             crate::git::sync::fault::hit(crate::git::sync::fault::Point::BeforeRefsBarrier)
@@ -125,16 +99,7 @@ pub(crate) fn transaction_reporting_atomic(
     }
     if !updates.is_empty() {
         let input = transaction_input(updates);
-        let update_ref = OsStr::new("update-ref");
-        let stdin = OsStr::new("--stdin");
-        let nul = OsStr::new("-z");
-        let message_arg = OsStr::new("-m");
-        let reason_os = OsString::from(reason.clone());
-        let result = git.run(
-            &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
-            &input,
-        );
-        result.map_err(ref_error)?;
+        run_update_ref_stdin(git, &input, &reason)?;
         crate::git::sync::fault::hit(crate::git::sync::fault::Point::BeforeRefsBarrier)
             .map_err(RefError::Cli)?;
     }
