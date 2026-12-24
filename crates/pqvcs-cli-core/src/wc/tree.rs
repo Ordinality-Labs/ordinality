@@ -596,6 +596,7 @@ pub struct TreeCache<'a> {
     store: &'a dyn ObjectStore,
     trees: BoundedLruMap<Option<Rc<Tree>>>,
     kinds: BoundedLruMap<Option<ObjectKind>>,
+    stats: BoundedLruMap<Option<TreeStats>>,
     blobs: HashMap<ObjectId, Rc<[u8]>>,
     blob_bytes: usize,
     blob_budget: usize,
@@ -608,6 +609,7 @@ impl std::fmt::Debug for TreeCache<'_> {
         f.debug_struct("TreeCache")
             .field("cached_trees", &self.trees.len())
             .field("cached_kinds", &self.kinds.len())
+            .field("cached_stats", &self.stats.len())
             .field("cached_blobs", &self.blobs.len())
             .finish()
     }
@@ -629,6 +631,7 @@ impl<'a> TreeCache<'a> {
             store,
             trees: BoundedLruMap::new(max_entries),
             kinds: BoundedLruMap::new(max_entries),
+            stats: BoundedLruMap::new(max_entries),
             blobs: HashMap::new(),
             blob_bytes: 0,
             blob_budget: DEFAULT_BLOB_CACHE_BUDGET,
@@ -648,6 +651,7 @@ impl<'a> TreeCache<'a> {
             store,
             trees: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             kinds: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
+            stats: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             blobs: HashMap::new(),
             blob_bytes: 0,
             blob_budget,
@@ -1367,7 +1371,7 @@ impl<'a> TreeCache<'a> {
     }
 
     /// Flattens `root_id` into `out` while populating this [`TreeCache`] with
-    /// every decoded [`Tree`] encountered.
+    /// every decoded [`Tree`] and post-order [`TreeStats`] encountered.
     pub fn flatten(
         &mut self,
         root_id: &ObjectId,
@@ -1376,32 +1380,38 @@ impl<'a> TreeCache<'a> {
         empty_dirs: EmptyDirs,
     ) -> Result<(), CliError> {
         let root = self.load(root_id)?;
-        self.flatten_at(
+        let _ = self.flatten_at(
+            root_id,
             &root,
             b"",
             out,
             opaque,
             empty_dirs,
             &mut TreeBudget::default(),
-        )
+        )?;
+        Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn flatten_at(
         &mut self,
+        tree_id: &ObjectId,
         tree: &Tree,
         prefix: &[u8],
         out: &mut BTreeMap<Vec<u8>, Entry>,
         mut opaque: Option<&mut Vec<Vec<u8>>>,
         empty_dirs: EmptyDirs,
         budget: &mut TreeBudget,
-    ) -> Result<(), CliError> {
+    ) -> Result<Option<TreeStats>, CliError> {
         budget.enter(tree, prefix)?;
+        let mut stats = Some(TreeStats::default());
         for entry in tree.entries() {
             let path = join(prefix, &entry.name);
             if entry.kind == EntryKind::Directory {
                 if let Some(sub) = self.try_load(&entry.target)? {
                     if !matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty() {
-                        self.flatten_at(
+                        let child_stats = self.flatten_at(
+                            &entry.target,
                             &sub,
                             &path,
                             out,
@@ -1409,8 +1419,42 @@ impl<'a> TreeCache<'a> {
                             empty_dirs,
                             budget,
                         )?;
+                        match (stats.as_mut(), child_stats) {
+                            (Some(parent_stats), Some(child_stats)) => {
+                                if parent_stats
+                                    .add_entry(entry.name.len(), Some(child_stats))
+                                    .is_err()
+                                {
+                                    stats = None;
+                                }
+                            }
+                            _ => {
+                                stats = None;
+                            }
+                        }
                         continue;
                     }
+                    let empty_stats = TreeStats::default();
+                    self.stats.insert(entry.target.clone(), Some(empty_stats));
+                    if let Some(parent_stats) = stats.as_mut() {
+                        if parent_stats
+                            .add_entry(entry.name.len(), Some(empty_stats))
+                            .is_err()
+                        {
+                            stats = None;
+                        }
+                    }
+                } else {
+                    self.stats.insert(entry.target.clone(), None);
+                    if let Some(parent_stats) = stats.as_mut() {
+                        if parent_stats.add_entry(entry.name.len(), None).is_err() {
+                            stats = None;
+                        }
+                    }
+                }
+            } else if let Some(parent_stats) = stats.as_mut() {
+                if parent_stats.add_entry(entry.name.len(), None).is_err() {
+                    stats = None;
                 }
             }
             if matches!(entry.kind, EntryKind::Directory | EntryKind::Submodule) {
@@ -1420,7 +1464,10 @@ impl<'a> TreeCache<'a> {
             }
             out.insert(path, tree_entry_to_entry(entry));
         }
-        Ok(())
+        if let Some(tree_stats) = stats {
+            self.stats.insert(tree_id.clone(), Some(tree_stats));
+        }
+        Ok(stats)
     }
 
     /// True when `entry` is a `Directory` targeting a valid empty [`Tree`].
@@ -1456,12 +1503,13 @@ impl<'a> TreeCache<'a> {
             node.leaf = Some(change.as_ref());
         }
         let old = self.load(old_root)?;
-        let mut stats_memo = HashMap::new();
-        let (entries, stats) =
-            self.patch_level(write_store, Some(&old), &root_patch, 0, &mut stats_memo)?;
+        let (entries, stats) = self.patch_level(write_store, Some(&old), &root_patch, 0)?;
         stats.check_at(0, 0)?;
         let tree = Tree::new(entries)?;
-        Ok(write_store.put(&tree.encode()?)?)
+        let id = write_store.put(&tree.encode()?)?;
+        self.trees.insert(id.clone(), Some(Rc::new(tree)));
+        self.stats.insert(id.clone(), Some(stats));
+        Ok(id)
     }
 
     fn patch_level(
@@ -1470,7 +1518,6 @@ impl<'a> TreeCache<'a> {
         old: Option<&Tree>,
         patch: &TreePatchNode<'_>,
         depth: usize,
-        stats_memo: &mut HashMap<ObjectId, TreeStats>,
     ) -> Result<(Vec<TreeEntry>, TreeStats), CliError> {
         TreeBudget::default().check_depth(depth)?;
         let child_depth = depth.saturating_add(1);
@@ -1485,13 +1532,7 @@ impl<'a> TreeCache<'a> {
             match old_entry.name.as_slice().cmp(patch_name) {
                 Ordering::Less => {
                     old_entries.next();
-                    self.keep_unchanged_entry(
-                        old_entry,
-                        child_depth,
-                        stats_memo,
-                        &mut stats,
-                        &mut out,
-                    )?;
+                    self.keep_unchanged_entry(old_entry, child_depth, &mut stats, &mut out)?;
                 }
                 Ordering::Greater => {
                     patch_entries.next();
@@ -1501,7 +1542,6 @@ impl<'a> TreeCache<'a> {
                         None,
                         child_patch,
                         child_depth,
-                        stats_memo,
                         &mut stats,
                         &mut out,
                     )?;
@@ -1515,7 +1555,6 @@ impl<'a> TreeCache<'a> {
                         Some(old_entry),
                         child_patch,
                         child_depth,
-                        stats_memo,
                         &mut stats,
                         &mut out,
                     )?;
@@ -1523,7 +1562,7 @@ impl<'a> TreeCache<'a> {
             }
         }
         for old_entry in old_entries {
-            self.keep_unchanged_entry(old_entry, child_depth, stats_memo, &mut stats, &mut out)?;
+            self.keep_unchanged_entry(old_entry, child_depth, &mut stats, &mut out)?;
         }
         for (&patch_name, child_patch) in patch_entries {
             self.apply_patched_entry(
@@ -1532,7 +1571,6 @@ impl<'a> TreeCache<'a> {
                 None,
                 child_patch,
                 child_depth,
-                stats_memo,
                 &mut stats,
                 &mut out,
             )?;
@@ -1544,12 +1582,11 @@ impl<'a> TreeCache<'a> {
         &mut self,
         old_entry: &TreeEntry,
         child_depth: usize,
-        stats_memo: &mut HashMap<ObjectId, TreeStats>,
         stats: &mut TreeStats,
         out: &mut Vec<TreeEntry>,
     ) -> Result<(), CliError> {
         let child_stats = if old_entry.kind == EntryKind::Directory {
-            self.subtree_stats_lenient(&old_entry.target, child_depth, stats_memo)?
+            self.subtree_stats_lenient(&old_entry.target, child_depth)?
         } else {
             None
         };
@@ -1566,13 +1603,12 @@ impl<'a> TreeCache<'a> {
         old_entry: Option<&TreeEntry>,
         child_patch: &TreePatchNode<'_>,
         child_depth: usize,
-        stats_memo: &mut HashMap<ObjectId, TreeStats>,
         stats: &mut TreeStats,
         out: &mut Vec<TreeEntry>,
     ) -> Result<(), CliError> {
         if let Some(Some(entry)) = child_patch.leaf {
             let child_stats = if entry.kind == EntryKind::Directory {
-                self.subtree_stats_lenient(&entry.target, child_depth, stats_memo)?
+                self.subtree_stats_lenient(&entry.target, child_depth)?
             } else {
                 None
             };
@@ -1589,17 +1625,14 @@ impl<'a> TreeCache<'a> {
                 Some(oe) if oe.kind == EntryKind::Directory => self.try_load(&oe.target)?,
                 _ => None,
             };
-            let (sub_entries, sub_stats) = self.patch_level(
-                write_store,
-                old_sub.as_deref(),
-                child_patch,
-                child_depth,
-                stats_memo,
-            )?;
+            let (sub_entries, sub_stats) =
+                self.patch_level(write_store, old_sub.as_deref(), child_patch, child_depth)?;
             if !sub_entries.is_empty() {
                 stats.add_entry(name.len(), Some(sub_stats))?;
                 let sub_tree = Tree::new(sub_entries)?;
                 let target = write_store.put(&sub_tree.encode()?)?;
+                self.trees.insert(target.clone(), Some(Rc::new(sub_tree)));
+                self.stats.insert(target.clone(), Some(sub_stats));
                 out.push(TreeEntry {
                     name: name.to_vec(),
                     kind: EntryKind::Directory,
@@ -1616,7 +1649,6 @@ impl<'a> TreeCache<'a> {
         &mut self,
         root_id: &ObjectId,
         initial_depth: usize,
-        memo: &mut HashMap<ObjectId, TreeStats>,
     ) -> Result<Option<TreeStats>, CliError> {
         struct Frame {
             id: ObjectId,
@@ -1627,11 +1659,15 @@ impl<'a> TreeCache<'a> {
         }
 
         let budget = TreeBudget::default();
-        if let Some(&stats) = memo.get(root_id) {
-            budget.check_depth(initial_depth)?;
-            return Ok(Some(stats));
+        if let Some(&cached) = self.stats.get(root_id) {
+            if let Some(stats) = cached {
+                budget.check_depth(initial_depth)?;
+                return Ok(Some(stats));
+            }
+            return Ok(None);
         }
         let Some(root_tree) = self.try_load(root_id)? else {
+            self.stats.insert(root_id.clone(), None);
             return Ok(None);
         };
         budget.check_depth(initial_depth)?;
@@ -1673,12 +1709,15 @@ impl<'a> TreeCache<'a> {
                     return Ok(None);
                 };
                 while let Some((name_len, child_id)) = frame.pending_dirs.pop() {
-                    if let Some(&child_stats) = memo.get(&child_id) {
-                        budget.check_depth(frame.depth.saturating_add(1))?;
-                        frame.stats.add_entry(name_len, Some(child_stats))?;
+                    if let Some(&cached) = self.stats.get(&child_id) {
+                        if cached.is_some() {
+                            budget.check_depth(frame.depth.saturating_add(1))?;
+                        }
+                        frame.stats.add_entry(name_len, cached)?;
                         continue;
                     }
                     let Some(sub_tree) = self.try_load(&child_id)? else {
+                        self.stats.insert(child_id, None);
                         frame.stats.add_entry(name_len, None)?;
                         continue;
                     };
@@ -1700,7 +1739,7 @@ impl<'a> TreeCache<'a> {
             let Some(frame) = stack.pop() else {
                 return Ok(None);
             };
-            memo.insert(frame.id, frame.stats);
+            self.stats.insert(frame.id, Some(frame.stats));
             if let Some(parent) = stack.last_mut() {
                 if let Some(name_len) = frame.parent_name_len {
                     parent.stats.add_entry(name_len, Some(frame.stats))?;
