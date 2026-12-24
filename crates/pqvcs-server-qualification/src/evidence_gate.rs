@@ -13,9 +13,10 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::LazyLock;
 
-use crate::decoder_corpus::m4_decoder_corpus;
-use crate::e5_test_inventory::m4_e5_test_inventory;
+use crate::decoder_corpus::m4_decoder_corpus_ref;
+use crate::e5_test_inventory::m4_e5_test_inventory_ref;
 use crate::validation;
 
 /// Schema/version identifier for this evidence-only gate.
@@ -297,9 +298,9 @@ pub struct GateVerification {
 fn prefixed(host: HostPlatform, kind: &str, id: &str) -> String {
     format!("{}:{kind}:{id}", host.id())
 }
-fn canonical_mutation_cases() -> BTreeSet<String> {
+static CANONICAL_MUTATION_CASES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
     let mut out = BTreeSet::new();
-    if let Ok(inventory) = m4_e5_test_inventory() {
+    if let Ok(inventory) = m4_e5_test_inventory_ref() {
         for (_, feature) in inventory.features() {
             for case in &feature.cases {
                 if case.polarity.counts_mutant() {
@@ -309,6 +310,19 @@ fn canonical_mutation_cases() -> BTreeSet<String> {
         }
     }
     out
+});
+
+static CANONICAL_FUZZ_TARGETS: LazyLock<Option<BTreeSet<&'static str>>> = LazyLock::new(|| {
+    m4_decoder_corpus_ref().ok().map(|corpus| {
+        corpus
+            .targets()
+            .map(|(_, target)| target.fuzz_target)
+            .collect()
+    })
+});
+
+fn canonical_mutation_cases() -> &'static BTreeSet<String> {
+    &CANONICAL_MUTATION_CASES
 }
 fn validate_freeze(
     report: &mut EvidenceGateIncomplete,
@@ -441,17 +455,10 @@ fn validate_negative_capability(
 }
 
 fn validate_fuzz(report: &mut EvidenceGateIncomplete, evidence: &PlatformEvidence<'_>) -> usize {
-    let corpus = match m4_decoder_corpus() {
-        Ok(corpus) => corpus,
-        Err(_) => {
-            report.wrong_schema_version = true;
-            return 0;
-        }
+    let Some(canonical) = CANONICAL_FUZZ_TARGETS.as_ref() else {
+        report.wrong_schema_version = true;
+        return 0;
     };
-    let canonical: BTreeSet<_> = corpus
-        .targets()
-        .map(|(_, target)| target.fuzz_target)
-        .collect();
     let mut seen = BTreeSet::new();
     for fact in evidence.fuzz_targets {
         if !canonical.contains(fact.fuzz_target) || !seen.insert(fact.fuzz_target) {
@@ -476,7 +483,7 @@ fn validate_fuzz(report: &mut EvidenceGateIncomplete, evidence: &PlatformEvidenc
             ));
         }
     }
-    for target in canonical {
+    for &target in canonical {
         if !seen.contains(target) {
             report
                 .missing_fuzz_targets
@@ -504,7 +511,7 @@ fn validate_mutations(
     let canonical = canonical_mutation_cases();
     let mut seen = BTreeSet::new();
     for outcome in archive.outcomes {
-        if !canonical.contains(outcome.case_id) || !seen.insert(outcome.case_id.to_owned()) {
+        if !canonical.contains(outcome.case_id) || !seen.insert(outcome.case_id) {
             report
                 .invalid_mutation_cases
                 .push(prefixed(host, "mutation-case", outcome.case_id));
@@ -523,10 +530,10 @@ fn validate_mutations(
         }
     }
     for case in canonical {
-        if !seen.contains(&case) {
+        if !seen.contains(case.as_str()) {
             report
                 .missing_mutation_cases
-                .push(prefixed(host, "mutation-case", &case));
+                .push(prefixed(host, "mutation-case", case));
         }
     }
     seen.len()
@@ -641,7 +648,7 @@ mod tests {
             .collect()
     }
     fn fuzz() -> Vec<FuzzFact<'static>> {
-        m4_decoder_corpus()
+        m4_decoder_corpus_ref()
             .unwrap()
             .targets()
             .map(|(_, t)| FuzzFact {
@@ -654,9 +661,9 @@ mod tests {
     }
     fn mutations() -> Vec<MutationOutcome<'static>> {
         canonical_mutation_cases()
-            .into_iter()
+            .iter()
             .map(|case| MutationOutcome {
-                case_id: Box::leak(case.into_boxed_str()),
+                case_id: case.as_str(),
                 detected: true,
                 artifact_sha256: SHA,
             })
@@ -705,7 +712,7 @@ mod tests {
         assert!(verified.tests > 0);
         assert_eq!(
             verified.fuzz_targets,
-            m4_decoder_corpus().unwrap().len() * 2
+            m4_decoder_corpus_ref().unwrap().len() * 2
         );
         assert!(verified.mutations > 0);
     }
@@ -766,11 +773,12 @@ mod tests {
 
     #[test]
     fn fault_lint_command_identity_requires_the_supported_invocation() {
+        let base = artifact(HostPlatform::Linux);
         for command in [
             "cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings",
             "cargo clippy --config build.rustc-wrapper='' --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings",
         ] {
-            let mut host = artifact(HostPlatform::Linux);
+            let mut host = base.clone();
             host.fault_feature_lint.command = command;
             assert!(evaluate_platform(freeze(), &host).is_ok());
         }
@@ -780,7 +788,7 @@ mod tests {
             "cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection-disabled -- -D warnings",
             "cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection --features extra -- -D warnings",
         ] {
-            let mut host = artifact(HostPlatform::Linux);
+            let mut host = base.clone();
             host.fault_feature_lint.command = command;
             let report = platform_report(evaluate_platform(freeze(), &host));
             assert_eq!(report.lint_failures.len(), 1);

@@ -1272,7 +1272,7 @@ trap cleanup_local_tail EXIT INT TERM
 
 local_tail_jobs="$(bg_job_limit)"
 bg_pool_pids=()
-bg_pool_launch "$local_tail_jobs" "$local_tmp/automation_tests" "$python" -m unittest discover -s scripts/automation
+bg_pool_launch "$local_tail_jobs" "$local_tmp/automation_tests" "$python" scripts/automation/run_tests.py -j "$local_tail_jobs"
 bg_pool_launch "$local_tail_jobs" "$local_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
 bg_pool_launch "$local_tail_jobs" "$local_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py

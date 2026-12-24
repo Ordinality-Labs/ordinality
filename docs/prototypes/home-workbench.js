@@ -203,117 +203,110 @@
     }
   }
 
+  function preserveFocus(container, renderFn, options) {
+    if (global.OrdFocusManager && typeof global.OrdFocusManager.preserveFocus === 'function') {
+      return global.OrdFocusManager.preserveFocus(container, renderFn, options);
+    }
+    renderFn();
+    return null;
+  }
+
   function renderFileTree() {
     const rev = getCurrentRevision();
     let stagedCount = 0;
     const totalFiles = fixtures.fileOrder.length;
 
-    let activeFocus = null;
-    if (document.activeElement && fileTreeList.contains(document.activeElement)) {
-      if (document.activeElement.classList.contains('stage-checkbox')) {
-        activeFocus = { type: 'checkbox', file: document.activeElement.dataset.stageCheckbox };
-      } else if (document.activeElement.classList.contains('file-select-btn')) {
-        activeFocus = { type: 'select', file: document.activeElement.dataset.file };
-      }
-    }
+    preserveFocus(fileTreeList, function () {
+      fileTreeList.innerHTML = '';
 
-    fileTreeList.innerHTML = '';
-
-    fixtures.fileOrder.forEach(function (filePath) {
-      const entry = rev.files[filePath];
-      if (!entry) return;
-      if (entry.staged) {
-        stagedCount += 1;
-      }
-
-      const isSelected = filePath === state.selectedFile;
-      const li = document.createElement('li');
-      li.className = 'file-row' + (isSelected ? ' is-selected' : '');
-      li.dataset.file = filePath;
-
-      const cbWrap = document.createElement('label');
-      cbWrap.className = 'stage-checkbox-target';
-
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.className = 'stage-checkbox';
-      cb.checked = Boolean(entry.staged);
-      cb.dataset.stageCheckbox = filePath;
-      cb.setAttribute('aria-label', 'Stage ' + filePath);
-
-      cbWrap.addEventListener('click', function (e) {
-        e.stopPropagation();
-      });
-
-      cb.addEventListener('click', function (e) {
-        e.stopPropagation();
-      });
-
-      cb.addEventListener('change', function () {
-        entry.staged = cb.checked;
-        if (entry.hunks && entry.hunks.length > 0) {
-          entry.hunks.forEach(function (h) {
-            if (h.status !== 'reverted') {
-              h.status = cb.checked ? 'staged' : 'unstaged';
-            }
-          });
+      fixtures.fileOrder.forEach(function (filePath) {
+        const entry = rev.files[filePath];
+        if (!entry) return;
+        if (entry.staged) {
+          stagedCount += 1;
         }
-        renderFileTree();
-        renderDiffPane();
-        setActiveVerbButton('ord status');
-        paletteInput.value = '$ ord status --json';
-        setCommandOutput(
-          formatStatusJson(),
-          0,
-          (cb.checked ? 'Staged ' : 'Unstaged ') + filePath + '. ' + stagedCounter.textContent + '.'
-        );
-      });
 
-      const selectBtn = document.createElement('button');
-      selectBtn.type = 'button';
-      selectBtn.className = 'file-select-btn';
-      selectBtn.dataset.file = filePath;
-      selectBtn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+        const isSelected = filePath === state.selectedFile;
+        const li = document.createElement('li');
+        li.className = 'file-row' + (isSelected ? ' is-selected' : '');
+        li.dataset.file = filePath;
 
-      const nameSpan = document.createElement('span');
-      nameSpan.className = 'file-name';
-      nameSpan.textContent = filePath;
+        const cbWrap = document.createElement('label');
+        cbWrap.className = 'stage-checkbox-target';
 
-      cbWrap.appendChild(cb);
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.className = 'stage-checkbox';
+        cb.checked = Boolean(entry.staged);
+        cb.dataset.stageCheckbox = filePath;
+        cb.setAttribute('aria-label', 'Stage ' + filePath);
 
-      const badge = document.createElement('span');
-      let badgeClass = 'file-badge';
-      if (entry.staged && entry.status === 'M') {
-        badgeClass += ' is-staged';
-      } else if (entry.status === 'REVERTED') {
-        badgeClass += ' is-reverted';
-      }
-      badge.className = badgeClass;
-      badge.textContent = entry.status;
+        cbWrap.addEventListener('click', function (e) {
+          e.stopPropagation();
+        });
 
-      selectBtn.appendChild(nameSpan);
-      selectBtn.appendChild(badge);
-      selectBtn.addEventListener('click', function () {
-        selectFile(filePath);
-      });
+        cb.addEventListener('click', function (e) {
+          e.stopPropagation();
+        });
 
-      li.appendChild(cbWrap);
-      li.appendChild(selectBtn);
+        cb.addEventListener('change', function () {
+          entry.staged = cb.checked;
+          if (entry.hunks && entry.hunks.length > 0) {
+            entry.hunks.forEach(function (h) {
+              if (h.status !== 'reverted') {
+                h.status = cb.checked ? 'staged' : 'unstaged';
+              }
+            });
+          }
+          renderFileTree();
+          renderDiffPane();
+          setActiveVerbButton('ord status');
+          paletteInput.value = '$ ord status --json';
+          setCommandOutput(
+            formatStatusJson(),
+            0,
+            (cb.checked ? 'Staged ' : 'Unstaged ') + filePath + '. ' + stagedCounter.textContent + '.'
+          );
+        });
 
-      li.addEventListener('click', function (e) {
-        if (e.target && e.target.closest('input, button, .stage-checkbox-target')) return;
-        selectFile(filePath);
-      });
+        const selectBtn = document.createElement('button');
+        selectBtn.type = 'button';
+        selectBtn.className = 'file-select-btn';
+        selectBtn.dataset.file = filePath;
+        selectBtn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
 
-      fileTreeList.appendChild(li);
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'file-name';
+        nameSpan.textContent = filePath;
 
-      if (activeFocus && activeFocus.file === filePath) {
-        if (activeFocus.type === 'checkbox') {
-          cb.focus();
-        } else if (activeFocus.type === 'select') {
-          selectBtn.focus();
+        cbWrap.appendChild(cb);
+
+        const badge = document.createElement('span');
+        let badgeClass = 'file-badge';
+        if (entry.staged && entry.status === 'M') {
+          badgeClass += ' is-staged';
+        } else if (entry.status === 'REVERTED') {
+          badgeClass += ' is-reverted';
         }
-      }
+        badge.className = badgeClass;
+        badge.textContent = entry.status;
+
+        selectBtn.appendChild(nameSpan);
+        selectBtn.appendChild(badge);
+        selectBtn.addEventListener('click', function () {
+          selectFile(filePath);
+        });
+
+        li.appendChild(cbWrap);
+        li.appendChild(selectBtn);
+
+        li.addEventListener('click', function (e) {
+          if (e.target && e.target.closest('input, button, .stage-checkbox-target')) return;
+          selectFile(filePath);
+        });
+
+        fileTreeList.appendChild(li);
+      });
     });
 
     stagedCounter.textContent = stagedCount + '/' + totalFiles + ' staged';
@@ -325,182 +318,213 @@
     const rev = getCurrentRevision();
     const entry = rev.files[state.selectedFile];
     activeFileLabel.textContent = state.selectedFile;
-    diffContainer.innerHTML = '';
-
-    if (!entry) {
-      return;
+    const diffLabel = 'File diff code for ' + state.selectedFile;
+    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.enhanceScrollRegion === 'function') {
+      window.OrdKeyboardWidgets.enhanceScrollRegion(diffContainer, diffLabel);
+    } else {
+      diffContainer.setAttribute('tabindex', '0');
+      diffContainer.setAttribute('role', 'region');
+      diffContainer.setAttribute('aria-label', diffLabel);
     }
 
-    if (!entry.hunks || entry.hunks.length === 0) {
-      const header = document.createElement('div');
-      header.className = 'hunk-header';
-      header.innerHTML =
-        '<span class="hunk-range">Working copy clean · ' +
-        escapeHtml(rev.id) +
-        '</span>' +
-        '<span class="hunk-status-pill is-clean" data-hunk-status="clean">CLEAN</span>';
-      diffContainer.appendChild(header);
+    preserveFocus(
+      diffContainer,
+      function () {
+        diffContainer.innerHTML = '';
 
-      const linesWrap = document.createElement('div');
-      linesWrap.className = 'diff-lines';
-      linesWrap.id = 'diff-lines';
+        if (!entry) {
+          return;
+        }
 
-      (entry.cleanLines || []).forEach(function (line) {
-        const row = document.createElement('div');
-        row.className = 'diff-line diff-line-ctx';
-        row.innerHTML =
-          '<span class="line-num">' +
-          line.num +
-          '</span><span class="line-num">' +
-          line.num +
-          '</span><span class="line-code">' +
-          escapeHtml(line.text) +
-          '</span>';
-        linesWrap.appendChild(row);
-      });
+        if (!entry.hunks || entry.hunks.length === 0) {
+          const header = document.createElement('div');
+          header.className = 'hunk-header';
+          header.innerHTML =
+            '<span class="hunk-range">Working copy clean · ' +
+            escapeHtml(rev.id) +
+            '</span>' +
+            '<span class="hunk-status-pill is-clean" data-hunk-status="clean">CLEAN</span>';
+          diffContainer.appendChild(header);
 
-      diffContainer.appendChild(linesWrap);
-      return;
-    }
+          const linesWrap = document.createElement('div');
+          linesWrap.className = 'diff-lines';
+          linesWrap.id = 'diff-lines';
 
-    entry.hunks.forEach(function (hunk, idx) {
-      const hunkBlock = document.createElement('div');
-      hunkBlock.className = 'hunk-block';
-      hunkBlock.dataset.hunkId = hunk.id;
-
-      const header = document.createElement('div');
-      header.className = 'hunk-header';
-
-      const headerLeft = document.createElement('div');
-      headerLeft.className = 'hunk-header-left';
-
-      const rangeSpan = document.createElement('span');
-      rangeSpan.className = 'hunk-range';
-      rangeSpan.textContent = hunk.header;
-
-      const statusPill = document.createElement('span');
-      statusPill.className = 'hunk-status-pill is-' + hunk.status;
-      statusPill.dataset.hunkStatus = hunk.status;
-      if (idx === 0) {
-        statusPill.id = 'hunk-status-badge';
-      }
-      statusPill.textContent = hunk.status.toUpperCase();
-
-      headerLeft.appendChild(rangeSpan);
-      headerLeft.appendChild(statusPill);
-
-      const actions = document.createElement('div');
-      actions.className = 'hunk-actions';
-
-      const stageBtn = document.createElement('button');
-      stageBtn.type = 'button';
-      stageBtn.className = 'btn-hunk btn-hunk-stage' + (hunk.status === 'staged' ? ' is-staged' : '');
-      if (idx === 0) {
-        stageBtn.id = 'btn-stage-hunk';
-      }
-      stageBtn.dataset.hunkAction = 'stage';
-      stageBtn.disabled = hunk.status === 'reverted';
-      stageBtn.textContent = hunk.status === 'staged' ? 'Unstage Hunk' : 'Stage Hunk';
-
-      stageBtn.addEventListener('click', function () {
-        if (hunk.status === 'staged') {
-          hunk.status = 'unstaged';
-          entry.staged = entry.hunks.some(function (h) {
-            return h.status === 'staged';
+          (entry.cleanLines || []).forEach(function (line) {
+            const row = document.createElement('div');
+            row.className = 'diff-line diff-line-ctx';
+            row.innerHTML =
+              '<span class="line-num">' +
+              line.num +
+              '</span><span class="line-num">' +
+              line.num +
+              '</span><span class="line-code">' +
+              escapeHtml(line.text) +
+              '</span>';
+            linesWrap.appendChild(row);
           });
-          recomputeFileStatusFromHunks(entry);
-          renderFileTree();
-          renderDiffPane();
-          setCommandOutput(
-            'Unstaged hunk ' + hunk.header + ' in ' + state.selectedFile + '\n' + formatStatusJson(),
-            0,
-            'Unstaged hunk ' + hunk.header + ' in ' + state.selectedFile + '. ' + stagedCounter.textContent + '.'
-          );
-        } else {
-          hunk.status = 'staged';
-          entry.staged = true;
-          recomputeFileStatusFromHunks(entry);
-          renderFileTree();
-          renderDiffPane();
-          setCommandOutput(
-            'Staged hunk ' + hunk.header + ' in ' + state.selectedFile + '\n' + formatStatusJson(),
-            0,
-            'Staged hunk ' + hunk.header + ' in ' + state.selectedFile + '. ' + stagedCounter.textContent + '.'
-          );
+
+          diffContainer.appendChild(linesWrap);
+          return;
         }
-      });
 
-      const revertBtn = document.createElement('button');
-      revertBtn.type = 'button';
-      revertBtn.className = 'btn-hunk btn-hunk-revert';
-      if (idx === 0) {
-        revertBtn.id = 'btn-revert-hunk';
+        entry.hunks.forEach(function (hunk, idx) {
+          const hunkBlock = document.createElement('div');
+          hunkBlock.className = 'hunk-block';
+          hunkBlock.dataset.hunkId = hunk.id;
+
+          const header = document.createElement('div');
+          header.className = 'hunk-header';
+
+          const headerLeft = document.createElement('div');
+          headerLeft.className = 'hunk-header-left';
+
+          const rangeSpan = document.createElement('span');
+          rangeSpan.className = 'hunk-range';
+          rangeSpan.textContent = hunk.header;
+
+          const statusPill = document.createElement('span');
+          statusPill.className = 'hunk-status-pill is-' + hunk.status;
+          statusPill.dataset.hunkStatus = hunk.status;
+          if (idx === 0) {
+            statusPill.id = 'hunk-status-badge';
+          }
+          statusPill.textContent = hunk.status.toUpperCase();
+
+          headerLeft.appendChild(rangeSpan);
+          headerLeft.appendChild(statusPill);
+
+          const actions = document.createElement('div');
+          actions.className = 'hunk-actions';
+
+          const stageBtn = document.createElement('button');
+          stageBtn.type = 'button';
+          stageBtn.className = 'btn-hunk btn-hunk-stage' + (hunk.status === 'staged' ? ' is-staged' : '');
+          if (idx === 0) {
+            stageBtn.id = 'btn-stage-hunk';
+          }
+          stageBtn.dataset.hunkAction = 'stage';
+          stageBtn.disabled = hunk.status === 'reverted';
+          stageBtn.textContent = hunk.status === 'staged' ? 'Unstage Hunk' : 'Stage Hunk';
+
+          stageBtn.addEventListener('click', function () {
+            if (hunk.status === 'staged') {
+              hunk.status = 'unstaged';
+              entry.staged = entry.hunks.some(function (h) {
+                return h.status === 'staged';
+              });
+              recomputeFileStatusFromHunks(entry);
+              renderFileTree();
+              renderDiffPane();
+              setCommandOutput(
+                'Unstaged hunk ' + hunk.header + ' in ' + state.selectedFile + '\n' + formatStatusJson(),
+                0,
+                'Unstaged hunk ' + hunk.header + ' in ' + state.selectedFile + '. ' + stagedCounter.textContent + '.'
+              );
+            } else {
+              hunk.status = 'staged';
+              entry.staged = true;
+              recomputeFileStatusFromHunks(entry);
+              renderFileTree();
+              renderDiffPane();
+              setCommandOutput(
+                'Staged hunk ' + hunk.header + ' in ' + state.selectedFile + '\n' + formatStatusJson(),
+                0,
+                'Staged hunk ' + hunk.header + ' in ' + state.selectedFile + '. ' + stagedCounter.textContent + '.'
+              );
+            }
+          });
+
+          const revertBtn = document.createElement('button');
+          revertBtn.type = 'button';
+          revertBtn.className = 'btn-hunk btn-hunk-revert';
+          if (idx === 0) {
+            revertBtn.id = 'btn-revert-hunk';
+          }
+          revertBtn.dataset.hunkAction = 'revert';
+          revertBtn.textContent = hunk.status === 'reverted' ? 'Restore Hunk' : 'Revert Hunk';
+
+          revertBtn.addEventListener('click', function () {
+            if (hunk.status === 'reverted') {
+              hunk.status = 'unstaged';
+              recomputeFileStatusFromHunks(entry);
+              renderFileTree();
+              renderDiffPane();
+              setCommandOutput(
+                'Restored hunk ' + hunk.header + ' in ' + state.selectedFile + '\n' + formatStatusJson(),
+                0,
+                'Restored hunk ' + hunk.header + ' in ' + state.selectedFile + '. ' + stagedCounter.textContent + '.'
+              );
+            } else {
+              hunk.status = 'reverted';
+              recomputeFileStatusFromHunks(entry);
+              renderFileTree();
+              renderDiffPane();
+              setCommandOutput(
+                'Reverted hunk ' + hunk.header + ' in ' + state.selectedFile + '\n' + formatStatusJson(),
+                0,
+                'Reverted hunk ' + hunk.header + ' in ' + state.selectedFile + '. ' + stagedCounter.textContent + '.'
+              );
+            }
+          });
+
+          actions.appendChild(stageBtn);
+          actions.appendChild(revertBtn);
+
+          header.appendChild(headerLeft);
+          header.appendChild(actions);
+          hunkBlock.appendChild(header);
+
+          const linesWrap = document.createElement('div');
+          linesWrap.className = 'diff-lines' + (hunk.status === 'reverted' ? ' is-reverted' : '');
+          if (idx === 0) {
+            linesWrap.id = 'diff-lines';
+          }
+
+          hunk.lines.forEach(function (line) {
+            const row = document.createElement('div');
+            row.className = 'diff-line diff-line-' + line.type;
+
+            const oldNum = document.createElement('span');
+            oldNum.className = 'line-num' + (line.type === 'del' ? ' is-del' : '');
+            oldNum.textContent = line.oldLine !== null ? String(line.oldLine) : '';
+
+            const newNum = document.createElement('span');
+            newNum.className = 'line-num' + (line.type === 'add' ? ' is-add' : '');
+            newNum.textContent = line.newLine !== null ? String(line.newLine) : '';
+
+            const code = document.createElement('span');
+            code.className = 'line-code';
+            code.textContent = line.text;
+
+            row.appendChild(oldNum);
+            row.appendChild(newNum);
+            row.appendChild(code);
+            linesWrap.appendChild(row);
+          });
+
+          hunkBlock.appendChild(linesWrap);
+          diffContainer.appendChild(hunkBlock);
+        });
+      },
+      {
+        resolveFallback: function (container, snapshot) {
+          const hunkId = snapshot.attrs['data-hunk-id'];
+          if (hunkId) {
+            const escapedId = String(hunkId).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+            const block = container.querySelector('[data-hunk-id="' + escapedId + '"]');
+            if (block) {
+              return [
+                block.querySelector('[data-hunk-action="revert"]'),
+                block.querySelector('[data-hunk-action="stage"]'),
+                block.querySelector('button'),
+              ];
+            }
+          }
+          return [container.querySelector('button:not([disabled])')];
+        },
       }
-      revertBtn.dataset.hunkAction = 'revert';
-      revertBtn.textContent = hunk.status === 'reverted' ? 'Restore Hunk' : 'Revert Hunk';
-
-      revertBtn.addEventListener('click', function () {
-        if (hunk.status === 'reverted') {
-          hunk.status = 'unstaged';
-          recomputeFileStatusFromHunks(entry);
-          renderFileTree();
-          renderDiffPane();
-          setCommandOutput(
-            'Restored hunk ' + hunk.header + ' in ' + state.selectedFile + '\n' + formatStatusJson(),
-            0,
-            'Restored hunk ' + hunk.header + ' in ' + state.selectedFile + '. ' + stagedCounter.textContent + '.'
-          );
-        } else {
-          hunk.status = 'reverted';
-          recomputeFileStatusFromHunks(entry);
-          renderFileTree();
-          renderDiffPane();
-          setCommandOutput(
-            'Reverted hunk ' + hunk.header + ' in ' + state.selectedFile + '\n' + formatStatusJson(),
-            0,
-            'Reverted hunk ' + hunk.header + ' in ' + state.selectedFile + '. ' + stagedCounter.textContent + '.'
-          );
-        }
-      });
-
-      actions.appendChild(stageBtn);
-      actions.appendChild(revertBtn);
-
-      header.appendChild(headerLeft);
-      header.appendChild(actions);
-      hunkBlock.appendChild(header);
-
-      const linesWrap = document.createElement('div');
-      linesWrap.className = 'diff-lines' + (hunk.status === 'reverted' ? ' is-reverted' : '');
-      if (idx === 0) {
-        linesWrap.id = 'diff-lines';
-      }
-
-      hunk.lines.forEach(function (line) {
-        const row = document.createElement('div');
-        row.className = 'diff-line diff-line-' + line.type;
-
-        const oldNum = document.createElement('span');
-        oldNum.className = 'line-num' + (line.type === 'del' ? ' is-del' : '');
-        oldNum.textContent = line.oldLine !== null ? String(line.oldLine) : '';
-
-        const newNum = document.createElement('span');
-        newNum.className = 'line-num' + (line.type === 'add' ? ' is-add' : '');
-        newNum.textContent = line.newLine !== null ? String(line.newLine) : '';
-
-        const code = document.createElement('span');
-        code.className = 'line-code';
-        code.textContent = line.text;
-
-        row.appendChild(oldNum);
-        row.appendChild(newNum);
-        row.appendChild(code);
-        linesWrap.appendChild(row);
-      });
-
-      hunkBlock.appendChild(linesWrap);
-      diffContainer.appendChild(hunkBlock);
-    });
+    );
   }
 
   function renderDagAndScrubber() {
@@ -508,7 +532,14 @@
     const rev = getCurrentRevision();
     const x = DAG_POSITIONS[idx];
 
-    scrubber.value = String(idx);
+    const valueText =
+      'Rev ' + (idx + 1) + ' of ' + state.revisions.length + ', ' + rev.id + ' ' + rev.label;
+    if (window.OrdAriaState && typeof window.OrdAriaState.syncRangeValueText === 'function') {
+      window.OrdAriaState.syncRangeValueText(scrubber, valueText, { value: idx });
+    } else {
+      scrubber.value = String(idx);
+      scrubber.setAttribute('aria-valuetext', valueText);
+    }
     scrubberReadout.textContent = 'Rev ' + (idx + 1) + ' / ' + state.revisions.length + ' (' + rev.id + ')';
 
     selectedRevSummary.innerHTML =
