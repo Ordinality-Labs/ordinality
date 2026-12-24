@@ -145,7 +145,15 @@ fn load_key_file(path: &Path) -> Result<Vec<KeyId>, ToolError> {
         },
         other => other,
     })?;
-    let mut bytes = Vec::new();
+    let hinted = file
+        .metadata()
+        .ok()
+        .map(|meta| meta.len())
+        .filter(|&len| len > 0)
+        .map_or(1024, |len| len.saturating_add(32))
+        .min(KEY_FILE_READ_CAP);
+    let initial_cap = usize::try_from(hinted).unwrap_or(1024);
+    let mut bytes = Vec::with_capacity(initial_cap);
     Read::take(&mut file, KEY_FILE_READ_CAP)
         .read_to_end(&mut bytes)
         .map_err(|source| ToolError::KeyFile {
@@ -727,6 +735,32 @@ mod tests {
         let err = load_key_file(&path).unwrap_err();
         assert_eq!(err.stable_kind(), "key_file_error");
         assert!(err.to_string().contains("64 KiB"), "{err}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn key_file_handles_empty_and_exact_limit_files() {
+        let dir =
+            std::env::temp_dir().join(format!("pqvcs-sign-key-file-bounds-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let empty_path = dir.join("empty.txt");
+        fs::write(&empty_path, b"").unwrap();
+        let err = load_key_file(&empty_path).unwrap_err();
+        assert_eq!(err.stable_kind(), "key_file_error");
+        assert!(err.to_string().contains("no Key_IDs"), "{err}");
+
+        let exact_path = dir.join("exact.txt");
+        let key_hex = "ab".repeat(KeyId::LEN);
+        let mut content = format!("{key_hex}\n# ");
+        content.push_str(&"x".repeat(MAX_KEY_FILE_LEN - content.len() - 1));
+        content.push('\n');
+        assert_eq!(content.len(), MAX_KEY_FILE_LEN);
+        fs::write(&exact_path, &content).unwrap();
+        let ids = load_key_file(&exact_path).unwrap();
+        assert_eq!(ids, vec![KeyId([0xab; KeyId::LEN])]);
+
         fs::remove_dir_all(&dir).unwrap();
     }
 

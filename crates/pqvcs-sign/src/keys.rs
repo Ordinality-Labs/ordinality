@@ -494,4 +494,34 @@ mod tests {
         assert!(marker_path.is_file());
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn an_existing_laptop_key_with_stale_marker_reconfirms_with_loaded_key_id() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "pqvcs-sign-key-confirm-stale-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let store = KeyStore::file(&dir);
+        let (created, _) = store
+            .load_or_create(KEY_FILE_NAME, Profile::Strict)
+            .unwrap();
+        let marker_path = store.durability_marker_path(KEY_FILE_NAME);
+        let stale = "pqvcs-keystore-durable-v1\n\
+            0000000000000000000000000000000000000000000000000000000000000000\n";
+        fs::write(&marker_path, stale).unwrap();
+        fs::set_permissions(&marker_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let env = |name: &str| (name == KEY_DIR_VAR).then(|| dir.clone().into_os_string());
+        let selected = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap();
+        assert_eq!(selected.pair.key_id(), created.key_id());
+        let updated = fs::read_to_string(&marker_path).unwrap();
+        assert!(
+            updated.contains(&hex::encode(created.key_id().as_bytes())),
+            "expected updated marker for loaded KeyId, got: {updated:?}"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
