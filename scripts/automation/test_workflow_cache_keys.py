@@ -330,6 +330,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         shared_action_counts,
         {
             ".github/workflows/check.yml": 7,
+            ".github/workflows/preview-release.yml": 2,
             ".github/workflows/repro.yml": 1,
             ".github/workflows/nightly.yml": 2,
             ".github/workflows/bencher.yml": 1,
