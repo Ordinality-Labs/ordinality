@@ -262,6 +262,7 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         self.assertIn("scripts/check_fmt.py", text)
         self.assertIn("scripts/check-legacy-names.py", text)
         self.assertIn("scripts/check-no-path-attrs.py", text)
+        self.assertIn("scripts/check-cli-mldsa-cfg.py", text)
         self.assertIn("scripts/check-file-size-ratchet.py", text)
         self.assertIn("scripts/check-wildcard-reexports.py", text)
         self.assertIn("static checks (skipped; no existing changed files)", text)
@@ -360,11 +361,22 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         self.assertFalse(any("fault-injection" in c for c in calls), calls)
         self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
-        # 2. Edit in pqvcs-kernel triggers both secondary Clippy passes.
+        # 2. Edit in pqvcs-kernel triggers both secondary Clippy passes (narrowed 3-crate Pass 3).
         proc, calls = run_worker("crates/pqvcs-kernel/src/lib.rs\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(any("fault-injection" in c for c in calls), calls)
-        self.assertTrue(any("--no-default-features" in c for c in calls), calls)
+        no_default_calls = [c for c in calls if "--no-default-features" in c]
+        self.assertEqual(len(no_default_calls), 1, calls)
+        self.assertNotIn("pqvcs-cli", no_default_calls[0])
+        self.assertIn("pqvcs-kernel", no_default_calls[0])
+        self.assertIn("pqvcs-sign", no_default_calls[0])
+        self.assertIn("pqvcs-keystore", no_default_calls[0])
+
+        # 2b. Edit confined to pqvcs-cli skips Pass 3 Clippy while still running fault-injection.
+        proc, calls = run_worker("crates/pqvcs-cli/src/main.rs\n", needs_deps="0")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(any("fault-injection" in c for c in calls), calls)
+        self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
         # 3. Deleted file succeeds without file-not-found errors.
         proc, calls = run_worker("crates/pqvcs-server-ops/src/deleted_file.rs\n", needs_deps="0")

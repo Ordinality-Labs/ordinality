@@ -477,6 +477,7 @@ try {
         LegacyNames = "static"
         NoPathAttrs = "static"
         WildcardReexports = "static"
+        CliMldsaCfg = "static"
         FileSizeRatchet = "static"
         BuildFirewall = "static"
         ClippyDefault = "static"
@@ -504,7 +505,7 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if ($Worker) {
-            return ($name -in @("Format", "NoPathAttrs", "FileSizeRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
+            return ($name -in @("Format", "NoPathAttrs", "CliMldsaCfg", "FileSizeRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
         }
         if (-not $isCiMode) {
             if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab" -or $name -eq "SnapshotTests" -or $name -eq "SnapshotDrift" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
@@ -1245,6 +1246,9 @@ try {
 
     # Check all seven interim-backend packages in one invocation to unify dependencies.
     $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
+    # Pass 3 Clippy only lints the three crates with mldsa-context cfg gates; CLI crates
+    # are guarded by scripts/check-cli-mldsa-cfg.py and still built/tested via $interim.
+    $interimClippy = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "--no-default-features")
     $clippyMessageFormatArgs = @()
     if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
         $clippyMessageFormatArgs = @("--message-format=json-render-diagnostics")
@@ -1357,6 +1361,7 @@ try {
                 @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pyCmd; Args = @("scripts/check-legacy-names.py") },
                 @{ Prefix = (Join-Path $tmpDir "no_path_attrs"); Exe = $pyCmd; Args = @("scripts/check-no-path-attrs.py") },
                 @{ Prefix = (Join-Path $tmpDir "wildcard_reexports"); Exe = $pyCmd; Args = @("scripts/check-wildcard-reexports.py") },
+                @{ Prefix = (Join-Path $tmpDir "cli_mldsa_cfg"); Exe = $pyCmd; Args = @("scripts/check-cli-mldsa-cfg.py") },
                 @{ Prefix = (Join-Path $tmpDir "file_size_ratchet"); Exe = $pyCmd; Args = @("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100") },
                 @{ Prefix = (Join-Path $tmpDir "cli_docs"); Exe = $pyCmd; Args = @("scripts/check-cli-docs-coverage.py") },
                 @{ Prefix = (Join-Path $tmpDir "snapshot_drift"); Exe = $pyCmd; Args = @("scripts/automation/stitch_snapshot.py", "check") },
@@ -1426,7 +1431,7 @@ try {
             if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
         }
         if ($fgExit -eq 0) {
-            Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings } -NoExit
+            Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } -NoExit
             if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
         }
         if ($fgExit -eq 0) {
@@ -1455,6 +1460,7 @@ try {
             @{ Name = "legacy naming guard"; Prefix = (Join-Path $staticTmpDir "legacy_names") },
             @{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs") },
             @{ Name = "wildcard re-export check"; Prefix = (Join-Path $staticTmpDir "wildcard_reexports") },
+            @{ Name = "CLI mldsa-context cfg guard"; Prefix = (Join-Path $staticTmpDir "cli_mldsa_cfg") },
             @{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet") },
             @{ Name = "locked dependency qualification and build firewall"; Prefix = (Join-Path $staticTmpDir "firewall") },
             @{ Name = "standalone format publication conformance"; Prefix = (Join-Path $staticTmpDir "m4") },
@@ -1588,6 +1594,8 @@ for path in cleaned:
 
 print("FAIL_CLOSED=" + ("1" if fail_closed else "0"))
 if not fail_closed:
+    clippy_no_default = mod.classify_no_default_clippy(repo_root, cleaned)
+    print("CLIPPY_NO_DEFAULT=" + ("1" if clippy_no_default else "0"))
     for crate in sorted(changed_crates):
         print("CRATE=" + crate)
     for item in sorted(existing_files):
@@ -1609,12 +1617,17 @@ if not fail_closed:
 
                     if ($planOk) {
                         $workerFailClosed = $true
+                        $planClippyNoDefault = $true
                         foreach ($rawPlanLine in $planLines) {
                             $planLine = ([string]$rawPlanLine).TrimEnd("`r")
                             if ($planLine -eq "FAIL_CLOSED=0") {
                                 $workerFailClosed = $false
                             } elseif ($planLine -eq "FAIL_CLOSED=1") {
                                 $workerFailClosed = $true
+                            } elseif ($planLine -eq "CLIPPY_NO_DEFAULT=0") {
+                                $planClippyNoDefault = $false
+                            } elseif ($planLine -eq "CLIPPY_NO_DEFAULT=1") {
+                                $planClippyNoDefault = $true
                             } elseif ($planLine.StartsWith("CRATE=")) {
                                 $workerClippyPkgArgs.Add("-p")
                                 $workerClippyPkgArgs.Add($planLine.Substring("CRATE=".Length))
@@ -1628,7 +1641,7 @@ if not fail_closed:
                         if (-not $workerFailClosed) {
                             $workerScoped = $true
                             $workerClippyFault = ($scopeFault -eq "true")
-                            $workerClippyNoDefault = ($scopeNoDefault -eq "true")
+                            $workerClippyNoDefault = $planClippyNoDefault
                             $workerRunFirewall = ($env:ORD_WORKER_NEEDS_DEPS -ne "0")
                         }
                     }
@@ -1671,6 +1684,7 @@ if not fail_closed:
             $workerStaticSteps.Add(@{ Name = "cargo fmt --check"; Prefix = (Join-Path $staticTmpDir "fmt"); Script = "scripts/check_fmt.py"; Args = $existingArgs })
             $workerStaticSteps.Add(@{ Name = "legacy naming guard"; Prefix = (Join-Path $staticTmpDir "legacy_names"); Script = "scripts/check-legacy-names.py"; Args = $existingArgs })
             $workerStaticSteps.Add(@{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs"); Script = "scripts/check-no-path-attrs.py"; Args = $existingArgs })
+            $workerStaticSteps.Add(@{ Name = "CLI mldsa-context cfg guard"; Prefix = (Join-Path $staticTmpDir "cli_mldsa_cfg"); Script = "scripts/check-cli-mldsa-cfg.py"; Args = $existingArgs })
             $ratchetArgs = @("--check-slack", "--slack-tolerance", "100") + $existingArgs
             $workerStaticSteps.Add(@{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet"); Script = "scripts/check-file-size-ratchet.py"; Args = $ratchetArgs })
             if (-not $workerScoped -or $wildcardArgs.Count -gt 0) {
@@ -1728,7 +1742,7 @@ if not fail_closed:
         }
 
         if ($workerClippyNoDefault) {
-            Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings }
+            Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings }
         } else {
             Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
         }
@@ -1758,6 +1772,10 @@ if not fail_closed:
     if (Test-StepEnabled "WildcardReexports") {
         $pythonCommand = Resolve-PythonCommand "the wildcard re-export check"
         Step "wildcard re-export check" { & $pythonCommand scripts/check-wildcard-reexports.py }
+    }
+    if (Test-StepEnabled "CliMldsaCfg") {
+        $pythonCommand = Resolve-PythonCommand "the CLI mldsa-context cfg guard"
+        Step "CLI mldsa-context cfg guard" { & $pythonCommand scripts/check-cli-mldsa-cfg.py }
     }
     if (Test-StepEnabled "FileSizeRatchet") {
         $pythonCommand = Resolve-PythonCommand "the file-size ratchet check"
@@ -1809,15 +1827,18 @@ if not fail_closed:
     # by each feature configuration:
     # - fault-injection: additive optional feature on pqvcs-cli-core and
     #   pqvcs-cli (lib hooks and fault_integration).
-    # - --no-default-features: the five interim-backend libs, the pqvcs-sign
-    #   and ord binaries, and the integration/backend_integration tests.
-    # Extend these target lists if new fault-injection or interim-backend
+    # - --no-default-features: the three mldsa-context-gated crates
+    #   (pqvcs-kernel, pqvcs-sign, pqvcs-keystore), the pqvcs-sign binary, and
+    #   their integration tests. The four CLI crates have no mldsa-context cfg
+    #   gates (enforced by scripts/check-cli-mldsa-cfg.py) and remain built and
+    #   tested with --no-default-features in NoDefaultTests.
+    # Extend these target lists if new fault-injection or mldsa-context-gated
     # binaries, crates, or integration tests are added.
     if (Test-StepEnabled "ClippyFaultHostedClient") {
         Record-CargoJsonUnits "cargo clippy (fault-injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings }
     }
     if (Test-StepEnabled "ClippyNoDefault") {
-        Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings }
+        Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings }
     }
 
     function Invoke-BinaryConformanceSuites {

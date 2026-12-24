@@ -2493,7 +2493,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertFalse(any("--features fault-injection" in c for c in calls), calls)
         self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
-        # 2. Edit to pqvcs-kernel (inside both fault and no_default closures).
+        # 2. Edit to pqvcs-kernel (inside both fault and no_default_clippy closures).
         proc, calls = run_worker("crates/pqvcs-kernel/src/lib.rs\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertFalse(any("pqvcs-build-firewall" in c for c in calls), calls)
@@ -2502,7 +2502,18 @@ class GitHooksTest(unittest.TestCase):
             calls,
         )
         self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
-        self.assertTrue(any("--no-default-features" in c for c in calls), calls)
+        no_default_calls = [c for c in calls if "--no-default-features" in c]
+        self.assertEqual(len(no_default_calls), 1, calls)
+        self.assertIn(
+            "clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration -- -D warnings",
+            no_default_calls,
+        )
+
+        # 2b. Edit confined to pqvcs-cli skips Pass 3 Clippy (guarded by check-cli-mldsa-cfg.py).
+        proc, calls = run_worker("crates/pqvcs-cli/src/main.rs\n", needs_deps="0")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
+        self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
         # 3. Fail-closed on Cargo.toml -> runs firewall, --workspace clippy, and both secondary clippy passes.
         proc, calls = run_worker("Cargo.toml\n", needs_deps="0")

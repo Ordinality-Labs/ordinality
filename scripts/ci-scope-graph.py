@@ -30,6 +30,14 @@ NO_DEFAULT_ROOTS = frozenset(
         "pqvcs-keystore",
     }
 )
+# Crates that actually gate on `mldsa-context` and are linted by Pass 3 Clippy.
+NO_DEFAULT_CLIPPY_ROOTS = frozenset(
+    {
+        "pqvcs-kernel",
+        "pqvcs-sign",
+        "pqvcs-keystore",
+    }
+)
 E5_STATIC_ROOTS = frozenset(
     {
         "pqvcs-e5-test-adapter",
@@ -129,6 +137,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check-legacy-names.py",
     "scripts/check-no-path-attrs.py",
     "scripts/check-wildcard-reexports.py",
+    "scripts/check-cli-mldsa-cfg.py",
     "scripts/check-file-size-ratchet.py",
     "scripts/file-size-ratchet-baseline.json",
     "scripts/check-cli-docs-coverage.py",
@@ -331,12 +340,17 @@ def load_workspace_closures(
     closures = {
         "fault": compute_closure(FAULT_ROOTS),
         "no_default": compute_closure(NO_DEFAULT_ROOTS),
+        "no_default_clippy": compute_closure(NO_DEFAULT_CLIPPY_ROOTS),
         "e5": compute_closure(e5_roots),
     }
     return member_dir_to_pkg, closures
 
 
-def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, bool]:
+def _classify_lanes(
+    repo_root: Path,
+    paths: list[str],
+    lane_keys: tuple[str, ...],
+) -> dict[str, bool]:
     member_dir_to_pkg, closures = load_workspace_closures(repo_root)
 
     cleaned: list[str] = []
@@ -348,16 +362,17 @@ def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, boo
             cleaned.append(norm)
 
     if not cleaned:
-        return {"fault": True, "no_default": True, "e5": True}
+        return {key: True for key in lane_keys}
 
-    lanes = {"fault": False, "no_default": False, "e5": False}
+    lanes = {key: False for key in lane_keys}
 
     for path in cleaned:
         if _matches_any(path, FAIL_CLOSED_PATTERNS):
-            return {"fault": True, "no_default": True, "e5": True}
+            return {key: True for key in lane_keys}
 
         if _matches_any(path, E5_BINARY_REPLAY_PATTERNS):
-            lanes["e5"] = True
+            if "e5" in lanes:
+                lanes["e5"] = True
             continue
 
         if _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
@@ -368,10 +383,11 @@ def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, boo
             member_dir = f"crates/{parts[1]}"
             pkg = member_dir_to_pkg.get(member_dir)
             if pkg is None:
-                return {"fault": True, "no_default": True, "e5": True}
+                return {key: True for key in lane_keys}
             rel_path = "/".join(parts[2:])
             is_dep_non_lib = rel_path.startswith(NON_LIB_DEP_PREFIXES)
-            for lane_name, (roots, non_root_deps) in closures.items():
+            for lane_name in lane_keys:
+                roots, non_root_deps = closures[lane_name]
                 if pkg in roots:
                     lanes[lane_name] = True
                 elif pkg in non_root_deps and not is_dep_non_lib:
@@ -380,9 +396,17 @@ def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, boo
 
         # Any unknown or global path outside crates/<member>/** and the non-Rust
         # allowlist fails closed.
-        return {"fault": True, "no_default": True, "e5": True}
+        return {key: True for key in lane_keys}
 
     return lanes
+
+
+def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, bool]:
+    return _classify_lanes(repo_root, paths, ("fault", "no_default", "e5"))
+
+
+def classify_no_default_clippy(repo_root: Path, paths: list[str]) -> bool:
+    return _classify_lanes(repo_root, paths, ("no_default_clippy",))["no_default_clippy"]
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -74,6 +74,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/update-windows-shard-weights.py": ("test_windows_shard_weights",),
     "scripts/check-action-pins.py": ("test_check_action_pins", "test_githooks"),
     "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),
+    "scripts/check-cli-mldsa-cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check-file-size-ratchet.py": ("test_file_size_ratchet",),
     "scripts/file-size-ratchet-baseline.json": ("test_file_size_ratchet",),
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks"),
