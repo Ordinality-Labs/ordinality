@@ -201,7 +201,7 @@ fn at19_response_crashes_recover_the_original_bytes_after_the_tree_advances() {
     let mut seed = SimFs::new();
     drop(bootstrap(&mut seed, &fixture, prefix));
     let runs = seed
-        .enumerate_crashes(|fs| {
+        .enumerate_distinct_crashes(|fs| {
             let verifier = fixture.verifier();
             let mut monitor = IndependentStopObservation::open(
                 fs,
