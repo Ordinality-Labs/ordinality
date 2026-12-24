@@ -27,7 +27,7 @@ pub fn version(args: &VersionArgs) -> Result<(), CliError> {
 }
 
 /// Prints the CLI identity unless `quiet` is true in human-readable mode.
-pub fn version_with_quiet(args: &VersionArgs, quiet: bool) -> Result<(), CliError> {
+pub(crate) fn version_with_quiet(args: &VersionArgs, quiet: bool) -> Result<(), CliError> {
     if quiet && !args.json {
         return Ok(());
     }
