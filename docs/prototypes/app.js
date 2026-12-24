@@ -764,13 +764,32 @@
       })
       .join('');
 
-    tbody.querySelectorAll('tr').forEach(function (row) {
-      row.addEventListener('click', function (e) {
-        if (e.target.closest('button')) return;
-        state.selectedBridgeId = row.getAttribute('data-change-id');
-        renderGitBridge();
+    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.bindSelectableTable === 'function') {
+      window.OrdKeyboardWidgets.bindSelectableTable(tbody, {
+        rowIdAttr: 'data-change-id',
+        selectedId: selected ? selected.changeId : null,
+        onSelect: function (changeId) {
+          state.selectedBridgeId = changeId;
+          renderGitBridge();
+        },
+        getAnnouncement: function (changeId) {
+          var rev = state.data.bridgeRevisions.find(function (r) {
+            return r.changeId === changeId;
+          });
+          return rev
+            ? 'Selected bridge revision ' + rev.changeId + ', status ' + rev.status + '.'
+            : 'Selected bridge revision ' + changeId + '.';
+        }
       });
-    });
+    } else {
+      tbody.querySelectorAll('tr').forEach(function (row) {
+        row.addEventListener('click', function (e) {
+          if (e.target.closest('button')) return;
+          state.selectedBridgeId = row.getAttribute('data-change-id');
+          renderGitBridge();
+        });
+      });
+    }
 
     tbody.querySelectorAll('[data-row-action]').forEach(function (btn) {
       btn.addEventListener('click', function (e) {
@@ -1751,13 +1770,33 @@
       })
       .join('');
 
-    tbody.querySelectorAll('tr').forEach(function (row) {
-      row.addEventListener('click', function () {
-        state.selectedOpId = row.getAttribute('data-op-id');
-        document.getElementById('log-undo-feedback').textContent = '';
-        renderActionLog();
+    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.bindSelectableTable === 'function') {
+      window.OrdKeyboardWidgets.bindSelectableTable(tbody, {
+        rowIdAttr: 'data-op-id',
+        selectedId: selected ? selected.opId : null,
+        onSelect: function (opId) {
+          state.selectedOpId = opId;
+          document.getElementById('log-undo-feedback').textContent = '';
+          renderActionLog();
+        },
+        getAnnouncement: function (opId) {
+          var op = state.data.actionLog.find(function (o) {
+            return o.opId === opId;
+          });
+          return op
+            ? 'Selected operation ' + op.opId + ' (' + op.changeId + '), ' + op.status + '.'
+            : 'Selected operation ' + opId + '.';
+        }
       });
-    });
+    } else {
+      tbody.querySelectorAll('tr').forEach(function (row) {
+        row.addEventListener('click', function () {
+          state.selectedOpId = row.getAttribute('data-op-id');
+          document.getElementById('log-undo-feedback').textContent = '';
+          renderActionLog();
+        });
+      });
+    }
 
     if (selected) {
       document.getElementById('log-detail-op').textContent = selected.opId;
@@ -2668,6 +2707,9 @@
 
   function renderCliDrawer() {
     var container = document.getElementById('cli-log-entries');
+    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.enhanceScrollRegion === 'function') {
+      window.OrdKeyboardWidgets.enhanceScrollRegion(container, 'ord CLI command log output');
+    }
     container.innerHTML = state.cliLog
       .map(function (entry) {
         return (

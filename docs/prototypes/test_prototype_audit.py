@@ -18,7 +18,9 @@ from prototype_audit import (
     audit,
     audit_core_suite_structure,
     audit_home_workbench,
+    audit_html_icon_and_wordmark_a11y,
     audit_html_text,
+    audit_prototype_html_a11y,
     audit_token_contrast,
     audit_walkthrough_pages,
     contrast_ratio,
@@ -300,6 +302,76 @@ class PrototypeAuditTest(unittest.TestCase):
         parser.feed(bad_html)
         self.assertEqual(parser.aside_in_main_count, 1)
         self.assertEqual(parser.div_in_button_count, 1)
+
+    def test_shipped_prototypes_pass_icon_ligature_and_wordmark_a11y(self) -> None:
+        self.assertEqual(audit_prototype_html_a11y(PROTOTYPES_DIR), [])
+        walkthrough_css = (PROTOTYPES_DIR / "walkthrough-chrome.css").read_text(encoding="utf-8")
+        self.assertIn(".sr-only", walkthrough_css)
+        for name in ("HowItWorks.html", "TryIt.html"):
+            html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
+            self.assertEqual(html.count('<span class="sr-only">Ordinality</span>'), 2, name)
+            self.assertEqual(html.count('<span aria-hidden="true">rdinality</span>'), 2, name)
+
+    def test_rejects_unhidden_material_symbols_ligatures_and_allows_accessible_icons(self) -> None:
+        bad_html = (
+            '<a href="TryIt.html">Try Locally '
+            '<span class="material-symbols-outlined">arrow_forward</span></a>\n'
+            '<button><span class="material-symbols-outlined" aria-hidden="false">bolt</span></button>\n'
+            '<span class="material-symbols-outlined" role="img">info</span>\n'
+        )
+        errors = audit_html_icon_and_wordmark_a11y("Sample.html", bad_html)
+        self.assertEqual(len(errors), 3, errors)
+        for err in errors:
+            self.assertIn("material-symbols-outlined", err)
+
+        good_html = (
+            '<a href="TryIt.html">Try Locally '
+            '<span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span></a>\n'
+            '<span class="material-symbols-outlined" role="img" aria-label="Verified">check_circle</span>\n'
+        )
+        self.assertEqual(audit_html_icon_and_wordmark_a11y("Sample.html", good_html), [])
+
+    def test_rejects_truncated_rdinality_wordmarks_and_accepts_sr_only_wordmark(self) -> None:
+        truncated_html = (
+            '<span class="ord-brand-wordmark">'
+            '<svg aria-hidden="true"></svg>'
+            "<span>rdinality</span>"
+            "</span>"
+        )
+        errors = audit_html_icon_and_wordmark_a11y("Wordmark.html", truncated_html)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(any('missing aria-hidden="true"' in err for err in errors))
+        self.assertTrue(any('<span class="sr-only">Ordinality</span>' in err for err in errors))
+
+        missing_sr_only = (
+            '<span class="ord-brand-wordmark">'
+            '<svg aria-hidden="true"></svg>'
+            '<span aria-hidden="true">rdinality</span>'
+            "</span>"
+        )
+        sr_errors = audit_html_icon_and_wordmark_a11y("Wordmark.html", missing_sr_only)
+        self.assertEqual(len(sr_errors), 1, sr_errors)
+        self.assertIn('<span class="sr-only">Ordinality</span>', sr_errors[0])
+
+        unhidden_rdinality = (
+            '<span class="ord-brand-wordmark">'
+            '<span class="sr-only">Ordinality</span>'
+            '<svg aria-hidden="true"></svg>'
+            "<span>rdinality</span>"
+            "</span>"
+        )
+        hidden_errors = audit_html_icon_and_wordmark_a11y("Wordmark.html", unhidden_rdinality)
+        self.assertEqual(len(hidden_errors), 1, hidden_errors)
+        self.assertIn('missing aria-hidden="true"', hidden_errors[0])
+
+        valid_wordmark = (
+            '<span class="ord-brand-wordmark">'
+            '<span class="sr-only">Ordinality</span>'
+            '<svg aria-hidden="true"></svg>'
+            '<span aria-hidden="true">rdinality</span>'
+            "</span>"
+        )
+        self.assertEqual(audit_html_icon_and_wordmark_a11y("Wordmark.html", valid_wordmark), [])
 
     def test_sticky_header_scroll_padding_tokens_and_opt_in(self) -> None:
         tokens_css = (PROTOTYPES_DIR / "tokens.css").read_text(encoding="utf-8")
