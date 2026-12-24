@@ -62,6 +62,10 @@
       data: initialData,
       selectedConflictId: 'token-rs',
       selectedHunkIndex: 0,
+      proofRailCollapsed: false,
+      diffSyncScroll: true,
+      diffWrap: false,
+      resolverProofStatus: {},
       selectedBridgeId: 'ord-change-7c1b',
       selectedBridgeRefFilter: null,
       selectedBridgeFilePath: 'src/git/bridge.rs',
@@ -262,12 +266,166 @@
       parked === 0 ? '0 parked, .git synced' : parked + ' parked, .git synced';
   }
 
-  function renderDiffColumn(title, badge, headClass, lines, sideType) {
+  function ensureHunkLineSelections(hunk) {
+    if (typeof hunk.initialResolvedText !== 'string') {
+      hunk.initialResolvedText = String(hunk.resolvedText || '');
+    }
+    if (hunk.selectedLines && hunk.selectedLines.ours && hunk.selectedLines.theirs) {
+      return hunk.selectedLines;
+    }
+    var selected = { ours: {}, theirs: {} };
+    if (hunk.choice === 'ours' || hunk.choice === 'both') {
+      (hunk.oursLines || []).forEach(function (line, idx) {
+        if (line.diff) {
+          selected.ours[idx] = true;
+        }
+      });
+    }
+    if (hunk.choice === 'theirs' || hunk.choice === 'both') {
+      (hunk.theirsLines || []).forEach(function (line, idx) {
+        if (line.diff) {
+          selected.theirs[idx] = true;
+        }
+      });
+    }
+    hunk.selectedLines = selected;
+    return selected;
+  }
+
+  function syncHunkLineSelectionsFromChoice(hunk, choice) {
+    var selected = { ours: {}, theirs: {} };
+    if (choice === 'ours' || choice === 'both') {
+      (hunk.oursLines || []).forEach(function (line, idx) {
+        if (line.diff) {
+          selected.ours[idx] = true;
+        }
+      });
+    }
+    if (choice === 'theirs' || choice === 'both') {
+      (hunk.theirsLines || []).forEach(function (line, idx) {
+        if (line.diff) {
+          selected.theirs[idx] = true;
+        }
+      });
+    }
+    hunk.selectedLines = selected;
+  }
+
+  function applyLinePickerSelection(hunk) {
+    var selected = ensureHunkLineSelections(hunk);
+    var oursDiffIndices = [];
+    var theirsDiffIndices = [];
+    var pickedOurs = [];
+    var pickedTheirs = [];
+
+    (hunk.oursLines || []).forEach(function (line, idx) {
+      if (line.diff) {
+        oursDiffIndices.push(idx);
+        if (selected.ours[idx]) {
+          pickedOurs.push(line.text);
+        }
+      }
+    });
+    (hunk.theirsLines || []).forEach(function (line, idx) {
+      if (line.diff) {
+        theirsDiffIndices.push(idx);
+        if (selected.theirs[idx]) {
+          pickedTheirs.push(line.text);
+        }
+      }
+    });
+
+    var pickedLines = pickedOurs.concat(pickedTheirs);
+    if (pickedLines.length === 0) {
+      if (hunk.initialResolvedText && hunk.initialResolvedText.indexOf('<<<<<<<') !== -1) {
+        hunk.resolvedText = hunk.initialResolvedText;
+        hunk.status = 'pending';
+        hunk.choice = null;
+      } else {
+        hunk.resolvedText = '';
+        hunk.status = 'pending';
+        hunk.choice = null;
+      }
+      return;
+    }
+
+    var allOurs = oursDiffIndices.length > 0 && pickedOurs.length === oursDiffIndices.length;
+    var noneOurs = pickedOurs.length === 0;
+    var allTheirs = theirsDiffIndices.length > 0 && pickedTheirs.length === theirsDiffIndices.length;
+    var noneTheirs = pickedTheirs.length === 0;
+
+    var baseLines = hunk.baseLines || [];
+    var firstDiffIdx = baseLines.findIndex(function (l) {
+      return Boolean(l.diff);
+    });
+    var lastDiffIdx = -1;
+    baseLines.forEach(function (l, idx) {
+      if (l.diff) {
+        lastDiffIdx = idx;
+      }
+    });
+    var leadingContext = firstDiffIdx > 0 ? baseLines.slice(0, firstDiffIdx).map(function (l) { return l.text; }) : [];
+    var trailingContext =
+      lastDiffIdx !== -1 && lastDiffIdx < baseLines.length - 1
+        ? baseLines.slice(lastDiffIdx + 1).map(function (l) { return l.text; })
+        : [];
+    var wrapsContext =
+      leadingContext.length > 0 &&
+      hunk.snippets &&
+      typeof hunk.snippets.ours === 'string' &&
+      hunk.snippets.ours.indexOf(leadingContext[0]) === 0;
+
+    var formattedPicked = pickedLines.map(function (text) {
+      return text.charAt(0) === ' ' ? text : '    ' + text;
+    });
+    var combined = wrapsContext
+      ? leadingContext.concat(formattedPicked, trailingContext)
+      : formattedPicked;
+
+    hunk.resolvedText = combined.join('\n');
+    hunk.status = hunk.resolvedText.indexOf('<<<<<<<') === -1 ? 'resolved' : 'pending';
+    if (allOurs && noneTheirs) {
+      hunk.choice = 'ours';
+    } else if (noneOurs && allTheirs) {
+      hunk.choice = 'theirs';
+    } else if (allOurs && allTheirs) {
+      hunk.choice = 'both';
+    } else {
+      hunk.choice = 'custom';
+    }
+  }
+
+  function renderDiffColumn(title, badge, headClass, lines, sideType, hunk) {
+    var selectedLines = hunk ? ensureHunkLineSelections(hunk) : { ours: {}, theirs: {} };
+    var hasPickerCol = sideType === 'ours' || sideType === 'theirs';
+    var sideLabel = sideType === 'ours' ? 'Ours' : 'Theirs';
     var linesHtml = lines
-      .map(function (line) {
+      .map(function (line, idx) {
         var rowClass = 'code-line';
         var prefix = '';
+        var pickerHtml = '';
         var displayText = line.text;
+        if (hasPickerCol) {
+          if (line.diff) {
+            var isChecked = Boolean(selectedLines[sideType] && selectedLines[sideType][idx]);
+            pickerHtml =
+              '<span class="code-line-picker">' +
+              '<input type="checkbox" class="diff-line-checkbox" data-picker-side="' +
+              sideType +
+              '" data-picker-index="' +
+              idx +
+              '" aria-label="Select ' +
+              sideLabel +
+              ' line ' +
+              escapeHtml(line.num) +
+              '"' +
+              (isChecked ? ' checked' : '') +
+              '>' +
+              '</span>';
+          } else {
+            pickerHtml = '<span class="code-line-picker" aria-hidden="true"></span>';
+          }
+        }
         if (line.diff) {
           if (sideType === 'base') {
             rowClass += ' is-base-diff';
@@ -279,10 +437,10 @@
             }
           } else if (sideType === 'ours') {
             rowClass += ' is-ours-diff';
-            prefix = '<span class="diff-marker-ours">+</span>   ';
+            prefix = '<span class="diff-marker-ours">+</span> ';
           } else if (sideType === 'theirs') {
             rowClass += ' is-theirs-diff';
-            prefix = '<span class="diff-marker-theirs">+</span>   ';
+            prefix = '<span class="diff-marker-theirs">+</span> ';
           }
         }
         return (
@@ -292,6 +450,7 @@
           '<span class="code-line-num">' +
           escapeHtml(line.num) +
           '</span>' +
+          pickerHtml +
           '<span class="code-line-text">' +
           prefix +
           escapeHtml(displayText) +
@@ -322,6 +481,36 @@
     );
   }
 
+  function bindDiffScrollSync(diffGrid) {
+    var panes = Array.prototype.slice.call(diffGrid.querySelectorAll('.diff-code'));
+    var isSyncing = false;
+    var rafId = null;
+
+    panes.forEach(function (pane) {
+      pane.addEventListener('scroll', function () {
+        if (!state.diffSyncScroll || isSyncing) return;
+        isSyncing = true;
+        var left = pane.scrollLeft;
+        panes.forEach(function (other) {
+          if (other !== pane && other.scrollLeft !== left) {
+            other.scrollLeft = left;
+          }
+        });
+        if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(rafId);
+        }
+        if (typeof window.requestAnimationFrame === 'function') {
+          rafId = window.requestAnimationFrame(function () {
+            isSyncing = false;
+            rafId = null;
+          });
+        } else {
+          isSyncing = false;
+        }
+      });
+    });
+  }
+
   function renderConflictResolver() {
     renderConflictQueue();
     var file = getSelectedConflict();
@@ -329,6 +518,32 @@
       state.selectedHunkIndex = 0;
     }
     var activeHunk = file.hunks[state.selectedHunkIndex];
+    ensureHunkLineSelections(activeHunk);
+
+    var workbenchEl = document.getElementById('resolver-workbench');
+    if (workbenchEl) {
+      workbenchEl.classList.toggle('is-proof-collapsed', Boolean(state.proofRailCollapsed));
+    }
+    var collapseBtn = document.getElementById('collapse-proof-rail-btn');
+    var expandBtn = document.getElementById('expand-proof-rail-btn');
+    if (collapseBtn) {
+      collapseBtn.setAttribute('aria-expanded', String(!state.proofRailCollapsed));
+    }
+    if (expandBtn) {
+      expandBtn.hidden = !state.proofRailCollapsed;
+      expandBtn.setAttribute('aria-expanded', String(!state.proofRailCollapsed));
+    }
+
+    var syncScrollBtn = document.getElementById('diff-sync-scroll-btn');
+    if (syncScrollBtn) {
+      syncScrollBtn.classList.toggle('is-active', Boolean(state.diffSyncScroll));
+      syncScrollBtn.setAttribute('aria-pressed', String(Boolean(state.diffSyncScroll)));
+    }
+    var wrapBtn = document.getElementById('diff-wrap-btn');
+    if (wrapBtn) {
+      wrapBtn.classList.toggle('is-active', Boolean(state.diffWrap));
+      wrapBtn.setAttribute('aria-pressed', String(Boolean(state.diffWrap)));
+    }
 
     document.getElementById('resolver-file-path').textContent = file.path;
     document.getElementById('resolver-hunk-indicator').textContent =
@@ -338,10 +553,39 @@
       'Hunk ' + activeHunk.index + ' Resolution:';
 
     var diffGrid = document.getElementById('resolver-diff-grid');
-    diffGrid.innerHTML =
-      renderDiffColumn('Base', activeHunk.baseVersion, 'diff-head-base', activeHunk.baseLines, 'base') +
-      renderDiffColumn(activeHunk.oursLabel, activeHunk.oursStats, 'diff-head-ours', activeHunk.oursLines, 'ours') +
-      renderDiffColumn(activeHunk.theirsLabel, activeHunk.theirsStats, 'diff-head-theirs', activeHunk.theirsLines, 'theirs');
+    diffGrid.classList.toggle('is-wrapped', Boolean(state.diffWrap));
+    preserveFocus(diffGrid, function () {
+      diffGrid.innerHTML =
+        renderDiffColumn('Base', activeHunk.baseVersion, 'diff-head-base', activeHunk.baseLines, 'base', activeHunk) +
+        renderDiffColumn(activeHunk.oursLabel, activeHunk.oursStats, 'diff-head-ours', activeHunk.oursLines, 'ours', activeHunk) +
+        renderDiffColumn(activeHunk.theirsLabel, activeHunk.theirsStats, 'diff-head-theirs', activeHunk.theirsLines, 'theirs', activeHunk);
+
+      bindDiffScrollSync(diffGrid);
+
+      diffGrid.querySelectorAll('.diff-line-checkbox').forEach(function (cb) {
+        cb.addEventListener('change', function () {
+          var side = cb.getAttribute('data-picker-side');
+          var lineIdx = Number(cb.getAttribute('data-picker-index'));
+          var selected = ensureHunkLineSelections(activeHunk);
+          selected[side][lineIdx] = cb.checked;
+          applyLinePickerSelection(activeHunk);
+          renderConflictResolver();
+          var targetSelector =
+            '.diff-line-checkbox[data-picker-side="' + side + '"][data-picker-index="' + lineIdx + '"]';
+          var nextCb = diffGrid.querySelector(targetSelector);
+          if (nextCb) {
+            nextCb.focus();
+          }
+          announceStatus(
+            (cb.checked ? 'Selected ' : 'Unselected ') +
+              (cb.getAttribute('aria-label') || side + ' line') +
+              ' in ' +
+              file.path +
+              '.'
+          );
+        });
+      });
+    });
 
     var hunkActionBtns = document.querySelectorAll('#hunk-actions button');
     if (window.OrdAriaState && typeof window.OrdAriaState.syncPressedGroup === 'function') {
@@ -382,6 +626,8 @@
             choiceTitle = h.theirsLabel;
           } else if (h.choice === 'both') {
             choiceTitle = 'Combined (Ours + Theirs)';
+          } else if (h.choice === 'custom') {
+            choiceTitle = 'Custom Line Selection';
           } else if (h.choice === 'manual') {
             choiceTitle = 'Manual Edit';
           }
@@ -454,9 +700,7 @@
           targetHunk.resolvedText = nextValue;
           if (targetHunk.resolvedText.indexOf('<<<<<<<') === -1) {
             targetHunk.status = 'resolved';
-            if (!targetHunk.choice) {
-              targetHunk.choice = 'manual';
-            }
+            targetHunk.choice = 'manual';
             renderConflictQueue();
           }
         });
@@ -464,13 +708,45 @@
     });
 
     /* Right Offline Proof & Receipt Pane */
+    var proofVerification = state.proofVerifications[file.proof.bundleId];
+    var sigStatus = file.proof.signatureCheck;
+    var hashStatus = file.proof.sha384TreeMatch;
+    if (proofVerification && Array.isArray(proofVerification.checks)) {
+      var sigCheck = proofVerification.checks.find(function (c) { return c.key === 'signature'; });
+      var hashCheck = proofVerification.checks.find(function (c) { return c.key === 'treeHash'; });
+      if (sigCheck) sigStatus = sigCheck.status;
+      if (hashCheck) hashStatus = hashCheck.status;
+    }
+
     document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
-    document.getElementById('resolver-proof-sig').textContent = file.proof.signatureCheck;
-    document.getElementById('resolver-proof-hash').textContent = file.proof.sha384TreeMatch;
+    var sigEl = document.getElementById('resolver-proof-sig');
+    sigEl.textContent = sigStatus;
+    sigEl.className = 'badge badge-mono ' + (sigStatus === 'PASS' ? 'badge-accent' : 'badge-warn');
+    var hashEl = document.getElementById('resolver-proof-hash');
+    hashEl.textContent = hashStatus;
+    hashEl.className = 'badge badge-mono ' + (hashStatus === 'PASS' ? 'badge-accent' : 'badge-warn');
     document.getElementById('resolver-proof-scope').textContent = file.proof.warrantScope;
     document.getElementById('resolver-proof-signer').textContent = file.proof.signer;
     document.getElementById('resolver-proof-parent').textContent = file.proof.parent;
     document.getElementById('resolver-proof-mode').textContent = file.proof.mode;
+
+    var statusEl = document.getElementById('resolver-proof-verify-status');
+    if (statusEl) {
+      var customStatus = state.resolverProofStatus[file.proof.bundleId];
+      if (customStatus) {
+        statusEl.textContent = customStatus.text;
+        statusEl.classList.toggle('is-warn', customStatus.verdict !== 'accepted');
+      } else if (proofVerification) {
+        statusEl.textContent =
+          proofVerification.verdict === 'accepted'
+            ? 'Verified offline: PASS'
+            : 'Verified offline: ' + proofVerification.badgeText;
+        statusEl.classList.toggle('is-warn', proofVerification.verdict !== 'accepted');
+      } else {
+        statusEl.textContent = 'Verified offline: PASS';
+        statusEl.classList.remove('is-warn');
+      }
+    }
   }
 
   /* ── Git Bridge Rendering ─────────────────────────────────────────────── */
@@ -2953,6 +3229,7 @@
         hunk.choice = choice;
         hunk.status = 'resolved';
         hunk.resolvedText = hunk.snippets[choice];
+        syncHunkLineSelectionsFromChoice(hunk, choice);
         appendCliLog(
           '$ ord resolve --take ' + choice + ' ' + file.path + ' # hunk ' + hunk.index,
           'Applied ' + choice + ' to ' + file.path + ' (Hunk ' + hunk.index + ')'
@@ -2963,6 +3240,108 @@
         announceStatus('Resolved Hunk ' + hunk.index + ' in ' + file.path + ' using ' + choiceLabel + '.');
       });
     });
+
+    var diffSyncScrollBtn = document.getElementById('diff-sync-scroll-btn');
+    if (diffSyncScrollBtn) {
+      diffSyncScrollBtn.addEventListener('click', function () {
+        state.diffSyncScroll = !state.diffSyncScroll;
+        diffSyncScrollBtn.classList.toggle('is-active', state.diffSyncScroll);
+        diffSyncScrollBtn.setAttribute('aria-pressed', String(state.diffSyncScroll));
+        announceStatus(
+          state.diffSyncScroll
+            ? 'Synchronized horizontal scroll enabled across all three diff columns.'
+            : 'Synchronized horizontal scroll disabled.'
+        );
+      });
+    }
+
+    var diffWrapBtn = document.getElementById('diff-wrap-btn');
+    if (diffWrapBtn) {
+      diffWrapBtn.addEventListener('click', function () {
+        state.diffWrap = !state.diffWrap;
+        diffWrapBtn.classList.toggle('is-active', state.diffWrap);
+        diffWrapBtn.setAttribute('aria-pressed', String(state.diffWrap));
+        var diffGrid = document.getElementById('resolver-diff-grid');
+        if (diffGrid) {
+          diffGrid.classList.toggle('is-wrapped', state.diffWrap);
+        }
+        announceStatus(
+          state.diffWrap ? 'Soft line wrap enabled for 3-way diff.' : 'Soft line wrap disabled.'
+        );
+      });
+    }
+
+    var collapseProofRailBtn = document.getElementById('collapse-proof-rail-btn');
+    var expandProofRailBtn = document.getElementById('expand-proof-rail-btn');
+    if (collapseProofRailBtn) {
+      collapseProofRailBtn.addEventListener('click', function () {
+        state.proofRailCollapsed = true;
+        renderConflictResolver();
+        if (expandProofRailBtn && !moveFocusSafely([expandProofRailBtn])) {
+          expandProofRailBtn.focus();
+        }
+        announceStatus('Collapsed Offline Proof rail to widen the 3-way diff.');
+      });
+    }
+    if (expandProofRailBtn) {
+      expandProofRailBtn.addEventListener('click', function () {
+        state.proofRailCollapsed = false;
+        renderConflictResolver();
+        if (collapseProofRailBtn && !moveFocusSafely([collapseProofRailBtn])) {
+          collapseProofRailBtn.focus();
+        }
+        announceStatus('Expanded Offline Proof rail.');
+      });
+    }
+
+    var resolverReverifyBtn = document.getElementById('resolver-reverify-proof-btn');
+    if (resolverReverifyBtn) {
+      resolverReverifyBtn.addEventListener('click', function () {
+        var file = getSelectedConflict();
+        var bundleId = file.proof.bundleId;
+        var bundle = (state.data.proofBundles || []).find(function (b) {
+          return b.bundleId === bundleId;
+        });
+        if (bundle) {
+          runOfflineProofVerification(bundle, { log: true });
+          var verification = state.proofVerifications[bundleId];
+          state.resolverProofStatus[bundleId] = {
+            verdict: verification ? verification.verdict : 'accepted',
+            text:
+              verification && verification.verdict !== 'accepted'
+                ? 'Re-verified offline: ' + verification.badgeText
+                : 'Re-verified offline: PASS (' + bundleId + ')'
+          };
+        } else {
+          var fallbackOut =
+            'ACCEPTED (exit 0) for ' +
+            bundleId +
+            ' (ML-DSA-87 + ECDSA P-384 + SHA-384 + ACW ' +
+            file.proof.warrantScope +
+            ').';
+          appendCliLog('$ ord proof verify --offline .ord/proofs/' + bundleId + '.ocp', fallbackOut);
+          announceStatus(fallbackOut);
+          state.resolverProofStatus[bundleId] = {
+            verdict: 'accepted',
+            text: 'Re-verified offline: PASS (' + bundleId + ')'
+          };
+        }
+        renderConflictResolver();
+      });
+    }
+
+    var resolverOpenProofsBtn = document.getElementById('resolver-open-proofs-btn');
+    if (resolverOpenProofsBtn) {
+      resolverOpenProofsBtn.addEventListener('click', function () {
+        var file = getSelectedConflict();
+        if (file && file.proof && file.proof.bundleId) {
+          state.selectedProofId = file.proof.bundleId;
+          renderOfflineProofs();
+          announceStatus('Opened Offline Proofs for ' + file.proof.bundleId + '.');
+        }
+        switchView('offline-proofs');
+      });
+    }
 
     document.getElementById('mark-resolved-save-btn').addEventListener('click', function () {
       var file = getSelectedConflict();
