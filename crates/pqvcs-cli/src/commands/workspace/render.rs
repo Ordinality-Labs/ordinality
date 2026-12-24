@@ -28,6 +28,8 @@ pub(super) struct WorkspaceView {
     pub(super) revision: Option<String>,
     /// Whether this workspace is the currently opened one.
     pub(super) current: bool,
+    /// Whether this workspace is colocated with a linked Git worktree.
+    pub(super) git_worktree: bool,
     /// Optional damage notice when a linked state file could not be parsed.
     pub(super) damaged: Option<String>,
 }
@@ -37,6 +39,7 @@ pub(super) fn workspace_view_to_json(ws: &WorkspaceView) -> Json {
     Json::Object(vec![
         ("id", Json::text(&ws.id)),
         ("name", Json::text(&ws.name)),
+        ("current", Json::Bool(ws.current)),
         ("role", Json::text(&ws.role)),
         ("root", Json::text(&ws.root)),
         ("owner", ws.owner.as_deref().map_or(Json::Null, Json::text)),
@@ -51,7 +54,7 @@ pub(super) fn workspace_view_to_json(ws: &WorkspaceView) -> Json {
             "revision",
             ws.revision.as_deref().map_or(Json::Null, Json::text),
         ),
-        ("current", Json::Bool(ws.current)),
+        ("git_worktree", Json::Bool(ws.git_worktree)),
         (
             "damaged",
             ws.damaged.as_deref().map_or(Json::Null, Json::text),
@@ -84,7 +87,7 @@ pub(super) fn render_list_text(workspaces: &[WorkspaceView]) -> String {
                 .as_deref()
                 .map(|t| format!("  target={}", escape(t.as_bytes())))
                 .unwrap_or_default();
-            let _ = writeln!(out, "{marker} {name} ({})  {rev}  {root}{target}", ws.role);
+            let _ = writeln!(out, "{marker} {name}: ({})  {rev}  {root}{target}", ws.role);
         }
     }
     out
@@ -137,7 +140,7 @@ pub(super) fn render_add_text(ws: &WorkspaceView) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "added workspace '{}' ({}) at {}",
+        "added workspace {} ({}) at {}",
         escape(ws.name.as_bytes()),
         ws.id,
         escape(ws.root.as_bytes())

@@ -262,6 +262,24 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::Tag(msg) => {
             CliDiagnostic::with_hint(msg.clone(), "run 'ord tag list' to inspect existing tags")
         }
+        CliError::Workspace(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "run 'ord workspace list' to inspect workspaces tracked in this repository",
+        ),
+        CliError::StaleWorkspace { workspace } => CliDiagnostic::with_hint(
+            format!(
+                "workspace '{}' working copy is stale",
+                escape(workspace.as_bytes())
+            ),
+            "run 'ord workspace update-stale' to update this working copy to its current revision",
+        ),
+        CliError::WorkspaceForgotten(workspace) => CliDiagnostic::with_hint(
+            format!(
+                "workspace '{}' has been forgotten from the repository",
+                escape(workspace.as_bytes())
+            ),
+            "run 'ord workspace list' from another workspace, or recreate it with 'ord workspace add'",
+        ),
         CliError::Branch(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord branch list' to inspect existing local branches",
@@ -389,10 +407,6 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::RehearseExit { exit_code } => {
             CliDiagnostic::summary_only(format!("rehearsal exited with status {exit_code}"))
         }
-        CliError::Workspace(msg) => CliDiagnostic::with_hint(
-            msg.clone(),
-            "run 'ord workspace doctor' to inspect workspace health",
-        ),
         CliError::WorkspaceForgetRefused(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "save or inspect the workspace first, or re-run with '--force' outside an agent run",

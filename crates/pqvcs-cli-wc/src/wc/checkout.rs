@@ -158,18 +158,66 @@ pub mod fault;
 #[cfg(not(any(test, feature = "fault-injection")))]
 mod fault;
 
-mod marker;
 use fault::Point;
-use marker::{format_marker, parse_marker, Marker, MarkerDirty};
 
-/// The path of this workspace's `checkout-pending` marker.
+/// The path of `.ord/checkout-pending` for this workspace.
 pub fn marker_path(repo: &Repo) -> PathBuf {
-    repo.wc_state_dir().join(MARKER)
+    repo.workspace_dir().join(MARKER)
+}
+
+/// Which stage of checkout `.ord/checkout-pending` represents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MarkerDirty {
+    /// Legacy marker written before planned dirty directories were persisted.
+    Legacy,
+    /// Marker written by [`begin`] before Step 4 mutated the working copy.
+    Pending,
+    /// Step 4 planned (and may have started) mutating these working-copy
+    /// relative parent directories (`b""` is the working-copy root).
+    Planned(BTreeSet<Vec<u8>>),
+}
+
+/// The decoded `.ord/checkout-pending` marker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Marker {
+    from: ObjectId,
+    to: ObjectId,
+    /// Per-checkout random token embedded in staged temp names, so recovery
+    /// removes only temp files owned by this interrupted checkout.
+    nonce: Option<String>,
+    /// Working-copy parent directories planned to be mutated by Step 4.
+    dirty: MarkerDirty,
+}
+
+fn format_marker(marker: &Marker) -> String {
+    let mut text = format!(
+        "from = {}\nto = {}\n",
+        marker.from.render(),
+        marker.to.render()
+    );
+    if let Some(nonce) = &marker.nonce {
+        text.push_str(&format!("nonce = {nonce}\n"));
+    }
+    match &marker.dirty {
+        MarkerDirty::Legacy => {}
+        MarkerDirty::Pending => text.push_str("dirty = pending\n"),
+        MarkerDirty::Planned(dirs) => {
+            text.push_str("dirty = planned\n");
+            for dir in dirs {
+                if dir.is_empty() {
+                    text.push_str("dir = .\n");
+                } else {
+                    text.push_str(&format!("dir = {}\n", hex::encode(dir)));
+                }
+            }
+        }
+    }
+    text
 }
 
 fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     let text = format_marker(marker);
-    let dir = repo.wc_state_dir();
+    let dir = repo.workspace_dir();
     let target = marker_path(repo);
     let (temp, mut f) = pqvcs_cli_core::temp_name::create_prefixed_temp_file(
         dir,
@@ -222,10 +270,71 @@ fn read_marker(repo: &Repo) -> Result<Option<Marker>, CliError> {
     })
 }
 
+fn valid_marker_dir(rel: &[u8]) -> bool {
+    rel.split(|&b| b == b'/')
+        .all(|c| !c.is_empty() && c != b"." && c != b".." && !c.contains(&b'\0'))
+}
+
+fn parse_marker(bytes: &[u8]) -> Option<Marker> {
+    let text = std::str::from_utf8(bytes).ok()?.strip_suffix('\n')?;
+    let mut lines = text.split('\n').peekable();
+    let from = ObjectId::parse(lines.next()?.strip_prefix("from = ")?).ok()?;
+    let to = ObjectId::parse(lines.next()?.strip_prefix("to = ")?).ok()?;
+    let nonce = if let Some(line) = lines.peek().copied() {
+        if let Some(hex) = line.strip_prefix("nonce = ") {
+            lines.next();
+            if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            Some(hex.to_string())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let dirty = match lines.next() {
+        None => MarkerDirty::Legacy,
+        Some("dirty = pending") => {
+            if lines.next().is_some() {
+                return None;
+            }
+            MarkerDirty::Pending
+        }
+        Some("dirty = planned") => {
+            let mut dirs = BTreeSet::new();
+            for line in lines {
+                let spec = line.strip_prefix("dir = ")?;
+                let dir = if spec == "." {
+                    Vec::new()
+                } else {
+                    if spec.is_empty() {
+                        return None;
+                    }
+                    let decoded = hex::decode(spec).ok()?;
+                    if !valid_marker_dir(&decoded) {
+                        return None;
+                    }
+                    decoded
+                };
+                dirs.insert(dir);
+            }
+            MarkerDirty::Planned(dirs)
+        }
+        Some(_) => return None,
+    };
+    Some(Marker {
+        from,
+        to,
+        nonce,
+        dirty,
+    })
+}
+
 fn remove_marker(repo: &Repo) -> Result<(), CliError> {
     let path = marker_path(repo);
     match fs::remove_file(&path) {
-        Ok(()) => flush_dir(repo.wc_state_dir()),
+        Ok(()) => flush_dir(repo.workspace_dir()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(CliError::io(path.as_path(), e)),
     }
@@ -301,7 +410,7 @@ pub fn resume_report(
         return Ok(None);
     };
     let recorded = match idx.current_view().cloned() {
-        Some(view) => working_copy_tree(repo, repo.store(), &view)? == marker.to,
+        Some(view) => working_copy_tree(repo, &view)? == marker.to,
         None => false,
     };
     if !recorded {
@@ -377,8 +486,8 @@ pub fn retry_pending_with_state(
 
     let store = repo.store();
     let decoded_view = View::decode(&store.get(&view)?).map_err(KernelError::from)?;
-    let parent = repo.workspace_revision(&decoded_view)?.clone();
-    let tree = working_copy_tree(repo, store, &view)?;
+    let parent = repo.workspace_working_copy(&decoded_view)?.clone();
+    let tree = working_copy_tree(repo, &view)?;
     let to_unmat: BTreeSet<Vec<u8>> = old
         .records
         .iter()
@@ -472,15 +581,11 @@ pub fn retry_pending_with_state(
     Ok((report, Some(next)))
 }
 
-/// The Tree of the Working_Copy_Change in the View `view` for `repo`'s workspace.
-fn working_copy_tree(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    view: &ObjectId,
-) -> Result<ObjectId, CliError> {
-    let view = View::decode(&store.get(view)?).map_err(KernelError::from)?;
-    let wc_rev = repo.workspace_revision(&view)?;
-    let change = Change::decode(&store.get(wc_rev)?).map_err(KernelError::from)?;
+/// The Tree of the active workspace's Working_Copy_Change in the View `view`.
+fn working_copy_tree(repo: &Repo, view: &ObjectId) -> Result<ObjectId, CliError> {
+    let view = View::decode(&repo.store().get(view)?).map_err(KernelError::from)?;
+    let change = Change::decode(&repo.store().get(repo.workspace_working_copy(&view)?)?)
+        .map_err(KernelError::from)?;
     Ok(change.tree)
 }
 
@@ -2951,28 +3056,19 @@ impl Drop for BatchGuard {
     }
 }
 
-/// The Rescue_Revisions' parent: the Working_Copy_Change's Revision before
-/// the command's Operation (the last one that isn't a rescue).
-fn rescue_parent(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    idx: &OpIndex,
-) -> Result<ObjectId, CliError> {
+/// Parent for rescue revisions: active workspace's WC revision before the op.
+fn rescue_parent(repo: &Repo, idx: &OpIndex) -> Result<ObjectId, CliError> {
+    let err = KernelError::InvalidParams("checkout needs the init operation first");
     let op = idx
         .ops()
         .iter()
         .rev()
         .find(|op| op.op_type != op_type::RESCUE)
-        .ok_or(KernelError::InvalidParams(
-            "checkout needs the init operation first",
-        ))?;
+        .ok_or(err)?;
     let view_id = op.input_view.as_ref().unwrap_or(&op.output_view);
-    let view = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
-    if let Ok(rev) = repo.workspace_revision(&view) {
-        return Ok(rev.clone());
-    }
-    let out_view = View::decode(&store.get(&op.output_view)?).map_err(KernelError::from)?;
-    Ok(repo.workspace_revision(&out_view)?.clone())
+    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
+    let wc = repo.workspace_working_copy(&view).cloned();
+    Ok(wc.unwrap_or(view.working_copy))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2998,7 +3094,7 @@ fn run(
         .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
         .map(|(p, _)| p.clone())
         .collect();
-    let parent = rescue_parent(repo, store, idx)?;
+    let parent = rescue_parent(repo, idx)?;
     let (blob_budget, max_blob_bytes) = configured_blob_cache_budget();
     let mut cache = TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes);
     let to_root = cache.load(to)?;
@@ -3210,7 +3306,7 @@ fn run(
                     // into place and stopped before syncing `.ord`. Flush `.ord`
                     // before mutating or finalizing on replay so a later power
                     // loss cannot revert the marker to `dirty = pending`.
-                    flush_dir(repo.dir())?;
+                    flush_dir(repo.workspace_dir())?;
                 }
             }
         }
@@ -3294,6 +3390,7 @@ fn run(
     ctx.flush_dirty_dirs()?;
     let (report, next) = ctx.into_report_and_state();
     next.save(repo)?;
+    repo.sync_wc_rev_from_view_id(idx.current_view());
     remove_marker(repo)?;
     Ok((report, next))
 }

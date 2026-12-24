@@ -345,6 +345,7 @@ pub(crate) fn type_name(t: u64) -> String {
         op_type::TAG => "tag",
         op_type::OP_RESTORE => "op restore",
         op_type::UNDO_SELECTIVE => "undo selective",
+        op_type::WORKSPACE => "workspace",
         other => return format!("type {other}"),
     }
     .to_owned()
@@ -692,11 +693,10 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             revset::resolve_log_set_cached(repo, store, idx, expr, self, &mut changes)?
         } else {
             match &view {
-                Some(view) => revset::ancestors_of_cached(
-                    store,
-                    [repo.workspace_revision(view)?.clone()],
-                    &mut changes,
-                )?,
+                Some(view) => {
+                    let active_wc = repo.workspace_working_copy(view)?;
+                    revset::ancestors_of_cached(store, [active_wc.clone()], &mut changes)?
+                }
                 None => return Ok(empty_revisions_output(query)),
             }
         };
@@ -787,13 +787,14 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
         let working_copy = view
             .as_ref()
-            .and_then(|v| self.repo.workspace_revision(v).ok());
+            .and_then(|v| self.repo.workspace_working_copy(v).ok())
+            .cloned();
         let mut ordered = topo_sort_revisions(
             &selected,
             &effective_parents,
             &changes,
             self.idx,
-            working_copy,
+            working_copy.as_ref(),
         );
         ordered.truncate(query.limit);
         if query.reverse {
@@ -817,21 +818,31 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         view: &View,
         query: &RevisionQuery<'_>,
     ) -> Result<String, CliError> {
-        let wc_rev = self
-            .repo
-            .workspace_revision(view)
-            .unwrap_or(&view.working_copy)
-            .clone();
-        let mut roots = vec![wc_rev.clone()];
+        let active_wc = self.repo.workspace_working_copy(view)?;
+        let mut roots = Vec::with_capacity(if query.all {
+            view.branches()
+                .len()
+                .saturating_add(view.tags().len())
+                .saturating_add(view.workspaces().len())
+                .saturating_add(1)
+        } else {
+            1
+        });
+        roots.push(active_wc.clone());
         if query.all {
             roots.push(view.working_copy.clone());
-            roots.extend(
-                view.branches()
-                    .iter()
-                    .chain(view.tags())
-                    .map(|(_, r)| r.clone()),
-            );
-            roots.extend(self.ensure_git_mapping()?.remote_branches().into_values());
+            for (_, rev) in view.workspaces() {
+                roots.push(rev.clone());
+            }
+            for (_, rev) in view.branches() {
+                roots.push(rev.clone());
+            }
+            for (_, rev) in view.tags() {
+                roots.push(rev.clone());
+            }
+            for (_, rev) in self.ensure_git_mapping()?.remote_branches() {
+                roots.push(rev);
+            }
         }
 
         let grep_needle = query.grep.map(str::to_lowercase);
@@ -846,12 +857,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         for root in roots {
             if discovered.insert(root.clone()) {
                 ensure_change_cached(self.store, &root, &mut changes)?;
-                heap.push(make_topo_key(
-                    &root,
-                    &changes,
-                    self.idx,
-                    Some(&view.working_copy),
-                ));
+                heap.push(make_topo_key(&root, &changes, self.idx, Some(active_wc)));
             }
         }
 
@@ -921,12 +927,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 for parent in parents {
                     if discovered.insert(parent.clone()) {
                         ensure_change_cached(self.store, &parent, &mut changes)?;
-                        heap.push(make_topo_key(
-                            &parent,
-                            &changes,
-                            self.idx,
-                            Some(&view.working_copy),
-                        ));
+                        heap.push(make_topo_key(&parent, &changes, self.idx, Some(active_wc)));
                     }
                 }
             }
@@ -950,7 +951,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             &effective_parents,
             &changes,
             self.idx,
-            Some(&view.working_copy),
+            Some(active_wc),
         );
         if query.reverse {
             ordered.reverse();
@@ -1034,7 +1035,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             rev_hex_strings.values().map(String::as_str),
             MIN_UNIQUE_PREFIX,
         );
-        let working_copy = view.and_then(|v| self.repo.workspace_revision(v).ok());
+        let working_copy = view.and_then(|v| self.repo.workspace_working_copy(v).ok());
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();

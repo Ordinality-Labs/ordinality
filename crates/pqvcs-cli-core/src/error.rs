@@ -213,6 +213,24 @@ pub enum CliError {
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord workspace` failed.
+    #[error("{0}")]
+    Workspace(String),
+    /// This workspace's working copy is out of sync with the repository view.
+    #[error(
+        "workspace '{}' working copy is stale; run 'ord workspace update-stale' to update it",
+        crate::display::escape(.workspace.as_bytes())
+    )]
+    StaleWorkspace {
+        /// The name of the stale workspace.
+        workspace: String,
+    },
+    /// This workspace was forgotten from the repository view.
+    #[error(
+        "workspace '{}' has been forgotten from the repository",
+        crate::display::escape(.0.as_bytes())
+    )]
+    WorkspaceForgotten(String),
     /// `ord branch` failed.
     #[error("{0}")]
     Branch(String),
@@ -234,9 +252,6 @@ pub enum CliError {
     /// `ord rehearse` was given an argument it cannot use.
     #[error("{0}")]
     Rehearse(String),
-    /// A workspace operation or local workspace metadata file failed validation.
-    #[error("{0}")]
-    Workspace(String),
     /// `ord workspace forget` refused to remove a workspace that still holds local-only work.
     #[error("{0}")]
     WorkspaceForgetRefused(String),
@@ -426,13 +441,15 @@ impl CliError {
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
+            Self::Workspace(_) => "workspace_error",
+            Self::StaleWorkspace { .. } => "stale_workspace",
+            Self::WorkspaceForgotten(_) => "workspace_forgotten",
             Self::Branch(_) => "branch_error",
             Self::Switch(_) => "switch_error",
             Self::Shelve(_) => "shelve_error",
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",
             Self::Rehearse(_) => "rehearse_error",
-            Self::Workspace(_) => "workspace_error",
             Self::WorkspaceForgetRefused(_) => "workspace_forget_refused",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",

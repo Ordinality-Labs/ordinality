@@ -1,4 +1,4 @@
-//! Nested subcommand dispatch table for two-stage lazy `clap` parsing.
+//! Nested child subcommand dispatch for grouped `ord` commands.
 
 use clap::{Args, Command as ClapCommand, FromArgMatches};
 
@@ -36,7 +36,7 @@ use crate::commands::shelve::{
 use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::workspace::{
     WorkspaceAddArgs, WorkspaceCommand, WorkspaceDoctorArgs, WorkspaceForgetArgs,
-    WorkspaceListArgs, WorkspaceRelinkArgs, WorkspaceShowArgs,
+    WorkspaceListArgs, WorkspaceRelinkArgs, WorkspaceShowArgs, WorkspaceUpdateStaleArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +95,7 @@ pub(in crate::cli) enum NestedChild {
     WorkspaceShow,
     WorkspaceRelink,
     WorkspaceForget,
+    WorkspaceUpdateStale,
     WorkspaceDoctor,
     ShelvePush,
     ShelveList,
@@ -161,6 +162,7 @@ impl NestedChild {
             (TopCommand::Workspace, "show") => Some(Self::WorkspaceShow),
             (TopCommand::Workspace, "relink") => Some(Self::WorkspaceRelink),
             (TopCommand::Workspace, "forget") => Some(Self::WorkspaceForget),
+            (TopCommand::Workspace, "update-stale") => Some(Self::WorkspaceUpdateStale),
             (TopCommand::Workspace, "doctor") => Some(Self::WorkspaceDoctor),
             (TopCommand::Shelve, "push") => Some(Self::ShelvePush),
             (TopCommand::Shelve, "list") => Some(Self::ShelveList),
@@ -232,6 +234,9 @@ impl NestedChild {
             Self::WorkspaceShow => WorkspaceShowArgs::augment_args(ClapCommand::new("show")),
             Self::WorkspaceRelink => WorkspaceRelinkArgs::augment_args(ClapCommand::new("relink")),
             Self::WorkspaceForget => WorkspaceForgetArgs::augment_args(ClapCommand::new("forget")),
+            Self::WorkspaceUpdateStale => {
+                WorkspaceUpdateStaleArgs::augment_args(ClapCommand::new("update-stale"))
+            }
             Self::WorkspaceDoctor => WorkspaceDoctorArgs::augment_args(ClapCommand::new("doctor")),
             Self::ShelvePush => ShelvePushArgs::augment_args(ClapCommand::new("push")),
             Self::ShelveList => ShelveListArgs::augment_args(ClapCommand::new("list")),
@@ -387,6 +392,9 @@ impl NestedChild {
             )),
             Self::WorkspaceForget => Command::Workspace(WorkspaceCommand::Forget(
                 WorkspaceForgetArgs::from_arg_matches(matches)?,
+            )),
+            Self::WorkspaceUpdateStale => Command::Workspace(WorkspaceCommand::UpdateStale(
+                WorkspaceUpdateStaleArgs::from_arg_matches(matches)?,
             )),
             Self::WorkspaceDoctor => Command::Workspace(WorkspaceCommand::Doctor(
                 WorkspaceDoctorArgs::from_arg_matches(matches)?,

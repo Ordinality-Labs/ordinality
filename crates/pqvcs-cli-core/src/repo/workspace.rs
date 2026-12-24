@@ -60,6 +60,15 @@ impl Repo {
                         )? {
                             return Ok(Some(shared_dir));
                         }
+                        if let Some(res) =
+                            crate::repo_workspace::try_discover_secondary_workspace_dir(
+                                &dir,
+                                &dir_subject,
+                                &mut check_owner,
+                            )
+                        {
+                            return res.map(Some);
+                        }
                         if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
                             continue;
                         }
@@ -92,6 +101,15 @@ impl Repo {
                             &mut check_owner,
                         )? {
                             return Ok(Some(shared_dir));
+                        }
+                        if let Some(res) =
+                            crate::repo_workspace::try_discover_secondary_workspace_dir(
+                                &dir,
+                                &dir_subject,
+                                &mut check_owner,
+                            )
+                        {
+                            return res.map(Some);
                         }
                         if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
                             continue;
@@ -131,8 +149,11 @@ impl Repo {
             std::env::var(LOCK_WAIT_ENV).ok().as_deref(),
             config.lock_timeout_ms,
         );
-        let lock_dir = workspace.as_ref().map_or(dir, |ws| ws.state_dir.as_path());
-        let lock_info_path = lock_dir.join(LOCK_INFO_FILE);
+        let (workspace_dir, workspace_name) = match &workspace {
+            Some(ws) => (ws.state_dir.clone(), ws.name.clone()),
+            None => (dir.to_path_buf(), super::DEFAULT_WORKSPACE_NAME.to_owned()),
+        };
+        let lock_info_path = workspace_dir.join(LOCK_INFO_FILE);
         let lock = lock_open_file(
             &files.lock_path,
             &lock_info_path,
@@ -141,16 +162,17 @@ impl Repo {
             wait,
         )?;
         if mode == LockMode::Write {
-            write_lock_info(lock_dir, &lock_info_path, command);
+            write_lock_info(&workspace_dir, &lock_info_path, command);
         }
         Ok(Self {
             root: root.to_path_buf(),
             dir: dir.to_path_buf(),
+            workspace_dir,
+            workspace_name,
             store: FsStore::new(dir, config.hash),
             config,
             mode,
             workspace,
-            lock_wait: wait,
             _lock: Some(lock),
         })
     }
@@ -254,12 +276,9 @@ impl Repo {
     /// Directory holding this workspace's `wc-state` and `checkout-pending`.
     ///
     /// Returns `<shared>/.ord` for the primary workspace and
-    /// `<shared>/.ord/workspaces/<id-hex>` for a linked workspace.
+    /// the workspace-local state directory for secondary/linked workspaces.
     pub fn wc_state_dir(&self) -> &Path {
-        match &self.workspace {
-            Some(ws) => &ws.state_dir,
-            None => &self.dir,
-        }
+        &self.workspace_dir
     }
 
     /// Root directory of the primary workspace (the parent of `<shared>/.ord`).
@@ -288,67 +307,25 @@ impl Repo {
             )
             .into());
         }
-        if !self.is_linked_workspace() {
+        if !self.is_secondary_workspace() {
             return f();
         }
-        let lock_path = self.dir.join("lock");
-        let lock_access = match mode {
-            LockMode::Write => FileAccess::ReadWrite,
-            LockMode::Read => FileAccess::Read,
-        };
-        let (lock_file, _) =
-            open_file_nofollow(&lock_path, lock_access).map_err(|e| io_err(&lock_path, e))?;
-        let lock_info_path = self.dir.join(LOCK_INFO_FILE);
-        let _shared_guard =
-            lock_open_file(&lock_path, &lock_info_path, lock_file, mode, self.lock_wait)?;
+        let _oplog_guard = self.lock_oplog(mode)?;
         f()
     }
 
     /// Returns the working-copy revision in `view` for the opened workspace.
-    ///
-    /// For the primary workspace this is `&view.working_copy`. For a linked
-    /// workspace `<name>` this is the revision of branch `workspace:<name>`.
     pub fn workspace_revision<'a>(&self, view: &'a View) -> Result<&'a ObjectId, CliError> {
-        match &self.workspace {
-            None => Ok(&view.working_copy),
-            Some(ws) => view.branch(&ws.branch).ok_or_else(|| {
-                CliError::Workspace(format!(
-                    "workspace '{}' branch '{}' is missing from the current view; run 'ord workspace doctor' to inspect",
-                    escape(ws.name.as_bytes()),
-                    escape(&ws.branch)
-                ))
-            }),
-        }
+        self.workspace_working_copy(view)
     }
 
     /// Returns a new [`View`] with this workspace's working-copy revision set to `rev`.
-    ///
-    /// For the primary workspace this replaces `view.working_copy` while keeping
-    /// all branches and tags. For a linked workspace this preserves
-    /// `view.working_copy`, all other branches, and tags, updating only
-    /// `workspace:<name>`.
     pub fn view_with_workspace_revision(
         &self,
         view: &View,
         rev: ObjectId,
     ) -> Result<View, CliError> {
-        match &self.workspace {
-            None => Ok(View::new_with_tags(
-                rev,
-                view.branches().to_vec(),
-                view.tags().to_vec(),
-            )?),
-            Some(ws) => {
-                let mut branches = view.branches().to_vec();
-                branches.retain(|(name, _)| name.as_slice() != ws.branch.as_slice());
-                branches.push((ws.branch.clone(), rev));
-                Ok(View::new_with_tags(
-                    view.working_copy.clone(),
-                    branches,
-                    view.tags().to_vec(),
-                )?)
-            }
-        }
+        self.with_workspace_revision(view, rev)
     }
 }
 

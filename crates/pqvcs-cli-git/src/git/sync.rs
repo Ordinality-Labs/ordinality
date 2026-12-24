@@ -736,12 +736,10 @@ fn recorded_rescue_base(
 
 fn working_copy_matches_first_parent(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> {
     let view = current_view(repo, idx)?;
-    let working: Change = load(repo, &view.working_copy)?;
-    let Some(parent_id) = working.parents.first() else {
-        return Ok(false);
-    };
-    let parent: Change = load(repo, parent_id)?;
-    Ok(parent.tree == working.tree)
+    let working: Change = load(repo, repo.workspace_working_copy(&view)?)?;
+    working.parents.first().map_or(Ok(false), |parent_id| {
+        Ok(load::<Change>(repo, parent_id)?.tree == working.tree)
+    })
 }
 
 mod rescue;
@@ -1796,6 +1794,7 @@ pub fn export_with_observed_and_policy(
     if idx.take_git_recovery_interference() {
         return Ok(ExportSummary::default());
     }
+    let _git_lock = repo.lock_git_sync()?;
     let expected = mapping.sync_point().map(state_from_sync);
     match export_once(
         repo,
@@ -2159,6 +2158,7 @@ pub fn import_before_snapshot_with_context_and_policy(
     ctx: &mut crate::bridge_context::BridgeContext,
     policy: GitUnavailablePolicy,
 ) -> Result<super::import::ImportSummary, CliError> {
+    let _git_lock = repo.lock_git_sync()?;
     super::import::import_with_context_and_policy(repo, idx, signer, ctx, policy)
 }
 

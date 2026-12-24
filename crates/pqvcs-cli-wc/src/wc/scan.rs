@@ -70,8 +70,8 @@ fn scan_revision_with_store_and_rules_inner(
             "snapshot needs the init operation first",
         ))?;
     let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
-    let wc_rev = repo.workspace_revision(&view)?;
-    let old_rev = Change::decode(&store.get(wc_rev)?).map_err(KernelError::from)?;
+    let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
+    let old_rev = Change::decode(&store.get(&ws_rev)?).map_err(KernelError::from)?;
     let mut tree_cache = TreeCache::new(store);
     let mut old = BTreeMap::new();
     let mut opaque = Vec::new();
@@ -172,13 +172,13 @@ fn scan_revision_with_store_and_rules_inner(
             let change = Change {
                 id: old_rev.id,
                 parents: old_rev.parents.clone(),
-                predecessors: vec![wc_rev.clone()],
+                predecessors: vec![ws_rev.clone()],
                 tree: root,
                 description: old_rev.description.clone(),
                 time: change_time.unwrap_or_else(|| SystemClock.now()),
             };
             let rev = scan_store.put(&change.encode()?)?;
-            let new_view = repo.view_with_workspace_revision(&view, rev.clone())?;
+            let new_view = repo.with_workspace_revision(&view, rev.clone())?;
             let new_view_id = scan_store.put(&new_view.encode()?)?;
             Some((new_view_id, new_view, rev, change))
         } else {

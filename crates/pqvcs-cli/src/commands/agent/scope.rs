@@ -68,12 +68,12 @@ pub(super) fn enforce_view_diff_scope(
     if let Some(before_view_id) = idx.current_view() {
         let before_view =
             View::decode(&repo.store().get(before_view_id)?).map_err(KernelError::from)?;
-        let before_rev = repo.workspace_revision(&before_view)?;
-        let after_rev = repo.workspace_revision(new_view)?;
+        let before_wc = repo.workspace_working_copy(&before_view)?;
+        let after_wc = repo.workspace_working_copy(new_view)?;
         let before_change =
-            Change::decode(&repo.store().get(before_rev)?).map_err(KernelError::from)?;
+            Change::decode(&repo.store().get(before_wc)?).map_err(KernelError::from)?;
         let after_change =
-            Change::decode(&repo.store().get(after_rev)?).map_err(KernelError::from)?;
+            Change::decode(&repo.store().get(after_wc)?).map_err(KernelError::from)?;
         let mut tree_cache = TreeCache::new(repo.store());
         tree_cache.diff_paths_into(&before_change.tree, &after_change.tree, &mut changed_paths)?;
     }

@@ -973,10 +973,11 @@ mod tests {
             fs::read(ord.work().join(".ord/oplog")).unwrap(),
             oplog_before
         );
-
         // Point Git's `core.editor` at the succeeding script; verify it wins over PATH.
-        let ok_str = ok_editor.to_str().unwrap();
-        git_ok(&ord, &["config", "core.editor", ok_str]);
+        git_ok(
+            &ord,
+            &["config", "core.editor", ok_editor.to_str().unwrap()],
+        );
         {
             let mut env = EnvGuard::new();
             env.set("ORD_CONFIG_HOME", helper_dir.path().as_os_str());

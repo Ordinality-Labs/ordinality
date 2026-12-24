@@ -215,8 +215,10 @@ pub(super) fn run_doctor(repo: &Repo, idx: &OpIndex) -> Result<OrphanReport, Cli
         let mut ws_findings = Vec::new();
         let ws_id_hex = state.id.to_hex();
         let ws_rev = view.as_ref().and_then(|v| {
-            let branch = workspace_branch_name(&state.name);
-            v.branch(branch.as_bytes()).cloned()
+            v.workspace(state.name.as_bytes()).cloned().or_else(|| {
+                let branch = workspace_branch_name(&state.name);
+                v.branch(branch.as_bytes()).cloned()
+            })
         });
 
         // Dead agent runs belonging to this workspace.
@@ -313,8 +315,10 @@ pub(super) fn diagnose_single_workspace(
     };
     let ws_id_hex = state.id.to_hex();
     let ws_rev = view.as_ref().and_then(|v| {
-        let branch = workspace_branch_name(&state.name);
-        v.branch(branch.as_bytes()).cloned()
+        v.workspace(state.name.as_bytes()).cloned().or_else(|| {
+            let branch = workspace_branch_name(&state.name);
+            v.branch(branch.as_bytes()).cloned()
+        })
     });
     let exported_revs = collect_published_revisions(repo, view.as_ref())?;
     let mut findings = Vec::new();

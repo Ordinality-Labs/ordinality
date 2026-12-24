@@ -88,6 +88,7 @@ pub fn resume_export_with_context_and_unavailable_policy(
     ctx: &mut crate::bridge_context::BridgeContext,
     unavailable_policy: GitUnavailablePolicy,
 ) -> Result<(), CliError> {
+    let _git_lock = repo.lock_git_sync()?;
     resume_export_with_policy(repo, idx, signer, false, unavailable_policy, Some(ctx))
 }
 

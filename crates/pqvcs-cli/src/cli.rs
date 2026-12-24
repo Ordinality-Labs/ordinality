@@ -376,7 +376,7 @@ enum Command {
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand, hide = true)]
     Rehearse(RehearseCommand),
-    /// Manage linked local workspaces and diagnose orphan work.
+    /// Manage linked local workspaces, linked Git worktrees, and orphan diagnostics.
     #[command(subcommand)]
     Workspace(WorkspaceCommand),
     /// Generate shell completion scripts for bash, zsh, fish, or powershell.
@@ -607,11 +607,11 @@ fn command_label(command: &Command) -> &'static str {
         Command::Tag(_) => "tag",
         Command::Key(_) => "key",
         Command::Rehearse(_) => "rehearse",
+        Command::Workspace(_) => "workspace",
         Command::Shelve(_) => "shelve",
         Command::Doctor(_) => "doctor",
         Command::Completions(_) => "completions",
         Command::Bugreport(_) => "bugreport",
-        Command::Workspace(_) => "workspace",
     }
 }
 
@@ -710,6 +710,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
             WorkspaceCommand::Show(args) if args.json => Some("workspace show"),
             WorkspaceCommand::Relink(args) if args.json => Some("workspace relink"),
             WorkspaceCommand::Forget(args) if args.json => Some("workspace forget"),
+            WorkspaceCommand::UpdateStale(args) if args.json => Some("workspace update-stale"),
             WorkspaceCommand::Doctor(args) if args.json => Some("workspace doctor"),
             _ => None,
         },
@@ -777,12 +778,7 @@ fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan> {
                 continue;
             }
         }
-        if text == "--no-pager"
-            || text == "-q"
-            || text == "--quiet"
-            || text == "-v"
-            || text == "--verbose"
-        {
+        if matches!(text, "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose") {
             idx = idx.saturating_add(1);
             continue;
         }

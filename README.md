@@ -311,6 +311,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | Command | Description |
 | --- | --- |
 | `ord init` | Create an Ordinality repository in the current or target directory (colocated with Git by default, or standalone with `--no-git`). |
+| `ord workspace` | Manage linked local workspaces and Git worktrees sharing one `.ord` object store and signed operation log (`add`, `list`, `show`, `relink`, `forget`, `update-stale`, `doctor`). |
 | `ord status` | Show what changed in the working copy. |
 | `ord diff` | Show line-level changes in the working copy or between revisions. |
 | `ord save` | Describe the current change and start a new one. |
@@ -322,7 +323,6 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord apply` | Apply unified diff patches to the working copy. |
 | `ord undo` | Take back the last operation—or an entire agent run via `ord undo --run <prefix>`—files included. |
 | `ord redo` | Redo the last undone operation, files included. |
-| `ord workspace` | Manage local linked workspaces with isolated working copies and per-workspace locks (`add`, `list`, `show`, `relink`, `forget`, `doctor`). |
 | `ord gc` | Pack loose objects into compressed packfiles and clean up stale files. |
 | `ord doctor` | Inspect stranded local work, interrupted operations, and stale locks (read-only). |
 | `ord config` | Inspect or update repository configuration and preferences (`list`, `get`, `set`, `unset`, `path`). |

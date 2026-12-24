@@ -343,7 +343,7 @@ impl TopCommand {
                 .about("Rehearse integrating several candidates without changing anything")
                 .long_about(None),
             Self::Workspace => cmd
-                .about("Manage linked local workspaces and diagnose orphan work")
+                .about("Manage linked local workspaces, linked Git worktrees, and orphan diagnostics")
                 .long_about(None),
             Self::Completions => cmd
                 .about("Generate shell completion scripts for bash, zsh, fish, or powershell")

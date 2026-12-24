@@ -12,7 +12,7 @@ use super::require_owner;
 use super::WindowsOwnerChecker;
 use super::{
     check_file_owner, check_oplog_owner, normalize_cwd, open_file_nofollow, probe_repo_dir,
-    read_config_from_file, FileAccess, OwnerCheckSubject, Repo, REPO_DIR,
+    read_config_from_file, FileAccess, OwnerCheckSubject, Repo, DEFAULT_WORKSPACE_NAME, REPO_DIR,
 };
 use crate::error::CliError;
 
@@ -106,11 +106,12 @@ impl Repo {
             let repo = Self {
                 root: root.to_path_buf(),
                 dir: dir.clone(),
+                workspace_dir: dir.clone(),
+                workspace_name: DEFAULT_WORKSPACE_NAME.to_owned(),
                 store: FsStore::new(&dir, config.hash),
                 config,
                 mode: LockMode::Read,
                 workspace: None,
-                lock_wait: super::LOCK_WAIT,
                 _lock: lock,
             };
             return Ok((repo, probe_status));

@@ -62,8 +62,7 @@ pub(super) fn resolve_status_snapshot<'a>(
             load_view(store, view_id)?
         }
     };
-    let wc_rev = repo.workspace_revision(&view)?;
-    let change = load_change(store, wc_rev)?;
+    let change = load_change(store, repo.workspace_working_copy(&view)?)?;
     let mut cache = TreeCache::new(store);
     let mut current_entries = BTreeMap::new();
     cache.flatten(&change.tree, &mut current_entries, None, EmptyDirs::Omit)?;
