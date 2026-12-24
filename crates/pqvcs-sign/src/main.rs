@@ -21,7 +21,7 @@ use std::ffi::{OsStr, OsString};
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
-use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use pqvcs_sign::json;
 use pqvcs_sign::keys::{self, KeyArgs};
 use pqvcs_sign::output::{self, OutputMode};
@@ -29,6 +29,18 @@ use pqvcs_sign::setup_ci::{self, KeygenArgs, SetupCiArgs};
 use pqvcs_sign::sign::{self, SignArgs};
 use pqvcs_sign::verify::{self, InspectArgs, VerifyArgs};
 use pqvcs_sign::{errln, version, ToolError};
+
+/// Global `--color` flag value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+enum ColorChoice {
+    /// Enable ANSI color automatically on interactive terminals unless disabled by environment.
+    #[default]
+    Auto,
+    /// Always emit ANSI color for human-readable output (still forced off for JSON output).
+    Always,
+    /// Never emit ANSI color.
+    Never,
+}
 
 /// Signs release files and CI artifacts with post-quantum signatures, and
 /// verifies them against Key_IDs a project publishes.
@@ -52,6 +64,15 @@ struct Cli {
     /// Suppress standard output on success.
     #[arg(short = 'q', long, global = true, conflicts_with = "json")]
     quiet: bool,
+    /// When to emit ANSI color in human-readable output.
+    #[arg(
+        long = "color",
+        value_enum,
+        default_value_t = ColorChoice::Auto,
+        value_name = "WHEN",
+        global = true
+    )]
+    _color: ColorChoice,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -308,5 +329,23 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         let bad = OsStr::from_bytes(b"\xff").to_os_string();
         assert_eq!(match_fast_path(&[OsString::from("--version"), bad]), None);
+    }
+
+    #[test]
+    fn unified_flags_color_output_alias_and_force_parse() {
+        for args in [
+            &["pqvcs-sign", "--color", "never", "key"][..],
+            &["pqvcs-sign", "--color=always", "key"],
+            &["pqvcs-sign", "key", "--color", "auto"],
+            &["pqvcs-sign", "keygen", "-o", "ci.key"],
+            &["pqvcs-sign", "keygen", "--output", "ci.key"],
+            &["pqvcs-sign", "keygen", "--out", "ci.key"],
+            &["pqvcs-sign", "sign", "-f", "artifact.tar.gz"],
+        ] {
+            assert!(
+                Cli::try_parse_from(args).is_ok(),
+                "expected Ok parse for {args:?}"
+            );
+        }
     }
 }

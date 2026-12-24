@@ -293,3 +293,205 @@ fn broken_pipe_and_unavailable_pager_exit_cleanly() {
         stderr(&output)
     );
 }
+
+fn assert_broken_pipe_exits_zero<I, S>(ord: &OrdHarness, args: I)
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let args_vec: Vec<std::ffi::OsString> = args
+        .into_iter()
+        .map(|s| s.as_ref().to_os_string())
+        .collect();
+    let mut child = ord
+        .command(&args_vec)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "expected clean exit on BrokenPipe for {:?}, stderr: {}",
+        args_vec,
+        stderr(&output)
+    );
+    assert!(
+        !stderr(&output).contains("panic"),
+        "unexpected panic on BrokenPipe for {:?}: {}",
+        args_vec,
+        stderr(&output)
+    );
+}
+
+#[test]
+fn audited_commands_exit_zero_on_broken_pipe() {
+    let ord = setup_repo("presentation-pipe-all");
+
+    // ord gc
+    assert_broken_pipe_exits_zero(&ord, ["gc", "-n"]);
+    assert_broken_pipe_exits_zero(&ord, ["gc", "-n", "--json"]);
+
+    // ord hosted status
+    assert_broken_pipe_exits_zero(&ord, ["hosted", "status"]);
+    assert_broken_pipe_exits_zero(&ord, ["hosted", "status", "--json"]);
+
+    // ord hosted preview
+    let hex16 = "11".repeat(16);
+    let hex48 = "22".repeat(48);
+    let preview_args = vec![
+        "hosted".to_owned(),
+        "preview".to_owned(),
+        "--team".to_owned(),
+        hex16.clone(),
+        "--authority-journal".to_owned(),
+        hex16.clone(),
+        "--target-log".to_owned(),
+        hex16,
+        "--target".to_owned(),
+        "refs/heads/main".to_owned(),
+        "--trusted-policy-publisher".to_owned(),
+        hex48.clone(),
+        "--witness-roster-digest".to_owned(),
+        hex48,
+        "--grant".to_owned(),
+        "enrolled-reader".to_owned(),
+        "--transfer".to_owned(),
+        "policy-distribution".to_owned(),
+        "--evidence".to_owned(),
+        "enrollment-metadata".to_owned(),
+        "--retention-ms".to_owned(),
+        "30000".to_owned(),
+        "--cancellation-export-ms".to_owned(),
+        "5000".to_owned(),
+    ];
+    assert_broken_pipe_exits_zero(&ord, &preview_args);
+
+    // ord proof create & ord proof verify
+    let proof_path = ord.work().join("pipe-test.ocp");
+    let proof_path_str = proof_path.to_str().unwrap().to_owned();
+    assert_broken_pipe_exits_zero(&ord, ["proof", "create", "-o", &proof_path_str]);
+    assert!(proof_path.exists(), "proof bundle should be written");
+    assert_broken_pipe_exits_zero(
+        &ord,
+        [
+            "proof",
+            "verify",
+            &proof_path_str,
+            "--repo",
+            ord.work().to_str().unwrap(),
+        ],
+    );
+
+    // ord rehearse inventory & pairs
+    assert_broken_pipe_exits_zero(&ord, ["rehearse", "inventory"]);
+    assert_broken_pipe_exits_zero(&ord, ["rehearse", "pairs"]);
+}
+
+#[test]
+fn global_quiet_suppresses_human_stdout_preserves_stderr_errors_and_conflicts_with_json() {
+    let ord = setup_repo("presentation-quiet");
+
+    for args in [
+        &["-q", "version"][..],
+        &["-q", "status"],
+        &["-q", "log"],
+        &["-q", "verify"],
+        &["-q", "gc", "-n"],
+        &["-q", "hosted", "status"],
+        &["status", "--quiet"],
+    ] {
+        let out = ord.run(args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "quiet {:?} failed: {}",
+            args,
+            stderr(&out)
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "expected empty stdout for quiet {:?}, got: {:?}",
+            args,
+            stdout(&out)
+        );
+    }
+
+    // Errors still write to stderr when -q is active.
+    let err_out = ord.run(["-q", "log", "-r", "nonexistent_rev_xyz"]);
+    assert_ne!(err_out.status.code(), Some(0));
+    assert!(
+        !err_out.stderr.is_empty(),
+        "expected stderr error output even under -q"
+    );
+
+    // -q conflicts with --json (exit code 2).
+    let conflict = ord.run(["-q", "verify", "--json"]);
+    assert_eq!(
+        conflict.status.code(),
+        Some(2),
+        "expected exit 2 for -q + --json, stderr: {}",
+        stderr(&conflict)
+    );
+}
+
+#[test]
+fn verify_and_provenance_json_embed_tail_warnings_with_empty_stderr() {
+    let ord = setup_repo("presentation-json-warnings");
+
+    // Append a torn 6-byte tail to .ord/oplog to trigger tail_warning().
+    let oplog = ord.work().join(".ord").join("oplog");
+    let mut bytes = fs::read(&oplog).unwrap();
+    bytes.extend_from_slice(&[0, 0, 1, 0, 7, 7]);
+    fs::write(&oplog, bytes).unwrap();
+
+    // ord verify --json
+    let verify_out = ord.run(["verify", "--json"]);
+    assert_eq!(
+        verify_out.status.code(),
+        Some(0),
+        "verify --json failed: {}",
+        stderr(&verify_out)
+    );
+    assert!(
+        verify_out.stderr.is_empty(),
+        "expected empty stderr for verify --json, got: {}",
+        stderr(&verify_out)
+    );
+    let verify_text = stdout(&verify_out);
+    assert!(
+        verify_text.contains(
+            "\"warnings\":[\"the operation log ends in an unfinished operation of 6 bytes"
+        ),
+        "expected tail warning in verify --json payload: {verify_text}"
+    );
+
+    // ord provenance @ --json
+    let prov_out = ord.run(["provenance", "@", "--json"]);
+    assert_eq!(
+        prov_out.status.code(),
+        Some(0),
+        "provenance --json failed: {}",
+        stderr(&prov_out)
+    );
+    assert!(
+        prov_out.stderr.is_empty(),
+        "expected empty stderr for provenance --json, got: {}",
+        stderr(&prov_out)
+    );
+    let prov_text = stdout(&prov_out);
+    assert!(
+        prov_text.contains(
+            "\"warnings\":[\"the operation log ends in an unfinished operation of 6 bytes"
+        ),
+        "expected tail warning in provenance --json payload: {prov_text}"
+    );
+
+    // Legacy --format json behaves identically
+    let prov_legacy = ord.run(["provenance", "@", "--format", "json"]);
+    assert_eq!(prov_legacy.status.code(), Some(0));
+    assert!(prov_legacy.stderr.is_empty());
+    assert_eq!(stdout(&prov_legacy), prov_text);
+}

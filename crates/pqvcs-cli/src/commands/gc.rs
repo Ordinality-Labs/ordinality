@@ -43,7 +43,7 @@ const MAX_RETAINED_LOOSE_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Debug, Args)]
 pub struct GcArgs {
     /// Scan reachability and crash artifacts under a read lock without modifying storage.
-    #[arg(long)]
+    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Verify every reachable leaf chunk payload (hash and canonical framing) instead of
     /// checking pack index and loose object existence.
@@ -111,9 +111,9 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), lock_mode)?;
     let summary = gc_repo(&repo, args, SystemClock.now())?;
     if args.json {
-        print!("{}", json::success("gc", summary_json(&summary)));
+        crate::term::print_direct(&json::success("gc", summary_json(&summary)))?;
     } else {
-        print!("{}", render(&summary));
+        crate::term::print_human(&render(&summary), ctx.presentation())?;
     }
     Ok(())
 }

@@ -102,7 +102,11 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
         } else {
             status_render::render_status_text(&status_report, ctx.presentation().style())
         };
-        print(&text)?;
+        if args.json {
+            print(&text)?;
+        } else {
+            crate::term::print_human(&text, ctx.presentation())?;
+        }
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
     })();
     if let Err(source) = result {

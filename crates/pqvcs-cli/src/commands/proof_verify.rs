@@ -614,7 +614,11 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 version,
                 args.json,
             );
-            print!("{output}");
+            if args.json {
+                crate::term::print_direct(&output)?;
+            } else {
+                crate::term::print_human(&output, ctx.presentation())?;
+            }
             Ok(())
         }
         ProofVerdict::Refused(refusal) => Err(proof_output::verify_error(

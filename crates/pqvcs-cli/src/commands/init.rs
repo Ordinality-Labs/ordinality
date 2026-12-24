@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -104,7 +104,13 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
-        finish_snapshot(&root, &key_store, !args.no_git, preflight)
+        finish_snapshot(
+            &root,
+            &key_store,
+            !args.no_git,
+            preflight,
+            ctx.presentation(),
+        )
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -180,6 +186,7 @@ fn finish_snapshot(
     key_store: &KeyStore,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
+    presentation: crate::term::Presentation,
 ) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -227,7 +234,7 @@ fn finish_snapshot(
          \x20 tracked files: {tracked_files}\n\
          next: ord status, ord save -m \"<message>\", ord verify\n"
     );
-    write_stdout(&text)?;
+    crate::term::print_human(&text, presentation)?;
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
 }
 
@@ -281,14 +288,4 @@ fn io_error(path: &Path, source: io::Error) -> CliError {
         path: path.to_path_buf(),
         source,
     }
-}
-
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
 }

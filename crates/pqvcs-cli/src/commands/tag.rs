@@ -1,10 +1,6 @@
 //! `ord tag {list, set, delete}`: lightweight tags stored in `View` and synced
 //! with colocated Git `refs/tags/*`.
 
-use std::fmt::Write as _;
-use std::io::{self, Write};
-use std::path::PathBuf;
-
 use clap::{Args, Subcommand};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -14,6 +10,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
+use std::fmt::Write as _;
 
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::RunContext;
@@ -289,11 +286,5 @@ fn print_snapshot_warnings(report: &SnapshotReport) {
 }
 
 fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<stdout>"),
-            source,
-        })
+    crate::term::print_direct(text)
 }

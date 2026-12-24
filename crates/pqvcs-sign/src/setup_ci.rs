@@ -46,7 +46,12 @@ pub struct SetupCiArgs {
 #[derive(Debug, Args)]
 pub struct KeygenArgs {
     /// The new key file. Must not exist.
-    #[arg(long, value_name = "PATH")]
+    #[arg(
+        short = 'o',
+        long = "output",
+        visible_alias = "out",
+        value_name = "PATH"
+    )]
     pub out: PathBuf,
     /// The new key's profile (default: default).
     #[arg(long, value_enum, value_name = "P")]

@@ -344,3 +344,128 @@ fn non_fast_path_commands_build_scoped_tree_not_full_tree() {
         );
     }
 }
+
+#[test]
+fn unified_short_flags_output_aliases_quiet_and_provenance_json_parse() {
+    let hex16 = "11".repeat(16);
+    let hex48 = "22".repeat(48);
+
+    // -f / --force on all 9 updated commands (+ tag set)
+    for args in [
+        &["rebase", "-f", "-d", "@"][..],
+        &["merge", "-f", "@", "@-"],
+        &["duplicate", "-f", "@"],
+        &["resolve", "-f", "--all"],
+        &["restore", "-f", "a.txt"],
+        &["apply", "-f", "patch.diff"],
+        &["undo", "-f"],
+        &["redo", "-f"],
+        &["git", "push", "-f"],
+        &["tag", "set", "-f", "v1"],
+        // -y / --yes
+        &["undo", "--run", "abcd", "-y"],
+        &["hosted", "unenroll", "-y"],
+        // -n / --dry-run
+        &["gc", "-n"],
+        &["hosted", "policy-import", "-n", "release.bin"],
+        // -o / --output and legacy --out
+        &["proof", "create", "-o", "out.ocp"],
+        &["proof", "create", "--output", "out.ocp"],
+        &["proof", "warrant", "--run", "abcd", "-o", "out.acw"],
+        &["proof", "warrant", "--run", "abcd", "--output", "out.acw"],
+        &[
+            "proof",
+            "protect",
+            "in.ocp",
+            "--descriptor",
+            "d.bin",
+            "--reconciliation",
+            "r.bin",
+            "--evaluation-time",
+            "150",
+            "-o",
+            "out.ocp",
+        ],
+        &[
+            "proof",
+            "protect",
+            "in.ocp",
+            "--descriptor",
+            "d.bin",
+            "--reconciliation",
+            "r.bin",
+            "--evaluation-time",
+            "150",
+            "--output",
+            "out.ocp",
+        ],
+        // provenance --json and legacy --format json
+        &["provenance", "@", "--json"],
+        &["provenance", "@", "--format", "json"],
+        // global -q / --quiet before and after subcommands
+        &["-q", "status"],
+        &["--quiet", "status"],
+        &["status", "-q"],
+        &["-q", "hosted", "status"],
+        &["hosted", "-q", "status"],
+    ] {
+        assert_parse_matches_full_cli(args);
+        let mut full = vec![OsString::from("ord")];
+        full.extend(args.iter().map(OsString::from));
+        assert!(
+            parse_cli_from(&full).is_ok(),
+            "expected Ok parse for {args:?}"
+        );
+    }
+
+    // hosted preview accepts -o, --output, and legacy --out
+    for flag in ["-o", "--output", "--out"] {
+        let args = [
+            "hosted",
+            "preview",
+            "--team",
+            &hex16,
+            "--authority-journal",
+            &hex16,
+            "--target-log",
+            &hex16,
+            "--target",
+            "refs/heads/main",
+            "--trusted-policy-publisher",
+            &hex48,
+            "--witness-roster-digest",
+            &hex48,
+            "--grant",
+            "enrolled-reader",
+            "--transfer",
+            "policy-distribution",
+            "--evidence",
+            "enrollment-metadata",
+            "--retention-ms",
+            "1000",
+            "--cancellation-export-ms",
+            "500",
+            flag,
+            "preview.bin",
+        ];
+        assert_parse_matches_full_cli(&args);
+        let mut full = vec![OsString::from("ord")];
+        full.extend(args.iter().map(OsString::from));
+        assert!(
+            parse_cli_from(&full).is_ok(),
+            "expected Ok parse for hosted preview {flag}"
+        );
+    }
+
+    // provenance --json conflicts with --format
+    for conflict in [
+        &["provenance", "@", "--json", "--format", "text"][..],
+        &["provenance", "@", "--json", "--format", "json"],
+    ] {
+        assert_parse_matches_full_cli(conflict);
+        let mut full = vec![OsString::from("ord")];
+        full.extend(conflict.iter().map(OsString::from));
+        let err = parse_cli_from(&full).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+}

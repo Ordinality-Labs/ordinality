@@ -2,7 +2,7 @@
 //! 11.3).
 
 use std::ffi::OsStr;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -309,7 +309,7 @@ fn save_with_terminal(
         Ok(())
     };
     persist_wc_state()
-        .and_then(|()| write_stdout(&text))
+        .and_then(|()| crate::term::print_human(&text, ctx.presentation()))
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -742,15 +742,9 @@ pub(crate) fn print_snapshot_warnings(report: &SnapshotReport) {
     }
 }
 
-/// Writes command output to standard output as one operation.
+/// Writes command output to standard output as one pipe-safe operation.
 pub(crate) fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
+    crate::term::print_direct(text)
 }
 
 /// Converts user paths to repository-relative, `/`-separated byte paths.

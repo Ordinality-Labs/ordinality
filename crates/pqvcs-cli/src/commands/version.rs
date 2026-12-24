@@ -23,6 +23,14 @@ pub struct VersionArgs {
 /// also the name of unrelated software; installers must not guess from the
 /// file name alone.
 pub fn version(args: &VersionArgs) -> Result<(), CliError> {
+    version_with_quiet(args, false)
+}
+
+/// Prints the CLI identity unless `quiet` is true in human-readable mode.
+pub fn version_with_quiet(args: &VersionArgs, quiet: bool) -> Result<(), CliError> {
+    if quiet && !args.json {
+        return Ok(());
+    }
     let text = if args.json {
         json::success(
             "version",
@@ -36,5 +44,5 @@ pub fn version(args: &VersionArgs) -> Result<(), CliError> {
     } else {
         format!("{VERSION_BANNER}\n")
     };
-    super::save::write_stdout(&text)
+    crate::term::print_direct(&text)
 }

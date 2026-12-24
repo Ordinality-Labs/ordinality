@@ -177,7 +177,7 @@ pub(crate) fn format_create_refusal(
 
 /// Prints a formatted `ord proof create` refusal and returns exit code 1.
 pub(crate) fn create_refused(output: String) -> CliError {
-    print!("{output}");
+    let _ = crate::term::print_direct(&output);
     CliError::ProofCreate { exit_code: 1 }
 }
 

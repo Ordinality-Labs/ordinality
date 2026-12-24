@@ -61,7 +61,7 @@ pub struct PushArgs {
     #[arg(long, conflicts_with = "refspecs")]
     pub stack: bool,
     /// Force-update remote refs safely using `--force-with-lease`.
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Set upstream tracking for pushed branches.
     #[arg(short = 'u', long)]

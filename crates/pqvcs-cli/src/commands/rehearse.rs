@@ -3,9 +3,6 @@
 //!
 //! The command name is a proposal pending decision D5.
 
-use std::io::{self, Write};
-use std::path::PathBuf;
-
 use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand};
 
@@ -99,18 +96,11 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
         limit: args.limit.clamp(1, MAX_LIMIT),
     };
     let listing = inventory::collect(&repo, &request)?;
-    let body = if args.json {
-        render::json(&listing)
+    if args.json {
+        crate::term::print_direct(&render::json(&listing))
     } else {
-        render::text(&listing)
-    };
-    let mut out = io::stdout().lock();
-    out.write_all(body.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<stdout>"),
-            source,
-        })
+        crate::term::print_human(&render::text(&listing), ctx.presentation())
+    }
 }
 
 fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -125,16 +115,9 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
         cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
     };
     let result = pairs::rehearse(&repo, &request)?;
-    let body = if args.json {
-        pairs_render::json(&result)
+    if args.json {
+        crate::term::print_direct(&pairs_render::json(&result))
     } else {
-        pairs_render::text(&result)
-    };
-    let mut out = io::stdout().lock();
-    out.write_all(body.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<stdout>"),
-            source,
-        })
+        crate::term::print_human(&pairs_render::text(&result), ctx.presentation())
+    }
 }

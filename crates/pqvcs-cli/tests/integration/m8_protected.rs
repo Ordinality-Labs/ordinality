@@ -630,3 +630,47 @@ fn m8_protected_refuses_forged_signatures_and_missing_trust_anchors() {
         "forged proof must not create output file"
     );
 }
+
+#[test]
+fn proof_protect_exits_zero_on_broken_pipe() {
+    let root = workspace_root();
+    let dir = TestDir::new("m8-protect-broken-pipe");
+    let case = prepare_v1_case(&dir, "pipe", b"pipe-protected\n");
+    let artifact = case.case_dir.join("artifact");
+    run_evidence_helper(&root, &case.v1, &case.git_evidence, &artifact, true);
+    let out_path = dir.path().join("protected-pipe.ocp");
+
+    let mut child = Command::new(binary())
+        .args(["proof", "protect"])
+        .arg(&case.v1)
+        .arg("--descriptor")
+        .arg(artifact.join("descriptor.bin"))
+        .arg("--reconciliation")
+        .arg(artifact.join("reconciliation.bin"))
+        .arg("--evaluation-time")
+        .arg("150")
+        .arg("--trust-anchors")
+        .arg(&case.trust_anchors)
+        .arg("--witness-trust-anchors")
+        .arg(artifact.join("trust-anchors.bin"))
+        .arg("-o")
+        .arg(&out_path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "expected clean exit on BrokenPipe for proof protect, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("panic"),
+        "unexpected panic on BrokenPipe: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(out_path.exists(), "protected proof should still be written");
+}

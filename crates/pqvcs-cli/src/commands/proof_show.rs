@@ -80,7 +80,7 @@ fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.json {
         super::log::print(&json::success("proof show", projection))
     } else {
-        super::log::print(&render(&envelope))
+        crate::term::print_human(&render(&envelope), ctx.presentation())
     }
 }
 

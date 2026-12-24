@@ -82,7 +82,7 @@ pub struct ApplyArgs {
     #[arg(long, requires = "save")]
     pub no_verify: bool,
     /// Allow apply during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Emit machine-readable JSON output.
     #[arg(long)]

@@ -103,7 +103,12 @@ pub struct PreviewArgs {
     #[command(flatten)]
     pub enrollment: EnrollmentArgs,
     /// Optional path to write the canonical `EnrollmentPreview` artifact.
-    #[arg(long)]
+    #[arg(
+        short = 'o',
+        long = "output",
+        visible_alias = "out",
+        value_name = "PATH"
+    )]
     pub out: Option<PathBuf>,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
@@ -132,6 +137,7 @@ pub struct EnrollArgs {
 pub struct UnenrollArgs {
     /// Confirm removal of the local enrollment pin without repeating its digest.
     #[arg(
+        short = 'y',
         long,
         conflicts_with = "confirm_digest",
         required_unless_present = "confirm_digest"
@@ -168,7 +174,7 @@ pub struct PolicyImportArgs {
     /// Path to a `pqvcs/storedrecord/v1` signed hosted policy release.
     pub release: PathBuf,
     /// Verify signature, chain, and rule delta preview without staging or activating.
-    #[arg(long)]
+    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
@@ -340,12 +346,12 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
     match command {
         HostedCommand::Preview(args) => preview(&repo, args, ctx),
         HostedCommand::Enroll(args) => enroll(&repo, args, ctx),
-        HostedCommand::Unenroll(args) => unenroll(&repo, args),
-        HostedCommand::Status(args) => status(&repo, args),
+        HostedCommand::Unenroll(args) => unenroll(&repo, args, ctx),
+        HostedCommand::Status(args) => status(&repo, args, ctx),
         HostedCommand::TrustPublisher(args) => trust_publisher(&repo, args, ctx),
         HostedCommand::PolicyImport(args) => policy_import(&repo, args, ctx),
-        HostedCommand::DisableSync => set_sync(&repo, false),
-        HostedCommand::EnableSync => set_sync(&repo, true),
+        HostedCommand::DisableSync => set_sync(&repo, false, ctx),
+        HostedCommand::EnableSync => set_sync(&repo, true, ctx),
     }
 }
 
@@ -362,12 +368,12 @@ fn preview(repo: &Repo, args: &PreviewArgs, ctx: &RunContext) -> Result<(), CliE
         write_atomic(&out_path, &bytes)?;
     }
     if args.json {
-        print!(
-            "{}",
-            json::success("hosted preview", preview_json(&preview, digest))
-        );
+        crate::term::print_direct(&json::success(
+            "hosted preview",
+            preview_json(&preview, digest),
+        ))?;
     } else {
-        print!("{}", preview_text(&preview, digest));
+        crate::term::print_human(&preview_text(&preview, digest), ctx.presentation())?;
     }
     Ok(())
 }
@@ -403,12 +409,15 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
                 if existing.preview_digest == pin.preview_digest
                     && existing.preview == pin.preview =>
             {
-                println!("hosted enrollment already pinned");
+                crate::term::print_human("hosted enrollment already pinned\n", ctx.presentation())?;
                 return Ok(());
             }
             Ok(_) if args.replace => {
                 write_atomic(&path, &bytes)?;
-                println!("hosted enrollment replaced; sync enabled");
+                crate::term::print_human(
+                    "hosted enrollment replaced; sync enabled\n",
+                    ctx.presentation(),
+                )?;
                 return Ok(());
             }
             Ok(_) => {
@@ -418,7 +427,10 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
             }
             Err(_) if args.replace => {
                 write_atomic(&path, &bytes)?;
-                println!("hosted enrollment replaced; sync enabled");
+                crate::term::print_human(
+                    "hosted enrollment replaced; sync enabled\n",
+                    ctx.presentation(),
+                )?;
                 return Ok(());
             }
             Err(error) => {
@@ -427,11 +439,14 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
         }
     }
     write_atomic(&path, &bytes)?;
-    println!("hosted enrollment pinned; sync enabled");
+    crate::term::print_human(
+        "hosted enrollment pinned; sync enabled\n",
+        ctx.presentation(),
+    )?;
     Ok(())
 }
 
-fn unenroll(repo: &Repo, args: &UnenrollArgs) -> Result<(), CliError> {
+fn unenroll(repo: &Repo, args: &UnenrollArgs, ctx: &RunContext) -> Result<(), CliError> {
     let pin = read_pin(repo)?;
     if let Some(digest) = args.confirm_digest {
         if digest != pin.preview_digest {
@@ -451,27 +466,30 @@ fn unenroll(repo: &Repo, args: &UnenrollArgs) -> Result<(), CliError> {
         _ => Path::new("."),
     };
     flush_dir(parent)?;
-    println!("hosted enrollment removed; local policy and proofs unchanged");
+    crate::term::print_human(
+        "hosted enrollment removed; local policy and proofs unchanged\n",
+        ctx.presentation(),
+    )?;
     Ok(())
 }
 
-fn status(repo: &Repo, args: &StatusArgs) -> Result<(), CliError> {
+fn status(repo: &Repo, args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
     match read_pin_optional(repo)? {
         Some(pin) => {
             if args.json {
-                print!("{}", json::success("hosted status", status_json(&pin)));
+                crate::term::print_direct(&json::success("hosted status", status_json(&pin)))?;
             } else {
-                print!("{}", status_text(&pin));
+                crate::term::print_human(&status_text(&pin), ctx.presentation())?;
             }
         }
         None => {
             if args.json {
-                print!(
-                    "{}",
-                    json::success("hosted status", status_unenrolled_json())
-                );
+                crate::term::print_direct(&json::success(
+                    "hosted status",
+                    status_unenrolled_json(),
+                ))?;
             } else {
-                print!("{}", status_unenrolled_text());
+                crate::term::print_human(&status_unenrolled_text(), ctx.presentation())?;
             }
         }
     }
@@ -490,14 +508,17 @@ fn trust_publisher(
     let signers_dir = repo.dir().join("signers");
     fs::create_dir_all(&signers_dir).map_err(|source| io_error(&signers_dir, source))?;
     crate::keys::ensure_signer_file(repo, &key_file.key)?;
-    println!(
-        "trusted publisher key installed: {}",
-        hex::encode(key_file.key.key_id().as_bytes())
-    );
+    crate::term::print_human(
+        &format!(
+            "trusted publisher key installed: {}\n",
+            hex::encode(key_file.key.key_id().as_bytes())
+        ),
+        ctx.presentation(),
+    )?;
     Ok(())
 }
 
-fn set_sync(repo: &Repo, enabled: bool) -> Result<(), CliError> {
+fn set_sync(repo: &Repo, enabled: bool, ctx: &RunContext) -> Result<(), CliError> {
     let mut pin = read_pin(repo)?;
     if enabled {
         pin.enable_sync();
@@ -509,9 +530,12 @@ fn set_sync(repo: &Repo, enabled: bool) -> Result<(), CliError> {
         .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
     write_atomic(&pin_path(repo), &bytes)?;
     if enabled {
-        println!("hosted sync enabled");
+        crate::term::print_human("hosted sync enabled\n", ctx.presentation())?;
     } else {
-        println!("hosted sync disabled; local policy and proofs unchanged");
+        crate::term::print_human(
+            "hosted sync disabled; local policy and proofs unchanged\n",
+            ctx.presentation(),
+        )?;
     }
     Ok(())
 }
@@ -629,28 +653,28 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
     );
     if args.dry_run {
         if args.json {
-            print!(
-                "{}",
-                json::success(
-                    "hosted policy-import",
-                    policy_import_json(candidate_policy, false, true, &rule_delta)
-                )
-            );
+            crate::term::print_direct(&json::success(
+                "hosted policy-import",
+                policy_import_json(candidate_policy, false, true, &rule_delta),
+            ))?;
         } else {
-            println!("{preview_line}");
-            if matches!(decision, PolicyActivationDecision::AlreadyActive(_)) {
-                println!(
+            let status_line = if matches!(decision, PolicyActivationDecision::AlreadyActive(_)) {
+                format!(
                     "hosted policy dry-run: already active (epoch {} digest {}); no changes written",
                     candidate_policy.epoch,
                     hex::encode(candidate_policy.digest)
-                );
+                )
             } else {
-                println!(
+                format!(
                     "hosted policy dry-run: verified epoch {} digest {}; no changes written",
                     candidate_policy.epoch,
                     hex::encode(candidate_policy.digest)
-                );
-            }
+                )
+            };
+            crate::term::print_human(
+                &format!("{preview_line}\n{status_line}\n"),
+                ctx.presentation(),
+            )?;
         }
         return Ok(());
     }
@@ -668,28 +692,28 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
         }
     };
     if args.json {
-        print!(
-            "{}",
-            json::success(
-                "hosted policy-import",
-                policy_import_json(policy, activated, false, &rule_delta)
-            )
-        );
+        crate::term::print_direct(&json::success(
+            "hosted policy-import",
+            policy_import_json(policy, activated, false, &rule_delta),
+        ))?;
     } else {
-        println!("{preview_line}");
-        if activated {
-            println!(
+        let status_line = if activated {
+            format!(
                 "hosted policy activated: epoch {} digest {}",
                 policy.epoch,
                 hex::encode(policy.digest)
-            );
+            )
         } else {
-            println!(
+            format!(
                 "hosted policy already active: epoch {} digest {}",
                 policy.epoch,
                 hex::encode(policy.digest)
-            );
-        }
+            )
+        };
+        crate::term::print_human(
+            &format!("{preview_line}\n{status_line}\n"),
+            ctx.presentation(),
+        )?;
     }
     Ok(())
 }
