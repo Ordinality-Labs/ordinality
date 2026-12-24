@@ -1,0 +1,54 @@
+name: Storefront Drift Audit
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'CODE_OF_CONDUCT.md'
+      - 'docs/github-storefront-and-branch-hygiene.md'
+      - 'scripts/automation/storefront_audit.py'
+      - '.github/workflows/storefront-drift.yml'
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+    inputs:
+      max_branches:
+        description: Maximum remote branches allowed before flagging drift
+        required: false
+        default: '50'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: storefront-drift-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  storefront-drift:
+    name: Storefront and branch hygiene drift audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Run read-only storefront drift audit
+        env:
+          STOREFRONT_AUDIT_TOKEN: ${{ secrets.STOREFRONT_AUDIT_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          MAX_BRANCHES: ${{ inputs.max_branches || '50' }}
+        run: |
+          python3 scripts/automation/storefront_audit.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --max-branches "${MAX_BRANCHES}" \
+            --branch-report-dir storefront-branch-report \
+            --step-summary "${GITHUB_STEP_SUMMARY}"
+      - name: Upload read-only dry-run branch candidate summary
+        if: always() && hashFiles('storefront-branch-report/summary.md') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: storefront-branch-hygiene-dry-run
+          path: storefront-branch-report/
+          if-no-files-found: ignore
+          retention-days: 14

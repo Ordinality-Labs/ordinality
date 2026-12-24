@@ -9,8 +9,6 @@
 //! honestly labeled Windows process evidence.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::error::Error;
-use std::fmt;
 
 use aws_lc_rs::digest as aws_digest;
 
@@ -24,6 +22,7 @@ use crate::real_process_recorder::{
     RealProcessEventKind, RealProcessHistory, RealProcessRequestId, RealProcessWitness,
     ResponseOutcomeClass,
 };
+use pqvcs_server_error::define_positioned_error;
 use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_governance::request_index::RequestToken;
 use pqvcs_server_identity::encoding::{push_len_prefixed_saturating, push_u64};
@@ -374,15 +373,37 @@ pub enum WindowsHistoryMatrixErrorKind {
     CheckerInputFailure,
 }
 
-/// Exact matrix refusal with stable field and row position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WindowsHistoryMatrixError {
-    /// Failure family.
-    pub kind: WindowsHistoryMatrixErrorKind,
-    /// Responsible field.
-    pub field: &'static str,
-    /// Row position or case ordinal, depending on `field`.
-    pub position: usize,
+impl WindowsHistoryMatrixErrorKind {
+    /// Stable machine-readable refusal code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::MalformedInput => "windows-history-matrix/malformed-input",
+            Self::MissingCase => "windows-history-matrix/missing-case",
+            Self::DuplicateCase => "windows-history-matrix/duplicate-case",
+            Self::FixtureMismatch => "windows-history-matrix/fixture-mismatch",
+            Self::VersionMismatch => "windows-history-matrix/version-mismatch",
+            Self::PlatformMismatch => "windows-history-matrix/platform-mismatch",
+            Self::AdapterEvidenceMissing => "windows-history-matrix/adapter-evidence-missing",
+            Self::OutcomeMismatch => "windows-history-matrix/outcome-mismatch",
+            Self::MissingRequiredBehavior => "windows-history-matrix/missing-required-behavior",
+            Self::WitnessMismatch => "windows-history-matrix/witness-mismatch",
+            Self::CheckerInputFailure => "windows-history-matrix/checker-input-failure",
+        }
+    }
+}
+
+define_positioned_error! {
+    /// Exact matrix refusal with stable field and row position.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct WindowsHistoryMatrixError {
+        /// Failure family.
+        pub kind: WindowsHistoryMatrixErrorKind,
+        /// Responsible field.
+        pub field: &'static str,
+        /// Row position or case ordinal, depending on `field`.
+        pub position: usize,
+    }
+    format: "{} at {} position {}",
 }
 
 impl WindowsHistoryMatrixError {
@@ -397,56 +418,7 @@ impl WindowsHistoryMatrixError {
             position,
         }
     }
-
-    /// Stable machine-readable refusal code.
-    pub const fn code(&self) -> &'static str {
-        match self.kind {
-            WindowsHistoryMatrixErrorKind::MalformedInput => {
-                "windows-history-matrix/malformed-input"
-            }
-            WindowsHistoryMatrixErrorKind::MissingCase => "windows-history-matrix/missing-case",
-            WindowsHistoryMatrixErrorKind::DuplicateCase => "windows-history-matrix/duplicate-case",
-            WindowsHistoryMatrixErrorKind::FixtureMismatch => {
-                "windows-history-matrix/fixture-mismatch"
-            }
-            WindowsHistoryMatrixErrorKind::VersionMismatch => {
-                "windows-history-matrix/version-mismatch"
-            }
-            WindowsHistoryMatrixErrorKind::PlatformMismatch => {
-                "windows-history-matrix/platform-mismatch"
-            }
-            WindowsHistoryMatrixErrorKind::AdapterEvidenceMissing => {
-                "windows-history-matrix/adapter-evidence-missing"
-            }
-            WindowsHistoryMatrixErrorKind::OutcomeMismatch => {
-                "windows-history-matrix/outcome-mismatch"
-            }
-            WindowsHistoryMatrixErrorKind::MissingRequiredBehavior => {
-                "windows-history-matrix/missing-required-behavior"
-            }
-            WindowsHistoryMatrixErrorKind::WitnessMismatch => {
-                "windows-history-matrix/witness-mismatch"
-            }
-            WindowsHistoryMatrixErrorKind::CheckerInputFailure => {
-                "windows-history-matrix/checker-input-failure"
-            }
-        }
-    }
 }
-
-impl fmt::Display for WindowsHistoryMatrixError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} at {} position {}",
-            self.code(),
-            self.field,
-            self.position
-        )
-    }
-}
-
-impl Error for WindowsHistoryMatrixError {}
 
 fn matrix_error(
     kind: WindowsHistoryMatrixErrorKind,

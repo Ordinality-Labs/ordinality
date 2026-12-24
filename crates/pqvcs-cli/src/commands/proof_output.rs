@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use pqvcs_wire::change_proof::{
-    IncompleteProof, MissingDependency, PccRefusal, ProofDigests, ProofVersion,
+    IncompleteProof, MissingDependency, PccRefusal, ProofDigests, ProofVersion, RefusalCode,
 };
 
 use crate::display::escape;
@@ -96,9 +96,24 @@ fn missing_json(missing: &BTreeSet<MissingDependency>) -> Json {
     )
 }
 
-fn create_refusal_next_action(refusal: &PccRefusal, path_text: Option<&str>) -> String {
+const ACW_REQUIRED_HUMAN_NEXT_ACTION: &str = "ord proof warrant --run <run_id> --output <path>";
+
+fn human_refusal_next_action(refusal: &PccRefusal) -> &str {
+    match refusal.code {
+        RefusalCode::AcwRequired => ACW_REQUIRED_HUMAN_NEXT_ACTION,
+        _ => refusal.next_action(),
+    }
+}
+
+fn create_refusal_next_action(refusal: &PccRefusal, path_text: Option<&str>, json: bool) -> String {
     path_text.map_or_else(
-        || refusal.next_action().to_owned(),
+        || {
+            if json {
+                refusal.next_action().to_owned()
+            } else {
+                human_refusal_next_action(refusal).to_owned()
+            }
+        },
         |path| {
             format!(
                 "reissue the agent change warrant with {path} in its canonical path list, or remove that path from the proposal"
@@ -118,7 +133,7 @@ pub(crate) fn format_create_refusal(
             .path
             .as_ref()
             .map(|path| String::from_utf8_lossy(path).into_owned());
-        let next_action = create_refusal_next_action(refusal, path_text.as_deref());
+        let next_action = create_refusal_next_action(refusal, path_text.as_deref(), true);
         return Json::Object(vec![
             ("schema", Json::text(REFUSAL_SCHEMA)),
             ("accepted", Json::Bool(false)),
@@ -155,7 +170,7 @@ pub(crate) fn format_create_refusal(
     }
 
     let escaped_path = refusal.path.as_deref().map(escape);
-    let next_action = create_refusal_next_action(refusal, escaped_path.as_deref());
+    let next_action = create_refusal_next_action(refusal, escaped_path.as_deref(), false);
     let mut out = String::new();
     let _ = write!(
         out,
@@ -299,7 +314,7 @@ pub(crate) fn format_verify_refusal(
         let _ = write!(out, " (path: {})", escape(path));
     }
     out.push('\n');
-    let _ = writeln!(out, "next action: {}", refusal.next_action());
+    let _ = writeln!(out, "next action: {}", human_refusal_next_action(refusal));
     out
 }
 
@@ -413,5 +428,53 @@ mod tests {
             "{inc_human}"
         );
         assert!(inc_human.contains("next action:"), "{inc_human}");
+    }
+
+    #[test]
+    fn acw_required_refusal_prints_runnable_warrant_command_in_human_mode() {
+        use clap::Parser;
+
+        #[derive(Debug, Parser)]
+        struct WarrantHarness {
+            #[command(flatten)]
+            args: super::super::proof_create::ProofWarrantArgs,
+        }
+
+        let refusal = PccRefusal::new(RefusalCode::AcwRequired, "warrant");
+
+        let create_json = format_create_refusal(&refusal, &[], true);
+        assert!(
+            create_json.contains("\"next_action\":\"issue-warrant\""),
+            "{create_json}"
+        );
+
+        let create_human = format_create_refusal(&refusal, &[], false);
+        assert!(
+            create_human.contains("next action: ord proof warrant --run <run_id> --output <path>"),
+            "{create_human}"
+        );
+
+        let verify_json = format_verify_refusal(&refusal, None, ProofVersion::V1, true);
+        assert!(
+            verify_json.contains("\"next_action\":\"issue-warrant\""),
+            "{verify_json}"
+        );
+
+        let verify_human = format_verify_refusal(&refusal, None, ProofVersion::V1, false);
+        assert!(
+            verify_human.contains("next action: ord proof warrant --run <run_id> --output <path>"),
+            "{verify_human}"
+        );
+
+        let parsed = WarrantHarness::try_parse_from([
+            "warrant",
+            "--run",
+            "01234567",
+            "--output",
+            "warrant.acw",
+        ])
+        .expect("printed ord proof warrant command should parse with clap");
+        assert_eq!(parsed.args.run.as_deref(), Some("01234567"));
+        assert!(!parsed.args.latest);
     }
 }

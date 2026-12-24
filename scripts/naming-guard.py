@@ -34,11 +34,21 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from guard_git import (  # noqa: E402
+    git_run,
+    list_staged_files,
+    read_staged_blob,
+    resolve_repo_root,
+)
 
 DEFAULT_BASELINE_REL_PATH = "scripts/naming-guard-baseline.json"
 SELF_PATHS = frozenset(
@@ -71,7 +81,7 @@ LEGACY_TOKEN_RE = re.compile(
 
 REPLACEMENT_HINTS: dict[str, str] = {
     "successor_ordinal": "ordinality / Ordinality",
-    "ordinalitylabs": "danielrwhitaker/ordinality / Ordinality",
+    "ordinalitylabs": "Ordinality-Labs/ordinality / Ordinality",
     "refs_legacy": "refs/ord/",
     "legacy_change": "ord-change",
     "dot_legacy": ".ord",
@@ -166,48 +176,6 @@ def scan_content(rel_path: str, raw: bytes) -> ContentScan:
         brand_hits=tuple(brand_hits),
         legacy_hits=tuple(legacy_hits),
     )
-
-
-def git_run(
-    args: list[str],
-    cwd: Path | None = None,
-    check: bool = True,
-    input_bytes: bytes | None = None,
-) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(cwd) if cwd is not None else None,
-        check=check,
-        input=input_bytes,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-
-
-def resolve_repo_root(cwd: Path | None = None) -> Path:
-    proc = git_run(["rev-parse", "--show-toplevel"], cwd=cwd, check=False)
-    if proc.returncode == 0:
-        top = proc.stdout.decode("utf-8", errors="surrogateescape").strip()
-        if top:
-            return Path(top)
-    return cwd if cwd is not None else Path.cwd()
-
-
-def list_staged_files(repo_root: Path) -> list[str]:
-    proc = git_run(
-        ["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"],
-        cwd=repo_root,
-        check=True,
-    )
-    raw = proc.stdout.decode("utf-8", errors="surrogateescape")
-    return [normalize_rel_path(entry) for entry in raw.split("\x00") if entry]
-
-
-def read_staged_blob(repo_root: Path, rel_path: str) -> bytes | None:
-    proc = git_run(["show", f":{rel_path}"], cwd=repo_root, check=False)
-    if proc.returncode != 0:
-        return None
-    return proc.stdout
 
 
 def list_tracked_files(repo_root: Path) -> list[str]:
@@ -517,7 +485,7 @@ def run_staged(
 ) -> tuple[int, list[str], list[str]]:
     errors: list[str] = []
     stale: list[str] = []
-    files = list_staged_files(repo_root)
+    files = list_staged_files(repo_root, normalize=normalize_rel_path)
     for rel_path in files:
         errors.extend(check_path(rel_path))
     for rel_path in files:
@@ -533,6 +501,33 @@ def run_staged(
     return len(files), errors, stale
 
 
+def collect_deleted_paths(
+    repo_root: Path,
+    rev_ranges: list[str],
+) -> list[str] | None:
+    if not rev_ranges:
+        return None
+    deleted: list[str] = []
+    seen: set[str] = set()
+    for rev_range in rev_ranges:
+        proc = git_run(
+            ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", rev_range, "--"],
+            cwd=repo_root,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        raw = proc.stdout.decode("utf-8", errors="surrogateescape")
+        for entry in raw.split("\x00"):
+            if not entry:
+                continue
+            rel_path = normalize_rel_path(entry)
+            if rel_path not in seen:
+                seen.add(rel_path)
+                deleted.append(rel_path)
+    return deleted
+
+
 def run_rev_ranges(
     repo_root: Path,
     rev_ranges: list[str],
@@ -540,6 +535,9 @@ def run_rev_ranges(
 ) -> tuple[int, list[str], list[str]] | None:
     targets = collect_diff_targets(repo_root, rev_ranges)
     if targets is None:
+        return None
+    deleted_paths = collect_deleted_paths(repo_root, rev_ranges)
+    if deleted_paths is None:
         return None
 
     errors: list[str] = []
@@ -566,6 +564,19 @@ def run_rev_ranges(
         file_errors, file_stale = evaluate_file_scan(rel_path, scan, baseline)
         errors.extend(file_errors)
         stale.extend(file_stale)
+
+    for rel_path in sorted(deleted_paths):
+        count = baseline.files.get(rel_path)
+        if count is not None:
+            stale.append(
+                f"{rel_path}: baseline allows {count}, but file is no longer tracked"
+            )
+        exemption = baseline.brand_exemptions.get(rel_path)
+        if exemption is not None:
+            stale.append(
+                f"{rel_path}: brand exemption allows {exemption.count}, "
+                "but file is no longer tracked"
+            )
 
     return len(targets), errors, stale
 
@@ -782,8 +793,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if stale:
-        stream = sys.stderr if args.strict_baseline else sys.stdout
-        prefix = "ERROR" if args.strict_baseline else "NOTICE"
+        strict_stale = args.strict_baseline or bool(args.rev_range)
+        stream = sys.stderr if strict_stale else sys.stdout
+        prefix = "ERROR" if strict_stale else "NOTICE"
         for note in stale[:MAX_REPORTED_STALE]:
             print(f"{prefix}: stale baseline entry: {note}", file=stream)
         if len(stale) > MAX_REPORTED_STALE:
@@ -795,7 +807,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{prefix}: run `python3 scripts/naming-guard.py --update-baseline` to ratchet the baseline down.",
             file=stream,
         )
-        if args.strict_baseline:
+        if strict_stale:
             return 1
 
     print(f"Naming guard passed ({checked_count} {scope_label} files checked).")
