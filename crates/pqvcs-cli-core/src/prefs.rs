@@ -18,14 +18,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use pqvcs_kernel::history::ChangeId;
+use pqvcs_kernel::regular_file::{self, BoundedFile};
 
 use crate::display::escape;
 use crate::error::CliError;
 use crate::repo::{bad, flush_dir};
+use crate::temp_name;
 
 mod agent;
 use agent::merge_additive_deny;
@@ -55,27 +56,35 @@ pub const CONFIG_HOME_ENV: &str = "ORD_CONFIG_HOME";
 /// Maximum length of an alias or revset-alias identifier.
 const MAX_ALIAS_NAME_LEN: usize = 64;
 
-/// Attempts at a unique sibling temporary file name for atomic writes.
-const TEMP_TRIES: u32 = 16;
-
 /// Built-in top-level `ord` subcommands that command aliases may not shadow.
 pub const BUILTIN_COMMANDS: &[&str] = &[
     "init",
     "status",
     "diff",
+    "show",
+    "range-diff",
     "save",
+    "describe",
+    "squash",
+    "split",
+    "abandon",
     "rebase",
     "merge",
     "duplicate",
     "resolve",
     "restore",
+    "shelve",
     "apply",
     "undo",
+    "redo",
     "log",
     "evolog",
     "op",
     "who",
     "verify",
+    "provenance",
+    "gc",
+    "doctor",
     "config",
     "proof",
     "version",
@@ -87,7 +96,9 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "branch",
     "switch",
     "tag",
+    "key",
     "rehearse",
+    "bugreport",
     "help",
 ];
 
@@ -645,9 +656,16 @@ fn non_empty_env(name: &str) -> Option<OsString> {
 /// Reads and parses a preferences file if it exists, returning an empty
 /// [`Preferences`] when the file does not exist.
 pub fn read_preferences_if_exists(path: &Path) -> Result<Preferences, CliError> {
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Preferences::new()),
+    let bytes = match regular_file::read_bounded_following_symlinks(path, MAX_PREFS_LEN) {
+        Ok(BoundedFile::Bytes(bytes)) => bytes,
+        Ok(BoundedFile::NotFound) => return Ok(Preferences::new()),
+        Ok(BoundedFile::TooLarge) => return Err(bad("preferences", "too long")),
+        Ok(BoundedFile::NotRegular) => {
+            return Err(CliError::Io {
+                path: path.to_path_buf(),
+                source: io::Error::new(io::ErrorKind::InvalidData, "expected a regular file"),
+            });
+        }
         Err(source) => {
             return Err(CliError::Io {
                 path: path.to_path_buf(),
@@ -655,25 +673,6 @@ pub fn read_preferences_if_exists(path: &Path) -> Result<Preferences, CliError> 
             });
         }
     };
-    let read_cap = MAX_PREFS_LEN.saturating_add(1);
-    let hinted = file
-        .metadata()
-        .ok()
-        .map(|meta| meta.len())
-        .filter(|&len| len > 0)
-        .map_or(1024, |len| len.saturating_add(32))
-        .min(read_cap);
-    let initial_cap = usize::try_from(hinted).unwrap_or(1024);
-    let mut bytes = Vec::with_capacity(initial_cap);
-    file.take(read_cap)
-        .read_to_end(&mut bytes)
-        .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_PREFS_LEN) {
-        return Err(bad("preferences", "too long"));
-    }
     Preferences::parse(&bytes)
 }
 
@@ -719,22 +718,8 @@ pub fn write_preferences(path: &Path, prefs: &Preferences) -> Result<(), CliErro
 }
 
 fn make_prefs_temp(parent: &Path) -> Result<(PathBuf, File), CliError> {
-    for _ in 0..TEMP_TRIES {
-        let nonce = hex::encode(ChangeId::random()?.0);
-        let path = parent.join(format!("preferences.tmp-{nonce}"));
-        match File::create_new(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(CliError::Io { path, source }),
-        }
-    }
-    Err(CliError::Io {
-        path: parent.to_path_buf(),
-        source: io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free temporary preferences file name",
-        ),
-    })
+    temp_name::create_prefixed_temp_file(parent, temp_name::PREFERENCES_TEMP_PREFIX)
+        .map_err(|(path, source)| CliError::Io { path, source })
 }
 
 /// Splits a command alias value into `ord` argument tokens without invoking a

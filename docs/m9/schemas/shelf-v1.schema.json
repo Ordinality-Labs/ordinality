@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/docs/m9/schemas/shelf-v1.schema.json",
+  "title": "Local shelf manifest (pqvcs/shelf/v1)",
+  "description": "Canonical local-only shelf manifest stored at .ord/shelves/<name>.json. Never synced or exported to Git.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "name", "created_at", "base_tree", "shelf_tree"],
+  "properties": {
+    "schema": {"const": "pqvcs/shelf/v1"},
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]*$"
+    },
+    "message": {"type": ["string", "null"]},
+    "created_at": {"type": "integer", "minimum": 0},
+    "base_tree": {
+      "type": "string",
+      "pattern": "^(sha384:[0-9a-f]{96}|sha512:[0-9a-f]{128})$"
+    },
+    "shelf_tree": {
+      "type": "string",
+      "pattern": "^(sha384:[0-9a-f]{96}|sha512:[0-9a-f]{128})$"
+    },
+    "paths": {
+      "type": ["array", "null"],
+      "items": {"type": "string", "minLength": 1}
+    }
+  }
+}

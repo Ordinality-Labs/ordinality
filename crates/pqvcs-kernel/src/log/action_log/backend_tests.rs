@@ -1,3 +1,4 @@
+use std::io;
 use std::sync::{mpsc, Arc};
 
 use super::*;
@@ -13,11 +14,11 @@ use crate::record::{
 };
 use crate::store::test_dir::TestDir;
 
-const P: Profile = Profile::Default;
-const ALG: HashAlgorithm = HashAlgorithm::Sha384;
+pub(super) const P: Profile = Profile::Default;
+pub(super) const ALG: HashAlgorithm = HashAlgorithm::Sha384;
 const T0: u64 = 1_000_000;
 
-fn config(kind: LogKind) -> LogConfig {
+pub(super) fn config(kind: LogKind) -> LogConfig {
     LogConfig {
         log_id: b"test-log".to_vec(),
         kind,
@@ -26,22 +27,22 @@ fn config(kind: LogKind) -> LogConfig {
     }
 }
 
-fn clock() -> (Arc<FixedClock>, Box<dyn Clock>) {
+pub(super) fn clock() -> (Arc<FixedClock>, Box<dyn Clock>) {
     let c = Arc::new(FixedClock::new(T0));
     (c.clone(), Box::new(c))
 }
 
-fn key() -> KeyPair {
+pub(super) fn key() -> KeyPair {
     KeyPair::generate(P).unwrap()
 }
 
 use crate::test_helpers::{approval, identity_rec};
 
-fn signed<T: Signable>(rec: &T, k: &KeyPair) -> SignedRecord<T> {
+pub(super) fn signed<T: Signable>(rec: &T, k: &KeyPair) -> SignedRecord<T> {
     SignedRecord::sign(rec, k, P).unwrap()
 }
 
-fn enrollment(k: &KeyPair) -> IdentityRecord {
+pub(super) fn enrollment(k: &KeyPair) -> IdentityRecord {
     identity_rec(
         b"alice",
         k,
@@ -51,7 +52,7 @@ fn enrollment(k: &KeyPair) -> IdentityRecord {
     )
 }
 
-fn addition(account: &[u8], k: &KeyPair) -> IdentityRecord {
+pub(super) fn addition(account: &[u8], k: &KeyPair) -> IdentityRecord {
     identity_rec(
         account,
         k,
@@ -63,13 +64,13 @@ fn addition(account: &[u8], k: &KeyPair) -> IdentityRecord {
 
 /// An identity log with two admins (threshold 2) and alice enrolled at
 /// index 0 with `alice`.
-struct World {
-    identity: ActionLog<MemoryLogStorage>,
-    alice: KeyPair,
+pub(super) struct World {
+    pub(super) identity: ActionLog<MemoryLogStorage>,
+    pub(super) alice: KeyPair,
     admins: [KeyPair; 2],
 }
 
-fn world() -> World {
+pub(super) fn world() -> World {
     let admins = [key(), key()];
     let policy = RecoveryPolicy::new(
         &[admins[0].public().clone(), admins[1].public().clone()],
@@ -96,22 +97,22 @@ fn world() -> World {
 }
 
 impl World {
-    fn keys(&self) -> &KeyStateModel {
+    pub(super) fn keys(&self) -> &KeyStateModel {
         self.identity.key_state_model().unwrap()
     }
 
-    fn position(&self) -> u64 {
+    pub(super) fn position(&self) -> u64 {
         self.identity.len()
     }
 }
 
-fn repo() -> (ActionLog<MemoryLogStorage>, Arc<FixedClock>) {
+pub(super) fn repo() -> (ActionLog<MemoryLogStorage>, Arc<FixedClock>) {
     let (c, boxed) = clock();
     let log = ActionLog::open(MemoryLogStorage::new(), config(LogKind::Repo), boxed).unwrap();
     (log, c)
 }
 
-fn action(actor: KeyId, delegation: Option<Vec<u8>>, paths: &[&[u8]]) -> ActionRecord {
+pub(super) fn action(actor: KeyId, delegation: Option<Vec<u8>>, paths: &[&[u8]]) -> ActionRecord {
     ActionRecord {
         action_type: ActionType::Land,
         actor,
@@ -135,7 +136,7 @@ fn action(actor: KeyId, delegation: Option<Vec<u8>>, paths: &[&[u8]]) -> ActionR
     }
 }
 
-fn delegation(delegator: &KeyPair, agent: &KeyPair, length: u64) -> DelegationRecord {
+pub(super) fn delegation(delegator: &KeyPair, agent: &KeyPair, length: u64) -> DelegationRecord {
     DelegationRecord {
         delegator: delegator.key_id(),
         agent_public_key: agent.public().clone(),
@@ -157,7 +158,7 @@ fn snapshot<S: LogStorage>(log: &ActionLog<S>) -> (u64, Vec<u8>, Vec<StoredEntry
     (log.len(), log.root().unwrap(), entries)
 }
 
-fn append<S: LogStorage, T>(
+pub(super) fn append<S: LogStorage, T>(
     log: &mut ActionLog<S>,
     s: &SignedRecord<T>,
     w: &World,
@@ -730,13 +731,13 @@ fn opening_rejects_stored_entries_that_do_not_fit() {
     ));
 }
 
-struct BatchBlock {
-    batch: usize,
-    started: mpsc::Sender<()>,
-    release: mpsc::Receiver<()>,
+pub(super) struct BatchBlock {
+    pub(super) batch: usize,
+    pub(super) started: mpsc::Sender<()>,
+    pub(super) release: mpsc::Receiver<()>,
 }
 
-struct ReleaseOnDrop(mpsc::Sender<()>);
+pub(super) struct ReleaseOnDrop(pub(super) mpsc::Sender<()>);
 
 impl Drop for ReleaseOnDrop {
     fn drop(&mut self) {
@@ -746,21 +747,21 @@ impl Drop for ReleaseOnDrop {
 
 /// A counting storage spy that slows `append_batch` briefly so concurrent
 /// writers coalesce into shared batches, and counts batch/single/get calls.
-struct CountingStorage {
-    inner: MemoryLogStorage,
-    append_calls: Arc<std::sync::atomic::AtomicUsize>,
-    batch_calls: Arc<std::sync::atomic::AtomicUsize>,
-    get_calls: Arc<std::sync::atomic::AtomicUsize>,
-    max_batch_seen: Arc<std::sync::atomic::AtomicUsize>,
+pub(super) struct CountingStorage {
+    pub(super) inner: MemoryLogStorage,
+    pub(super) append_calls: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) batch_calls: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) get_calls: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) max_batch_seen: Arc<std::sync::atomic::AtomicUsize>,
     delay: std::time::Duration,
     fail_on_append: Option<usize>,
-    fail_on_batch: Option<usize>,
+    pub(super) fail_on_batch: Option<usize>,
     panic_on_batch: Option<usize>,
-    block_batch: Option<BatchBlock>,
+    pub(super) block_batch: Option<BatchBlock>,
 }
 
 impl CountingStorage {
-    fn new(delay: std::time::Duration) -> Self {
+    pub(super) fn new(delay: std::time::Duration) -> Self {
         Self {
             inner: MemoryLogStorage::new(),
             append_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -1175,9 +1176,8 @@ fn delegation_cache_populated_on_commit_and_not_on_failed_persist() {
         .unwrap()
         .contains_key(&d3_id));
     assert!(!concurrent
-        .lock_log()
+        .read_state()
         .unwrap()
-        .state
         .delegations
         .contains_key(&d3_id));
 }
@@ -1305,14 +1305,16 @@ fn concurrent_cache_miss_fallback_for_replayed_and_in_flight_delegation() {
     let concurrent = ConcurrentActionLog::new(inner);
     assert_eq!(concurrent.read_delegation_cache().unwrap().len(), 0);
 
-    // First delegated action misses cache, runs sequentially, and syncs mirror.
+    // First delegated action misses cache, loads and verifies via single-flight
+    // off-lock, syncs mirror, and commits via append_batch.
     let mut a1 = action(agent.key_id(), Some(d_env.entry_id.clone()), &[b"src/1"]);
     a1.client_time = 1;
     let s1 = signed(&a1, &agent);
     concurrent
         .append(&s1.payload, &s1.signature, w.keys(), w.position())
         .unwrap();
-    assert_eq!(append_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(append_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(batch_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(get_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(concurrent
         .read_delegation_cache()
@@ -1326,8 +1328,8 @@ fn concurrent_cache_miss_fallback_for_replayed_and_in_flight_delegation() {
     concurrent
         .append(&s2.payload, &s2.signature, w.keys(), w.position())
         .unwrap();
-    assert_eq!(append_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(batch_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(append_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(batch_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(get_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     // Missing delegation returns DelegationError::Missing.
@@ -1817,9 +1819,11 @@ fn close_batch_rejects_wrong_profile_without_locking_log() {
     let concurrent = ConcurrentActionLog::new(repo_log);
     let wrong_key = KeyPair::generate(Profile::Strict).unwrap();
 
-    // Even while `self.log` is held, profile validation fails immediately
-    // without blocking on `self.log` or `self.queue`.
-    let _log_guard = concurrent.log.lock().unwrap();
+    // Even while `self.state`, `self.storage`, and `self.clock` are held,
+    // profile validation fails immediately without blocking on any lock.
+    let _state_guard = concurrent.state.write().unwrap();
+    let _storage_guard = concurrent.storage.lock().unwrap();
+    let _clock_guard = concurrent.clock.lock().unwrap();
     match concurrent.close_batch(&wrong_key) {
         Err(KernelError::ProfileMismatch { expected, found }) => {
             assert_eq!(expected, Profile::Default);
@@ -1897,7 +1901,7 @@ fn leader_panic_during_commit_batch_wakes_all_waiters_with_poisoned() {
         }
 
         // Also queue an exclusive waiter so we verify it wakes with poisoned.
-        let ex_handle = scope.spawn(move || log.with_exclusive_log(|inner| Ok(inner.len())));
+        let ex_handle = scope.spawn(move || log.with_exclusive_log(|| log.len()));
         loop {
             let ex_len = log.queue.lock().unwrap().exclusive_waiters.len();
             if ex_len == 1 {
@@ -1992,7 +1996,7 @@ fn leader_panic_during_exclusive_log_wakes_all_waiters_with_poisoned() {
 
         let panicker = scope.spawn(move || {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = log.with_exclusive_log(|_inner| -> Result<(), KernelError> {
+                let _ = log.with_exclusive_log(|| -> Result<(), KernelError> {
                     let _ = entered_tx.send(());
                     let _ = panic_rx.recv();
                     panic!("simulated panic in with_exclusive_log");
@@ -2011,7 +2015,7 @@ fn leader_panic_during_exclusive_log_wakes_all_waiters_with_poisoned() {
             })
             .collect();
 
-        let ex2 = scope.spawn(move || log.with_exclusive_log(|inner| Ok(inner.len())));
+        let ex2 = scope.spawn(move || log.with_exclusive_log(|| log.len()));
 
         let start = std::time::Instant::now();
         loop {
@@ -2134,3 +2138,82 @@ fn concurrent_append_preserves_error_precedence() {
 
     assert_eq!(log.len().unwrap(), 0);
 }
+
+#[test]
+fn open_file_matches_open_recovers_torn_tail_and_detects_corruption() {
+    let w = world();
+    let dir = TestDir::new("action-log-open-file");
+    let path = dir.path().join("repo.log");
+
+    // Populate a file-backed repo log using ActionLog::open_file.
+    let (mut log, report) = ActionLog::open_file(&path, config(LogKind::Repo), clock().1).unwrap();
+    assert_eq!(report.discarded_tail_bytes, 0);
+    assert!(report.sidecar.is_none());
+    let mut expected_envelopes = Vec::new();
+    for i in 0..4u64 {
+        let mut rec = action(w.alice.key_id(), None, &[b"src/a"]);
+        rec.client_time = 100 + i;
+        let s = signed(&rec, &w.alice);
+        expected_envelopes.push(append(&mut log, &s, &w).unwrap());
+    }
+    let expected_snap = snapshot(&log);
+    let clean_bytes = std::fs::read(&path).unwrap();
+    drop(log);
+
+    // Parity between ActionLog::open_file and FileLogStorage::open + ActionLog::open.
+    let (reopened_fast, fast_report) =
+        ActionLog::open_file(&path, config(LogKind::Repo), clock().1).unwrap();
+    assert_eq!(fast_report.discarded_tail_bytes, 0);
+    assert_eq!(fast_report.sidecar, None);
+    assert_eq!(snapshot(&reopened_fast), expected_snap);
+    for (i, env) in expected_envelopes.iter().enumerate() {
+        assert_eq!(reopened_fast.index_of(&env.entry_id), Some(i as u64));
+    }
+    drop(reopened_fast);
+
+    let (storage, slow_report) = FileLogStorage::open(&path).unwrap();
+    let reopened_slow = ActionLog::open(storage, config(LogKind::Repo), clock().1).unwrap();
+    assert_eq!(slow_report, fast_report);
+    assert_eq!(snapshot(&reopened_slow), expected_snap);
+    drop(reopened_slow);
+
+    // Torn tail appended to disk is moved to a sidecar and truncated away.
+    let torn_tail = [0xde, 0xad, 0xbe, 0xef, 0x42];
+    let mut with_tail = clean_bytes.clone();
+    with_tail.extend_from_slice(&torn_tail);
+    std::fs::write(&path, &with_tail).unwrap();
+    let (recovered, tail_report) =
+        ActionLog::open_file(&path, config(LogKind::Repo), clock().1).unwrap();
+    assert_eq!(tail_report.discarded_tail_bytes, torn_tail.len() as u64);
+    assert_eq!(tail_report.discarded_tail_offset, clean_bytes.len() as u64);
+    let sidecar = tail_report.sidecar.expect("torn tail sidecar");
+    assert_eq!(std::fs::read(&sidecar).unwrap(), torn_tail);
+    std::fs::remove_file(sidecar).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), clean_bytes);
+    assert_eq!(snapshot(&recovered), expected_snap);
+
+    // Post-open corruption on disk is still detected by get and storage().iter().
+    let mut damaged = clean_bytes.clone();
+    damaged[12] ^= 0x01;
+    std::fs::write(&path, &damaged).unwrap();
+    assert!(matches!(
+        recovered.get(0),
+        Err(KernelError::Corrupt { index: 0 })
+    ));
+    let mut iter = recovered.storage().iter();
+    assert!(matches!(
+        iter.next(),
+        Some(Err(KernelError::Corrupt { index: 0 }))
+    ));
+    drop(iter);
+    drop(recovered);
+
+    // Reopening with a damaged first/middle frame returns Corrupt without modifying the file.
+    assert!(matches!(
+        ActionLog::open_file(&path, config(LogKind::Repo), clock().1),
+        Err(KernelError::Corrupt { index: 0 })
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), damaged);
+}
+
+mod concurrency_tests;

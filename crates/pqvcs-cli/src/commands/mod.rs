@@ -1,15 +1,22 @@
 //! One module per command (design.md, "CLI: commands"). Each command's
 //! arguments are defined next to it, so `main.rs` only dispatches.
 
+pub mod abandon;
 pub mod agent;
 pub mod apply;
+pub(crate) mod auto_pack;
 pub mod branch;
-pub mod config;
+pub(crate) mod bugreport;
+pub(crate) mod config;
+pub mod describe;
 pub mod diff;
+pub(crate) mod difftool;
+pub mod doctor;
 pub(crate) mod dry_run;
 pub mod duplicate;
 pub(crate) mod editor;
 pub mod evolog;
+pub(crate) mod ext_tool;
 pub mod file;
 pub(crate) mod file_diff;
 pub(crate) mod file_search;
@@ -21,30 +28,41 @@ pub(crate) mod integrate;
 pub mod key;
 pub mod log;
 pub(crate) mod log_export;
+pub(crate) mod log_export_html;
 pub(crate) mod log_graph;
 pub mod merge;
 pub(crate) mod mergetool;
 pub mod op;
+pub mod orphan;
 pub mod proof_create;
 pub(crate) mod proof_output;
 pub mod proof_protect;
 pub mod proof_show;
 pub mod proof_verify;
+pub(crate) mod proof_verify_decode;
 pub mod provenance;
+pub(crate) mod range_diff;
 pub mod rebase;
 pub mod redo;
-pub mod rehearse;
+pub(crate) mod rehearse;
+pub(crate) mod reshape;
 pub mod resolve;
 pub mod restore;
 pub mod save;
+pub(crate) mod shelve;
+pub mod show;
+pub mod split;
+pub mod squash;
 pub mod status;
 pub mod switch;
 pub mod tag;
 pub(crate) use crate::tree_path;
 pub mod undo;
 pub mod undo_run;
+pub(crate) mod undo_selective;
 pub mod verify;
 pub(crate) mod verify_output;
+pub(crate) mod verify_repair;
 pub mod version;
 pub mod who;
 
@@ -66,6 +84,7 @@ use crate::error::CliError;
 use crate::git::import::ImportSummary;
 use crate::git::mapping::{self, Mapping};
 use crate::git::sync::ExportSummary;
+use crate::git::GitUnavailablePolicy;
 use crate::keys::SignerProvider;
 use crate::ops::OpIndex;
 pub(crate) use crate::ops::{open_index_read_only, open_index_write};
@@ -94,6 +113,7 @@ pub struct RunContext {
     external_dir: PathBuf,
     child_dir: Option<PathBuf>,
     presentation: Presentation,
+    key_store_dir: Option<PathBuf>,
 }
 
 impl RunContext {
@@ -148,6 +168,7 @@ impl RunContext {
                 external_dir: effective.clone(),
                 child_dir: Some(effective),
                 presentation: Presentation::plain(),
+                key_store_dir: None,
             });
         }
         if let Some(repo_path) = repository {
@@ -166,6 +187,7 @@ impl RunContext {
                 external_dir: caller_abs,
                 child_dir: None,
                 presentation: Presentation::plain(),
+                key_store_dir: None,
             });
         }
         Ok(Self {
@@ -173,6 +195,7 @@ impl RunContext {
             external_dir: caller_abs,
             child_dir: None,
             presentation: Presentation::plain(),
+            key_store_dir: None,
         })
     }
 
@@ -217,6 +240,28 @@ impl RunContext {
     pub const fn presentation(&self) -> Presentation {
         self.presentation
     }
+
+    /// Attaches an explicit device key-store directory, bypassing
+    /// [`KeyStore::device_default`] environment lookup.
+    pub fn with_key_store_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.key_store_dir = Some(dir.into());
+        self
+    }
+
+    /// Explicit key-store directory override, if configured.
+    pub fn key_store_dir(&self) -> Option<&Path> {
+        self.key_store_dir.as_deref()
+    }
+
+    /// Resolves the [`KeyStore`] for this run context, using the explicit
+    /// directory override when set and falling back to
+    /// [`KeyStore::device_default`] otherwise.
+    pub fn key_store(&self) -> Result<KeyStore, CliError> {
+        match &self.key_store_dir {
+            Some(dir) => Ok(KeyStore::file(dir.clone())),
+            None => Ok(KeyStore::device_default()?),
+        }
+    }
 }
 
 fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
@@ -252,8 +297,15 @@ pub fn prepare_before_snapshot(
     signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
 ) -> Result<BridgeContext, CliError> {
-    prepare_before_snapshot_with_policy(repo, idx, signer, key_store, ExportResumePolicy::Strict)
-        .map(|(_, ctx)| ctx)
+    prepare_before_snapshot_with_policy(
+        repo,
+        idx,
+        signer,
+        key_store,
+        ExportResumePolicy::Strict,
+        GitUnavailablePolicy::WarnAndContinue,
+    )
+    .map(|(_, ctx)| ctx)
 }
 
 fn prepare_before_snapshot_with_policy(
@@ -262,19 +314,34 @@ fn prepare_before_snapshot_with_policy(
     signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
     resume_policy: ExportResumePolicy,
+    unavailable_policy: GitUnavailablePolicy,
 ) -> Result<(ImportSummary, BridgeContext), CliError> {
-    crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
+    let verified: Option<pqvcs_cli_core::keys::VerifiedKeyStore<'_>> = signer.verified_key_store();
+    if !verified.is_some_and(|verified| verified.matches(repo.root(), key_store)) {
+        crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
+    }
     let (_, mut cached_state) = wc::checkout::retry_pending_with_state(repo, idx, signer)?;
     if wc::checkout::resume_report(repo, idx, signer)?.is_some() {
         cached_state = None;
     }
-    let colocated = has_colocated_git(repo);
+    let mut ctx = BridgeContext::default();
+    let colocated = ctx.is_colocated(repo);
     if colocated {
         let ops_before = idx.ops().len();
         match resume_policy {
-            ExportResumePolicy::Strict => crate::git::sync::resume_export(repo, idx, signer)?,
+            ExportResumePolicy::Strict => {
+                crate::git::sync::resume_export_with_context_and_unavailable_policy(
+                    repo,
+                    idx,
+                    signer,
+                    &mut ctx,
+                    unavailable_policy,
+                )?;
+            }
             ExportResumePolicy::AllowRecoverySupersede => {
-                crate::git::sync::resume_export_for_recovery(repo, idx, signer)?;
+                crate::git::sync::resume_export_for_recovery_with_context(
+                    repo, idx, signer, &mut ctx,
+                )?;
             }
         }
         if idx.ops().len() != ops_before {
@@ -286,14 +353,18 @@ fn prepare_before_snapshot_with_policy(
     if idx.ops().len() != ops_before {
         cached_state = None;
     }
-    let mut ctx = BridgeContext::default();
     if let Some(state) = cached_state {
         ctx.set_wc_state(state);
     }
     let summary = if colocated {
         let ops_before = idx.ops().len();
-        let summary =
-            crate::git::sync::import_before_snapshot_with_context(repo, idx, signer, &mut ctx)?;
+        let summary = crate::git::sync::import_before_snapshot_with_context_and_policy(
+            repo,
+            idx,
+            signer,
+            &mut ctx,
+            unavailable_policy,
+        )?;
         if idx.ops().len() != ops_before || !summary.is_empty() {
             ctx.invalidate_wc_state();
         }
@@ -339,6 +410,7 @@ pub(crate) fn prepare_for_recovery(
         signer,
         key_store,
         ExportResumePolicy::AllowRecoverySupersede,
+        GitUnavailablePolicy::WarnAndContinue,
     )?;
     let report = wc::scan::snapshot_with_context(repo, idx, signer, include, &mut ctx)?;
     Ok((report, ctx))
@@ -351,6 +423,7 @@ pub(crate) fn prepare_sync(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
+    unavailable_policy: GitUnavailablePolicy,
 ) -> Result<(SnapshotReport, ImportSummary, BridgeContext), CliError> {
     let (import_summary, mut ctx) = prepare_before_snapshot_with_policy(
         repo,
@@ -358,6 +431,7 @@ pub(crate) fn prepare_sync(
         signer,
         key_store,
         ExportResumePolicy::Strict,
+        unavailable_policy,
     )?;
     let snapshot = wc::scan::snapshot_with_context(repo, idx, signer, &[], &mut ctx)?;
     Ok((snapshot, import_summary, ctx))
@@ -411,9 +485,13 @@ fn export_needed(
     repo: &Repo,
     idx: &OpIndex,
     mapping: &Mapping,
-    ctx: Option<&BridgeContext>,
+    mut ctx: Option<&mut BridgeContext>,
 ) -> Result<bool, CliError> {
-    if mapping.sync_point().is_none() || crate::git::sync::has_pending_export(repo) {
+    let has_pending = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.export_pending(repo),
+        None => crate::git::sync::has_pending_export(repo),
+    };
+    if mapping.sync_point().is_none() || has_pending {
         return Ok(true);
     }
     let current_id = idx.current_view().ok_or(KernelError::InvalidParams(
@@ -428,8 +506,8 @@ fn export_needed(
     if changed_since_import {
         return Ok(true);
     }
-    let wc_state = ctx.and_then(BridgeContext::wc_state);
-    let bridge_marked = ctx.and_then(BridgeContext::bridge_marked);
+    let wc_state = ctx.as_deref().and_then(BridgeContext::wc_state);
+    let bridge_marked = ctx.as_deref().and_then(BridgeContext::bridge_marked);
     if crate::git::sync::marks_need_update_with_cache(repo, wc_state, bridge_marked)? {
         return Ok(true);
     }
@@ -456,7 +534,11 @@ pub(crate) fn finish_with_context(
     signer: &(impl SignerProvider + ?Sized),
     mut ctx: Option<&mut BridgeContext>,
 ) -> Result<(), CliError> {
-    if !has_colocated_git(repo) {
+    let colocated = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.is_colocated(repo),
+        None => has_colocated_git(repo),
+    };
+    if !colocated {
         return Ok(());
     }
     let cached_mapping = ctx.as_deref_mut().and_then(|c| c.take_mapping(idx));
@@ -464,7 +546,10 @@ pub(crate) fn finish_with_context(
         Some(mapping) => mapping,
         None => mapping::load(repo, idx)?,
     };
-    if export_needed(repo, idx, &mapping, ctx.as_deref())? {
+    if export_needed(repo, idx, &mapping, ctx.as_deref_mut())? {
+        if let Some(ctx) = ctx.as_deref_mut() {
+            ctx.invalidate_export_pending();
+        }
         let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
         crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
         if let Some(ctx) = ctx {
@@ -478,23 +563,19 @@ pub(crate) fn finish_with_context(
 
 /// Runs an explicit Git export for `ord git sync`, bypassing the fast-path
 /// View/mapping gate so deferred ref updates retry once a blocking Git
-/// operation finishes.
-pub fn finish_sync(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-) -> Result<ExportSummary, CliError> {
-    finish_sync_with_context(repo, idx, signer, None)
-}
-
-/// Same as [`finish_sync`], reusing a cached [`Mapping`] from `ctx` when valid.
+/// operation finishes, reusing a cached [`Mapping`] from `ctx` when valid.
 pub(crate) fn finish_sync_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
     mut ctx: Option<&mut BridgeContext>,
+    unavailable_policy: GitUnavailablePolicy,
 ) -> Result<ExportSummary, CliError> {
-    if !has_colocated_git(repo) {
+    let colocated = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.is_colocated(repo),
+        None => has_colocated_git(repo),
+    };
+    if !colocated {
         return Err(CliError::NotColocated);
     }
     let cached_mapping = ctx.as_deref_mut().and_then(|c| c.take_mapping(idx));
@@ -502,8 +583,18 @@ pub(crate) fn finish_sync_with_context(
         Some(mapping) => mapping,
         None => mapping::load(repo, idx)?,
     };
+    if let Some(ctx) = ctx.as_deref_mut() {
+        ctx.invalidate_export_pending();
+    }
     let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
-    let summary = crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
+    let summary = crate::git::sync::export_with_observed_and_policy(
+        repo,
+        idx,
+        signer,
+        &mapping,
+        observed,
+        unavailable_policy,
+    )?;
     if let Some(ctx) = ctx {
         ctx.invalidate_after_export();
     }

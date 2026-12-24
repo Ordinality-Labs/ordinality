@@ -24,7 +24,7 @@ use crate::repo::{flush_dir, LockMode, Repo};
 use crate::temp_name;
 
 /// File name of the local-only HEAD state file inside `.ord/`.
-pub const HEAD_FILE: &str = "head";
+const HEAD_FILE: &str = "head";
 
 /// Maximum accepted size of `.ord/head` in bytes.
 const MAX_HEAD_BYTES: u64 = 32 * 1024;
@@ -58,7 +58,7 @@ struct HeadFile {
 }
 
 /// Path to `.ord/head` for `repo`.
-pub fn head_path(repo: &Repo) -> PathBuf {
+fn head_path(repo: &Repo) -> PathBuf {
     repo.dir().join(HEAD_FILE)
 }
 
@@ -89,7 +89,8 @@ pub fn lookup_before(repo: &Repo, op_id: &ObjectId) -> Result<Option<Option<Loca
 
 /// Atomically writes `head` to `.ord/head`, preserving any existing transition
 /// history.
-pub fn write(repo: &Repo, head: &LocalHead) -> Result<(), CliError> {
+#[cfg(test)]
+fn write(repo: &Repo, head: &LocalHead) -> Result<(), CliError> {
     require_write_lock(repo)?;
     let history = read_file(repo)?.map_or_else(Vec::new, |file| file.history);
     write_file(
@@ -161,7 +162,7 @@ pub fn reconcile_for_view(
 /// - `Attached(main)` if `main` exists and matches `wc_parent`,
 /// - `Attached(branch)` if a unique branch in `view` matches `wc_parent`,
 /// - `Detached` otherwise.
-pub fn fallback_head_for_view(view: &View, wc_parent: Option<&ObjectId>) -> LocalHead {
+fn fallback_head_for_view(view: &View, wc_parent: Option<&ObjectId>) -> LocalHead {
     let Some(parent) = wc_parent else {
         return LocalHead::Detached;
     };

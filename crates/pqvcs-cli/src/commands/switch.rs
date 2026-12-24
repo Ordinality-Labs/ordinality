@@ -186,6 +186,7 @@ fn switch_dry_run(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
             &header,
             &plan.current.tree,
             &plan.target_change.tree,
+            ctx.presentation().style(),
         )?;
         write_stdout(&out)
     })

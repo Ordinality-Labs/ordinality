@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""Zero-clutter, CLI naming, and core workflow coverage audit gate for 1280px Ordinality prototypes.
+"""Zero-clutter, CLI naming, crypto honesty, and core workflow coverage audit gate for 1280px Ordinality prototypes.
 
 Checks:
   1. HTML prototype clutter classes (`backdrop-blur*`, `animate-pulse-dot`, `bg-hero-aura`, `shadow-2xl`),
-     legacy `sor` naming, unshipped `forge --port` commands, and unverified compliance labels.
+     legacy CLI naming, unshipped `forge --port` commands, and unverified compliance labels across
+     all HTML files recursively under `docs/prototypes/`.
   2. Core workflow prototype suite (`index.html`, `styles.css`, `fixtures.js`, `app.js`, `README.md`):
      - Zero legacy naming mentions.
      - Zero unsupported compliance claims.
      - Zero decorative clutter patterns (gradients, box-shadow, backdrop-filter, animations, emojis).
      - 100% (10/10) core view prototype coverage across all `ord` CLI workflow families.
      - Baseline accessibility landmarks and semantic attributes.
+  3. Home workbench (`Home.html`, `home-fixtures.js`, `home-workbench.js`):
+     - Zero Git-style staging UI tokens (`Stage Hunk`, `stage-checkbox`, `staged`, `unstaged`).
+     - Zero canned swap controls; all direct-manipulation controls present.
+  4. Recursive prototype content integrity (`docs/prototypes/` including `action-log-workbench/`):
+     - Zero forbidden secondary crypto tokens parsed from `crates/pqvcs-build-firewall/src/firewall.rs`.
+     - Zero invalid `ord` CLI subcommands, flags, or unexpected positional args compared against
+       `crates/pqvcs-cli/src/cli.rs` and `crates/pqvcs-cli/src/commands/`.
 
 Usage:
     python3 docs/prototypes/prototype_audit.py [PATH ...]
@@ -29,13 +37,27 @@ PROTOTYPE_DIR = Path(__file__).resolve().parent
 if str(PROTOTYPE_DIR) not in sys.path:
     sys.path.insert(0, str(PROTOTYPE_DIR))
 
-from prototype_a11y_audit import (
+from prototype_audit_a11y import (  # noqa: E402
     StructuralA11yParser,
     _IconAndWordmarkA11yParser,
     audit_core_suite_structure,
     audit_html_icon_and_wordmark_a11y,
     audit_prototype_html_a11y,
 )
+from prototype_content_audit import (  # noqa: E402
+    CLI_COMMANDS_DIR,
+    CLI_RS,
+    FIREWALL_RS,
+    HOME_STAGING_PATTERNS,
+    audit_cli_commands,
+    audit_forbidden_crypto,
+    collect_prototype_files,
+    extract_ord_commands_from_text,
+    load_forbidden_crypto_tokens,
+    load_ord_cli_schema,
+    validate_ord_command,
+)
+
 ASSET_FILES = (
     "index.html",
     "styles.css",
@@ -48,13 +70,17 @@ ASSET_FILES = (
     "README.md",
 )
 HOME_WORKBENCH_FILES = ("Home.html", "home-fixtures.js", "home-workbench.js")
-LIVE_ANNOUNCER_PAGES = ("Home.html", "HowItWorks.html", "TryIt.html", "index.html")
+LIVE_ANNOUNCER_PAGES = (
+    "Home.html",
+    "HowItWorks.html",
+    "TryIt.html",
+    "index.html",
+)
 WALKTHROUGH_PAGES = (
     "Home.html",
     "HowItWorks.html",
     "TryIt.html",
     "index.html",
-    "action-log-workbench/index.html",
 )
 GITHUB_REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
 EXTERNAL_CDN_PATTERNS = (
@@ -137,7 +163,7 @@ HOME_DIRECT_CONTROLS = (
     ("working-copy-list", 'id="file-tree-list"'),
     ("unified-diff-view", 'id="diff-container"'),
     ("ord-verb-toolbar", 'class="ord-verb-btn'),
-    ("clickable-dag-nodes", 'class="dag-node'),
+    ("clickable-dag-nodes", 'id="dag-svg"'),
     ("timeline-scrubber", 'id="timeline-scrubber"'),
 )
 
@@ -149,8 +175,10 @@ CLUTTER_PATTERNS: dict[str, re.Pattern[str]] = {
 }
 
 _LEGACY_TOKEN = "s" + "or"
-LEGACY_SOR_PATTERN = re.compile(
-    rf"(?:\b{_LEGACY_TOKEN}\b|\.{_LEGACY_TOKEN}\b|refs/{_LEGACY_TOKEN}/|{_LEGACY_TOKEN}-change|successor-ordinal|ordinalitylabs)",
+_LEGACY_BRAND_A = "successor-" + "ordinal"
+_LEGACY_BRAND_B = "ordinality" + "labs"
+LEGACY_NAMING_PATTERN = re.compile(
+    rf"(?:\b{_LEGACY_TOKEN}\b|\.{_LEGACY_TOKEN}\b|refs/{_LEGACY_TOKEN}/|{_LEGACY_TOKEN}-change|{re.escape(_LEGACY_BRAND_A)}|{re.escape(_LEGACY_BRAND_B)})",
     re.IGNORECASE,
 )
 
@@ -160,6 +188,10 @@ UNSHIPPED_PATTERNS: dict[str, re.Pattern[str]] = {
         r"\b(?:CNSA\s*2\.0|FIPS\s*140|BSI\s*&amp;\s*ANSSI)\b",
         re.IGNORECASE,
     ),
+    "outdated-crypto": re.compile(
+        r"(?:\bEd25519\b|\bBLAKE3\b|(?<![#\w])b3:)",
+        re.IGNORECASE,
+    ),
 }
 
 LEGACY_PATTERNS = (
@@ -167,8 +199,11 @@ LEGACY_PATTERNS = (
     (f"legacy_dot_{_LEGACY_TOKEN}", re.compile(rf"\.{_LEGACY_TOKEN}\b", re.IGNORECASE)),
     (f"legacy_refs_{_LEGACY_TOKEN}", re.compile(rf"refs/{_LEGACY_TOKEN}", re.IGNORECASE)),
     (f"legacy_{_LEGACY_TOKEN}_change", re.compile(rf"{_LEGACY_TOKEN}-change", re.IGNORECASE)),
-    ("legacy_successor_ordinal", re.compile(r"successor-ordinal", re.IGNORECASE)),
-    ("legacy_ordinalitylabs", re.compile(r"ordinalitylabs", re.IGNORECASE)),
+    (
+        f"legacy_{_LEGACY_BRAND_A.replace('-', '_')}",
+        re.compile(re.escape(_LEGACY_BRAND_A), re.IGNORECASE),
+    ),
+    (f"legacy_{_LEGACY_BRAND_B}", re.compile(re.escape(_LEGACY_BRAND_B), re.IGNORECASE)),
 )
 
 HONESTY_PATTERNS = (
@@ -176,6 +211,9 @@ HONESTY_PATTERNS = (
     ("unsupported_cnsa", re.compile(r"\bCNSA\b", re.IGNORECASE)),
     ("unsupported_hsm", re.compile(r"\bHSM\b|\bhardware-backed\b", re.IGNORECASE)),
     ("unsupported_soc2", re.compile(r"\bSOC\s*2\b|\bISO\s*27001\b|\bFedRAMP\b", re.IGNORECASE)),
+    ("outdated_ed25519", re.compile(r"\bEd25519\b", re.IGNORECASE)),
+    ("outdated_blake3", re.compile(r"\bBLAKE3\b", re.IGNORECASE)),
+    ("outdated_b3_prefix", re.compile(r"(?<![#\w])b3:", re.IGNORECASE)),
 )
 
 SUITE_CLUTTER_PATTERNS = (
@@ -202,12 +240,36 @@ CORE_VIEWS = (
     ("cli-command-drawer", 'id="cli-drawer"'),
 )
 
+CLI_DRAWER_INTERACTIVE_HTML_MARKERS = (
+    'id="cli-drawer"',
+    'id="cli-command-input"',
+    'id="cli-run-btn"',
+    'id="cli-quick-chips"',
+    'id="cli-filter-btn"',
+    'id="cli-clear-btn"',
+)
+CLI_DRAWER_INTERACTIVE_JS_MARKERS = (
+    "cli-replay-btn",
+    "cli-copy-btn",
+)
+
+
+def is_core_view_covered(name: str, marker: str, html_text: str, app_js_text: str) -> bool:
+    """Return True when a core view has its panel marker and required interactive controls."""
+    if marker not in html_text:
+        return False
+    if name == "cli-command-drawer":
+        return all(token in html_text for token in CLI_DRAWER_INTERACTIVE_HTML_MARKERS) and all(
+            token in app_js_text for token in CLI_DRAWER_INTERACTIVE_JS_MARKERS
+        )
+    return True
+
 
 @dataclass(frozen=True)
 class FileAudit:
     path: Path
     clutter_counts: dict[str, int]
-    legacy_sor: int
+    legacy_naming: int
     unshipped_counts: dict[str, int]
     findings: list[str]
 
@@ -225,7 +287,7 @@ def audit_html_text(path: Path, text: str) -> FileAudit:
         name: len(pattern.findall(text))
         for name, pattern in CLUTTER_PATTERNS.items()
     }
-    legacy_sor = len(LEGACY_SOR_PATTERN.findall(text))
+    legacy_naming = len(LEGACY_NAMING_PATTERN.findall(text))
     unshipped_counts = {
         name: len(pattern.findall(text))
         for name, pattern in UNSHIPPED_PATTERNS.items()
@@ -236,8 +298,8 @@ def audit_html_text(path: Path, text: str) -> FileAudit:
         for name, pattern in CLUTTER_PATTERNS.items():
             for match in pattern.finditer(line):
                 findings.append(f"{path}:{line_no}: clutter[{name}]: {match.group(0)}")
-        for match in LEGACY_SOR_PATTERN.finditer(line):
-            findings.append(f"{path}:{line_no}: legacy_sor: {match.group(0)}")
+        for match in LEGACY_NAMING_PATTERN.finditer(line):
+            findings.append(f"{path}:{line_no}: legacy_naming: {match.group(0)}")
         for name, pattern in UNSHIPPED_PATTERNS.items():
             for match in pattern.finditer(line):
                 findings.append(f"{path}:{line_no}: unshipped[{name}]: {match.group(0)}")
@@ -245,7 +307,7 @@ def audit_html_text(path: Path, text: str) -> FileAudit:
     return FileAudit(
         path=path,
         clutter_counts=clutter_counts,
-        legacy_sor=legacy_sor,
+        legacy_naming=legacy_naming,
         unshipped_counts=unshipped_counts,
         findings=findings,
     )
@@ -255,7 +317,12 @@ def collect_html_files(targets: list[Path]) -> list[Path]:
     files: list[Path] = []
     for target in targets:
         if target.is_dir():
-            files.extend(sorted(target.glob("*.html"), key=lambda path: path.name))
+            files.extend(
+                sorted(
+                    target.rglob("*.html"),
+                    key=lambda path: path.relative_to(target).as_posix(),
+                )
+            )
         elif target.is_file():
             files.append(target)
         else:
@@ -274,9 +341,9 @@ def run_audit(targets: list[Path]) -> tuple[list[FileAudit], int, int, int]:
         results.append(audit_html_text(html_path, text))
 
     total_clutter = sum(r.clutter_total for r in results)
-    total_sor = sum(r.legacy_sor for r in results)
+    total_legacy_naming = sum(r.legacy_naming for r in results)
     total_unshipped = sum(r.unshipped_total for r in results)
-    return results, total_clutter, total_sor, total_unshipped
+    return results, total_clutter, total_legacy_naming, total_unshipped
 
 
 def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
@@ -284,6 +351,7 @@ def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
     honesty_hits: list[dict[str, object]] = []
     clutter_hits: list[dict[str, object]] = []
     canned_swap_hits: list[dict[str, object]] = []
+    staging_hits: list[dict[str, object]] = []
     missing_files: list[str] = []
 
     for rel_name in HOME_WORKBENCH_FILES:
@@ -302,6 +370,17 @@ def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
             for rule, pattern in CANNED_SWAP_PATTERNS:
                 if pattern.search(line):
                     canned_swap_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+            for rule, pattern in HOME_STAGING_PATTERNS:
+                match = pattern.search(line)
+                if match:
+                    staging_hits.append(
+                        {
+                            "file": rel_name,
+                            "line": line_no,
+                            "rule": rule,
+                            "match": match.group(0),
+                        }
+                    )
             if rel_name == "Home.html":
                 for rule, pattern in SUITE_CLUTTER_PATTERNS:
                     if pattern.search(line):
@@ -318,6 +397,7 @@ def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
         and len(honesty_hits) == 0
         and len(clutter_hits) == 0
         and len(canned_swap_hits) == 0
+        and len(staging_hits) == 0
         and len(missing_controls) == 0
     )
 
@@ -328,6 +408,8 @@ def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
         "direct_controls_missing": missing_controls,
         "canned_swap_count": len(canned_swap_hits),
         "canned_swap_hits": canned_swap_hits,
+        "staging_violation_count": len(staging_hits),
+        "staging_violations": staging_hits,
         "legacy_naming_count": len(legacy_hits),
         "honesty_violation_count": len(honesty_hits),
         "decorative_clutter_count": len(clutter_hits),
@@ -470,14 +552,14 @@ def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, ob
         "Home.html",
         "HowItWorks.html",
         "index.html",
-        "action-log-workbench/index.html",
+        "index.html#action-log",
         "TryIt.html",
     )
     nested_targets = (
         "../Home.html",
         "../HowItWorks.html",
         "../index.html",
-        "index.html",
+        "../index.html#action-log",
         "../TryIt.html",
     )
 
@@ -574,6 +656,22 @@ def audit() -> dict[str, object]:
                     if pattern.search(line):
                         clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
 
+    scanned_rel = set(ASSET_FILES)
+    for extra_path in sorted(PROTOTYPE_DIR.rglob("*")):
+        if not extra_path.is_file() or extra_path.suffix.lower() not in {".html", ".js"}:
+            continue
+        rel_name = extra_path.relative_to(PROTOTYPE_DIR).as_posix()
+        if rel_name in scanned_rel:
+            continue
+        text = extra_path.read_text(encoding="utf-8")
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in LEGACY_PATTERNS:
+                if pattern.search(line):
+                    legacy_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+            for rule, pattern in HONESTY_PATTERNS:
+                if pattern.search(line):
+                    honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+
     html_path = PROTOTYPE_DIR / "index.html"
     html_text = html_path.read_text(encoding="utf-8") if html_path.exists() else ""
     app_js_path = PROTOTYPE_DIR / "app.js"
@@ -581,8 +679,12 @@ def audit() -> dict[str, object]:
     layout_css_path = PROTOTYPE_DIR / "workbench-layout.css"
     layout_css_text = layout_css_path.read_text(encoding="utf-8") if layout_css_path.exists() else ""
 
-    covered_views = [name for name, marker in CORE_VIEWS if marker in html_text]
-    missing_views = [name for name, marker in CORE_VIEWS if marker not in html_text]
+    covered_views = [
+        name for name, marker in CORE_VIEWS if is_core_view_covered(name, marker, html_text, app_js_text)
+    ]
+    missing_views = [
+        name for name, marker in CORE_VIEWS if not is_core_view_covered(name, marker, html_text, app_js_text)
+    ]
 
     for required_token in (
         '<html lang="en">',
@@ -601,9 +703,22 @@ def audit() -> dict[str, object]:
         a11y_errors.append("missing #sync-rail-feedback element in index.html")
     else:
         sync_tag = sync_feedback_match.group(0)
-        if 'role="status"' not in sync_tag or 'aria-live="polite"' not in sync_tag:
+        if 'aria-live=' in sync_tag or 'role="status"' in sync_tag:
             a11y_errors.append(
-                'index.html #sync-rail-feedback must include role="status" and aria-live="polite"'
+                "index.html #sync-rail-feedback must route speech via OrdLiveAnnouncer without inline aria-live or role=\"status\""
+            )
+
+    for feedback_id in (
+        "resolver-save-feedback",
+        "proof-verify-feedback",
+        "log-undo-feedback",
+    ):
+        fb_match = re.search(rf'<[^>]*\bid="{feedback_id}"[^>]*>', html_text)
+        if not fb_match:
+            a11y_errors.append(f"missing #{feedback_id} element in index.html")
+        elif "aria-live=" in fb_match.group(0) or 'role="status"' in fb_match.group(0):
+            a11y_errors.append(
+                f'index.html #{feedback_id} must not declare inline aria-live or role="status"'
             )
 
     announcer_path = PROTOTYPE_DIR / "live-announcer.js"
@@ -635,6 +750,8 @@ def audit() -> dict[str, object]:
 
     home_report = audit_home_workbench(PROTOTYPE_DIR)
     contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
+    crypto_report = audit_forbidden_crypto(PROTOTYPE_DIR, FIREWALL_RS)
+    cli_report = audit_cli_commands(PROTOTYPE_DIR, CLI_RS, CLI_COMMANDS_DIR)
     walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
 
     passed = (
@@ -645,6 +762,8 @@ def audit() -> dict[str, object]:
         and len(a11y_errors) == 0
         and bool(home_report["passed"])
         and bool(contrast_report["passed"])
+        and bool(crypto_report["passed"])
+        and bool(cli_report["passed"])
         and bool(walkthrough_report["passed"])
     )
 
@@ -659,6 +778,8 @@ def audit() -> dict[str, object]:
         },
         "home_workbench": home_report,
         "token_contrast": contrast_report,
+        "forbidden_crypto": crypto_report,
+        "cli_commands": cli_report,
         "walkthrough": walkthrough_report,
         "legacy_naming_count": len(legacy_hits),
         "legacy_naming_hits": legacy_hits,
@@ -670,6 +791,12 @@ def audit() -> dict[str, object]:
         "a11y_errors": a11y_errors,
         "contrast_error_count": contrast_report["error_count"],
         "contrast_errors": contrast_report["errors"],
+        "crypto_violation_count": crypto_report["violation_count"],
+        "crypto_violations": crypto_report["violations"],
+        "cli_error_count": cli_report["error_count"],
+        "cli_errors": cli_report["errors"],
+        "staging_violation_count": home_report["staging_violation_count"],
+        "staging_violations": home_report["staging_violations"],
         "walkthrough_error_count": walkthrough_report["error_count"],
         "walkthrough_errors": walkthrough_report["errors"],
     }
@@ -699,7 +826,7 @@ def main(argv: list[str] | None = None) -> int:
 
     targets = args.paths if args.paths else [PROTOTYPE_DIR]
 
-    results, total_clutter, total_sor, total_unshipped = run_audit(targets)
+    results, total_clutter, total_legacy_naming, total_unshipped = run_audit(targets)
     for res in results:
         print(
             f"{res.path.name}: clutter={res.clutter_total} "
@@ -707,14 +834,16 @@ def main(argv: list[str] | None = None) -> int:
             f"animate-pulse-dot={res.clutter_counts['animate-pulse-dot']}, "
             f"bg-hero-aura={res.clutter_counts['bg-hero-aura']}, "
             f"shadow-2xl={res.clutter_counts['shadow-2xl']}), "
-            f"legacy_sor={res.legacy_sor}, unshipped={res.unshipped_total}"
+            f"legacy_naming={res.legacy_naming}, unshipped={res.unshipped_total}"
         )
         for finding in res.findings:
             print(f"  FAIL: {finding}", file=sys.stderr)
 
-    print(f"TOTAL: clutter={total_clutter}, legacy_sor={total_sor}")
+    print(f"TOTAL: clutter={total_clutter}, legacy_naming={total_legacy_naming}")
     assert total_clutter == 0, f"Expected total_clutter == 0, found {total_clutter}"
-    assert total_sor == 0, f"Expected total_sor == 0, found {total_sor}"
+    assert total_legacy_naming == 0, (
+        f"Expected total_legacy_naming == 0, found {total_legacy_naming}"
+    )
     assert total_unshipped == 0, f"Expected total_unshipped == 0, found {total_unshipped}"
 
     if any(target.resolve() == PROTOTYPE_DIR for target in targets):
@@ -727,6 +856,9 @@ def main(argv: list[str] | None = None) -> int:
             f"clutter={report['decorative_clutter_count']}, "
             f"a11y={report['a11y_error_count']}, "
             f"contrast={report['contrast_error_count']}, "
+            f"crypto={report['crypto_violation_count']}, "
+            f"cli={report['cli_error_count']}, "
+            f"staging={report['staging_violation_count']}, "
             f"walkthrough={report['walkthrough_error_count']}"
         )
         assert report["passed"], f"Core workflow prototype suite audit failed: {json.dumps(report)}"

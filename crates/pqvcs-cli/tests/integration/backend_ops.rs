@@ -22,9 +22,15 @@ fn agent(f: &Fixture) -> Signer {
     agent_for(f, [3; 16])
 }
 
-/// An Agent signer for `run`, with a Delegation that is always valid.
+/// An Agent signer for `run`, with a Delegation that is valid around now.
 fn agent_for(f: &Fixture, run: [u8; 16]) -> Signer {
-    agent_within(f, run, 0, u64::MAX)
+    let now = SystemClock.now();
+    agent_within(
+        f,
+        run,
+        now.saturating_sub(1_000),
+        now.saturating_add(3_600_000),
+    )
 }
 
 /// An Agent signer for `run` whose Delegation covers `not_before..expiry`.
@@ -62,7 +68,7 @@ fn agent_operations_outside_the_delegation_window_are_refused() {
     // Expired, expiring by now, and not yet valid.
     for (not_before, expiry) in [(0, 1), (0, now), (u64::MAX - 1, u64::MAX)] {
         let agent = agent_within(&f, [6; 16], not_before, expiry);
-        let before = f.idx.records().len();
+        let before = f.idx.ops().len();
         let err = record(
             &f.repo,
             &mut f.idx,
@@ -74,14 +80,14 @@ fn agent_operations_outside_the_delegation_window_are_refused() {
         )
         .unwrap_err();
         assert!(matches!(err, CliError::AgentWindow), "{err}");
-        assert_eq!(f.idx.records().len(), before, "nothing appended");
+        assert_eq!(f.idx.ops().len(), before, "nothing appended");
         assert!(
             !pqvcs_cli::keys::signer_path(&f.repo, &agent.key().key_id()).exists(),
             "no signer file for a refused operation"
         );
     }
     // Accepted from not_before on; the stored time is the one checked.
-    let agent = agent_within(&f, [6; 16], now, u64::MAX);
+    let agent = agent_within(&f, [6; 16], now, now.saturating_add(3_600_000));
     record(
         &f.repo,
         &mut f.idx,
@@ -98,7 +104,8 @@ fn agent_operations_outside_the_delegation_window_are_refused() {
 
 /// The last Operation as stored, decoded.
 fn last(f: &Fixture) -> (SignedRecord<LocalOperationRecord>, LocalOperationRecord) {
-    let stored = f.idx.records().last().unwrap();
+    let pos = f.idx.ops().len() - 1;
+    let stored = f.idx.record(pos).unwrap();
     let signed = stored.to_signed::<LocalOperationRecord>().unwrap();
     let op = signed.decode_record().unwrap();
     (signed, op)
@@ -156,7 +163,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::INIT,
         &v0,
         std::slice::from_ref(&r0),
@@ -170,7 +177,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
         None,
         &v0,
         std::slice::from_ref(&r0),
-        &f.device,
+        f.device,
     );
 
     // 2 snapshot: [previous View], [View, new Revision].
@@ -179,7 +186,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::SNAPSHOT,
         &v1,
         std::slice::from_ref(&r1),
@@ -193,7 +200,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
         None,
         &v1,
         std::slice::from_ref(&r1),
-        &f.device,
+        f.device,
     );
 
     // 3 save: [View, described Revision, new Working_Copy_Change Revision].
@@ -204,7 +211,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::SAVE,
         &v2,
         &created,
@@ -218,14 +225,14 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
         None,
         &v2,
         &created,
-        &f.device,
+        f.device,
     );
 
     // 4 undo: [previous View, undone Op_ID], [View].
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::UNDO,
         &v0,
         &[],
@@ -239,7 +246,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
         Some(&snap),
         &v0,
         &[],
-        &f.device,
+        f.device,
     );
 
     // 5 restore: [View, new Revision].
@@ -248,7 +255,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::RESTORE,
         &v5,
         std::slice::from_ref(&r5),
@@ -262,7 +269,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
         None,
         &v5,
         std::slice::from_ref(&r5),
-        &f.device,
+        f.device,
     );
 
     // 6 agent run start: [View] unchanged, Agent-signed.
@@ -341,7 +348,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::UNDO_RUN,
         &v8,
         std::slice::from_ref(&r8),
@@ -355,7 +362,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
         Some(&start),
         &v8,
         std::slice::from_ref(&r8),
-        &f.device,
+        f.device,
     );
 
     // 9 rescue: [current View], [current View unchanged, Rescue_Revision].
@@ -363,7 +370,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::RESCUE,
         &v8,
         std::slice::from_ref(&rescue),
@@ -377,7 +384,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
         None,
         &v8,
         std::slice::from_ref(&rescue),
-        &f.device,
+        f.device,
     );
 
     // 10 run closed: [previous View, run start Op_ID], [View] or [View,
@@ -405,7 +412,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::RUN_CLOSED,
         &v8,
         &[],
@@ -419,7 +426,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
         Some(&start_a),
         &v8,
         &[],
-        &f.device,
+        f.device,
     );
     let open_b = agent_for(&f, [5; 16]);
     record(
@@ -447,7 +454,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::RUN_CLOSED,
         &v10,
         created,
@@ -461,7 +468,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
         Some(&start_b),
         &v10,
         created,
-        &f.device,
+        f.device,
     );
 
     assert_eq!(ops.len(), 14);
@@ -480,7 +487,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
 
 fn last_payload_of(f: &Fixture, id: &ObjectId) -> Vec<u8> {
     let p = f.idx.by_id(id).unwrap().position;
-    f.idx.records()[p].payload.clone()
+    f.idx.record(p).unwrap().payload
 }
 
 #[test]
@@ -491,14 +498,15 @@ fn first_operation_of_a_signer_has_the_zero_hash_and_later_ones_chain() {
     assert_eq!(first.previous, f.repo.config().hash.zero());
     let (s1, _) = snapshot(&mut f, ChangeId::random().unwrap(), b"a");
     let (_, op) = last(&f);
-    let init_payload = &f.idx.records()[0].payload;
-    assert_eq!(op.previous, f.repo.config().hash.digest(init_payload));
+    let init_payload = f.idx.record(0).unwrap().payload;
+    assert_eq!(op.previous, f.repo.config().hash.digest(&init_payload));
     // An Op_ID is the payload's hash, not the stored record's.
-    let stored = f.idx.records()[1].encode().unwrap();
+    let rec1 = f.idx.record(1).unwrap();
+    let stored = rec1.encode().unwrap();
     assert_ne!(s1, ObjectId::of_encoded(f.repo.config().hash, &stored));
     assert_eq!(
         s1,
-        ObjectId::of_encoded(f.repo.config().hash, &f.idx.records()[1].payload)
+        ObjectId::of_encoded(f.repo.config().hash, &rec1.payload)
     );
 }
 
@@ -508,7 +516,7 @@ fn repository_ids_come_from_config() {
     init(&mut f);
     snapshot(&mut f, ChangeId::random().unwrap(), b"a");
     let config_id = f.repo.config().repository;
-    for stored in f.idx.records() {
+    for stored in f.idx.read_all_records().unwrap() {
         let op = stored
             .to_signed::<LocalOperationRecord>()
             .unwrap()
@@ -597,7 +605,7 @@ fn rescue_run_closed_and_run_operations_are_never_plain_undo_targets() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::RESCUE,
         &v0,
         &[rescue],
@@ -621,7 +629,7 @@ fn rescue_run_closed_and_run_operations_are_never_plain_undo_targets() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::RUN_CLOSED,
         &v1,
         &[r1],
@@ -645,11 +653,11 @@ fn run_closed_is_refused_for_an_ended_or_already_closed_run_or_a_non_start() {
     let r0 = init(&mut f);
     let v0 = view(&r0, None);
     let refused = |f: &mut Fixture, second: &ObjectId| {
-        let before = f.idx.records().len();
+        let before = f.idx.ops().len();
         let err = record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::RUN_CLOSED,
             &v0,
             &[],
@@ -660,7 +668,7 @@ fn run_closed_is_refused_for_an_ended_or_already_closed_run_or_a_non_start() {
             matches!(err, CliError::Kernel(KernelError::InvalidParams(m)) if m.contains("still open")),
             "{err}"
         );
-        assert_eq!(f.idx.records().len(), before, "nothing appended");
+        assert_eq!(f.idx.ops().len(), before, "nothing appended");
     };
 
     // A run that ended.
@@ -704,7 +712,7 @@ fn run_closed_is_refused_for_an_ended_or_already_closed_run_or_a_non_start() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::RUN_CLOSED,
         &v0,
         &[],
@@ -718,11 +726,11 @@ fn run_closed_is_refused_for_an_ended_or_already_closed_run_or_a_non_start() {
     let (snap, _) = snapshot(&mut f, ChangeId::random().unwrap(), b"s");
     let v = f.idx.current_view().cloned().unwrap();
     assert_ne!(v, view_id(&f, &v0));
-    let before = f.idx.records().len();
+    let before = f.idx.ops().len();
     let err = record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::RUN_CLOSED,
         &v0,
         &[],
@@ -733,7 +741,7 @@ fn run_closed_is_refused_for_an_ended_or_already_closed_run_or_a_non_start() {
         matches!(err, CliError::Kernel(KernelError::InvalidParams(_))),
         "{err}"
     );
-    assert_eq!(f.idx.records().len(), before);
+    assert_eq!(f.idx.ops().len(), before);
 
     // The same holds after replaying the log.
     let reopened = OpIndex::open(&f.repo).unwrap().0;
@@ -749,7 +757,7 @@ fn arguments_that_dont_fit_the_type_are_refused_and_nothing_is_written() {
     let agent = agent(&f);
     let (s, r1) = snapshot(&mut f, ChangeId::random().unwrap(), b"s");
     let v1 = view(&r1, None);
-    let before = f.idx.records().len();
+    let before = f.idx.ops().len();
     let unknown = ObjectId::of_encoded(f.repo.config().hash, b"nothing");
     // Signer, type, View, created Revisions, second input.
     type Case<'a> = (
@@ -760,18 +768,18 @@ fn arguments_that_dont_fit_the_type_are_refused_and_nothing_is_written() {
         Option<&'a ObjectId>,
     );
     let cases: Vec<Case<'_>> = vec![
-        (&f.device, 99, &v1, vec![], None),
-        (&f.device, op_type::INIT, &v1, vec![r1.clone()], None),
-        (&f.device, op_type::SNAPSHOT, &v1, vec![], None),
-        (&f.device, op_type::SAVE, &v1, vec![r1.clone()], None),
-        (&f.device, op_type::UNDO, &v0, vec![], None),
-        (&f.device, op_type::UNDO, &v0, vec![], Some(&unknown)),
-        (&f.device, op_type::RUN_START, &v1, vec![], None),
+        (f.device, 99, &v1, vec![], None),
+        (f.device, op_type::INIT, &v1, vec![r1.clone()], None),
+        (f.device, op_type::SNAPSHOT, &v1, vec![], None),
+        (f.device, op_type::SAVE, &v1, vec![r1.clone()], None),
+        (f.device, op_type::UNDO, &v0, vec![], None),
+        (f.device, op_type::UNDO, &v0, vec![], Some(&unknown)),
+        (f.device, op_type::RUN_START, &v1, vec![], None),
         (&agent, op_type::RUN_START, &v0, vec![], None),
         (&agent, op_type::RUN_CLOSED, &v1, vec![], Some(&s)),
-        (&f.device, op_type::RESCUE, &v0, vec![r1.clone()], None),
+        (f.device, op_type::RESCUE, &v0, vec![r1.clone()], None),
         (
-            &f.device,
+            f.device,
             op_type::SNAPSHOT,
             &v1,
             vec![unknown.clone()],
@@ -787,7 +795,7 @@ fn arguments_that_dont_fit_the_type_are_refused_and_nothing_is_written() {
             ),
             "type {t}: {err}"
         );
-        assert_eq!(f.idx.records().len(), before, "type {t} wrote");
+        assert_eq!(f.idx.ops().len(), before, "type {t} wrote");
     }
 }
 

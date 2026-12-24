@@ -15,7 +15,7 @@
 //! Op_IDs and head hashes are hashes of signed payloads only, never of
 //! signature bytes (Requirement 5.7; E1).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyId;
@@ -31,6 +31,13 @@ use pqvcs_kernel::KernelError;
 use crate::error::CliError;
 use crate::keys::{ensure_signer_file, Signer};
 use crate::repo::{LockMode, Repo};
+use crate::wc::tree::TreeCache;
+
+mod scope;
+pub use scope::{
+    collect_operation_changed_paths, delegation_scope_patterns, enforce_agent_scope,
+    uncovered_paths,
+};
 
 /// One Operation as the index keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +60,8 @@ pub struct IndexedOp {
     pub output_view: ObjectId,
     /// The Revisions it created.
     pub created: Vec<ObjectId>,
+    /// The client timestamp (Unix ms) recorded on the operation.
+    pub client_time: u64,
     /// Whether it is already undone (Requirement 12.4).
     pub undone: bool,
 }
@@ -76,6 +85,8 @@ struct IndexData {
     positions: HashMap<ObjectId, usize>,
     /// For each Operation, the undo Operations whose marks make it undone.
     marked_by: Vec<Vec<usize>>,
+    /// For each undo Operation position, the Operation positions it marked.
+    marks_set_by: HashMap<usize, Vec<usize>>,
 }
 
 /// The replayed Operation_Log, and the open log that [`record`] appends to.
@@ -140,6 +151,7 @@ impl IndexData {
             second_input,
             output_view,
             created,
+            client_time: op.client_time,
             undone: false,
         });
     }
@@ -161,9 +173,15 @@ impl IndexData {
             .get(x)
             .is_some_and(|op| op.op_type == op_type::UNDO);
         if names_undo {
-            for (op, marks) in self.ops.iter_mut().zip(&mut self.marked_by) {
-                marks.retain(|&by| by != x);
-                op.undone = !marks.is_empty();
+            if let Some(marked) = self.marks_set_by.remove(&x) {
+                for p in marked {
+                    if let (Some(marks), Some(op)) =
+                        (self.marked_by.get_mut(p), self.ops.get_mut(p))
+                    {
+                        marks.retain(|&by| by != x);
+                        op.undone = !marks.is_empty();
+                    }
+                }
             }
             return;
         }
@@ -173,20 +191,23 @@ impl IndexData {
             .filter(|op| op.op_type != op_type::UNDO)
             .map(|op| op.position)
             .collect();
-        for p in marked {
+        for &p in &marked {
             if let (Some(marks), Some(op)) = (self.marked_by.get_mut(p), self.ops.get_mut(p)) {
                 marks.push(u);
                 op.undone = true;
             }
+        }
+        if !marked.is_empty() {
+            self.marks_set_by.insert(u, marked);
         }
     }
 }
 
 impl OpIndex {
     /// Opens `.ord/oplog` (the Requirement 4 recovery rules apply) and
-    /// replays it. A record whose payload doesn't decode, or that has no
-    /// output View, is [`KernelError::Corrupt`] at its position. Git sync
-    /// Operations must also name a decodable Git_Sync_Record.
+    /// replays it in a single streaming pass. A record whose payload doesn't
+    /// decode, or that has no output View, is [`KernelError::Corrupt`] at its
+    /// position. Git sync Operations must also name a decodable Git_Sync_Record.
     pub fn open(repo: &Repo) -> Result<(Self, OpenReport), CliError> {
         if repo.lock_mode() != LockMode::Write {
             return Err(KernelError::InvalidParams(
@@ -194,8 +215,23 @@ impl OpIndex {
             )
             .into());
         }
-        let (log, report, operations) = OpLogFile::open_with_operations(repo.dir().join("oplog"))?;
-        Ok((Self::replay(repo, log, operations)?, report))
+        let mut index = IndexData::default();
+        let alg = repo.config().hash;
+        let (log, report, replay_err) =
+            OpLogFile::open_and_stream(repo.dir().join("oplog"), |position, payload, op| {
+                apply_streamed_op(repo, alg, &mut index, position, payload, op)
+            })?;
+        if let Some(err) = replay_err {
+            return Err(err);
+        }
+        Ok((
+            Self {
+                log,
+                index,
+                git_recovery_interference: false,
+            },
+            report,
+        ))
     }
 
     /// Replays `.ord/oplog` without changing it, for readers holding the
@@ -204,12 +240,27 @@ impl OpIndex {
     /// [`CliError::Io`], and [`record`] on the result fails without writing.
     pub fn open_read_only(repo: &Repo) -> Result<(Self, ReadReport), CliError> {
         let path = repo.dir().join("oplog");
-        let (log, report, operations) =
-            OpLogFile::open_read_only_with_operations(&path).map_err(|e| match e {
+        let mut index = IndexData::default();
+        let alg = repo.config().hash;
+        let (log, report, replay_err) =
+            OpLogFile::open_read_only_and_stream(&path, |position, payload, op| {
+                apply_streamed_op(repo, alg, &mut index, position, payload, op)
+            })
+            .map_err(|e| match e {
                 KernelError::Io(source) => CliError::Io { path, source },
                 other => other.into(),
             })?;
-        Ok((Self::replay(repo, log, operations)?, report))
+        if let Some(err) = replay_err {
+            return Err(err);
+        }
+        Ok((
+            Self {
+                log,
+                index,
+                git_recovery_interference: false,
+            },
+            report,
+        ))
     }
 
     /// Notes that export recovery preserved Git-side interference in this
@@ -223,39 +274,6 @@ impl OpIndex {
         std::mem::take(&mut self.git_recovery_interference)
     }
 
-    /// Builds the index from the already decoded Operations of `log`, then
-    /// attaches the log that owns their stored records.
-    fn replay(
-        repo: &Repo,
-        log: OpLogFile,
-        operations: Vec<LocalOperationRecord>,
-    ) -> Result<Self, CliError> {
-        let mut index = IndexData::default();
-        let alg = repo.config().hash;
-        for (position, (stored, op)) in log.records().iter().zip(operations).enumerate() {
-            let corrupt = || KernelError::Corrupt {
-                index: u64::try_from(position).unwrap_or(u64::MAX),
-            };
-            if op.outputs.is_empty() {
-                return Err(corrupt().into());
-            }
-            let id = ObjectId::of_encoded(alg, &stored.payload);
-            let git_sync = read_git_sync(repo, &op).map_err(|e| match e {
-                KernelError::Decode(_)
-                | KernelError::NotFound(_)
-                | KernelError::Integrity(_)
-                | KernelError::InvalidParams(_) => corrupt(),
-                other => other,
-            })?;
-            index.apply(id, op, git_sync);
-        }
-        Ok(Self {
-            log,
-            index,
-            git_recovery_interference: false,
-        })
-    }
-
     /// Adds the next Operation to the index, using its decoded Git_Sync_Record
     /// for the created Revisions of a git import or git export.
     fn apply(
@@ -267,9 +285,21 @@ impl OpIndex {
         self.index.apply(id, op, git_sync);
     }
 
-    /// Every Operation's Stored_Record, in log order.
-    pub fn records(&self) -> &[StoredRecord] {
-        self.log.records()
+    /// Reads the single [`StoredRecord`] at `position` from `.ord/oplog` on demand.
+    pub fn record(&self, position: usize) -> Result<StoredRecord, KernelError> {
+        self.log.get(position)
+    }
+
+    /// Reads and decodes the single [`LocalOperationRecord`] at `position` from
+    /// `.ord/oplog` on demand without allocating a buffer for its signature bytes.
+    pub fn operation(&self, position: usize) -> Result<LocalOperationRecord, KernelError> {
+        self.log.get_operation(position)
+    }
+
+    /// Reads every acknowledged [`StoredRecord`] sequentially from `.ord/oplog`
+    /// in log order.
+    pub fn read_all_records(&self) -> Result<Vec<StoredRecord>, KernelError> {
+        self.log.read_all()
     }
 
     /// Every Operation, in log order.
@@ -352,11 +382,7 @@ impl OpIndex {
     pub fn redo_target(&self) -> Option<&IndexedOp> {
         for op in self.index.ops.iter().rev() {
             if op.op_type == op_type::UNDO {
-                let has_active_marks = self
-                    .index
-                    .marked_by
-                    .iter()
-                    .any(|marks| marks.contains(&op.position));
+                let has_active_marks = self.index.marks_set_by.contains_key(&op.position);
                 if has_active_marks && op.input_view.is_some() {
                     return Some(op);
                 }
@@ -370,6 +396,32 @@ impl OpIndex {
     }
 }
 
+fn apply_streamed_op(
+    repo: &Repo,
+    alg: pqvcs_kernel::hash::HashAlgorithm,
+    index: &mut IndexData,
+    position: usize,
+    payload: &[u8],
+    op: LocalOperationRecord,
+) -> Result<(), CliError> {
+    let corrupt = || KernelError::Corrupt {
+        index: u64::try_from(position).unwrap_or(u64::MAX),
+    };
+    if op.outputs.is_empty() {
+        return Err(corrupt().into());
+    }
+    let id = ObjectId::of_encoded(alg, payload);
+    let git_sync = read_git_sync(repo, &op).map_err(|e| match e {
+        KernelError::Decode(_)
+        | KernelError::NotFound(_)
+        | KernelError::Integrity(_)
+        | KernelError::InvalidParams(_) => corrupt(),
+        other => other,
+    })?;
+    index.apply(id, op, git_sync);
+    Ok(())
+}
+
 /// Whether `op` is a view-changing non-undo Operation that `ord undo` can
 /// target and that supersedes earlier undos for `ord redo`.
 fn is_undoable_op(op: &IndexedOp) -> bool {
@@ -381,7 +433,9 @@ fn is_undoable_op(op: &IndexedOp) -> bool {
         | op_type::REBASE
         | op_type::MERGE
         | op_type::DUPLICATE
-        | op_type::TAG => true,
+        | op_type::TAG
+        | op_type::OP_RESTORE
+        | op_type::UNDO_SELECTIVE => true,
         op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
         _ => false,
     }
@@ -461,6 +515,8 @@ fn shape(t: u64) -> Option<Shape> {
             s(OutputCount::AtLeast(1), false, false, None)
         }
         op_type::TAG => s(OutputCount::Exact(&[0]), false, false, None),
+        op_type::OP_RESTORE => s(OutputCount::Exact(&[0]), true, false, None),
+        op_type::UNDO_SELECTIVE => s(OutputCount::Exact(&[1]), true, false, None),
         _ => return None,
     })
 }
@@ -562,6 +618,15 @@ pub fn record_batch(
 
     // Step 1: validate every operation and ensure all referenced objects exist.
     let mut previous_view = idx.current_view().cloned();
+    let mut previous_view_obj = if is_agent {
+        match previous_view.as_ref() {
+            Some(id) => Some(View::decode(&store.get(id)?).map_err(KernelError::from)?),
+            None => None,
+        }
+    } else {
+        None
+    };
+    let mut tree_cache = is_agent.then(|| TreeCache::new(store));
     let mut validated = Vec::with_capacity(ops.len());
     let mut unstored_views: Vec<Vec<u8>> = Vec::new();
     for spec in ops {
@@ -637,6 +702,31 @@ pub fn record_batch(
             }
         }
 
+        if let (Some((not_before, expiry)), Some(cache)) = (agent_window, tree_cache.as_mut()) {
+            let now = SystemClock.now();
+            if now < not_before || now >= expiry {
+                return Err(CliError::AgentWindow);
+            }
+            let created_changes = match &git_sync {
+                Some((_, sync)) => sync.revisions.as_slice(),
+                None => spec.created,
+            };
+            let mut changed_paths = BTreeSet::new();
+            collect_operation_changed_paths(
+                store,
+                cache,
+                previous_view_obj.as_ref(),
+                spec.view,
+                created_changes,
+                &mut changed_paths,
+            )?;
+            let paths: Vec<Vec<u8>> = changed_paths.into_iter().collect();
+            enforce_agent_scope(repo, signer, &paths, now)?;
+        }
+
+        if is_agent {
+            previous_view_obj = Some(spec.view.clone());
+        }
         previous_view = Some(view_id);
         validated.push(ValidatedOp {
             op_type: spec.op_type,
@@ -655,8 +745,13 @@ pub fn record_batch(
     }
 
     // Store any views that were not already flushed by the caller's batch.
-    for encoded_view in &unstored_views {
-        store.put(encoded_view)?;
+    if !unstored_views.is_empty() {
+        repo.with_store_batch(|batch| {
+            for encoded_view in &unstored_views {
+                batch.put(encoded_view)?;
+            }
+            Ok::<_, CliError>(())
+        })?;
     }
 
     // Step 2: signer file, sign chained records, and append durably in one batch.
@@ -819,7 +914,7 @@ pub mod test_support {
         pub fn new() -> Self {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let path = crate::test_tmp::temp_root().join(format!(
-                "sor-ops-test-{}-{n}-{}",
+                "ord-ops-test-{}-{n}-{}",
                 std::process::id(),
                 hex::encode(ChangeId::random().unwrap().0)
             ));
@@ -991,14 +1086,8 @@ pub mod test_support {
 
         // Verify SAVE.previous chains to op_id(SNAPSHOT).digest() and
         // SNAPSHOT.previous chains to op_id(INIT).digest().
-        let snap_record = f.idx.records()[1]
-            .decode_signed_payload::<LocalOperationRecord>()
-            .unwrap()
-            .record;
-        let save_record = f.idx.records()[2]
-            .decode_signed_payload::<LocalOperationRecord>()
-            .unwrap()
-            .record;
+        let snap_record = f.idx.operation(1).unwrap();
+        let save_record = f.idx.operation(2).unwrap();
         assert_eq!(snap_record.previous, init_op_id.digest());
         assert_eq!(save_record.previous, ids[0].digest());
 

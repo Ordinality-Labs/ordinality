@@ -12,20 +12,26 @@ use std::ffi::{OsStr, OsString};
 use clap::{Args, Command as ClapCommand, FromArgMatches, Parser, Subcommand};
 
 use super::{Cli, Command, GlobalArgs};
+use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
 use crate::commands::apply::ApplyArgs;
 use crate::commands::branch::{BranchCommand, BranchDeleteArgs, BranchListArgs, BranchSetArgs};
+use crate::commands::bugreport::BugreportArgs;
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
+use crate::commands::describe::DescribeArgs;
 use crate::commands::diff::DiffArgs;
+use crate::commands::doctor::DoctorArgs;
 use crate::commands::duplicate::DuplicateArgs;
 use crate::commands::evolog::EvologArgs;
 use crate::commands::file::{
     FileAnnotateArgs, FileCommand, FileListArgs, FileSearchArgs, FileShowArgs,
 };
 use crate::commands::gc::GcArgs;
-use crate::commands::git::{FetchArgs, GitCommand, MappingArgs, PushArgs};
+use crate::commands::git::{
+    FetchArgs, GitCommand, LfsArgs, MappingArgs, PushArgs, SubmoduleArgs, SyncArgs,
+};
 use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
     TrustPublisherArgs, UnenrollArgs,
@@ -36,18 +42,28 @@ use crate::commands::key::{
 };
 use crate::commands::log::LogArgs;
 use crate::commands::merge::MergeArgs;
-use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpShowArgs};
+use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
 use crate::commands::proof_create::{ProofCreateArgs, ProofWarrantArgs};
 use crate::commands::proof_protect::ProofProtectArgs;
 use crate::commands::proof_show::{ProofCommand, ShowArgs as ProofShowArgs};
 use crate::commands::proof_verify::ProofVerifyArgs;
 use crate::commands::provenance::ProvenanceArgs;
+use crate::commands::range_diff::RangeDiffArgs;
 use crate::commands::rebase::RebaseArgs;
 use crate::commands::redo::RedoArgs;
-use crate::commands::rehearse::{InventoryArgs, PairsArgs, RehearseCommand};
+use crate::commands::rehearse::{
+    InventoryArgs, PackageArgs, PairsArgs, PlanArgs, PrArgs, RehearseCommand,
+};
 use crate::commands::resolve::ResolveArgs;
 use crate::commands::restore::RestoreArgs;
 use crate::commands::save::SaveArgs;
+use crate::commands::shelve::{
+    ShelveApplyArgs, ShelveCommand, ShelveDropArgs, ShelveListArgs, ShelvePopArgs, ShelvePushArgs,
+    ShelveShowArgs,
+};
+use crate::commands::show::ShowArgs;
+use crate::commands::split::SplitArgs;
+use crate::commands::squash::SquashArgs;
 use crate::commands::status::StatusArgs;
 use crate::commands::switch::SwitchArgs;
 use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
@@ -61,12 +77,19 @@ pub(super) enum TopCommand {
     Init,
     Status,
     Diff,
+    Show,
+    RangeDiff,
     Save,
+    Describe,
+    Squash,
+    Split,
+    Abandon,
     Rebase,
     Merge,
     Duplicate,
     Resolve,
     Restore,
+    Shelve,
     Apply,
     Undo,
     Redo,
@@ -77,6 +100,7 @@ pub(super) enum TopCommand {
     Verify,
     Provenance,
     Gc,
+    Doctor,
     Config,
     Proof,
     Version,
@@ -90,6 +114,7 @@ pub(super) enum TopCommand {
     Tag,
     Key,
     Rehearse,
+    Bugreport,
 }
 
 impl TopCommand {
@@ -98,12 +123,19 @@ impl TopCommand {
             "init" => Some(Self::Init),
             "status" => Some(Self::Status),
             "diff" => Some(Self::Diff),
+            "show" => Some(Self::Show),
+            "range-diff" => Some(Self::RangeDiff),
             "save" => Some(Self::Save),
+            "describe" => Some(Self::Describe),
+            "squash" => Some(Self::Squash),
+            "split" => Some(Self::Split),
+            "abandon" => Some(Self::Abandon),
             "rebase" => Some(Self::Rebase),
             "merge" => Some(Self::Merge),
             "duplicate" => Some(Self::Duplicate),
             "resolve" => Some(Self::Resolve),
             "restore" => Some(Self::Restore),
+            "shelve" => Some(Self::Shelve),
             "apply" => Some(Self::Apply),
             "undo" => Some(Self::Undo),
             "redo" => Some(Self::Redo),
@@ -114,6 +146,7 @@ impl TopCommand {
             "verify" => Some(Self::Verify),
             "provenance" => Some(Self::Provenance),
             "gc" => Some(Self::Gc),
+            "doctor" => Some(Self::Doctor),
             "config" => Some(Self::Config),
             "proof" => Some(Self::Proof),
             "version" => Some(Self::Version),
@@ -127,6 +160,7 @@ impl TopCommand {
             "tag" => Some(Self::Tag),
             "key" => Some(Self::Key),
             "rehearse" => Some(Self::Rehearse),
+            "bugreport" => Some(Self::Bugreport),
             _ => None,
         }
     }
@@ -136,12 +170,19 @@ impl TopCommand {
             Self::Init => "init",
             Self::Status => "status",
             Self::Diff => "diff",
+            Self::Show => "show",
+            Self::RangeDiff => "range-diff",
             Self::Save => "save",
+            Self::Describe => "describe",
+            Self::Squash => "squash",
+            Self::Split => "split",
+            Self::Abandon => "abandon",
             Self::Rebase => "rebase",
             Self::Merge => "merge",
             Self::Duplicate => "duplicate",
             Self::Resolve => "resolve",
             Self::Restore => "restore",
+            Self::Shelve => "shelve",
             Self::Apply => "apply",
             Self::Undo => "undo",
             Self::Redo => "redo",
@@ -152,6 +193,7 @@ impl TopCommand {
             Self::Verify => "verify",
             Self::Provenance => "provenance",
             Self::Gc => "gc",
+            Self::Doctor => "doctor",
             Self::Config => "config",
             Self::Proof => "proof",
             Self::Version => "version",
@@ -165,6 +207,7 @@ impl TopCommand {
             Self::Tag => "tag",
             Self::Key => "key",
             Self::Rehearse => "rehearse",
+            Self::Bugreport => "bugreport",
         }
     }
 
@@ -172,6 +215,7 @@ impl TopCommand {
         matches!(
             self,
             Self::Op
+                | Self::Shelve
                 | Self::Config
                 | Self::Proof
                 | Self::Hosted
@@ -195,8 +239,26 @@ impl TopCommand {
             Self::Diff => cmd
                 .about("Show line-level changes in the working copy or between revisions")
                 .long_about(None),
+            Self::Show => cmd
+                .about("Show revision metadata, signer provenance, and diff output")
+                .long_about(None),
+            Self::RangeDiff => cmd
+                .about("Compare two revision ranges or a revision against its predecessor using Change_IDs")
+                .long_about(None),
             Self::Save => cmd
                 .about("Describe the current change and start a new one")
+                .long_about(None),
+            Self::Describe => cmd
+                .about("Update the description of a revision")
+                .long_about(None),
+            Self::Squash => cmd
+                .about("Fold changes from one revision into another")
+                .long_about(None),
+            Self::Split => cmd
+                .about("Partition a revision into two sequential revisions by path")
+                .long_about(None),
+            Self::Abandon => cmd
+                .about("Remove revisions from the active history and reparent their children")
                 .long_about(None),
             Self::Rebase => cmd
                 .about("Rebase revisions onto a new destination, preserving conflicts")
@@ -212,6 +274,9 @@ impl TopCommand {
                 .long_about(None),
             Self::Restore => cmd
                 .about("Take files back from another revision")
+                .long_about(None),
+            Self::Shelve => cmd
+                .about("Park and reapply uncommitted working-copy edits as named local shelves")
                 .long_about(None),
             Self::Apply => cmd
                 .about("Apply unified diff patches to the working copy")
@@ -240,6 +305,9 @@ impl TopCommand {
                 .long_about(None),
             Self::Gc => cmd
                 .about("Pack loose objects into compressed packfiles and clean up stale files")
+                .long_about(None),
+            Self::Doctor => cmd
+                .about("Inspect stranded local work, interrupted operations, and stale locks (read-only)")
                 .long_about(None),
             Self::Config => cmd
                 .about("Inspect or update repository configuration in `.ord/config`")
@@ -280,6 +348,9 @@ impl TopCommand {
             Self::Rehearse => cmd
                 .about("Rehearse integrating several candidates without changing anything")
                 .long_about(None),
+            Self::Bugreport => cmd
+                .about("Generate a sanitized diagnostic bundle for bug reports (read-only)")
+                .long_about(None),
         }
     }
 }
@@ -289,6 +360,7 @@ pub(super) enum NestedChild {
     OpLog,
     OpShow,
     OpDiff,
+    OpRestore,
     ConfigList,
     ConfigGet,
     ConfigSet,
@@ -311,6 +383,8 @@ pub(super) enum NestedChild {
     GitSync,
     GitFetch,
     GitPush,
+    GitLfs,
+    GitSubmodule,
     GitMapping,
     FileAnnotate,
     FileShow,
@@ -329,6 +403,15 @@ pub(super) enum NestedChild {
     KeyUntrust,
     RehearseInventory,
     RehearsePairs,
+    RehearsePlan,
+    RehearsePackage,
+    RehearsePr,
+    ShelvePush,
+    ShelveList,
+    ShelveShow,
+    ShelveApply,
+    ShelvePop,
+    ShelveDrop,
 }
 
 impl NestedChild {
@@ -337,6 +420,7 @@ impl NestedChild {
             (TopCommand::Op, "log") => Some(Self::OpLog),
             (TopCommand::Op, "show") => Some(Self::OpShow),
             (TopCommand::Op, "diff") => Some(Self::OpDiff),
+            (TopCommand::Op, "restore") => Some(Self::OpRestore),
             (TopCommand::Config, "list") => Some(Self::ConfigList),
             (TopCommand::Config, "get") => Some(Self::ConfigGet),
             (TopCommand::Config, "set") => Some(Self::ConfigSet),
@@ -359,6 +443,8 @@ impl NestedChild {
             (TopCommand::Git, "sync") => Some(Self::GitSync),
             (TopCommand::Git, "fetch") => Some(Self::GitFetch),
             (TopCommand::Git, "push") => Some(Self::GitPush),
+            (TopCommand::Git, "lfs") => Some(Self::GitLfs),
+            (TopCommand::Git, "submodule") => Some(Self::GitSubmodule),
             (TopCommand::Git, "mapping") => Some(Self::GitMapping),
             (TopCommand::File, "annotate") => Some(Self::FileAnnotate),
             (TopCommand::File, "show") => Some(Self::FileShow),
@@ -377,6 +463,15 @@ impl NestedChild {
             (TopCommand::Key, "untrust") => Some(Self::KeyUntrust),
             (TopCommand::Rehearse, "inventory") => Some(Self::RehearseInventory),
             (TopCommand::Rehearse, "pairs") => Some(Self::RehearsePairs),
+            (TopCommand::Rehearse, "plan") => Some(Self::RehearsePlan),
+            (TopCommand::Rehearse, "package") => Some(Self::RehearsePackage),
+            (TopCommand::Rehearse, "pr") => Some(Self::RehearsePr),
+            (TopCommand::Shelve, "push") => Some(Self::ShelvePush),
+            (TopCommand::Shelve, "list") => Some(Self::ShelveList),
+            (TopCommand::Shelve, "show") => Some(Self::ShelveShow),
+            (TopCommand::Shelve, "apply") => Some(Self::ShelveApply),
+            (TopCommand::Shelve, "pop") => Some(Self::ShelvePop),
+            (TopCommand::Shelve, "drop") => Some(Self::ShelveDrop),
             _ => None,
         }
     }
@@ -386,6 +481,7 @@ impl NestedChild {
             Self::OpLog => OpLogArgs::augment_args(ClapCommand::new("log")),
             Self::OpShow => OpShowArgs::augment_args(ClapCommand::new("show")),
             Self::OpDiff => OpDiffArgs::augment_args(ClapCommand::new("diff")),
+            Self::OpRestore => OpRestoreArgs::augment_args(ClapCommand::new("restore")),
             Self::ConfigList => ConfigListArgs::augment_args(ClapCommand::new("list")),
             Self::ConfigGet => ConfigGetArgs::augment_args(ClapCommand::new("get")),
             Self::ConfigSet => ConfigSetArgs::augment_args(ClapCommand::new("set")),
@@ -409,9 +505,11 @@ impl NestedChild {
             Self::HostedDisableSync => ClapCommand::new("disable-sync"),
             Self::HostedEnableSync => ClapCommand::new("enable-sync"),
             Self::GitColocate => ClapCommand::new("colocate"),
-            Self::GitSync => ClapCommand::new("sync"),
+            Self::GitSync => SyncArgs::augment_args(ClapCommand::new("sync")),
             Self::GitFetch => FetchArgs::augment_args(ClapCommand::new("fetch")),
             Self::GitPush => PushArgs::augment_args(ClapCommand::new("push")),
+            Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
+            Self::GitSubmodule => SubmoduleArgs::augment_args(ClapCommand::new("submodule")),
             Self::GitMapping => MappingArgs::augment_args(ClapCommand::new("mapping")),
             Self::FileAnnotate => FileAnnotateArgs::augment_args(ClapCommand::new("annotate")),
             Self::FileShow => FileShowArgs::augment_args(ClapCommand::new("show")),
@@ -430,6 +528,15 @@ impl NestedChild {
             Self::KeyUntrust => KeyUntrustArgs::augment_args(ClapCommand::new("untrust")),
             Self::RehearseInventory => InventoryArgs::augment_args(ClapCommand::new("inventory")),
             Self::RehearsePairs => PairsArgs::augment_args(ClapCommand::new("pairs")),
+            Self::RehearsePlan => PlanArgs::augment_args(ClapCommand::new("plan")),
+            Self::RehearsePackage => PackageArgs::augment_args(ClapCommand::new("package")),
+            Self::RehearsePr => PrArgs::augment_args(ClapCommand::new("pr")),
+            Self::ShelvePush => ShelvePushArgs::augment_args(ClapCommand::new("push")),
+            Self::ShelveList => ShelveListArgs::augment_args(ClapCommand::new("list")),
+            Self::ShelveShow => ShelveShowArgs::augment_args(ClapCommand::new("show")),
+            Self::ShelveApply => ShelveApplyArgs::augment_args(ClapCommand::new("apply")),
+            Self::ShelvePop => ShelvePopArgs::augment_args(ClapCommand::new("pop")),
+            Self::ShelveDrop => ShelveDropArgs::augment_args(ClapCommand::new("drop")),
         }
     }
 
@@ -438,6 +545,9 @@ impl NestedChild {
             Self::OpLog => Command::Op(OpCommand::Log(OpLogArgs::from_arg_matches(matches)?)),
             Self::OpShow => Command::Op(OpCommand::Show(OpShowArgs::from_arg_matches(matches)?)),
             Self::OpDiff => Command::Op(OpCommand::Diff(OpDiffArgs::from_arg_matches(matches)?)),
+            Self::OpRestore => Command::Op(OpCommand::Restore(OpRestoreArgs::from_arg_matches(
+                matches,
+            )?)),
             Self::ConfigList => Command::Config(ConfigCommand::List(
                 ConfigListArgs::from_arg_matches(matches)?,
             )),
@@ -489,11 +599,15 @@ impl NestedChild {
             Self::HostedDisableSync => Command::Hosted(Box::new(HostedCommand::DisableSync)),
             Self::HostedEnableSync => Command::Hosted(Box::new(HostedCommand::EnableSync)),
             Self::GitColocate => Command::Git(GitCommand::Colocate),
-            Self::GitSync => Command::Git(GitCommand::Sync),
+            Self::GitSync => Command::Git(GitCommand::Sync(SyncArgs::from_arg_matches(matches)?)),
             Self::GitFetch => {
                 Command::Git(GitCommand::Fetch(FetchArgs::from_arg_matches(matches)?))
             }
             Self::GitPush => Command::Git(GitCommand::Push(PushArgs::from_arg_matches(matches)?)),
+            Self::GitLfs => Command::Git(GitCommand::Lfs(LfsArgs::from_arg_matches(matches)?)),
+            Self::GitSubmodule => Command::Git(GitCommand::Submodule(
+                SubmoduleArgs::from_arg_matches(matches)?,
+            )),
             Self::GitMapping => {
                 Command::Git(GitCommand::Mapping(MappingArgs::from_arg_matches(matches)?))
             }
@@ -546,6 +660,33 @@ impl NestedChild {
             Self::RehearsePairs => Command::Rehearse(RehearseCommand::Pairs(
                 PairsArgs::from_arg_matches(matches)?,
             )),
+            Self::RehearsePlan => {
+                Command::Rehearse(RehearseCommand::Plan(PlanArgs::from_arg_matches(matches)?))
+            }
+            Self::RehearsePackage => Command::Rehearse(RehearseCommand::Package(
+                PackageArgs::from_arg_matches(matches)?,
+            )),
+            Self::RehearsePr => {
+                Command::Rehearse(RehearseCommand::Pr(PrArgs::from_arg_matches(matches)?))
+            }
+            Self::ShelvePush => Command::Shelve(ShelveCommand::Push(
+                ShelvePushArgs::from_arg_matches(matches)?,
+            )),
+            Self::ShelveList => Command::Shelve(ShelveCommand::List(
+                ShelveListArgs::from_arg_matches(matches)?,
+            )),
+            Self::ShelveShow => Command::Shelve(ShelveCommand::Show(
+                ShelveShowArgs::from_arg_matches(matches)?,
+            )),
+            Self::ShelveApply => Command::Shelve(ShelveCommand::Apply(
+                ShelveApplyArgs::from_arg_matches(matches)?,
+            )),
+            Self::ShelvePop => Command::Shelve(ShelveCommand::Pop(
+                ShelvePopArgs::from_arg_matches(matches)?,
+            )),
+            Self::ShelveDrop => Command::Shelve(ShelveCommand::Drop(
+                ShelveDropArgs::from_arg_matches(matches)?,
+            )),
         })
     }
 }
@@ -569,7 +710,7 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
         if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
             return None;
         }
-        if text == "--no-pager" {
+        if matches!(text, "--no-pager" | "-q" | "--quiet") {
             idx = idx.saturating_add(1);
             continue;
         }
@@ -650,12 +791,21 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Init => InitArgs::augment_args(base),
             TopCommand::Status => StatusArgs::augment_args(base),
             TopCommand::Diff => DiffArgs::augment_args(base),
+            TopCommand::Show => ShowArgs::augment_args(base),
+            TopCommand::RangeDiff => RangeDiffArgs::augment_args(base),
             TopCommand::Save => SaveArgs::augment_args(base),
+            TopCommand::Describe => DescribeArgs::augment_args(base),
+            TopCommand::Squash => SquashArgs::augment_args(base),
+            TopCommand::Split => SplitArgs::augment_args(base),
+            TopCommand::Abandon => AbandonArgs::augment_args(base),
             TopCommand::Rebase => RebaseArgs::augment_args(base),
             TopCommand::Merge => MergeArgs::augment_args(base),
             TopCommand::Duplicate => DuplicateArgs::augment_args(base),
             TopCommand::Resolve => ResolveArgs::augment_args(base),
             TopCommand::Restore => RestoreArgs::augment_args(base),
+            TopCommand::Shelve => ShelveCommand::augment_subcommands(
+                base.subcommand_required(true).arg_required_else_help(true),
+            ),
             TopCommand::Apply => ApplyArgs::augment_args(base),
             TopCommand::Undo => UndoArgs::augment_args(base),
             TopCommand::Redo => RedoArgs::augment_args(base),
@@ -668,6 +818,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Verify => VerifyArgs::augment_args(base),
             TopCommand::Provenance => ProvenanceArgs::augment_args(base),
             TopCommand::Gc => GcArgs::augment_args(base),
+            TopCommand::Doctor => DoctorArgs::augment_args(base),
             TopCommand::Config => ConfigCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
@@ -699,6 +850,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Rehearse => RehearseCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
+            TopCommand::Bugreport => BugreportArgs::augment_args(base),
         }
     };
     top.apply_about(cmd)
@@ -732,12 +884,19 @@ fn extract_top_command(
         TopCommand::Init => Command::Init(InitArgs::from_arg_matches(sub_matches)?),
         TopCommand::Status => Command::Status(StatusArgs::from_arg_matches(sub_matches)?),
         TopCommand::Diff => Command::Diff(DiffArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Show => Command::Show(ShowArgs::from_arg_matches(sub_matches)?),
+        TopCommand::RangeDiff => Command::RangeDiff(RangeDiffArgs::from_arg_matches(sub_matches)?),
         TopCommand::Save => Command::Save(SaveArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Describe => Command::Describe(DescribeArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Squash => Command::Squash(SquashArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Split => Command::Split(SplitArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Abandon => Command::Abandon(AbandonArgs::from_arg_matches(sub_matches)?),
         TopCommand::Rebase => Command::Rebase(RebaseArgs::from_arg_matches(sub_matches)?),
         TopCommand::Merge => Command::Merge(MergeArgs::from_arg_matches(sub_matches)?),
         TopCommand::Duplicate => Command::Duplicate(DuplicateArgs::from_arg_matches(sub_matches)?),
         TopCommand::Resolve => Command::Resolve(ResolveArgs::from_arg_matches(sub_matches)?),
         TopCommand::Restore => Command::Restore(RestoreArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Shelve => Command::Shelve(ShelveCommand::from_arg_matches(sub_matches)?),
         TopCommand::Apply => Command::Apply(ApplyArgs::from_arg_matches(sub_matches)?),
         TopCommand::Undo => Command::Undo(UndoArgs::from_arg_matches(sub_matches)?),
         TopCommand::Redo => Command::Redo(RedoArgs::from_arg_matches(sub_matches)?),
@@ -750,6 +909,7 @@ fn extract_top_command(
             Command::Provenance(ProvenanceArgs::from_arg_matches(sub_matches)?)
         }
         TopCommand::Gc => Command::Gc(GcArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Doctor => Command::Doctor(DoctorArgs::from_arg_matches(sub_matches)?),
         TopCommand::Config => Command::Config(ConfigCommand::from_arg_matches(sub_matches)?),
         TopCommand::Proof => Command::Proof(ProofCommand::from_arg_matches(sub_matches)?),
         TopCommand::Version => Command::Version(VersionArgs::from_arg_matches(sub_matches)?),
@@ -765,8 +925,19 @@ fn extract_top_command(
         TopCommand::Tag => Command::Tag(TagCommand::from_arg_matches(sub_matches)?),
         TopCommand::Key => Command::Key(KeyCommand::from_arg_matches(sub_matches)?),
         TopCommand::Rehearse => Command::Rehearse(RehearseCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Bugreport => Command::Bugreport(BugreportArgs::from_arg_matches(sub_matches)?),
     };
     Ok(Some(command))
+}
+
+pub(super) fn targets_proof_verify(args: &[OsString]) -> bool {
+    matches!(
+        scan_stage_one(args),
+        Some(StageOneMatch {
+            top: TopCommand::Proof,
+            child: Some(NestedChild::ProofVerify),
+        })
+    )
 }
 
 pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {

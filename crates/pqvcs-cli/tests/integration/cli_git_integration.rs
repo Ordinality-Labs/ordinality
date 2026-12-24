@@ -4,13 +4,20 @@ mod cli_branch_switch;
 mod cli_git_colocate;
 mod cli_git_export;
 mod cli_git_import;
+mod cli_git_push;
+mod cli_git_reshape;
 mod cli_git_status_log;
+mod cli_git_sync;
 mod cli_git_verify;
 mod cli_integrate;
 mod cli_provenance;
 mod cli_rehearse;
 mod cli_rehearse_pairs;
+mod cli_rehearse_plan;
 mod cli_resolve;
+mod cli_resolve_parity;
+#[cfg(unix)]
+mod cli_resolve_symlink;
 mod cli_submodule;
 mod cli_tag;
 #[allow(dead_code)]
@@ -24,3 +31,4 @@ mod m8_evidence;
 mod m8_protected;
 mod m9_support;
 mod proof_verify;
+mod proof_verify_contract;

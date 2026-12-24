@@ -29,8 +29,8 @@ pub enum ToolError {
     },
     /// `CI` is set, no key was supplied and no laptop key exists (Requirement 3.9).
     #[error(
-        "CI is set and no signing key was supplied: run `pqvcs-sign setup-ci` and pass the key \
-         in PQVCS_SIGNING_KEY or with --key-file"
+        "CI is set and no signing key was supplied: run `pqvcs-sign setup-ci --repo <owner/name>` \
+         and pass the key in PQVCS_SIGNING_KEY or with --key-file"
     )]
     CiNeedsKey,
     /// `--profile` differs from the key's profile (Requirement 3.8).
@@ -145,6 +145,30 @@ pub enum ToolError {
         /// Input files that failed verification and their reasons.
         failed: Vec<(PathBuf, ToolError)>,
     },
+    /// A `--revocation-file` is unreadable, oversized, malformed, or has an invalid signature.
+    #[error("revocation manifest {}: {reason}", path.display())]
+    RevocationManifest {
+        /// The revocation manifest path concerned.
+        path: PathBuf,
+        /// What is wrong with the manifest.
+        reason: String,
+    },
+    /// The signing key was revoked in the supplied revocation manifest.
+    #[error("{}", key_revoked_message(.key_id, .reason, .replacement.as_deref()))]
+    KeyRevoked {
+        /// The revoked Key_ID (96 lowercase hex characters).
+        key_id: String,
+        /// The revocation reason recorded in the manifest.
+        reason: String,
+        /// Optional replacement Key_ID recorded in a rotation or revocation entry.
+        replacement: Option<String>,
+    },
+    /// Offline OIDC attestation or JWKS verification failed.
+    #[error("oidc verification failed: {0}")]
+    OidcVerification(String),
+    /// A Git signing or verification operation failed.
+    #[error("git-signer: {0}")]
+    GitSigner(String),
 }
 
 impl ToolError {
@@ -173,14 +197,30 @@ impl ToolError {
             Self::BatchVerify { failed, .. } => failed
                 .first()
                 .map_or("batch_verify_failed", |(_, e)| e.stable_kind()),
+            Self::RevocationManifest { .. } => "revocation_manifest_error",
+            Self::KeyRevoked { .. } => "key_revoked",
+            Self::OidcVerification(_) => "oidc_verification_failed",
+            Self::GitSigner(_) => "git_signer_error",
         }
     }
 
     /// Returns `true` when this error is a pre-verification setup failure
-    /// (such as a bad `--key-file` or `--sig-dir`) rather than a failed
-    /// artifact verification.
+    /// (such as a bad `--key-file`, `--sig-dir`, or `--revocation-file`) rather
+    /// than a failed artifact verification.
     pub fn is_verify_setup_error(&self) -> bool {
-        matches!(self, Self::KeyFile { .. } | Self::SigDir { .. })
+        matches!(
+            self,
+            Self::KeyFile { .. } | Self::SigDir { .. } | Self::RevocationManifest { .. }
+        )
+    }
+}
+
+fn key_revoked_message(key_id: &str, reason: &str, replacement: Option<&str>) -> String {
+    match replacement {
+        Some(rep) => format!(
+            "key revoked: signing key {key_id} was revoked ({reason}); replacement key is {rep}"
+        ),
+        None => format!("key revoked: signing key {key_id} was revoked ({reason})"),
     }
 }
 
@@ -237,5 +277,35 @@ fn verify_reason(e: &ArtifactError) -> String {
                 .to_owned()
         }
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::ToolError;
+    use crate::setup_ci::SetupCiArgs;
+
+    #[derive(Debug, Parser)]
+    struct SetupCiHarness {
+        #[arg(long)]
+        json: bool,
+        #[arg(short = 'q', long)]
+        quiet: bool,
+        #[command(flatten)]
+        args: SetupCiArgs,
+    }
+
+    #[test]
+    fn ci_needs_key_hint_includes_required_repo_flag_and_parses() {
+        let msg = ToolError::CiNeedsKey.to_string();
+        assert!(
+            msg.contains("pqvcs-sign setup-ci --repo <owner/name>"),
+            "{msg}"
+        );
+        let parsed = SetupCiHarness::try_parse_from(["setup-ci", "--repo", "owner/name"])
+            .expect("printed setup-ci hint should parse cleanly with clap");
+        assert_eq!(parsed.args.repo, "owner/name");
     }
 }
