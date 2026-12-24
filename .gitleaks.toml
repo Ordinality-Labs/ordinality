@@ -125,6 +125,20 @@ paths = ['''^crates/pqvcs-kernel/tests/integration/unit/encoding\.rs$''']
 regexes = ['''^pqvcs/logkeycert/v1$''']
 
 [[rules.allowlists]]
+description = "Allowlist historical synthetic test key literals in commit 41d21ec8"
+condition = "AND"
+commits = ["41d21ec865572e534d0190ed86181c6d0ab9ef16"]
+paths = ['''^scripts/onramp-action-test\.sh$''']
+regexes = ['''^ABCDEF0123456789$''', '''^0123456789abc$''']
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic bugreport redaction test literal in commit 9b06af9"
+condition = "AND"
+commits = ["9b06af91b2451f9986c4da5a0f0e003601a597ad"]
+paths = ['''^crates/pqvcs-cli/src/commands/bugreport\.rs$''']
+regexes = ['''^pqvcs/secretkey/v1/abc123$''']
+
+[[rules.allowlists]]
 description = "Allowlist historical synthetic DF-09 vector SHA-384 digests in commit 6bc4987"
 condition = "AND"
 commits = ["6bc4987b09bb3a62f8e873239b2af600fc5d4f44"]
@@ -133,3 +147,20 @@ regexes = [
   '''^35cf9b4c420b3c72dd92f90c5ad1b4169f5b32ee87c31ad75c5ac5bb22dc1deb591224f5ce0cf7a5b11df92496965457$''',
   '''^4301bceb374d2535ca45091ab77830c7e0a0a472aa49d2bf9c1ef410e57d7339e8fb8fd3b9c04f56a8fa36e575a3fa9e$''',
 ]
+
+[[rules]]
+id = "private-key"
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic PEM header benchmark regex literals in commit 445d4189"
+condition = "AND"
+commits = ["445d4189c98da84d30e98603f571bc23f6052e30"]
+paths = ['''^crates/pqvcs-server-governance/src/detector_provider_adapter\.rs$''']
+regexes = ['''-----BEGIN RSA PRIVATE KEY-----''']
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic bugreport PEM redaction test fixture in commit 9b06af9"
+condition = "AND"
+commits = ["9b06af91b2451f9986c4da5a0f0e003601a597ad"]
+paths = ['''^crates/pqvcs-cli/src/commands/bugreport\.rs$''']
+regexes = ['''MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC''']
