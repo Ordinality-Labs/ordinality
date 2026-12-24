@@ -8,13 +8,13 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use crate::{
+use pqvcs_hosted_net::{
+    HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole, TransportError,
+};
+use pqvcs_hosted_service::{
     decode_archive_payload, decode_export_payload, encode_archive_receipt, encode_cancel_receipt,
     encode_deletion_report, encode_export_artifact, ControlPlaneOperationsAudit,
     ControlPlaneService, LifecycleReadHandle, LifecycleTransactionContext, LifecycleWorker,
-};
-use pqvcs_hosted_net::{
-    HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole, TransportError,
 };
 use pqvcs_hosted_store::transaction::{FencedTransactionStore, TransactionCoverage};
 use pqvcs_hosted_store::{HostedAuditReplay, HostedStateStore, PgHostedStore, StoreConfig};
@@ -50,7 +50,7 @@ fn outcome_label<T>(value: &HostOutcome<T>) -> &'static str {
 fn encode_outcome<T>(
     request_id: Vec<u8>,
     outcome: HostOutcome<T>,
-    encode: impl FnOnce(&T) -> Result<Vec<u8>, crate::LifecycleError>,
+    encode: impl FnOnce(&T) -> Result<Vec<u8>, pqvcs_hosted_service::LifecycleError>,
 ) -> Result<HostedResponse, TransportError> {
     let label = outcome_label(&outcome);
     let payload = match outcome {
