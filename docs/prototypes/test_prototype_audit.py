@@ -111,6 +111,54 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertEqual(res.unshipped_counts["forge-server"], 1)
         self.assertEqual(res.unshipped_counts["unverified-compliance"], 1)
 
+    def test_rejects_outdated_crypto_primitives_in_html_and_home_workbench(self) -> None:
+        html_cases = [
+            ("Ed25519", "<dt>Ed25519 Signature Status</dt>"),
+            ("BLAKE3", "<span>BLAKE3 tree hash match</span>"),
+            ("b3:", "<code>b3:9a1c4f02e8d1a7b6</code>"),
+        ]
+        for label, snippet in html_cases:
+            with self.subTest(html_primitive=label):
+                res = audit_html_text(Path("outdated.html"), snippet)
+                self.assertEqual(res.unshipped_counts["outdated-crypto"], 1)
+                self.assertEqual(res.unshipped_total, 1)
+
+        # Ensure hex strings and CSS colors do not trigger false positives for b3:
+        safe_snippet = (
+            '<div style="color: #b3b3b3;">'
+            "<code>sha384:deadb3:1234</code>"
+            "<span>ML-DSA-87 + ECDSA P-384</span>"
+            "</div>"
+        )
+        safe_res = audit_html_text(Path("safe.html"), safe_snippet)
+        self.assertEqual(safe_res.unshipped_counts["outdated-crypto"], 0)
+        self.assertEqual(safe_res.unshipped_total, 0)
+
+        # Verify audit_home_workbench rejects Ed25519, BLAKE3, and b3: in Home workbench files
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "Home.html").write_text(
+                '<select id="repo-selector"></select>'
+                '<input id="command-palette-input">'
+                '<ul id="file-tree-list"></ul>'
+                '<div id="diff-container"></div>'
+                '<button class="ord-verb-btn"></button>'
+                '<div class="dag-node"></div>'
+                '<input id="timeline-scrubber">',
+                encoding="utf-8",
+            )
+            (tmp / "home-fixtures.js").write_text(
+                "const rev = { proofDigest: 'b3:9a1c4f02e8d1a7b6' };\n",
+                encoding="utf-8",
+            )
+            (tmp / "home-workbench.js").write_text(
+                "const msg = 'Proof OK (offline): Ed25519 signature + BLAKE3 tree digest';\n",
+                encoding="utf-8",
+            )
+            report = audit_home_workbench(tmp)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["honesty_violation_count"], 3)
+
     def test_home_workbench_replaces_canned_swaps_with_direct_controls(self) -> None:
         report = audit_home_workbench(PROTOTYPES_DIR)
         self.assertTrue(report["passed"], report)

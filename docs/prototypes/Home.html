@@ -717,7 +717,8 @@
       font-size: 11px;
       color: var(--cobalt);
       flex-shrink: 0;
-      width: 120px;
+      min-width: 120px;
+      white-space: nowrap;
       text-align: right;
     }
   </style>
@@ -842,49 +843,7 @@
       </div>
 
       <div class="svg-dag-container wb-2d-scroll" data-purpose="svg-dag-container" tabindex="0" role="region" aria-label="Revision Action Graph timeline">
-        <svg aria-label="Revision Action Graph" class="dag-svg" id="dag-svg" role="group" viewBox="0 0 1200 130">
-          <!-- Connector Edges -->
-          <line stroke="var(--graph-edge, #64748B)" stroke-width="2" x1="150" x2="450" y1="45" y2="45"></line>
-          <line stroke="var(--graph-edge, #64748B)" stroke-width="2" x1="450" x2="750" y1="45" y2="45"></line>
-          <line stroke="var(--graph-edge, #64748B)" stroke-width="2" x1="750" x2="1050" y1="45" y2="45"></line>
-
-          <!-- Selected Revision Cobalt Ring -->
-          <circle cx="750" cy="45" fill="none" id="active-ring" r="15" stroke="#2151DA" stroke-width="2"></circle>
-
-          <!-- Node #4089: Init -->
-          <g class="dag-node" data-id="#4089" data-label="Init" data-rev="0" role="button" tabindex="0" aria-label="#4089 Init" aria-pressed="false">
-            <rect x="75" y="22" width="150" height="62" fill="transparent" pointer-events="all"></rect>
-            <circle class="dag-dot" cx="150" cy="45" fill="#FFFFFF" r="10" stroke="#64748B" stroke-width="2"></circle>
-            <text class="dag-label" fill="#0F172A" text-anchor="middle" x="150" y="75">#4089 Init</text>
-          </g>
-
-          <!-- Node #4090: .git Sync -->
-          <g class="dag-node" data-id="#4090" data-label=".git Sync" data-rev="1" role="button" tabindex="0" aria-label="#4090 .git Sync" aria-pressed="false">
-            <rect x="375" y="22" width="150" height="62" fill="transparent" pointer-events="all"></rect>
-            <circle class="dag-dot" cx="450" cy="45" fill="#FFFFFF" r="10" stroke="#64748B" stroke-width="2"></circle>
-            <text class="dag-label" fill="#0F172A" text-anchor="middle" x="450" y="75">#4090 .git Sync</text>
-          </g>
-
-          <!-- Node #4091: Agent Run #8f2a -->
-          <g class="dag-node is-selected" data-id="#4091" data-label="Agent Run #8f2a" data-rev="2" role="button" tabindex="0" aria-label="#4091 Agent Run #8f2a" aria-pressed="true">
-            <rect x="660" y="22" width="180" height="62" fill="transparent" pointer-events="all"></rect>
-            <circle class="dag-dot" cx="750" cy="45" fill="#2151DA" r="10" stroke="#FFFFFF" stroke-width="2"></circle>
-            <text class="dag-label" fill="#2151DA" font-weight="600" text-anchor="middle" x="750" y="75">#4091 Agent Run #8f2a</text>
-          </g>
-
-          <!-- Node #4092: Human Checkpoint -->
-          <g class="dag-node" data-id="#4092" data-label="Human Checkpoint" data-rev="3" role="button" tabindex="0" aria-label="#4092 Human Checkpoint" aria-pressed="false">
-            <rect x="960" y="22" width="180" height="62" fill="transparent" pointer-events="all"></rect>
-            <circle class="dag-dot" cx="1050" cy="45" fill="#FFFFFF" r="10" stroke="#64748B" stroke-width="2"></circle>
-            <text class="dag-label" fill="#0F172A" text-anchor="middle" x="1050" y="75">#4092 Human Checkpoint</text>
-          </g>
-
-          <!-- Expanded Tooltip -->
-          <g id="dag-tooltip" transform="translate(640, 86)">
-            <rect fill="#FFFFFF" height="32" stroke="#2151DA" stroke-width="1" width="220" x="0" y="0"></rect>
-            <text class="dag-tooltip-text" fill="#0F172A" id="dag-tooltip-text" text-anchor="middle" x="110" y="20">2 changed files · verified</text>
-          </g>
-        </svg>
+        <svg aria-label="Revision Action Graph" class="dag-svg" id="dag-svg" role="group" viewBox="0 0 1200 130"></svg>
       </div>
 
       <!-- Draggable Timeline Scrubber Bar -->

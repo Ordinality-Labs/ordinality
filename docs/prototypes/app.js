@@ -471,8 +471,8 @@
 
     /* Right Offline Proof & Receipt Pane */
     document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
-    document.getElementById('resolver-proof-sig').textContent = file.proof.ed25519Check;
-    document.getElementById('resolver-proof-hash').textContent = file.proof.blake3TreeMatch;
+    document.getElementById('resolver-proof-sig').textContent = file.proof.signatureCheck;
+    document.getElementById('resolver-proof-hash').textContent = file.proof.sha384TreeMatch;
     document.getElementById('resolver-proof-scope').textContent = file.proof.warrantScope;
     document.getElementById('resolver-proof-signer').textContent = file.proof.signer;
     document.getElementById('resolver-proof-parent').textContent = file.proof.parent;
@@ -1126,7 +1126,7 @@
     var sigFailed = Boolean(faults.signer || !trusted);
     checks.push({
       key: 'signature',
-      name: 'Ed25519 signature check',
+      name: 'ML-DSA-87 + ECDSA P-384 signature check',
       status: sigFailed ? 'REFUSED' : 'PASS',
       detail: !trusted
         ? 'signer ' + bundle.signer + ' untrusted (run ord key trust ' + bundle.signer + ')'
@@ -1146,18 +1146,18 @@
     var digestFailed = Boolean(faults.digest);
     checks.push({
       key: 'treeHash',
-      name: 'BLAKE3 tree hash match',
+      name: 'SHA-384 tree hash match',
       status: digestFailed ? 'REFUSED' : 'PASS',
       detail: digestFailed
-        ? 'digest mismatch: got ' + (bundle.corruptedDigest || 'blake3:deadbeef')
+        ? 'digest mismatch: got ' + (bundle.corruptedDigest || 'sha384:deadbeef')
         : 'matches working-copy snapshot',
       refusal: digestFailed
         ? {
             source: 'offline_verifier',
-            code: 'BLAKE3_TREE_HASH_MISMATCH',
+            code: 'SHA384_TREE_HASH_MISMATCH',
             field: 'treeHash',
             expected: bundle.treeDigest,
-            actual: bundle.corruptedDigest || 'blake3:deadbeef'
+            actual: bundle.corruptedDigest || 'sha384:deadbeef'
           }
         : null
     });
@@ -1208,7 +1208,7 @@
         missingObjects: missingObjects,
         failingKey: firstRefusedCheck.key,
         evaluatedTreeHash: digestFailed
-          ? bundle.corruptedDigest || 'blake3:deadbeef'
+          ? bundle.corruptedDigest || 'sha384:deadbeef'
           : bundle.treeDigest
       };
     }
@@ -1291,6 +1291,11 @@
         key: 'treeHash',
         checkKey: 'treeHash',
         value: verification.evaluatedTreeHash || bundle.treeDigest
+      },
+      {
+        key: 'signatureAlgorithm',
+        checkKey: 'signature',
+        value: (bundle.showJson && bundle.showJson.signatureAlgorithm) || 'id-MLDSA87-ECDSA-P384-SHA512'
       },
       {
         key: 'parentObject',
@@ -1592,7 +1597,7 @@
       cliOut =
         'ACCEPTED (exit 0) for ' +
         bundle.bundleId +
-        ' (Ed25519 + BLAKE3 + ACW ' +
+        ' (ML-DSA-87 + ECDSA P-384 + SHA-384 + ACW ' +
         bundle.warrantScope +
         ').';
     } else if (verification.verdict === 'refused') {
@@ -3443,10 +3448,10 @@
           bundle.changeId +
           '): ' +
           bundle.verdict +
-          ' | Ed25519 ' +
-          bundle.ed25519Check +
-          ' | BLAKE3 ' +
-          bundle.blake3TreeMatch +
+          ' | ML-DSA-87 + ECDSA P-384 ' +
+          bundle.signatureCheck +
+          ' | SHA-384 ' +
+          bundle.sha384TreeMatch +
           ' | 0 network calls'
         : 'ACCEPTED (EXIT 0) | 0 network calls';
       appendCliLog(displayCmd, proofOut);

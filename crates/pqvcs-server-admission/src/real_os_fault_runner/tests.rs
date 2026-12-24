@@ -117,13 +117,6 @@ impl StorageFs for MemoryFs {
     }
 }
 
-fn typed_id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; HashAlg::Sha384.width()],
-    }
-}
-
 fn head(index: u64, fill: u8) -> HeadPosition {
     HeadPosition {
         index,
@@ -152,7 +145,7 @@ fn metadata() -> crate::real_process_recorder::RealProcessRunMetadata {
         client_version: b"client-test".to_vec(),
         recorder_version: b"recorder-test".to_vec(),
         platform: b"test-platform".to_vec(),
-        fixture_digest: typed_id(0x64),
+        fixture_digest: TypedId::sha384_filled(0x64),
         native_hash: NativeHash::Sha384,
     }
 }
@@ -168,7 +161,7 @@ fn domain() -> [u8; 16] {
 fn success(head_position: HeadPosition) -> ResponseObservation {
     let mut outcome = ResponseObservation::accepted(200);
     outcome.head = Some(head_position);
-    outcome.receipt = Some(typed_id(0x75));
+    outcome.receipt = Some(TypedId::sha384_filled(0x75));
     outcome
 }
 
