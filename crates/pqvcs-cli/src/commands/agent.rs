@@ -36,6 +36,7 @@ mod close;
 mod metadata;
 mod policy;
 mod scope;
+mod workspace_marker;
 use close::agent_close;
 pub(crate) use close::{close_dead_runs, AgentCloseArgs};
 use metadata::{
@@ -49,6 +50,10 @@ use scope::{
     enforce_view_diff_scope, write_scope_lines,
 };
 pub(crate) use scope::{enforce_agent_scope, uncovered_paths};
+pub(crate) use workspace_marker::read_run_workspace_marker;
+use workspace_marker::{
+    flush_dir_for_file, run_belongs_to_current_workspace, write_run_workspace_marker,
+};
 
 use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::save::paths_for_repo;
@@ -60,7 +65,7 @@ use crate::json::{self, Json};
 use crate::keys::{device_signer, publish_delegation, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::prefs::LayeredPreferences;
-use crate::repo::{flush_dir, LockMode, Repo};
+use crate::repo::{LockMode, Repo};
 use crate::wc;
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
@@ -556,68 +561,6 @@ fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
             Err(CliError::io(path.as_path(), source))
         }
     }
-}
-
-/// Flushes the parent directory of a file just created in it.
-fn flush_dir_for_file(path: &Path) -> io::Result<()> {
-    match path.parent() {
-        Some(dir) => flush_dir_io(dir),
-        None => Ok(()),
-    }
-}
-
-/// Records the owning workspace identifier (`primary` or the 32-hex-character
-/// linked workspace ID) under `.ord/runs/<Run_ID hex>/workspace` so dead-run
-/// recovery and `ord workspace doctor` attribute each run to its workspace.
-fn write_run_workspace_marker(repo: &Repo, run: &[u8; 16]) -> Result<(), CliError> {
-    let path = repo
-        .dir()
-        .join("runs")
-        .join(hex::encode(run))
-        .join("workspace");
-    let value = match repo.workspace() {
-        Some(ws) => ws.id.to_hex(),
-        None => "primary".to_owned(),
-    };
-    pqvcs_cli_core::workspace::durability::write_atomic_b1_b3(&path, value.as_bytes())
-}
-
-/// Reads the owning workspace identifier from `.ord/runs/<Run_ID hex>/workspace`.
-/// Returns `None` when absent or unreadable (legacy runs default to primary).
-pub(crate) fn read_run_workspace_marker(repo: &Repo, run: &[u8; 16]) -> Option<String> {
-    let path = repo
-        .dir()
-        .join("runs")
-        .join(hex::encode(run))
-        .join("workspace");
-    let raw = fs::read(&path).ok()?;
-    if raw.len() > 128 {
-        return None;
-    }
-    let text = std::str::from_utf8(&raw).ok()?.trim();
-    if text.is_empty() {
-        return None;
-    }
-    Some(text.to_owned())
-}
-
-/// Returns `true` when `run` belongs to the workspace currently opened by `repo`.
-pub(super) fn run_belongs_to_current_workspace(repo: &Repo, run: &[u8; 16]) -> bool {
-    let marker = read_run_workspace_marker(repo, run);
-    match (repo.workspace(), marker.as_deref()) {
-        (Some(ws), Some(id)) => id == ws.id.to_hex(),
-        (Some(_), None) => false,
-        (None, None | Some("primary")) => true,
-        (None, Some(_)) => false,
-    }
-}
-
-/// `flush_dir` as an `io::Result`, for use inside standard I/O operations.
-fn flush_dir_io(dir: &Path) -> io::Result<()> {
-    flush_dir(dir).map_err(|e| match e {
-        CliError::Io { source, .. } => source,
-        other => io::Error::other(other.to_string()),
-    })
 }
 
 /// Spawns the child with the run's two environment variables. `secret`, its

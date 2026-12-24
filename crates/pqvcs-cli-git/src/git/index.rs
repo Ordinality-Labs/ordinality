@@ -980,22 +980,7 @@ fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<(), CliError>
     flush_dir(parent)
 }
 
-fn nul_join(paths: &[Vec<u8>]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for path in paths {
-        out.extend_from_slice(path);
-        out.push(0);
-    }
-    out
-}
-
-fn trim_newline(output: &[u8]) -> &[u8] {
-    let end = output
-        .iter()
-        .position(|b| *b == b'\n' || *b == 0)
-        .unwrap_or(output.len());
-    output.get(..end).unwrap_or(output)
-}
+use refresh::{nul_join, trim_newline};
 
 mod refresh;
 

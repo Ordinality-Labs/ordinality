@@ -313,9 +313,9 @@ pub fn path(repo: &Repo) -> PathBuf {
     repo.wc_state_dir().join(FILE_NAME)
 }
 
-/// The path of `.ord/wc-state.journal`.
+/// The path of this workspace's `wc-state.journal` file.
 pub fn journal_path(repo: &Repo) -> PathBuf {
-    repo.dir().join(JOURNAL_FILE_NAME)
+    repo.wc_state_dir().join(JOURNAL_FILE_NAME)
 }
 
 /// The journal path corresponding to an explicit base `wc-state` file path.
@@ -471,7 +471,7 @@ impl WcState {
         repo: &Repo,
         delta: Option<&WcStateDelta>,
     ) -> Result<(), CliError> {
-        self.save_with_delta_to(repo.dir(), delta)
+        self.save_with_delta_to(repo.wc_state_dir(), delta)
     }
 
     /// [`save_with_delta`](Self::save_with_delta) into the directory `dir`.

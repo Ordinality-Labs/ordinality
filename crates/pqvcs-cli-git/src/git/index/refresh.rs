@@ -499,5 +499,22 @@ fn relative_index_path(bytes: &[u8]) -> Option<PathBuf> {
     Some(path.to_path_buf())
 }
 
+pub(super) fn nul_join(paths: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for path in paths {
+        out.extend_from_slice(path);
+        out.push(0);
+    }
+    out
+}
+
+pub(super) fn trim_newline(output: &[u8]) -> &[u8] {
+    let end = output
+        .iter()
+        .position(|b| *b == b'\n' || *b == 0)
+        .unwrap_or(output.len());
+    output.get(..end).unwrap_or(output)
+}
+
 #[cfg(test)]
 mod tests;
