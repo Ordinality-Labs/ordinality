@@ -51,7 +51,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::crypto::sign::{verify_signatures_parallel, ParsedVerifyKey, SigTask};
+use crate::crypto::sign::{
+    verify_entries_parallel, verify_signatures_parallel, EntryVerifyError, EntryVerifyTask,
+    ParsedVerifyKey, SigTask,
+};
 use crate::crypto::{KeyId, Profile, PublicKey};
 use crate::encoding::Canonical;
 use crate::error::{DecodeError, DelegationError, KernelError, SigError};
@@ -69,9 +72,35 @@ use crate::record::{
     previous_operation_hash, DelegationRecord, LocalOperationRecord, SignedHeader, SignedRecord,
 };
 
-/// Maximum number of entries queued per parallel signature verification batch,
-/// keeping memory bounded for streaming iterators.
-const VERIFY_BATCH_SIZE: usize = 128;
+/// Minimum entries queued per parallel verification batch (used on single-core hosts).
+const MIN_VERIFY_BATCH_SIZE: usize = 128;
+/// Target entries per worker thread in a parallel verification batch.
+const VERIFY_BATCH_PER_WORKER: usize = 256;
+/// Maximum number of entries queued per parallel verification batch, keeping
+/// memory bounded for streaming iterators while allowing 1,000-entry logs to
+/// run in a single parallel batch on 4+ core hosts.
+const MAX_VERIFY_BATCH_SIZE: usize = 1024;
+
+fn verify_batch_size() -> usize {
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1);
+    if workers <= 1 {
+        MIN_VERIFY_BATCH_SIZE
+    } else {
+        workers
+            .saturating_mul(VERIFY_BATCH_PER_WORKER)
+            .clamp(MIN_VERIFY_BATCH_SIZE, MAX_VERIFY_BATCH_SIZE)
+    }
+}
+
+fn phase2_verify_failure(err: EntryVerifyError) -> VerifyFailure {
+    match err {
+        EntryVerifyError::EntryId => VerifyFailure::EntryId,
+        EntryVerifyError::SigHash => VerifyFailure::SigHash,
+        EntryVerifyError::Signature(sig_err) => VerifyFailure::Rejected(sig_err.into()),
+    }
+}
 
 /// Why a log entry failed a full-log check (Requirement 9.10).
 #[derive(thiserror::Error, Debug)]
@@ -192,16 +221,13 @@ impl Chain {
         }
     }
 
-    /// Checks 1 to 7 for an entry at tentative position `index` with
-    /// `prev_entry_hash` and optional uncommitted intra-batch `extra_entry_ids`.
-    fn check_at(
-        &self,
+    /// Checks 1 to 3 (envelope decode, index, previous entry hash) at tentative
+    /// position `index`.
+    fn check_envelope_header(
         stored: &StoredEntry,
-        identity_log: bool,
         index: u64,
         prev_entry_hash: &[u8],
-        extra_entry_ids: Option<&HashMap<Vec<u8>, u64>>,
-    ) -> Result<(ServerEnvelope, Vec<u8>), VerifyFailure> {
+    ) -> Result<ServerEnvelope, VerifyFailure> {
         let env = ServerEnvelope::decode(&stored.envelope).map_err(VerifyFailure::Envelope)?;
         if env.index != index {
             return Err(VerifyFailure::Index { found: env.index });
@@ -209,13 +235,36 @@ impl Chain {
         if env.prev_entry_hash != prev_entry_hash {
             return Err(VerifyFailure::PrevEntryHash);
         }
-        let entry_id = self.alg.digest(&stored.payload);
-        if env.entry_id != entry_id {
+        Ok(env)
+    }
+
+    /// Checks 4 and 5 (`Entry_ID` and signature hash digests). Run in Phase 2
+    /// on the happy path and inline on the Phase 1 error path for Checks 6, 7,
+    /// and Phase 1 of Check 8 to preserve exact error precedence.
+    fn check_digests(
+        &self,
+        env: &ServerEnvelope,
+        stored: &StoredEntry,
+    ) -> Result<(), VerifyFailure> {
+        if env.entry_id != self.alg.digest(&stored.payload) {
             return Err(VerifyFailure::EntryId);
         }
         if env.sig_hash != self.alg.digest(stored.signature.bytes()) {
             return Err(VerifyFailure::SigHash);
         }
+        Ok(())
+    }
+
+    /// Checks 6 and 7 (merge record, identity position, duplicate `Entry_ID`)
+    /// at tentative position `index`, tentatively trusting `env.entry_id` until
+    /// Phase 2 verifies it.
+    fn check_envelope_constraints(
+        &self,
+        env: &ServerEnvelope,
+        identity_log: bool,
+        index: u64,
+        extra_entry_ids: Option<&HashMap<Vec<u8>, u64>>,
+    ) -> Result<(), VerifyFailure> {
         if env.merge_record.is_some() {
             return Err(VerifyFailure::MergeRecord);
         }
@@ -226,18 +275,19 @@ impl Chain {
         }
         if let Some(&first) = self
             .entry_ids
-            .get(&entry_id)
-            .or_else(|| extra_entry_ids.and_then(|m| m.get(&entry_id)))
+            .get(&env.entry_id)
+            .or_else(|| extra_entry_ids.and_then(|m| m.get(&env.entry_id)))
         {
             return Err(VerifyFailure::DuplicateEntry { first });
         }
-        Ok((env, entry_id))
+        Ok(())
     }
 
-    /// Records a passing entry.
-    fn accept(&mut self, entry_id: Vec<u8>, envelope: &[u8]) {
+    /// Records a passing entry, reusing the `envelope_hash` already computed in
+    /// Phase 1 instead of hashing `envelope` a second time.
+    fn accept(&mut self, entry_id: Vec<u8>, envelope: &[u8], envelope_hash: Vec<u8>) {
         self.merkle.push(envelope);
-        self.prev_entry_hash = self.alg.digest(envelope);
+        self.prev_entry_hash = envelope_hash;
         self.entry_ids.insert(entry_id, self.passed);
         // A log can't hold 2^64 entries; saturating keeps this panic-free.
         self.passed = self.passed.saturating_add(1);
@@ -331,12 +381,14 @@ struct VerifiedDelegation {
     agent_key: Arc<ParsedVerifyKey>,
 }
 
-/// A repository-log entry prepared in Phase 1 and awaiting Phase 2 signature
-/// verification and Phase 3 ordered commitment.
+/// A repository-log entry prepared in Phase 1 and awaiting Phase 2 digest and
+/// signature verification and Phase 3 ordered commitment.
 struct PendingRepoEntry {
     index: u64,
     stored: StoredEntry,
     entry_id: Vec<u8>,
+    sig_hash: Vec<u8>,
+    envelope_hash: Vec<u8>,
     verify_key: Arc<ParsedVerifyKey>,
     post_sig_error: Option<KernelError>,
     own_flag: Option<FlagReason>,
@@ -391,12 +443,14 @@ impl ParsedIdentityKeyCache {
     }
 }
 
-/// An identity-log entry prepared in Phase 1 and awaiting Phase 2 signature
-/// verification and Phase 3 ordered commitment.
+/// An identity-log entry prepared in Phase 1 and awaiting Phase 2 digest and
+/// signature verification and Phase 3 ordered commitment.
 struct PendingIdentityEntry {
     index: u64,
     stored: StoredEntry,
     entry_id: Vec<u8>,
+    sig_hash: Vec<u8>,
+    envelope_hash: Vec<u8>,
     verify_key: Arc<ParsedVerifyKey>,
     signer: KeyId,
     server_time: u64,
@@ -465,7 +519,12 @@ impl Verifier {
         let mut flagged_delegations: HashMap<Vec<u8>, u64> = HashMap::new();
         let mut flagged = Vec::new();
         let mut iter = entries.into_iter();
-        let mut batch: Vec<PendingRepoEntry> = Vec::with_capacity(VERIFY_BATCH_SIZE);
+        let batch_limit = verify_batch_size();
+        let initial_cap = iter
+            .size_hint()
+            .1
+            .map_or(MIN_VERIFY_BATCH_SIZE, |upper| upper.min(batch_limit));
+        let mut batch: Vec<PendingRepoEntry> = Vec::with_capacity(initial_cap);
         let mut batch_entry_ids: HashMap<Vec<u8>, u64> = HashMap::new();
         let mut batch_delegations: HashMap<Vec<u8>, VerifiedDelegation> = HashMap::new();
         let mut batch_flagged_delegations: HashMap<Vec<u8>, u64> = HashMap::new();
@@ -477,27 +536,33 @@ impl Verifier {
             batch_flagged_delegations.clear();
 
             let mut next_index = chain.passed;
-            let mut prev_entry_hash = chain.prev_entry_hash.clone();
             let mut phase1_failure: Option<(u64, VerifyFailure)> = None;
             let mut exhausted = false;
 
-            // Phase 1 (caller thread, sequential): chain checks, single-pass
-            // decode, key resolution, header validation, and delegation lookup.
-            while batch.len() < VERIFY_BATCH_SIZE {
+            // Phase 1 (caller thread, sequential): envelope header checks,
+            // tentative duplicate/delegation checks, single-pass decode, key
+            // resolution, and header validation. Entry_ID and sig_hash digests
+            // are deferred to Phase 2 on the happy path and checked inline on
+            // any Check 6/7/8 Phase 1 failure to preserve exact precedence.
+            while batch.len() < batch_limit {
                 let Some(stored) = iter.next() else {
                     exhausted = true;
                     break;
                 };
                 let index = next_index;
+                let prev_entry_hash = batch.last().map_or(chain.prev_entry_hash.as_slice(), |e| {
+                    e.envelope_hash.as_slice()
+                });
+                let env = match Chain::check_envelope_header(&stored, index, prev_entry_hash) {
+                    Ok(env) => env,
+                    Err(failure) => {
+                        phase1_failure = Some((index, failure));
+                        break;
+                    }
+                };
                 let prepared = chain
-                    .check_at(
-                        &stored,
-                        false,
-                        index,
-                        &prev_entry_hash,
-                        Some(&batch_entry_ids),
-                    )
-                    .and_then(|(env, entry_id)| {
+                    .check_envelope_constraints(&env, false, index, Some(&batch_entry_ids))
+                    .and_then(|()| {
                         let decoded = decode_repo_entry(self.profile, &stored.payload)?;
                         match decoded {
                             DecodedRepoEntry::Action { header, record } => match &record.delegation
@@ -522,7 +587,7 @@ impl Verifier {
                                         env.server_time,
                                         env.identity_position,
                                     );
-                                    Ok((entry_id, actor_key, post_sig_error, own_flag, None, None))
+                                    Ok((actor_key, post_sig_error, own_flag, None, None))
                                 }
                                 Some(delegation_id) => {
                                     let del = delegations
@@ -566,7 +631,6 @@ impl Verifier {
                                         .or_else(|| batch_flagged_delegations.get(delegation_id))
                                         .copied();
                                     Ok((
-                                        entry_id,
                                         Arc::clone(&del.agent_key),
                                         post_sig_error,
                                         own_flag,
@@ -614,7 +678,6 @@ impl Verifier {
                                     agent_key,
                                 };
                                 Ok((
-                                    entry_id,
                                     delegator_key,
                                     post_sig_error,
                                     own_flag,
@@ -627,7 +690,6 @@ impl Verifier {
 
                 match prepared {
                     Ok((
-                        entry_id,
                         verify_key,
                         post_sig_error,
                         own_flag,
@@ -635,7 +697,9 @@ impl Verifier {
                         verified_delegation,
                     )) => {
                         let stop_batch = post_sig_error.is_some();
-                        prev_entry_hash = self.alg.digest(&stored.envelope);
+                        let envelope_hash = self.alg.digest(&stored.envelope);
+                        let entry_id = env.entry_id;
+                        let sig_hash = env.sig_hash;
                         batch_entry_ids.insert(entry_id.clone(), index);
                         if let Some(ref del) = verified_delegation {
                             if own_flag.is_some() {
@@ -648,6 +712,8 @@ impl Verifier {
                             index,
                             stored,
                             entry_id,
+                            sig_hash,
+                            envelope_hash,
                             verify_key,
                             post_sig_error,
                             own_flag,
@@ -659,29 +725,37 @@ impl Verifier {
                         }
                     }
                     Err(failure) => {
+                        let failure = match chain.check_digests(&env, &stored) {
+                            Ok(()) => failure,
+                            Err(digest_failure) => digest_failure,
+                        };
                         phase1_failure = Some((index, failure));
                         break;
                     }
                 }
             }
 
-            // Phase 2 (parallel): verify all queued signatures across available cores.
-            let sig_tasks: Vec<SigTask<'_>> = batch
+            // Phase 2 (parallel): verify Entry_ID digest, sig_hash digest, and
+            // signature in order across available cores via work-stealing.
+            let entry_tasks: Vec<EntryVerifyTask<'_>> = batch
                 .iter()
-                .map(|item| SigTask {
+                .map(|item| EntryVerifyTask {
                     key: &item.verify_key,
                     payload: &item.stored.payload,
                     signature: &item.stored.signature,
+                    expected_entry_id: &item.entry_id,
+                    expected_sig_hash: &item.sig_hash,
                 })
                 .collect();
-            let sig_results = verify_signatures_parallel(&sig_tasks);
+            let entry_results = verify_entries_parallel(self.alg, &entry_tasks);
 
-            // Phase 3 (caller thread, exact index order): report signature errors
-            // before post-signature authorization errors, commit passing entries.
-            for (item, sig_res) in batch.drain(..).zip(sig_results) {
-                if let Err(sig_err) = sig_res {
+            // Phase 3 (caller thread, exact index order): report digest and
+            // signature errors before post-signature authorization errors,
+            // commit passing entries using the cached envelope hash.
+            for (item, entry_res) in batch.drain(..).zip(entry_results) {
+                if let Err(entry_err) = entry_res {
                     return chain.report(
-                        Some((item.index, VerifyFailure::Rejected(sig_err.into()))),
+                        Some((item.index, phase2_verify_failure(entry_err))),
                         flagged,
                         None,
                     );
@@ -703,12 +777,18 @@ impl Verifier {
                         FlagReason::UnderFlaggedDelegation { delegation_index },
                     ));
                 }
-                chain.accept(item.entry_id.clone(), &item.stored.envelope);
                 if let Some(del) = item.verified_delegation {
+                    chain.accept(
+                        item.entry_id.clone(),
+                        &item.stored.envelope,
+                        item.envelope_hash,
+                    );
                     if own_flagged {
                         flagged_delegations.insert(item.entry_id.clone(), item.index);
                     }
                     delegations.insert(item.entry_id, del);
+                } else {
+                    chain.accept(item.entry_id, &item.stored.envelope, item.envelope_hash);
                 }
             }
 
@@ -749,7 +829,12 @@ impl Verifier {
         let mut signed = Vec::new();
         let mut failure = None;
         let mut iter = entries.into_iter();
-        let mut batch: Vec<PendingIdentityEntry> = Vec::with_capacity(VERIFY_BATCH_SIZE);
+        let batch_limit = verify_batch_size();
+        let initial_cap = iter
+            .size_hint()
+            .1
+            .map_or(MIN_VERIFY_BATCH_SIZE, |upper| upper.min(batch_limit));
+        let mut batch: Vec<PendingIdentityEntry> = Vec::with_capacity(initial_cap);
         let mut batch_entry_ids: HashMap<Vec<u8>, u64> = HashMap::new();
 
         loop {
@@ -757,28 +842,34 @@ impl Verifier {
             batch_entry_ids.clear();
 
             let mut next_index = chain.passed;
-            let mut prev_entry_hash = chain.prev_entry_hash.clone();
             let mut phase1_failure: Option<(u64, VerifyFailure)> = None;
             let mut exhausted = false;
 
-            // Phase 1 (caller thread, sequential): chain checks, single-pass
-            // decode, cached key resolution, header binding, post-signature
+            // Phase 1 (caller thread, sequential): envelope header checks,
+            // tentative duplicate/identity-position checks, single-pass decode,
+            // cached key resolution, header binding, post-signature
             // authorization, and tentative state update with O(1) undo.
-            while batch.len() < VERIFY_BATCH_SIZE {
+            // Entry_ID and sig_hash digests are deferred to Phase 2 on the happy
+            // path and checked inline on any Check 6/7/8 Phase 1 failure.
+            while batch.len() < batch_limit {
                 let Some(stored) = iter.next() else {
                     exhausted = true;
                     break;
                 };
                 let index = next_index;
+                let prev_entry_hash = batch.last().map_or(chain.prev_entry_hash.as_slice(), |e| {
+                    e.envelope_hash.as_slice()
+                });
+                let env = match Chain::check_envelope_header(&stored, index, prev_entry_hash) {
+                    Ok(env) => env,
+                    Err(f) => {
+                        phase1_failure = Some((index, f));
+                        break;
+                    }
+                };
                 let prepared = chain
-                    .check_at(
-                        &stored,
-                        true,
-                        index,
-                        &prev_entry_hash,
-                        Some(&batch_entry_ids),
-                    )
-                    .and_then(|(env, entry_id)| {
+                    .check_envelope_constraints(&env, true, index, Some(&batch_entry_ids))
+                    .and_then(|()| {
                         let decoded = decode_identity_entry(self.profile, &stored.payload)?;
                         match decoded {
                             DecodedIdentityEntry::Identity { header, record } => {
@@ -790,14 +881,14 @@ impl Verifier {
                                 check_header_binding(&header, &verify_key, &stored.signature)?;
                                 let signer = verify_key.key_id();
                                 let post_sig_error = state
-                                    .authorize_identity(index, &entry_id, &record, &signer)
+                                    .authorize_identity(index, &env.entry_id, &record, &signer)
                                     .err();
                                 let change = if post_sig_error.is_none() {
                                     Some(IdentityChangeToApply::Record(record))
                                 } else {
                                     None
                                 };
-                                Ok((env, entry_id, verify_key, signer, post_sig_error, change))
+                                Ok((verify_key, signer, post_sig_error, change))
                             }
                             DecodedIdentityEntry::Approval { header, record } => {
                                 let verify_key = key_cache.resolve(&state, &header, None)?;
@@ -813,22 +904,26 @@ impl Verifier {
                                 } else {
                                     None
                                 };
-                                Ok((env, entry_id, verify_key, approver, post_sig_error, change))
+                                Ok((verify_key, approver, post_sig_error, change))
                             }
                         }
                     });
 
                 match prepared {
-                    Ok((env, entry_id, verify_key, signer, post_sig_error, change)) => {
+                    Ok((verify_key, signer, post_sig_error, change)) => {
                         let stop_batch = post_sig_error.is_some();
                         let undo = change.map(|c| state.apply_tentative(index, c));
-                        prev_entry_hash = self.alg.digest(&stored.envelope);
+                        let envelope_hash = self.alg.digest(&stored.envelope);
+                        let entry_id = env.entry_id;
+                        let sig_hash = env.sig_hash;
                         batch_entry_ids.insert(entry_id.clone(), index);
                         next_index = next_index.saturating_add(1);
                         batch.push(PendingIdentityEntry {
                             index,
                             stored,
                             entry_id,
+                            sig_hash,
+                            envelope_hash,
                             verify_key,
                             signer,
                             server_time: env.server_time,
@@ -841,32 +936,40 @@ impl Verifier {
                         }
                     }
                     Err(f) => {
+                        let f = match chain.check_digests(&env, &stored) {
+                            Ok(()) => f,
+                            Err(digest_failure) => digest_failure,
+                        };
                         phase1_failure = Some((index, f));
                         break;
                     }
                 }
             }
 
-            // Phase 2 (parallel): verify all queued signatures across available cores.
-            let sig_tasks: Vec<SigTask<'_>> = batch
+            // Phase 2 (parallel): verify Entry_ID digest, sig_hash digest, and
+            // signature in order across available cores via work-stealing.
+            let entry_tasks: Vec<EntryVerifyTask<'_>> = batch
                 .iter()
-                .map(|item| SigTask {
+                .map(|item| EntryVerifyTask {
                     key: &item.verify_key,
                     payload: &item.stored.payload,
                     signature: &item.stored.signature,
+                    expected_entry_id: &item.entry_id,
+                    expected_sig_hash: &item.sig_hash,
                 })
                 .collect();
-            let sig_results = verify_signatures_parallel(&sig_tasks);
+            let entry_results = verify_entries_parallel(self.alg, &entry_tasks);
 
             // Phase 3 (caller thread, exact index order): roll back speculative
-            // state on signature failure, report signature errors before
-            // post-signature authorization errors, commit passing entries.
+            // state on any Phase 2 digest or signature failure, report digest
+            // and signature errors before post-signature authorization errors,
+            // and commit passing entries using the cached envelope hash.
             let mut pending = batch.drain(..);
-            for sig_res in sig_results {
+            for entry_res in entry_results {
                 let Some(item) = pending.next() else {
                     break;
                 };
-                if let Err(sig_err) = sig_res {
+                if let Err(entry_err) = entry_res {
                     while let Some(later) = pending.next_back() {
                         if let Some(undo) = later.undo {
                             state.rollback(undo);
@@ -875,7 +978,7 @@ impl Verifier {
                     if let Some(undo) = item.undo {
                         state.rollback(undo);
                     }
-                    failure = Some((item.index, VerifyFailure::Rejected(sig_err.into())));
+                    failure = Some((item.index, phase2_verify_failure(entry_err)));
                     break;
                 }
                 if let Some(post_err) = item.post_sig_error {
@@ -888,7 +991,7 @@ impl Verifier {
                     item.server_time,
                     item.identity_position,
                 ));
-                chain.accept(item.entry_id, &item.stored.envelope);
+                chain.accept(item.entry_id, &item.stored.envelope, item.envelope_hash);
             }
             drop(pending);
 
@@ -936,7 +1039,8 @@ impl Verifier {
         let mut previous: Option<&SignedRecord<LocalOperationRecord>> = None;
         let mut position: u64 = 0;
 
-        for chunk in ops.chunks(VERIFY_BATCH_SIZE) {
+        let batch_size = verify_batch_size();
+        for chunk in ops.chunks(batch_size) {
             let mut tasks: Vec<SigTask<'_>> = Vec::with_capacity(chunk.len());
             let mut phase1_err: Option<KernelError> = None;
 

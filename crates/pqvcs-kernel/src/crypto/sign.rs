@@ -24,6 +24,8 @@
 //! "Signature-bytes rule"): the RFC 10073 vectors themselves are high-S.
 
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 use aws_lc_rs::digest;
 use aws_lc_rs::rand::SystemRandom;
@@ -37,6 +39,7 @@ use super::keys::{KeyId, KeyPair, PublicKey, SigAlgorithm};
 #[cfg(feature = "mldsa-context")]
 use super::mldsa_ctx::{MlDsa87PublicKey, MlDsa87VerifyCtx};
 use crate::error::{KernelError, SigError};
+use crate::hash::HashAlgorithm;
 
 /// RFC 10073 section 3.2 prefix.
 pub const COMPOSITE_PREFIX: &[u8; 32] = b"CompositeAlgorithmSignatures2025";
@@ -368,56 +371,116 @@ pub(crate) struct SigTask<'a> {
     pub(crate) signature: &'a Signature,
 }
 
-fn verify_chunk(tasks: &[SigTask<'_>], out: &mut [Result<(), SigError>]) {
-    let mut scratch = match VerifyScratch::new() {
-        Ok(s) => s,
-        Err(e) => {
-            for slot in out {
-                *slot = Err(e.clone());
-            }
-            return;
-        }
-    };
-    for (task, slot) in tasks.iter().zip(out.iter_mut()) {
-        *slot = task
-            .key
-            .verify_signature(&mut scratch, task.payload, task.signature);
-    }
+/// One queued log-entry verification task for Phase 2 parallel execution:
+/// `Entry_ID` digest, signature hash digest, and signature verification.
+#[derive(Clone, Copy)]
+pub(crate) struct EntryVerifyTask<'a> {
+    pub(crate) key: &'a ParsedVerifyKey,
+    pub(crate) payload: &'a [u8],
+    pub(crate) signature: &'a Signature,
+    pub(crate) expected_entry_id: &'a [u8],
+    pub(crate) expected_sig_hash: &'a [u8],
 }
 
-/// Verifies `tasks` in parallel using `std::thread::scope` when beneficial,
-/// falling back to inline execution for small batches or single-core hosts.
-pub(crate) fn verify_signatures_parallel(tasks: &[SigTask<'_>]) -> Vec<Result<(), SigError>> {
-    if tasks.is_empty() {
-        return Vec::new();
-    }
-    let mut results = vec![Ok(()); tasks.len()];
-    let workers = if tasks.len() < PARALLEL_THRESHOLD {
+/// Phase 2 verification failure for a single log entry, ordered by check
+/// precedence: `EntryId` > `SigHash` > `Signature`.
+#[derive(Debug, Clone)]
+pub(crate) enum EntryVerifyError {
+    EntryId,
+    SigHash,
+    Signature(SigError),
+}
+
+fn digest_matches(alg: HashAlgorithm, data: &[u8], expected: &[u8]) -> bool {
+    let aws_alg = match alg {
+        HashAlgorithm::Sha384 => &digest::SHA384,
+        HashAlgorithm::Sha512 => &digest::SHA512,
+    };
+    digest::digest(aws_alg, data).as_ref() == expected
+}
+
+fn parallel_worker_count(task_count: usize) -> usize {
+    if task_count < PARALLEL_THRESHOLD {
         1
     } else {
         std::thread::available_parallelism()
             .map(std::num::NonZeroUsize::get)
             .unwrap_or(1)
-            .min(tasks.len())
-    };
-    if workers <= 1 {
-        verify_chunk(tasks, &mut results);
-        return results;
+            .min(task_count)
     }
-    let chunk_size = tasks.len().div_ceil(workers);
+}
+
+/// Runs `f` across `tasks` using dynamic `AtomicUsize` work-stealing over
+/// `std::thread::scope` workers, with one reusable [`VerifyScratch`] per worker.
+/// Falls back to inline execution for small batches or single-core hosts.
+fn verify_parallel_work_stealing<T, R, F>(tasks: &[T], f: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send + Sync,
+    F: Fn(&T, &mut Result<VerifyScratch, SigError>) -> R + Sync,
+{
+    if tasks.is_empty() {
+        return Vec::new();
+    }
+    let workers = parallel_worker_count(tasks.len());
+    if workers <= 1 {
+        let mut scratch = VerifyScratch::new();
+        return tasks.iter().map(|task| f(task, &mut scratch)).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let slots: Vec<OnceLock<R>> = (0..tasks.len()).map(|_| OnceLock::new()).collect();
+    let run_worker = || {
+        let mut scratch = VerifyScratch::new();
+        loop {
+            let idx = next.fetch_add(1, Ordering::Relaxed);
+            let (Some(task), Some(slot)) = (tasks.get(idx), slots.get(idx)) else {
+                break;
+            };
+            let _ = slot.set(f(task, &mut scratch));
+        }
+    };
     std::thread::scope(|scope| {
-        let mut in_chunks = tasks.chunks(chunk_size);
-        let mut out_chunks = results.chunks_mut(chunk_size);
-        let last_in = in_chunks.next_back();
-        let last_out = out_chunks.next_back();
-        for (in_chunk, out_chunk) in in_chunks.zip(out_chunks) {
-            scope.spawn(move || verify_chunk(in_chunk, out_chunk));
+        for _ in 1..workers {
+            scope.spawn(run_worker);
         }
-        if let (Some(in_chunk), Some(out_chunk)) = (last_in, last_out) {
-            verify_chunk(in_chunk, out_chunk);
-        }
+        run_worker();
     });
-    results
+    slots.into_iter().filter_map(OnceLock::into_inner).collect()
+}
+
+/// Verifies `tasks` in parallel using `std::thread::scope` work-stealing when
+/// beneficial, falling back to inline execution for small batches or single-core hosts.
+pub(crate) fn verify_signatures_parallel(tasks: &[SigTask<'_>]) -> Vec<Result<(), SigError>> {
+    verify_parallel_work_stealing(tasks, |task, scratch_res| match scratch_res {
+        Ok(scratch) => task
+            .key
+            .verify_signature(scratch, task.payload, task.signature),
+        Err(err) => Err(err.clone()),
+    })
+}
+
+/// Verifies `Entry_ID` digest, signature hash digest, and signature in that
+/// exact order for each entry in `tasks`, short-circuiting before signature
+/// verification when a digest fails.
+pub(crate) fn verify_entries_parallel(
+    alg: HashAlgorithm,
+    tasks: &[EntryVerifyTask<'_>],
+) -> Vec<Result<(), EntryVerifyError>> {
+    verify_parallel_work_stealing(tasks, |task, scratch_res| {
+        if !digest_matches(alg, task.payload, task.expected_entry_id) {
+            return Err(EntryVerifyError::EntryId);
+        }
+        if !digest_matches(alg, task.signature.bytes(), task.expected_sig_hash) {
+            return Err(EntryVerifyError::SigHash);
+        }
+        match scratch_res {
+            Ok(scratch) => task
+                .key
+                .verify_signature(scratch, task.payload, task.signature)
+                .map_err(EntryVerifyError::Signature),
+            Err(err) => Err(EntryVerifyError::Signature(err.clone())),
+        }
+    })
 }
 
 #[cfg(test)]
