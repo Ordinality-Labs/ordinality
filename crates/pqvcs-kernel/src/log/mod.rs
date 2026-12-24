@@ -25,7 +25,9 @@ mod memory;
 mod oplog;
 
 pub use action_log::{ActionLog, ConcurrentActionLog, KeyResolver, LogConfig, LogKind};
-pub use checkpoint::{verify_checkpoint, Checkpoint};
+pub use checkpoint::{
+    verify_checkpoint, Checkpoint, CheckpointVerifier, VerifiedLogKeyCertificate,
+};
 pub use envelope::ServerEnvelope;
 pub use file::FileLogStorage;
 pub(crate) use frames::combine_prefix_crc;

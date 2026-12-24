@@ -14,12 +14,14 @@ use std::sync::Arc;
 
 use crate::test_root::TestRootSigner;
 use pqvcs_kernel::clock::FixedClock;
+use pqvcs_kernel::crypto::sign::VerifyScratch;
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, PublicKey, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::identity::KeyState;
 use pqvcs_kernel::log::{
-    verify_checkpoint, ActionLog, KeyResolver, LogConfig, LogKind, MemoryLogStorage,
+    verify_checkpoint, ActionLog, CheckpointVerifier, KeyResolver, LogConfig, LogKind,
+    MemoryLogStorage, VerifiedLogKeyCertificate,
 };
 use pqvcs_kernel::record::{ActionRecord, ActionScope, ActionType, SignedRecord};
 use pqvcs_kernel::root::{
@@ -258,6 +260,37 @@ proptest! {
                 "issuer {:?}, names log key {}, in window {}, tamper {:?}: {:?}",
                 issuer, names_the_log_key, time_in_window, tamper, result
             );
+
+            // Cached verification paths must return the exact same Ok/Err variant.
+            let verified_res = VerifiedLogKeyCertificate::verify(
+                &cert,
+                expected_root.public_key(),
+                Profile::Default,
+            );
+            let via_verified = verified_res
+                .as_ref()
+                .map_err(|e| format!("{e:?}"))
+                .and_then(|v| v.verify_checkpoint(&checkpoint).map_err(|e| format!("{e:?}")));
+            let via_scratch = verified_res
+                .as_ref()
+                .map_err(|e| format!("{e:?}"))
+                .and_then(|v| {
+                    let mut scratch = VerifyScratch::new().unwrap();
+                    v.verify_checkpoint_with_scratch(&mut scratch, &checkpoint)
+                        .map_err(|e| format!("{e:?}"))
+                });
+            let via_verifier = CheckpointVerifier::from_certificate(
+                &cert,
+                expected_root.public_key(),
+                Profile::Default,
+            )
+            .and_then(|mut v| v.verify(&checkpoint))
+            .map_err(|e| format!("{e:?}"));
+            let stateless_dbg = result.map_err(|e| format!("{e:?}"));
+
+            prop_assert_eq!(&via_verified, &stateless_dbg);
+            prop_assert_eq!(&via_scratch, &stateless_dbg);
+            prop_assert_eq!(&via_verifier, &stateless_dbg);
             Ok(())
         })?;
     }

@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use crate::test_root::TestRootSigner;
 use pqvcs_kernel::clock::FixedClock;
+use pqvcs_kernel::crypto::sign::VerifyScratch;
 use pqvcs_kernel::crypto::{
     verify_signature, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
 };
@@ -30,8 +31,8 @@ use pqvcs_kernel::encoding::{Canonical, Decoder, DomainTag};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::identity::{KeyStateModel, RecoveryPolicy};
 use pqvcs_kernel::log::{
-    verify_checkpoint, ActionLog, Checkpoint, LogConfig, LogKind, LogStorage, MemoryLogStorage,
-    ServerEnvelope, StoredEntry,
+    verify_checkpoint, ActionLog, Checkpoint, CheckpointVerifier, LogConfig, LogKind, LogStorage,
+    MemoryLogStorage, ServerEnvelope, StoredEntry, VerifiedLogKeyCertificate,
 };
 use pqvcs_kernel::merkle::{verify_consistency, verify_inclusion};
 use pqvcs_kernel::object::{Blob, Chunk, FileManifest};
@@ -589,11 +590,23 @@ fn verify_checkpoints(f: &Fixture, b: &[u8], sp: &Splice) {
             }
         }
     }
-    for cp in &checkpoints {
-        for cert in &certs {
-            for expected in &roots {
-                for profile in Profile::ALL {
+    let mut scratch = VerifyScratch::new().unwrap();
+    for cert in &certs {
+        for expected in &roots {
+            for profile in Profile::ALL {
+                let verified = VerifiedLogKeyCertificate::verify(cert, expected, profile);
+                let mut verifier = verified.as_ref().ok().and_then(|_| {
+                    CheckpointVerifier::from_certificate(cert, expected, profile).ok()
+                });
+                for cp in &checkpoints {
                     let _ = verify_checkpoint(cp, cert, expected, profile);
+                    if let Ok(v) = &verified {
+                        let _ = v.verify_checkpoint(cp);
+                        let _ = v.verify_checkpoint_with_scratch(&mut scratch, cp);
+                    }
+                    if let Some(cv) = verifier.as_mut() {
+                        let _ = cv.verify(cp);
+                    }
                 }
             }
         }
