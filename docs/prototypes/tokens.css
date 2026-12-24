@@ -36,7 +36,7 @@
   --accent-hover: #0039B5;
   --accent-tint: #EEF2FF;
   --accent-fixed: #DCE1FF;
-  --accent-border: #93B4FF;
+  --accent-border: #3B66E0;
 
   /* Semantic Status & Diff Tokens */
   --ok: #166534;
@@ -58,4 +58,19 @@
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --radius-sm: 2px;
   --radius-md: 4px;
+
+  /* Sticky Header Scroll-Padding (WCAG 2.2 SC 2.4.11 / Technique C43) */
+  --sticky-header-height: 65px;
+  --sticky-header-scroll-padding: 80px;
+}
+
+html.has-sticky-header {
+  scroll-padding-top: var(--sticky-header-scroll-padding);
+}
+
+@media (max-height: 400px) {
+  html.has-sticky-header .ord-header,
+  html.has-sticky-header header.sticky {
+    position: static;
+  }
 }
