@@ -309,6 +309,97 @@ def reset_linux_unshare_probe_cache() -> None:
     _LINUX_UNSHARE_PROBE_CACHE.clear()
 
 
+_LINUX_FALLBACK_TUNNEL_IFACES = frozenset(
+    {
+        "sit0",
+        "tunl0",
+        "ip6tnl0",
+        "gre0",
+        "gretap0",
+        "erspan0",
+        "ip6gre0",
+    }
+)
+_LINUX_FALLBACK_TUNNEL_TYPES = frozenset({"768", "769", "776", "778", "823"})
+
+
+def is_linux_network_isolated(
+    *,
+    sys_class_net: Path = Path("/sys/class/net"),
+    proc_net_route: Path = Path("/proc/net/route"),
+    proc_net_ipv6_route: Path | None = Path("/proc/net/ipv6_route"),
+) -> bool:
+    """Verify fail-closed that a Linux environment has only loopback interfaces and routes."""
+    try:
+        if not sys_class_net.is_dir():
+            return False
+        entries = list(sys_class_net.iterdir())
+        if not entries:
+            return False
+        loopback_names: set[str] = set()
+        for entry in entries:
+            iface_type = (entry / "type").read_text(encoding="utf-8").strip()
+            if entry.name == "lo":
+                if iface_type != "772":  # ARPHRD_LOOPBACK
+                    return False
+                loopback_names.add(entry.name)
+                continue
+            if (
+                entry.name in _LINUX_FALLBACK_TUNNEL_IFACES
+                and iface_type in _LINUX_FALLBACK_TUNNEL_TYPES
+            ):
+                flags = int((entry / "flags").read_text(encoding="utf-8").strip(), 0)
+                operstate = (entry / "operstate").read_text(encoding="utf-8").strip()
+                if (flags & 0x1) == 0 and operstate == "down":
+                    continue
+            return False
+        if not loopback_names:
+            return False
+    except (OSError, ValueError):
+        return False
+
+    try:
+        if not proc_net_route.is_file():
+            return False
+        route_lines = [
+            line.strip()
+            for line in proc_net_route.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+    except OSError:
+        return False
+    if not route_lines:
+        return False
+    header = route_lines[0].split()
+    if not header or header[0] != "Iface":
+        return False
+    for line in route_lines[1:]:
+        fields = line.split()
+        if not fields or fields[0] not in loopback_names:
+            return False
+
+    if proc_net_ipv6_route is not None:
+        try:
+            ipv6_exists = proc_net_ipv6_route.exists()
+        except OSError:
+            return False
+        if ipv6_exists:
+            try:
+                ipv6_lines = [
+                    line.strip()
+                    for line in proc_net_ipv6_route.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+            except OSError:
+                return False
+            for line in ipv6_lines:
+                fields = line.split()
+                if len(fields) < 10 or fields[-1] not in loopback_names:
+                    return False
+
+    return True
+
+
 def resolve_offline_command(
     command: list[str],
     *,
@@ -352,11 +443,13 @@ def resolve_offline_command(
             if cached_result is not None:
                 cached_prefix, label = cached_result
                 return [*cached_prefix, *command], label
+        if is_linux_network_isolated():
+            return list(command), "linux-container-network-none"
     fail(
         unavailable_code,
         "offline.runner",
         "no strong network-isolation runner is available",
-        "pass --offline-runner with a command prefix that executes the verifier with network access removed",
+        "run in a container with --network=none, or pass --offline-runner with a command prefix that executes the verifier with network access removed",
     )
     raise AssertionError("unreachable")
 
