@@ -1629,6 +1629,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
                 ["scripts/check.sh"],
                 [
                     "test_check_static_workers",
+                    "test_generate_firewall_graph",
                     "test_githooks",
                     "test_sparse_registry_config",
                 ],
@@ -1638,6 +1639,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
                 [
                     "test_check_ps1",
                     "test_check_static_workers",
+                    "test_generate_firewall_graph",
                     "test_sparse_registry_config",
                 ],
             ),
@@ -4895,6 +4897,10 @@ elif "files" in payload:
                     job_body,
                 )
                 self.assertNotIn("cargo nextest --version", job_body)
+
+    def test_secondary_jobs_restore_cargo_nextest_cache_before_probing(self) -> None:
+        import test_workflow_cache_keys  # noqa: E402
+        test_workflow_cache_keys.assert_secondary_jobs_restore_cargo_nextest_cache(self)
 
     def test_setup_rust_toolchain_action_unified_bash_contract(self) -> None:
         action_text = (ROOT / "actions" / "setup-rust-toolchain" / "action.yml").read_text(encoding="utf-8")
