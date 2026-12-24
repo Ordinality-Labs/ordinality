@@ -58,10 +58,10 @@ pub struct UndoArgs {
     #[arg(long, value_name = "N", requires = "revision", conflicts_with_all = ["op", "run"])]
     pub parent: Option<usize>,
     /// Apply an undo by agent run, revision, or selective undo without asking.
-    #[arg(long, requires = "confirmable_undo")]
+    #[arg(short = 'y', long, requires = "confirmable_undo")]
     pub yes: bool,
     /// Allow undo during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what undo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
@@ -299,7 +299,7 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let from = working_copy_tree(state.overlay, &from_view)?;
         let to = working_copy_tree(state.overlay, &to_view)?;
         let out = render_dry_run_preview(state.overlay, &header, &from, &to)?;
-        super::log::print(&out)
+        crate::term::print_human(&out, ctx.presentation())
     })
 }
 

@@ -1,6 +1,6 @@
 //! Client freshness clock fixtures.
 
-use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_foundation::storage::StoragePath;
 use pqvcs_server_foundation::time::TimeIntervalMs;
 use pqvcs_server_governance::client_freshness::{
@@ -41,24 +41,22 @@ pub fn ivl(lo: u64, hi: u64) -> TimeIntervalMs {
     TimeIntervalMs::new(lo, hi).expect("ordered fixture interval")
 }
 
-pub use super::fill_id as id;
-
 /// Builds a shape-valid exact head. Positions follow the publication tree's
 /// adjacent-pair invariant `dependent = anchor + 1` and `size = dependent + 1`.
 pub fn head(serial: u64, fill: u8) -> ObservedPublicationHead {
     let anchor_position = serial.saturating_mul(2);
     let dependent_position = anchor_position.saturating_add(1);
     ObservedPublicationHead {
-        head: id(fill),
+        head: TypedId::sha384_filled(fill),
         serial,
         publication_size: dependent_position.saturating_add(1),
         publication_root: [fill; 32],
         native_size: serial,
-        native_root: id(fill.wrapping_add(1)),
+        native_root: TypedId::sha384_filled(fill.wrapping_add(1)),
         anchor_position,
-        anchor_payload: id(fill.wrapping_add(2)),
+        anchor_payload: TypedId::sha384_filled(fill.wrapping_add(2)),
         dependent_position,
-        dependent_payload: id(fill.wrapping_add(3)),
+        dependent_payload: TypedId::sha384_filled(fill.wrapping_add(3)),
     }
 }
 
