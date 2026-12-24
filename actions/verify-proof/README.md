@@ -45,7 +45,7 @@ Pin this action—and every external action in your workflow—to a full 40-char
 | `witness-trust-anchors` | empty | Optional path to a pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`). |
 | `evaluation-time` | empty | Optional logical evaluation time in milliseconds for warrant predicates (`--evaluation-time`). |
 | `json` | `false` | `true` prints the raw `ord proof verify --json` output for each file to step logs; `false` prints a concise status line per file. |
-| `cache` | `true` | `true` caches the pinned Rust toolchain, Cargo registry, and `pqvcs-cli` (`ord`) release build outputs using SHA-pinned `actions/cache`. Set to `false` to disable caching and build from scratch on every run. |
+| `cache` | `true` | `true` caches the compiled `ord` release binary (and, if not already installed, the pinned Rust toolchain) using SHA-pinned `actions/cache`. Set to `false` to disable caching and build from scratch on every run. |
 
 ## Outputs
 
@@ -60,7 +60,7 @@ The action also writes a Markdown summary table with per-file verification statu
 ## What it does
 
 1. Validates all inputs (`files`, `repo`, `object-roots`, `witness-trust-anchors`, `evaluation-time`, `json`, `cache`) before building, failing immediately if any check fails.
-2. When `cache: "true"` (default), restores the pinned Rust toolchain and `pqvcs-cli` build cache keyed by `runner.os`, `runner.arch`, `rust-toolchain.toml`, `Cargo.lock`, and `crates/` source hashes. Because offline proof verification uses no signing secrets, caching is enabled by default so repeat runs skip cold Rust compilation on cache hit.
+2. When `cache: "true"` (default), restores the compiled `ord` release binary keyed by `runner.os`, `runner.arch`, `rust-toolchain.toml`, `Cargo.lock`, and the `pqvcs-cli` transitive workspace crate source hashes (and restores the pinned Rust toolchain only when the binary cache misses and the toolchain is not already installed). Because offline proof verification uses no signing secrets, caching is enabled by default so repeat runs skip cold Rust compilation on cache hit.
 3. Builds `ord` (`cargo build --release --locked -p pqvcs-cli --bin ord`) when the exact cached binary is not already present, then saves the cache.
 4. Runs `ord proof verify --json` offline against every matched `.ocp` file (without network access and without taking a repository write lock), records outputs and the step summary, and fails the step on exit codes `1` (refused/malformed), `2` (incomplete proof or usage error), or `74` (I/O error).
 

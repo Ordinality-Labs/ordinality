@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def _sample_spannercg() -> dict[str, object]:
     return {
-        "repo": "danielrwhitaker/ordinality",
+        "repo": "Ordinality-Labs/ordinality",
         "project": "ordinality-spannercg",
         "instance": "spannercg-free",
         "status": "ready",
@@ -193,7 +193,7 @@ class StitchSnapshotTest(unittest.TestCase):
                     stitch_snapshot.build_snapshot(repo, spannercg=None)
 
         bad_errors = stitch_snapshot.validate_spannercg_block(
-            {"repo": "danielrwhitaker/ordinality", "project": "p", "status": "error"}
+            {"repo": "Ordinality-Labs/ordinality", "project": "p", "status": "error"}
         )
         self.assertTrue(any("unhealthy" in e for e in bad_errors), bad_errors)
         self.assertTrue(any("positive integer" in e for e in bad_errors), bad_errors)
@@ -289,7 +289,7 @@ class StitchSnapshotTest(unittest.TestCase):
 
         # Valid value nested under stats.
         nested = {
-            "repo": "danielrwhitaker/ordinality",
+            "repo": "Ordinality-Labs/ordinality",
             "project": "ordinality-spannercg",
             "status": "ready",
             "stats": {
@@ -385,6 +385,379 @@ class StitchSnapshotTest(unittest.TestCase):
             self.assertTrue(
                 any("crates/pqvcs-kernel/src/deleted.rs" in err for err in drift), drift
             )
+
+    def test_collect_git_state_uses_at_most_two_subprocesses_and_matches_porcelain_v1(
+        self,
+    ) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git_env = {
+                "GIT_AUTHOR_NAME": "Test User",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test User",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+
+            def run_git(*args: str) -> str:
+                return subprocess.run(
+                    ["git", *args],
+                    cwd=str(repo),
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    env=git_env,
+                ).stdout
+
+            run_git("init", "-b", "main")
+            (repo / "a.txt").write_text("alpha\n", encoding="utf-8")
+            (repo / "b.txt").write_text("beta\n", encoding="utf-8")
+            run_git("add", ".")
+            run_git("commit", "-m", "initial commit")
+            for idx in range(1, 7):
+                (repo / "a.txt").write_text(f"alpha {idx}\n", encoding="utf-8")
+                run_git("add", "a.txt")
+                run_git("commit", "-m", f"commit {idx}")
+
+            # Clean state: verify <= 2 git subprocesses and exact field parity.
+            real_git = stitch_snapshot._git
+            with mock.patch.object(stitch_snapshot, "_git", wraps=real_git) as git_spy:
+                state = stitch_snapshot.collect_git_state(repo, recent_commits=5)
+                self.assertEqual(git_spy.call_count, 2)
+
+            self.assertEqual(state["branch"], "main")
+            expected_full = run_git("rev-parse", "HEAD").strip()
+            self.assertEqual(state["head_full"], expected_full)
+            self.assertEqual(state["head"], expected_full[:8])
+            self.assertEqual(state["dirty_count"], 0)
+            self.assertEqual(state["dirty_sample"], [])
+            self.assertEqual(len(state["recent_commits"]), 5)
+
+            # recent_commits=0 should spawn only 1 git subprocess.
+            with mock.patch.object(stitch_snapshot, "_git", wraps=real_git) as git_spy:
+                state_no_log = stitch_snapshot.collect_git_state(repo, recent_commits=0)
+                self.assertEqual(git_spy.call_count, 1)
+            self.assertEqual(state_no_log["recent_commits"], [])
+
+            # Dirty state: modified unstaged, staged rename, and untracked file.
+            (repo / "a.txt").write_text("modified unstaged\n", encoding="utf-8")
+            run_git("mv", "b.txt", "b_renamed.txt")
+            (repo / "untracked.txt").write_text("new\n", encoding="utf-8")
+
+            expected_v1 = [
+                line
+                for line in run_git("status", "--porcelain=v1").splitlines()
+                if line.strip()
+            ]
+            dirty_state = stitch_snapshot.collect_git_state(repo, recent_commits=5)
+            self.assertEqual(dirty_state["dirty_count"], len(expected_v1))
+            self.assertEqual(dirty_state["dirty_sample"], expected_v1)
+
+            # Detached HEAD should normalize branch to "HEAD".
+            run_git("reset", "--hard", "HEAD")
+            (repo / "untracked.txt").unlink()
+            run_git("checkout", "--detach", "HEAD")
+            detached_state = stitch_snapshot.collect_git_state(repo, recent_commits=2)
+            self.assertEqual(detached_state["branch"], "HEAD")
+            self.assertEqual(len(detached_state["recent_commits"]), 2)
+
+    def test_index_directories_batches_git_ls_files_and_falls_back_on_non_git_dir(self) -> None:
+        rel_dirs = tuple(rel_dir for _, rel_dir in stitch_snapshot.SNAPSHOT_INDEX_DIRS)
+
+        # On a Git checkout (ROOT), _index_directories uses one batched git ls-files call.
+        real_git = stitch_snapshot._git
+        with mock.patch.object(stitch_snapshot, "_git", wraps=real_git) as git_spy:
+            full_indexes = stitch_snapshot._index_directories(ROOT, rel_dirs, include_sample=True)
+            self.assertEqual(git_spy.call_count, 1)
+            self.assertEqual(git_spy.call_args.args[1], "ls-files")
+
+        for rel_dir in rel_dirs:
+            self.assertGreater(full_indexes[rel_dir]["count"], 0)
+            self.assertIn("sample", full_indexes[rel_dir])
+            self.assertLessEqual(len(full_indexes[rel_dir]["sample"]), 20)
+
+        with mock.patch.object(stitch_snapshot, "_git", wraps=real_git) as git_spy:
+            compact_indexes = stitch_snapshot._index_directories(
+                ROOT, rel_dirs, include_sample=False
+            )
+            self.assertEqual(git_spy.call_count, 1)
+
+        for rel_dir in rel_dirs:
+            self.assertEqual(compact_indexes[rel_dir]["count"], full_indexes[rel_dir]["count"])
+            self.assertNotIn("sample", compact_indexes[rel_dir])
+
+        # On a non-Git temporary directory, falls back cleanly to Path.rglob("*") without calling git.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _create_mini_repo(Path(tmp), ["pqvcs-kernel"], ["pqvcs-kernel"])
+            (repo / "scripts").mkdir(parents=True, exist_ok=True)
+            (repo / "scripts" / "check.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+
+            with mock.patch.object(stitch_snapshot, "_git", wraps=real_git) as git_spy:
+                fallback_full = stitch_snapshot._index_directories(
+                    repo, rel_dirs, include_sample=True
+                )
+                fallback_compact = stitch_snapshot._index_directories(
+                    repo, rel_dirs, include_sample=False
+                )
+                self.assertEqual(git_spy.call_count, 0)
+
+            self.assertEqual(fallback_full["docs"]["count"], 2)
+            self.assertEqual(
+                fallback_full["docs"]["sample"],
+                ["docs/agent-context/architecture.md", "docs/agent-context/conventions.md"],
+            )
+            self.assertEqual(fallback_full["scripts"], {"count": 1, "sample": ["scripts/check.sh"]})
+            self.assertEqual(fallback_full["artifacts"], {"count": 0, "sample": []})
+            self.assertEqual(fallback_compact["docs"], {"count": 2})
+            self.assertEqual(fallback_compact["scripts"], {"count": 1})
+            self.assertEqual(fallback_compact["artifacts"], {"count": 0})
+
+    def test_single_pass_validation_parses_crates_and_hashes_docs_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _create_mini_repo(Path(tmp), ["pqvcs-kernel", "pqvcs-wire"], ["pqvcs-kernel", "pqvcs-wire"])
+            clean_git = {
+                "branch": "main",
+                "head": "2290fcf0",
+                "head_full": "2" * 40,
+                "dirty_count": 0,
+                "dirty_sample": [],
+                "recent_commits": ["2290fcf0 test commit"],
+            }
+            real_parse = stitch_snapshot.parse_workspace_crates
+            real_hashes = stitch_snapshot.collect_doc_hashes
+
+            with (
+                mock.patch.object(stitch_snapshot, "collect_git_state", return_value=clean_git),
+                mock.patch.object(
+                    stitch_snapshot, "collect_ord_cli", return_value=_sample_ord_cli()
+                ),
+                mock.patch.object(
+                    stitch_snapshot, "parse_workspace_crates", wraps=real_parse
+                ) as parse_spy,
+                mock.patch.object(
+                    stitch_snapshot, "collect_doc_hashes", wraps=real_hashes
+                ) as hash_spy,
+            ):
+                stitch_snapshot.build_snapshot(repo, spannercg=_sample_spannercg(), compact=True)
+                self.assertEqual(parse_spy.call_count, 1)
+                self.assertEqual(hash_spy.call_count, 1)
+
+            with (
+                mock.patch.object(
+                    stitch_snapshot, "parse_workspace_crates", wraps=real_parse
+                ) as parse_spy,
+                mock.patch.object(
+                    stitch_snapshot, "collect_doc_hashes", wraps=real_hashes
+                ) as hash_spy,
+            ):
+                errors = stitch_snapshot.run_offline_check(repo)
+                self.assertEqual(errors, [])
+                self.assertEqual(parse_spy.call_count, 1)
+                self.assertEqual(hash_spy.call_count, 1)
+
+    def test_compact_payload_trims_lists_while_non_compact_preserves_full_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = _create_mini_repo(tmp_path / "repo", ["pqvcs-kernel"], ["pqvcs-kernel"])
+            spannercg_file = tmp_path / "spannercg.json"
+            spannercg_file.write_text(json.dumps(_sample_spannercg()), encoding="utf-8")
+
+            twenty_commits = [f"{idx:08x} commit {idx}" for idx in range(20)]
+
+            def fake_git(_repo_root: Path, *, recent_commits: int = 20) -> dict[str, object]:
+                return {
+                    "branch": "main",
+                    "head": "2290fcf0",
+                    "head_full": "2" * 40,
+                    "dirty_count": 0,
+                    "dirty_sample": [],
+                    "recent_commits": twenty_commits[:recent_commits],
+                }
+
+            with (
+                mock.patch.object(stitch_snapshot, "collect_git_state", side_effect=fake_git),
+                mock.patch.object(
+                    stitch_snapshot, "collect_ord_cli", return_value=_sample_ord_cli()
+                ),
+            ):
+                compact_buf = io.StringIO()
+                with redirect_stdout(compact_buf):
+                    rc_compact = stitch_snapshot.main(
+                        [
+                            "build",
+                            "--repo-root",
+                            str(repo),
+                            "--spannercg-json",
+                            str(spannercg_file),
+                            "--compact",
+                        ]
+                    )
+                custom_buf = io.StringIO()
+                with redirect_stdout(custom_buf):
+                    rc_custom = stitch_snapshot.main(
+                        [
+                            "build",
+                            "--repo-root",
+                            str(repo),
+                            "--spannercg-json",
+                            str(spannercg_file),
+                            "--compact",
+                            "--recent-commits",
+                            "2",
+                        ]
+                    )
+                full_buf = io.StringIO()
+                with redirect_stdout(full_buf):
+                    rc_full = stitch_snapshot.main(
+                        [
+                            "build",
+                            "--repo-root",
+                            str(repo),
+                            "--spannercg-json",
+                            str(spannercg_file),
+                        ]
+                    )
+
+            self.assertEqual(rc_compact, 0)
+            self.assertEqual(rc_custom, 0)
+            self.assertEqual(rc_full, 0)
+
+            compact_payload = json.loads(compact_buf.getvalue())
+            custom_payload = json.loads(custom_buf.getvalue())
+            full_payload = json.loads(full_buf.getvalue())
+
+            self.assertEqual(len(compact_payload["git"]["recent_commits"]), 5)
+            self.assertEqual(len(custom_payload["git"]["recent_commits"]), 2)
+            self.assertEqual(len(full_payload["git"]["recent_commits"]), 20)
+
+            for index_key, _ in stitch_snapshot.SNAPSHOT_INDEX_DIRS:
+                self.assertIn("count", compact_payload[index_key])
+                self.assertNotIn("sample", compact_payload[index_key])
+                self.assertIn("count", full_payload[index_key])
+                self.assertIn("sample", full_payload[index_key])
+
+            # Both compact and full payloads pass validate_snapshot.
+            self.assertEqual(
+                stitch_snapshot.validate_snapshot(compact_payload, repo_root=repo), []
+            )
+            self.assertEqual(
+                stitch_snapshot.validate_snapshot(full_payload, repo_root=repo), []
+            )
+
+    def test_live_repo_compact_snapshot_is_under_3500_bytes_and_validates(self) -> None:
+        payload = stitch_snapshot.build_snapshot(
+            ROOT,
+            spannercg=_sample_spannercg(),
+            require_clean=False,
+            compact=True,
+        )
+        rendered = json.dumps(payload, separators=(",", ":")) + "\n"
+        self.assertLess(len(rendered.encode("utf-8")), 3500)
+        self.assertLessEqual(len(payload["git"]["recent_commits"]), 5)
+        for index_key, _ in stitch_snapshot.SNAPSHOT_INDEX_DIRS:
+            self.assertIn("count", payload[index_key])
+            self.assertNotIn("sample", payload[index_key])
+        self.assertEqual(
+            stitch_snapshot.validate_snapshot(payload, repo_root=ROOT, require_clean=False),
+            [],
+        )
+
+    def test_validate_spannercg_rejects_retired_repo_slug(self) -> None:
+        for retired_slug in ("danielrwhitaker/ordinality", "DanielRWhitaker/Ordinality"):
+            errors = stitch_snapshot.validate_spannercg_block(
+                {**_sample_spannercg(), "repo": retired_slug}
+            )
+            self.assertTrue(
+                any("retired repository slug" in err for err in errors),
+                f"expected retired slug error for {retired_slug!r}, got {errors}",
+            )
+            self.assertTrue(
+                any("Ordinality-Labs/ordinality" in err for err in errors),
+                f"expected canonical slug hint for {retired_slug!r}, got {errors}",
+            )
+
+    def test_run_offline_check_validates_pulumi_esc_spannercg_repo_when_present(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _create_mini_repo(Path(tmp), ["pqvcs-kernel"], ["pqvcs-kernel"])
+            # Skips cleanly when infra/pulumi/esc/ordinality-dev.yaml is absent.
+            self.assertEqual(stitch_snapshot.run_offline_check(repo), [])
+
+            esc_file = repo / "infra" / "pulumi" / "esc" / "ordinality-dev.yaml"
+            esc_file.parent.mkdir(parents=True, exist_ok=True)
+            esc_file.write_text(
+                'values:\n  environmentVariables:\n    SPANNERCG_REPO_ID: "danielrwhitaker/ordinality"\n',
+                encoding="utf-8",
+            )
+            retired_errors = stitch_snapshot.run_offline_check(repo)
+            self.assertTrue(
+                any("retired repository slug" in err for err in retired_errors),
+                retired_errors,
+            )
+
+            esc_file.write_text(
+                'values:\n  environmentVariables:\n    SPANNERCG_REPO_ID: "Ordinality-Labs/ordinality"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(stitch_snapshot.run_offline_check(repo), [])
+
+    def test_context_doc_drift_validates_pqvcs_crate_tokens_and_globs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            crates = ["pqvcs-kernel", "pqvcs-sign", "pqvcs-server-ops", "pqvcs-server-proofs"]
+            repo = _create_mini_repo(Path(tmp), crates, crates)
+            conventions = repo / "docs" / "agent-context" / "conventions.md"
+            conventions.write_text(
+                "# Conventions\n\n"
+                "Valid tokens: `pqvcs-kernel`, `pqvcs-sign/`, `pqvcs-server-*`, and `pqvcs-sign.exe`.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(stitch_snapshot.check_context_doc_drift(repo), [])
+
+            conventions.write_text(
+                "# Conventions\n\n"
+                "Stale tokens: `pqvcs-server-core`, `pqvcs-deleted/`, and `pqvcs-missing-*`.\n",
+                encoding="utf-8",
+            )
+            drift = stitch_snapshot.check_context_doc_drift(repo)
+            self.assertEqual(len(drift), 3, drift)
+            self.assertTrue(any("pqvcs-server-core" in err for err in drift), drift)
+            self.assertTrue(any("pqvcs-deleted" in err for err in drift), drift)
+            self.assertTrue(any("pqvcs-missing-*" in err for err in drift), drift)
+
+    def test_context_doc_drift_detects_duplicate_at_includes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _create_mini_repo(Path(tmp), ["pqvcs-kernel"], ["pqvcs-kernel"])
+            (repo / "AGENTS.md").write_text(
+                "@.entire/agent-guide.md\n\n# Agents\n\n@.entire/stream-guide.md\n",
+                encoding="utf-8",
+            )
+            (repo / "CLAUDE.md").write_text(
+                "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md).\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(stitch_snapshot.check_context_doc_drift(repo), [])
+
+            # Re-inserting Entire includes in CLAUDE.md duplicates AGENTS.md includes.
+            (repo / "CLAUDE.md").write_text(
+                "@.entire/agent-guide.md\n"
+                "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md).\n"
+                "@.entire/stream-guide.md\n",
+                encoding="utf-8",
+            )
+            drift = stitch_snapshot.check_context_doc_drift(repo)
+            self.assertEqual(len(drift), 2, drift)
+            self.assertTrue(any(".entire/agent-guide.md" in err for err in drift), drift)
+            self.assertTrue(any(".entire/stream-guide.md" in err for err in drift), drift)
+
+            # Duplicate include within a single file is also caught.
+            (repo / "CLAUDE.md").write_text(
+                "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md).\n@./AGENTS.md\n",
+                encoding="utf-8",
+            )
+            within_file_drift = stitch_snapshot.check_context_doc_drift(repo)
+            self.assertEqual(len(within_file_drift), 1, within_file_drift)
+            self.assertIn("AGENTS.md", within_file_drift[0])
 
 
 if __name__ == "__main__":

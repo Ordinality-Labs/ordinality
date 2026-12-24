@@ -91,18 +91,16 @@ jobs:
       - name: Cache Cargo registry and git dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: codeql-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          workspaces: |
-            .
-            sidecars/sentry-telemetry
           cache-targets: false
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          save-if: false
       - name: Restore CodeQL Rust extraction target cache
         id: codeql_rust_target_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/codeql-rust-target
-          key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}
+          key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}
           restore-keys: |
             codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Prepare CodeQL Rust extraction target directory
@@ -112,6 +110,15 @@ jobs:
         run: |
           mkdir -p "$CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR"
           echo "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR=$CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR"
+      - name: Restore source mtimes from target cache
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target "${RUNNER_TEMP}/codeql-rust-target" --repo .
+      - name: Prepare target cache pruning
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.codeql_rust_target_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --prepare --target "${RUNNER_TEMP}/codeql-rust-target" --marker "${RUNNER_TEMP}/codeql-target-cache-marker.json"
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         env:
           CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: ${{ runner.temp }}/codeql-rust-target
@@ -127,6 +134,12 @@ jobs:
         with:
           category: "/language:rust"
           upload-database: false
+      - name: Prune stale target artifacts
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.codeql_rust_target_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --target "${RUNNER_TEMP}/codeql-rust-target" --marker "${RUNNER_TEMP}/codeql-target-cache-marker.json" --repo .
       - name: Save CodeQL Rust extraction target cache
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&

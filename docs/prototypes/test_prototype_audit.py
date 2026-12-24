@@ -18,6 +18,7 @@ from prototype_audit import (
     audit_home_workbench,
     audit_html_text,
     audit_token_contrast,
+    audit_walkthrough_pages,
     contrast_ratio,
     main,
     run_audit,
@@ -37,8 +38,17 @@ class PrototypeAuditTest(unittest.TestCase):
     def test_core_workflow_prototype_suite_passes_audit(self) -> None:
         report = audit()
         self.assertTrue(report["passed"], report)
-        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 5)
-        self.assertEqual(report["core_view_prototype_coverage"]["total"], 5)
+        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 10)
+        self.assertEqual(report["core_view_prototype_coverage"]["total"], 10)
+        self.assertEqual(report["core_view_prototype_coverage"]["percent"], 100.0)
+        for expected_view in (
+            "rehearsal-matrix",
+            "agent-guardrails",
+            "op-diff-evolog",
+            "key-trust-blame",
+            "hosted-policy-gates",
+        ):
+            self.assertIn(expected_view, report["core_view_prototype_coverage"]["views"])
         self.assertEqual(report["legacy_naming_count"], 0)
         self.assertEqual(report["honesty_violation_count"], 0)
         self.assertEqual(report["decorative_clutter_count"], 0)
@@ -122,6 +132,36 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertAlmostEqual(contrast_ratio("#526075", "#F2F4F6"), 5.79, places=2)
         self.assertAlmostEqual(contrast_ratio("#15803D", "#F0FDF4"), 4.79, places=2)
         self.assertAlmostEqual(contrast_ratio("#B91C1C", "#FEF2F2"), 5.91, places=2)
+        self.assertAlmostEqual(contrast_ratio("#3B66E0", "#FFFFFF"), 5.04, places=2)
+        self.assertAlmostEqual(contrast_ratio("#3B66E0", "#EEF2FF"), 4.51, places=2)
+        self.assertAlmostEqual(contrast_ratio("#3B66E0", "#DCE1FF"), 3.91, places=2)
+        self.assertAlmostEqual(contrast_ratio("#3B66E0", "#F8FAFC"), 4.82, places=2)
+
+    def test_rejects_low_contrast_accent_border_token(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_tokens = Path(tmpdir) / "tokens.css"
+            bad_tokens.write_text(
+                ":root {\n"
+                "  --panel: #FFFFFF;\n"
+                "  --accent-tint: #EEF2FF;\n"
+                "  --accent-fixed: #DCE1FF;\n"
+                "  --canvas: #F8FAFC;\n"
+                "  --accent-border: #93B4FF;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            report = audit_token_contrast(
+                bad_tokens,
+                pairs=(
+                    ("--accent-border", "--panel", 3.0),
+                    ("--accent-border", "--accent-tint", 3.0),
+                    ("--accent-border", "--accent-fixed", 3.0),
+                    ("--accent-border", "--canvas", 3.0),
+                ),
+            )
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["error_count"], 4)
+            self.assertTrue(all("--accent-border" in err for err in report["errors"]))
 
     def test_rejects_sub_wcag_aa_contrast_token_pair(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -158,6 +198,73 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertFalse(report["passed"])
             self.assertEqual(report["error_count"], 1)
             self.assertIn("--line-num", report["errors"][0])
+
+    def test_walkthrough_pages_pass_offline_nav_and_disclosure_audit(self) -> None:
+        report = audit_walkthrough_pages(PROTOTYPES_DIR)
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["pages_checked"], 5)
+        self.assertEqual(report["pages_expected"], 5)
+        self.assertEqual(report["external_cdn_count"], 0)
+        self.assertEqual(report["nav_error_count"], 0)
+        self.assertEqual(report["disclosure_error_count"], 0)
+
+    def test_walkthrough_audit_rejects_cdn_missing_nav_and_missing_disclosure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "action-log-workbench").mkdir()
+            valid_top = (
+                '<div data-prototype-disclosure="static-preview">Static prototype using simulated fixtures</div>'
+                '<a href="Home.html">Home</a>'
+                '<a href="HowItWorks.html">How It Works</a>'
+                '<a href="index.html">Core Suite</a>'
+                '<a href="action-log-workbench/index.html">Action Log</a>'
+                '<a href="TryIt.html">Try It</a>'
+                '<a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>'
+            )
+            valid_nested = (
+                '<div data-prototype-disclosure="static-preview">Static prototype using simulated fixtures</div>'
+                '<a href="../Home.html">Home</a>'
+                '<a href="../HowItWorks.html">How It Works</a>'
+                '<a href="../index.html">Core Suite</a>'
+                '<a href="index.html">Action Log</a>'
+                '<a href="../TryIt.html">Try It</a>'
+                '<a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>'
+            )
+            (tmp / "Home.html").write_text(valid_top, encoding="utf-8")
+            (tmp / "HowItWorks.html").write_text(
+                '<script src="https://cdn.tailwindcss.com"></script>' + valid_top,
+                encoding="utf-8",
+            )
+            (tmp / "TryIt.html").write_text(
+                '<a href="Home.html">Home</a>',
+                encoding="utf-8",
+            )
+            (tmp / "index.html").write_text(valid_top, encoding="utf-8")
+            (tmp / "action-log-workbench" / "index.html").write_text(valid_nested, encoding="utf-8")
+
+            report = audit_walkthrough_pages(tmp)
+            self.assertFalse(report["passed"])
+            self.assertGreaterEqual(report["external_cdn_count"], 1)
+            self.assertGreaterEqual(report["nav_error_count"], 1)
+            self.assertGreaterEqual(report["disclosure_error_count"], 1)
+
+    def test_sticky_header_scroll_padding_tokens_and_opt_in(self) -> None:
+        tokens_css = (PROTOTYPES_DIR / "tokens.css").read_text(encoding="utf-8")
+        self.assertIn("--sticky-header-height: 65px;", tokens_css)
+        self.assertIn("--sticky-header-scroll-padding: 80px;", tokens_css)
+        self.assertIn("html.has-sticky-header", tokens_css)
+        self.assertIn("scroll-padding-top: var(--sticky-header-scroll-padding);", tokens_css)
+        self.assertIn("@media (max-height: 400px)", tokens_css)
+
+        for sticky_page in ("HowItWorks.html", "TryIt.html"):
+            html = (PROTOTYPES_DIR / sticky_page).read_text(encoding="utf-8")
+            self.assertIn('<html lang="en" class="has-sticky-header">', html)
+            self.assertIn("event.key === 'Escape'", html)
+
+        for non_sticky_page in ("Home.html", "index.html"):
+            html = (PROTOTYPES_DIR / non_sticky_page).read_text(encoding="utf-8")
+            self.assertIn('<html lang="en">', html)
+            self.assertNotIn("has-sticky-header", html)
 
 
 if __name__ == "__main__":
