@@ -39,46 +39,6 @@
 #                                       tier=<tier>, and affected_crates=<csv> to stdout.
 set -euo pipefail
 
-mode="${SCOPE_MODE:-check}"
-classify_stdin=false
-
-usage() {
-    printf 'Usage: %s [--mode check|codeql] [--classify-stdin]\n' "$0" >&2
-}
-
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --classify-stdin)
-            classify_stdin=true
-            shift
-            ;;
-        --mode)
-            if [[ $# -lt 2 ]]; then
-                usage
-                exit 2
-            fi
-            mode="$2"
-            shift 2
-            ;;
-        --mode=*)
-            mode="${1#--mode=}"
-            shift
-            ;;
-        *)
-            usage
-            exit 2
-            ;;
-    esac
-done
-
-case "$mode" in
-    check|codeql) ;;
-    *)
-        usage
-        exit 2
-        ;;
-esac
-
 is_zero_oid() {
     case "${1:-}" in
         ""|*[!0]*) return 1 ;;
@@ -88,19 +48,24 @@ is_zero_oid() {
 
 tier_rank() {
     case "$1" in
-        docs) echo 0 ;;
-        automation) echo 1 ;;
-        milestone-python) echo 2 ;;
-        tests-only) echo 3 ;;
-        crate-local) echo 4 ;;
-        high-risk-core) echo 5 ;;
-        *) echo 5 ;;
+        docs) _tier_rank=0 ;;
+        automation) _tier_rank=1 ;;
+        milestone-python) _tier_rank=2 ;;
+        tests-only) _tier_rank=3 ;;
+        crate-local) _tier_rank=4 ;;
+        high-risk-core) _tier_rank=5 ;;
+        *) _tier_rank=5 ;;
     esac
 }
 
 promote_tier() {
     local candidate="$1"
-    if [[ "$(tier_rank "$candidate")" -gt "$(tier_rank "$tier")" ]]; then
+    local candidate_rank current_rank
+    tier_rank "$candidate"
+    candidate_rank="$_tier_rank"
+    tier_rank "$tier"
+    current_rank="$_tier_rank"
+    if (( candidate_rank > current_rank )); then
         tier="$candidate"
     fi
 }
@@ -130,6 +95,8 @@ classify_paths() {
 
     local saw_path=false
     local crates_list=""
+    local first_crate=""
+    local multi_crates=false
     rust=false
     linux_rust=false
     windows_rust=false
@@ -164,7 +131,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            scripts/automation/*|scripts/ci-runner/*|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/windows-shard-weights.json|scripts/update-windows-shard-weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/sccache-probe.sh|scripts/guard_git.py|scripts/privacy-guard.py|scripts/naming-guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check-cli-docs-coverage.py|scripts/check-file-size-ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check-wildcard-reexports.py|scripts/install-ord.sh|scripts/install-ord.ps1|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/repro.yml|.github/workflows/bencher.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|actions/setup-rust-toolchain/action.yml|Cargo.toml|AGENTS.md|docs/agent-context/*)
+            scripts/automation/*|scripts/ci-runner/*|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/windows-shard-weights.json|scripts/update-windows-shard-weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/sccache-probe.sh|scripts/guard_git.py|scripts/privacy-guard.py|scripts/naming-guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check-cli-docs-coverage.py|scripts/check-file-size-ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check-wildcard-reexports.py|scripts/install-ord.sh|scripts/install-ord.ps1|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/repro.yml|.github/workflows/bencher.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|actions/setup-rust-toolchain/action.yml|Cargo.toml|AGENTS.md|CLAUDE.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*)
                 automation=true
                 path_automation=true
                 ;;
@@ -275,6 +242,11 @@ classify_paths() {
 
         if [[ "$path" =~ ^crates/([^/]+)/ ]]; then
             local crate_name="${BASH_REMATCH[1]}"
+            if [[ -z "$first_crate" ]]; then
+                first_crate="$crate_name"
+            elif [[ "$crate_name" != "$first_crate" ]]; then
+                multi_crates=true
+            fi
             crates_list+="${crate_name}"$'\n'
         fi
 
@@ -301,8 +273,12 @@ classify_paths() {
         rust=true
     fi
 
-    if [[ -n "$crates_list" ]]; then
-        affected_crates="$(printf '%s' "$crates_list" | sort -u | paste -sd, -)"
+    if [[ -n "$first_crate" ]]; then
+        if [[ "$multi_crates" == true ]]; then
+            affected_crates="$(printf '%s' "$crates_list" | sort -u | paste -sd, -)"
+        else
+            affected_crates="$first_crate"
+        fi
     fi
 
     if [[ "$saw_path" != true ]]; then
@@ -324,6 +300,50 @@ classify_paths() {
         affected_crates=""
     fi
 }
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    return 0
+fi
+
+mode="${SCOPE_MODE:-check}"
+classify_stdin=false
+
+usage() {
+    printf 'Usage: %s [--mode check|codeql] [--classify-stdin]\n' "$0" >&2
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --classify-stdin)
+            classify_stdin=true
+            shift
+            ;;
+        --mode)
+            if [[ $# -lt 2 ]]; then
+                usage
+                exit 2
+            fi
+            mode="$2"
+            shift 2
+            ;;
+        --mode=*)
+            mode="${1#--mode=}"
+            shift
+            ;;
+        *)
+            usage
+            exit 2
+            ;;
+    esac
+done
+
+case "$mode" in
+    check|codeql) ;;
+    *)
+        usage
+        exit 2
+        ;;
+esac
 
 if [[ "$classify_stdin" == true ]]; then
     if input="$(cat)"; then
@@ -539,7 +559,7 @@ if [[ "$mode" == "check" ]]; then
             elif command -v python >/dev/null 2>&1; then
                 py_bin="python"
             fi
-            if [[ -n "$py_bin" && -f "$graph_helper" ]]; then
+            if [[ -n "$py_bin" && -f "$graph_helper" && -f "$PWD/Cargo.toml" ]]; then
                 if graph_out="$(printf '%s\n' "$changed" | "$py_bin" "$graph_helper" --repo-root "$PWD" 2>/dev/null)"; then
                     parsed_fault=""
                     parsed_no_default=""
