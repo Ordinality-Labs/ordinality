@@ -2,7 +2,11 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+
+use crate::common::test_keys::{
+    load_key_pair, TEST_ONLY_STRICT_M6_AGENT_KEY, TEST_ONLY_STRICT_M6_DEVICE_KEY,
+};
 
 use pqvcs_kernel::crypto::{
     verify_signature, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
@@ -182,8 +186,12 @@ pub fn signed_agent_proof_for_scope(
     not_before: u64,
     expiry: u64,
 ) -> SignedM6Proof {
-    let device_kp = KeyPair::generate(Profile::Strict).expect("generate device keypair");
-    let agent_kp = KeyPair::generate(Profile::Strict).expect("generate agent keypair");
+    static DEVICE_KP: LazyLock<KeyPair> =
+        LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_M6_DEVICE_KEY));
+    static AGENT_KP: LazyLock<KeyPair> =
+        LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_M6_AGENT_KEY));
+    let device_kp = &*DEVICE_KP;
+    let agent_kp = &*AGENT_KP;
     let device_pk = device_kp.public();
     let agent_pk = agent_kp.public();
 
@@ -254,7 +262,7 @@ pub fn signed_agent_proof_for_scope(
         not_before,
         expiry,
     };
-    let signed_delegation = SignedRecord::sign(&delegation_record, &device_kp, Profile::Strict)
+    let signed_delegation = SignedRecord::sign(&delegation_record, device_kp, Profile::Strict)
         .expect("sign delegation");
     let delegation_id = signed_delegation.entry_id(HashAlgorithm::Sha384);
     let delegation_bytes = StoredRecord::from_signed(&signed_delegation)
@@ -331,7 +339,7 @@ pub fn signed_agent_proof_for_scope(
         use_key: use_key.clone(),
     };
     let signed_warrant =
-        sign_warrant(&warrant_record, &device_kp, Profile::Strict).expect("sign warrant");
+        sign_warrant(&warrant_record, device_kp, Profile::Strict).expect("sign warrant");
 
     {
         let war = rec_mut(&mut env, RecordKind::Warrant);
@@ -377,7 +385,7 @@ pub fn signed_agent_proof_for_scope(
         client_time: not_before,
     };
     let signed_action =
-        SignedRecord::sign(&action_record, &agent_kp, Profile::Strict).expect("sign action");
+        SignedRecord::sign(&action_record, agent_kp, Profile::Strict).expect("sign action");
 
     {
         let auth = rec_mut(&mut env, RecordKind::Authorization);
