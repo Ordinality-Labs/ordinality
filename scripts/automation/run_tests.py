@@ -75,12 +75,23 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/workflows/check.yml": (
         "test_ci_scope",
         "test_configure_windows_lld_link",
+        "test_docs_static_scope",
         "test_required_checks",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
-    ".githooks/pre-push": ("test_githooks", "test_githooks_zero_diff", "test_naming_guard"),
-    "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks", "test_naming_guard"),
+    ".githooks/pre-push": (
+        "test_docs_static_scope",
+        "test_githooks",
+        "test_githooks_zero_diff",
+        "test_naming_guard",
+    ),
+    "scripts/ci-scope.sh": (
+        "test_ci_scope",
+        "test_docs_static_scope",
+        "test_githooks",
+        "test_naming_guard",
+    ),
     "scripts/ci-scope-graph.py": ("test_ci_scope", "test_repro_paths"),
     "scripts/sccache-probe.sh": ("test_ci_runner",),
     "Dockerfile": ("test_ci_runner",),
@@ -101,6 +112,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),
     "scripts/check-file-size-ratchet.py": ("test_file_size_ratchet",),
     "scripts/file-size-ratchet-baseline.json": ("test_file_size_ratchet",),
+    "scripts/check-visibility-ratchet.py": ("test_visibility_ratchet",),
+    "scripts/visibility-ratchet-baseline.json": ("test_visibility_ratchet",),
     "scripts/check-no-path-attrs.py": ("test_check_rust_static_guards",),
     "scripts/check-wildcard-reexports.py": ("test_check_rust_static_guards",),
     "scripts/guard_git.py": ("test_naming_guard", "test_privacy_guard", "test_githooks"),
@@ -266,7 +279,6 @@ _CARGO_TEST_WEIGHT: float = 25.0
 _MAX_BATCH_CHUNK: int = 4
 
 _MODULE_TEST_WEIGHTS: dict[str, float] = {
-    "test_prune_nextest_archive": 8.0,
     "test_ci_runner": 6.0,
     "test_check_static_workers": 5.0,
     "test_githooks": 4.0,
