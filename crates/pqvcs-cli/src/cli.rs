@@ -55,6 +55,7 @@ use crate::commands::undo::{self, UndoArgs};
 use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
+use crate::commands::workspace::{self, WorkspaceCommand};
 use crate::commands::{undo_revision, undo_run, verify, RunContext};
 use crate::prefs::{self, LayeredPreferences};
 use crate::repo::Repo;
@@ -379,6 +380,9 @@ enum Command {
     /// Binary-search revision history to isolate a regression without recording operations.
     #[command(subcommand)]
     Bisect(BisectCommand),
+    /// Add, list, forget, or update linked workspaces sharing this repository.
+    #[command(subcommand)]
+    Workspace(WorkspaceCommand),
     /// Generate shell completion scripts for bash, zsh, fish, or powershell.
     Completions(CompletionsArgs),
     /// Generate a sanitized diagnostic bundle for bug reports (read-only).
@@ -562,6 +566,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
         Command::Bisect(command) => bisect::bisect(command, &ctx),
+        Command::Workspace(command) => workspace::workspace(command, &ctx),
         Command::Completions(a) => completions::completions(a, &ctx),
         Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
     }
@@ -608,6 +613,7 @@ fn command_label(command: &Command) -> &'static str {
         Command::Key(_) => "key",
         Command::Rehearse(_) => "rehearse",
         Command::Bisect(_) => "bisect",
+        Command::Workspace(_) => "workspace",
         Command::Shelve(_) => "shelve",
         Command::Doctor(_) => "doctor",
         Command::Completions(_) => "completions",
@@ -714,6 +720,13 @@ fn json_command(command: &Command) -> Option<&'static str> {
             BisectCommand::Reset(args) if args.json => Some("bisect reset"),
             _ => None,
         },
+        Command::Workspace(command) => match command {
+            WorkspaceCommand::Add(args) if args.json => Some("workspace add"),
+            WorkspaceCommand::List(args) if args.json => Some("workspace list"),
+            WorkspaceCommand::Forget(args) if args.json => Some("workspace forget"),
+            WorkspaceCommand::UpdateStale(args) if args.json => Some("workspace update-stale"),
+            _ => None,
+        },
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),
@@ -778,12 +791,7 @@ fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan> {
                 continue;
             }
         }
-        if text == "--no-pager"
-            || text == "-q"
-            || text == "--quiet"
-            || text == "-v"
-            || text == "--verbose"
-        {
+        if matches!(text, "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose") {
             idx = idx.saturating_add(1);
             continue;
         }

@@ -971,7 +971,6 @@ mod tests {
             "colocated git core.editor lookup must not write config-cache"
         );
         assert_eq!(fs::read(&oplog_path).unwrap(), oplog_before);
-
         // Now point Git's `core.editor` at the succeeding script and verify it wins over PATH.
         git_ok(
             &ord,

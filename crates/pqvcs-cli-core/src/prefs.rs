@@ -101,6 +101,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "key",
     "rehearse",
     "bisect",
+    "workspace",
     "completions",
     "bugreport",
     "help",
