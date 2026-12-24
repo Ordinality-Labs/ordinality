@@ -30,7 +30,7 @@ use crate::repo::{
 
 /// Subcommands of `ord config`.
 #[derive(Debug, Subcommand)]
-pub enum ConfigCommand {
+pub(crate) enum ConfigCommand {
     /// List configuration keys and values.
     List(ConfigListArgs),
     /// Read one configuration or preference key.
@@ -65,7 +65,7 @@ impl ConfigScope {
 
 /// Arguments of `ord config list`.
 #[derive(Debug, Args)]
-pub struct ConfigListArgs {
+pub(crate) struct ConfigListArgs {
     /// Operate on user-global preferences (works outside a repository).
     #[arg(long, conflicts_with = "local")]
     pub global: bool,
@@ -79,7 +79,7 @@ pub struct ConfigListArgs {
 
 /// Arguments of `ord config get`.
 #[derive(Debug, Args)]
-pub struct ConfigGetArgs {
+pub(crate) struct ConfigGetArgs {
     /// Configuration or preference key to read.
     pub key: String,
     /// Operate on user-global preferences (works outside a repository).
@@ -95,7 +95,7 @@ pub struct ConfigGetArgs {
 
 /// Arguments of `ord config set`.
 #[derive(Debug, Args)]
-pub struct ConfigSetArgs {
+pub(crate) struct ConfigSetArgs {
     /// Configuration or preference key to update.
     pub key: String,
     /// New value for the key.
@@ -114,7 +114,7 @@ pub struct ConfigSetArgs {
 
 /// Arguments of `ord config unset`.
 #[derive(Debug, Args)]
-pub struct ConfigUnsetArgs {
+pub(crate) struct ConfigUnsetArgs {
     /// Configuration key to reset or preference key to remove.
     pub key: String,
     /// Remove from user-global preferences (works outside a repository).
@@ -130,7 +130,7 @@ pub struct ConfigUnsetArgs {
 
 /// Arguments of `ord config path`.
 #[derive(Debug, Args)]
-pub struct ConfigPathArgs {
+pub(crate) struct ConfigPathArgs {
     /// Print the user-global preferences file path (works outside a repository).
     #[arg(long, conflicts_with = "local")]
     pub global: bool,
@@ -305,7 +305,7 @@ fn profile_name(profile: Profile) -> &'static str {
 }
 
 /// Dispatches `ord config`.
-pub fn config(command: &ConfigCommand, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn config(command: &ConfigCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         ConfigCommand::List(args) => list(args, ctx),
         ConfigCommand::Get(args) => get(args, ctx),
