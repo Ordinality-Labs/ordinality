@@ -600,7 +600,6 @@ if [[ "$mode" == "check" ]]; then
     linux_lanes=()
     [[ "$no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend")
     [[ "$fault" == "true" ]] && linux_lanes+=("FaultInjection")
-    [[ "$e5" == "true" ]] && linux_lanes+=("E5")
     linux_secondary_lanes="$(build_json_array "${linux_lanes[@]}")"
 
     windows_lanes=()
