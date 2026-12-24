@@ -8,15 +8,15 @@ use pqvcs_cli_core::ops::test_support::Fixture;
 use std::cell::Cell;
 use std::rc::Rc;
 
-fn current_flat(f: &Fixture) -> BTreeMap<Vec<u8>, Entry> {
+pub(super) fn current_flat(f: &Fixture) -> BTreeMap<Vec<u8>, Entry> {
     load_flat(f.repo.store(), &current_tree(f)).unwrap().1
 }
 
-fn tree_of(f: &Fixture, map: &BTreeMap<Vec<u8>, Entry>) -> ObjectId {
+pub(super) fn tree_of(f: &Fixture, map: &BTreeMap<Vec<u8>, Entry>) -> ObjectId {
     build_tree(f.repo.store(), map).unwrap()
 }
 
-fn with(
+pub(super) fn with(
     mut map: BTreeMap<Vec<u8>, Entry>,
     path: &str,
     e: Option<Entry>,
@@ -1031,14 +1031,15 @@ fn resumed_checkout_flushes_parent_of_directory_recreated_after_plan() {
     let sub = dir.join("sub");
     fs::create_dir(&sub).unwrap();
 
-    let map = with(current_flat(&f), "first.txt", Some(file(&f, b"new")));
+    let map = with(current_flat(&f), "first.txt", None);
     let map = with(map, "dir/sub/new.txt", Some(file(&f, b"child")));
     let to = tree_of(&f, &map);
     let from = record_restore(&mut f, &to);
 
-    // After the first write finishes (so `planned_dirty_dirs` already ran),
-    // remove the empty `dir/sub` so `make_parents` must recreate it, then
-    // stop after `dir/sub/new.txt` is written and before Step 5 flushes.
+    // After the first mutation finishes (so `planned_dirty_dirs` already ran
+    // and before the cross-depth write wave stages `dir/sub/new.txt`), remove
+    // the empty `dir/sub` so `make_parents` must recreate it, then stop after
+    // `dir/sub/new.txt` is written and before Step 5 flushes.
     let sub_for_hook = sub.clone();
     fault::set(move |p| match p {
         Point::PathDone(1) => {

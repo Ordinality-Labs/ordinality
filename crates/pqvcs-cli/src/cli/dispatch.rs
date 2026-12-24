@@ -24,7 +24,7 @@ use crate::commands::file::{
     FileAnnotateArgs, FileCommand, FileListArgs, FileSearchArgs, FileShowArgs,
 };
 use crate::commands::gc::GcArgs;
-use crate::commands::git::{FetchArgs, GitCommand, MappingArgs, PushArgs};
+use crate::commands::git::{FetchArgs, GitCommand, LfsArgs, MappingArgs, PushArgs, SubmoduleArgs};
 use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
     TrustPublisherArgs, UnenrollArgs,
@@ -314,6 +314,8 @@ pub(super) enum NestedChild {
     GitSync,
     GitFetch,
     GitPush,
+    GitLfs,
+    GitSubmodule,
     GitMapping,
     FileAnnotate,
     FileShow,
@@ -364,6 +366,8 @@ impl NestedChild {
             (TopCommand::Git, "sync") => Some(Self::GitSync),
             (TopCommand::Git, "fetch") => Some(Self::GitFetch),
             (TopCommand::Git, "push") => Some(Self::GitPush),
+            (TopCommand::Git, "lfs") => Some(Self::GitLfs),
+            (TopCommand::Git, "submodule") => Some(Self::GitSubmodule),
             (TopCommand::Git, "mapping") => Some(Self::GitMapping),
             (TopCommand::File, "annotate") => Some(Self::FileAnnotate),
             (TopCommand::File, "show") => Some(Self::FileShow),
@@ -419,6 +423,8 @@ impl NestedChild {
             Self::GitSync => ClapCommand::new("sync"),
             Self::GitFetch => FetchArgs::augment_args(ClapCommand::new("fetch")),
             Self::GitPush => PushArgs::augment_args(ClapCommand::new("push")),
+            Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
+            Self::GitSubmodule => SubmoduleArgs::augment_args(ClapCommand::new("submodule")),
             Self::GitMapping => MappingArgs::augment_args(ClapCommand::new("mapping")),
             Self::FileAnnotate => FileAnnotateArgs::augment_args(ClapCommand::new("annotate")),
             Self::FileShow => FileShowArgs::augment_args(ClapCommand::new("show")),
@@ -505,6 +511,10 @@ impl NestedChild {
                 Command::Git(GitCommand::Fetch(FetchArgs::from_arg_matches(matches)?))
             }
             Self::GitPush => Command::Git(GitCommand::Push(PushArgs::from_arg_matches(matches)?)),
+            Self::GitLfs => Command::Git(GitCommand::Lfs(LfsArgs::from_arg_matches(matches)?)),
+            Self::GitSubmodule => Command::Git(GitCommand::Submodule(
+                SubmoduleArgs::from_arg_matches(matches)?,
+            )),
             Self::GitMapping => {
                 Command::Git(GitCommand::Mapping(MappingArgs::from_arg_matches(matches)?))
             }
@@ -786,6 +796,16 @@ fn extract_top_command(
         }
     };
     Ok(Some(command))
+}
+
+pub(super) fn targets_proof_verify(args: &[OsString]) -> bool {
+    matches!(
+        scan_stage_one(args),
+        Some(StageOneMatch {
+            top: TopCommand::Proof,
+            child: Some(NestedChild::ProofVerify),
+        })
+    )
 }
 
 pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {

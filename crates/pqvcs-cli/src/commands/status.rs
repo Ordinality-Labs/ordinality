@@ -25,7 +25,7 @@ use crate::git::binary::Git;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
-use crate::git::{colocate, index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
+use crate::git::{index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
 use crate::helpers::{load_view, write_warning};
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
@@ -319,11 +319,13 @@ fn collect_status(
             path: state.path,
         })
         .collect();
-    let lfs_missing = if matches!(git, Some(GitObservation::Active { .. })) {
+    let lfs_missing = if let Some(GitObservation::Active { config, .. }) = &git {
         let lfs_git_dir = crate::git::colocate::resolve_git_dirs(repo.root())
             .map(|d| d.common_dir)
             .unwrap_or_else(|_| repo.root().join(".git"));
-        lfs::missing_objects(repo.store(), &lfs_git_dir, &current_entries)?
+        let storage_dir =
+            lfs::storage_dir(&lfs_git_dir, repo.root(), config.lfs_storage.as_deref());
+        lfs::missing_objects_in(repo.store(), &storage_dir, &current_entries)?
             .into_iter()
             .map(|item| LfsMissingItem {
                 oid_prefix: prefix(&item.pointer.oid, 12).to_owned(),
@@ -448,10 +450,10 @@ fn observe_git(
     idx: &OpIndex,
     bridge: &mut BridgeContext,
 ) -> Result<Option<GitObservation>, CliError> {
-    if !colocate::is_colocated(repo) {
+    if !bridge.is_colocated(repo) {
         return Ok(None);
     }
-    colocate::validate_dot_git(repo.root())?;
+    let dot_git = bridge.validated_dot_git(repo)?;
     let (git, config) = match (bridge.take_git(), bridge.take_config()) {
         (Some(git), Some(config)) => (git, config),
         (Some(git), None) => match config::read(&git, repo) {
@@ -498,23 +500,33 @@ fn observe_git(
     };
     let upstream = observe_upstream(&git, &state);
     let operation = index::in_progress(git.git_dir())?;
-    let loaded_marked;
-    let bridge_marked = match bridge.bridge_marked() {
-        Some(marked) => marked,
-        None => {
-            loaded_marked = index::bridge_marked(repo)?;
-            &loaded_marked
+    let sparse_file = bridge.sparse_checkout_exists(&dot_git);
+    let sparse = if !config.sparse_checkout && !sparse_file {
+        Vec::new()
+    } else {
+        let loaded_marked;
+        let bridge_marked = match bridge.bridge_marked() {
+            Some(marked) => marked,
+            None => {
+                loaded_marked = index::bridge_marked(repo)?;
+                &loaded_marked
+            }
+        };
+        let mut sparse: Vec<Vec<u8>> = index::sparse_paths(&git, &config)?
+            .into_iter()
+            .filter(|path| !bridge_marked.contains(path))
+            .collect();
+        sparse.sort();
+        if bridge.bridge_marked().is_none() {
+            bridge.set_bridge_marked(bridge_marked.clone());
         }
+        sparse
     };
-    let mut sparse: Vec<Vec<u8>> = index::sparse_paths(&git, &config)?
-        .into_iter()
-        .filter(|path| !bridge_marked.contains(path))
-        .collect();
-    sparse.sort();
-    if bridge.bridge_marked().is_none() {
-        bridge.set_bridge_marked(bridge_marked.clone());
-    }
-    let pending_index = pending_index_update(repo)?;
+    let pending_index = if bridge.export_pending(repo) {
+        pending_index_update(repo)?
+    } else {
+        false
+    };
     bridge.set_git(git);
     bridge.set_config(config.clone());
     Ok(Some(GitObservation::Active {
