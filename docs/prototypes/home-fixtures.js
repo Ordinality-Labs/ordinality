@@ -562,7 +562,7 @@
       index: 2,
       id: '#2203',
       changeId: 'ord-change-2203',
-      label: 'Hybrid PQ Policy',
+      label: 'ML-DSA-87 Policy',
       actor: 'human:alex',
       parents: ['#2202'],
       changedFilesLabel: '2 changed files',
