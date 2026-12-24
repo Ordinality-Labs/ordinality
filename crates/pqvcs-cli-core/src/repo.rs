@@ -377,9 +377,7 @@ impl Repo {
         #[cfg(unix)]
         let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
         #[cfg(windows)]
-        let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(cwd, e))?;
-        #[cfg(windows)]
-        let mut checker = WindowsOwnerChecker::new(user);
+        let mut checker = WindowsOwnerChecker::current_process();
         #[cfg(windows)]
         let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
         #[cfg(not(any(unix, windows)))]
@@ -399,42 +397,80 @@ impl Repo {
             };
             let config_path = dir.join("config");
             let link_path = dir.join(WORKSPACE_LINK_FILE);
-            let config_subject = match probe_repo_file(&config_path) {
-                Ok(subject) => {
-                    if fs::symlink_metadata(&link_path).is_ok() {
+            #[cfg(windows)]
+            {
+                match probe_config_regular_metadata(&config_path) {
+                    Ok(()) => {
+                        if fs::symlink_metadata(&link_path).is_ok() {
+                            check_owner(&dir, &dir_subject)?;
+                            return Err(CliError::Workspace(format!(
+                                "ambiguous .ord directory at {}: contains both 'config' and '{}'; run 'ord workspace doctor'",
+                                escape(dir.as_os_str().as_encoded_bytes()),
+                                WORKSPACE_LINK_FILE
+                            )));
+                        }
                         check_owner(&dir, &dir_subject)?;
-                        return Err(CliError::Workspace(format!(
-                            "ambiguous .ord directory at {}: contains both 'config' and '{}'; run 'ord workspace doctor'",
-                            escape(dir.as_os_str().as_encoded_bytes()),
-                            WORKSPACE_LINK_FILE
-                        )));
+                        return Ok(Some(dir));
                     }
-                    subject
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    if let Ok(link_subject) = probe_repo_file(&link_path) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        if let Ok(link_subject) = probe_repo_file(&link_path) {
+                            check_owner(&dir, &dir_subject)?;
+                            check_owner(&link_path, &link_subject)?;
+                            let link = WorkspaceLink::load(&link_path)?;
+                            let shared_dir = validate_linked_shared_dir(&link, &mut check_owner)?;
+                            return Ok(Some(shared_dir));
+                        }
+                        if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
+                            continue;
+                        }
                         check_owner(&dir, &dir_subject)?;
-                        check_owner(&link_path, &link_subject)?;
-                        let link = WorkspaceLink::load(&link_path)?;
-                        let shared_dir = validate_linked_shared_dir(&link, &mut check_owner)?;
-                        return Ok(Some(shared_dir));
+                        return Err(io_err(&config_path, e));
                     }
-                    if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
-                        continue;
+                    Err(e) => {
+                        check_owner(&dir, &dir_subject)?;
+                        return Err(io_err(&config_path, e));
                     }
-                    check_owner(&dir, &dir_subject)?;
-                    return Err(io_err(&config_path, e));
                 }
-                Err(e) => {
-                    check_owner(&dir, &dir_subject)?;
-                    return Err(io_err(&config_path, e));
-                }
-            };
-            check_owner(&dir, &dir_subject)?;
-            check_owner(&config_path, &config_subject)?;
-            check_entry_owner(&dir.join("lock"), false, &mut check_owner)?;
-            check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
-            return Ok(Some(dir));
+            }
+            #[cfg(not(windows))]
+            {
+                let config_subject = match probe_repo_file(&config_path) {
+                    Ok(subject) => {
+                        if fs::symlink_metadata(&link_path).is_ok() {
+                            check_owner(&dir, &dir_subject)?;
+                            return Err(CliError::Workspace(format!(
+                                "ambiguous .ord directory at {}: contains both 'config' and '{}'; run 'ord workspace doctor'",
+                                escape(dir.as_os_str().as_encoded_bytes()),
+                                WORKSPACE_LINK_FILE
+                            )));
+                        }
+                        subject
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        if let Ok(link_subject) = probe_repo_file(&link_path) {
+                            check_owner(&dir, &dir_subject)?;
+                            check_owner(&link_path, &link_subject)?;
+                            let link = WorkspaceLink::load(&link_path)?;
+                            let shared_dir = validate_linked_shared_dir(&link, &mut check_owner)?;
+                            return Ok(Some(shared_dir));
+                        }
+                        if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
+                            continue;
+                        }
+                        check_owner(&dir, &dir_subject)?;
+                        return Err(io_err(&config_path, e));
+                    }
+                    Err(e) => {
+                        check_owner(&dir, &dir_subject)?;
+                        return Err(io_err(&config_path, e));
+                    }
+                };
+                check_owner(&dir, &dir_subject)?;
+                check_owner(&config_path, &config_subject)?;
+                check_entry_owner(&dir.join("lock"), false, &mut check_owner)?;
+                check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
+                return Ok(Some(dir));
+            }
         }
         Ok(None)
     }
@@ -454,9 +490,7 @@ impl Repo {
         #[cfg(unix)]
         let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
         #[cfg(windows)]
-        let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(cwd, e))?;
-        #[cfg(windows)]
-        let mut checker = WindowsOwnerChecker::new(user);
+        let mut checker = WindowsOwnerChecker::current_process();
         #[cfg(windows)]
         let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
         #[cfg(not(any(unix, windows)))]
@@ -1007,8 +1041,32 @@ fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
 
 #[cfg(windows)]
 fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
-    let (handle, metadata) = open_dir_handle(dir).ok()?;
+    probe_repo_dir_with(dir, open_dir_handle)
+}
+
+#[cfg(windows)]
+fn probe_repo_dir_with<T>(
+    dir: &Path,
+    open_dir: impl FnOnce(&Path) -> io::Result<(T, fs::Metadata)>,
+) -> Option<T> {
+    let probe = fs::symlink_metadata(dir).ok()?;
+    if !is_real_dir(&probe) {
+        return None;
+    }
+    let (handle, metadata) = open_dir(dir).ok()?;
     is_real_dir(&metadata).then_some(handle)
+}
+
+#[cfg(windows)]
+fn probe_config_regular_metadata(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+        return Err(not_regular_file_error());
+    }
+    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -1198,8 +1256,7 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
     if !is_real_dir(&dir_meta) {
         return Err(not_repo_dir_error(dir));
     }
-    let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(dir, e))?;
-    let mut checker = WindowsOwnerChecker::new(user);
+    let mut checker = WindowsOwnerChecker::current_process();
     checker.check_handle(dir, &dir_handle)?;
     for name in ["config", "lock", "oplog"] {
         let path = dir.join(name);
@@ -1248,7 +1305,7 @@ fn for_each_init_metadata(
 #[cfg(windows)]
 fn set_init_metadata_owner(temp: &Path) -> Result<(), CliError> {
     let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(temp, e))?;
-    for_each_init_metadata(temp, |path| set_owner(path, &user))
+    for_each_init_metadata(temp, |path| set_owner(path, user))
 }
 
 #[cfg(not(windows))]
@@ -1365,21 +1422,47 @@ fn owner_sid_is(path: &Path, user: &crate::windows_owner::Sid) -> Result<bool, C
     Ok(read_owner(path)?.is_some_and(|owner| owner == *user))
 }
 
+#[cfg(windows)]
+enum ExpectedUserSid {
+    CurrentProcess,
+    #[cfg(test)]
+    Fixed(crate::windows_owner::Sid),
+}
+
+#[cfg(windows)]
+impl ExpectedUserSid {
+    fn resolve(&self) -> io::Result<&crate::windows_owner::Sid> {
+        match self {
+            Self::CurrentProcess => crate::windows_owner::current_process_sid(),
+            #[cfg(test)]
+            Self::Fixed(sid) => Ok(sid),
+        }
+    }
+}
+
 /// The Windows owner check follows Git's narrow rule: the security
 /// descriptor's owner SID must be the current process token's user SID, or
 /// BUILTIN\Administrators only when CheckTokenMembership says the current
 /// process token is a member of that group. There are no broader exceptions.
 #[cfg(windows)]
 struct WindowsOwnerChecker {
-    user: crate::windows_owner::Sid,
+    user: ExpectedUserSid,
     admin_cache: LazyAdminCache<crate::windows_owner::Sid>,
 }
 
 #[cfg(windows)]
 impl WindowsOwnerChecker {
+    fn current_process() -> Self {
+        Self {
+            user: ExpectedUserSid::CurrentProcess,
+            admin_cache: LazyAdminCache::new(),
+        }
+    }
+
+    #[cfg(test)]
     fn new(user: crate::windows_owner::Sid) -> Self {
         Self {
-            user,
+            user: ExpectedUserSid::Fixed(user),
             admin_cache: LazyAdminCache::new(),
         }
     }
@@ -1390,11 +1473,12 @@ impl WindowsOwnerChecker {
         else {
             return Err(owner_denied(path));
         };
+        let user = self.user.resolve().map_err(|e| io_err(path, e))?;
         let trusted = self
             .admin_cache
             .is_trusted(
                 &owner,
-                &self.user,
+                user,
                 builtin_administrators_sid,
                 crate::windows_owner::current_token_is_member_of,
             )

@@ -193,6 +193,7 @@ saw_line=false
 has_non_delete_push=false
 privacy_fail_open=false
 privacy_ranges=""
+naming_full=false
 pushed_changed_files=""
 rust_fail_open=false
 needs_rust=false
@@ -252,6 +253,18 @@ else
             changed="$(git diff --name-only --no-renames "$remote_sha...$local_sha" 2>/dev/null || true)"
         fi
 
+        case "
+${changed}
+" in
+            *"
+scripts/naming-guard.py
+"*|*"
+scripts/naming-guard-baseline.json
+"*)
+                naming_full=true
+                ;;
+        esac
+
         if ! classify_diff "$changed"; then
             fail_open_all
             rust_fail_open=true
@@ -280,13 +293,28 @@ run_privacy_guard() {
     step "privacy and hygiene guard" without_hook_git_environment "$python_bin" scripts/privacy-guard.py "$@"
 }
 
+run_naming_guard() {
+    if [ "$privacy_fail_open" = "true" ] \
+        || [ -z "$privacy_ranges" ] \
+        || [ "${ORD_FULL_PREPUSH:-0}" = "1" ] \
+        || [ "$naming_full" = "true" ]; then
+        step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py
+        return
+    fi
+    set --
+    for rev_range in $privacy_ranges; do
+        set -- "$@" --rev-range "$rev_range"
+    done
+    step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py "$@"
+}
+
 if [ "$has_non_delete_push" = "true" ]; then
     if ! python_bin="$(resolve_python)"; then
         printf 'FAILED [pre-push]: Python (python3 or python) is required for privacy, action-pin, automation, and isolated full checks but was not found on PATH.\n' >&2
         exit 1
     fi
     run_privacy_guard
-    step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py
+    run_naming_guard
 fi
 
 if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ]; then

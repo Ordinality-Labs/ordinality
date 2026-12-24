@@ -17,11 +17,23 @@ ROOT = Path(__file__).resolve().parents[2]
 COPILOT_HOOKS_PATH = ROOT / ".github" / "hooks" / "entire.json"
 AGENTS_HOOKS_PATH = ROOT / ".agents" / "hooks.json"
 CLAUDE_SETTINGS_PATH = ROOT / ".claude" / "settings.json"
+FACTORY_SETTINGS_PATH = ROOT / ".factory" / "settings.json"
+CURSOR_HOOKS_PATH = ROOT / ".cursor" / "hooks.json"
 IGNORE_PATH = ROOT / ".ignore"
 DOCS_DIR = ROOT / "docs"
 
-TOOL_HOOK_EVENTS = frozenset({"pretooluse", "posttooluse"})
+TRACKED_HOOK_FILES: tuple[tuple[str, Path], ...] = (
+    (".github/hooks/entire.json", COPILOT_HOOKS_PATH),
+    (".agents/hooks.json", AGENTS_HOOKS_PATH),
+    (".claude/settings.json", CLAUDE_SETTINGS_PATH),
+    (".factory/settings.json", FACTORY_SETTINGS_PATH),
+    (".cursor/hooks.json", CURSOR_HOOKS_PATH),
+)
+
+TOOL_HOOK_EVENTS = frozenset({"pretooluse", "posttooluse", "preinvocation"})
 UNSCOPED_MATCHERS = frozenset({"", "*", ".*"})
+WINDOWS_ONLY_SHELL_TOKENS = ("cmd.exe", "where.exe", "%systemroot%")
+HOOK_COMMAND_KEYS = ("command", "bash")
 MAX_UNIGNORED_DOCS_BYTES = 200 * 1024
 
 REQUIRED_COPILOT_LIFECYCLE_HOOKS = (
@@ -66,7 +78,7 @@ def _iter_hook_maps(payload: Any) -> list[dict[str, Any]]:
 
 
 def find_unscoped_tool_hooks(payload: dict[str, Any], source: str) -> list[str]:
-    """Return violation messages for any unscoped preToolUse/postToolUse entries."""
+    """Return violation messages for any unscoped preToolUse/postToolUse/preInvocation entries."""
     violations: list[str] = []
     for hook_map in _iter_hook_maps(payload):
         for event_name, entries in hook_map.items():
@@ -89,6 +101,48 @@ def find_unscoped_tool_hooks(payload: dict[str, Any], source: str) -> list[str]:
                         f"{source}: {event_name}[{idx}] defines an unscoped tool hook "
                         f"(matcher={matcher!r})"
                     )
+    return violations
+
+
+def _iter_hook_commands(payload: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return (location, command_text) pairs for all hook commands in payload."""
+    commands: list[tuple[str, str]] = []
+    for hook_map in _iter_hook_maps(payload):
+        for event_name, entries in hook_map.items():
+            if not isinstance(event_name, str) or not isinstance(entries, list):
+                continue
+            for idx, entry in enumerate(entries):
+                if not isinstance(entry, dict):
+                    continue
+                for key in HOOK_COMMAND_KEYS:
+                    value = entry.get(key)
+                    if isinstance(value, str):
+                        commands.append((f"{event_name}[{idx}].{key}", value))
+                nested = entry.get("hooks")
+                if isinstance(nested, list):
+                    for nested_idx, nested_entry in enumerate(nested):
+                        if not isinstance(nested_entry, dict):
+                            continue
+                        for key in HOOK_COMMAND_KEYS:
+                            value = nested_entry.get(key)
+                            if isinstance(value, str):
+                                commands.append(
+                                    (f"{event_name}[{idx}].hooks[{nested_idx}].{key}", value)
+                                )
+    return commands
+
+
+def find_windows_only_hook_commands(payload: dict[str, Any], source: str) -> list[str]:
+    """Return violation messages for any hook commands using Windows-only shell tokens."""
+    violations: list[str] = []
+    for location, command in _iter_hook_commands(payload):
+        lowered = command.lower()
+        matched_tokens = [token for token in WINDOWS_ONLY_SHELL_TOKENS if token in lowered]
+        if matched_tokens:
+            tokens_str = ", ".join(matched_tokens)
+            violations.append(
+                f"{source}: {location} uses Windows-only shell token(s) ({tokens_str}): {command!r}"
+            )
     return violations
 
 
@@ -158,15 +212,17 @@ def find_large_unignored_docs(
 
 class AgentNavigationHygieneTest(unittest.TestCase):
     def test_tracked_hook_configs_have_no_unscoped_tool_hooks(self) -> None:
-        hook_files = (
-            (".github/hooks/entire.json", COPILOT_HOOKS_PATH),
-            (".agents/hooks.json", AGENTS_HOOKS_PATH),
-            (".claude/settings.json", CLAUDE_SETTINGS_PATH),
-        )
-        for rel_path, full_path in hook_files:
+        for rel_path, full_path in TRACKED_HOOK_FILES:
             with self.subTest(hook_config=rel_path):
                 payload = json.loads(full_path.read_text(encoding="utf-8"))
                 violations = find_unscoped_tool_hooks(payload, rel_path)
+                self.assertEqual(violations, [], "\n".join(violations))
+
+    def test_tracked_hook_configs_have_no_windows_only_commands(self) -> None:
+        for rel_path, full_path in TRACKED_HOOK_FILES:
+            with self.subTest(hook_config=rel_path):
+                payload = json.loads(full_path.read_text(encoding="utf-8"))
+                violations = find_windows_only_hook_commands(payload, rel_path)
                 self.assertEqual(violations, [], "\n".join(violations))
 
     def test_copilot_hooks_preserve_session_and_subagent_lifecycle_hooks(self) -> None:
@@ -209,6 +265,27 @@ class AgentNavigationHygieneTest(unittest.TestCase):
                     ]
                 }
             },
+            {
+                "entire": {
+                    "PreInvocation": [
+                        {"type": "command", "command": "sh -c 'exit 0'"},
+                    ]
+                }
+            },
+            {
+                "entire": {
+                    "PreInvocation": [
+                        {"matcher": "", "hooks": [{"type": "command", "command": "sh -c 'exit 0'"}]},
+                    ]
+                }
+            },
+            {
+                "hooks": {
+                    "preInvocation": [
+                        {"matcher": "*", "hooks": [{"type": "command", "command": "sh -c 'exit 0'"}]},
+                    ]
+                }
+            },
         )
         for payload in unscoped_payloads:
             with self.subTest(payload=payload):
@@ -229,6 +306,12 @@ class AgentNavigationHygieneTest(unittest.TestCase):
                         "hooks": [{"type": "command", "command": "echo ok"}],
                     }
                 ],
+                "PreInvocation": [
+                    {
+                        "matcher": "Edit|Write",
+                        "hooks": [{"type": "command", "command": "echo ok"}],
+                    }
+                ],
                 "SessionStart": [
                     {
                         "matcher": "",
@@ -238,6 +321,86 @@ class AgentNavigationHygieneTest(unittest.TestCase):
             }
         }
         self.assertEqual(find_unscoped_tool_hooks(scoped_payload, "scoped.json"), [])
+
+        windows_only_payloads = (
+            {
+                "entire": {
+                    "SessionStart": [
+                        {
+                            "type": "command",
+                            "command": "set NoDefaultCurrentDirectoryInExePath=1& pushd %SystemRoot%& where.exe entire >nul 2>nul",
+                        }
+                    ]
+                }
+            },
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "Task",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "%SystemRoot%\\System32\\cmd.exe /d /s /c \"echo hi\"",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            },
+            {
+                "hooks": {
+                    "agentStop": [
+                        {
+                            "type": "command",
+                            "bash": "where.exe entire",
+                        }
+                    ]
+                }
+            },
+            {
+                "hooks": {
+                    "Stop": [
+                        {
+                            "matcher": "",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "cmd.exe /c exit 0",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            },
+        )
+        for payload in windows_only_payloads:
+            with self.subTest(windows_payload=payload):
+                violations = find_windows_only_hook_commands(payload, "synthetic-windows.json")
+                self.assertTrue(violations, f"expected Windows-only violation for {payload!r}")
+
+        portable_payload = {
+            "hooks": {
+                "SessionStart": [
+                    {
+                        "matcher": "",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'if ! command -v entire >/dev/null 2>&1; then exit 0; fi; exec entire hooks factoryai-droid session-start'",
+                            }
+                        ],
+                    }
+                ],
+                "agentStop": [
+                    {
+                        "type": "command",
+                        "bash": "sh -c 'if ! command -v entire >/dev/null 2>&1; then exit 0; fi; exec entire hooks copilot-cli agent-stop'",
+                    }
+                ],
+            }
+        }
+        self.assertEqual(find_windows_only_hook_commands(portable_payload, "portable.json"), [])
 
     def test_ignore_excludes_corpus_fixtures_vectors_and_lockfiles(self) -> None:
         patterns = parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))
