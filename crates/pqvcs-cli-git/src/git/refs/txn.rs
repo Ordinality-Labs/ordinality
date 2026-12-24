@@ -6,11 +6,9 @@ use pqvcs_kernel::git::{GitId, HeadState};
 
 use super::super::binary::Git;
 use super::super::config::GitConfig;
-use super::barriers::BarrierSnapshot;
 use super::{
-    cli_git_status, expected_absence_holds, files_ignorecase, flush_transaction_dirs_scoped,
-    os_name, raw_ref_present, read_head_link, rev_parse_head, skip_absence_precheck,
-    valid_head_ref_name, HeadLink, HeadUpdate, RefError, RefUpdate, SYMREF_TXN_VERSION,
+    cli_git_status, files_ignorecase, os_name, read_head_link, rev_parse_head, valid_head_ref_name,
+    HeadLink, HeadUpdate, RefError, RefUpdate, SYMREF_TXN_VERSION,
 };
 use pqvcs_cli_core::wc::portable::fold_key;
 use pqvcs_cli_core::CliError;
@@ -309,68 +307,34 @@ pub(super) fn update_head(
     }
 }
 
-pub(super) fn run_unified_transaction(
+pub(super) fn is_mixed_case_head(
     cfg: &GitConfig,
     git: &Git,
-    updates: &[RefUpdate],
     head: Option<&HeadUpdate>,
-    reason: &str,
-    snapshot: &BarrierSnapshot,
-) -> Result<(), RefError> {
-    let head_op = head.and_then(|h| plan_unified_head(updates, h));
-    if let Some(update) = head {
-        if let HeadState::Attached(name) | HeadState::Unborn(name) = &update.new {
-            if !valid_head_ref_name(name) {
-                return Err(RefError::Cli(CliError::GitData(
-                    "invalid Git HEAD ref name",
-                )));
-            }
-        }
-        if matches!(
-            head_op,
-            Some(
-                HeadTxnOp::SymrefUpdateFromOid { .. }
-                    | HeadTxnOp::AlreadySymbolicVerifyPre
-                    | HeadTxnOp::DetachedUpdate { .. }
-                    | HeadTxnOp::DetachedVerify { .. }
-            )
-        ) {
-            let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-            if !head_link_matches(&link, &update.old, files_ignorecase(cfg)) {
-                return Err(RefError::Moved);
-            }
-        }
+) -> Result<bool, RefError> {
+    if !files_ignorecase(cfg) {
+        return Ok(false);
     }
-    if !skip_absence_precheck(cfg, git) {
-        let absent = expected_absence_holds(updates, |name| raw_ref_present(cfg, git, name));
-        if !absent.map_err(RefError::Cli)? {
-            return Err(RefError::Moved);
-        }
+    let Some(update) = head else {
+        return Ok(false);
+    };
+    if !matches!(update.old, HeadState::Attached(_) | HeadState::Unborn(_)) {
+        return Ok(false);
     }
-    let emits_head_cmd =
-        head_op.is_some() && !matches!(head_op, Some(HeadTxnOp::AlreadySymbolicVerifyPre));
-    if !updates.is_empty() || emits_head_cmd {
-        let input = transaction_input_with_head(updates, head_op.as_ref());
-        let update_ref = OsStr::new("update-ref");
-        let stdin = OsStr::new("--stdin");
-        let nul = OsStr::new("-z");
-        let message_arg = OsStr::new("-m");
-        let reason_os = OsString::from(reason);
-        let result = git.run(
-            &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
-            &input,
-        );
-        result.map_err(ref_error)?;
-    }
-    if !updates.is_empty() {
-        super::super::sync::fault::hit(super::super::sync::fault::Point::BeforeRefsBarrier)
-            .map_err(RefError::Cli)?;
-    }
-    if head.is_some() {
-        super::super::sync::fault::hit(super::super::sync::fault::Point::BeforeHeadBarrier)
-            .map_err(RefError::Cli)?;
-    }
-    flush_transaction_dirs_scoped(cfg, git, updates, head, Some(snapshot))
-        .map_err(RefError::Cli)?;
+    let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
+    Ok(!head_link_matches(&link, &update.old, false))
+}
+
+pub(super) fn run_update_ref_stdin(git: &Git, input: &[u8], reason: &str) -> Result<(), RefError> {
+    let update_ref = OsStr::new("update-ref");
+    let stdin = OsStr::new("--stdin");
+    let nul = OsStr::new("-z");
+    let message_arg = OsStr::new("-m");
+    let reason_os = OsString::from(reason);
+    let result = git.run(
+        &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
+        input,
+    );
+    result.map_err(ref_error)?;
     Ok(())
 }
