@@ -354,6 +354,8 @@ fn conversion_config(autocrlf: AutoCrlfSpec, eol: EolSpec) -> GitConfig {
         worktree: None,
         bare: false,
         filters: std::collections::BTreeMap::new(),
+        lfs_storage: None,
+        hooks_path: None,
     }
 }
 
@@ -463,16 +465,13 @@ fn compare_file(
     let (expected_id, expected_bytes) = match cleaned {
         Cleaned::Bytes(bytes) => {
             let id = git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, &bytes);
-            (hex::encode(id.bytes()), bytes)
+            (hex::encode(id.bytes()), Some(bytes))
         }
-        Cleaned::AskGit => {
-            let id = hash_with_git(ord, &file.path, &file.bytes);
-            let bytes = cat_file(ord, &id);
-            (id, bytes)
-        }
+        Cleaned::AskGit => (hash_with_git(ord, &file.path, &file.bytes), None),
     };
 
     if *actual_id != expected_id {
+        let expected_bytes = expected_bytes.unwrap_or_else(|| cat_file(ord, &expected_id));
         let actual_bytes = cat_file(ord, actual_id);
         prop_assert_eq!(
             actual_bytes,
@@ -585,8 +584,8 @@ fn clean_conversion_matches_git_add_shard(shard: usize) {
         return;
     }
     let filter_process = format_git_filter_command(&test_git_shim("filter_process"));
-    let template = RepoTemplate::new("git-clean-template", |sor| {
-        init_git_on_branch(sor, "main");
+    let template = RepoTemplate::new("git-clean-template", |ord| {
+        init_git_on_branch(ord, "main");
     });
     let parent_cases = cases / 2;
     let plain_cases = cases - parent_cases;

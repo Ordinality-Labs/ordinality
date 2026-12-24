@@ -2,12 +2,13 @@
 """Prune superseded GitHub Actions cache entries on `main` and stale PR refs.
 
 Queries the GitHub Actions Caches API via `gh api`, groups managed entries on
-the target git ref (default: `refs/heads/main`) across four cache families:
+the target git ref (default: `refs/heads/main`) across five cache families:
   - `rust-target-<lane>-<os>-<arch>-*`
   - `v0-rust-<prefix>-<os>[-<arch>]-*` (`cargo-registry`, `shard`, `codeql`, `bench`)
   - `codeql-rust-target-<os>-<arch>-*`
   - `action-build`: `ord-verify-proof-build-<os>-<arch>-*`, `pqvcs-sign-build-<os>-<arch>-*`,
     and `pqvcs-build-firewall-<os>-<arch>-*`
+  - `cargo-deny-advisory-db-<os>-<arch>-*`
 
 Keeps the newest `--keep` entry/entries per lane or prefix (default: 1),
 deletes all older superseded entries, and expires retained managed entries on
@@ -18,8 +19,8 @@ request is closed or exceeds the configurable inactivity threshold
 (`--pr-max-age-days`, default: 3).
 
 Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
-`rust-toolchain-*`, `mold-*`, `cargo-deny-*`, `gitleaks-cache-*`,
-`cargo-nextest-*`) on `refs/heads/main` are never modified.
+`rust-toolchain-*`, `mold-*`, `cargo-deny-<os>-<arch>-<version>`,
+`gitleaks-cache-*`, `cargo-nextest-*`) on `refs/heads/main` are never modified.
 
 Usage:
     python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--keep 1] [--main-max-age-days 5] [--pr-max-age-days 3] [--max-workers 4] [--dry-run]
@@ -49,13 +50,21 @@ CODEQL_TARGET_KEY_RE = re.compile(r"^(codeql-rust-target-[^-]+-[^-]+)-")
 ACTION_BUILD_KEY_RE = re.compile(
     r"^((?:ord-verify-proof-build|pqvcs-sign-build|pqvcs-build-firewall)-[^-]+-[^-]+)-"
 )
+ADVISORY_DB_KEY_RE = re.compile(r"^(cargo-deny-advisory-db-[^-]+-[^-]+)-")
+SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
+
+# Cache families that store many distinct compilation-unit entries under one prefix
+# and must be expired by inactivity age rather than `--keep N`.
+AGE_ONLY_FAMILIES = frozenset({"sccache-gha"})
 
 FAMILY_ORDER = (
     "rust-target",
     "v0-rust",
     "codeql-rust-target",
     "action-build",
+    "cargo-deny-advisory-db",
+    "sccache-gha",
     "stale-pr",
 )
 
@@ -107,6 +116,12 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith(("ord-verify-proof-build-", "pqvcs-sign-build-", "pqvcs-build-firewall-")):
         match = ACTION_BUILD_KEY_RE.match(cache_key)
         return ("action-build", match.group(1)) if match else None
+    if cache_key.startswith("cargo-deny-advisory-db-"):
+        match = ADVISORY_DB_KEY_RE.match(cache_key)
+        return ("cargo-deny-advisory-db", match.group(1)) if match else None
+    if cache_key.startswith("sccache-gha-"):
+        match = SCCACHE_GHA_KEY_RE.match(cache_key)
+        return ("sccache-gha", match.group(1)) if match else None
     return None
 
 
@@ -189,8 +204,12 @@ def plan_cache_pruning(
 
     for family, group_key in sorted(by_group):
         entries = sorted(by_group[(family, group_key)], key=_entry_sort_key, reverse=True)
-        group_kept = entries[:keep]
-        group_delete = entries[keep:]
+        if family in AGE_ONLY_FAMILIES:
+            group_kept = entries
+            group_delete = []
+        else:
+            group_kept = entries[:keep]
+            group_delete = entries[keep:]
         for entry in group_kept:
             size_bytes = int(entry.get("size_in_bytes") or 0)
             expired_reason: str | None = None
@@ -386,8 +405,8 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Delete superseded or stale rust-target-*, v0-rust-*, codeql-rust-target-*, "
-            "ord-verify-proof-build-*, pqvcs-sign-build-*, and pqvcs-build-firewall-* "
-            "GitHub Actions caches on main, plus all caches on stale PR refs."
+            "ord-verify-proof-build-*, pqvcs-sign-build-*, pqvcs-build-firewall-*, and "
+            "cargo-deny-advisory-db-* GitHub Actions caches on main, plus all caches on stale PR refs."
         )
     )
     parser.add_argument(

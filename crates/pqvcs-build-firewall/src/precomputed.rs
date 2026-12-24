@@ -142,7 +142,7 @@ impl PrecomputedGraph {
     }
 
     /// Returns the raw `cargo metadata --format-version 1 --locked --all-features --offline` JSON.
-    pub(crate) fn metadata_json(&self) -> &str {
+    pub fn metadata_json(&self) -> &str {
         &self.metadata_json
     }
 

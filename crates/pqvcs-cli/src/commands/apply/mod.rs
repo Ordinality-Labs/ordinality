@@ -77,7 +77,7 @@ pub struct ApplyArgs {
     #[arg(long, requires = "save")]
     pub no_verify: bool,
     /// Allow apply during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Emit machine-readable JSON output.
     #[arg(long)]
@@ -149,6 +149,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
         enforce_agent_scope(&repo, signer_preview.resolve()?, &target_paths, now)?;
     }
 
+    let mut resolved_message = args.message.clone();
     if args.save {
         let signer_kind = if signer_preview.is_agent() {
             crate::hooks::SignerKind::Agent
@@ -163,11 +164,31 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
-            if crate::hooks::has_pre_save_hooks(repo.root(), repo.config(), colocated)? {
+            if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
                 let repo_root = repo.root().to_path_buf();
                 let config = repo.config().clone();
                 drop(repo);
                 crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+                let initial = resolved_message.as_deref().unwrap_or("");
+                let source = resolved_message.as_deref().map(|_| "message");
+                let prepared = crate::hooks::run_prepare_commit_msg(
+                    &repo_root,
+                    &config,
+                    colocated,
+                    signer_kind,
+                    initial,
+                    source,
+                )?;
+                let final_msg = crate::hooks::run_commit_msg(
+                    &repo_root,
+                    &config,
+                    colocated,
+                    signer_kind,
+                    &prepared,
+                )?;
+                if !final_msg.is_empty() || resolved_message.is_some() {
+                    resolved_message = Some(final_msg);
+                }
                 repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
                 refuse_git_in_progress(&repo, args.force)?;
             }
@@ -180,7 +201,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
         enforce_agent_scope(&repo, signer.resolve()?, &target_paths, SystemClock.now())?;
     }
 
-    let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
@@ -204,7 +225,11 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let needs_checkout = old_tree != new_tree;
 
     let (op, saved_change_id) = if args.save {
-        let description = args.message.as_deref().unwrap_or("").as_bytes().to_vec();
+        let description = resolved_message
+            .as_deref()
+            .unwrap_or("")
+            .as_bytes()
+            .to_vec();
         let save_time = SystemClock.now();
         let updated_current = Change {
             id: plan.current.id,
@@ -293,12 +318,19 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if needs_checkout {
-        checkout::checkout(&repo, &mut idx, &signer, &old_tree, &new_tree).map_err(|source| {
-            CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            }
+        let (_, wc_state) = checkout::checkout_with_state(
+            &repo,
+            &mut idx,
+            &signer,
+            &old_tree,
+            &new_tree,
+            bridge.take_wc_state(),
+        )
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
         })?;
+        bridge.set_wc_state(wc_state);
     }
 
     let output = if args.json {
@@ -314,7 +346,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     write_stdout(&output)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
