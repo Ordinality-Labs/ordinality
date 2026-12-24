@@ -350,3 +350,150 @@ fn status_on_clean_working_copy_does_not_rewrite_wc_state() {
         );
     }
 }
+
+/// Finds the byte offset of `chunk_id` inside a published `.idx` file and flips
+/// one byte of that entry's stored payload in the sibling `.pack` file without
+/// modifying `.idx` or any other packed entry.
+fn corrupt_packed_entry(packs_dir: &Path, target_digest: &[u8]) {
+    let mut found = false;
+    for entry in fs::read_dir(packs_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|s| s.to_str()) != Some("idx") {
+            continue;
+        }
+        let idx = fs::read(&path).unwrap();
+        let count = u32::from_be_bytes(idx[12..16].try_into().unwrap()) as usize;
+        let digest_len = target_digest.len();
+        let rec_len = digest_len + 16;
+        for i in 0..count {
+            let start = 16 + i * rec_len;
+            if &idx[start..start + digest_len] == target_digest {
+                let offset = u64::from_be_bytes(
+                    idx[start + digest_len..start + digest_len + 8]
+                        .try_into()
+                        .unwrap(),
+                ) as usize;
+                let pack_path = path.with_extension("pack");
+                let mut pack_bytes = fs::read(&pack_path).unwrap();
+                // Entry layout: 9-byte header + stored payload + 4-byte CRC.
+                pack_bytes[offset + 9] ^= 0xFF;
+                fs::write(&pack_path, &pack_bytes).unwrap();
+                found = true;
+                break;
+            }
+        }
+        if found {
+            break;
+        }
+    }
+    assert!(found, "target object not found in any pack index");
+}
+
+#[test]
+fn gc_skips_packed_chunk_reads_by_default_and_verify_catches_corrupted_chunk() {
+    let ord = OrdHarness::new("gc-packed-chunk-verify");
+    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    assert_ok(
+        &ord.run(["config", "set", "max_new_file_size", "0"]),
+        "config set max_new_file_size",
+    );
+
+    let large_path = ord.work().join("large.bin");
+    let large_len = usize::try_from(CHUNK_THRESHOLD).unwrap() + 256 * 1024;
+    let mut large_data = Vec::with_capacity(large_len);
+    for i in 0..large_len {
+        large_data.push(((i * 37 + (i >> 7)) & 0xFF) as u8);
+    }
+    fs::write(&large_path, &large_data).unwrap();
+    assert_ok(&ord.run(["save", "-m", "large file"]), "save");
+
+    // Find one chunk ID from the FileManifest before packing.
+    let chunk_id = {
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+        let view = common::current_view(&repo, &idx);
+        let change = common::load_change(&repo, &view.working_copy);
+        let tree_bytes = repo.store().get(&change.tree).unwrap();
+        let tree = pqvcs_kernel::history::Tree::decode(&tree_bytes).unwrap();
+        let entry = tree.get(b"large.bin").unwrap();
+        let manifest_bytes = repo.store().get(&entry.target).unwrap();
+        let manifest = pqvcs_kernel::object::FileManifest::decode(&manifest_bytes).unwrap();
+        assert!(!manifest.chunks.is_empty());
+        manifest.chunks[0].0.clone()
+    };
+
+    // Pack everything via `ord gc`.
+    assert_ok(&ord.run(["gc"]), "initial gc");
+
+    // Corrupt only the packed chunk payload in `.pack` (leaving `.idx` and all
+    // metadata entries intact).
+    let packs_dir = ord.work().join(".ord/objects/packs");
+    corrupt_packed_entry(&packs_dir, chunk_id.digest());
+
+    // Default `ord gc` checks chunk existence in PackIndexSnapshot without
+    // reading packed chunk payloads, so it succeeds.
+    let gc_default = ord.run(["gc", "--json"]);
+    assert_ok(&gc_default, "default gc skips packed chunk payload read");
+    let stdout = String::from_utf8(gc_default.stdout).unwrap();
+    assert!(stdout.contains("\"dry_run\":false"), "{stdout}");
+
+    // `ord gc --verify` reads and verifies chunk payloads, catching the corruption.
+    let gc_verify = ord.run(["gc", "--verify"]);
+    assert_ne!(
+        gc_verify.status.code(),
+        Some(0),
+        "gc --verify must fail on a corrupted packed chunk"
+    );
+}
+
+#[test]
+fn gc_fails_cleanly_when_referenced_chunk_is_missing_without_deleting_anything() {
+    let ord = OrdHarness::new("gc-missing-chunk");
+    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    assert_ok(
+        &ord.run(["config", "set", "max_new_file_size", "0"]),
+        "config set max_new_file_size",
+    );
+
+    let large_path = ord.work().join("large.bin");
+    let large_len = usize::try_from(CHUNK_THRESHOLD).unwrap() + 128 * 1024;
+    let large_data: Vec<u8> = (0..large_len).map(|i| ((i * 17) & 0xFF) as u8).collect();
+    fs::write(&large_path, &large_data).unwrap();
+    assert_ok(&ord.run(["save", "-m", "large file"]), "save");
+
+    // Plant an unreachable loose object and delete one referenced loose chunk.
+    let orphan_path = {
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+        let orphan_blob = Blob {
+            content: b"must not be deleted on failed gc".to_vec(),
+        }
+        .encode()
+        .unwrap();
+        let orphan_id = repo.store().put(&orphan_blob).unwrap();
+        let orphan_path = repo.store().object_path(&orphan_id);
+
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+        let view = common::current_view(&repo, &idx);
+        let change = common::load_change(&repo, &view.working_copy);
+        let tree_bytes = repo.store().get(&change.tree).unwrap();
+        let tree = pqvcs_kernel::history::Tree::decode(&tree_bytes).unwrap();
+        let entry = tree.get(b"large.bin").unwrap();
+        let manifest_bytes = repo.store().get(&entry.target).unwrap();
+        let manifest = pqvcs_kernel::object::FileManifest::decode(&manifest_bytes).unwrap();
+        let chunk_path = repo.store().object_path(&manifest.chunks[0].0);
+        fs::remove_file(&chunk_path).unwrap();
+
+        orphan_path
+    };
+
+    let gc_out = ord.run(["gc"]);
+    assert_ne!(
+        gc_out.status.code(),
+        Some(0),
+        "gc must fail when a referenced chunk is missing"
+    );
+    assert!(
+        orphan_path.exists(),
+        "failed gc must not delete any loose objects"
+    );
+}
