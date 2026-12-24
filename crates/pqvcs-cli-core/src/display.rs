@@ -95,7 +95,7 @@ pub fn pad_right_display_width(text: &str, target_width: usize) -> String {
 /// Escapes unsafe terminal control characters in `text` (ASCII C0/DEL, C1,
 /// Unicode bidirectional controls, and line/paragraph separators) as lowercase
 /// `\xHH` bytes while preserving printable characters and existing backslashes.
-pub fn escape_controls(text: &str) -> String {
+pub(crate) fn escape_controls(text: &str) -> String {
     if !text.chars().any(is_unsafe_display_char) {
         return text.to_owned();
     }
