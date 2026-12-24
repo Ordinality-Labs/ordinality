@@ -76,6 +76,7 @@ fn plan_refs_skips_case_colliding_branches_on_ignorecase_files_backend() {
         &view,
         wc.parents.first(),
         &resolved,
+        None,
         &mut reftable_report,
     )
     .unwrap();
@@ -132,6 +133,7 @@ fn plan_refs_skips_new_branch_colliding_with_existing_ref_on_ignorecase_files() 
         &view,
         wc.parents.first(),
         &resolved,
+        None,
         &mut report,
     )
     .unwrap();

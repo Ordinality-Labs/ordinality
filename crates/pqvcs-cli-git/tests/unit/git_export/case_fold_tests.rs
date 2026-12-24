@@ -55,6 +55,7 @@ fn plan_refs_allows_case_only_branch_rename_and_preserves_head_on_ignorecase_fil
         &view2,
         wc.parents.first(),
         &resolved,
+        None,
         &mut report,
     )
     .unwrap();
@@ -173,6 +174,7 @@ fn plan_refs_allows_case_only_tag_rename_on_ignorecase_files() {
         &view2,
         wc.parents.first(),
         &resolved,
+        None,
         &mut report,
     )
     .unwrap();
@@ -255,6 +257,7 @@ fn plan_refs_allows_case_mismatched_df_swap_on_ignorecase_files() {
             &view2,
             wc.parents.first(),
             &resolved,
+            None,
             &mut report,
         )
         .unwrap();
@@ -332,6 +335,7 @@ fn plan_refs_skips_simultaneous_folded_df_colliding_refs_on_ignorecase_files() {
         &view,
         wc.parents.first(),
         &resolved,
+        None,
         &mut report,
     )
     .unwrap();
@@ -373,6 +377,7 @@ fn plan_refs_skips_simultaneous_folded_df_colliding_refs_on_ignorecase_files() {
         &view,
         wc.parents.first(),
         &resolved,
+        None,
         &mut existing_wins_report,
     )
     .unwrap();
@@ -417,6 +422,7 @@ fn plan_refs_skips_simultaneous_folded_df_colliding_refs_on_ignorecase_files() {
             &view,
             wc.parents.first(),
             &resolved,
+            None,
             &mut exact_report,
         )
         .unwrap();
@@ -491,6 +497,7 @@ fn plan_refs_does_not_skip_exact_case_df_collisions_on_ignorecase_files() {
         &view,
         wc.parents.first(),
         &resolved,
+        None,
         &mut parent_report,
     )
     .unwrap();
@@ -533,6 +540,7 @@ fn plan_refs_does_not_skip_exact_case_df_collisions_on_ignorecase_files() {
         &view,
         wc.parents.first(),
         &resolved,
+        None,
         &mut child_report,
     )
     .unwrap();
@@ -574,6 +582,7 @@ fn plan_refs_does_not_skip_exact_case_df_collisions_on_ignorecase_files() {
         &view,
         wc.parents.first(),
         &resolved,
+        None,
         &mut both_new_report,
     )
     .unwrap();

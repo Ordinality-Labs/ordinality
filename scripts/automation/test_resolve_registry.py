@@ -21,8 +21,11 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(modules["change_proof"], "pub mod change_proof;\n")
         self.assertEqual(modules["proof_composition"], "pub mod proof_composition;\n")
         self.assertNotIn("m8_wire", modules)
-        _, synthetic_modules, _ = parse(HEADER_END + "#[cfg(test)]\nmod m8_wire;\npub mod z;\n")
-        self.assertEqual(synthetic_modules["m8_wire"], "#[cfg(test)]\nmod m8_wire;\n")
+
+    def test_parses_existing_cfg_test_module(self):
+        source = HEADER_END + "pub mod a;\n#[cfg(test)]\nmod m8_wire;\npub mod z;\n"
+        _, modules, _ = parse(source)
+        self.assertEqual(modules["m8_wire"], "#[cfg(test)]\nmod m8_wire;\n")
 
     def test_declines_non_additive_or_ambiguous_changes(self):
         for side in [

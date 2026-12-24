@@ -15,6 +15,7 @@ RUN apt-get update \
 WORKDIR /src
 
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY .cargo ./.cargo
 COPY crates ./crates
 
 RUN cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign

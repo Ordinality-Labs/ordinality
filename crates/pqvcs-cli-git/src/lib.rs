@@ -21,7 +21,7 @@ pub mod bridge_context;
 pub mod git;
 pub mod hooks;
 
-pub use bridge_context::{git_wc_rules, git_wc_rules_read_only, BridgeContext};
+pub use bridge_context::{git_wc_rules, git_wc_rules_read_only, BridgeContext, DesiredHead};
 
 #[cfg(all(debug_assertions, unix))]
 #[doc(hidden)]
