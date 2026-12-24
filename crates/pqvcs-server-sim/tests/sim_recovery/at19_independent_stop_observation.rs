@@ -177,7 +177,7 @@ fn at19_wrong_domain_response_is_scope_mismatch() {
 #[test]
 fn at19_rejects_a_fresh_response_signed_by_an_unpinned_key() {
     let fixture = MonitorFixture::new();
-    let other_signer = MonitorFixture::new();
+    let other_signer = MonitorFixture::other();
     let mut fs = SimFs::new();
     let request = cut_request(10, 20, 30);
     let mut monitor = bootstrap(&mut fs, &fixture, "m4/at19-wrong-signer");
