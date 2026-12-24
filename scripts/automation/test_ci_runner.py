@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCCACHE_PROBE = ROOT / "scripts" / "sccache-probe.sh"
 RUNNER_STALENESS = ROOT / "scripts" / "ci-runner" / "runner_staleness.py"
 CONTAINERFILE = ROOT / "scripts" / "ci-runner" / "Containerfile"
+DOCKERFILE = ROOT / "Dockerfile"
 RUN_SH = ROOT / "scripts" / "ci-runner" / "run.sh"
 ENTRYPOINT_SH = ROOT / "scripts" / "ci-runner" / "entrypoint.sh"
 WARM_CACHE_SH = ROOT / "scripts" / "ci-runner" / "warm-cache.sh"
@@ -863,22 +864,35 @@ class CiRunnerShellSyntaxTest(unittest.TestCase):
 
 
 class CiRunnerContractTest(unittest.TestCase):
-    def test_containerfile_base_image_pinned_by_sha256_digest(self) -> None:
+    def _assert_base_images_pinned_by_sha256_digest(self, path: Path) -> None:
         from_lines = [
             line.strip()
-            for line in CONTAINERFILE.read_text(encoding="utf-8").splitlines()
+            for line in path.read_text(encoding="utf-8").splitlines()
             if line.strip().upper().startswith("FROM ")
         ]
-        self.assertTrue(from_lines, "Containerfile must declare at least one FROM instruction")
+        self.assertTrue(from_lines, f"{path.name} must declare at least one FROM instruction")
+        stage_aliases: set[str] = set()
+        external_count = 0
         for line in from_lines:
             tokens = [tok for tok in shlex.split(line)[1:] if not tok.startswith("--")]
             self.assertTrue(tokens, f"malformed FROM line: {line}")
             image_ref = tokens[0]
-            self.assertRegex(
-                image_ref,
-                FROM_DIGEST_RE,
-                f"FROM image must be pinned by @sha256 digest: {line}",
-            )
+            if image_ref.lower() != "scratch" and image_ref.lower() not in stage_aliases:
+                external_count += 1
+                self.assertRegex(
+                    image_ref,
+                    FROM_DIGEST_RE,
+                    f"FROM image must be pinned by @sha256 digest in {path.name}: {line}",
+                )
+            if len(tokens) >= 3 and tokens[1].upper() == "AS":
+                stage_aliases.add(tokens[2].lower())
+        self.assertGreater(external_count, 0, f"{path.name} must declare at least one external FROM image")
+
+    def test_containerfile_base_image_pinned_by_sha256_digest(self) -> None:
+        self._assert_base_images_pinned_by_sha256_digest(CONTAINERFILE)
+
+    def test_dockerfile_base_images_pinned_by_sha256_digest(self) -> None:
+        self._assert_base_images_pinned_by_sha256_digest(DOCKERFILE)
 
     def test_containerfile_tool_archives_pin_sha256_checksums(self) -> None:
         text = CONTAINERFILE.read_text(encoding="utf-8")
