@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/docs/m9/schemas/repair-package-v1.schema.json",
+  "title": "ord rehearse package --json (pqvcs/repair-package/v1)",
+  "description": "The ordinality.cli.v1 envelope around an advisory-only, digest-bound repair package for one conflicted candidate. Output only: never wire input, never stored by ord.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "command", "ok", "data"],
+  "properties": {
+    "schema": {"const": "ordinality.cli.v1"},
+    "command": {"const": "rehearse package"},
+    "ok": {"const": true},
+    "data": {"$ref": "#/$defs/repair_package"}
+  },
+  "$defs": {
+    "conflict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "kind"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "kind": {
+          "enum": [
+            "add-add",
+            "modify-delete",
+            "delete-delete",
+            "kind-mismatch",
+            "symlink",
+            "submodule",
+            "content",
+            "other"
+          ]
+        }
+      }
+    },
+    "conflicting_candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "name", "head", "wave", "paths", "reason"],
+      "properties": {
+        "source": {"enum": ["explicit", "ord-branch", "git-ref", "github-pr"]},
+        "name": {"type": "string", "minLength": 1},
+        "head": {"type": "string", "minLength": 1},
+        "wave": {"type": ["integer", "null"], "minimum": 1},
+        "paths": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "reason": {"type": "string", "minLength": 1}
+      }
+    },
+    "head_digest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "head", "digest"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "head": {"type": "string", "minLength": 1},
+        "digest": {"type": "string", "minLength": 1}
+      }
+    },
+    "repair_package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "advisory",
+        "base",
+        "candidate",
+        "conflicting_candidates",
+        "conflicts",
+        "wave",
+        "wave_explanation",
+        "suggested_order",
+        "checks",
+        "digests"
+      ],
+      "properties": {
+        "schema": {"const": "pqvcs/repair-package/v1"},
+        "advisory": {"const": true},
+        "base": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["head", "tree", "hash_algorithm"],
+          "properties": {
+            "head": {"type": "string", "minLength": 1},
+            "tree": {"type": "string", "minLength": 1},
+            "hash_algorithm": {"type": "string", "minLength": 1}
+          }
+        },
+        "candidate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source", "name", "head", "state"],
+          "properties": {
+            "source": {"enum": ["explicit", "ord-branch", "git-ref", "github-pr"]},
+            "name": {"type": "string", "minLength": 1},
+            "head": {"type": "string", "minLength": 1},
+            "state": {"enum": ["rehearsed", "conflicts-with-base"]}
+          }
+        },
+        "conflicting_candidates": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/conflicting_candidate"}
+        },
+        "conflicts": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/conflict"}
+        },
+        "wave": {"type": ["integer", "null"], "minimum": 1},
+        "wave_explanation": {"type": ["string", "null"]},
+        "suggested_order": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "checks": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "digests": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "hash_algorithm",
+            "base_head",
+            "base_tree",
+            "candidate_head",
+            "conflicting_heads",
+            "rehearsal_sha384"
+          ],
+          "properties": {
+            "hash_algorithm": {"type": "string", "minLength": 1},
+            "base_head": {"type": "string", "minLength": 1},
+            "base_tree": {"type": "string", "minLength": 1},
+            "candidate_head": {"type": "string", "minLength": 1},
+            "conflicting_heads": {
+              "type": "array",
+              "items": {"$ref": "#/$defs/head_digest"}
+            },
+            "rehearsal_sha384": {"type": ["string", "null"]}
+          }
+        }
+      }
+    }
+  }
+}

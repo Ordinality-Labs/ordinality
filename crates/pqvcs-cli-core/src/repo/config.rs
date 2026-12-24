@@ -1,4 +1,6 @@
-//! Repository storage configuration (`.ord/config`).
+//! Repository configuration parsing, rendering, and validation (`.ord/config`).
+
+use std::time::Duration;
 
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
@@ -12,6 +14,8 @@ pub(super) const FORMAT: u64 = 1;
 pub const DEFAULT_MAX_NEW_FILE_SIZE: u64 = 1_048_576;
 /// `git_provenance_trailers` when `ord init` writes the config (opt-in, off by default).
 pub const DEFAULT_GIT_PROVENANCE_TRAILERS: bool = false;
+/// Default execution timeout in seconds for local lifecycle hooks (`0` disables timeout).
+pub const DEFAULT_HOOK_TIMEOUT_SECONDS: u64 = 60;
 /// Default loose-object count threshold for automatic post-save packing (`0` disables).
 pub const DEFAULT_AUTO_PACK_LOOSE_OBJECTS: u64 = 256;
 /// Default total loose-object byte threshold for automatic post-save packing (32 MiB; `0` disables).
@@ -53,9 +57,18 @@ pub struct Config {
     pub mergetool: Option<String>,
     /// Optional shell command executed before `ord save` snapshots and records.
     pub pre_save_hook: Option<String>,
+    /// Optional shell command executed to validate or rewrite the message before `ord save`.
+    pub commit_msg_hook: Option<String>,
+    /// Optional shell command executed after `ord save` completes and releases the write lock.
+    pub post_save_hook: Option<String>,
+    /// Optional shell command executed before `ord git push` invokes remote transport.
+    pub pre_push_hook: Option<String>,
     /// Whether native `.ord/hooks/pre-save` executables are allowed to run
     /// before `ord save` (opt-in, default `false`).
     pub allow_tracked_pre_save_hook: bool,
+    /// Whether all native `.ord/hooks/*` executables (`pre-save`, `commit-msg`,
+    /// `post-save`, `pre-push`) are allowed to run (opt-in, default `false`).
+    pub allow_tracked_hooks: bool,
     /// Whether colocated repositories also execute their Git `pre-commit` hook
     /// before `ord save` (opt-in, default `false`).
     pub git_pre_commit_hook: bool,
@@ -64,6 +77,8 @@ pub struct Config {
     pub git_hooks: bool,
     /// Opt-in Git `pre-push` hook during `ord git push` (default `false`).
     pub git_pre_push_hook: bool,
+    /// Maximum runtime in seconds for each local lifecycle hook (`0` disables timeout).
+    pub hook_timeout_seconds: u64,
     /// Loose-object count threshold for automatic post-save packing (`0` disables).
     pub auto_pack_loose_objects: u64,
     /// Total loose-object byte threshold for automatic post-save packing (`0` disables).
@@ -71,6 +86,10 @@ pub struct Config {
 }
 
 impl Config {
+    /// Whether native `.ord/hooks/pre-save` execution is allowed.
+    pub fn tracked_pre_save_allowed(&self) -> bool {
+        self.allow_tracked_hooks || self.allow_tracked_pre_save_hook
+    }
     /// Whether colocated Git `pre-commit` hook bridging is enabled.
     pub fn git_pre_commit_enabled(&self) -> bool {
         self.git_hooks || self.git_pre_commit_hook
@@ -91,6 +110,11 @@ impl Config {
     pub fn has_any_git_save_hook_enabled(&self) -> bool {
         self.git_hooks || self.git_pre_commit_hook
     }
+    /// Configured hook execution timeout, or `None` when disabled (`0`).
+    pub fn hook_timeout(&self) -> Option<Duration> {
+        (self.hook_timeout_seconds > 0).then(|| Duration::from_secs(self.hook_timeout_seconds))
+    }
+
     /// The config text: the keys of Requirement 6.2 in order, LF endings,
     /// followed by any non-default optional settings.
     pub fn render(&self) -> String {
@@ -109,16 +133,19 @@ impl Config {
             self.max_new_file_size,
             self.git_provenance_trailers,
         );
-        if let Some(mergetool) = &self.mergetool {
-            rendered.push_str("mergetool = ");
-            rendered.push_str(mergetool);
-            rendered.push('\n');
-        }
-        if let Some(command) = &self.pre_save_hook {
-            rendered.push_str("pre_save_hook = ");
-            rendered.push_str(command);
-            rendered.push('\n');
-        }
+        let mut push_opt = |key: &str, value: Option<&str>| {
+            if let Some(val) = value {
+                rendered.push_str(key);
+                rendered.push_str(" = ");
+                rendered.push_str(val);
+                rendered.push('\n');
+            }
+        };
+        push_opt("mergetool", self.mergetool.as_deref());
+        push_opt("pre_save_hook", self.pre_save_hook.as_deref());
+        push_opt("commit_msg_hook", self.commit_msg_hook.as_deref());
+        push_opt("post_save_hook", self.post_save_hook.as_deref());
+        push_opt("pre_push_hook", self.pre_push_hook.as_deref());
         let mut push_flag = |on, text| {
             if on {
                 rendered.push_str(text);
@@ -128,9 +155,16 @@ impl Config {
             self.allow_tracked_pre_save_hook,
             "allow_tracked_pre_save_hook = true\n",
         );
+        push_flag(self.allow_tracked_hooks, "allow_tracked_hooks = true\n");
         push_flag(self.git_pre_commit_hook, "git_pre_commit_hook = true\n");
         push_flag(self.git_hooks, "git_hooks = true\n");
         push_flag(self.git_pre_push_hook, "git_pre_push_hook = true\n");
+        if self.hook_timeout_seconds != DEFAULT_HOOK_TIMEOUT_SECONDS {
+            rendered.push_str(&format!(
+                "hook_timeout_seconds = {}\n",
+                self.hook_timeout_seconds
+            ));
+        }
         if self.auto_pack_loose_objects != DEFAULT_AUTO_PACK_LOOSE_OBJECTS {
             rendered.push_str(&format!(
                 "auto_pack_loose_objects = {}\n",
@@ -155,10 +189,9 @@ impl Config {
     }
 
     /// Parses config text. Every key must appear exactly once as
-    /// `key = value`, except optional keys which default when absent; unknown
-    /// keys, repeated keys, unknown values and a missing final LF are errors
-    /// that name the key and value (Requirements 6.2, 6.7).
-    /// Never panics on any input.
+    /// `key = value`, except optional keys which default cleanly; unknown keys,
+    /// repeated keys, unknown values and a missing final LF are errors that
+    /// name the key and value (Requirements 6.2, 6.7). Never panics on any input.
     pub fn parse(bytes: &[u8]) -> Result<Self, CliError> {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return Err(bad("config", "not UTF-8"));
@@ -176,10 +209,15 @@ impl Config {
         let mut git_provenance_trailers = None;
         let mut mergetool = None;
         let mut pre_save_hook = None;
+        let mut commit_msg_hook = None;
+        let mut post_save_hook = None;
+        let mut pre_push_hook = None;
         let mut allow_tracked_pre_save_hook = None;
+        let mut allow_tracked_hooks = None;
         let mut git_pre_commit_hook = None;
         let mut git_hooks = None;
         let mut git_pre_push_hook = None;
+        let mut hook_timeout_seconds = None;
         let mut auto_pack_loose_objects = None;
         let mut auto_pack_loose_bytes = None;
         for line in body.split('\n') {
@@ -190,6 +228,11 @@ impl Config {
             let set_bool = |slot: &mut Option<bool>| -> Result<bool, CliError> {
                 Ok(slot
                     .replace(parse_bool_setting(value).ok_or_else(invalid)?)
+                    .is_some())
+            };
+            let set_hook = |slot: &mut Option<String>| -> Result<bool, CliError> {
+                Ok(slot
+                    .replace(parse_hook_command(value).ok_or_else(invalid)?)
                     .is_some())
             };
             let repeated = match key {
@@ -229,13 +272,18 @@ impl Config {
                             .ok_or_else(invalid)?,
                     )
                     .is_some(),
-                "pre_save_hook" => pre_save_hook
-                    .replace(parse_hook_command(value).ok_or_else(invalid)?)
-                    .is_some(),
+                "pre_save_hook" => set_hook(&mut pre_save_hook)?,
+                "commit_msg_hook" => set_hook(&mut commit_msg_hook)?,
+                "post_save_hook" => set_hook(&mut post_save_hook)?,
+                "pre_push_hook" => set_hook(&mut pre_push_hook)?,
                 "allow_tracked_pre_save_hook" => set_bool(&mut allow_tracked_pre_save_hook)?,
+                "allow_tracked_hooks" => set_bool(&mut allow_tracked_hooks)?,
                 "git_pre_commit_hook" => set_bool(&mut git_pre_commit_hook)?,
                 "git_hooks" => set_bool(&mut git_hooks)?,
                 "git_pre_push_hook" => set_bool(&mut git_pre_push_hook)?,
+                "hook_timeout_seconds" => hook_timeout_seconds
+                    .replace(parse_size(value).ok_or_else(invalid)?)
+                    .is_some(),
                 "auto_pack_loose_objects" => auto_pack_loose_objects
                     .replace(parse_size(value).ok_or_else(invalid)?)
                     .is_some(),
@@ -261,10 +309,15 @@ impl Config {
                 .unwrap_or(DEFAULT_GIT_PROVENANCE_TRAILERS),
             mergetool,
             pre_save_hook,
+            commit_msg_hook,
+            post_save_hook,
+            pre_push_hook,
             allow_tracked_pre_save_hook: allow_tracked_pre_save_hook.unwrap_or(false),
+            allow_tracked_hooks: allow_tracked_hooks.unwrap_or(false),
             git_pre_commit_hook: git_pre_commit_hook.unwrap_or(false),
             git_hooks: git_hooks.unwrap_or(false),
             git_pre_push_hook: git_pre_push_hook.unwrap_or(false),
+            hook_timeout_seconds: hook_timeout_seconds.unwrap_or(DEFAULT_HOOK_TIMEOUT_SECONDS),
             auto_pack_loose_objects: auto_pack_loose_objects
                 .unwrap_or(DEFAULT_AUTO_PACK_LOOSE_OBJECTS),
             auto_pack_loose_bytes: auto_pack_loose_bytes.unwrap_or(DEFAULT_AUTO_PACK_LOOSE_BYTES),
@@ -289,7 +342,7 @@ fn parse_id(s: &str) -> Option<[u8; 16]> {
     (lower && hex::decode_to_slice(s, &mut id).is_ok()).then_some(id)
 }
 
-/// A decimal byte count of digits only that fits a `u64`.
+/// A decimal count of digits only that fits a `u64`.
 pub fn parse_size(s: &str) -> Option<u64> {
     (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
         .then(|| s.parse().ok())
@@ -305,7 +358,7 @@ pub fn parse_bool_setting(s: &str) -> Option<bool> {
     }
 }
 
-/// A single-line non-empty pre-save hook command without line breaks or NUL bytes.
+/// A single-line non-empty hook command without line breaks or NUL bytes.
 pub fn parse_hook_command(s: &str) -> Option<String> {
     if s.trim().is_empty() || s.bytes().any(|b| matches!(b, b'\n' | b'\r' | 0)) {
         return None;

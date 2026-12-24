@@ -26,11 +26,12 @@ use crate::temp_name;
 use crate::wc::portable::Normalization;
 
 mod config;
-use config::FORMAT;
-pub use config::{
+use self::config::FORMAT;
+pub use self::config::{
     bad, is_valid_tool_selector, parse_bool_setting, parse_hook_command, parse_size, Config,
     DEFAULT_AUTO_PACK_LOOSE_BYTES, DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
-    DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_MAX_NEW_FILE_SIZE, MERGETOOL_PRESET_NAMES,
+    DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
+    MERGETOOL_PRESET_NAMES,
 };
 
 /// The repository directory's name (`Repo_Dir`).
@@ -53,14 +54,8 @@ const LOCK_POLL: Duration = Duration::from_millis(5);
 /// Test-only: the lock wait in milliseconds, in place of 30 seconds.
 pub const LOCK_WAIT_ENV: &str = "ORD_TEST_LOCK_WAIT_MS";
 
-/// How a command holds the repository lock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LockMode {
-    /// Exclusive: the command writes the repository.
-    Write,
-    /// Shared: `log`, `who` and `verify`.
-    Read,
-}
+mod nonblocking;
+pub use nonblocking::{LockMode, LockProbeStatus};
 
 /// An opened repository: its root, config, object store and lock.
 #[derive(Debug)]
@@ -70,8 +65,8 @@ pub struct Repo {
     config: Config,
     store: FsStore,
     mode: LockMode,
-    /// Holds the lock until the `Repo` is dropped, or the process dies.
-    _lock: File,
+    /// Holds the lock until dropped (`None` only for non-blocking read probes).
+    _lock: Option<File>,
 }
 
 impl Repo {
@@ -112,7 +107,7 @@ impl Repo {
                     if exists(&target)? {
                         Err(CliError::RepositoryExists(target.clone()))
                     } else {
-                        Err(io_err(&target, source))
+                        Err(CliError::io(target.as_path(), source))
                     }
                 }
             }
@@ -162,7 +157,7 @@ impl Repo {
                         continue;
                     }
                     check_owner(&dir, &dir_subject)?;
-                    return Err(io_err(&config_path, e));
+                    return Err(CliError::io(config_path.as_path(), e));
                 }
                 check_owner(&dir, &dir_subject)?;
                 return Ok(Some(dir));
@@ -176,11 +171,11 @@ impl Repo {
                             continue;
                         }
                         check_owner(&dir, &dir_subject)?;
-                        return Err(io_err(&config_path, e));
+                        return Err(CliError::io(config_path.as_path(), e));
                     }
                     Err(e) => {
                         check_owner(&dir, &dir_subject)?;
-                        return Err(io_err(&config_path, e));
+                        return Err(CliError::io(config_path.as_path(), e));
                     }
                 };
                 check_owner(&dir, &dir_subject)?;
@@ -244,19 +239,19 @@ impl Repo {
                             continue;
                         }
                         check_owner(&dir, &dir_subject)?;
-                        return Err(io_err(&config_path, e));
+                        return Err(CliError::io(config_path.as_path(), e));
                     }
                     Err(e) => {
                         check_owner(&dir, &dir_subject)?;
-                        return Err(io_err(&config_path, e));
+                        return Err(CliError::io(config_path.as_path(), e));
                     }
                 };
             check_owner(&dir, &dir_subject)?;
             check_file_owner(&config_path, &config_file, &config_meta, &mut check_owner)?;
 
             let lock_path = dir.join("lock");
-            let (lock_file, lock_meta) =
-                open_file_nofollow(&lock_path, lock_access).map_err(|e| io_err(&lock_path, e))?;
+            let (lock_file, lock_meta) = open_file_nofollow(&lock_path, lock_access)
+                .map_err(|e| CliError::io(lock_path.as_path(), e))?;
             check_file_owner(&lock_path, &lock_file, &lock_meta, &mut check_owner)?;
 
             check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
@@ -280,14 +275,14 @@ impl Repo {
     fn open_dir(root: &Path, dir: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
         let config_path = dir.join("config");
         let (config_file, _) = open_file_nofollow(&config_path, FileAccess::Read)
-            .map_err(|e| io_err(&config_path, e))?;
+            .map_err(|e| CliError::io(config_path.as_path(), e))?;
         let lock_path = dir.join("lock");
         let lock_access = match mode {
             LockMode::Write => FileAccess::ReadWrite,
             LockMode::Read => FileAccess::Read,
         };
-        let (lock_file, _) =
-            open_file_nofollow(&lock_path, lock_access).map_err(|e| io_err(&lock_path, e))?;
+        let (lock_file, _) = open_file_nofollow(&lock_path, lock_access)
+            .map_err(|e| CliError::io(lock_path.as_path(), e))?;
         Self::finish_open(
             root,
             dir,
@@ -319,7 +314,7 @@ impl Repo {
             store: FsStore::new(dir, config.hash),
             config,
             mode,
-            _lock: lock,
+            _lock: Some(lock),
         })
     }
 
@@ -396,14 +391,14 @@ impl Repo {
         if let Err(source) = file.write_all(bytes).and_then(|()| file.sync_all()) {
             drop(file);
             let _ = fs::remove_file(&temp);
-            return Err(io_err(&temp, source));
+            return Err(CliError::io(temp.as_path(), source));
         }
         drop(file);
 
         let target = self.dir.join("config");
         if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target) {
             let _ = fs::remove_file(&temp);
-            return Err(io_err(&target, source));
+            return Err(CliError::io(target.as_path(), source));
         }
         flush_dir(&self.dir)?;
         self.config = config;
@@ -414,7 +409,7 @@ impl Repo {
 /// Creates a unique sibling temporary file in `.ord` for atomic config writes.
 fn make_config_temp(repo_dir: &Path) -> Result<(PathBuf, File), CliError> {
     temp_name::create_temp_file(repo_dir, |suffix| format!("config.tmp-{suffix}"))
-        .map_err(|(path, source)| io_err(&path, source))
+        .map_err(|(path, source)| CliError::io(path, source))
 }
 
 struct OpenedRepoFiles {
@@ -454,7 +449,7 @@ fn normalize_cwd(cwd: &Path) -> Result<Cow<'_, Path>, CliError> {
     }
     std::path::absolute(cwd)
         .map(Cow::Owned)
-        .map_err(|e| io_err(cwd, e))
+        .map_err(|e| CliError::io(cwd, e))
 }
 
 fn not_regular_file_error() -> io::Error {
@@ -465,7 +460,7 @@ fn not_regular_file_error() -> io::Error {
 }
 
 fn not_repo_dir_error(path: &Path) -> CliError {
-    io_err(
+    CliError::io(
         path,
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -476,7 +471,7 @@ fn not_repo_dir_error(path: &Path) -> CliError {
 
 #[cfg(any(unix, windows))]
 fn owner_denied(path: &Path) -> CliError {
-    io_err(
+    CliError::io(
         path,
         io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -565,7 +560,7 @@ fn check_entry_owner(
         // Log readers and writers already distinguish a missing oplog; leave
         // that decision to them.
         Err(e) if allow_missing && e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(io_err(path, e)),
+        Err(e) => Err(CliError::io(path, e)),
     }
 }
 
@@ -681,7 +676,7 @@ fn is_real_dir(metadata: &fs::Metadata) -> bool {
 /// Checks the ownership trust rule for the metadata a repository open relies on.
 #[cfg(unix)]
 pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
-    let metadata = fs::symlink_metadata(dir).map_err(|e| io_err(dir, e))?;
+    let metadata = fs::symlink_metadata(dir).map_err(|e| CliError::io(dir, e))?;
     if !metadata.is_dir() {
         return Err(not_repo_dir_error(dir));
     }
@@ -691,11 +686,11 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
         let path = dir.join(name);
         match fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() => require_owner(&path, &m, uid)?,
-            Ok(_) => return Err(io_err(&path, not_regular_file_error())),
+            Ok(_) => return Err(CliError::io(path.as_path(), not_regular_file_error())),
             // Log readers and writers already distinguish a missing oplog; leave
             // that decision to them.
             Err(e) if name == "oplog" && e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(path.as_path(), e)),
         }
     }
     Ok(())
@@ -704,7 +699,7 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
 /// Checks the ownership trust rule for the metadata a repository open relies on.
 #[cfg(windows)]
 pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
-    let (dir_handle, dir_meta) = open_dir_handle(dir).map_err(|e| io_err(dir, e))?;
+    let (dir_handle, dir_meta) = open_dir_handle(dir).map_err(|e| CliError::io(dir, e))?;
     if !is_real_dir(&dir_meta) {
         return Err(not_repo_dir_error(dir));
     }
@@ -717,7 +712,7 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
             // Log readers and writers already distinguish a missing oplog; leave
             // that decision to them.
             Err(e) if name == "oplog" && e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(path.as_path(), e)),
         }
     }
     Ok(())
@@ -726,7 +721,7 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
 /// Checks the ownership trust rule for the metadata a repository open relies on.
 #[cfg(not(any(unix, windows)))]
 pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
-    let metadata = fs::symlink_metadata(dir).map_err(|e| io_err(dir, e))?;
+    let metadata = fs::symlink_metadata(dir).map_err(|e| CliError::io(dir, e))?;
     if !metadata.is_dir() {
         return Err(not_repo_dir_error(dir));
     }
@@ -734,9 +729,9 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
         let path = dir.join(name);
         match fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() => {}
-            Ok(_) => return Err(io_err(&path, not_regular_file_error())),
+            Ok(_) => return Err(CliError::io(path.as_path(), not_regular_file_error())),
             Err(e) if name == "oplog" && e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(path.as_path(), e)),
         }
     }
     Ok(())
@@ -756,7 +751,7 @@ fn for_each_init_metadata(
 
 #[cfg(windows)]
 fn set_init_metadata_owner(temp: &Path) -> Result<(), CliError> {
-    let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(temp, e))?;
+    let user = crate::windows_owner::current_process_sid().map_err(|e| CliError::io(temp, e))?;
     for_each_init_metadata(temp, |path| set_owner(path, user))
 }
 
@@ -865,8 +860,8 @@ fn current_token_is_admin_member() -> io::Result<bool> {
 fn read_owner(path: &Path) -> Result<Option<crate::windows_owner::Sid>, CliError> {
     use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 
-    let handle = security_handle(path, READ_CONTROL).map_err(|e| io_err(path, e))?;
-    crate::windows_owner::file_owner_sid(&handle).map_err(|e| io_err(path, e))
+    let handle = security_handle(path, READ_CONTROL).map_err(|e| CliError::io(path, e))?;
+    crate::windows_owner::file_owner_sid(&handle).map_err(|e| CliError::io(path, e))
 }
 
 #[cfg(windows)]
@@ -921,11 +916,11 @@ impl WindowsOwnerChecker {
 
     fn check_handle(&mut self, path: &Path, file: &File) -> Result<(), CliError> {
         let Some(owner) =
-            crate::windows_owner::file_owner_sid(file).map_err(|e| io_err(path, e))?
+            crate::windows_owner::file_owner_sid(file).map_err(|e| CliError::io(path, e))?
         else {
             return Err(owner_denied(path));
         };
-        let user = self.user.resolve().map_err(|e| io_err(path, e))?;
+        let user = self.user.resolve().map_err(|e| CliError::io(path, e))?;
         let trusted = self
             .admin_cache
             .is_trusted(
@@ -934,7 +929,7 @@ impl WindowsOwnerChecker {
                 builtin_administrators_sid,
                 crate::windows_owner::current_token_is_member_of,
             )
-            .map_err(|e| io_err(path, e))?;
+            .map_err(|e| CliError::io(path, e))?;
         if !trusted {
             return Err(owner_denied(path));
         }
@@ -949,8 +944,8 @@ fn set_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliErr
     if owner_sid_is(path, user)? {
         return Ok(());
     }
-    let handle = security_handle(path, WRITE_OWNER).map_err(|e| io_err(path, e))?;
-    crate::windows_owner::set_file_owner_sid(&handle, user).map_err(|e| io_err(path, e))
+    let handle = security_handle(path, WRITE_OWNER).map_err(|e| CliError::io(path, e))?;
+    crate::windows_owner::set_file_owner_sid(&handle, user).map_err(|e| CliError::io(path, e))
 }
 
 /// Performs the OS directory `sync_all` without recording in `dir_flush_log`.
@@ -958,7 +953,7 @@ fn set_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliErr
 pub fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
     File::open(dir)
         .and_then(|d| d.sync_all())
-        .map_err(|e| io_err(dir, e))
+        .map_err(|e| CliError::io(dir, e))
 }
 
 /// See the Unix version: Windows has no portable directory fsync.
@@ -991,15 +986,15 @@ pub mod dir_flush_log;
 pub fn case_probe(dir: &Path) -> Result<bool, CliError> {
     let (path, file, letters) =
         temp_name::create_temp_file_alpha(dir, |letters| format!("case-probe-{letters}"))
-            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+            .map_err(|(err_path, source)| CliError::io(err_path, source))?;
     drop(file);
     let upper = dir.join(format!("case-probe-{letters}").to_uppercase());
     let found = match fs::symlink_metadata(&upper) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(&upper, e)),
+        Err(e) => Err(CliError::io(upper.as_path(), e)),
     };
-    fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
+    fs::remove_file(&path).map_err(|e| CliError::io(path.as_path(), e))?;
     found
 }
 
@@ -1012,30 +1007,30 @@ pub fn case_probe(dir: &Path) -> Result<bool, CliError> {
 pub fn normalization_probe(dir: &Path) -> Result<Normalization, CliError> {
     let (path, file, letters) =
         temp_name::create_temp_file_alpha(dir, |letters| format!("norm-probe-{letters}-\u{e9}"))
-            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+            .map_err(|(err_path, source)| CliError::io(err_path, source))?;
     drop(file);
     let decomposed = dir.join(format!("norm-probe-{letters}-e\u{301}"));
     let latin = match fs::symlink_metadata(&decomposed) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(&decomposed, e)),
+        Err(e) => Err(CliError::io(decomposed.as_path(), e)),
     };
-    fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
+    fs::remove_file(&path).map_err(|e| CliError::io(path.as_path(), e))?;
     if !latin? {
         return Ok(Normalization::None);
     }
 
     let (path, file, letters) =
         temp_name::create_temp_file_alpha(dir, |letters| format!("norm-probe-{letters}-\u{f900}"))
-            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+            .map_err(|(err_path, source)| CliError::io(err_path, source))?;
     drop(file);
     let unified = dir.join(format!("norm-probe-{letters}-\u{8c48}"));
     let cjk = match fs::symlink_metadata(&unified) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(&unified, e)),
+        Err(e) => Err(CliError::io(unified.as_path(), e)),
     };
-    fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
+    fs::remove_file(&path).map_err(|e| CliError::io(path.as_path(), e))?;
     Ok(if cjk? {
         Normalization::Canonical
     } else {
@@ -1062,7 +1057,7 @@ fn claim(target: &Path) -> Result<(), CliError> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             Err(CliError::RepositoryExists(target.to_path_buf()))
         }
-        Err(e) => Err(io_err(target, e)),
+        Err(e) => Err(CliError::io(target, e)),
     }
 }
 
@@ -1075,7 +1070,7 @@ fn unclaim(target: &Path) {
 /// Creates a new `.ord-init-<suffix>` directory in `root`, never reusing one.
 fn make_init_dir(root: &Path) -> Result<PathBuf, CliError> {
     temp_name::create_temp_dir(root, |suffix| format!("{INIT_PREFIX}{suffix}"))
-        .map_err(|(path, source)| io_err(&path, source))
+        .map_err(|(path, source)| CliError::io(path, source))
 }
 
 /// Builds and flushes the empty layout inside `temp`.
@@ -1091,10 +1086,15 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
         git_provenance_trailers: DEFAULT_GIT_PROVENANCE_TRAILERS,
         mergetool: None,
         pre_save_hook: None,
+        commit_msg_hook: None,
+        post_save_hook: None,
+        pre_push_hook: None,
         allow_tracked_pre_save_hook: false,
+        allow_tracked_hooks: false,
         git_pre_commit_hook: false,
         git_hooks: false,
         git_pre_push_hook: false,
+        hook_timeout_seconds: DEFAULT_HOOK_TIMEOUT_SECONDS,
         auto_pack_loose_objects: DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
         auto_pack_loose_bytes: DEFAULT_AUTO_PACK_LOOSE_BYTES,
     };
@@ -1104,17 +1104,17 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
     create_flushed(&temp.join("lock"), b"")?;
     for name in ["objects", "signers", "runs"] {
         let path = temp.join(name);
-        fs::create_dir(&path).map_err(|e| io_err(&path, e))?;
+        fs::create_dir(&path).map_err(|e| CliError::io(path.as_path(), e))?;
     }
     flush_dir(temp)
 }
 
 /// Creates `path` (it must not exist), writes `bytes` and flushes the file.
 fn create_flushed(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    let mut file = File::create_new(path).map_err(|e| io_err(path, e))?;
+    let mut file = File::create_new(path).map_err(|e| CliError::io(path, e))?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
-        .map_err(|e| io_err(path, e))
+        .map_err(|e| CliError::io(path, e))
 }
 
 /// Reads and parses an already-opened config file, refusing one over
@@ -1123,7 +1123,7 @@ fn read_config_from_file(path: &Path, file: File) -> Result<Config, CliError> {
     let mut bytes = Vec::with_capacity(CONFIG_READ_CAP);
     file.take(MAX_CONFIG_LEN.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|e| io_err(path, e))?;
+        .map_err(|e| CliError::io(path, e))?;
     if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_CONFIG_LEN) {
         return Err(bad("config", "too long"));
     }
@@ -1132,7 +1132,8 @@ fn read_config_from_file(path: &Path, file: File) -> Result<Config, CliError> {
 
 #[cfg(test)]
 fn read_config(path: &Path) -> Result<Config, CliError> {
-    let (file, _) = open_file_nofollow(path, FileAccess::Read).map_err(|e| io_err(path, e))?;
+    let (file, _) =
+        open_file_nofollow(path, FileAccess::Read).map_err(|e| CliError::io(path, e))?;
     read_config_from_file(path, file)
 }
 
@@ -1192,7 +1193,7 @@ fn lock_open_file(
                 }
                 std::thread::sleep(LOCK_POLL.min(wait.saturating_sub(started.elapsed())));
             }
-            Err(TryLockError::Error(e)) => return Err(io_err(path, e)),
+            Err(TryLockError::Error(e)) => return Err(CliError::io(path, e)),
         }
     }
 }
@@ -1209,7 +1210,7 @@ fn exists(path: &Path) -> Result<bool, CliError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(path, e)),
+        Err(e) => Err(CliError::io(path, e)),
     }
 }
 
@@ -1217,13 +1218,6 @@ fn exists(path: &Path) -> Result<bool, CliError> {
 /// because this crate has no random source of its own.
 fn random16() -> Result<[u8; 16], CliError> {
     Ok(ChangeId::random()?.0)
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(test)]
