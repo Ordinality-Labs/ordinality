@@ -40,6 +40,7 @@ pqvcs-cli-git = { path = "../pqvcs-cli-git", default-features = false }
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-wire.workspace = true
+pqvcs-wire-proofs.workspace = true
 clap.workspace = true
 hex.workspace = true
 

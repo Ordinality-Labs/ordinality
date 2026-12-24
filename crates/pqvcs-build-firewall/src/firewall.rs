@@ -1455,6 +1455,7 @@ fn check_server_core(
         "pqvcs-server-proofs",
         "pqvcs-server-qualification",
         "pqvcs-wire",
+        "pqvcs-wire-proofs",
     ] {
         let Some(core) = workspace_package(metadata, crate_name) else {
             continue;

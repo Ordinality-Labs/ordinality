@@ -1,7 +1,7 @@
 //! Production crates scanned by the build firewall's source and dependency
 //! boundary checks.
 
-pub(crate) const PRODUCTION_SCAN_TARGETS: [&str; 30] = [
+pub(crate) const PRODUCTION_SCAN_TARGETS: [&str; 31] = [
     "pqvcs-kernel",
     "pqvcs-keystore",
     "pqvcs-sign",
@@ -32,4 +32,5 @@ pub(crate) const PRODUCTION_SCAN_TARGETS: [&str; 30] = [
     "pqvcs-client",
     "pqvcs-witness",
     "pqvcs-wire",
+    "pqvcs-wire-proofs",
 ];

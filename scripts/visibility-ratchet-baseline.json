@@ -158,7 +158,11 @@
       "own_test_only_pub": 19
     },
     "pqvcs-wire": {
-      "unreferenced_pub": 40,
+      "unreferenced_pub": 23,
+      "own_test_only_pub": 0
+    },
+    "pqvcs-wire-proofs": {
+      "unreferenced_pub": 19,
       "own_test_only_pub": 0
     },
     "pqvcs-wire-test-support": {
