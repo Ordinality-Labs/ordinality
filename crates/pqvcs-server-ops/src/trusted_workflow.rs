@@ -12,7 +12,7 @@ use crate::ci_coordinator::Verdict;
 
 /// Role of a job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JobRole {
+pub(crate) enum JobRole {
     /// Runs the candidate's code. Untrusted.
     Candidate,
     /// Reads the candidate's result and signs it. Trusted.
@@ -21,7 +21,7 @@ pub enum JobRole {
 
 /// A secret a job may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Secret {
+pub(crate) enum Secret {
     /// The runner signing key.
     SigningKey,
     /// A provider access token.
@@ -30,7 +30,7 @@ pub enum Secret {
 
 /// One declared job.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Job {
+pub(crate) struct Job {
     /// Unique job name.
     pub name: String,
     /// Role.
@@ -47,14 +47,14 @@ pub struct Job {
 
 /// A declared workflow.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Workflow {
+pub(crate) struct Workflow {
     /// Jobs in declaration order.
     pub jobs: Vec<Job>,
 }
 
 /// A refused workflow. Each carries the job name it concerns.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WorkflowError {
+pub(crate) enum WorkflowError {
     /// Two jobs share a name.
     DuplicateJob(String),
     /// No candidate job.
@@ -77,19 +77,22 @@ pub enum WorkflowError {
 
 /// Proof that a workflow passed [`validate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Validated {
+pub(crate) struct Validated {
     attester: String,
 }
 
 impl Validated {
     /// Name of the attester job.
-    pub fn attester(&self) -> &str {
+    pub(crate) fn attester(&self) -> &str {
         &self.attester
     }
 }
 
 /// Checks the separation rules; the first failure wins.
-pub fn validate(workflow: &Workflow, enrolled: &[[u8; 16]]) -> Result<Validated, WorkflowError> {
+pub(crate) fn validate(
+    workflow: &Workflow,
+    enrolled: &[[u8; 16]],
+) -> Result<Validated, WorkflowError> {
     let mut seen = BTreeSet::new();
     for job in &workflow.jobs {
         if !seen.insert(job.name.as_str()) {
@@ -148,7 +151,7 @@ pub fn validate(workflow: &Workflow, enrolled: &[[u8; 16]]) -> Result<Validated,
 
 /// What the attester does with a coordinator verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AttestDecision {
+pub(crate) enum AttestDecision {
     /// Sign a statement for the completed run.
     Sign,
     /// Sign nothing; the run produced no result for the candidate.
@@ -156,7 +159,7 @@ pub enum AttestDecision {
 }
 
 /// A provider failure is never attested; every completed run is.
-pub fn attest_decision(_workflow: &Validated, verdict: Verdict) -> AttestDecision {
+pub(crate) fn attest_decision(_workflow: &Validated, verdict: Verdict) -> AttestDecision {
     match verdict {
         Verdict::ProviderFailed(_) => AttestDecision::Withhold,
         Verdict::Passed | Verdict::CodeFailed | Verdict::Skipped => AttestDecision::Sign,
