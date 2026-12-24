@@ -8,14 +8,13 @@ use pqvcs_server_admission::real_process_recorder::{
     RealProcessRecorderLimits, RealProcessRecorderPaths, RealProcessRequestId, RealProcessRole,
     ResponseCapture, ResponseObservation, RestartCapture, RestartCause, WitnessBoundDimension,
 };
-use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_foundation::storage::StoragePath;
 use pqvcs_server_governance::request_index::RequestToken;
 use pqvcs_server_hosted::prepare::{HeadPosition, IfMatch};
 use pqvcs_server_ops::envelope_v2::NativeHash;
 use pqvcs_server_sim::SimFs;
 
-use crate::common::fill_id as typed_id;
 fn head(index: u64, fill: u8) -> HeadPosition {
     HeadPosition {
         index,
@@ -32,7 +31,7 @@ fn metadata() -> pqvcs_server_admission::real_process_recorder::RealProcessRunMe
         client_version: b"pqvcs-client-test".to_vec(),
         recorder_version: b"real-process-recorder-v1".to_vec(),
         platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH).into_bytes(),
-        fixture_digest: typed_id(0x72),
+        fixture_digest: TypedId::sha384_filled(0x72),
         native_hash: NativeHash::Sha384,
     }
 }
@@ -83,7 +82,7 @@ fn invocation(
 fn success(head_position: HeadPosition, receipt_fill: u8) -> ResponseObservation {
     let mut outcome = ResponseObservation::accepted(200);
     outcome.head = Some(head_position);
-    outcome.receipt = Some(typed_id(receipt_fill));
+    outcome.receipt = Some(TypedId::sha384_filled(receipt_fill));
     outcome
 }
 
