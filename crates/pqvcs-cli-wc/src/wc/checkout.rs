@@ -1266,7 +1266,7 @@ struct Ctx<'a> {
     marker: Option<Marker>,
     #[cfg(test)]
     listing_reads: usize,
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     other_alias_checks: usize,
     #[cfg(test)]
     force_link_fallback: bool,
@@ -1353,7 +1353,7 @@ impl<'a> Ctx<'a> {
             marker: None,
             #[cfg(test)]
             listing_reads: 0,
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             other_alias_checks: 0,
             #[cfg(test)]
             force_link_fallback: false,
@@ -1546,7 +1546,7 @@ impl<'a> Ctx<'a> {
     /// The relative path of another listed spelling of `path` (see
     /// [`Self::other_case_name`]) that is the very entry answering at `abs`.
     fn other_alias_of(&mut self, path: &[u8], abs: &Path) -> Result<Option<Vec<u8>>, CliError> {
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         {
             self.other_alias_checks = self.other_alias_checks.saturating_add(1);
         }
