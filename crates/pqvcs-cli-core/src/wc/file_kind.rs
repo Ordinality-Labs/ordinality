@@ -149,7 +149,12 @@ pub fn classify_regular_file_for_platform(
 /// (`ord resolve --mark-resolved`), parameterized by platform and owner
 /// execute bit.
 ///
-/// On Unix (`is_unix = true`), this uses `owner_exec` (the `0o100` bit).
+/// On Unix (`is_unix = true`):
+/// - Any conflict involving a symlink side returns an actionable error
+///   directing the user to `ord resolve --take <side>` or replacing the path
+///   with a real symlink.
+/// - Otherwise this uses `owner_exec` (the `0o100` bit).
+///
 /// On non-Unix platforms:
 /// - Mixed symlink-vs-regular-file conflicts return an actionable error
 ///   directing the user to `ord resolve --take`.
@@ -165,6 +170,12 @@ pub fn classify_resolved_file_for_platform(
     wc_state: Option<&PathState>,
 ) -> Result<EntryKind, CliError> {
     if is_unix {
+        if sides.has_symlink() {
+            let escaped = escape(path);
+            return Err(CliError::Resolve(format!(
+                "cannot mark {escaped} resolved from a regular file on disk: conflict involves a symlink side; use 'ord resolve --take <side> {escaped}' or replace {escaped} with a symlink"
+            )));
+        }
         return Ok(classify_regular_file_for_platform(true, owner_exec, None));
     }
 
@@ -382,5 +393,60 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolved_file_unix_rejects_any_symlink_conflict_side() {
+        let cases = [
+            ConflictSideKinds {
+                current: Some(EntryKind::Symlink),
+                other: Some(EntryKind::Symlink),
+                base: Some(EntryKind::Symlink),
+            },
+            ConflictSideKinds {
+                current: Some(EntryKind::File),
+                other: Some(EntryKind::Symlink),
+                base: None,
+            },
+            ConflictSideKinds {
+                current: Some(EntryKind::Symlink),
+                other: Some(EntryKind::Executable),
+                base: None,
+            },
+            ConflictSideKinds {
+                current: None,
+                other: None,
+                base: Some(EntryKind::Symlink),
+            },
+        ];
+
+        for sides in cases {
+            let err =
+                classify_resolved_file_for_platform(true, false, b"link", sides, None).unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                msg.contains("ord resolve --take <side>"),
+                "expected --take guidance, got: {msg}"
+            );
+            assert!(
+                msg.contains("replace link with a symlink"),
+                "expected symlink replacement guidance, got: {msg}"
+            );
+        }
+
+        // Non-symlink conflicts on Unix still resolve based on owner execute bit.
+        let file_sides = ConflictSideKinds {
+            current: Some(EntryKind::File),
+            other: Some(EntryKind::Executable),
+            base: Some(EntryKind::File),
+        };
+        assert_eq!(
+            classify_resolved_file_for_platform(true, false, b"f", file_sides, None).unwrap(),
+            EntryKind::File
+        );
+        assert_eq!(
+            classify_resolved_file_for_platform(true, true, b"f", file_sides, None).unwrap(),
+            EntryKind::Executable
+        );
     }
 }
