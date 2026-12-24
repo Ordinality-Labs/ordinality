@@ -43,6 +43,10 @@
   }
 
   /* Wrapping top bars with static positioning at narrow widths */
+  html {
+    scroll-padding-top: 0;
+  }
+
   .wb-topbar,
   .topbar,
   .top-bar {
