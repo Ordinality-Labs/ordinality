@@ -3,7 +3,7 @@
 ## Source boundaries
 
 - Domain/authorization types: `crates/pqvcs-kernel/`. Signing/keys: `pqvcs-sign/`, `pqvcs-keystore/`.
-- CLI orchestration: `crates/pqvcs-cli/`. Keep filesystem/process work out of `pqvcs-server-core` (sans-I/O); put hosted/test JSON parsing in adapter crates.
+- CLI orchestration: `crates/pqvcs-cli/`. Keep filesystem/process work out of the sans-I/O `pqvcs-server-*` crates; put hosted/test JSON parsing in adapter crates.
 - Preserve neighboring exports in `lib.rs` and prefer module-qualified imports for new APIs. Insert declarations near neighbors, never drop existing exports.
 - `Cargo.toml` pins workspace dependencies exactly; update `Cargo.lock` and firewall qualification deliberately.
 
