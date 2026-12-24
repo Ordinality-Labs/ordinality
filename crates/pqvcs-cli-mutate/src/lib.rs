@@ -33,6 +33,7 @@ pub(crate) use pqvcs_cli_engine::wc;
 pub(crate) use pqvcs_cli_git::git;
 pub(crate) use pqvcs_cli_git::hooks;
 pub(crate) use pqvcs_cli_runtime::json;
+pub(crate) use pqvcs_cli_runtime::term;
 
 #[cfg(test)]
 pub(crate) use pqvcs_cli_core::test_env;

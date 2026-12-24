@@ -30,3 +30,4 @@ pub(crate) use pqvcs_cli_engine::revset;
 pub(crate) use pqvcs_cli_engine::wc;
 pub(crate) use pqvcs_cli_git::git;
 pub(crate) use pqvcs_cli_runtime::json;
+pub(crate) use pqvcs_cli_runtime::term;

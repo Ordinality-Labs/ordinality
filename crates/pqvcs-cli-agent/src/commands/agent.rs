@@ -36,12 +36,12 @@ mod close;
 mod metadata;
 mod policy;
 use close::agent_close;
-pub use close::{close_dead_runs, AgentCloseArgs};
+pub(crate) use close::{close_dead_runs, AgentCloseArgs};
 use metadata::{
     append_metadata_json, exit_code_for_metadata, format_list_summary, format_run_status_label,
     read_run_metadata, write_metadata_lines, write_run_metadata, RunMetadata,
 };
-pub use policy::AgentPolicyArgs;
+pub(crate) use policy::AgentPolicyArgs;
 use policy::{agent_policy, check_args, resolve_agent_policy};
 pub(crate) use pqvcs_cli_engine::commands::agent_scope as scope;
 use scope::{

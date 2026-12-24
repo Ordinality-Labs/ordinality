@@ -165,6 +165,24 @@ pub struct TypedId {
     pub digest: Vec<u8>,
 }
 
+impl TypedId {
+    /// Constructs a SHA-384 typed digest from raw digest bytes.
+    pub fn sha384(digest: impl Into<Vec<u8>>) -> Self {
+        Self {
+            alg: HashAlg::Sha384,
+            digest: digest.into(),
+        }
+    }
+
+    /// Constructs a SHA-384 typed digest whose bytes are filled with `fill`.
+    pub fn sha384_filled(fill: u8) -> Self {
+        Self {
+            alg: HashAlg::Sha384,
+            digest: vec![fill; HashAlg::Sha384.width()],
+        }
+    }
+}
+
 /// Wire profile named by a signed header.
 pub const PROFILE_DEFAULT: &[u8] = b"pqvcs-profile-default-v1";
 /// Strict profile name.
@@ -768,5 +786,20 @@ mod tests {
             RecordError::new(RecordErrorKind::Truncated, 3).reason(),
             RefusalReason::MalformedInput
         );
+    }
+
+    #[test]
+    fn typed_id_sha384_constructors() {
+        let filled = TypedId::sha384_filled(0xab);
+        assert_eq!(filled.alg, HashAlg::Sha384);
+        assert_eq!(filled.digest, vec![0xab; HashAlg::Sha384.width()]);
+
+        let custom = TypedId::sha384(vec![1, 2, 3]);
+        assert_eq!(custom.alg, HashAlg::Sha384);
+        assert_eq!(custom.digest, vec![1, 2, 3]);
+
+        let from_slice = TypedId::sha384([0xcd; 48].as_slice());
+        assert_eq!(from_slice.alg, HashAlg::Sha384);
+        assert_eq!(from_slice.digest, vec![0xcd; 48]);
     }
 }

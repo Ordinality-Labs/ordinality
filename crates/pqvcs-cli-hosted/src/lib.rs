@@ -24,6 +24,7 @@ pub(crate) use pqvcs_cli_core::keys;
 pub(crate) use pqvcs_cli_core::repo;
 pub(crate) use pqvcs_cli_core::temp_name;
 pub(crate) use pqvcs_cli_runtime::json;
+pub(crate) use pqvcs_cli_runtime::term;
 pub(crate) use pqvcs_cli_runtime::RunContext;
 
 #[cfg(test)]

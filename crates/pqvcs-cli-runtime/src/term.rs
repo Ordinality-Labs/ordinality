@@ -71,6 +71,8 @@ pub struct Presentation {
     pub pager: bool,
     /// How timestamps are formatted in human-readable output.
     pub time: TimeFormat,
+    /// Whether human-readable success output is suppressed (`-q`/`--quiet`).
+    pub quiet: bool,
 }
 
 impl Presentation {
@@ -80,6 +82,7 @@ impl Presentation {
             color: false,
             pager: false,
             time: TimeFormat::Utc,
+            quiet: false,
         }
     }
 
@@ -173,7 +176,17 @@ impl Presentation {
             color: color_enabled,
             pager: pager_enabled,
             time: time_format,
+            quiet: false,
         }
+    }
+
+    /// Sets whether human-readable success output is suppressed (`-q`/`--quiet`).
+    pub const fn with_quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
+        if quiet {
+            self.pager = false;
+        }
+        self
     }
 
     /// Returns a [`Style`] handle matching this presentation's color setting.
@@ -559,11 +572,24 @@ pub fn print_direct(text: &str) -> Result<(), CliError> {
     }
 }
 
+/// Writes human-readable `text` directly to standard output unless
+/// `presentation.quiet` is enabled. A closed pipe (`BrokenPipe`) ends the
+/// output quietly.
+pub fn print_human(text: &str, presentation: Presentation) -> Result<(), CliError> {
+    if presentation.quiet {
+        return Ok(());
+    }
+    print_direct(text)
+}
+
 /// Writes `text` through a pager when `presentation.pager` is true and a pager
 /// command can be resolved and spawned; otherwise falls back cleanly to direct
-/// standard output.
+/// standard output. Suppressed when `presentation.quiet` is true.
 pub fn print_paged(text: &str, presentation: Presentation) -> Result<(), CliError> {
-    if text.is_empty() || !presentation.pager {
+    if presentation.quiet || text.is_empty() {
+        return Ok(());
+    }
+    if !presentation.pager {
         return print_direct(text);
     }
     let Some((program, args)) = resolve_pager_command() else {

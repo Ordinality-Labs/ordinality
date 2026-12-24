@@ -680,13 +680,7 @@ pub fn render_done_with_header(
     out
 }
 
-/// Writes `text` to standard output and flushes it.
+/// Writes `text` to standard output as one pipe-safe operation.
 pub fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
+    crate::term::print_direct(text)
 }
