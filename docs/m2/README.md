@@ -107,7 +107,7 @@ Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot t
 - `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`), `ord apply --check`, `ord apply --dry-run`, and `ord gc --dry-run`;
 - `ord proof warrant`, `ord hosted preview`, `ord hosted status`, and `ord hosted policy-import --dry-run`.
 
-`ord version`, `ord proof show`, `ord proof verify`, and `ord proof protect` do not require a repository write lock (the latter two can read an explicit `--repo` or `--object-root` read-only without modifying repository state).
+`ord version`, `ord completions`, `ord doctor`, `ord proof show`, `ord proof verify`, and `ord proof protect` do not require a repository write lock (`ord doctor` reads a repository read-only when present, and `ord proof verify` and `ord proof protect` can read an explicit `--repo` or `--object-root` read-only without modifying repository state).
 
 Commands can run in a subdirectory. `ord` walks upward until it finds the nearest `.ord` directory.
 
@@ -168,6 +168,7 @@ Human-readable output is for people and may change between releases. Machine con
 The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 
 - `ord version --json`: positive product and binary identification;
+- `ord doctor --json`: environment, device key store, preferences, Git binary/colocation, and read-only repository health checks;
 - `ord status --json`: working-copy status, changed paths, conflicts, rescues, warnings, and colocated Git state;
 - `ord diff --json`: read-only line-level unified diffs or per-file stats between revisions or for the live working copy (`from`, `to`, `files`, `summary`);
 - `ord verify --json`: verification counts, signer kinds and operation-log tail state;
@@ -229,6 +230,13 @@ Every command accepts one of these mutually exclusive global flags:
 - `-R <path>` / `--repository <path>`: target the repository at `<path>` (Jujutsu-style) without changing how external relative paths (such as `PQVCS_KEY_DIR` or proof bundle output paths) resolve against the caller's working directory.
 
 Passing both `-C` and `-R`/`--repository` is a usage error (exit status `2`).
+
+Every command also accepts mutually exclusive verbosity flags:
+
+- `-q` / `--quiet`: suppress non-error warnings and advisory output.
+- `-v` / `--verbose`: emit additional diagnostic context on standard error.
+
+Passing both `-q`/`--quiet` and `-v`/`--verbose` is a usage error (exit status `2`).
 
 ### `ord init [--git | --no-git] [--strict] [--sha512] [<directory>]`
 
@@ -680,7 +688,7 @@ Inspects or safely updates strict repository storage configuration in `.ord/conf
   - `pre_save_hook`: clears to unset (empty string in text output, `null` in JSON);
   - `git_pre_commit_hook`: resets to `false`.
 
-Layered user preferences (`merge.tool`, `merge.tool_cmd`, `log.default_revset`, `log.template`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
+Layered user preferences (`merge.tool`, `merge.tool_cmd`, `log.default_revset`, `log.template`, `user.name`, `user.email`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
 
 Subcommands:
 
@@ -745,6 +753,31 @@ Identifies this binary as Ordinality's `ord` without opening or locking a reposi
 
 - Without `--json`, prints `ord <version> (Ordinality)`.
 - With `--json`, emits an `ordinality.cli.v1` JSON envelope containing `product`, `binary`, `version`, and `package`. Installers use this interface to avoid overwriting unrelated `ord` binaries on `PATH`.
+
+### `ord completions <bash | zsh | fish | powershell>`
+
+Generates a shell completion script for `ord` on standard output without opening or requiring a repository.
+
+Supported shells: `bash`, `zsh`, `fish`, and `powershell`.
+
+Example:
+
+```console
+ord completions bash > ~/.local/share/bash-completion/completions/ord
+```
+
+### `ord doctor [--json]`
+
+Checks local environment and repository health without mutating repository state or requiring an initialized `.ord` repository.
+
+Checks performed:
+
+- `keystore`: verifies the device key store path (`PQVCS_KEY_DIR` or platform default) is valid and accessible.
+- `repository`: when inside an `.ord` repository, opens it under a shared read lock (`LockMode::Read`), verifies the key store is outside the repository, and reads the operation index; outside a repository, reports informational status.
+- `preferences`: validates user-global and (when present) repository-local preference files and reports whether `user.name` and `user.email` are configured.
+- `git`: checks whether a usable Git binary is available and, inside a repository, whether Git colocation is active.
+
+With `--json`, emits the `ordinality.cli.v1` JSON envelope (`"command":"doctor"`) with `healthy`, `in_repository`, and `checks`.
 
 ### `ord file <annotate | show | list | search>`
 
