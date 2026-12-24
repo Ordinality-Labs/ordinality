@@ -64,7 +64,8 @@ mod lock;
 #[cfg(test)]
 use lock::{is_index_temp_name, INDEX_LOCK_OWNER_MAGIC};
 use lock::{
-    is_lock_contention, lock_path, recover_interrupted_index_update, OwnedIndexLock, TempIndex,
+    is_lock_contention, lock_path, nul_join, recover_interrupted_index_update, trim_newline,
+    OwnedIndexLock, TempIndex,
 };
 
 /// The state file remembering which paths the Bridge marked skip-worktree:
@@ -356,7 +357,8 @@ pub enum MarkOutcome {
 /// (NUL-separated sorted paths), because the index itself cannot tell a
 /// Bridge mark from a sparse-checkout mark: clearing a sparse mark would
 /// make `git status` show the path as deleted. Paths not in the index are
-/// dropped from both lists first, because `git update-index` fails on them.
+/// omitted from `git update-index` because Git fails on them, while still
+/// being pruned from `.ord/git/skip-worktree` when present in `unmark`.
 pub fn mark_skip_worktree(
     git: &Git,
     repo: &Repo,
@@ -747,7 +749,7 @@ fn mark_with_session(
         .filter(|p| indexed.contains(p.as_slice()))
         .cloned()
         .collect();
-    let unmark: Vec<Vec<u8>> = unmark
+    let index_unmark: Vec<Vec<u8>> = unmark
         .iter()
         .filter(|p| indexed.contains(p.as_slice()))
         .cloned()
@@ -755,19 +757,22 @@ fn mark_with_session(
 
     let state_file = state_path(repo);
     let remembered = read_marked(&state_file)?;
-    if mark.is_empty() && unmark.is_empty() {
-        return Ok(MarkOutcome::Applied);
-    }
-    let mut before_update = remembered.clone();
-    for path in &mark {
-        before_update.insert(path.clone());
-    }
-    let mut after_update = remembered;
-    for path in &unmark {
+    let mut after_update = remembered.clone();
+    for path in unmark {
         after_update.remove(path);
     }
     for path in &mark {
         after_update.insert(path.clone());
+    }
+    if mark.is_empty() && index_unmark.is_empty() {
+        if after_update != remembered {
+            write_marked(&state_file, &after_update)?;
+        }
+        return Ok(MarkOutcome::Applied);
+    }
+    let mut before_update = remembered;
+    for path in &mark {
+        before_update.insert(path.clone());
     }
 
     let outcome = retry_loop(git.git_dir(), schedule, || {
@@ -775,8 +780,8 @@ fn mark_with_session(
         // paths tracked until `--no-skip-worktree` succeeds: overstating marks
         // is the safe crash-time state, and every step is idempotent on retry.
         write_marked(&state_file, &before_update)?;
-        if !unmark.is_empty() {
-            let input = nul_join(&unmark);
+        if !index_unmark.is_empty() {
+            let input = nul_join(&index_unmark);
             git.run(
                 &[
                     OsStr::new("update-index"),
@@ -934,64 +939,8 @@ tree = {}
     Ok(())
 }
 
-fn state_path(repo: &Repo) -> PathBuf {
-    repo.dir().join("git").join(SKIP_WORKTREE_FILE)
-}
-
-/// Reads the remembered skip-worktree set; empty when the file is missing.
-/// NUL-separated paths have no invalid encoding, so any content parses.
-fn read_marked(path: &Path) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(e) => return Err(CliError::io(path, e)),
-    };
-    Ok(bytes
-        .split(|&b| b == 0)
-        .filter(|p| !p.is_empty())
-        .map(<[u8]>::to_vec)
-        .collect())
-}
-
-/// Writes the remembered skip-worktree set, NUL-separated and sorted,
-/// through a temporary file renamed into place.
-fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<(), CliError> {
-    let parent = path
-        .parent()
-        .ok_or(CliError::GitData("skip-worktree state path"))?;
-    fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
-    let mut bytes = Vec::new();
-    for path in marked {
-        bytes.extend_from_slice(path);
-        bytes.push(0);
-    }
-    let temp = parent.join(format!("{SKIP_WORKTREE_FILE}.tmp-{}", std::process::id()));
-    let written = fs::File::create(&temp)
-        .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| fs::rename(&temp, path));
-    if let Err(e) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::io(path, e));
-    }
-    flush_dir(parent)
-}
-
-fn nul_join(paths: &[Vec<u8>]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for path in paths {
-        out.extend_from_slice(path);
-        out.push(0);
-    }
-    out
-}
-
-fn trim_newline(output: &[u8]) -> &[u8] {
-    let end = output
-        .iter()
-        .position(|b| *b == b'\n' || *b == 0)
-        .unwrap_or(output.len());
-    output.get(..end).unwrap_or(output)
-}
+mod state;
+use state::{read_marked, state_path, write_marked};
 
 mod refresh;
 
