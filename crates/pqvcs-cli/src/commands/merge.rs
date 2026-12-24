@@ -51,7 +51,7 @@ pub struct MergeArgs {
     #[arg(long)]
     pub no_ff: bool,
     /// Allow merge during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what merge would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]

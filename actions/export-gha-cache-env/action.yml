@@ -1,0 +1,6 @@
+name: Export GitHub Actions cache runtime environment
+description: Exports GitHub Actions cache service URLs and masked runtime token to GITHUB_ENV for sccache GHA backend.
+
+runs:
+  using: node24
+  main: index.js

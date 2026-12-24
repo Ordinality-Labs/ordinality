@@ -94,7 +94,7 @@ pub struct SignArgs {
     #[arg(long, value_name = "U")]
     pub run: Option<String>,
     /// Replace existing .pqsig files.
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
