@@ -18,13 +18,6 @@ const DEVICE: [u8; 48] = [7; 48];
 const AGENT: [u8; 48] = [8; 48];
 const RUN: [u8; 16] = [9; 16];
 
-fn typed(byte: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![byte; 48],
-    }
-}
-
 fn bytes(byte: u8) -> Vec<u8> {
     vec![byte; 48]
 }
@@ -169,7 +162,7 @@ fn summary(ops: &[RunOpEvidence], boundary_id: TypedId) -> E5Summary {
     E5Summary {
         domain: DOMAIN,
         repo: REPO,
-        final_view: typed(30),
+        final_view: TypedId::sha384_filled(30),
         body: Body::Agent(crate::e5_attachment::AgentSummary {
             run: RUN,
             grant: bytes(1),
@@ -200,7 +193,7 @@ fn boundary(ops: &[RunOpEvidence]) -> AgentRun {
         terminal_type: TERMINAL_RUN_END,
         observed_count: presented.len() as u64,
         order_digest: hash(&preimage),
-        final_view: typed(30),
+        final_view: TypedId::sha384_filled(30),
     }
 }
 
@@ -220,8 +213,8 @@ fn action(summary_id: TypedId) -> ActionV2 {
         },
         base_index: 1,
         base_entry: bytes(40),
-        inputs: vec![typed(50), summary_id],
-        outputs: vec![typed(30)],
+        inputs: vec![TypedId::sha384_filled(50), summary_id],
+        outputs: vec![TypedId::sha384_filled(30)],
         intent: None,
         client_time: 500,
     }
@@ -265,9 +258,9 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let ops = ops();
-    let boundary_id = typed(61);
-    let summary_id = typed(60);
-    let source = typed(50);
+    let boundary_id = TypedId::sha384_filled(61);
+    let summary_id = TypedId::sha384_filled(60);
+    let source = TypedId::sha384_filled(50);
     Fixture {
         delegation: delegation(),
         policy: policy(),
@@ -288,7 +281,7 @@ fn fixture() -> Fixture {
         },
         revocations: Vec::new(),
         evidence: vec![RequiredPolicyEvidence {
-            id: typed(70),
+            id: TypedId::sha384_filled(70),
             state: RequiredEvidenceState::Verified,
         }],
         ops,
@@ -622,7 +615,7 @@ fn mutant_wrong_e5_order_fails_exact_position() {
 #[test]
 fn mutant_wrong_input_slot_fails_exact_position() {
     let mut fixture = fixture();
-    fixture.action.inputs[1] = typed(99);
+    fixture.action.inputs[1] = TypedId::sha384_filled(99);
     let error = fixture.failure();
     assert_eq!(error.kind(), GuardFailureKind::EvidenceMismatch);
     assert_eq!(error.detail(), Some("summaryInput"));
@@ -632,7 +625,7 @@ fn mutant_wrong_input_slot_fails_exact_position() {
 #[test]
 fn mutant_extra_input_fails() {
     let mut fixture = fixture();
-    fixture.action.inputs.push(typed(99));
+    fixture.action.inputs.push(TypedId::sha384_filled(99));
     let error = fixture.failure();
     assert_eq!(error.kind(), GuardFailureKind::EvidenceMismatch);
     assert_eq!(error.detail(), Some("inputCount"));
@@ -772,7 +765,7 @@ fn mutant_dropped_presented_tail_fails_count_or_order() {
 #[test]
 fn mutant_boundary_payload_id_fails_exact_field() {
     let mut fixture = fixture();
-    fixture.boundary_id = typed(99);
+    fixture.boundary_id = TypedId::sha384_filled(99);
     let error = fixture.failure();
     assert_eq!(error.kind(), GuardFailureKind::BoundaryMismatch);
     assert_eq!(error.detail(), Some("boundaryPayload"));
@@ -781,7 +774,7 @@ fn mutant_boundary_payload_id_fails_exact_field() {
 #[test]
 fn mutant_final_view_output_fails() {
     let mut fixture = fixture();
-    fixture.action.outputs[0] = typed(99);
+    fixture.action.outputs[0] = TypedId::sha384_filled(99);
     let error = fixture.failure();
     assert_eq!(error.kind(), GuardFailureKind::EvidenceMismatch);
     assert_eq!(error.detail(), Some("finalView"));
