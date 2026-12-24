@@ -628,6 +628,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
             (["AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
+            ([".cargo/config.toml"], ["test_githooks"]),
             (
                 ["Cargo.toml"],
                 [

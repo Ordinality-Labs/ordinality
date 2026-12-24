@@ -5,6 +5,7 @@ use pqvcs_cli_core::wc::portable::fold_key;
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState};
 
 use super::MAIN_REF;
+use crate::bridge_context::DesiredHead;
 use crate::git::drift::ref_for_branch;
 use crate::git::mapping::Mapping;
 use crate::git::refs::{self, GitState};
@@ -24,6 +25,7 @@ pub(super) fn target_head(
     mapping: &Mapping,
     branches: &BTreeMap<Vec<u8>, Option<GitId>>,
     git: &GitId,
+    desired_head: Option<&DesiredHead>,
     local_head: Option<&LocalHead>,
     ignorecase: bool,
 ) -> HeadState {
@@ -40,6 +42,18 @@ pub(super) fn target_head(
             (target.as_ref() == Some(git) && fold_key(branch) == wanted).then(|| branch.clone())
         })
     };
+    if let Some(desired) = desired_head {
+        match desired {
+            DesiredHead::Attached(name) => {
+                if let Some(branch) = resolve_branch(name) {
+                    return HeadState::Attached(branch);
+                }
+            }
+            DesiredHead::Detached => {
+                return HeadState::Detached(git.clone());
+            }
+        }
+    }
     if let HeadState::Attached(name) = &observed.head {
         if !refs::is_writable_ref_name(name) {
             return if observed.head_commit() == Some(git) {

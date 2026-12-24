@@ -175,6 +175,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),
     "actions/sign/action.yml": ("test_workflow_cache_keys",),
     "actions/verify-proof/action.yml": ("test_workflow_cache_keys",),
+    ".cargo/config.toml": ("test_githooks",),
     "Cargo.toml": (
         "test_ci_scope_workflow_contracts",
         "test_repro_paths",
