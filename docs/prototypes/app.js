@@ -708,6 +708,10 @@
     });
 
     /* Right Offline Proof & Receipt Pane */
+    var proofCmdEl = document.getElementById('resolver-proof-cmd');
+    if (proofCmdEl) {
+      proofCmdEl.textContent = 'ord proof verify ' + file.proof.filePath;
+    }
     var proofVerification = state.proofVerifications[file.proof.bundleId];
     var sigStatus = file.proof.signatureCheck;
     var hashStatus = file.proof.sha384TreeMatch;
@@ -717,7 +721,6 @@
       if (sigCheck) sigStatus = sigCheck.status;
       if (hashCheck) hashStatus = hashCheck.status;
     }
-
     document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
     var sigEl = document.getElementById('resolver-proof-sig');
     sigEl.textContent = sigStatus;
@@ -1752,7 +1755,7 @@
       if (isDirty) {
         banner.innerHTML =
           '<span class="mono">diagnosticOnly: true</span>' +
-          '<span>Pending re-verification — run <code class="mono">ord proof verify --offline</code></span>';
+          '<span>Pending re-verification — run <code class="mono">ord proof verify</code></span>';
       } else {
         banner.innerHTML =
           '<span class="mono">diagnosticOnly: true</span>' +
@@ -1894,7 +1897,7 @@
     }
 
     if (!options || options.log !== false) {
-      appendCliLog('$ ord proof verify --offline ' + bundle.filePath, cliOut);
+      appendCliLog('$ ord proof verify ' + bundle.filePath + ' --json', cliOut);
       if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
         window.OrdLiveAnnouncer.announceStatus(cliOut);
       }
@@ -1976,6 +1979,8 @@
     });
 
     document.getElementById('proof-detail-title').textContent = selected.bundleId;
+    document.getElementById('proof-detail-cmd').textContent =
+      'ord proof verify ' + selected.filePath + ' --json';
     var verdictEl = document.getElementById('proof-detail-verdict');
     if (isDirty) {
       verdictEl.textContent = 'RE-VERIFY REQUIRED';
@@ -3230,8 +3235,12 @@
         hunk.status = 'resolved';
         hunk.resolvedText = hunk.snippets[choice];
         syncHunkLineSelectionsFromChoice(hunk, choice);
+        var resolveCmd =
+          choice === 'both'
+            ? '$ ord resolve --mark-resolved ' + file.path + ' # combined hunk ' + hunk.index
+            : '$ ord resolve --take ' + choice + ' ' + file.path + ' # hunk ' + hunk.index;
         appendCliLog(
-          '$ ord resolve --take ' + choice + ' ' + file.path + ' # hunk ' + hunk.index,
+          resolveCmd,
           'Applied ' + choice + ' to ' + file.path + ' (Hunk ' + hunk.index + ')'
         );
         renderConflictResolver();
@@ -3628,14 +3637,14 @@
       });
       if (!op) return;
       var msg =
-        'Dry-run: ord undo ' +
+        'Dry-run: ord undo --dry-run --op ' +
         op.opId +
         ' would restore ' +
         op.paths.join(', ') +
         ' without rewriting history.';
       document.getElementById('log-undo-feedback').textContent = msg;
       announceStatus(msg);
-      appendCliLog('$ ord undo --dry-run ' + op.opId, msg);
+      appendCliLog('$ ord undo --dry-run --op ' + op.opId, msg);
     });
 
     /* View 5: Rehearsal Matrix Events */
