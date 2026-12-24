@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Structural, icon ligature, and wordmark accessibility checks for Ordinality prototypes."""
+"""Accessibility HTML parsers and audit helpers for 1280px Ordinality prototypes."""
 
 from __future__ import annotations
 

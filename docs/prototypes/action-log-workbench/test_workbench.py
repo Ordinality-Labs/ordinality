@@ -20,6 +20,18 @@ class QuietHandler(SimpleHTTPRequestHandler):
         return
 
 
+def wait_for_live_text(page, selector: str, expected_substring: str) -> str:
+    page.wait_for_function(
+        """([sel, needle]) => {
+            const el = document.querySelector(sel);
+            return Boolean(el && el.textContent && el.textContent.includes(needle));
+        }""",
+        arg=[selector, expected_substring],
+        timeout=3000,
+    )
+    return page.locator(selector).text_content() or ""
+
+
 def run_verification(screenshots_dir: Path | None) -> None:
     handler = partial(QuietHandler, directory=str(PROTOTYPES_ROOT))
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -116,6 +128,17 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#diff-filename").text_content() == "src/auth/token.rs"
             assert not page.locator("#dry-run-panel").is_visible()
 
+            # Shared OrdLiveAnnouncer regions mounted on load, silent before user interaction, no duplicate inline live regions
+            assert page.locator('#ord-live-status[role="status"][aria-live="polite"][aria-atomic="true"]').count() == 1
+            assert page.locator('#ord-live-alert[role="alert"][aria-live="assertive"][aria-atomic="true"]').count() == 1
+            page.wait_for_timeout(100)
+            assert (page.locator("#ord-live-status").text_content() or "") == ""
+            assert (page.locator("#ord-live-alert").text_content() or "") == ""
+            assert page.locator("#undo-feedback").get_attribute("aria-live") is None
+            assert page.locator("#undo-feedback").get_attribute("role") != "status"
+            assert page.locator("#proof-run-status").get_attribute("aria-live") is None
+            assert page.locator("#proof-run-status").get_attribute("role") != "status"
+
             if screenshots_dir is not None:
                 screenshots_dir.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(screenshots_dir / "workbench-default.png"), full_page=False)
@@ -125,6 +148,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             agent_node.click()
             assert agent_node.get_attribute("aria-pressed") == "true"
             assert page.locator("#stream-count").text_content() == "1 event"
+            wait_for_live_text(page, "#ord-live-status", "Showing 1 action log event.")
             assert page.locator(".action-card[data-id='4091']").is_visible()
             assert not page.locator(".action-card[data-id='4092']").is_visible()
             assert not page.locator(".action-card[data-id='4090']").is_visible()
@@ -132,6 +156,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             # Reset tree filter by clicking agent:refactor-bot again
             agent_node.click()
             assert page.locator("#stream-count").text_content() == "3 events"
+            wait_for_live_text(page, "#ord-live-status", "Showing 3 action log events.")
 
             # 2. Clicking #4092 then #4091 updates the right-hand diff pane
             page.locator(".action-card[data-id='4092']").click()
@@ -225,6 +250,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             card_4092_before = page.locator(".action-card[data-id='4092']").text_content()
             page.locator("#confirm-undo-btn").click()
             assert page.locator("#undo-feedback").is_visible()
+            wait_for_live_text(page, "#ord-live-status", "ord undo --run 8f2a")
             assert page.locator("#confirm-undo-btn").is_disabled()
             assert "Reverted" in (page.locator("#card-4091-badge").text_content() or "")
             assert page.locator(".action-card[data-id='4092']").text_content() == card_4092_before
@@ -240,6 +266,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
 
             page.locator("#reverify-proof-btn").click()
             assert page.locator("#proof-run-status").is_visible()
+            wait_for_live_text(page, "#ord-live-status", "Local check #1 passed")
 
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "workbench-offline-proof.png"), full_page=False)
@@ -248,13 +275,27 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#tab-warrant").is_visible()
             assert "src/auth/*" in (page.locator("#warrant-paths").text_content() or "")
 
-            # 5. Actor filter pills (Human / Agent / All)
+            # 5. Actor filter pills (Human / Agent / All) and empty-stream + reset announcement
             page.locator(".filter-pill[data-filter='agent']").click()
             assert page.locator("#stream-count").text_content() == "1 event"
-            page.locator(".filter-pill[data-filter='human']").click()
+            wait_for_live_text(page, "#ord-live-status", "Showing 1 action log event.")
+            human_pill = page.locator(".filter-pill[data-filter='human']")
+            human_pill.click()
             assert page.locator("#stream-count").text_content() == "2 events"
-            page.locator(".filter-pill[data-filter='all']").click()
+            wait_for_live_text(page, "#ord-live-status", "Showing 2 action log events.")
+
+            # Combine Human filter + agent:refactor-bot node to trigger empty state without shifting focus
+            agent_node.click()
+            assert page.locator("#stream-count").text_content() == "0 events"
+            assert page.locator("#empty-stream").is_visible()
+            wait_for_live_text(page, "#ord-live-status", "No action log events match the current filter.")
+            assert page.evaluate("document.activeElement && document.activeElement.getAttribute('data-node')") == "agent:refactor-bot"
+
+            # Reset filters restores all 3 events and announces restored count
+            page.locator("#reset-filters-btn").click()
             assert page.locator("#stream-count").text_content() == "3 events"
+            assert not page.locator("#empty-stream").is_visible()
+            wait_for_live_text(page, "#ord-live-status", "Filters reset. Showing 3 action log events.")
 
             # 6. Selecting #4090 syncs #topbar-verify-label, and #topbar-verify-btn opens #tab-proof & focuses #tab-btn-proof
             page.locator(".action-card[data-id='4090']").click()

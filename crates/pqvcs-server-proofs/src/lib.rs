@@ -14,13 +14,14 @@
     )
 )]
 #![forbid(unsafe_code)]
-#![warn(missing_docs, missing_debug_implementations)]
+#![warn(missing_docs, missing_debug_implementations, unreachable_pub)]
 
 pub mod bootstrap_validator;
 pub mod bounded_proof_harness;
 pub mod change_proof;
 pub mod cold_trust;
-pub mod durable_acceptance;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod durable_acceptance;
 pub mod external_pin;
 pub mod floor_custody;
 pub mod genesis_container;

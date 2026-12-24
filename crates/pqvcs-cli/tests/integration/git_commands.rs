@@ -18,7 +18,7 @@ use crate::common::git::{colocated_repo, colocated_with_save_repo};
 use crate::common::{binary, shared_keys, OrdHarness};
 use crate::git_common::{append_git_config, init_git, isolate_git, RepoTemplate};
 
-fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
+pub(crate) fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
     ord_command(ord, args).output().unwrap()
 }
 
@@ -678,7 +678,7 @@ fn ok_stdout(ord: &OrdHarness, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn setup_colocated_with_bare_remote(
+pub(crate) fn setup_colocated_with_bare_remote(
     name: &str,
 ) -> (OrdHarness, std::path::PathBuf, std::path::PathBuf) {
     let ord = colocated_with_save(name);

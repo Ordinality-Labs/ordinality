@@ -140,12 +140,18 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check-wildcard-reexports.py",
     "scripts/check-file-size-ratchet.py",
     "scripts/file-size-ratchet-baseline.json",
+    "scripts/check-visibility-ratchet.py",
+    "scripts/visibility-ratchet-baseline.json",
     "scripts/check-cli-docs-coverage.py",
     "scripts/prune-target-cache.py",
+    "scripts/prune_target_cache_units.py",
     "scripts/test_artifact_schemas.py",
     "scripts/validate_artifact_schemas.py",
     "scripts/test_doc_honesty.py",
+    "examples/ci/*",
+    "actions/compare-repro-records/*",
     "actions/sign/*",
+    "actions/verify-proof/*",
 )
 
 # Dependency-only subtrees that Cargo never compiles when a crate is only used
