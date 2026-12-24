@@ -77,7 +77,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
-    ".githooks/pre-push": ("test_githooks", "test_naming_guard"),
+    ".githooks/pre-push": ("test_githooks", "test_githooks_zero_diff", "test_naming_guard"),
     "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks", "test_naming_guard"),
     "scripts/ci-scope-graph.py": ("test_ci_scope", "test_repro_paths"),
     "scripts/sccache-probe.sh": ("test_ci_runner",),
@@ -142,7 +142,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (".githooks/", ("test_githooks",)),
+    (".githooks/", ("test_githooks", "test_githooks_zero_diff")),
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),
 )
