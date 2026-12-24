@@ -188,28 +188,28 @@ pub(crate) fn is_deterministic_clean_filter(name: &[u8], cfg: &GitConfig) -> boo
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 std::thread_local! {
     static CLEAN_WITH_GIT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CLEAN_SCRATCH_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn record_clean_with_git_call() {
     CLEAN_WITH_GIT_CALLS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn take_clean_with_git_calls() -> usize {
     CLEAN_WITH_GIT_CALLS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn record_clean_scratch_write() {
     CLEAN_SCRATCH_WRITES.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn take_clean_scratch_writes() -> usize {
     CLEAN_SCRATCH_WRITES.with(|count| count.replace(0))
 }
@@ -723,7 +723,7 @@ pub fn clean_with_git(
     path: &[u8],
     bytes: &[u8],
 ) -> Result<GitId, CliError> {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     record_clean_with_git_call();
     scratch.sync_attributes(attrs)?;
     let mut args = scratch.common_args()?;
@@ -809,7 +809,7 @@ pub fn clean_batch_with_git(
         {
             Ok(mut file) => {
                 cleanup.files.push(target.clone());
-                #[cfg(test)]
+                #[cfg(all(test, unix))]
                 record_clean_scratch_write();
                 file.write_all(bytes)
                     .map_err(|source| io_error(&target, source))?;
@@ -825,7 +825,7 @@ pub fn clean_batch_with_git(
     }
 
     if !staged_indices.is_empty() {
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         record_clean_with_git_call();
         let mut args = scratch.common_args()?;
         args.extend(["hash-object", "-w", "--stdin-paths"].map(OsString::from));
