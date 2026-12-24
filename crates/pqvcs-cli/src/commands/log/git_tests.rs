@@ -174,6 +174,7 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
             name_status: false,
             patch: false,
             reverse: false,
+            json: false,
             paths: &[],
         })
         .unwrap();
@@ -198,6 +199,7 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
             name_status: false,
             patch: false,
             reverse: false,
+            json: false,
             paths: &[],
         })
         .unwrap();
@@ -222,6 +224,7 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
             name_status: false,
             patch: false,
             reverse: false,
+            json: false,
             paths: &[],
         })
         .unwrap();
@@ -423,6 +426,7 @@ fn log_and_who_read_each_git_record_at_most_once() {
             name_status: false,
             patch: false,
             reverse: false,
+            json: false,
             paths: &[],
             template: None,
         })
@@ -552,6 +556,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             name_status: false,
             patch: false,
             reverse: false,
+            json: false,
             paths: &[],
             template: None,
         })
@@ -588,6 +593,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             name_status: false,
             patch: false,
             reverse: false,
+            json: false,
             paths: &[],
             template: None,
         })
@@ -621,6 +627,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             name_status: false,
             patch: false,
             reverse: false,
+            json: false,
             paths: &[],
             template: None,
         })
@@ -657,6 +664,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             name_status: false,
             patch: false,
             reverse: false,
+            json: false,
             paths: &path_filter,
             template: None,
         })
@@ -695,6 +703,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             name_status: false,
             patch: false,
             reverse: false,
+            json: false,
             paths: &[],
             template: None,
         })
@@ -727,6 +736,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             name_status: false,
             patch: false,
             reverse: false,
+            json: false,
             paths: &[],
             template: None,
         })
@@ -761,6 +771,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             name_status: false,
             patch: false,
             reverse: false,
+            json: false,
             paths: &[],
             template: None,
         })
@@ -930,6 +941,7 @@ fn warm_cache_bounded_log_skips_historical_git_records() {
                 name_status: false,
                 patch: false,
                 reverse: false,
+                json: false,
                 paths: &[],
                 template: None,
             })
