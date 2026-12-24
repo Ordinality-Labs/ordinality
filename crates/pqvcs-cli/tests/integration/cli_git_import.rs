@@ -18,7 +18,7 @@ mod tests {
 
     fn save(ord: &OrdHarness, path: &str, text: &str, message: &str) {
         fs::write(ord.work().join(path), text).unwrap();
-        ok(ord_command(ord, &["save", "-m", message]));
+        crate::common::git::ok_ord_in_process(ord, &["save", "-m", message]);
     }
 
     fn make_drift(ord: &OrdHarness, git_message: &str) -> Output {
@@ -34,7 +34,7 @@ mod tests {
         let commit = git(ord, ["commit", "-q", "-m", git_message]);
         assert!(commit.status.success(), "{commit:?}");
 
-        ok(ord_command(ord, &["git", "sync"]))
+        crate::common::git::ok_ord_in_process(ord, &["git", "sync"])
     }
 
     #[test]
@@ -57,7 +57,7 @@ mod tests {
         let commit_id = git_ok(&ord, &["rev-parse", "HEAD"]);
         let commit_id = std::str::from_utf8(&commit_id).unwrap().trim().to_owned();
 
-        let out = ok(ord_command(&ord, &["git", "sync"]));
+        let out = crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
         let err = stderr(&out);
         assert!(
             err.contains(&format!(
@@ -126,7 +126,7 @@ mod tests {
         let ord = colocated_with_save_repo("git-save-feature-branch");
         let checkout = git(&ord, ["checkout", "-q", "-b", "feature"]);
         assert!(checkout.status.success(), "{checkout:?}");
-        ok(ord_command(&ord, &["git", "sync"]));
+        crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
         let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
         let feature_before = git_ok(&ord, &["rev-parse", "refs/heads/feature"]);
 
@@ -168,7 +168,7 @@ mod tests {
             !missing.status.success(),
             "main should not advance on a detached colocated save"
         );
-        let log = ok(ord_command(&ord, &["log"]));
+        let log = crate::common::git::ok_ord_in_process(&ord, &["log"]);
         assert!(
             stdout(&log).contains("detached work"),
             "detached save should still be recorded in Ordinality: {}",
@@ -183,7 +183,7 @@ mod tests {
             .get_or_init(|| {
                 RepoTemplate::sharing_keys("git-rebase-template", shared_keys(), |ord| {
                     init_git(ord, "false");
-                    ok(ord_command(ord, &["init"]));
+                    crate::common::git::ok_ord_in_process(ord, &["init"]);
                     save(ord, "conflict.txt", "base\n", "base");
 
                     let checkout = git(ord, ["checkout", "-q", "-b", "topic"]);
@@ -200,7 +200,7 @@ mod tests {
                     assert!(add.status.success(), "{add:?}");
                     let commit = git(ord, ["commit", "-q", "-m", "main edit"]);
                     assert!(commit.status.success(), "{commit:?}");
-                    ok(ord_command(ord, &["git", "sync"]));
+                    crate::common::git::ok_ord_in_process(ord, &["git", "sync"]);
                     let checkout = git(ord, ["checkout", "-q", "topic"]);
                     assert!(checkout.status.success(), "{checkout:?}");
                     let rebase = git(ord, ["-c", "sequence.editor=true", "rebase", "-i", "main"]);
@@ -220,7 +220,7 @@ mod tests {
         let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
         let topic_before = git_ok(&ord, &["rev-parse", "refs/heads/topic"]);
         fs::write(ord.work().join("during.txt"), "during rebase\n").unwrap();
-        ok(ord_command(&ord, &["save", "-m", "during rebase"]));
+        crate::common::git::ok_ord_in_process(&ord, &["save", "-m", "during rebase"]);
         assert_eq!(fs::read(ord.work().join(".git/HEAD")).unwrap(), head_before);
         assert_eq!(
             fs::read(ord.work().join(".git/index")).unwrap(),
@@ -232,13 +232,13 @@ mod tests {
             topic_before
         );
 
-        let status = ok(ord_command(&ord, &["status"]));
+        let status = crate::common::git::ok_ord_in_process(&ord, &["status"]);
         assert!(
             stdout(&status).contains("  git rebase in progress\n"),
             "{}",
             stdout(&status)
         );
-        let undo = ord_command(&ord, &["undo"]).output().unwrap();
+        let undo = crate::common::git::run_ord_in_process(&ord, &["undo"]);
         assert_eq!(undo.status.code(), Some(1), "{undo:?}");
         let err = stderr(&undo);
         assert!(err.contains("Git rebase is in progress"), "{err}");
@@ -247,7 +247,7 @@ mod tests {
 
         let abort = git(&ord, ["rebase", "--abort"]);
         assert!(abort.status.success(), "{abort:?}");
-        ok(ord_command(&ord, &["git", "sync"]));
+        crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
         assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
         assert_eq!(
             git_ok(&ord, &["rev-parse", "refs/heads/topic"]),
@@ -262,7 +262,7 @@ mod tests {
         let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
         let topic_before = git_ok(&ord, &["rev-parse", "refs/heads/topic"]);
         fs::write(ord.work().join("during.txt"), "during rebase\n").unwrap();
-        ok(ord_command(&ord, &["save", "-m", "during rebase"]));
+        crate::common::git::ok_ord_in_process(&ord, &["save", "-m", "during rebase"]);
         assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
         assert_eq!(
             git_ok(&ord, &["rev-parse", "refs/heads/topic"]),
@@ -275,7 +275,7 @@ mod tests {
         let cont = git(&ord, ["-c", "core.editor=true", "rebase", "--continue"]);
         assert!(cont.status.success(), "{cont:?}");
 
-        ok(ord_command(&ord, &["git", "sync"]));
+        crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
         assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
         assert_ne!(
             git_ok(&ord, &["rev-parse", "refs/heads/topic"]),
