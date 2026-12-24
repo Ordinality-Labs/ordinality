@@ -1594,6 +1594,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (
                 [".github/workflows/check.yml"],
                 [
+                    "test_aws_lc_prefix",
                     "test_ci_scope",
                     "test_configure_windows_lld_link",
                     "test_docs_static_scope",
@@ -1607,6 +1608,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (
                 [".github/workflows/repro.yml"],
                 [
+                    "test_aws_lc_prefix",
                     "test_repro_paths",
                     "test_required_checks",
                     "test_storefront_audit",
