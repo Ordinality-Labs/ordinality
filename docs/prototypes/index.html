@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="./tokens.css">
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./workbench-layout.css">
+  <link rel="stylesheet" href="./walkthrough-chrome.css">
 </head>
 <body>
   <div class="app-shell wb-shell">
@@ -45,6 +46,31 @@
         </button>
       </div>
     </header>
+
+    <!-- Static Prototype Disclosure & Cross-Page Walkthrough Bar -->
+    <div class="ord-walkthrough-bar">
+      <div class="ord-preview-banner" role="region" aria-label="Static prototype disclosure" data-prototype-disclosure="static-preview">
+        <div class="ord-preview-banner-inner">
+          <span class="ord-preview-pill">Static Prototype</span>
+          <p class="ord-preview-copy">
+            <strong>Interactive browser walkthrough using simulated local fixtures</strong> — no live backend, daemon, or server is connected.
+          </p>
+        </div>
+      </div>
+      <div class="ord-walkthrough-nav-wrap">
+        <nav aria-label="Prototype walkthrough" class="ord-walkthrough-nav">
+          <div class="ord-walkthrough-links">
+            <span class="ord-walkthrough-label">Walkthrough</span>
+            <a class="ord-walkthrough-link" href="Home.html">Home Workbench</a>
+            <a class="ord-walkthrough-link" href="HowItWorks.html">How It Works</a>
+            <a class="ord-walkthrough-link is-current" href="index.html" aria-current="page">Core Suite</a>
+            <a class="ord-walkthrough-link" href="action-log-workbench/index.html">Action Log</a>
+            <a class="ord-walkthrough-link" href="TryIt.html">Try It</a>
+          </div>
+          <a class="ord-walkthrough-repo" href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>
+        </nav>
+      </div>
+    </div>
 
     <!-- Preview Honesty / Settings Popover -->
     <div class="settings-popover" id="settings-popover" role="region" aria-label="Prototype scope and preview info">
