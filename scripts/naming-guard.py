@@ -34,11 +34,21 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from guard_git import (  # noqa: E402
+    git_run,
+    list_staged_files,
+    read_staged_blob,
+    resolve_repo_root,
+)
 
 DEFAULT_BASELINE_REL_PATH = "scripts/naming-guard-baseline.json"
 SELF_PATHS = frozenset(
@@ -166,48 +176,6 @@ def scan_content(rel_path: str, raw: bytes) -> ContentScan:
         brand_hits=tuple(brand_hits),
         legacy_hits=tuple(legacy_hits),
     )
-
-
-def git_run(
-    args: list[str],
-    cwd: Path | None = None,
-    check: bool = True,
-    input_bytes: bytes | None = None,
-) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(cwd) if cwd is not None else None,
-        check=check,
-        input=input_bytes,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-
-
-def resolve_repo_root(cwd: Path | None = None) -> Path:
-    proc = git_run(["rev-parse", "--show-toplevel"], cwd=cwd, check=False)
-    if proc.returncode == 0:
-        top = proc.stdout.decode("utf-8", errors="surrogateescape").strip()
-        if top:
-            return Path(top)
-    return cwd if cwd is not None else Path.cwd()
-
-
-def list_staged_files(repo_root: Path) -> list[str]:
-    proc = git_run(
-        ["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"],
-        cwd=repo_root,
-        check=True,
-    )
-    raw = proc.stdout.decode("utf-8", errors="surrogateescape")
-    return [normalize_rel_path(entry) for entry in raw.split("\x00") if entry]
-
-
-def read_staged_blob(repo_root: Path, rel_path: str) -> bytes | None:
-    proc = git_run(["show", f":{rel_path}"], cwd=repo_root, check=False)
-    if proc.returncode != 0:
-        return None
-    return proc.stdout
 
 
 def list_tracked_files(repo_root: Path) -> list[str]:
@@ -517,7 +485,7 @@ def run_staged(
 ) -> tuple[int, list[str], list[str]]:
     errors: list[str] = []
     stale: list[str] = []
-    files = list_staged_files(repo_root)
+    files = list_staged_files(repo_root, normalize=normalize_rel_path)
     for rel_path in files:
         errors.extend(check_path(rel_path))
     for rel_path in files:
