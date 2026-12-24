@@ -7,12 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::error::StorageFailure;
-use crate::rec_codec::{
+use pqvcs_wire::error::StorageFailure;
+use pqvcs_wire::rec_codec::{
     check_record_size, put_b, put_id, put_n, put_u64, HashAlg, Reader, RecordError,
     RecordErrorKind, TypedId, MAX_RECORD_BYTES,
 };
-use crate::time::TimeIntervalMs;
+use pqvcs_wire::time::TimeIntervalMs;
 
 /// Exact local state tag, including its terminal NUL.
 pub const TAG: &[u8] = b"pqvcs/witness-intake-reconciliation/v1\0";

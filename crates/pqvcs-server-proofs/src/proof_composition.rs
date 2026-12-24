@@ -30,7 +30,7 @@ use pqvcs_server_identity::verify::{
 };
 use pqvcs_wire::capsule::{Manifest, SubjectKind};
 
-pub use pqvcs_wire::proof_composition::{ProofDependency, ProofSection};
+pub use pqvcs_wire_proofs::proof_composition::{ProofDependency, ProofSection};
 
 /// A typed subject and registry pin.  The repository-log and journal-log IDs
 /// are external scope pins supplied with the proof request; the remaining

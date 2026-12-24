@@ -270,11 +270,11 @@
     },
     {
       "id": "implementation/change-proof-rust",
-      "path": "crates/pqvcs-wire/src/change_proof.rs",
+      "path": "crates/pqvcs-wire-proofs/src/change_proof.rs",
       "role": "implementation-reference",
       "required": true,
-      "bytes": 162967,
-      "sha384": "sha384:714351b16be583e1c4d57b98ba7646b9beac0037c78baa47a925a337bae8479190b991eb1072ce509693aa7617c5bb62",
+      "bytes": 162297,
+      "sha384": "sha384:29d6b2168ee90af69ad7da66b2ead17bb1240fc3ed9e8c2823646222e72f90c3c9ecc73b9331714c73a3286484274d8a",
       "notes": "Rust PCC implementation containing digest-domain vocabulary"
     },
     {
@@ -345,8 +345,8 @@
       "path": "docs/m5/verifier-contract.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 20794,
-      "sha384": "sha384:381d1210b97d9e60451351985046854cb7f348fb09f36f1ea38d5bb8a2b66a6e00340146d412f8cdba9094d504d5af6a",
+      "bytes": 20801,
+      "sha384": "sha384:672ce65000a3907a88088fe0c83dc0a8a3f2343ae27c99f48916ca8063ae6eeeab6afac39e608d480d3f393ee4df9198",
       "notes": "M5 read-only verifier oracle contract"
     },
     {
@@ -508,7 +508,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 4512,
-      "sha384": "sha384:03484f2b2d5d17db264f3c88003ce0f956b8586d5455596345335f74facd9319e7f02215fbef505c3cafbd861608cf10",
+      "sha384": "sha384:c4326b27b39e95bca4664d88bef74b677097837669d27988626905323f1185da19c011f1e31ca06a7a486b85d6f5bf2b",
       "notes": "M4 standalone-format replay input"
     },
     {

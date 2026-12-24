@@ -21,7 +21,7 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_wire::change_proof::{PccRefusal, RefusalCode, PCC_MAX_PATHS};
+use pqvcs_wire_proofs::change_proof::{PccRefusal, RefusalCode, PCC_MAX_PATHS};
 
 const DIGEST_LEN: usize = 48;
 
