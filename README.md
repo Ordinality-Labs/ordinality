@@ -237,6 +237,16 @@ target\release\ord.exe          # Windows
 target\release\pqvcs-sign.exe   # Windows
 ```
 
+**Entropy source configuration:** `.cargo/config.toml` sets
+`AWS_LC_SYS_NO_JITTER_ENTROPY = "1"` for workspace and container builds (including
+`cargo build`, `cargo test`, `scripts/install-ord.sh`, `scripts/install-ord.ps1`,
+`scripts/repro-record.ps1`, and `Dockerfile`). Because Ordinality ships no
+FIPS-validated build, disabling `aws-lc-sys`'s unoptimized CPU jitter entropy
+module removes its 60-83 ms cold-start stall and seeds AWS-LC's DRBG directly
+from the OS CSPRNG plus hardware RNG (`RDRAND` on x86-64 or `RNDR` on AArch64).
+The setting omits `force = true`, so callers can override it with
+`AWS_LC_SYS_NO_JITTER_ENTROPY=0` in their environment if needed.
+
 To build and install from local source with the collision-aware installer, pass
 `--from-source` (or `-FromSource` on PowerShell), or pass `--bin PATH` /
 `-Bin PATH` to install an already-built binary:
