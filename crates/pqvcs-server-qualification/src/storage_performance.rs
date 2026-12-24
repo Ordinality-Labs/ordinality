@@ -497,26 +497,24 @@ impl StorageTiming {
 
     /// Validates monotonic order for every pair of observations that exists.
     pub fn validate_order(&self) -> Result<(), StoragePerformanceError> {
-        let names = Self::ordered_pairs();
-        let values = self.values();
-        for (index, earlier) in values.iter().enumerate() {
-            for ((later_index, later), name) in values
-                .iter()
-                .enumerate()
-                .skip(index.saturating_add(1))
-                .zip(names.iter().skip(index.saturating_add(1)))
-            {
-                // Witness coverage is not part of the ordinary monotonic storage
-                // chain: observing a response before it is the semantic FD-02(B)
-                // premature-success violation, not merely a clock-order inversion.
-                if index == 8 && later_index >= 9 {
-                    continue;
-                }
-                if let (Some(earlier_ns), Some(later_ns)) = (earlier, later) {
-                    if earlier_ns > later_ns {
-                        return Err(StoragePerformanceError::TimingOrderViolation(name));
-                    }
-                }
+        let mut max_seen: Option<u64> = None;
+        for (index, (value, name)) in self
+            .values()
+            .into_iter()
+            .zip(Self::ordered_pairs())
+            .enumerate()
+        {
+            let Some(ts) = value else {
+                continue;
+            };
+            if max_seen > Some(ts) {
+                return Err(StoragePerformanceError::TimingOrderViolation(name));
+            }
+            // Witness coverage is not part of the ordinary monotonic storage
+            // chain: observing a response before it is the semantic FD-02(B)
+            // premature-success violation, not merely a clock-order inversion.
+            if index != 8 {
+                max_seen = Some(ts);
             }
         }
         Ok(())
@@ -1844,6 +1842,94 @@ mod tests {
         success.timing.response_sent_ns = Some(10);
         assert_eq!(
             check_storage_performance_row(&row),
+            Err(StoragePerformanceError::PrematureSuccess)
+        );
+    }
+
+    #[test]
+    fn timing_validate_order_accepts_monotonic_and_equal_milestones() {
+        assert_eq!(timing().validate_order(), Ok(()));
+
+        let equal = StorageTiming {
+            eligibility_ns: Some(5),
+            preseal_dispatch_ns: Some(5),
+            signer_verified_return_ns: Some(5),
+            promise_file_durable_ns: Some(5),
+            promise_dir_durable_ns: Some(5),
+            journal_flush_durable_ns: Some(5),
+            hwm_file_durable_ns: Some(5),
+            hwm_dir_durable_ns: Some(5),
+            witness_coverage_ns: Some(5),
+            response_sent_ns: Some(5),
+            client_sync_ns: Some(5),
+        };
+        assert_eq!(equal.validate_order(), Ok(()));
+    }
+
+    #[test]
+    fn timing_validate_order_handles_missing_optional_milestones() {
+        let sparse = StorageTiming {
+            eligibility_ns: Some(1),
+            preseal_dispatch_ns: None,
+            signer_verified_return_ns: Some(3),
+            promise_file_durable_ns: None,
+            promise_dir_durable_ns: None,
+            journal_flush_durable_ns: Some(6),
+            hwm_file_durable_ns: None,
+            hwm_dir_durable_ns: Some(8),
+            witness_coverage_ns: None,
+            response_sent_ns: Some(10),
+            client_sync_ns: None,
+        };
+        assert_eq!(sparse.validate_order(), Ok(()));
+
+        let mut sparse_inverted = sparse;
+        sparse_inverted.response_sent_ns = Some(7);
+        assert_eq!(
+            sparse_inverted.validate_order(),
+            Err(StoragePerformanceError::TimingOrderViolation(
+                "responseSent"
+            ))
+        );
+    }
+
+    #[test]
+    fn timing_validate_order_rejects_out_of_order_milestone() {
+        let mut t = timing();
+        t.journal_flush_durable_ns = Some(4);
+        assert_eq!(
+            t.validate_order(),
+            Err(StoragePerformanceError::TimingOrderViolation(
+                "journalFlushDurable"
+            ))
+        );
+
+        let mut witness_early = timing();
+        witness_early.witness_coverage_ns = Some(7);
+        assert_eq!(
+            witness_early.validate_order(),
+            Err(StoragePerformanceError::TimingOrderViolation(
+                "witnessCoverage"
+            ))
+        );
+
+        let mut client_sync_early = timing();
+        client_sync_early.client_sync_ns = Some(9);
+        assert_eq!(
+            client_sync_early.validate_order(),
+            Err(StoragePerformanceError::TimingOrderViolation("clientSync"))
+        );
+    }
+
+    #[test]
+    fn timing_validate_order_exempts_witness_coverage_ahead_of_response_and_client_sync() {
+        let mut t = timing();
+        t.witness_coverage_ns = Some(20);
+        t.response_sent_ns = Some(10);
+        t.client_sync_ns = Some(11);
+        assert_eq!(t.validate_order(), Ok(()));
+        assert_eq!(
+            t.validate_success_complete(),
             Err(StoragePerformanceError::PrematureSuccess)
         );
     }
