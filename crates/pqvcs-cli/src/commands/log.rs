@@ -74,7 +74,7 @@ pub(super) use format::render_git_operation;
 use format::{
     changed_git_refs, classify_node, collect_conflicts, empty_format_output, format_stat_bar,
     normalize_op_type, render_export_format, render_local_operation, resolve_render_options,
-    ExportInput,
+    revision_patch_lines, ExportInput,
 };
 pub use format::{GraphStyleArg, LogFormat};
 
@@ -158,6 +158,9 @@ pub struct LogArgs {
     /// Show per-revision changed paths with status codes (A/M/D/C).
     #[arg(long = "name-status", conflicts_with = "ops")]
     pub name_status: bool,
+    /// Show unified diff patches for each listed revision.
+    #[arg(short = 'p', long = "patch", conflicts_with = "ops")]
+    pub patch: bool,
     /// Reverse output order (oldest first).
     #[arg(long)]
     pub reverse: bool,
@@ -263,6 +266,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             until_ms,
             stat: args.stat,
             name_status: args.name_status,
+            patch: args.patch,
             reverse: args.reverse,
             paths: &paths,
         };
@@ -290,6 +294,7 @@ struct RevisionQuery<'a> {
     until_ms: Option<u64>,
     stat: bool,
     name_status: bool,
+    patch: bool,
     reverse: bool,
     paths: &'a [Vec<Vec<u8>>],
 }
@@ -900,22 +905,40 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         query: &RevisionQuery<'_>,
         as_json: bool,
     ) -> Result<String, CliError> {
-        let want_details = query.stat || query.name_status;
+        let want_details = query.stat || query.name_status || query.patch;
         let mut tree_cache = TreeCache::new(self.repo.store());
         let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        let style = self.presentation.style();
         if want_details {
+            let patch_filters: Vec<Vec<u8>> =
+                query.paths.iter().map(|comps| comps.join(&b'/')).collect();
             for id in ordered {
                 let Some(change) = changes.get(id).cloned() else {
                     continue;
                 };
-                let details = revision_file_details(
-                    self.repo,
-                    &change,
-                    changes,
-                    &mut tree_cache,
-                    query.name_status,
-                    query.stat,
-                )?;
+                let mut details = if query.stat || query.name_status {
+                    revision_file_details(
+                        self.repo,
+                        &change,
+                        changes,
+                        &mut tree_cache,
+                        query.name_status,
+                        query.stat,
+                    )?
+                } else {
+                    Vec::new()
+                };
+                if query.patch {
+                    let patch_lines = revision_patch_lines(
+                        self.repo,
+                        self.store,
+                        &change,
+                        changes,
+                        &patch_filters,
+                        style,
+                    )?;
+                    details.extend(patch_lines);
+                }
                 details_map.insert(id.clone(), details);
             }
         }
@@ -937,7 +960,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             rev_hex_strings.values().map(String::as_str),
             MIN_UNIQUE_PREFIX,
         );
-        let style = self.presentation.style();
         let working_copy = view.map(|v| &v.working_copy);
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();

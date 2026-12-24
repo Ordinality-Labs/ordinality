@@ -10,13 +10,17 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Change;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
 
+use super::super::diff::{compute_tree_diffs, render_patches_styled, DiffOptions};
 use super::super::log_export::{self, ExportNode};
 use super::super::log_graph::{GraphStyle, NodeKind, RenderOptions};
 use super::{hex_prefix, prefix, GitOperationInfo, CHANGE_PREFIX, HEX_PREFIX};
 use crate::display::escape;
+use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
+use crate::term::Style;
 use crate::wc::tree::TreeCache;
 
 /// Graph connector and glyph style for `ord log`.
@@ -302,4 +306,49 @@ pub(super) fn format_stat_bar(insertions: usize, deletions: usize) -> String {
         bar.push('-');
     }
     bar
+}
+
+/// Computes read-only unified diff lines for `change` compared against its
+/// first parent (or an empty tree for root revisions), optionally filtered by
+/// `path_filters`.
+pub(super) fn revision_patch_lines(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    change: &Change,
+    changes: &mut HashMap<ObjectId, Change>,
+    path_filters: &[Vec<u8>],
+    style: Style,
+) -> Result<Vec<String>, CliError> {
+    let parent_tree = if let Some(parent_id) = change.parents.first() {
+        let tree = if let Some(parent) = changes.get(parent_id) {
+            parent.tree.clone()
+        } else {
+            let bytes = store.get(parent_id)?;
+            let parent = Change::decode(&bytes).map_err(KernelError::from)?;
+            let tree = parent.tree.clone();
+            changes.insert(parent_id.clone(), parent);
+            tree
+        };
+        if tree == change.tree {
+            return Ok(Vec::new());
+        }
+        Some(tree)
+    } else {
+        None
+    };
+
+    let diffs = compute_tree_diffs(
+        store,
+        parent_tree.as_ref(),
+        &change.tree,
+        path_filters,
+        repo.config().case_insensitive,
+        DiffOptions::default(),
+    )?;
+    if diffs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rendered = String::new();
+    render_patches_styled(&mut rendered, &diffs, style);
+    Ok(rendered.lines().map(str::to_owned).collect())
 }
