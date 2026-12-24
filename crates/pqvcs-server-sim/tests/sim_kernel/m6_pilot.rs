@@ -148,28 +148,9 @@ fn json_field<'a>(value: &'a Value, field: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("missing JSON field {field}"))
 }
 
-fn copy_tree(source: &Path, target: &Path) {
-    fs::create_dir_all(target).unwrap();
-    for entry in fs::read_dir(source).unwrap() {
-        let entry = entry.unwrap();
-        let destination = target.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &destination);
-        } else {
-            fs::copy(entry.path(), &destination).unwrap();
-            let mut permissions = fs::metadata(&destination).unwrap().permissions();
-            #[cfg(not(unix))]
-            #[allow(clippy::permissions_set_readonly_false)]
-            permissions.set_readonly(false);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                permissions.set_mode(0o644);
-            }
-            fs::set_permissions(destination, permissions).unwrap();
-        }
-    }
-}
+use crate::m6_cache::{
+    alter_first_object_root_file, copy_tree, remove_first_object_root_file, warrant_eval_time,
+};
 
 fn negative_replay_variant(
     source: &Path,
@@ -204,28 +185,6 @@ fn negative_replay_variant(
         "zero_writes": true,
         "command": command,
     })
-}
-
-fn remove_first_object_root_file(directory: &Path) {
-    let object = fs::read_dir(directory.join("objects"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    fs::remove_file(object).unwrap();
-}
-
-fn alter_first_object_root_file(directory: &Path) {
-    let object = fs::read_dir(directory.join("objects"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let mut bytes = fs::read(&object).unwrap();
-    bytes[0] ^= 1;
-    fs::write(object, bytes).unwrap();
 }
 
 fn json_string(value: &Value, field: &str) -> String {
@@ -360,18 +319,8 @@ fn produce_agent_pilot_proof() -> PilotProduction {
     let verify_dir = dir.path().join("verify-fresh");
     fs::create_dir_all(&verify_dir).unwrap();
     let proof_input = proof_path.to_string_lossy().into_owned();
-    let signers_input = repo
-        .join(".ord")
-        .join("signers")
-        .to_string_lossy()
-        .into_owned();
-    let env =
-        pqvcs_server_proofs::change_proof::decode(&proof_bytes).expect("decode positive proof");
-    let eval_time = env
-        .record(pqvcs_server_proofs::change_proof::RecordKind::Warrant)
-        .and_then(|record| record.uint(pqvcs_server_proofs::change_proof::W_NOT_BEFORE))
-        .unwrap_or(0)
-        .to_string();
+    let signers_input = repo.join(".ord/signers").to_string_lossy().into_owned();
+    let eval_time = warrant_eval_time(&proof_bytes).unwrap_or_else(|| "0".to_owned());
     let original_verify = ord_in(
         &verify_dir,
         &keys,

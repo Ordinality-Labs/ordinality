@@ -16,7 +16,7 @@ use crate::common::{binary, TestDir};
 #[cfg(unix)]
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
 
-fn snapshot(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+pub(crate) fn snapshot(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     fn collect(directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
         for entry in fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
@@ -33,79 +33,7 @@ fn snapshot(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 
-#[test]
-fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory() {
-    let ord = crate::common::OrdHarness::shared("proof-producer");
-    assert!(ord.run(["init", "--no-git"]).status.success());
-    fs::write(ord.work().join("copied.txt"), b"copied bundle\n").unwrap();
-    let create = ord.run(["proof", "create", "--json"]);
-    assert!(
-        create.status.success(),
-        "proof create failed: {}",
-        String::from_utf8_lossy(&create.stderr)
-    );
-    let original = ord.work().join(proof_path(&create.stdout));
-    let signers_dir = ord.work().join(".ord").join("signers");
-
-    // This process records the producer-side result, then exits before the
-    // verifier subprocess is started. The accepted proof's result record and
-    // the CLI projection are both checked against the second process output.
-    let recorded = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(&original)
-        .arg("--trust-anchors")
-        .arg(&signers_dir)
-        .arg("--json")
-        .current_dir(ord.work())
-        .output()
-        .expect("run producer-side proof evaluation");
-    assert!(
-        recorded.status.success(),
-        "producer-side proof evaluation failed: {}{}",
-        String::from_utf8_lossy(&recorded.stdout),
-        String::from_utf8_lossy(&recorded.stderr)
-    );
-    let recorded_result = String::from_utf8(recorded.stdout).unwrap();
-    assert!(recorded_result.contains("\"accepted\":true"));
-    assert!(recorded_result.contains("\"code\":\"OK\""));
-    assert!(recorded_result.contains("pqvcs/proof-verify-result/v1"));
-
-    let verifier_dir = ord.dir().join("verifier-only");
-    fs::create_dir(&verifier_dir).unwrap();
-    let copied = verifier_dir.join("copied-proof.ocp");
-    fs::copy(&original, &copied).unwrap();
-    let copied_signers = verifier_dir.join("signers");
-    fs::create_dir(&copied_signers).unwrap();
-    for entry in fs::read_dir(&signers_dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_file() {
-            fs::copy(&path, copied_signers.join(path.file_name().unwrap())).unwrap();
-        }
-    }
-    let producer_before = snapshot(&ord.work());
-    let verifier_before = snapshot(&verifier_dir);
-
-    let verified = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(&copied)
-        .arg("--trust-anchors")
-        .arg(&copied_signers)
-        .arg("--json")
-        .current_dir(&verifier_dir)
-        .output()
-        .expect("run independent verifier process");
-    assert!(
-        verified.status.success(),
-        "independent verifier failed: {}{}",
-        String::from_utf8_lossy(&verified.stdout),
-        String::from_utf8_lossy(&verified.stderr)
-    );
-    assert_eq!(verified.stdout, recorded_result.as_bytes());
-    assert_eq!(snapshot(&ord.work()), producer_before);
-    assert_eq!(snapshot(&verifier_dir), verifier_before);
-}
-
-fn proof_path(output: &[u8]) -> String {
+pub(crate) fn proof_path(output: &[u8]) -> String {
     let text = String::from_utf8(output.to_vec()).unwrap();
     let marker = "\"proof_path\":\"";
     let start = text.find(marker).unwrap() + marker.len();

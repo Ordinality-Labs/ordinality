@@ -1742,8 +1742,7 @@ def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary
             if not source.is_file():
                 fail(ERR_PREREQUISITE, "external replay export lacks a required closure object", "$.commands.replay.exports.objects")
             shutil.copy2(source, object_target / object_id.hex())
-    metadata = {"evaluationTimeMs": REPLAY_EVALUATION_TIME_MS}
-    (export / "replay.json").write_text(json.dumps(metadata, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+    (export / "replay.json").write_text(json.dumps({"evaluationTimeMs": REPLAY_EVALUATION_TIME_MS}, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
     return export
 
 

@@ -201,15 +201,12 @@ fn hosted_disable_sync_preserves_local_cli_and_offline_proof_verification() {
     let created = ord.run_in_process(["proof", "create", "--json"]);
     assert_eq!(created.status.code(), Some(0), "{}", text(&created.stderr));
     let created_json = text(&created.stdout);
-    let marker = "\"proof_path\":\"";
-    let start = created_json.find(marker).unwrap() + marker.len();
-    let end = created_json[start..].find('"').unwrap() + start;
-    let proof = ord.work().join(&created_json[start..end]);
+    let (_, rest) = created_json.split_once("\"proof_path\":\"").unwrap();
+    let proof = ord.work().join(rest.split_once('"').unwrap().0);
 
     let verify_before = ord.run_in_process(["verify", "--json"]);
-    assert_eq!(
-        verify_before.status.code(),
-        Some(0),
+    assert!(
+        verify_before.status.success(),
         "{}",
         text(&verify_before.stderr)
     );
@@ -226,12 +223,7 @@ fn hosted_disable_sync_preserves_local_cli_and_offline_proof_verification() {
     fs::write(&pin_path, pinned.encode_vec().unwrap()).unwrap();
 
     let disabled = ord.run_in_process(["hosted", "disable-sync"]);
-    assert_eq!(
-        disabled.status.code(),
-        Some(0),
-        "{}",
-        text(&disabled.stderr)
-    );
+    assert!(disabled.status.success(), "{}", text(&disabled.stderr));
     assert_eq!(
         text(&disabled.stdout),
         "hosted sync disabled; local policy and proofs unchanged\n"

@@ -11,7 +11,12 @@ use crate::m6_export::{
     LINUX_READ_ONLY_BOOTSTRAP,
 };
 use pqvcs_server_hosted::hosted_archive::{ArchiveObjectInput, ArchiveObjectKind};
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_proofs::change_proof::{
+    decode as decode_change_proof, object_closure_roots, sha384, RecordKind, W_NOT_BEFORE,
+};
+use pqvcs_server_proofs::offline_bundle::{
+    read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
+};
 use pqvcs_wire::hosted_enrollment::EvidenceClass;
 
 static CACHE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -38,6 +43,139 @@ fn unhex_bytes(text: &str) -> Option<Vec<u8>> {
 
 fn unhex_digest(text: &str) -> Option<[u8; 48]> {
     unhex_bytes(text)?.try_into().ok()
+}
+
+pub(crate) fn warrant_eval_time(proof_bytes: &[u8]) -> Option<String> {
+    let envelope = decode_change_proof(proof_bytes).ok()?;
+    let warrant = envelope.record(RecordKind::Warrant)?;
+    (warrant.bool(1) == Some(true)).then(|| warrant.uint(W_NOT_BEFORE))??;
+    warrant.uint(W_NOT_BEFORE).map(|ms| ms.to_string())
+}
+
+fn evidence_object(
+    name: &str,
+    kind: ArchiveObjectKind,
+    class: EvidenceClass,
+    bytes: &[u8],
+    in_declared_closure: bool,
+) -> ArchiveObjectInput {
+    ArchiveObjectInput {
+        name: name.to_owned(),
+        kind,
+        class,
+        object_id: sha384(bytes),
+        bytes: bytes.to_vec(),
+        in_declared_closure,
+    }
+}
+
+pub(crate) fn archive_objects_for_proof(
+    work: &Path,
+    proof_bytes: &[u8],
+) -> Vec<ArchiveObjectInput> {
+    let mut source = SliceBundleBytes::new(proof_bytes);
+    let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).unwrap();
+    let roots = object_closure_roots(&bundle.envelope);
+    assert!(
+        !roots.is_empty(),
+        "generated proof must declare external object closure roots"
+    );
+
+    let mut objects = Vec::new();
+    for object_id in &roots {
+        let hex = hex_bytes(object_id);
+        let store_path = work
+            .join(".ord/objects/sha384")
+            .join(&hex[..2])
+            .join(&hex[2..]);
+        let bytes = fs::read(&store_path).unwrap_or_else(|error| {
+            panic!("read closure object {}: {error}", store_path.display())
+        });
+        assert_eq!(sha384(&bytes), *object_id, "store object digest mismatch");
+        objects.push(evidence_object(
+            &format!("objects/{hex}"),
+            ArchiveObjectKind::Dependency,
+            EvidenceClass::DependencyObjects,
+            &bytes,
+            true,
+        ));
+    }
+
+    if let Some(policy) = bundle
+        .envelope
+        .record(RecordKind::Policy)
+        .and_then(|record| record.bytes(4))
+        .filter(|bytes| !bytes.is_empty())
+    {
+        objects.push(evidence_object(
+            "evidence/canonical-policy.bin",
+            ArchiveObjectKind::Policy,
+            EvidenceClass::PolicyReleases,
+            policy,
+            false,
+        ));
+    }
+    if let Some(receipt) = bundle
+        .envelope
+        .record(RecordKind::Publication)
+        .and_then(|record| record.bytes(8))
+        .filter(|bytes| !bytes.is_empty())
+    {
+        objects.push(evidence_object(
+            "evidence/publication-receipt.bin",
+            ArchiveObjectKind::WitnessEvidence,
+            EvidenceClass::WitnessEvidence,
+            receipt,
+            false,
+        ));
+    }
+    objects.sort_by(|left, right| left.name.cmp(&right.name));
+    objects
+}
+
+pub(crate) fn copy_tree(source: &Path, target: &Path) {
+    fs::create_dir_all(target).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let destination = target.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &destination);
+        } else {
+            fs::copy(entry.path(), &destination).unwrap();
+            let mut permissions = fs::metadata(&destination).unwrap().permissions();
+            #[cfg(not(unix))]
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                permissions.set_mode(0o644);
+            }
+            fs::set_permissions(destination, permissions).unwrap();
+        }
+    }
+}
+
+pub(crate) fn remove_first_object_root_file(directory: &Path) {
+    let object = fs::read_dir(directory.join("objects"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_file(object).unwrap();
+}
+
+pub(crate) fn alter_first_object_root_file(directory: &Path) {
+    let object = fs::read_dir(directory.join("objects"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut bytes = fs::read(&object).unwrap();
+    bytes[0] ^= 1;
+    fs::write(object, bytes).unwrap();
 }
 
 pub(crate) fn collect_signer_files(repo: &Path) -> Vec<(String, Vec<u8>)> {

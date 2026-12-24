@@ -29,11 +29,8 @@ use pqvcs_server_hosted::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
 };
 use pqvcs_server_proofs::change_proof::{
-    decode as decode_change_proof, encode as encode_change_proof, object_closure_roots, sha384,
-    PccValue, ProofTrustAnchors, RecordKind,
-};
-use pqvcs_server_proofs::offline_bundle::{
-    read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
+    decode as decode_change_proof, encode as encode_change_proof, sha384, PccValue,
+    ProofTrustAnchors, RecordKind,
 };
 use pqvcs_server_sim::SimArchiveStore;
 use pqvcs_wire::hosted_enrollment::{
@@ -199,7 +196,9 @@ pub(crate) struct ProducedProof {
     pub(crate) ord_invocations: usize,
 }
 
-pub(crate) use crate::m6_cache::{collect_signer_files, write_signer_files};
+pub(crate) use crate::m6_cache::{
+    archive_objects_for_proof, collect_signer_files, warrant_eval_time, write_signer_files,
+};
 
 fn ord_in(work: &Path, keys: &Path, sign_keys: &Path, args: &[&str]) -> Output {
     crate::common::hosted::ord_in(&ord_binary(), work, keys, sign_keys, args)
@@ -214,87 +213,6 @@ fn proof_path(output: &[u8]) -> String {
         .and_then(serde_json::Value::as_str)
         .unwrap()
         .to_owned()
-}
-
-fn evidence_object(
-    name: &str,
-    kind: ArchiveObjectKind,
-    class: EvidenceClass,
-    bytes: &[u8],
-    in_declared_closure: bool,
-) -> ArchiveObjectInput {
-    ArchiveObjectInput {
-        name: name.to_owned(),
-        kind,
-        class,
-        object_id: sha384(bytes),
-        bytes: bytes.to_vec(),
-        in_declared_closure,
-    }
-}
-
-pub(crate) fn archive_objects_for_proof(
-    work: &Path,
-    proof_bytes: &[u8],
-) -> Vec<ArchiveObjectInput> {
-    let mut source = SliceBundleBytes::new(proof_bytes);
-    let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).unwrap();
-    let roots = object_closure_roots(&bundle.envelope);
-    assert!(
-        !roots.is_empty(),
-        "generated proof must declare external object closure roots"
-    );
-
-    let mut objects = Vec::new();
-    for object_id in &roots {
-        let hex = hex_bytes(object_id);
-        let store_path = work
-            .join(".ord/objects/sha384")
-            .join(&hex[..2])
-            .join(&hex[2..]);
-        let bytes = fs::read(&store_path).unwrap_or_else(|error| {
-            panic!("read closure object {}: {error}", store_path.display())
-        });
-        assert_eq!(sha384(&bytes), *object_id, "store object digest mismatch");
-        objects.push(evidence_object(
-            &format!("objects/{hex}"),
-            ArchiveObjectKind::Dependency,
-            EvidenceClass::DependencyObjects,
-            &bytes,
-            true,
-        ));
-    }
-
-    if let Some(policy) = bundle
-        .envelope
-        .record(RecordKind::Policy)
-        .and_then(|record| record.bytes(4))
-        .filter(|bytes| !bytes.is_empty())
-    {
-        objects.push(evidence_object(
-            "evidence/canonical-policy.bin",
-            ArchiveObjectKind::Policy,
-            EvidenceClass::PolicyReleases,
-            policy,
-            false,
-        ));
-    }
-    if let Some(receipt) = bundle
-        .envelope
-        .record(RecordKind::Publication)
-        .and_then(|record| record.bytes(8))
-        .filter(|bytes| !bytes.is_empty())
-    {
-        objects.push(evidence_object(
-            "evidence/publication-receipt.bin",
-            ArchiveObjectKind::WitnessEvidence,
-            EvidenceClass::WitnessEvidence,
-            receipt,
-            false,
-        ));
-    }
-    objects.sort_by(|left, right| left.name.cmp(&right.name));
-    objects
 }
 
 pub(crate) fn produce_real_proof_with_signer_keys() -> (ProducedProof, SignerKeyPairs) {
@@ -892,17 +810,12 @@ pub(crate) fn verify_in_isolated(
         .into_iter()
         .map(str::to_owned),
     );
-    if let Ok(bytes) = fs::read(directory.join("change.ocp")) {
-        if let Ok(envelope) = decode_change_proof(&bytes) {
-            if let Some(warrant) = envelope.record(RecordKind::Warrant) {
-                if warrant.bool(1) == Some(true) {
-                    if let Some(not_before) = warrant.uint(19) {
-                        verifier_command.push("--evaluation-time".to_owned());
-                        verifier_command.push(not_before.to_string());
-                    }
-                }
-            }
-        }
+    if let Some(not_before) = fs::read(directory.join("change.ocp"))
+        .ok()
+        .and_then(|bytes| warrant_eval_time(&bytes))
+    {
+        verifier_command.push("--evaluation-time".to_owned());
+        verifier_command.push(not_before);
     }
     if object_root {
         verifier_command.extend(["--object-root", "objects"].into_iter().map(str::to_owned));
