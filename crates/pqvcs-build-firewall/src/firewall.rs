@@ -342,7 +342,8 @@ enum SourceLookup<'a> {
     Slice(&'a [SourceFile]),
 }
 
-const PRODUCTION_SCAN_TARGETS: [&str; 23] = [
+const PRODUCTION_SCAN_TARGETS: [&str; 24] = [
+    "pqvcs-path-guard",
     "pqvcs-kernel",
     "pqvcs-keystore",
     "pqvcs-sign",
@@ -811,14 +812,11 @@ fn reachable_names_from<'a>(
 }
 
 fn allowed_trust_workspace_dependency(trust: &str, dependency: &str) -> bool {
-    match trust {
-        "pqvcs-kernel" => dependency == trust,
-        "pqvcs-keystore" => dependency == trust || dependency == "pqvcs-kernel",
-        "pqvcs-sign" => {
-            dependency == trust || dependency == "pqvcs-kernel" || dependency == "pqvcs-keystore"
-        }
-        _ => false,
-    }
+    TRUST_CRATES.contains(&trust)
+        && (dependency == trust
+            || dependency == "pqvcs-path-guard"
+            || (trust != "pqvcs-kernel" && dependency == "pqvcs-kernel")
+            || (trust == "pqvcs-sign" && dependency == "pqvcs-keystore"))
 }
 
 fn check_trust_boundaries(
@@ -1403,6 +1401,7 @@ fn check_server_core(
     let mut out = Vec::new();
     let empty = BTreeSet::new();
     for crate_name in [
+        "pqvcs-path-guard",
         "pqvcs-server-admission",
         "pqvcs-server-concealment",
         "pqvcs-server-error",
