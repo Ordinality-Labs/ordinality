@@ -34,10 +34,24 @@ class WindowsShardWeightsManifestTest(unittest.TestCase):
         overhead = data.get("shard_overhead_secs")
         self.assertIsInstance(overhead, dict)
         self.assertIn("1", overhead)
+        self.assertEqual(overhead["1"], 0.0)
         for shard_key, secs in overhead.items():
             self.assertTrue(shard_key.isdigit() and 1 <= int(shard_key) <= 8, shard_key)
             self.assertIsInstance(secs, (int, float))
             self.assertTrue(math.isfinite(secs) and secs >= 0.0)
+
+        mod = _load_update_module()
+        self.assertEqual(mod.DEFAULT_SHARD_OVERHEAD_SECS, {"1": 0.0})
+
+        module_weights = data.get("module_weights_secs")
+        self.assertIsInstance(module_weights, dict)
+        for key in (
+            "pqvcs-server-sim::m6_export",
+            "pqvcs-server-sim::m6_journey",
+            "pqvcs-server-sim::m6_pilot",
+        ):
+            self.assertIn(key, module_weights)
+            self.assertLess(module_weights[key], 25.0, f"{key} must not retain hardcoded 25.0s phantom weight")
 
         for section in ("module_weights_secs", "test_weights_secs"):
             entries = data.get(section)
