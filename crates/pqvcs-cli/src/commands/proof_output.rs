@@ -7,14 +7,15 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use pqvcs_wire::change_proof::{
+use pqvcs_wire_proofs::change_proof::{
     IncompleteProof, MissingDependency, PccRefusal, ProofDigests, ProofVersion, RefusalCode,
 };
-use pqvcs_wire::proof_composition::ProofDependency;
+use pqvcs_wire_proofs::proof_composition::ProofDependency;
 
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json::Json;
+use crate::term::Style;
 
 /// Verified witness-quorum status for an accepted proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -249,10 +250,21 @@ fn create_refusal_next_action(refusal: &PccRefusal, path_text: Option<&str>, jso
 }
 
 /// Formats an `ord proof create` refusal in either JSON or plain human text.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn format_create_refusal(
     refusal: &PccRefusal,
     expected_scope: &[Vec<u8>],
     json: bool,
+) -> String {
+    format_create_refusal_styled(refusal, expected_scope, json, Style::plain())
+}
+
+/// Formats an `ord proof create` refusal in either JSON or human text styled with [`Style`].
+pub(crate) fn format_create_refusal_styled(
+    refusal: &PccRefusal,
+    expected_scope: &[Vec<u8>],
+    json: bool,
+    style: Style,
 ) -> String {
     if json {
         let path_text = refusal
@@ -299,29 +311,39 @@ pub(crate) fn format_create_refusal(
     let mut out = String::new();
     let _ = write!(
         out,
-        "proof refused: {} at {}",
-        refusal.code_str(),
-        refusal.field
+        "{} {} at {}",
+        style.conflict("proof refused:"),
+        style.conflict(refusal.code_str()),
+        style.header(refusal.field),
     );
     if let Some(path) = &escaped_path {
-        let _ = write!(out, " (path: {path})");
+        let _ = write!(out, " (path: {})", style.path(path));
     }
     out.push('\n');
     if !expected_scope.is_empty() {
-        let scope_list: Vec<String> = expected_scope.iter().map(|path| escape(path)).collect();
-        let _ = writeln!(out, "expected scope: {}", scope_list.join(", "));
+        let scope_list: Vec<String> = expected_scope
+            .iter()
+            .map(|path| style.path(&escape(path)))
+            .collect();
+        let _ = writeln!(
+            out,
+            "{} {}",
+            style.header("expected scope:"),
+            scope_list.join(", ")
+        );
     }
-    let _ = writeln!(out, "next action: {next_action}");
+    let _ = writeln!(out, "{} {next_action}", style.header("next action:"));
     out
 }
 
 /// Prints a formatted `ord proof create` refusal and returns exit code 1.
 pub(crate) fn create_refused(output: String) -> CliError {
-    print!("{output}");
+    let _ = crate::term::print_direct(&output);
     CliError::ProofCreate { exit_code: 1 }
 }
 
 /// Formats an accepted `ord proof verify` result in either JSON or plain human text.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn format_verify_accepted(
     digests: &ProofDigests,
     witness_quorum: WitnessQuorumState,
@@ -329,8 +351,27 @@ pub(crate) fn format_verify_accepted(
     version: ProofVersion,
     json: bool,
 ) -> String {
+    format_verify_accepted_styled(
+        digests,
+        witness_quorum,
+        evaluation_time,
+        version,
+        json,
+        Style::plain(),
+    )
+}
+
+/// Formats an accepted `ord proof verify` result in either JSON or human text styled with [`Style`].
+pub(crate) fn format_verify_accepted_styled(
+    digests: &ProofDigests,
+    witness_quorum: WitnessQuorumState,
+    evaluation_time: Option<u64>,
+    version: ProofVersion,
+    json: bool,
+    style: Style,
+) -> String {
     if !json {
-        return "proof accepted\n".to_owned();
+        return format!("{}\n", style.ok("proof accepted"));
     }
     Json::Object(vec![
         ("schema", Json::text(VERIFY_RESULT_SCHEMA)),
@@ -362,6 +403,7 @@ pub(crate) fn format_verify_accepted(
 }
 
 /// Formats an `ord proof verify` refusal (including parse failures) in either JSON or plain human text.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn format_verify_refusal(
     refusal: &PccRefusal,
     expected_scope: Option<&[Vec<u8>]>,
@@ -369,6 +411,27 @@ pub(crate) fn format_verify_refusal(
     evaluation_time: Option<u64>,
     version: ProofVersion,
     json: bool,
+) -> String {
+    format_verify_refusal_styled(
+        refusal,
+        expected_scope,
+        cause,
+        evaluation_time,
+        version,
+        json,
+        Style::plain(),
+    )
+}
+
+/// Formats an `ord proof verify` refusal (including parse failures) in either JSON or human text styled with [`Style`].
+pub(crate) fn format_verify_refusal_styled(
+    refusal: &PccRefusal,
+    expected_scope: Option<&[Vec<u8>]>,
+    cause: Option<Json>,
+    evaluation_time: Option<u64>,
+    version: ProofVersion,
+    json: bool,
+    style: Style,
 ) -> String {
     if json {
         let mut fields = vec![
@@ -420,24 +483,42 @@ pub(crate) fn format_verify_refusal(
     let mut out = String::new();
     let _ = write!(
         out,
-        "proof refused: {} at {}",
-        refusal.code_str(),
-        refusal.field
+        "{} {} at {}",
+        style.conflict("proof refused:"),
+        style.conflict(refusal.code_str()),
+        style.header(refusal.field),
     );
     if let Some(path) = &refusal.path {
-        let _ = write!(out, " (path: {})", escape(path));
+        let _ = write!(out, " (path: {})", style.path(&escape(path)));
     }
     out.push('\n');
-    let _ = writeln!(out, "next action: {}", human_refusal_next_action(refusal));
+    let _ = writeln!(
+        out,
+        "{} {}",
+        style.header("next action:"),
+        human_refusal_next_action(refusal),
+    );
     out
 }
 
 /// Formats an `ord proof verify` incomplete verdict in either JSON or plain human text.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn format_verify_incomplete(
     incomplete: &IncompleteProof,
     evaluation_time: Option<u64>,
     version: ProofVersion,
     json: bool,
+) -> String {
+    format_verify_incomplete_styled(incomplete, evaluation_time, version, json, Style::plain())
+}
+
+/// Formats an `ord proof verify` incomplete verdict in either JSON or human text styled with [`Style`].
+pub(crate) fn format_verify_incomplete_styled(
+    incomplete: &IncompleteProof,
+    evaluation_time: Option<u64>,
+    version: ProofVersion,
+    json: bool,
+    style: Style,
 ) -> String {
     if json {
         let (code, field) = incomplete_primary(&incomplete.missing);
@@ -465,21 +546,42 @@ pub(crate) fn format_verify_incomplete(
             + "\n";
     }
 
-    let mut out = String::from("proof incomplete: supply the missing evidence\n");
+    let mut out = format!(
+        "{} supply the missing evidence\n",
+        style.warning("proof incomplete:")
+    );
     for item in &incomplete.missing {
         match item {
             MissingDependency::Object { field, object_id } => {
-                let _ = writeln!(out, "missing object: {field} ({})", hex::encode(object_id));
+                let _ = writeln!(
+                    out,
+                    "{} {field} ({})",
+                    style.warning("missing object:"),
+                    style.revision_id_unique(&hex::encode(object_id)),
+                );
             }
             MissingDependency::CapsuleSection(section) => {
-                let _ = writeln!(out, "missing capsule section: {section}");
+                let _ = writeln!(
+                    out,
+                    "{} {section}",
+                    style.warning("missing capsule section:"),
+                );
             }
             other => {
-                let _ = writeln!(out, "missing dependency: {}", other.category());
+                let _ = writeln!(
+                    out,
+                    "{} {}",
+                    style.warning("missing dependency:"),
+                    other.category(),
+                );
             }
         }
     }
-    out.push_str("next action: supply the missing evidence via --repo or --object-root\n");
+    let _ = writeln!(
+        out,
+        "{} supply the missing evidence via --repo or --object-root",
+        style.header("next action:"),
+    );
     out
 }
 
@@ -491,7 +593,7 @@ pub(crate) fn verify_error(output: String, exit_code: u8) -> CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pqvcs_wire::change_proof::RefusalCode;
+    use pqvcs_wire_proofs::change_proof::RefusalCode;
 
     #[test]
     fn create_refusal_formats_human_and_json_modes() {
@@ -725,5 +827,136 @@ mod tests {
         .expect("printed ord proof warrant command should parse with clap");
         assert_eq!(parsed.args.run.as_deref(), Some("01234567"));
         assert!(!parsed.args.latest);
+    }
+
+    #[test]
+    fn styled_proof_formatters_emit_ansi_in_color_mode_and_none_in_plain_or_json() {
+        let digests = ProofDigests {
+            change_proof_envelope: [0x11; 48],
+            proposal: [0x22; 48],
+            policy: [0x33; 48],
+            warrant: [0x44; 48],
+            authorization: [0x55; 48],
+            integration: [0x66; 48],
+            durability: [0x77; 48],
+            publication: [0x88; 48],
+            capsule: [0x99; 48],
+        };
+        let accepted_plain = format_verify_accepted_styled(
+            &digests,
+            WitnessQuorumState::NotRequired,
+            None,
+            ProofVersion::V1,
+            false,
+            Style::plain(),
+        );
+        assert_eq!(accepted_plain, "proof accepted\n");
+        assert!(!accepted_plain.contains('\x1b'));
+        let accepted_colored = format_verify_accepted_styled(
+            &digests,
+            WitnessQuorumState::NotRequired,
+            None,
+            ProofVersion::V1,
+            false,
+            Style::colored(),
+        );
+        assert_eq!(accepted_colored, "\x1b[1;32mproof accepted\x1b[0m\n");
+        let accepted_json = format_verify_accepted_styled(
+            &digests,
+            WitnessQuorumState::NotRequired,
+            None,
+            ProofVersion::V1,
+            true,
+            Style::colored(),
+        );
+        assert!(!accepted_json.contains('\x1b'));
+
+        let mut refusal = PccRefusal::new(RefusalCode::AcwScope, "warrant.paths");
+        refusal.path = Some(b"src/\x1b[31mevil.rs".to_vec());
+        let scope = vec![b"src/allowed.rs".to_vec()];
+        let create_plain = format_create_refusal_styled(&refusal, &scope, false, Style::plain());
+        assert_eq!(create_plain, format_create_refusal(&refusal, &scope, false));
+        assert!(!create_plain.contains('\x1b'));
+        let create_colored =
+            format_create_refusal_styled(&refusal, &scope, false, Style::colored());
+        assert!(create_colored.contains("\x1b[1;31mproof refused:\x1b[0m"));
+        assert!(create_colored.contains("\x1b[1;31mERR_ACW_SCOPE\x1b[0m"));
+        assert!(create_colored.contains("\x1b[35msrc/allowed.rs\x1b[0m"));
+        assert!(!create_colored.contains("\x1b[31mevil.rs"));
+        assert!(
+            !format_create_refusal_styled(&refusal, &scope, true, Style::colored())
+                .contains('\x1b')
+        );
+
+        let verify_refusal_plain = format_verify_refusal_styled(
+            &refusal,
+            Some(&scope),
+            None,
+            None,
+            ProofVersion::V1,
+            false,
+            Style::plain(),
+        );
+        assert_eq!(
+            verify_refusal_plain,
+            format_verify_refusal(&refusal, Some(&scope), None, None, ProofVersion::V1, false)
+        );
+        assert!(!verify_refusal_plain.contains('\x1b'));
+        let verify_refusal_colored = format_verify_refusal_styled(
+            &refusal,
+            Some(&scope),
+            None,
+            None,
+            ProofVersion::V1,
+            false,
+            Style::colored(),
+        );
+        assert!(verify_refusal_colored.contains("\x1b[1;31mproof refused:\x1b[0m"));
+        assert!(!format_verify_refusal_styled(
+            &refusal,
+            Some(&scope),
+            None,
+            None,
+            ProofVersion::V1,
+            true,
+            Style::colored(),
+        )
+        .contains('\x1b'));
+
+        let incomplete = IncompleteProof {
+            missing: BTreeSet::from([MissingDependency::Object {
+                field: "proposal.outputObjectIds",
+                object_id: vec![0xab; 48],
+            }]),
+        };
+        let inc_plain = format_verify_incomplete_styled(
+            &incomplete,
+            None,
+            ProofVersion::V1,
+            false,
+            Style::plain(),
+        );
+        assert_eq!(
+            inc_plain,
+            format_verify_incomplete(&incomplete, None, ProofVersion::V1, false)
+        );
+        assert!(!inc_plain.contains('\x1b'));
+        let inc_colored = format_verify_incomplete_styled(
+            &incomplete,
+            None,
+            ProofVersion::V1,
+            false,
+            Style::colored(),
+        );
+        assert!(inc_colored.contains("\x1b[1;33mproof incomplete:\x1b[0m"));
+        assert!(inc_colored.contains("\x1b[1;33mmissing object:\x1b[0m"));
+        assert!(!format_verify_incomplete_styled(
+            &incomplete,
+            None,
+            ProofVersion::V1,
+            true,
+            Style::colored(),
+        )
+        .contains('\x1b'));
     }
 }

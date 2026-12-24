@@ -343,7 +343,10 @@ impl ShardTemplates {
                 &format!("git-index-template-{cone}"),
                 full_template.ord(),
                 |ord| {
-                    common::fixture::copy_dir(&full_template.ord().work(), &ord.work());
+                    common::fixture::copy_dir_linking_objects(
+                        &full_template.ord().work(),
+                        &ord.work(),
+                    );
                     git_ok(ord, &["update-index", "-q", "--refresh"]);
                     sparse = Some(set_sparse_checkout(ord, Some(cone)));
                 },
@@ -530,8 +533,7 @@ fn rescue_order_child() {
             let (log, report) = OpLogFile::open_read_only(".ord/oplog").unwrap();
             assert_eq!(report.unrecovered_tail_bytes, 0);
             let op = log
-                .records()
-                .last()
+                .get(log.len() - 1)
                 .unwrap()
                 .to_signed::<LocalOperationRecord>()
                 .unwrap()
@@ -553,6 +555,8 @@ fn rescue_order_child() {
             include: vec![],
             allow_empty: false,
             no_verify: false,
+            json: false,
+            paths: Vec::new(),
         },
         &ctx,
     );

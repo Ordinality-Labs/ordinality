@@ -280,14 +280,6 @@ impl Git {
         self.run_interactive_inner(args, io::stdin().is_terminal(), false)
     }
 
-    /// Runs one interactive Git command (specifically `ord git push` when push
-    /// hooks are enabled) with inherited stdio and [`REMOVED_ENVIRONMENT`]
-    /// scrubbing, omitting [`HOOKS_OVERRIDE`] so repository hooks such as
-    /// `pre-push` and `git-lfs pre-push` execute normally.
-    pub fn run_interactive_with_hooks(&self, args: &[&OsStr]) -> Result<(), CliError> {
-        self.run_interactive_inner(args, io::stdin().is_terminal(), true)
-    }
-
     #[cfg(all(test, unix))]
     pub(crate) fn run_interactive_with_tty(
         &self,
@@ -972,9 +964,9 @@ pub mod test_support {
         env.set("XDG_CONFIG_HOME", home.join(".config"));
         env.set("GIT_CONFIG_NOSYSTEM", "1");
         env.set("GIT_ATTR_NOSYSTEM", "1");
-        env.set("GIT_AUTHOR_NAME", "Sor Test Author");
+        env.set("GIT_AUTHOR_NAME", "Ord Test Author");
         env.set("GIT_AUTHOR_EMAIL", "author@ord.invalid");
-        env.set("GIT_COMMITTER_NAME", "Sor Test Committer");
+        env.set("GIT_COMMITTER_NAME", "Ord Test Committer");
         env.set("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
         for variable in ISOLATED_REMOVED_VARS {
             env.remove(variable);
@@ -996,5 +988,6 @@ pub mod test_support {
     }
 }
 
+mod hooks;
 #[cfg(test)]
 mod tests;

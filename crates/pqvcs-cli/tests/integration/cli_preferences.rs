@@ -21,7 +21,7 @@ fn assert_no_pref_temps(dir: &Path) {
 
 #[test]
 fn global_config_works_outside_repository_atomically_with_json_scopes() {
-    let ord = OrdHarness::new("prefs-global-outside");
+    let ord = OrdHarness::shared("prefs-global-outside");
     let outside = TestDir::new("prefs-outside-cwd");
 
     // `ord config set --global merge.tool meld` works outside any repository.
@@ -96,7 +96,7 @@ fn global_config_works_outside_repository_atomically_with_json_scopes() {
 
 #[test]
 fn layered_precedence_and_validation_preserve_strict_repo_config() {
-    let ord = OrdHarness::new("prefs-layered");
+    let ord = OrdHarness::shared("prefs-layered");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
 
     // Set global and local preferences; local overrides global.
@@ -182,7 +182,7 @@ fn layered_precedence_and_validation_preserve_strict_repo_config() {
 
 #[test]
 fn command_aliases_expand_chain_and_reject_shadowing_or_cycles() {
-    let ord = OrdHarness::new("prefs-cmd-aliases");
+    let ord = OrdHarness::shared("prefs-cmd-aliases");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
 
     // Define `alias.st = status` and run `ord st`.
@@ -327,7 +327,7 @@ fn command_aliases_expand_after_global_flags_and_reject_new_builtins() {
 
 #[test]
 fn revset_aliases_expand_respect_branch_priority_and_detect_cycles() {
-    let ord = OrdHarness::new("prefs-revset-aliases");
+    let ord = OrdHarness::shared("prefs-revset-aliases");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
 
     fs::write(ord.work().join("a.txt"), b"one\n").unwrap();
@@ -378,7 +378,7 @@ fn revset_aliases_expand_respect_branch_priority_and_detect_cycles() {
 
 #[test]
 fn log_default_revset_and_template_layering_and_escaping() {
-    let ord = OrdHarness::new("prefs-log-templates");
+    let ord = OrdHarness::shared("prefs-log-templates");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
 
     fs::write(ord.work().join("f.txt"), b"v1\n").unwrap();
@@ -444,7 +444,7 @@ fn log_default_revset_and_template_layering_and_escaping() {
 fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("prefs-resolve-tool");
+    let ord = OrdHarness::shared("prefs-resolve-tool");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
 
     // Create a 3-way text conflict via `ord merge`.
@@ -551,7 +551,7 @@ fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
 
 #[test]
 fn agent_guardrail_config_crud_validation_and_policy_command() {
-    let ord = OrdHarness::new("prefs-agent-config-policy");
+    let ord = OrdHarness::shared("prefs-agent-config-policy");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
 
     // Built-in defaults via `ord agent policy` (text & JSON) without mutating oplog.
@@ -805,7 +805,7 @@ fn agent_guardrail_config_crud_validation_and_policy_command() {
 
 #[test]
 fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
-    let ord = OrdHarness::new("prefs-agent-runs");
+    let ord = OrdHarness::shared("prefs-agent-runs");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
 
     let bin = crate::common::binary();
@@ -1020,7 +1020,7 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
 #[cfg(unix)]
 #[test]
 fn agent_configured_deny_paths_enforce_scope_violation_at_runtime() {
-    let ord = OrdHarness::new("prefs-agent-enforce");
+    let ord = OrdHarness::shared("prefs-agent-enforce");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
 
     assert_eq!(
@@ -1055,7 +1055,7 @@ fn agent_configured_deny_paths_enforce_scope_violation_at_runtime() {
 
 #[test]
 fn core_editor_config_round_trips_global_and_local_without_mutating_storage_config() {
-    let ord = OrdHarness::new("prefs-core-editor");
+    let ord = OrdHarness::shared("prefs-core-editor");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
     let storage_config_before = fs::read(ord.work().join(".ord/config")).unwrap();
 
@@ -1135,4 +1135,79 @@ fn core_editor_config_round_trips_global_and_local_without_mutating_storage_conf
         fs::read(ord.work().join(".ord/config")).unwrap(),
         storage_config_before
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_scope_violation_deduplicates_child_report_and_keeps_unrelated_exit_report() {
+    let ord = OrdHarness::new("prefs-agent-dedup-scope");
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    let bin = crate::common::binary();
+    let script = format!(
+        "printf 'secret' > secret.txt && '{}' save -m oops",
+        bin.display()
+    );
+
+    // Child `ord save` reports the scope violation; `ord agent` must not print it twice.
+    let child_reported = ord.run(["agent", "--scope", "src/**", "--", "/bin/sh", "-c", &script]);
+    assert_eq!(child_reported.status.code(), Some(1));
+    let err = stderr(&child_reported);
+    assert_eq!(err.matches("out of delegation scope").count(), 1, "{err}");
+    let list = ord.run(["agent", "list", "--json"]);
+    assert_eq!(list.status.code(), Some(0), "{}", stderr(&list));
+    assert!(
+        stdout(&list).contains("\"status\":\"ended\""),
+        "{}",
+        stdout(&list)
+    );
+
+    // Clean up on the fresh repo with `ord restore secret.txt`.
+    assert_eq!(ord.run(["restore", "secret.txt"]).status.code(), Some(0));
+
+    // Unrelated non-zero child exit leaving an out-of-scope file must still report on end_run.
+    let unrelated = ord.run([
+        "agent",
+        "--scope",
+        "src/**",
+        "--",
+        "/bin/sh",
+        "-c",
+        "printf 'secret' > secret.txt && exit 2",
+    ]);
+    assert_eq!(unrelated.status.code(), Some(1));
+    let uerr = stderr(&unrelated);
+    assert_eq!(uerr.matches("out of delegation scope").count(), 1, "{uerr}");
+}
+
+#[test]
+fn subcommand_help_groups_global_flags_under_global_options_heading() {
+    let ord = OrdHarness::new("prefs-help-global-heading");
+    let out = ord.run(["status", "--help"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let help = stdout(&out);
+    let heading_pos = help
+        .find("Global Options:")
+        .expect("missing Global Options heading");
+    let before = &help[..heading_pos];
+    let after = &help[heading_pos..];
+    assert!(
+        before.contains("--json"),
+        "subcommand option missing before heading:\n{help}"
+    );
+    for flag in [
+        "-C <PATH>",
+        "--repository",
+        "--color",
+        "--no-pager",
+        "--time",
+    ] {
+        assert!(
+            after.contains(flag),
+            "expected {flag} under Global Options:\n{help}"
+        );
+        assert!(
+            !before.contains(flag),
+            "global flag {flag} leaked above Global Options:\n{help}"
+        );
+    }
 }

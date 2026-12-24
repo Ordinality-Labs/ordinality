@@ -425,6 +425,8 @@ fn save_tty_checks_nothing_to_save_and_errors_when_no_editor_configured() {
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
+        json: false,
+        paths: Vec::new(),
     };
 
     let config_home = crate::common::TestDir::new("save-tty-no-editor-cfg");
@@ -502,6 +504,8 @@ fn save_tty_launches_editor_releases_lock_and_picks_up_concurrent_edits() {
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
+        json: false,
+        paths: Vec::new(),
     };
     save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
 
@@ -587,6 +591,8 @@ fn save_tty_abort_and_missing_editor_leave_oplog_unchanged_and_defer_hooks() {
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
+        json: false,
+        paths: Vec::new(),
     };
 
     // 1. Missing editor (no env, no prefs, empty PATH): fails without running hooks or mutating oplog.
@@ -730,6 +736,8 @@ fn save_tty_resolves_layered_editor_precedence_and_path_fallback() {
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
+        json: false,
+        paths: Vec::new(),
     };
 
     // 1. OS PATH fallback (`nano`) works when $VISUAL/$EDITOR/prefs are unset.
@@ -784,4 +792,133 @@ fn save_tty_resolves_layered_editor_precedence_and_path_fallback() {
     }
     let (described, _, _) = saved_description_and_child(&ord);
     assert_eq!(described.description, b"from-local");
+}
+
+#[cfg(unix)]
+#[test]
+fn save_tty_reuses_pre_editor_scan_and_falls_back_on_concurrent_edit_or_hook() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let ord = OrdHarness::new("save-tty-scan-reuse");
+    init_repo(&ord);
+    write(&ord, "tracked.txt", b"initial-content\n");
+    ok(ord.run(["save", "-m", "initial"]));
+
+    let helper_dir = crate::common::TestDir::new("save-reuse-helpers");
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(ord.key_dir());
+    let args = SaveArgs {
+        message: None,
+        include: Vec::new(),
+        allow_empty: false,
+        no_verify: false,
+        json: false,
+        paths: Vec::new(),
+    };
+
+    // 1. No concurrent edits and no hooks: modified file is opened and hashed once.
+    write(&ord, "tracked.txt", b"edited-once-val\n");
+    let meta = fs::symlink_metadata(ord.work().join("tracked.txt")).unwrap();
+    let has_subsec = !pqvcs_cli::wc::state::mtime_ns(&meta).is_multiple_of(1_000_000_000);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+
+    let noop_editor = helper_dir.path().join("noop-editor.sh");
+    fs::write(
+        &noop_editor,
+        "#!/bin/sh\nprintf 'reused pre-editor scan\\n' > \"$1\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&noop_editor, fs::Permissions::from_mode(0o755)).unwrap();
+
+    pqvcs_cli::wc::scan::reset_file_open_count();
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.set("EDITOR", noop_editor.as_os_str());
+        save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
+    }
+    if has_subsec {
+        assert_eq!(
+            pqvcs_cli::wc::scan::file_open_count(),
+            1,
+            "interactive ord save must open and hash modified file only once when unchanged"
+        );
+    }
+    let (described, _, _) = saved_description_and_child(&ord);
+    assert_eq!(described.description, b"reused pre-editor scan");
+
+    // 2. Concurrent same-size in-place edit while editor is open: must re-scan and save new bytes.
+    write(&ord, "tracked.txt", b"before-editor-1\n");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let edit_during_editor = helper_dir.path().join("edit-during-editor.sh");
+    fs::write(
+        &edit_during_editor,
+        format!(
+            "#!/bin/sh\nset -e\n\
+             printf 'during-editor-2\\n' > '{}'\n\
+             printf 'picked up concurrent edit\\n' > \"$1\"\n",
+            ord.work().join("tracked.txt").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&edit_during_editor, fs::Permissions::from_mode(0o755)).unwrap();
+
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.set("EDITOR", edit_during_editor.as_os_str());
+        save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
+    }
+    let (described, _, _) = saved_description_and_child(&ord);
+    assert_eq!(described.description, b"picked up concurrent edit");
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let mut cache = pqvcs_cli::wc::tree::TreeCache::new(repo.store());
+    let mut flat = std::collections::BTreeMap::new();
+    cache
+        .flatten(
+            &described.tree,
+            &mut flat,
+            None,
+            pqvcs_cli::wc::tree::EmptyDirs::Omit,
+        )
+        .unwrap();
+    let saved_bytes =
+        pqvcs_kernel::chunk::read_file(repo.store(), &flat[b"tracked.txt".as_slice()].target)
+            .unwrap();
+    assert_eq!(saved_bytes, b"during-editor-2\n");
+    drop(repo);
+
+    // 3. Pre-save hook modifies file: must discard pre-editor scan and save hook's output.
+    let hook_cmd = format!(
+        "printf 'hook-formatted!\\n' > '{}'",
+        ord.work().join("tracked.txt").display()
+    );
+    ok(ord.run(["config", "set", "pre_save_hook", &hook_cmd]));
+    write(&ord, "tracked.txt", b"raw-unformatted\n");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.set("EDITOR", noop_editor.as_os_str());
+        save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
+    }
+    let (described, _, _) = saved_description_and_child(&ord);
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let mut cache = pqvcs_cli::wc::tree::TreeCache::new(repo.store());
+    let mut flat = std::collections::BTreeMap::new();
+    cache
+        .flatten(
+            &described.tree,
+            &mut flat,
+            None,
+            pqvcs_cli::wc::tree::EmptyDirs::Omit,
+        )
+        .unwrap();
+    let saved_bytes =
+        pqvcs_kernel::chunk::read_file(repo.store(), &flat[b"tracked.txt".as_slice()].target)
+            .unwrap();
+    assert_eq!(saved_bytes, b"hook-formatted!\n");
+    drop(repo);
+    ok(ord.run(["verify"]));
 }

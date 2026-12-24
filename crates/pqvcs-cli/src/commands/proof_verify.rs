@@ -6,15 +6,15 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
-use pqvcs_wire::change_proof::{
+use pqvcs_wire_proofs::change_proof::{
     evaluate_at_with_objects_and_witness, missing_dependencies, sha384, IncompleteProof,
     MissingDependency, PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode,
     PCC_MAX_BYTES, W_PATHS,
 };
-use pqvcs_wire::offline_bundle::{
+use pqvcs_wire_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, OfflineBundleError, SliceBundleBytes,
 };
-use pqvcs_wire::protected_proof::{
+use pqvcs_wire_proofs::protected_proof::{
     AwsLcWitnessVerifiers, WitnessTrustAnchors, MAX_TRUST_ANCHORS_BYTES,
 };
 
@@ -522,6 +522,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
     for root in &object_roots {
         validate_read_only(root)?;
     }
+    let style = ctx.presentation().style();
     let bundle_path = ctx.resolve_external(&args.path);
     if let Ok(metadata) = fs::metadata(&bundle_path) {
         if metadata.is_file() && metadata.len() > PCC_MAX_BYTES as u64 {
@@ -535,6 +536,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 args.evaluation_time,
                 ProofVersion::V1,
                 args.json,
+                style,
             ));
         }
     }
@@ -552,6 +554,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 args.evaluation_time,
                 detected_version,
                 args.json,
+                style,
             )
         })?;
     let version = bundle.envelope.version;
@@ -569,13 +572,14 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                         "repository.repositoryId",
                     );
                     return Err(proof_output::verify_error(
-                        proof_output::format_verify_refusal(
+                        proof_output::format_verify_refusal_styled(
                             &refusal,
                             None,
                             None,
                             args.evaluation_time,
                             version,
                             args.json,
+                            style,
                         ),
                         1,
                     ));
@@ -655,14 +659,19 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             } else {
                 proof_output::WitnessQuorumState::NotRequired
             };
-            let output = proof_output::format_verify_accepted(
+            let output = proof_output::format_verify_accepted_styled(
                 &proof.digests,
                 witness_quorum,
                 args.evaluation_time,
                 version,
                 args.json,
+                style,
             );
-            print!("{output}");
+            if args.json {
+                crate::term::print_direct(&output)?;
+            } else {
+                crate::term::print_human(&output, ctx.presentation())?;
+            }
             Ok(())
         }
         ProofVerdict::Refused(refusal) => {
@@ -675,23 +684,25 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 })
                 .flatten();
             Err(proof_output::verify_error(
-                proof_output::format_verify_refusal(
+                proof_output::format_verify_refusal_styled(
                     &refusal,
                     expected_scope,
                     None,
                     args.evaluation_time,
                     version,
                     args.json,
+                    style,
                 ),
                 1,
             ))
         }
         ProofVerdict::Incomplete(incomplete) => Err(proof_output::verify_error(
-            proof_output::format_verify_incomplete(
+            proof_output::format_verify_incomplete_styled(
                 &incomplete,
                 args.evaluation_time,
                 version,
                 args.json,
+                style,
             ),
             2,
         )),
