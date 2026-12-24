@@ -7,19 +7,21 @@
   <link rel="stylesheet" href="../tokens.css">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="../workbench-layout.css">
+  <link rel="stylesheet" href="../walkthrough-chrome.css">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <div class="workbench-shell wb-shell" data-purpose="workbench-shell">
     <!-- Topbar -->
     <header class="topbar wb-topbar" data-purpose="workbench-topbar">
       <div class="topbar-left wb-topbar-group">
         <span class="wordmark">Ørdinality</span>
         <span class="crumb-sep" aria-hidden="true">/</span>
-        <nav aria-label="Repository breadcrumb" class="breadcrumb">
+        <div class="breadcrumb">
           <span class="repo-name">my-team/app-repo</span>
           <span class="crumb-sep-muted" aria-hidden="true">/</span>
           <span class="branch-badge">main</span>
-        </nav>
+        </div>
       </div>
       <div class="topbar-right wb-topbar-group">
         <button
@@ -32,13 +34,39 @@
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z"></path>
           </svg>
-          <span id="topbar-verify-label">Offline Verified · #4092</span>
+          <span id="topbar-verify-label">Offline Verified · #4091</span>
         </button>
       </div>
     </header>
 
+    <!-- Static Prototype Disclosure & Cross-Page Walkthrough Bar -->
+    <div class="ord-walkthrough-bar">
+      <div class="ord-preview-banner" role="region" aria-label="Static prototype disclosure" data-prototype-disclosure="static-preview">
+        <div class="ord-preview-banner-inner">
+          <span class="ord-preview-pill">Static Prototype</span>
+          <p class="ord-preview-copy">
+            <strong>Interactive browser walkthrough using simulated local fixtures</strong> — no live backend, daemon, or server is connected.
+          </p>
+        </div>
+      </div>
+      <div class="ord-walkthrough-nav-wrap">
+        <nav aria-label="Prototype walkthrough" class="ord-walkthrough-nav">
+          <div class="ord-walkthrough-links">
+            <span class="ord-walkthrough-label">Walkthrough</span>
+            <a class="ord-walkthrough-link" href="../Home.html">Home Workbench</a>
+            <a class="ord-walkthrough-link" href="../HowItWorks.html">How It Works</a>
+            <a class="ord-walkthrough-link" href="../index.html">Core Suite</a>
+            <a class="ord-walkthrough-link is-current" href="index.html" aria-current="page">Action Log</a>
+            <a class="ord-walkthrough-link" href="../TryIt.html">Try It</a>
+          </div>
+          <a class="ord-walkthrough-repo" href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>
+        </nav>
+      </div>
+    </div>
+
     <!-- Three-Column 1280px Workbench -->
-    <main class="workbench-grid wb-split">
+    <h1 class="sr-only">Ordinality Action Log Inspector</h1>
+    <div class="workbench-grid wb-split">
       <!-- Left Rail (240px) -->
       <aside class="left-rail wb-rail" data-purpose="left-rail">
         <section aria-label="Action filters" class="rail-section">
@@ -65,11 +93,11 @@
             </li>
             <li class="tree-indent-2">
               <button class="tree-node tree-node-agent" data-node="agent:refactor-bot" aria-pressed="false" type="button">
-                <div class="tree-agent-header">
+                <span class="tree-agent-header">
                   <span class="tree-agent-name">agent:refactor-bot</span>
-                </div>
-                <div class="tree-agent-meta">Warrant #w-92 · TTL 42m</div>
-                <div class="tree-agent-scope" id="warrant-scope-chip">scope: src/auth/*</div>
+                </span>
+                <span class="tree-agent-meta">Warrant #w-92 · TTL 42m</span>
+                <span class="tree-agent-scope" id="warrant-scope-chip">scope: src/auth/*</span>
               </button>
             </li>
           </ul>
@@ -77,9 +105,9 @@
       </aside>
 
       <!-- Center Action Stream (460px) -->
-      <section class="center-stream wb-main" data-purpose="action-log-stream" aria-label="Action Log">
+      <main id="main-content" tabindex="-1" class="center-stream wb-main" data-purpose="action-log-stream" aria-label="Action Log">
         <div class="stream-header">
-          <h1 class="section-label">Action Log</h1>
+          <h2 class="section-label">Action Log</h2>
           <span class="stream-count" id="stream-count">3 events</span>
         </div>
 
@@ -191,10 +219,10 @@
           <p>No action log events match the current filter.</p>
           <button class="btn-ghost" id="reset-filters-btn" type="button">Reset filters</button>
         </div>
-      </section>
+      </main>
 
       <!-- Right Detail Inspector (520px+) -->
-      <section class="right-inspector wb-rail" data-purpose="right-inspector-pane" aria-label="Action detail inspector">
+      <aside class="right-inspector wb-rail" data-purpose="right-inspector-pane" aria-label="Action detail inspector">
         <div class="inspector-header">
           <div class="inspector-title-row">
             <span class="inspector-id" id="inspector-action-id">#4091</span>
@@ -213,6 +241,7 @@
             role="tab"
             aria-selected="true"
             aria-controls="tab-diffs"
+            tabindex="0"
             type="button"
           >
             File Diffs (2)
@@ -224,6 +253,7 @@
             role="tab"
             aria-selected="false"
             aria-controls="tab-proof"
+            tabindex="-1"
             type="button"
           >
             Offline Proof
@@ -235,6 +265,7 @@
             role="tab"
             aria-selected="false"
             aria-controls="tab-warrant"
+            tabindex="-1"
             type="button"
           >
             Warrant Scope
@@ -354,10 +385,11 @@
             </dl>
           </div>
         </div>
-      </section>
-    </main>
+      </aside>
+    </div>
   </div>
 
+  <script src="../keyboard-widgets.js"></script>
   <script src="workbench.js"></script>
 </body>
 </html>
