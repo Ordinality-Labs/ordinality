@@ -23,6 +23,9 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::tree::{flatten, EmptyDirs};
 use crate::CliError;
 
+mod clone_pull;
+use clone_pull::validate_git_arg;
+pub use clone_pull::{CloneArgs, PullArgs};
 use format::{format_fetch_summary, format_push_dry_run, format_push_summary, format_sync_summary};
 
 /// Commands for the colocated Git bridge.
@@ -32,8 +35,12 @@ pub enum GitCommand {
     Colocate(ColocateArgs),
     /// Import from and export to colocated Git.
     Sync(SyncArgs),
+    /// Clone a Git repository and initialize Ordinality colocation in one step.
+    Clone(CloneArgs),
     /// Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality.
     Fetch(FetchArgs),
+    /// Fetch from a Git remote and fast-forward or rebase the active branch onto its upstream.
+    Pull(PullArgs),
     /// Export local changes, push to a Git remote, and sync updated remote-tracking refs.
     Push(PushArgs),
     /// Delegate Git LFS operations and keep Ordinality synchronized.
@@ -179,7 +186,9 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         GitCommand::Colocate(args) => colocate(args, ctx),
         GitCommand::Sync(args) => sync(args, ctx),
+        GitCommand::Clone(args) => clone_pull::clone_repo(args, ctx),
         GitCommand::Fetch(args) => fetch(args, ctx),
+        GitCommand::Pull(args) => clone_pull::pull(args, ctx),
         GitCommand::Push(args) => push(args, ctx),
         GitCommand::Lfs(args) => git_lfs(args, ctx),
         GitCommand::Submodule(args) => git_submodule(args, ctx),
@@ -277,13 +286,6 @@ fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let output = format_sync_summary(&import_summary, &export_summary);
     super::save::write_stdout(&output)
-}
-
-fn validate_git_arg(value: &str, label: &'static str) -> Result<(), CliError> {
-    if value.is_empty() || value.starts_with('-') {
-        return Err(KernelError::InvalidParams(label).into());
-    }
-    Ok(())
 }
 
 fn find_checked_git(repo: &Repo, command: &str) -> Result<Git, CliError> {

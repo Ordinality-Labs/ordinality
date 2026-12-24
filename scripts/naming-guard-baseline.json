@@ -36,10 +36,6 @@
       "count": 2,
       "reason": "Negative security test asserting rejection of legacy sor/enroll-pop/1 proof-of-possession context."
     },
-    "crates/pqvcs-server-ops/src/locator.rs": {
-      "count": 1,
-      "reason": "Negative contract test asserting rejection of legacy sor: URI scheme."
-    },
     "crates/pqvcs-server-qualification/src/conformance_index.rs": {
       "count": 1,
       "reason": "Negative conformance vector label asserting rejection of legacy sor context."

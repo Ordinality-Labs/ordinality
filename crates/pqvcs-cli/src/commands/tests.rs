@@ -466,6 +466,7 @@ fn status_json_and_save_allow_empty_validate_key_store_once() {
             include: Vec::new(),
             allow_empty: true,
             no_verify: false,
+            amend: false,
             verbose: false,
             json: false,
             paths: Vec::new(),
