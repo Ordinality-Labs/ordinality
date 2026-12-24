@@ -17,6 +17,7 @@ use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::branch::{self, BranchCommand};
 use crate::commands::bugreport::{self, BugreportArgs};
+use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::describe::{self, DescribeArgs};
 use crate::commands::diff::{self, DiffArgs};
@@ -55,7 +56,7 @@ use crate::commands::who::{self, WhoArgs};
 use crate::commands::{undo_revision, undo_run, verify, RunContext};
 use crate::prefs::{self, LayeredPreferences};
 use crate::repo::Repo;
-use crate::term::{ColorChoice, Presentation, TimeChoice};
+use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 
 const CLI_AFTER_HELP: &str = "\
@@ -206,14 +207,24 @@ struct GlobalArgs {
     /// Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose.
     #[arg(long = "json", global = true, help_heading = "Global Options")]
     json: bool,
-    /// Suppress human-readable output on success.
+    /// Suppress human-readable output on success and non-error warnings.
     #[arg(
         short = 'q',
         long = "quiet",
         global = true,
+        conflicts_with = "verbose",
         help_heading = "Global Options"
     )]
     quiet: bool,
+    /// Emit additional diagnostic context on standard error.
+    #[arg(
+        short = 'v',
+        long = "verbose",
+        global = true,
+        conflicts_with = "quiet",
+        help_heading = "Global Options"
+    )]
+    verbose: bool,
 }
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -294,7 +305,7 @@ enum Command {
     Provenance(ProvenanceArgs),
     /// Pack loose objects into compressed packfiles and clean up stale files.
     Gc(GcArgs),
-    /// Inspect stranded local work, interrupted operations, and stale locks (read-only).
+    /// Check local environment, repository health, stranded work, and stale locks (read-only).
     Doctor(DoctorArgs),
     /// Inspect or update repository configuration in `.ord/config`.
     #[command(subcommand)]
@@ -333,8 +344,15 @@ enum Command {
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand)]
     Rehearse(RehearseCommand),
+    /// Generate shell completion scripts for bash, zsh, fish, or powershell.
+    Completions(CompletionsArgs),
     /// Generate a sanitized diagnostic bundle for bug reports (read-only).
     Bugreport(BugreportArgs),
+}
+
+/// Builds the full `clap::Command` definition for `ord` (used by `ord completions`).
+pub(crate) fn build_cli_command() -> clap::Command {
+    Cli::command()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -408,7 +426,8 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
         FastPath::Version { json } => (version::version_with_json(json), json.then_some("version")),
         FastPath::Status { json } => (
             RunContext::current().and_then(|ctx| {
-                let presentation = Presentation::resolve(ColorChoice::Auto, false, None, json);
+                let presentation =
+                    Presentation::resolve(ColorChoice::Auto, false, None, json, Verbosity::Normal);
                 status::status(&StatusArgs::default(), &ctx.with_presentation(presentation))
             }),
             json.then_some("status"),
@@ -563,6 +582,7 @@ fn command_name(command: &Command) -> &'static str {
             RehearseCommand::Package(_) => "rehearse package",
             RehearseCommand::Pr(_) => "rehearse pr",
         },
+        Command::Completions(_) => "completions",
         Command::Bugreport(_) => "bugreport",
     }
 }
@@ -572,7 +592,7 @@ fn supports_json(command: &Command) -> bool {
         Command::Describe(_) | Command::Squash(_) | Command::Split(_) | Command::Abandon(_) => {
             false
         }
-        Command::File(FileCommand::Show(_)) => false,
+        Command::File(FileCommand::Show(_)) | Command::Completions(_) => false,
         Command::Agent(args) if args.subcommand.is_none() => false,
         Command::Op(OpCommand::Restore(_)) => false,
         Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
@@ -594,10 +614,25 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             command: command_name(&cli.command),
         });
     }
+    let verbosity = Verbosity::from_flags(cli.global.quiet && !is_json, cli.global.verbose);
     if let Command::Version(_) = &cli.command {
+        let presentation = Presentation {
+            verbosity,
+            ..if is_json {
+                Presentation::json()
+            } else {
+                Presentation::plain()
+            }
+        };
         if !cli.global.change_dir.is_empty() || cli.global.repository.is_some() {
-            let _ctx =
+            let ctx =
                 RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?;
+            presentation.verbose(&format!(
+                "working directory: {}",
+                crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
+            ));
+        } else {
+            presentation.verbose("running command: version");
         }
         return version::version_with_options(is_json, cli.global.quiet && !is_json);
     }
@@ -606,10 +641,14 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         cli.global.no_pager,
         cli.global.time,
         is_json,
-    )
-    .with_quiet(cli.global.quiet && !is_json);
+        verbosity,
+    );
     let ctx = RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
         .with_presentation(presentation);
+    presentation.verbose(&format!(
+        "working directory: {}",
+        crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
+    ));
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
@@ -653,6 +692,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
+        Command::Completions(a) => completions::completions(a, &ctx),
         Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
     }
 }
@@ -708,7 +748,10 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 continue;
             }
         }
-        if text == "--json" || text == "--no-pager" {
+        if matches!(
+            text,
+            "--json" | "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose"
+        ) {
             idx = idx.saturating_add(1);
             continue;
         }
