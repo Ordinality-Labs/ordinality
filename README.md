@@ -56,21 +56,27 @@ coding agent, creates and verifies a portable proof bundle offline, and rolls
 back the agent run in one command:
 
 ```console
-$ ord init
-initialized ord repository
-$ ord agent --name coder -- sh -c 'printf "fn add(a: i32, b: i32) -> i32 { a + b }\n" > lib.rs && ord save -m "add helper"'
-saved urnnqrypyxvknszzvwynvmxopowrvomn: add helper
-proof /tmp/ord-demo.E8U0hU/repo/.ord/objects/sha384/04/e547fd741e629f5932f8b35548281ea637ce978bc013e0e4a30e62aaf367b156dfa46d02c4636ce687663e9c8dd181
-$ printf 'release notes\n' > NOTES.md && ord proof create -m "add notes" --output notes.ocp
-proof /tmp/ord-demo.E8U0hU/repo/notes.ocp
-$ ord proof verify notes.ocp
+$ export ORD="${ORD:-ordinality}"   # or path to target/release/ord
+$ "$ORD" init
+initialized ord repository at /tmp/ord-demo.7B8HHZ/repo
+  git colocation: active
+  signing profile: default
+  device key: 97c468267181
+  tracked files: 0
+next: ord status, ord save -m "<message>", ord verify
+$ "$ORD" agent --name coder -- sh -c 'printf "fn add(a: i32, b: i32) -> i32 { a + b }\n" > lib.rs && "$ORD" save -m "add helper"'
+saved pmqoruur (1 added, 0 modified, 0 deleted): add helper
+proof /tmp/ord-demo.7B8HHZ/repo/.ord/objects/sha384/e0/32c12b6bc89442e583246cc3a1b91a1f297095f7a9e13c7a04092fcaf20090b88da7bf8bb94ee4a76a550c05293a6e
+$ printf 'release notes\n' > NOTES.md && "$ORD" proof create -m "add notes" --output notes.ocp
+proof /tmp/ord-demo.7B8HHZ/repo/notes.ocp
+$ "$ORD" proof verify notes.ocp
 proof accepted
-$ ord agent list
-dc1b867b  ended   2026-12-22T00:07:23Z  2026-12-22T00:07:24Z  5 ops  local:coder
-$ ord undo --run dc1b867b --yes
+$ "$ORD" agent list
+2e7f0427  ended   2026-12-24T07:29:44Z  2026-12-24T07:29:44Z  0s       5 ops  local:coder  sh -c 'printf "fn add(a: i32, b: i32) -> i32 { a + b }\\n" > lib.rs &...
+$ "$ORD" undo --run 2e7f0427 --yes
 remove lib.rs
 1 path to undo: 0 revert, 1 remove, 0 restore, 0 conflict
-undid agent run dc1b867b08551005a822c134434a93e6
+undid agent run 2e7f0427c89c12b6be27a73dcadba115
 ```
 
 Want to see the full positive and negative path—including an out-of-scope agent
@@ -94,100 +100,6 @@ replace Git, your forge, or your artifact-signing pipeline.
 | **Signed operation history** | Every operation is signed and append-only in the local trust kernel | Optional per-commit GPG/SSH signatures; no signed operation log | Operation log for undo, not cryptographically signed | Signs build artifacts/attestations, not VCS operations |
 | **Agent-run rollback** | Built-in per-run tracking and `ord undo --run <prefix>` | Manual `git revert` / `git reset` across commits | Operation undo (`jj op undo`), no per-agent-run scope | Not applicable |
 | **Offline proof receipts** | Portable `.ocp` bundles verified offline without repo or network access | No portable authorization/merge/durability receipt | No portable proof receipt | Online Rekor transparency log by default (offline bundles require separate setup) |
-
-## Command reference
-
-The `ord` CLI ships 39 local commands covering everyday version control,
-history editing, agent attribution, portable proofs, offline hosted controls,
-and Git colocation.
-
-### Repository and everyday workflow
-
-| Command | Description |
-| --- | --- |
-| `ord init` | Create an Ordinality repository in the current or target directory (colocated with Git by default, or standalone with `--no-git`). |
-| `ord status` | Show what changed in the working copy. |
-| `ord diff` | Show line-level changes in the working copy or between revisions. |
-| `ord save` | Describe the current change and start a new one. |
-| `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
-| `ord restore` | Take files back from another revision. |
-| `ord shelve` | Park and reapply uncommitted working-copy edits as named local shelves (`push`, `list`, `show`, `apply`, `pop`, `drop`). |
-| `ord apply` | Apply unified diff patches to the working copy. |
-| `ord undo` | Take back the last operation—or an entire agent run via `ord undo --run <prefix>`—files included. |
-| `ord redo` | Redo the last undone step, files included. |
-| `ord config` | Inspect or update repository configuration (`list`, `get`, `set`, `unset`, `path`). |
-| `ord gc` | Pack loose objects into compressed packfiles and clean up stale files. |
-| `ord doctor` | Inspect stranded local work, interrupted operations, and stale locks (read-only). |
-| `ord version` | Identify this Ordinality binary (supports `--json`). |
-| `ord bugreport` | Generate a sanitized diagnostic bundle for bug reports (read-only). |
-
-### History editing and conflict resolution
-
-| Command | Description |
-| --- | --- |
-| `ord describe` | Update the description of a revision. |
-| `ord squash` | Fold changes from one revision into another. |
-| `ord split` | Partition a revision into two sequential revisions by path. |
-| `ord abandon` | Remove revisions from the active history and reparent their children. |
-| `ord rebase` | Rebase revisions onto a new destination, preserving conflicts. |
-| `ord merge` | Merge two or more revisions into a multi-parent change. |
-| `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
-| `ord resolve` | Inspect and resolve working-copy conflicts. |
-| `ord rehearse` | Rehearse integrating several candidates without changing anything (`inventory`, `pairs`, `plan`, `package`, `pr`). |
-
-### Agent control, proofs, and verification
-
-| Command | Description |
-| --- | --- |
-| `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect and manage recorded runs (`list`, `show`, `diff`, `policy`, `close`). |
-| `ord proof` | Create, warrant, inspect, or offline-verify portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
-| `ord hosted` | Manage strictly local, offline hosted-enrollment state, publisher trust, and policy/sync controls (never contacts a server). |
-| `ord verify` | Verify the entire repository history and Git bridge records offline. |
-| `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
-| `ord who` | Show this computer's device key, or who changed a path. |
-| `ord key` | Export, list, label, and manage local trust for signer keys (`export`, `list`, `label`, `trust`, `untrust`). |
-
-### Inspection and Git colocation
-
-| Command | Description |
-| --- | --- |
-| `ord show` | Inspect one revision's metadata, optional file stats, and unified patch (defaults to `@`). |
-| `ord range-diff` | Compare two revision ranges or a revision against its predecessor using `Change_ID`s. |
-| `ord log` | List revisions or signed operations. |
-| `ord evolog` | Trace how a change evolved across rewrites (`save`, `restore`, `rebase`). |
-| `ord op` | Inspect signed operations and compare repository views between operations (`log`, `show`, `diff`). |
-| `ord file` | Inspect files at any revision without modifying the working copy (`annotate`, `show`, `list`, `search`). |
-| `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
-| `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `fetch`, `push`, `lfs`, `submodule`, `mapping`, and drift handling). |
-
-## Important limitations
-
-- The default `ord` preview has no server, daemon, network sync, multi-user
-  landing service, or numbered release. Optional hosted-service binaries in the
-  source tree remain synthetic, local-only qualification artifacts, not a
-  production service or release.
-- The file formats are drafts and are not frozen; do not rely on forward or
-  backward compatibility yet.
-- Git author and committer identities are unverified claims inside Git commit
-  bytes. Ordinality verification covers the signed Ordinality operations and
-  the Git bridge mapping; it does not authenticate arbitrary Git metadata.
-- Agent attribution is cooperative within the local user account. Device keys
-  are software keys protected by filesystem permissions and disk encryption,
-  not hardware-backed keys.
-- `pqvcs-sign` signatures do not yet have a witnessed transparency log, trusted
-  timestamp, revocation mechanism, or completeness proof.
-- Neither the default composite profile nor the strict ML-DSA-87 profile is
-  represented as CNSA 2.0 compliant, and no FIPS-validated build or
-  cryptographic certification is offered.
-- Native source builds are validated in CI on Linux (`x86_64`), Windows
-  (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`).
-  Tagged releases publish prebuilt `ord` and `pqvcs-sign` archives for Linux
-  (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS
-  (`aarch64-apple-darwin`), plus a `SHA256SUMS` manifest and GitHub build
-  provenance attestations. Intel macOS (`x86_64-apple-darwin`) and Apple
-  Developer notarization are not supported in the initial release milestone;
-  crates.io publication (`publish = false`) and GitHub Marketplace listings
-  remain out of scope.
 
 ## Install prebuilt binaries
 
@@ -287,8 +199,10 @@ Prerequisites:
 - Git 2.34 or newer for Git colocation.
 - Python 3 (`python3` or `python`) for the Linux quickstart JSON parsing,
   local validation scripts, and tracked Git hooks.
-- On Linux and Apple Silicon macOS, Bash (and Xcode Command Line Tools on
-  macOS) for source builds, `scripts/install-ord.sh`, and `scripts/check.sh`.
+- On Linux and Apple Silicon macOS, `cmake`, a C compiler (for example, `gcc`
+  or `clang`, required to build `aws-lc-sys`), and Bash (plus Xcode Command
+  Line Tools on macOS) for source builds, `scripts/install-ord.sh`, and
+  `scripts/check.sh`.
 - On native Windows, Visual Studio 2022 Build Tools with the **Desktop
   development with C++** workload, including the MSVC x64 compiler and linker,
   plus PowerShell 7 (`pwsh`) for `scripts/install-ord.ps1` and
@@ -362,6 +276,100 @@ scripts/install-hooks.sh        # Linux
 ```powershell
 pwsh scripts/install-hooks.ps1  # Windows
 ```
+
+## Command reference
+
+The `ord` CLI ships 39 local commands covering everyday version control,
+history editing, agent attribution, portable proofs, offline hosted controls,
+and Git colocation.
+
+### Repository and everyday workflow
+
+| Command | Description |
+| --- | --- |
+| `ord init` | Create an Ordinality repository in the current or target directory (colocated with Git by default, or standalone with `--no-git`). |
+| `ord status` | Show what changed in the working copy. |
+| `ord diff` | Show line-level changes in the working copy or between revisions. |
+| `ord save` | Describe the current change and start a new one. |
+| `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
+| `ord restore` | Take files back from another revision. |
+| `ord shelve` | Park and reapply uncommitted working-copy edits as named local shelves (`push`, `list`, `show`, `apply`, `pop`, `drop`). |
+| `ord apply` | Apply unified diff patches to the working copy. |
+| `ord undo` | Take back the last operation—or an entire agent run via `ord undo --run <prefix>`—files included. |
+| `ord redo` | Redo the last undone step, files included. |
+| `ord config` | Inspect or update repository configuration (`list`, `get`, `set`, `unset`, `path`). |
+| `ord gc` | Pack loose objects into compressed packfiles and clean up stale files. |
+| `ord doctor` | Inspect stranded local work, interrupted operations, and stale locks (read-only). |
+| `ord version` | Identify this Ordinality binary (supports `--json`). |
+| `ord bugreport` | Generate a sanitized diagnostic bundle for bug reports (read-only). |
+
+### History editing and conflict resolution
+
+| Command | Description |
+| --- | --- |
+| `ord describe` | Update the description of a revision. |
+| `ord squash` | Fold changes from one revision into another. |
+| `ord split` | Partition a revision into two sequential revisions by path. |
+| `ord abandon` | Remove revisions from the active history and reparent their children. |
+| `ord rebase` | Rebase revisions onto a new destination, preserving conflicts. |
+| `ord merge` | Merge two or more revisions into a multi-parent change. |
+| `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
+| `ord resolve` | Inspect and resolve working-copy conflicts. |
+| `ord rehearse` | Rehearse integrating several candidates without changing anything (`inventory`, `pairs`, `plan`, `package`, `pr`). |
+
+### Agent control, proofs, and verification
+
+| Command | Description |
+| --- | --- |
+| `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect and manage recorded runs (`list`, `show`, `diff`, `policy`, `close`). |
+| `ord proof` | Create, warrant, inspect, or offline-verify portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
+| `ord hosted` | Manage strictly local, offline hosted-enrollment state, publisher trust, and policy/sync controls (never contacts a server). |
+| `ord verify` | Verify the entire repository history and Git bridge records offline. |
+| `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
+| `ord who` | Show this computer's device key, or who changed a path. |
+| `ord key` | Export, list, label, and manage local trust for signer keys (`export`, `list`, `label`, `trust`, `untrust`). |
+
+### Inspection and Git colocation
+
+| Command | Description |
+| --- | --- |
+| `ord show` | Inspect one revision's metadata, optional file stats, and unified patch (defaults to `@`). |
+| `ord range-diff` | Compare two revision ranges or a revision against its predecessor using `Change_ID`s. |
+| `ord log` | List revisions or signed operations. |
+| `ord evolog` | Trace how a change evolved across rewrites (`save`, `restore`, `rebase`). |
+| `ord op` | Inspect signed operations and compare repository views between operations (`log`, `show`, `diff`). |
+| `ord file` | Inspect files at any revision without modifying the working copy (`annotate`, `show`, `list`, `search`). |
+| `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
+| `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `fetch`, `push`, `lfs`, `submodule`, `mapping`, and drift handling). |
+
+## Important limitations
+
+- The default `ord` preview has no server, daemon, network sync, multi-user
+  landing service, or numbered release. Optional hosted-service binaries in the
+  source tree remain synthetic, local-only qualification artifacts, not a
+  production service or release.
+- The file formats are drafts and are not frozen; do not rely on forward or
+  backward compatibility yet.
+- Git author and committer identities are unverified claims inside Git commit
+  bytes. Ordinality verification covers the signed Ordinality operations and
+  the Git bridge mapping; it does not authenticate arbitrary Git metadata.
+- Agent attribution is cooperative within the local user account. Device keys
+  are software keys protected by filesystem permissions and disk encryption,
+  not hardware-backed keys.
+- `pqvcs-sign` signatures do not yet have a witnessed transparency log, trusted
+  timestamp, revocation mechanism, or completeness proof.
+- Neither the default composite profile nor the strict ML-DSA-87 profile is
+  represented as CNSA 2.0 compliant, and no FIPS-validated build or
+  cryptographic certification is offered.
+- Native source builds are validated in CI on Linux (`x86_64`), Windows
+  (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`).
+  Tagged releases publish prebuilt `ord` and `pqvcs-sign` archives for Linux
+  (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS
+  (`aarch64-apple-darwin`), plus a `SHA256SUMS` manifest and GitHub build
+  provenance attestations. Intel macOS (`x86_64-apple-darwin`) and Apple
+  Developer notarization are not supported in the initial release milestone;
+  crates.io publication (`publish = false`) and GitHub Marketplace listings
+  remain out of scope.
 
 ## Disposable-repository quickstart
 
