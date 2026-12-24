@@ -1,0 +1,392 @@
+"""Unit tests for scripts/automation/storefront_audit.py and storefront contracts."""
+
+from __future__ import annotations
+
+import io
+import os
+import re
+import sys
+import tempfile
+import unittest
+import urllib.error
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+AUTOMATION_DIR = Path(__file__).resolve().parent
+if str(AUTOMATION_DIR) not in sys.path:
+    sys.path.insert(0, str(AUTOMATION_DIR))
+
+import storefront_audit  # noqa: E402
+import test_workflow_concurrency as wf_concurrency  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+STOREFRONT_WORKFLOW = ROOT / ".github" / "workflows" / "storefront-drift.yml"
+REPRO_WORKFLOW = ROOT / ".github" / "workflows" / "repro.yml"
+CODE_OF_CONDUCT = ROOT / "CODE_OF_CONDUCT.md"
+
+
+def make_clean_repo_data() -> dict:
+    return {
+        "default_branch": "main",
+        "description": (
+            "Local-first version control beside Git for parallel coding agents "
+            "with signed operation history, offline proof receipts, and "
+            "one-command rollback (early preview)."
+        ),
+        "homepage": "",
+        "has_discussions": True,
+        "delete_branch_on_merge": True,
+        "topics": list(storefront_audit.EXPECTED_CURATED_TOPICS)
+        + ["coding-agents", "ai-agents"],
+    }
+
+
+def make_clean_profile_data() -> dict:
+    return {
+        "health_percentage": 100,
+        "files": {
+            "code_of_conduct": {
+                "key": "contributor_covenant",
+                "name": "Contributor Covenant",
+            }
+        },
+    }
+
+
+def make_clean_workflow_runs() -> dict[str, list[dict]]:
+    return {
+        "check.yml": [{"id": 101, "status": "completed", "conclusion": "success"}],
+        "codeql.yml": [{"id": 102, "status": "completed", "conclusion": "success"}],
+        "repro.yml": [{"id": 103, "status": "completed", "conclusion": "success"}],
+    }
+
+
+class StorefrontAuditLogicTests(unittest.TestCase):
+    def test_clean_storefront_has_zero_drift(self) -> None:
+        repo_data = make_clean_repo_data()
+        profile_data = make_clean_profile_data()
+        workflow_runs = make_clean_workflow_runs()
+        branches = [
+            {"name": "main", "protected": True},
+            {"name": "stitch/pr-assets", "protected": False},
+        ]
+
+        drift: list[str] = []
+        drift.extend(storefront_audit.find_repo_settings_drift(repo_data))
+        drift.extend(storefront_audit.find_community_health_drift(profile_data))
+        drift.extend(storefront_audit.find_workflow_badge_drift(workflow_runs))
+        drift.extend(storefront_audit.find_branch_count_drift(branches, max_branches=50))
+        self.assertEqual(drift, [])
+
+    def test_topic_drift_detects_empty_missing_and_dishonest_topics(self) -> None:
+        self.assertTrue(storefront_audit.find_topic_drift([]))
+        missing = storefront_audit.find_topic_drift(["rust", "local-first"])
+        self.assertEqual(len(missing), 1)
+        self.assertIn("missing curated", missing[0])
+
+        dishonest = storefront_audit.find_topic_drift(
+            list(storefront_audit.EXPECTED_CURATED_TOPICS) + ["fips-140", "cnsa-2"]
+        )
+        self.assertEqual(len(dishonest), 2)
+        self.assertTrue(all("preview-honesty violation" in item for item in dishonest))
+
+    def test_description_drift_enforces_agent_first_and_preview_honesty(self) -> None:
+        self.assertTrue(storefront_audit.find_description_drift(""))
+        crypto_only = storefront_audit.find_description_drift(
+            "Ordinality: local-first, post-quantum signed version control with Git colocation"
+        )
+        self.assertEqual(len(crypto_only), 1)
+        self.assertIn("agent-first", crypto_only[0])
+
+        dishonest = storefront_audit.find_description_drift(
+            "Parallel coding agents on Git with FIPS 140-3 validated CNSA 2.0 compliance and frozen file formats."
+        )
+        self.assertGreaterEqual(len(dishonest), 3)
+
+        factual_std = storefront_audit.find_description_drift(
+            "Local-first version control beside Git for parallel coding agents using ML-DSA (FIPS 204)."
+        )
+        self.assertEqual(factual_std, [])
+
+    def test_homepage_reachability_and_flags(self) -> None:
+        repo_data = make_clean_repo_data()
+        repo_data["homepage"] = "https://ordinality-projectview.vercel.app"
+        repo_data["has_discussions"] = False
+        repo_data["delete_branch_on_merge"] = None
+
+        drift = storefront_audit.find_repo_settings_drift(
+            repo_data,
+            homepage_checker=lambda url: (False, "HTTP 404"),
+        )
+        joined = "\n".join(drift)
+        self.assertIn("HTTP 404", joined)
+        self.assertIn("has_discussions", joined)
+        self.assertIn("delete_branch_on_merge", joined)
+
+        ok_repo = make_clean_repo_data()
+        ok_repo["homepage"] = "https://example.org"
+        self.assertEqual(
+            storefront_audit.find_repo_settings_drift(
+                ok_repo,
+                homepage_checker=lambda url: (True, "HTTP 200"),
+            ),
+            [],
+        )
+
+    def test_check_homepage_url_head_fallback_to_get(self) -> None:
+        class DummyResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        calls: list[str] = []
+
+        def fake_urlopen(req, timeout=15):
+            calls.append(req.get_method())
+            if req.get_method() == "HEAD":
+                raise urllib.error.HTTPError(
+                    req.full_url, 405, "Method Not Allowed", {}, None
+                )
+            return DummyResponse()
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            ok, detail = storefront_audit.check_homepage_url("https://example.org")
+        self.assertTrue(ok)
+        self.assertEqual(detail, "HTTP 200")
+        self.assertEqual(calls, ["HEAD", "GET"])
+
+        bad_ok, bad_detail = storefront_audit.check_homepage_url("ftp://example.org")
+        self.assertFalse(bad_ok)
+        self.assertIn("invalid homepage URL", bad_detail)
+
+    def test_community_health_and_workflow_badge_drift(self) -> None:
+        profile_drift = storefront_audit.find_community_health_drift(
+            {"health_percentage": 75, "files": {"code_of_conduct": None}}
+        )
+        self.assertEqual(len(profile_drift), 2)
+
+        runs = make_clean_workflow_runs()
+        runs["repro.yml"] = [
+            {"id": 51397033708, "status": "completed", "conclusion": "cancelled"}
+        ]
+        runs["codeql.yml"] = []
+        wf_drift = storefront_audit.find_workflow_badge_drift(runs)
+        self.assertEqual(len(wf_drift), 2)
+        self.assertIn("51397033708", wf_drift[1])
+        self.assertIn("cancelled", wf_drift[1])
+
+    def test_branch_classification_preserves_all_mandatory_exclusions(self) -> None:
+        branches = [
+            {"name": "main", "protected": True},
+            {"name": "release-protected", "protected": True},
+            {"name": "stitch/pr-assets", "protected": False},
+            {"name": "gh-pages", "protected": False},
+            {"name": "entire/checkpoints/v1", "protected": False},
+            {"name": "stitch/open-pr-branch", "protected": False},
+            {"name": "stitch/merged-pr-branch", "protected": False},
+            {"name": "m4-task-closed-pr", "protected": False},
+            {"name": "stitch/unmerged-stale", "protected": False},
+            {"name": "feature/wip-unmerged", "protected": False},
+        ]
+
+        result = storefront_audit.classify_remote_branches(
+            branches,
+            open_pr_refs={"stitch/open-pr-branch", "main"},
+            merged_pr_refs={"stitch/merged-pr-branch", "stitch/open-pr-branch"},
+            closed_pr_refs={"m4-task-closed-pr", "feature/wip-unmerged"},
+        )
+
+        excluded_set = set(result.excluded)
+        candidate_names = {name for name, _ in result.candidates}
+        manual_names = {name for name, _ in result.manual_review}
+
+        self.assertEqual(
+            excluded_set,
+            {
+                "main",
+                "release-protected",
+                "stitch/pr-assets",
+                "gh-pages",
+                "entire/checkpoints/v1",
+                "stitch/open-pr-branch",
+            },
+        )
+        self.assertEqual(
+            set(result.candidates),
+            {
+                ("stitch/merged-pr-branch", "merged-pr"),
+                ("m4-task-closed-pr", "closed-pr-stale-prefix"),
+            },
+        )
+        self.assertEqual(
+            set(result.manual_review),
+            {
+                ("stitch/unmerged-stale", "unmerged-stale-prefix-needs-review"),
+                ("feature/wip-unmerged", "unmerged-other-needs-review"),
+            },
+        )
+        self.assertEqual(excluded_set & candidate_names, set())
+        self.assertEqual(excluded_set & manual_names, set())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report_dir = Path(tmp) / "branch-report"
+            summary_path = storefront_audit.write_branch_report(
+                report_dir,
+                repo="Ordinality-Labs/ordinality",
+                total_branches=len(branches),
+                max_branches=5,
+                result=result,
+            )
+            self.assertTrue(summary_path.is_file())
+            self.assertIn("stitch/pr-assets", (report_dir / "excluded.txt").read_text(encoding="utf-8"))
+            self.assertIn(
+                "stitch/merged-pr-branch\tmerged-pr",
+                (report_dir / "candidates.txt").read_text(encoding="utf-8"),
+            )
+            self.assertIn(
+                "No remote branches were deleted",
+                summary_path.read_text(encoding="utf-8"),
+            )
+
+    def test_cli_main_passing_and_failing_with_dry_run_report(self) -> None:
+        clean_repo = make_clean_repo_data()
+        clean_profile = make_clean_profile_data()
+
+        def fake_get_json(url: str, *, token: str | None, timeout: int = 30):
+            if url.endswith("/repos/Ordinality-Labs/ordinality"):
+                return clean_repo, {}
+            if url.endswith("/community/profile"):
+                return clean_profile, {}
+            if "/actions/workflows/" in url:
+                return {"workflow_runs": [{"id": 7, "conclusion": "success"}]}, {}
+            raise AssertionError(f"unexpected URL: {url}")
+
+        def fake_paginated(url: str, *, token: str | None, max_pages: int = 50):
+            if "/branches?" in url:
+                return [{"name": "main", "protected": True}]
+            return []
+
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"}, clear=False),
+            mock.patch.object(storefront_audit, "github_api_get_json", side_effect=fake_get_json),
+            mock.patch.object(
+                storefront_audit, "github_api_get_paginated", side_effect=fake_paginated
+            ),
+            redirect_stdout(stdout_buf),
+            redirect_stderr(stderr_buf),
+        ):
+            rc = storefront_audit.main(["--max-branches", "5"])
+        self.assertEqual(rc, 0)
+        self.assertIn("0 drift findings", stdout_buf.getvalue())
+        self.assertEqual(stderr_buf.getvalue(), "")
+
+        # Now test failing case with branch count > max_branches and report generation.
+        def fake_paginated_many(url: str, *, token: str | None, max_pages: int = 50):
+            if "/branches?" in url:
+                return [
+                    {"name": "main", "protected": True},
+                    {"name": "stitch/old-1", "protected": False},
+                    {"name": "stitch/old-2", "protected": False},
+                ]
+            if "state=open" in url:
+                return []
+            if "state=closed" in url:
+                return [
+                    {"head": {"ref": "stitch/old-1"}, "merged_at": "2026-12-01T00:00:00Z"},
+                    {"head": {"ref": "stitch/old-2"}, "merged_at": None},
+                ]
+            return []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report_dir = Path(tmp) / "report"
+            step_summary = Path(tmp) / "summary.md"
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"}, clear=False),
+                mock.patch.object(storefront_audit, "github_api_get_json", side_effect=fake_get_json),
+                mock.patch.object(
+                    storefront_audit,
+                    "github_api_get_paginated",
+                    side_effect=fake_paginated_many,
+                ),
+                redirect_stdout(stdout_buf),
+                redirect_stderr(stderr_buf),
+            ):
+                rc = storefront_audit.main(
+                    [
+                        "--max-branches",
+                        "2",
+                        "--branch-report-dir",
+                        str(report_dir),
+                        "--step-summary",
+                        str(step_summary),
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn("3 remote branches exceeds threshold of 2", stderr_buf.getvalue())
+            self.assertTrue((report_dir / "summary.md").is_file())
+            self.assertTrue(step_summary.is_file())
+            self.assertIn("Storefront Drift Audit", step_summary.read_text(encoding="utf-8"))
+
+
+class StorefrontRepositoryContractTests(unittest.TestCase):
+    def test_code_of_conduct_exists_at_repo_root(self) -> None:
+        self.assertTrue(CODE_OF_CONDUCT.is_file(), "CODE_OF_CONDUCT.md must exist at repo root")
+        text = CODE_OF_CONDUCT.read_text(encoding="utf-8")
+        self.assertIn("Contributor Covenant Code of Conduct", text)
+        self.assertNotIn("[INSERT", text)
+
+    def test_storefront_audit_script_is_strictly_read_only(self) -> None:
+        source = (AUTOMATION_DIR / "storefront_audit.py").read_text(encoding="utf-8")
+        for forbidden_method in ('method="DELETE"', 'method="PATCH"', 'method="PUT"', 'method="POST"'):
+            self.assertNotIn(forbidden_method, source)
+
+    def test_storefront_drift_workflow_is_read_only_and_scheduled(self) -> None:
+        self.assertTrue(STOREFRONT_WORKFLOW.is_file())
+        text = STOREFRONT_WORKFLOW.read_text(encoding="utf-8")
+        triggers = wf_concurrency.extract_on_triggers(text)
+        self.assertIn("schedule", triggers)
+        self.assertIn("workflow_dispatch", triggers)
+        self.assertIn("contents: read", text)
+        self.assertIsNone(re.search(r":\s*write\b", text), "storefront-drift.yml must not request write permissions")
+        self.assertEqual(
+            wf_concurrency.check_workflow_main_push_safety("storefront-drift.yml", text),
+            [],
+        )
+
+    def test_repro_workflow_disables_cancel_in_progress_for_main_push_and_dispatch(self) -> None:
+        text = REPRO_WORKFLOW.read_text(encoding="utf-8")
+        configs = [
+            c for c in wf_concurrency.extract_concurrency_configs(text) if c.scope == "workflow"
+        ]
+        self.assertEqual(len(configs), 1)
+        config = configs[0]
+        for event_name in ("push", "workflow_dispatch"):
+            with self.subTest(event_name=event_name):
+                ctx_a = {
+                    "github.event_name": event_name,
+                    "github.ref": "refs/heads/main",
+                    "github.run_id": "5001",
+                }
+                ctx_b = {
+                    "github.event_name": event_name,
+                    "github.ref": "refs/heads/main",
+                    "github.run_id": "5002",
+                }
+                self.assertFalse(wf_concurrency.eval_cancel_in_progress(config.cancel_in_progress, ctx_a))
+                self.assertNotEqual(
+                    wf_concurrency.eval_group(config.group, ctx_a),
+                    wf_concurrency.eval_group(config.group, ctx_b),
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
