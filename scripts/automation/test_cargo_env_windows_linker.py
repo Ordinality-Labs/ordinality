@@ -1,6 +1,5 @@
 import os
 import shutil
-import stat
 import subprocess
 import tempfile
 import unittest
@@ -9,19 +8,26 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def write_executable(path: Path, content: str) -> None:
+def write_executable(path, content):
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(content)
+    path.chmod(0o755)
+    if os.name == "nt" and content.startswith("#!") and path.suffix == "":
+        sh_exe = shutil.which("sh")
+        if sh_exe:
+            cmd_path = path.with_suffix(".cmd")
+            with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as handle:
+                handle.write(f'@echo off\n"{sh_exe}" "%~dp0{path.name}" %*\n')
+
+
+def write_text(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8", newline="\n")
-    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(content)
 
 
-def write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8", newline="\n")
-
-
-def shell_path(path: Path) -> str:
-    return path.resolve().as_posix()
+def shell_path(path):
+    return str(path).replace("\\", "/")
 
 
 @unittest.skipUnless(
@@ -29,7 +35,7 @@ def shell_path(path: Path) -> str:
     "cargo-env regression tests need sh",
 )
 class CargoEnvWindowsLinkerTest(unittest.TestCase):
-    def setUp(self) -> None:
+    def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.tmp_root = Path(self.tmp.name)
@@ -37,12 +43,12 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
 
     def make_stub_bin(
         self,
-        name: str,
+        name,
         *,
-        uname_s: str = "MINGW64_NT-10.0",
-        with_lld_link: bool = False,
-        rustc_script: str | None = None,
-    ) -> Path:
+        uname_s="MINGW64_NT-10.0",
+        with_lld_link=False,
+        rustc_script=None,
+    ):
         bin_dir = self.tmp_root / name
         bin_dir.mkdir(parents=True, exist_ok=True)
         write_executable(
@@ -55,9 +61,7 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
             write_executable(bin_dir / "rustc", rustc_script)
         return bin_dir
 
-    def make_sysroot(
-        self, name: str, *, with_gcc_ld: bool = False, with_rust_lld: bool = False
-    ) -> Path:
+    def make_sysroot(self, name, *, with_gcc_ld=False, with_rust_lld=False):
         sysroot = self.tmp_root / name
         bin_dir = sysroot / "lib" / "rustlib" / "x86_64-pc-windows-msvc" / "bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
@@ -67,7 +71,7 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
             write_text(bin_dir / "rust-lld.exe", "stub")
         return sysroot
 
-    def source_cargo_env(self, bin_dir: Path, *, preset_linker: str | None = None) -> str | None:
+    def source_cargo_env(self, bin_dir, *, preset_linker=None):
         env = {"PATH": str(bin_dir)}
         if preset_linker is not None:
             env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"] = preset_linker
@@ -102,7 +106,7 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
         self.assertEqual(leaked_vars, [], f"leaked temporary variables: {leaked_vars}")
         return linker
 
-    def test_preserves_caller_override(self) -> None:
+    def test_preserves_caller_override(self):
         sysroot = self.make_sysroot("sysroot_override", with_gcc_ld=True, with_rust_lld=True)
         bin_dir = self.make_stub_bin(
             "bin_override",
@@ -112,7 +116,7 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
         linker = self.source_cargo_env(bin_dir, preset_linker="custom-linker.exe")
         self.assertEqual(linker, "custom-linker.exe")
 
-    def test_prefers_path_lld_link_over_sysroot(self) -> None:
+    def test_prefers_path_lld_link_over_sysroot(self):
         sysroot = self.make_sysroot("sysroot_path_first", with_gcc_ld=True, with_rust_lld=True)
         bin_dir = self.make_stub_bin(
             "bin_path_first",
@@ -122,7 +126,7 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
         linker = self.source_cargo_env(bin_dir)
         self.assertEqual(linker, "lld-link")
 
-    def test_falls_back_to_sysroot_gcc_ld_lld_link_with_crlf_output(self) -> None:
+    def test_falls_back_to_sysroot_gcc_ld_lld_link_with_crlf_output(self):
         sysroot = self.make_sysroot("sysroot_gcc_ld", with_gcc_ld=True, with_rust_lld=True)
         bin_dir = self.make_stub_bin(
             "bin_gcc_ld",
@@ -135,7 +139,7 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
             f"{shell_path(sysroot)}/lib/rustlib/x86_64-pc-windows-msvc/bin/gcc-ld/lld-link.exe",
         )
 
-    def test_falls_back_to_sysroot_rust_lld_when_gcc_ld_is_absent(self) -> None:
+    def test_falls_back_to_sysroot_rust_lld_when_gcc_ld_is_absent(self):
         sysroot = self.make_sysroot("sysroot_rust_lld", with_gcc_ld=False, with_rust_lld=True)
         bin_dir = self.make_stub_bin(
             "bin_rust_lld",
@@ -148,7 +152,7 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
             f"{shell_path(sysroot)}/lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe",
         )
 
-    def test_noop_when_sysroot_binaries_and_rustc_are_absent_or_failing(self) -> None:
+    def test_noop_when_sysroot_binaries_and_rustc_are_absent_or_failing(self):
         empty_sysroot = self.make_sysroot("sysroot_empty", with_gcc_ld=False, with_rust_lld=False)
         cases = (
             ("missing_binaries", f"#!/bin/sh\nprintf '{shell_path(empty_sysroot)}\\r\\n'\n"),
@@ -164,7 +168,3 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
                 )
                 linker = self.source_cargo_env(bin_dir)
                 self.assertEqual(linker, "<unset>")
-
-
-if __name__ == "__main__":
-    unittest.main()
