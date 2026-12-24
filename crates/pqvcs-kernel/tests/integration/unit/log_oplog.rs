@@ -75,7 +75,7 @@ fn write_log(path: &Path, n: u8) -> (Vec<StoredRecord>, Vec<usize>) {
         starts.push(fs::metadata(path).unwrap().len() as usize);
         log.append(r).unwrap();
     }
-    assert_eq!(log.records(), records);
+    assert_eq!(log.read_all().unwrap(), records);
     (records, starts)
 }
 
@@ -107,9 +107,12 @@ fn open_with_operations_returns_matching_records_and_decoded_operations() {
 
     let (log, report, operations) = OpLogFile::open_with_operations(&path).unwrap();
     assert_eq!(report.discarded_tail_bytes, 0);
-    assert_eq!(log.records(), records);
+    assert_eq!(log.len(), records.len());
+    assert_eq!(log.read_all().unwrap(), records);
     assert_eq!(operations.len(), records.len());
-    for (stored, operation) in records.iter().zip(&operations) {
+    for (i, (stored, operation)) in records.iter().zip(&operations).enumerate() {
+        assert_eq!(log.get(i).unwrap(), *stored);
+        assert_eq!(log.get_operation(i).unwrap(), *operation);
         assert_eq!(
             *operation,
             stored
@@ -121,8 +124,87 @@ fn open_with_operations_returns_matching_records_and_decoded_operations() {
 
     let (log, report, read_operations) = OpLogFile::open_read_only_with_operations(&path).unwrap();
     assert_eq!(report.unrecovered_tail_bytes, 0);
-    assert_eq!(log.records(), records);
+    assert_eq!(log.len(), records.len());
+    assert_eq!(log.read_all().unwrap(), records);
     assert_eq!(read_operations, operations);
+    for (i, (stored, operation)) in records.iter().zip(&read_operations).enumerate() {
+        assert_eq!(log.get(i).unwrap(), *stored);
+        assert_eq!(log.get_operation(i).unwrap(), *operation);
+    }
+}
+
+#[test]
+fn on_demand_reads_work_for_writable_read_only_and_after_append() {
+    let dir = TestDir::new("oplog-on-demand");
+    let path = log_path(&dir);
+    let (mut records, _) = write_log(&path, 3);
+
+    let (mut rw, _) = OpLogFile::open(&path).unwrap();
+    let (ro, _) = OpLogFile::open_read_only(&path).unwrap();
+    assert_eq!(rw.len(), 3);
+    assert_eq!(ro.len(), 3);
+    for (i, expected) in records.iter().enumerate() {
+        assert_eq!(rw.get(i).unwrap(), *expected);
+        assert_eq!(ro.get(i).unwrap(), *expected);
+        assert_eq!(
+            rw.get_operation(i).unwrap(),
+            expected
+                .decode_signed_payload::<LocalOperationRecord>()
+                .unwrap()
+                .record
+        );
+        assert_eq!(ro.get_operation(i).unwrap(), rw.get_operation(i).unwrap());
+    }
+    assert!(matches!(rw.get(3), Err(KernelError::InvalidParams(_))));
+    assert!(matches!(ro.get(3), Err(KernelError::InvalidParams(_))));
+
+    let appended = record(9);
+    rw.append(&appended).unwrap();
+    records.push(appended.clone());
+    assert_eq!(rw.len(), 4);
+    assert_eq!(rw.get(3).unwrap(), appended);
+    assert_eq!(
+        rw.get_operation(3).unwrap(),
+        appended
+            .decode_signed_payload::<LocalOperationRecord>()
+            .unwrap()
+            .record
+    );
+    assert_eq!(rw.read_all().unwrap(), records);
+}
+
+#[test]
+fn scan_read_only_prefix_decoded_returns_entries_and_corruption_boundary() {
+    let dir = TestDir::new("oplog-prefix-decoded");
+    let path = log_path(&dir);
+    let (records, starts) = write_log(&path, 4);
+
+    let clean = OpLogFile::scan_read_only_prefix_decoded(&path).unwrap();
+    assert_eq!(clean.corruption(), None);
+    assert_eq!(clean.entries().len(), 4);
+    for (entry, stored) in clean.entries().iter().zip(&records) {
+        assert_eq!(entry.signed.payload, stored.payload);
+        assert_eq!(entry.signed.signature, stored.signature);
+        assert_eq!(
+            entry.payload,
+            stored
+                .decode_signed_payload::<LocalOperationRecord>()
+                .unwrap()
+        );
+    }
+
+    // Corrupt frame 2 and verify prefix stops at index 2.
+    let mut bad = fs::read(&path).unwrap();
+    bad[starts[2] + 10] ^= 0x10;
+    fs::write(&path, &bad).unwrap();
+    let prefix = OpLogFile::scan_read_only_prefix_decoded(&path).unwrap();
+    assert_eq!(prefix.corruption(), Some(2));
+    assert_eq!(prefix.valid_prefix_bytes(), starts[2] as u64);
+    assert_eq!(prefix.entries().len(), 2);
+    for (entry, stored) in prefix.entries().iter().zip(&records[..2]) {
+        assert_eq!(entry.signed.payload, stored.payload);
+        assert_eq!(entry.signed.signature, stored.signature);
+    }
 }
 
 #[test]
@@ -132,7 +214,7 @@ fn reopen_returns_the_records_in_order() {
     let (records, _) = write_log(&path, 5);
     let (log, report) = OpLogFile::open(&path).unwrap();
     assert_eq!(report.discarded_tail_bytes, 0);
-    assert_eq!(log.records(), records);
+    assert_eq!(log.read_all().unwrap(), records);
     // Frames are M1's: length, Stored_Record bytes, CRC32C.
     let mut expected = Vec::new();
     for r in &records {
@@ -154,7 +236,7 @@ fn a_torn_tail_goes_to_a_named_sidecar() {
     for kept in [1, 4, 9, 100, full.len() - last - 1] {
         fs::write(&path, &full[..last + kept]).unwrap();
         let (log, report) = OpLogFile::open(&path).unwrap();
-        assert_eq!(log.records(), &records[..2]);
+        assert_eq!(log.read_all().unwrap(), &records[..2]);
         assert_eq!(report.discarded_tail_bytes, kept as u64);
         assert_eq!(report.discarded_tail_offset, last as u64);
         let sidecar = report.sidecar.unwrap();
@@ -183,7 +265,7 @@ fn a_zero_filled_tail_up_to_one_frame_goes_to_a_sidecar() {
         bytes.resize(clean.len() + zeros, 0);
         fs::write(&path, &bytes).unwrap();
         let (log, report) = OpLogFile::open(&path).unwrap();
-        assert_eq!(log.records(), records);
+        assert_eq!(log.read_all().unwrap(), records);
         assert_eq!(report.discarded_tail_bytes, zeros as u64);
         assert_eq!(fs::read(report.sidecar.unwrap()).unwrap(), vec![0; zeros]);
         assert_eq!(fs::read(&path).unwrap(), clean);
@@ -303,12 +385,12 @@ fn oversized_and_foreign_appends_are_refused() {
         Err(KernelError::InvalidParams(_))
     ));
     assert_eq!(fs::read(&path).unwrap(), before);
-    assert_eq!(log.records().len(), 1);
+    assert_eq!(log.len(), 1);
     // A record of exactly 64 KiB is accepted and read back.
     log.append(&big).unwrap();
     drop(log);
     let (log, _) = OpLogFile::open(&path).unwrap();
-    assert_eq!(log.records(), [record(1), big]);
+    assert_eq!(log.read_all().unwrap(), [record(1), big]);
 }
 
 fn corrupt_read_only_at(path: &Path) -> u64 {
@@ -325,7 +407,7 @@ fn read_only_open_returns_the_records_of_a_clean_log() {
     let (records, _) = write_log(&path, 3);
     let len = fs::metadata(&path).unwrap().len();
     let (log, report) = OpLogFile::open_read_only(&path).unwrap();
-    assert_eq!(log.records(), records);
+    assert_eq!(log.read_all().unwrap(), records);
     assert_eq!(report.unrecovered_tail_bytes, 0);
     assert_eq!(report.unrecovered_tail_offset, len);
 }
@@ -341,7 +423,7 @@ fn read_only_open_leaves_a_torn_tail_in_place() {
         let torn = &full[..last + kept];
         fs::write(&path, torn).unwrap();
         let (log, report) = OpLogFile::open_read_only(&path).unwrap();
-        assert_eq!(log.records(), &records[..2]);
+        assert_eq!(log.read_all().unwrap(), &records[..2]);
         assert_eq!(report.unrecovered_tail_bytes, kept as u64);
         assert_eq!(report.unrecovered_tail_offset, last as u64);
         assert_eq!(fs::read(&path).unwrap(), torn);
@@ -349,7 +431,7 @@ fn read_only_open_leaves_a_torn_tail_in_place() {
     }
     // The next writer recovers it as before.
     let (log, report) = OpLogFile::open(&path).unwrap();
-    assert_eq!(log.records(), &records[..2]);
+    assert_eq!(log.read_all().unwrap(), &records[..2]);
     assert!(report.sidecar.is_some());
 }
 
@@ -393,12 +475,12 @@ fn read_only_open_works_on_a_read_only_file_and_refuses_appends() {
     perms.set_readonly(true);
     fs::set_permissions(&path, perms.clone()).unwrap();
     let (mut log, _) = OpLogFile::open_read_only(&path).unwrap();
-    assert_eq!(log.records(), records);
+    assert_eq!(log.read_all().unwrap(), records);
     assert!(matches!(
         log.append(&record(9)),
         Err(KernelError::InvalidParams(_))
     ));
-    assert_eq!(log.records(), records);
+    assert_eq!(log.read_all().unwrap(), records);
     drop(log);
     assert_eq!(fs::read(&path).unwrap(), before);
     #[allow(clippy::permissions_set_readonly_false)]
@@ -413,7 +495,7 @@ fn append_batch_round_trips_and_validates_all_records_before_writing() {
     let (mut log, _) = OpLogFile::open(&path).unwrap();
     let batch = vec![record(1), record(2)];
     log.append_batch(&batch).unwrap();
-    assert_eq!(log.records(), batch);
+    assert_eq!(log.read_all().unwrap(), batch);
     let after_first = fs::read(&path).unwrap();
 
     // A batch whose second record is invalid leaves file and memory untouched.
@@ -423,14 +505,14 @@ fn append_batch_round_trips_and_validates_all_records_before_writing() {
         log.append_batch(&[record(3), bad]),
         Err(KernelError::InvalidParams(_))
     ));
-    assert_eq!(log.records(), batch);
+    assert_eq!(log.read_all().unwrap(), batch);
     assert_eq!(fs::read(&path).unwrap(), after_first);
     drop(log);
 
     // Reopen reads both frames in order.
     let (reopened, report) = OpLogFile::open(&path).unwrap();
     assert_eq!(report.discarded_tail_bytes, 0);
-    assert_eq!(reopened.records(), batch);
+    assert_eq!(reopened.read_all().unwrap(), batch);
 
     // Read-only log refuses append_batch.
     let (mut ro, _) = OpLogFile::open_read_only(&path).unwrap();
@@ -475,7 +557,7 @@ fn read_only_open_handles_64kib_adversarial_repeating_tails_and_detects_hidden_r
     bytes.extend_from_slice(&rep_tail);
     fs::write(&path, &bytes).unwrap();
     let (log, report) = OpLogFile::open_read_only(&path).unwrap();
-    assert_eq!(log.records(), records);
+    assert_eq!(log.read_all().unwrap(), records);
     assert_eq!(report.unrecovered_tail_bytes, MAX_TAIL);
 
     // 2. 64 KiB tag-repeating tail exercises lazy prefix-CRC fallback and is still accepted.
@@ -492,7 +574,7 @@ fn read_only_open_handles_64kib_adversarial_repeating_tails_and_detects_hidden_r
     bytes.extend_from_slice(&tag_tail);
     fs::write(&path, &bytes).unwrap();
     let (log, report) = OpLogFile::open_read_only(&path).unwrap();
-    assert_eq!(log.records(), records);
+    assert_eq!(log.read_all().unwrap(), records);
     assert_eq!(report.unrecovered_tail_bytes, MAX_TAIL);
 
     // 3. Embedding a real StoredRecord frame near the end of the tag-repeating tail is Corrupt.

@@ -270,3 +270,19 @@ fn debug_output_shows_sizes_not_contents() {
     let d = Decoder::new(&input, DomainTag::BLOB).unwrap();
     assert_eq!(format!("{d:?}"), "Decoder { remaining: 3 }");
 }
+
+#[test]
+fn bytes_concat_matches_bytes() {
+    for (a, b) in [
+        (&b"hello"[..], &b" world"[..]),
+        (&b""[..], &b"only-b"[..]),
+        (&b"only-a"[..], &b""[..]),
+        (&b""[..], &b""[..]),
+    ] {
+        let mut expected = Encoder::new(DomainTag::BLOB);
+        expected.bytes(&[a, b].concat());
+        let mut actual = Encoder::new(DomainTag::BLOB);
+        actual.bytes_concat(a, b);
+        assert_eq!(actual.finish().unwrap(), expected.finish().unwrap());
+    }
+}

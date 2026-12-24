@@ -199,6 +199,20 @@ impl Encoder {
         }
     }
 
+    /// Writes the concatenation of `a` and `b` as one byte string: 4-byte
+    /// big-endian combined length, then `a`, then `b` (Requirement 1.1).
+    pub fn bytes_concat(&mut self, a: &[u8], b: &[u8]) {
+        let Some(len) = a.len().checked_add(b.len()) else {
+            self.overflow = true;
+            return;
+        };
+        if self.prefix(len) {
+            self.buf.reserve(len);
+            self.buf.extend_from_slice(a);
+            self.buf.extend_from_slice(b);
+        }
+    }
+
     /// Writes an integer as 8 bytes, big-endian (Requirement 1.2).
     pub fn u64(&mut self, v: u64) {
         self.buf.extend_from_slice(&v.to_be_bytes());

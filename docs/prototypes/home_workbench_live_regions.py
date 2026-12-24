@@ -1,4 +1,4 @@
-"""Live-region and ARIA state verification helpers for the prototype suite."""
+"""Live-region and ARIA state verification helpers for non-Home prototype pages."""
 
 from __future__ import annotations
 
@@ -350,13 +350,11 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
     page.locator('#log-filter-list .filter-btn[data-actor="agent"]').click()
     wait_for_live_text(page, "#ord-live-status", "Showing 1 operation for Agent Runs.")
     page.locator("#log-undo-preview-btn").click()
-    first_undo = wait_for_live_text(page, "#ord-live-status", "Dry-run: ord undo")
+    wait_for_live_text(page, "#ord-live-status", "Dry-run: ord undo")
+    page.locator("#log-undo-cancel-btn").click()
+    wait_for_live_text(page, "#ord-live-status", "Cancelled undo")
     page.locator("#log-undo-preview-btn").click()
-    page.wait_for_function(
-        "(prev) => { const t = document.querySelector('#ord-live-status').textContent || ''; return t.includes('Dry-run: ord undo') && t !== prev; }",
-        arg=first_undo,
-        timeout=3000,
-    )
+    wait_for_live_text(page, "#ord-live-status", "Dry-run: ord undo")
 
     # Fixture reset announces via #ord-live-status
     page.locator("#toggle-settings-btn").click()
