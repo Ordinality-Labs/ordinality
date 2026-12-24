@@ -112,13 +112,13 @@ fn scope_writing_cli_presnapshot_child(work: &Path) {
 
     let patch = "\
 --- a/src/main.rs
-++++ b/src/main.rs
++++ b/src/main.rs
 @@ -1 +1 @@
 -fn main() {}
 +fn main() { println!(\"hi\"); }
 ";
     let mut apply_child = Command::new(binary())
-        .args(["apply", "--yes"])
+        .args(["apply"])
         .current_dir(work)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
