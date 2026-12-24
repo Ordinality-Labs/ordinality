@@ -39,14 +39,15 @@ use pqvcs_wire::roster_transition::{
     RosterTransition, RosterTransitionCut, RosterTransitionVerifier, VerifiedRosterEpoch,
 };
 use pqvcs_wire::signer_roster::{Operator, Roster};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::common::{
-    array, digest_text, endpoint_for_logical, endpoint_socket, error, hex_lower, open_pg_store,
-    perform_channel_probe, probe_postgres, probe_topology_channels, runtime_core_scope, sha384,
-    string, tls_client, topology_refs, validate_binding_endpoint_pin,
-    validate_distinct_endpoint_identities, validate_required_topology_refs, CaseExecution,
-    ChannelObservation, PostgresObservation, RuntimeConfig, TlsClientBinding,
+    build_unified_case_execution, digest_text, endpoint_for_logical, endpoint_socket, error,
+    extract_assertion_details, hex_lower, open_pg_store, perform_channel_probe, probe_postgres,
+    probe_topology_channels, runtime_core_scope, sha384, string, tls_client, topology_refs,
+    validate_binding_endpoint_pin, validate_distinct_endpoint_identities,
+    validate_required_topology_refs, CaseExecution, CaseExecutionInput, ChannelObservation,
+    CustodySequenceMode, RuntimeConfig, TlsClientBinding,
 };
 use super::unsupported;
 
@@ -987,84 +988,21 @@ fn base64_encode_bytes(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_witness_case_execution(
-    case: &Value,
-    before_pg: &PostgresObservation,
-    after_pg: &PostgresObservation,
-    channels: &[ChannelObservation],
-    statuses: &[LiveWitnessStatus],
-    durable_effect_count: u64,
-    assertion_map: BTreeMap<String, String>,
-    faults_injected: Vec<String>,
-) -> Result<CaseExecution, String> {
-    let mut assertion_details = BTreeMap::new();
-    for assertion in array(case, "assertions", "$.cases")? {
-        let id = assertion
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "ERR_M8_ADAPTER_CASE: assertion id absent".to_owned())?;
-        let detail = assertion_map.get(id).cloned().ok_or_else(|| {
-            format!("ERR_M8_ADAPTER_UNSUPPORTED: no real witness execution is registered for assertion {id}")
-        })?;
-        assertion_details.insert(id.to_owned(), detail);
-    }
-
-    let mut evidence_refs = Vec::new();
-    let mut authoritative_rereads = vec![
-        json!({"subjectDigest": before_pg.resolution_digest, "freshConnection": true}),
-        json!({"subjectDigest": after_pg.resolution_digest, "freshConnection": true}),
-    ];
-    let mut custody_sequences = Vec::new();
-    for channel in channels {
-        evidence_refs
-            .push(json!({"kind": "tls-endpoint-record", "digest": channel.endpoint_record_digest}));
-        evidence_refs
-            .push(json!({"kind": "application-reread", "digest": channel.response_digest}));
-        authoritative_rereads
-            .push(json!({"subjectDigest": channel.response_digest, "freshConnection": true}));
-    }
-    for status in statuses {
-        let fact = format!(
-            "m8-witness-operator/v1\0{}\0epoch={}\0custody={}\0fd={}\0floor={}",
-            status.logical_id,
-            status.active_epoch,
-            status.key_custody,
-            status.failure_domain,
-            hex_lower(&status.rotation_floor_digest),
-        );
-        custody_sequences.push(format!(
-            "{}:{}",
-            status.logical_id,
-            digest_text(fact.as_bytes())
-        ));
-    }
-    evidence_refs.push(
-        json!({"kind": "postgresql-authoritative-reread", "digest": before_pg.resolution_digest}),
-    );
-    evidence_refs.push(
-        json!({"kind": "postgresql-authoritative-reread", "digest": after_pg.resolution_digest}),
-    );
-
-    Ok(CaseExecution {
-        before_state_digest: before_pg.state_digest.clone(),
-        after_state_digest: after_pg.state_digest.clone(),
-        durable_effect_count,
-        assertion_details,
-        evidence_refs,
-        authoritative_rereads,
-        database_sequences: vec![
-            format!("postgres-before:{}", before_pg.resolution_digest),
-            format!("postgres-after:{}", after_pg.resolution_digest),
-            format!("postgres-tls-session:{}", before_pg.tls_session_digest),
-        ],
-        custody_sequences,
-        state_before_after: vec![
-            format!("before:{}", before_pg.state_digest),
-            format!("after:{}", after_pg.state_digest),
-        ],
-        faults_injected,
-    })
+fn witness_custody_sequences(statuses: &[LiveWitnessStatus]) -> Vec<String> {
+    statuses
+        .iter()
+        .map(|status| {
+            let fact = format!(
+                "m8-witness-operator/v1\0{}\0epoch={}\0custody={}\0fd={}\0floor={}",
+                status.logical_id,
+                status.active_epoch,
+                status.key_custody,
+                status.failure_domain,
+                hex_lower(&status.rotation_floor_digest),
+            );
+            format!("{}:{}", status.logical_id, digest_text(fact.as_bytes()))
+        })
+        .collect()
 }
 
 fn execute_wit_001(
@@ -1220,19 +1158,21 @@ fn execute_wit_001(
         ),
     );
 
-    build_witness_case_execution(
-        case,
-        &before_pg,
-        &after_pg,
-        &channels,
-        &statuses,
-        1,
-        assertions,
-        vec![
+    let assertion_details = extract_assertion_details(case, &assertions, "witness")?;
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 1,
+        assertion_details,
+        extra_digests: None,
+        include_postgres_tls_refs: false,
+        custody_sequences: CustodySequenceMode::Explicit(witness_custody_sequences(&statuses)),
+        faults_injected: vec![
             "replica-counted-as-operator".to_owned(),
             "missing-native-head".to_owned(),
         ],
-    )
+    }))
 }
 
 fn execute_wit_002(
@@ -1385,16 +1325,18 @@ fn execute_wit_002(
         "exactly one authorized epoch-1 cut; retired key and naked successor added 0 durable effects".to_owned(),
     );
 
-    build_witness_case_execution(
-        case,
-        &before_pg,
-        &after_pg,
-        &channels,
-        &statuses,
-        1,
-        assertions,
-        vec!["retired-key-reuse".to_owned(), "naked-successor".to_owned()],
-    )
+    let assertion_details = extract_assertion_details(case, &assertions, "witness")?;
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 1,
+        assertion_details,
+        extra_digests: None,
+        include_postgres_tls_refs: false,
+        custody_sequences: CustodySequenceMode::Explicit(witness_custody_sequences(&statuses)),
+        faults_injected: vec!["retired-key-reuse".to_owned(), "naked-successor".to_owned()],
+    }))
 }
 
 fn execute_wit_003(
@@ -1576,19 +1518,21 @@ fn execute_wit_003(
         "exactly one authorized epoch-2 cut; mixed-epoch and rollback controls added 0 durable effects".to_owned(),
     );
 
-    build_witness_case_execution(
-        case,
-        &before_pg,
-        &after_pg,
-        &channels,
-        &statuses,
-        1,
-        assertions,
-        vec![
+    let assertion_details = extract_assertion_details(case, &assertions, "witness")?;
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 1,
+        assertion_details,
+        extra_digests: None,
+        include_postgres_tls_refs: false,
+        custody_sequences: CustodySequenceMode::Explicit(witness_custody_sequences(&statuses)),
+        faults_injected: vec![
             "mixed-epoch-pooling".to_owned(),
             "rollback-to-epoch-zero".to_owned(),
         ],
-    )
+    }))
 }
 
 fn execute_wit_004(
@@ -1766,20 +1710,22 @@ fn execute_wit_004(
         "restart and exact old retry added 0 additional durable effects".to_owned(),
     );
 
-    build_witness_case_execution(
-        case,
-        &before_pg,
-        &after_pg,
-        &channels,
-        &statuses,
-        1,
-        assertions,
-        vec![
+    let assertion_details = extract_assertion_details(case, &assertions, "witness")?;
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 1,
+        assertion_details,
+        extra_digests: None,
+        include_postgres_tls_refs: false,
+        custody_sequences: CustodySequenceMode::Explicit(witness_custody_sequences(&statuses)),
+        faults_injected: vec![
             "lost-response-restart".to_owned(),
             "duplicate-cut-after-restart".to_owned(),
             "untrusted-suffix".to_owned(),
         ],
-    )
+    }))
 }
 
 fn execute_wit_005(
@@ -1936,20 +1882,22 @@ fn execute_wit_005(
         "zero advancement effects for all invalid histories; global floor unchanged".to_owned(),
     );
 
-    build_witness_case_execution(
-        case,
-        &before_pg,
-        &after_pg,
-        &channels,
-        &statuses,
-        0,
-        assertions,
-        vec![
+    let assertion_details = extract_assertion_details(case, &assertions, "witness")?;
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 0,
+        assertion_details,
+        extra_digests: None,
+        include_postgres_tls_refs: false,
+        custody_sequences: CustodySequenceMode::Explicit(witness_custody_sequences(&statuses)),
+        faults_injected: vec![
             "forked-history".to_owned(),
             "stale-clock".to_owned(),
             "ambiguous-cut".to_owned(),
         ],
-    )
+    }))
 }
 
 pub(crate) fn execute(
@@ -2028,17 +1976,8 @@ mod tests {
     fn unknown_witness_assertion_fails_closed() {
         let mut case = test_case("M8Q-WIT-001");
         case["assertions"] = json!([{"id": "unknown-assertion-id", "expect": "nope"}]);
-        let pg = PostgresObservation {
-            resolution_digest: digest_with_byte("aa"),
-            state_digest: digest_with_byte("bb"),
-            fresh_fact: "fresh".to_owned(),
-            tls_endpoint_digest: digest_with_byte("cc"),
-            tls_session_digest: digest_with_byte("dd"),
-            tls_fact: "tls".to_owned(),
-        };
-        let err =
-            build_witness_case_execution(&case, &pg, &pg, &[], &[], 0, BTreeMap::new(), Vec::new())
-                .expect_err("unknown assertion must fail closed");
+        let err = extract_assertion_details(&case, &BTreeMap::new(), "witness")
+            .expect_err("unknown assertion must fail closed");
         assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
     }
 

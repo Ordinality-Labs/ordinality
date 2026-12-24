@@ -27,12 +27,12 @@ use pqvcs_wire::hosted_enrollment::{
 use serde_json::{json, Value};
 
 use super::common::{
-    array, digest_text, endpoint_for_logical, endpoint_record_fact, endpoint_socket, error,
-    foreign_scope_copy, perform_channel_probe, probe_payload, probe_postgres,
-    probe_topology_channels, profile_identity_digest, sha384, string, tls_client,
+    array, build_unified_case_execution, digest_text, endpoint_for_logical, endpoint_record_fact,
+    endpoint_socket, error, foreign_scope_copy, perform_channel_probe, probe_payload,
+    probe_postgres, probe_topology_channels, profile_identity_digest, sha384, string, tls_client,
     tls_client_for_server, topology_refs, validate_binding_endpoint_pin,
     validate_distinct_endpoint_identities, validate_frame_limit_bounds, wrong_scope_probe,
-    CaseExecution, RuntimeConfig,
+    CaseExecution, CaseExecutionInput, CustodySequenceMode, RuntimeConfig,
 };
 use super::unsupported;
 
@@ -931,67 +931,6 @@ fn hex_lower_16(bytes: &[u8; 16]) -> String {
     out
 }
 
-fn build_network_case_execution(
-    _case: &Value,
-    before_pg: &super::common::PostgresObservation,
-    after_pg: &super::common::PostgresObservation,
-    channels: &[super::common::ChannelObservation],
-    assertion_details: BTreeMap<String, String>,
-    extra_negatives: &[String],
-    faults: Vec<String>,
-) -> CaseExecution {
-    let mut evidence_refs = Vec::new();
-    let mut authoritative_rereads = vec![
-        json!({"subjectDigest": before_pg.resolution_digest, "freshConnection": true}),
-        json!({"subjectDigest": after_pg.resolution_digest, "freshConnection": true}),
-    ];
-    let mut custody_sequences = Vec::new();
-    for channel in channels {
-        evidence_refs
-            .push(json!({"kind":"tls-endpoint-record","digest":channel.endpoint_record_digest}));
-        evidence_refs.push(json!({"kind":"application-reread","digest":channel.response_digest}));
-        authoritative_rereads
-            .push(json!({"subjectDigest": channel.response_digest, "freshConnection": true}));
-        if channel.logical_id == "BACKUP-CUSTODY-01" {
-            custody_sequences.push(format!("journal-head-reread:{}", channel.response_digest));
-        }
-    }
-    for digest in extra_negatives {
-        evidence_refs.push(json!({"kind":"negative-control-endpoint-record","digest":digest}));
-    }
-    evidence_refs.push(
-        json!({"kind":"postgresql-authoritative-reread","digest":before_pg.resolution_digest}),
-    );
-    evidence_refs.push(
-        json!({"kind":"postgresql-authoritative-reread","digest":after_pg.resolution_digest}),
-    );
-    evidence_refs.push(
-        json!({"kind":"postgresql-tls-endpoint-record","digest":before_pg.tls_endpoint_digest}),
-    );
-    evidence_refs.push(
-        json!({"kind":"postgresql-tls-session-record","digest":before_pg.tls_session_digest}),
-    );
-    CaseExecution {
-        before_state_digest: before_pg.state_digest.clone(),
-        after_state_digest: after_pg.state_digest.clone(),
-        durable_effect_count: 0,
-        assertion_details,
-        evidence_refs,
-        authoritative_rereads,
-        database_sequences: vec![
-            format!("postgres-before:{}", before_pg.resolution_digest),
-            format!("postgres-after:{}", after_pg.resolution_digest),
-            format!("postgres-tls-session:{}", before_pg.tls_session_digest),
-        ],
-        custody_sequences,
-        state_before_after: vec![
-            format!("before:{}", before_pg.state_digest),
-            format!("after:{}", after_pg.state_digest),
-        ],
-        faults_injected: faults,
-    }
-}
-
 fn execute_net_002(
     case: &Value,
     request: &Value,
@@ -1070,19 +1009,22 @@ fn execute_net_002(
         details.insert(id.to_owned(), detail);
     }
 
-    Ok(build_network_case_execution(
-        case,
-        &before_pg,
-        &after_pg,
-        &channels,
-        details,
-        &[nonce_digest, changed_digest, stale_digest],
-        vec![
+    let extra_negatives = [nonce_digest, changed_digest, stale_digest];
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 0,
+        assertion_details: details,
+        extra_digests: Some(("negative-control-endpoint-record", &extra_negatives)),
+        include_postgres_tls_refs: true,
+        custody_sequences: CustodySequenceMode::BackupCustodyJournalHead,
+        faults_injected: vec![
             "nonce-reuse".to_owned(),
             "changed-body".to_owned(),
             "stale-challenge".to_owned(),
         ],
-    ))
+    }))
 }
 
 fn execute_net_003(
@@ -1159,14 +1101,16 @@ fn execute_net_003(
         details.insert(id.to_owned(), detail);
     }
 
-    Ok(build_network_case_execution(
-        case,
-        &before_pg,
-        &after_pg,
-        &channels,
-        details,
-        &extra_negatives,
-        vec![
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 0,
+        assertion_details: details,
+        extra_digests: Some(("negative-control-endpoint-record", &extra_negatives)),
+        include_postgres_tls_refs: true,
+        custody_sequences: CustodySequenceMode::BackupCustodyJournalHead,
+        faults_injected: vec![
             "absent-admission".to_owned(),
             "wrong-scope-copy".to_owned(),
             "stale-admission".to_owned(),
@@ -1178,7 +1122,7 @@ fn execute_net_003(
             "missing-g3".to_owned(),
             "synthetic-credential-on-external-path".to_owned(),
         ],
-    ))
+    }))
 }
 
 fn execute_net_004(
@@ -1256,25 +1200,28 @@ fn execute_net_004(
         details.insert(id.to_owned(), detail);
     }
 
-    Ok(build_network_case_execution(
-        case,
-        &before_pg,
-        &after_pg,
-        &channels,
-        details,
-        &[
-            bounds_digest,
-            deadline_digest,
-            retry_digest,
-            queue_digest,
-            wrong_scope_digest,
-        ],
-        vec![
+    let extra_negatives = [
+        bounds_digest,
+        deadline_digest,
+        retry_digest,
+        queue_digest,
+        wrong_scope_digest,
+    ];
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 0,
+        assertion_details: details,
+        extra_digests: Some(("negative-control-endpoint-record", &extra_negatives)),
+        include_postgres_tls_refs: true,
+        custody_sequences: CustodySequenceMode::BackupCustodyJournalHead,
+        faults_injected: vec![
             "frame-one-over".to_owned(),
             "retry-budget-exceeded".to_owned(),
             "tenant-queue-saturation".to_owned(),
         ],
-    ))
+    }))
 }
 
 pub(crate) fn execute(
