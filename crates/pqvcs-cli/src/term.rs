@@ -65,8 +65,10 @@ pub enum TimeFormat {
 /// Resolved terminal presentation settings carried through [`crate::commands::RunContext`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Presentation {
-    /// Whether semantic ANSI SGR styling is enabled.
+    /// Whether semantic ANSI SGR styling is enabled on standard output.
     pub color: bool,
+    /// Whether semantic ANSI SGR styling is enabled on standard error.
+    pub stderr_color: bool,
     /// Whether long-output commands may pipe stdout through a pager.
     pub pager: bool,
     /// How timestamps are formatted in human-readable output.
@@ -80,6 +82,7 @@ impl Presentation {
     pub const fn plain() -> Self {
         Self {
             color: false,
+            stderr_color: false,
             pager: false,
             time: TimeFormat::Utc,
             quiet: false,
@@ -87,25 +90,29 @@ impl Presentation {
     }
 
     /// Resolves presentation settings from CLI flags, `--json` state, environment
-    /// variables (read via `crate::env`), `io::stdout().is_terminal()`, and
-    /// Win32 virtual terminal enablement on interactive Windows consoles.
+    /// variables (read via `crate::env`), `io::stdout().is_terminal()`,
+    /// `io::stderr().is_terminal()`, and Win32 virtual terminal enablement on
+    /// interactive Windows consoles.
     pub fn resolve(
         color: ColorChoice,
         no_pager: bool,
         time: Option<TimeChoice>,
         is_json: bool,
     ) -> Self {
-        Self::resolve_with_tty_probe_and_vt(
+        Self::resolve_with_tty_probes_and_vt(
             color,
             no_pager,
             time,
             is_json,
             || io::stdout().is_terminal(),
             crate::console::enable_stdout_vt,
+            || io::stderr().is_terminal(),
+            crate::console::enable_stderr_vt,
         )
     }
 
-    /// Resolves presentation settings with an explicit `stdout_is_tty` flag for testing.
+    /// Resolves presentation settings with an explicit `stdout_is_tty` flag for testing
+    /// (also applied to stderr when only one TTY flag is provided).
     pub fn resolve_with_tty(
         color: ColorChoice,
         no_pager: bool,
@@ -113,13 +120,35 @@ impl Presentation {
         is_json: bool,
         stdout_is_tty: bool,
     ) -> Self {
-        Self::resolve_with_tty_and_vt(color, no_pager, time, is_json, stdout_is_tty, || {
-            VtEnableResult::Enabled
-        })
+        Self::resolve_with_ttys(color, no_pager, time, is_json, stdout_is_tty, stdout_is_tty)
+    }
+
+    /// Resolves presentation settings with independent `stdout_is_tty` and
+    /// `stderr_is_tty` flags for testing.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn resolve_with_ttys(
+        color: ColorChoice,
+        no_pager: bool,
+        time: Option<TimeChoice>,
+        is_json: bool,
+        stdout_is_tty: bool,
+        stderr_is_tty: bool,
+    ) -> Self {
+        Self::resolve_with_tty_probes_and_vt(
+            color,
+            no_pager,
+            time,
+            is_json,
+            || stdout_is_tty,
+            || VtEnableResult::Enabled,
+            || stderr_is_tty,
+            || VtEnableResult::Enabled,
+        )
     }
 
     /// Resolves presentation settings with explicit `stdout_is_tty` and VT
     /// enablement hooks so Win32 VT fallback behavior can be tested cleanly.
+    #[cfg(test)]
     fn resolve_with_tty_and_vt(
         color: ColorChoice,
         no_pager: bool,
@@ -128,20 +157,19 @@ impl Presentation {
         stdout_is_tty: bool,
         enable_vt: impl FnOnce() -> VtEnableResult,
     ) -> Self {
-        Self::resolve_with_tty_probe_and_vt(
+        Self::resolve_with_tty_probes_and_vt(
             color,
             no_pager,
             time,
             is_json,
             || stdout_is_tty,
             enable_vt,
+            || false,
+            || VtEnableResult::Enabled,
         )
     }
 
-    /// Resolves presentation settings while calling `probe_tty` at most once
-    /// and only when `--json`, explicit flags, and environment variables do not
-    /// already determine every setting, gating interactive ANSI color on Win32
-    /// VT enablement.
+    #[cfg(test)]
     fn resolve_with_tty_probe_and_vt(
         color: ColorChoice,
         no_pager: bool,
@@ -150,21 +178,61 @@ impl Presentation {
         probe_tty: impl FnOnce() -> bool,
         enable_vt: impl FnOnce() -> VtEnableResult,
     ) -> Self {
+        Self::resolve_with_tty_probes_and_vt(
+            color,
+            no_pager,
+            time,
+            is_json,
+            probe_tty,
+            enable_vt,
+            || false,
+            || VtEnableResult::Enabled,
+        )
+    }
+
+    /// Resolves presentation settings while probing stdout/stderr TTY at most
+    /// once each and only when `--json`, explicit flags, and environment
+    /// variables do not already determine every setting, gating interactive
+    /// ANSI color on Win32 VT enablement.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_with_tty_probes_and_vt(
+        color: ColorChoice,
+        no_pager: bool,
+        time: Option<TimeChoice>,
+        is_json: bool,
+        probe_stdout_tty: impl FnOnce() -> bool,
+        enable_stdout_vt: impl FnOnce() -> VtEnableResult,
+        probe_stderr_tty: impl FnOnce() -> bool,
+        enable_stderr_vt: impl FnOnce() -> VtEnableResult,
+    ) -> Self {
         if is_json {
             return Self::plain();
         }
-        let mut probe = Some(probe_tty);
-        let mut cached_tty: Option<bool> = None;
+        let mut stdout_probe = Some(probe_stdout_tty);
+        let mut cached_stdout_tty: Option<bool> = None;
         let mut stdout_is_tty = || -> bool {
-            if let Some(tty) = cached_tty {
+            if let Some(tty) = cached_stdout_tty {
                 return tty;
             }
-            let tty = probe.take().is_some_and(|f| f());
-            cached_tty = Some(tty);
+            let tty = stdout_probe.take().is_some_and(|f| f());
+            cached_stdout_tty = Some(tty);
             tty
         };
 
-        let color_enabled = resolve_color_with_vt(color, &mut stdout_is_tty, enable_vt);
+        let mut stderr_probe = Some(probe_stderr_tty);
+        let mut cached_stderr_tty: Option<bool> = None;
+        let mut stderr_is_tty = || -> bool {
+            if let Some(tty) = cached_stderr_tty {
+                return tty;
+            }
+            let tty = stderr_probe.take().is_some_and(|f| f());
+            cached_stderr_tty = Some(tty);
+            tty
+        };
+
+        let color_enabled = resolve_color_with_vt(color, &mut stdout_is_tty, enable_stdout_vt);
+        let stderr_color_enabled =
+            resolve_color_with_vt(color, &mut stderr_is_tty, enable_stderr_vt);
         let pager_enabled = !no_pager && stdout_is_tty();
         let time_format = match time {
             Some(TimeChoice::Relative) => TimeFormat::Relative,
@@ -174,10 +242,29 @@ impl Presentation {
         };
         Self {
             color: color_enabled,
+            stderr_color: stderr_color_enabled,
             pager: pager_enabled,
             time: time_format,
             quiet: false,
         }
+    }
+
+    /// Resolves whether ANSI styling is enabled on standard error independently
+    /// of standard output.
+    pub(crate) fn resolve_stderr_color(color: ColorChoice, is_json: bool) -> bool {
+        if is_json {
+            return false;
+        }
+        let mut probed: Option<bool> = None;
+        let mut stderr_is_tty = || -> bool {
+            if let Some(tty) = probed {
+                return tty;
+            }
+            let tty = io::stderr().is_terminal();
+            probed = Some(tty);
+            tty
+        };
+        resolve_color_with_vt(color, &mut stderr_is_tty, crate::console::enable_stderr_vt)
     }
 
     /// Sets whether human-readable success output is suppressed (`-q`/`--quiet`).
@@ -189,10 +276,18 @@ impl Presentation {
         self
     }
 
-    /// Returns a [`Style`] handle matching this presentation's color setting.
+    /// Returns a [`Style`] handle matching this presentation's stdout color setting.
     pub const fn style(self) -> Style {
         Style {
             enabled: self.color,
+        }
+    }
+
+    /// Returns a [`Style`] handle matching this presentation's stderr color setting.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) const fn stderr_style(self) -> Style {
+        Style {
+            enabled: self.stderr_color,
         }
     }
 }
@@ -333,6 +428,20 @@ impl Style {
     /// Conflict or error header (bold red).
     pub fn conflict(self, text: &str) -> String {
         self.paint("1;31", text)
+    }
+
+    /// Formats a standard error `ord: <message>` line using [`Style::conflict`]
+    /// on the `ord:` prefix when enabled.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn format_error(self, message: &str) -> String {
+        format!("{} {message}", self.conflict("ord:"))
+    }
+
+    /// Formats a standard error `ord: warning: <message>` line using
+    /// [`Style::warning`] on the `ord: warning:` prefix when enabled.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn format_warning(self, message: &str) -> String {
+        format!("{} {message}", self.warning("ord: warning:"))
     }
 
     /// Section header or field label (bold).
