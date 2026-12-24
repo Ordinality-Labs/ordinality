@@ -4951,9 +4951,6 @@ elif "files" in payload:
 
     def test_cargo_registry_cache_action_and_consumer_contract(self) -> None:
         self.assertTrue((ROOT / "actions" / "cargo-registry-cache" / "action.yml").is_file())
-        automation_dir = str(ROOT / "scripts" / "automation")
-        if automation_dir not in sys.path:
-            sys.path.insert(0, automation_dir)
         import test_workflow_cache_keys  # noqa: E402
         test_workflow_cache_keys.assert_cargo_registry_cache_contract(self)
 
