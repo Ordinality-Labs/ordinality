@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use pqvcs_kernel::history::Conflict;
 use pqvcs_kernel::store::MemoryStore;
@@ -276,24 +276,24 @@ mod reference_flat {
     }
 }
 
-struct CountingStore {
-    inner: MemoryStore,
-    gets: RefCell<Vec<ObjectId>>,
+pub(super) struct CountingStore {
+    pub(super) inner: MemoryStore,
+    pub(super) gets: RefCell<Vec<ObjectId>>,
 }
 
 impl CountingStore {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             inner: MemoryStore::new(HashAlgorithm::Sha384),
             gets: RefCell::new(Vec::new()),
         }
     }
 
-    fn clear_gets(&self) {
+    pub(super) fn clear_gets(&self) {
         self.gets.borrow_mut().clear();
     }
 
-    fn get_count(&self, id: &ObjectId) -> usize {
+    pub(super) fn get_count(&self, id: &ObjectId) -> usize {
         self.gets.borrow().iter().filter(|x| *x == id).count()
     }
 }

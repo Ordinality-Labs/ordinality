@@ -8,13 +8,17 @@ use std::{error::Error, fmt};
 
 use pqvcs_server_error::StorageFailure;
 
+#[cfg(feature = "postgres")]
 use crate::pool::{DurableTx, PooledClient};
-use crate::{sha384, PgHostedStore, CORRUPT, MAX_ID_BYTES, MAX_RECORD_BYTES};
+use crate::{sha384, MAX_ID_BYTES, MAX_RECORD_BYTES};
+#[cfg(feature = "postgres")]
+use crate::{PgHostedStore, CORRUPT};
 
 /// Maximum encrypted snapshot, journal entry payload, or wrapped-key size.
 pub const MAX_RECOVERY_BYTES: usize = MAX_RECORD_BYTES;
 /// Maximum number of journal entries replayed by one restore.
 pub const MAX_RECOVERY_JOURNAL_ENTRIES: usize = 65_536;
+#[cfg(feature = "postgres")]
 const MAX_STORED_JOURNAL_ENTRY_BYTES: usize = MAX_RECOVERY_BYTES + 1_024;
 const MANIFEST_TAG: &[u8] = b"pqvcs/hosted-store/snapshot-manifest/v1\0";
 const JOURNAL_TAG: &[u8] = b"pqvcs/hosted-store/journal-entry/v1\0";
@@ -24,6 +28,7 @@ const HEAD_TAG: &[u8] = b"pqvcs/hosted-store/journal-head/v1\0";
 const EVIDENCE_TAG: &[u8] = b"pqvcs/hosted-store/restore-evidence/v1\0";
 const SIGNATURE_LIMIT: usize = 16_384;
 
+#[cfg(any(feature = "postgres", test))]
 pub(crate) const RECOVERY_SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.recovery_heads (
  scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48),
@@ -1342,6 +1347,7 @@ impl<'a> Reader<'a> {
     }
 }
 
+#[cfg(feature = "postgres")]
 fn validate_entry(scope: &[u8; 48], entry: &SealedJournalEntry) -> Result<(), StorageFailure> {
     if &entry.scope != scope {
         return Err(StorageFailure::PermissionDenied);
@@ -1362,6 +1368,7 @@ fn validate_entry(scope: &[u8; 48], entry: &SealedJournalEntry) -> Result<(), St
     Ok(())
 }
 
+#[cfg(feature = "postgres")]
 fn validate_snapshot(scope: &[u8; 48], snapshot: &SealedSnapshot) -> Result<(), StorageFailure> {
     if &snapshot.manifest.scope != scope {
         return Err(StorageFailure::PermissionDenied);
@@ -1382,6 +1389,7 @@ fn validate_snapshot(scope: &[u8; 48], snapshot: &SealedSnapshot) -> Result<(), 
     Ok(())
 }
 
+#[cfg(feature = "postgres")]
 fn validate_receipt(receipt: &CustodyReceipt) -> Result<(), StorageFailure> {
     if receipt.as_bytes().is_empty() || receipt.as_bytes().len() > SIGNATURE_LIMIT {
         Err(StorageFailure::BoundsExceeded)
@@ -1390,24 +1398,29 @@ fn validate_receipt(receipt: &CustodyReceipt) -> Result<(), StorageFailure> {
     }
 }
 
+#[cfg(feature = "postgres")]
 fn i64_exact(value: u64) -> Result<i64, StorageFailure> {
     i64::try_from(value).map_err(|_| StorageFailure::BoundsExceeded)
 }
 
+#[cfg(feature = "postgres")]
 fn u64_exact(value: i64) -> Result<u64, StorageFailure> {
     u64::try_from(value).map_err(|_| CORRUPT)
 }
 
+#[cfg(feature = "postgres")]
 fn array48(bytes: &[u8]) -> Result<[u8; 48], StorageFailure> {
     bytes.try_into().map_err(|_| CORRUPT)
 }
 
+#[cfg(feature = "postgres")]
 fn lock_scope(tx: &mut DurableTx<'_>, scope: &[u8; 48]) -> Result<(), StorageFailure> {
     let lock = i64::from_be_bytes(scope[..8].try_into().map_err(|_| CORRUPT)?);
     tx.execute("SELECT pg_advisory_xact_lock($1)", &[&lock])?;
     Ok(())
 }
 
+#[cfg(feature = "postgres")]
 fn insert_genesis_head(tx: &mut DurableTx<'_>, scope: &[u8; 48]) -> Result<(), StorageFailure> {
     let hash = recovery_genesis(scope).to_vec();
     tx.execute(
@@ -1417,6 +1430,7 @@ fn insert_genesis_head(tx: &mut DurableTx<'_>, scope: &[u8; 48]) -> Result<(), S
     Ok(())
 }
 
+#[cfg(feature = "postgres")]
 fn read_head_tx(
     tx: &mut DurableTx<'_>,
     scope: &[u8; 48],
@@ -1440,6 +1454,7 @@ fn read_head_tx(
     Ok((RecoveryJournalHead { sequence, hash }, writer_fence))
 }
 
+#[cfg(feature = "postgres")]
 fn ensure_head_tx(
     tx: &mut DurableTx<'_>,
     scope: &[u8; 48],
@@ -1448,6 +1463,7 @@ fn ensure_head_tx(
     read_head_tx(tx, scope)
 }
 
+#[cfg(feature = "postgres")]
 fn entry_from_bytes(bytes: &[u8]) -> Result<SealedJournalEntry, StorageFailure> {
     let entry = SealedJournalEntry::decode(bytes).map_err(|_| CORRUPT)?;
     if entry.canonical_bytes() != bytes || sha384(bytes) != entry.entry_hash {
@@ -1456,6 +1472,7 @@ fn entry_from_bytes(bytes: &[u8]) -> Result<SealedJournalEntry, StorageFailure> 
     Ok(entry)
 }
 
+#[cfg(feature = "postgres")]
 fn snapshot_from_row(
     scope: &[u8; 48],
     snapshot_id: &[u8; 48],
@@ -1476,6 +1493,7 @@ fn snapshot_from_row(
     Ok(snapshot)
 }
 
+#[cfg(feature = "postgres")]
 fn key_matches(
     key: &WrappedRecoveryKey,
     previous: i64,
@@ -1487,6 +1505,7 @@ fn key_matches(
         && receipt == key.custody_receipt)
 }
 
+#[cfg(feature = "postgres")]
 fn read_recovery_head_on(
     client: &mut PooledClient,
     scope: &[u8; 48],
@@ -1507,6 +1526,7 @@ fn read_recovery_head_on(
     })
 }
 
+#[cfg(feature = "postgres")]
 fn read_recovery_journal_on(
     client: &mut PooledClient,
     scope: &[u8; 48],
@@ -1545,6 +1565,7 @@ fn read_recovery_journal_on(
     Ok(entries)
 }
 
+#[cfg(feature = "postgres")]
 impl PgHostedStore {
     fn append_recovery_journal_inner(
         &mut self,
@@ -1626,6 +1647,7 @@ impl PgHostedStore {
     }
 }
 
+#[cfg(feature = "postgres")]
 impl RecoveryStore for PgHostedStore {
     fn recovery_journal_head(&mut self) -> Result<RecoveryJournalHead, StorageFailure> {
         let mut fresh = self.checkout()?;

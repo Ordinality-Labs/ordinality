@@ -23,12 +23,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod framing;
+#[cfg(test)]
+mod hello_v2_tests;
 pub mod tls;
 
 use aws_lc_rs::digest::{digest, SHA384};
-use aws_lc_rs::hmac::{sign, Key, HMAC_SHA384};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use zeroize::Zeroizing;
+
+#[cfg(test)]
+use crate::framing::sign_parts;
+use crate::framing::{
+    decode_hello, descriptor_from_bytes, encode_auth_frame_bytes, encode_hello_v1_bytes,
+    encode_hello_v2, sign_auth_request, sign_auth_response,
+};
 
 /// Maximum encoded frame size, including the frame body but excluding the
 /// four-byte socket length prefix.
@@ -46,6 +55,16 @@ const HELLO_TAG: &[u8] = b"pqvcs/hostedhello/v1\0";
 const CHUNK_TAG: &[u8] = b"pqvcs/hostedchunk/v1\0";
 const SIGNATURE_TAG: &[u8] = b"pqvcs/hosted-auth/v1\0";
 const ERROR_TAG: &[u8] = b"pqvcs/hostederror/v1\0";
+
+/// Wire protocol version used for the initial `HELLO` frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HelloVersion {
+    /// Legacy `pqvcs/hostedhello/v1\0` frame carrying the full encoded request.
+    V1,
+    /// Compact `pqvcs/hostedhello/v2\0` frame carrying only identity, scope, and digest.
+    #[default]
+    V2,
+}
 const ID_BYTES: usize = 16;
 const DEFAULT_CHALLENGE_MS: u64 = 30_000;
 const MAX_CHALLENGE_LIFETIME_MS: u64 = 60_000;
@@ -400,9 +419,22 @@ impl HostedRequest {
         {
             return Err(TransportError::MalformedFrame("request"));
         }
-        let mut out = Vec::new();
+        let scope_len = 68usize.saturating_add(self.scope.target.len());
+        let mut out = Vec::with_capacity(
+            REQUEST_TAG
+                .len()
+                .saturating_add(4)
+                .saturating_add(scope_len)
+                .saturating_add(4)
+                .saturating_add(self.operation.len())
+                .saturating_add(4)
+                .saturating_add(self.request_id.len())
+                .saturating_add(8)
+                .saturating_add(4)
+                .saturating_add(self.payload.len()),
+        );
         out.extend_from_slice(REQUEST_TAG);
-        let mut scope = Vec::new();
+        let mut scope = Vec::with_capacity(scope_len);
         put_scope(&mut scope, &self.scope)?;
         put_bytes(&mut out, &scope, "scope")?;
         put_bytes(&mut out, self.operation.as_bytes(), "operation")?;
@@ -815,7 +847,7 @@ pub(crate) struct ChallengeState {
 }
 
 pub(crate) type RedeemedNonceKey = (String, [u8; 16]);
-type AuthFrame = (HostedRequest, [u8; 16], [u8; 16], Vec<u8>);
+type AuthFrame<'a> = (HostedRequest, &'a [u8], [u8; 16], [u8; 16], &'a [u8]);
 
 /// Bounded active-challenge table backed by a lookup map and a time-indexed
 /// min-heap so expiry pruning pops only expired entries.
@@ -1241,7 +1273,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
             }
         };
 
-        let (identity, request, request_descriptor) = decode_hello(&hello)?;
+        let (identity, hello_scope, request_descriptor) = decode_hello(&hello)?;
         let Some(peer) = config.peers.iter().find(|p| p.identity == identity) else {
             return send_error(stream, TransportError::AuthenticationFailed, cancel);
         };
@@ -1250,7 +1282,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
         {
             return send_error(stream, TransportError::AuthenticationFailed, cancel);
         }
-        if !peer.scopes.is_empty() && !peer.scopes.contains(&request.scope) {
+        if !peer.scopes.is_empty() && !peer.scopes.contains(&hello_scope) {
             return send_error(stream, TransportError::ScopeDenied, cancel);
         }
         let session = random_id()?;
@@ -1280,7 +1312,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
             cancel,
         )?;
         let frame = read_frame(stream, Deadline::after(Duration::from_secs(30)), cancel)?;
-        let (request, token, nonce, signature) = decode_auth_frame(&frame)?;
+        let (request, request_bytes, token, nonce, signature) = decode_auth_frame(&frame)?;
 
         // Look up the challenge under a brief in-memory lock with no I/O or crypto.
         let lookup_result = {
@@ -1304,18 +1336,19 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
         };
 
         // Perform request hashing, HMAC verification, and scope checks outside all locks.
-        if descriptor(&request)? != challenge_descriptor {
+        if descriptor_from_bytes(request_bytes) != challenge_descriptor {
             return send_error(stream, TransportError::AuthenticationFailed, cancel);
         }
-        let expected = sign_bytes(
-            &peer.secret,
-            &auth_material(&request, token, nonce, challenge_session)?,
-        );
-        if !constant_time_eq(&signature, &expected) {
+        let expected =
+            sign_auth_request(&peer.secret, request_bytes, token, nonce, challenge_session);
+        if !constant_time_eq(signature, &expected) {
             return send_error(stream, TransportError::AuthenticationFailed, cancel);
         }
         if !peer.scopes.is_empty() && !peer.scopes.contains(&request.scope) {
             return send_error(stream, TransportError::ScopeDenied, cancel);
+        }
+        if request.scope != hello_scope {
+            return send_error(stream, TransportError::AuthenticationFailed, cancel);
         }
 
         // Re-verify single-use challenge state and record the redeemed nonce in a
@@ -1366,15 +1399,13 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
             Err(error) => return send_error(stream, error, cancel),
         };
         let response_bytes = response.encode()?;
-        let signature = sign_bytes(
+        let signature = sign_auth_response(
             &peer.secret,
-            &response_material(
-                &response_bytes,
-                token,
-                challenge_session,
-                request_descriptor,
-            )?,
-        );
+            &response_bytes,
+            token,
+            challenge_session,
+            request_descriptor,
+        )?;
         write_frame(
             stream,
             &encode_auth_response(&response_bytes, token, challenge_session, &signature)?,
@@ -1395,6 +1426,7 @@ pub struct AuthenticatedClient {
     /// Expected service identity pinned by the caller.
     pub service_identity: String,
     pool: Arc<Mutex<ConnectionPool<TcpStream>>>,
+    hello_version: HelloVersion,
 }
 
 /// Client transport contract.
@@ -1416,6 +1448,7 @@ impl AuthenticatedClient {
             credential,
             service_identity: "service".into(),
             pool: Arc::new(Mutex::new(ConnectionPool::new(ClientPoolConfig::default()))),
+            hello_version: HelloVersion::default(),
         }
     }
     /// Creates a client with an explicit pinned service identity.
@@ -1429,11 +1462,17 @@ impl AuthenticatedClient {
             credential,
             service_identity: service_identity.into(),
             pool: Arc::new(Mutex::new(ConnectionPool::new(ClientPoolConfig::default()))),
+            hello_version: HelloVersion::default(),
         }
     }
     /// Overrides the client-side idle connection pool bounds.
     pub fn with_pool_config(mut self, config: ClientPoolConfig) -> Self {
         self.pool = Arc::new(Mutex::new(ConnectionPool::new(config)));
+        self
+    }
+    /// Overrides the wire protocol version used for the initial `HELLO` frame.
+    pub fn with_hello_version(mut self, version: HelloVersion) -> Self {
+        self.hello_version = version;
         self
     }
     /// Resolves a host:port endpoint and rejects URLs, paths and redirects.
@@ -1493,14 +1532,18 @@ impl HostedTransport for AuthenticatedClient {
         if cancel.is_cancelled() {
             return Err(TransportError::Cancelled);
         }
-        request.encode()?;
+        let request_bytes = request.encode()?;
+        let request_descriptor = descriptor_from_bytes(&request_bytes);
 
         if let Some(mut pooled) = self.checkout() {
             match client_framed_exchange_retryable(
                 &mut pooled.conn,
                 &self.credential,
                 &self.service_identity,
-                request.clone(),
+                &request,
+                &request_bytes,
+                request_descriptor,
+                self.hello_version,
                 deadline,
                 cancel,
             ) {
@@ -1526,7 +1569,10 @@ impl HostedTransport for AuthenticatedClient {
             &mut fresh.conn,
             &self.credential,
             &self.service_identity,
-            request,
+            &request,
+            &request_bytes,
+            request_descriptor,
+            self.hello_version,
             deadline,
             cancel,
         ) {
@@ -1563,17 +1609,27 @@ impl ExchangeFailure {
 /// Performs the canonical hello/challenge/authenticated-frame exchange over any
 /// established readable and writable stream, classifying pre-`REQUEST_TAG`
 /// stale-connection EOF/reset errors so pooled clients may safely retry once.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn client_framed_exchange_retryable<S: Read + Write>(
     stream: &mut S,
     credential: &PeerCredential,
     expected_service_identity: &str,
-    request: HostedRequest,
+    request: &HostedRequest,
+    request_bytes: &[u8],
+    request_descriptor: [u8; 48],
+    hello_version: HelloVersion,
     deadline: Deadline,
     cancel: &CancellationToken,
 ) -> Result<HostedResponse, ExchangeFailure> {
-    let descriptor = descriptor(&request).map_err(ExchangeFailure::Fatal)?;
-    let hello =
-        encode_hello(&credential.identity, &request, descriptor).map_err(ExchangeFailure::Fatal)?;
+    let hello = match hello_version {
+        HelloVersion::V2 => {
+            encode_hello_v2(&credential.identity, &request.scope, request_descriptor)
+        }
+        HelloVersion::V1 => {
+            encode_hello_v1_bytes(&credential.identity, request_bytes, request_descriptor)
+        }
+    }
+    .map_err(ExchangeFailure::Fatal)?;
     if let Err(err) = write_frame_classified(stream, &hello, deadline, cancel) {
         return Err(err.into_pre_request_failure());
     }
@@ -1590,18 +1646,20 @@ pub(crate) fn client_framed_exchange_retryable<S: Read + Write>(
         return Err(ExchangeFailure::Fatal(TransportError::StaleChallenge));
     }
     let nonce = random_id().map_err(ExchangeFailure::Fatal)?;
-    let signature = sign_bytes(
-        &credential.secret,
-        &auth_material(&request, token, nonce, session).map_err(ExchangeFailure::Fatal)?,
-    );
-    let frame =
-        encode_auth_frame(&request, token, nonce, &signature).map_err(ExchangeFailure::Fatal)?;
+    let signature = sign_auth_request(&credential.secret, request_bytes, token, nonce, session);
+    let frame = encode_auth_frame_bytes(request_bytes, token, nonce, &signature)
+        .map_err(ExchangeFailure::Fatal)?;
     // Once REQUEST_TAG is written, never retry on a fresh connection.
     write_frame(stream, &frame, deadline, cancel).map_err(ExchangeFailure::Fatal)?;
     let response = read_frame(stream, deadline, cancel).map_err(ExchangeFailure::Fatal)?;
-    let response =
-        decode_auth_response_or_error(&response, &credential.secret, token, session, descriptor)
-            .map_err(ExchangeFailure::Fatal)?;
+    let response = decode_auth_response_or_error(
+        &response,
+        &credential.secret,
+        token,
+        session,
+        request_descriptor,
+    )
+    .map_err(ExchangeFailure::Fatal)?;
     if response.request_id != request.request_id {
         return Err(ExchangeFailure::Fatal(TransportError::MalformedFrame(
             "response.requestID",
@@ -1701,19 +1759,15 @@ fn random_id() -> Result<[u8; 16], TransportError> {
         .map_err(|_| TransportError::Io("secure randomness unavailable".into()))?;
     Ok(id)
 }
+#[cfg(test)]
 pub(crate) fn sign_bytes(secret: &[u8], bytes: &[u8]) -> Vec<u8> {
-    let key = Key::new(HMAC_SHA384, secret);
-    sign(&key, &[SIGNATURE_TAG, bytes].concat())
-        .as_ref()
-        .to_vec()
+    sign_parts(secret, &[bytes]).to_vec()
 }
+#[cfg(test)]
 pub(crate) fn descriptor(request: &HostedRequest) -> Result<[u8; 48], TransportError> {
-    let bytes = request.encode()?;
-    let d = digest(&SHA384, &bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(d.as_ref());
-    Ok(out)
+    Ok(descriptor_from_bytes(&request.encode()?))
 }
+#[cfg(test)]
 pub(crate) fn auth_material(
     request: &HostedRequest,
     token: [u8; 16],
@@ -1726,6 +1780,7 @@ pub(crate) fn auth_material(
     out.extend_from_slice(&session);
     Ok(out)
 }
+#[cfg(test)]
 fn response_material(
     response: &[u8],
     token: [u8; 16],
@@ -1742,25 +1797,13 @@ fn response_material(
     out.extend_from_slice(&request_descriptor);
     Ok(out)
 }
+#[cfg(test)]
 pub(crate) fn encode_hello(
     identity: &str,
     request: &HostedRequest,
     descriptor: [u8; 48],
 ) -> Result<Vec<u8>, TransportError> {
-    let mut out = Vec::new();
-    out.extend_from_slice(HELLO_TAG);
-    put_bytes(&mut out, identity.as_bytes(), "identity")?;
-    out.extend_from_slice(&descriptor);
-    out.extend_from_slice(&request.encode()?);
-    bounded(out)
-}
-fn decode_hello(bytes: &[u8]) -> Result<(String, HostedRequest, [u8; 48]), TransportError> {
-    let mut r = Reader::new(bytes);
-    r.tag(HELLO_TAG)?;
-    let identity = read_ascii(&mut r, "identity", 128)?;
-    let descriptor = r.fixed::<48>("descriptor")?;
-    let request = HostedRequest::decode(r.rest())?;
-    Ok((identity, request, descriptor))
+    encode_hello_v1_bytes(identity, &request.encode()?, descriptor)
 }
 pub(crate) fn encode_challenge(
     service_identity: &str,
@@ -1816,29 +1859,25 @@ pub(crate) fn decode_error_code(code: &[u8]) -> TransportError {
         _ => TransportError::Rejected(String::from_utf8_lossy(code).into_owned()),
     }
 }
+#[cfg(test)]
 pub(crate) fn encode_auth_frame(
     request: &HostedRequest,
     token: [u8; 16],
     nonce: [u8; 16],
     signature: &[u8],
 ) -> Result<Vec<u8>, TransportError> {
-    let mut out = Vec::new();
-    out.extend_from_slice(REQUEST_TAG);
-    out.extend_from_slice(&token);
-    out.extend_from_slice(&nonce);
-    put_bytes(&mut out, signature, "signature")?;
-    put_bytes(&mut out, &request.encode()?, "request")?;
-    bounded(out)
+    encode_auth_frame_bytes(&request.encode()?, token, nonce, signature)
 }
-fn decode_auth_frame(bytes: &[u8]) -> Result<AuthFrame, TransportError> {
+fn decode_auth_frame(bytes: &[u8]) -> Result<AuthFrame<'_>, TransportError> {
     let mut r = Reader::new(bytes);
     r.tag(REQUEST_TAG)?;
     let token = r.fixed::<16>("token")?;
     let nonce = r.fixed::<16>("nonce")?;
-    let signature = r.bytes(64, "signature")?;
-    let request = HostedRequest::decode(r.bytes(MAX_FRAME_BYTES, "request")?.as_slice())?;
+    let signature = r.bytes_slice(64, "signature")?;
+    let request_bytes = r.bytes_slice(MAX_FRAME_BYTES, "request")?;
+    let request = HostedRequest::decode(request_bytes)?;
     r.finish()?;
-    Ok((request, token, nonce, signature))
+    Ok((request, request_bytes, token, nonce, signature))
 }
 fn encode_auth_response(
     response: &[u8],
@@ -1846,7 +1885,16 @@ fn encode_auth_response(
     session: [u8; 16],
     signature: &[u8],
 ) -> Result<Vec<u8>, TransportError> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(
+        RESPONSE_TAG
+            .len()
+            .saturating_add(16)
+            .saturating_add(16)
+            .saturating_add(4)
+            .saturating_add(signature.len())
+            .saturating_add(4)
+            .saturating_add(response.len()),
+    );
     out.extend_from_slice(RESPONSE_TAG);
     out.extend_from_slice(&token);
     out.extend_from_slice(&session);
@@ -1864,28 +1912,25 @@ fn decode_auth_response_or_error(
     if bytes.starts_with(ERROR_TAG) {
         let mut r = Reader::new(bytes);
         r.tag(ERROR_TAG)?;
-        let code = r.bytes(64, "error")?;
+        let code = r.bytes_slice(64, "error")?;
         r.finish()?;
-        return Err(decode_error_code(&code));
+        return Err(decode_error_code(code));
     }
     let mut r = Reader::new(bytes);
     r.tag(RESPONSE_TAG)?;
     let token = r.fixed::<16>("response.token")?;
     let session = r.fixed::<16>("response.session")?;
-    let signature = r.bytes(64, "response.signature")?;
-    let response_bytes = r.bytes(MAX_FRAME_BYTES, "response")?;
+    let signature = r.bytes_slice(64, "response.signature")?;
+    let response_bytes = r.bytes_slice(MAX_FRAME_BYTES, "response")?;
     r.finish()?;
     if token != expected_token || session != expected_session {
         return Err(TransportError::AuthenticationFailed);
     }
-    let expected = sign_bytes(
-        secret,
-        &response_material(&response_bytes, token, session, request_descriptor)?,
-    );
-    if !constant_time_eq(&signature, &expected) {
+    let expected = sign_auth_response(secret, response_bytes, token, session, request_descriptor)?;
+    if !constant_time_eq(signature, &expected) {
         return Err(TransportError::AuthenticationFailed);
     }
-    HostedResponse::decode(&response_bytes)
+    HostedResponse::decode(response_bytes)
 }
 struct ClassifiedIoError {
     error: TransportError,
@@ -2200,7 +2245,7 @@ impl<'a> Reader<'a> {
         out.copy_from_slice(bytes);
         Ok(out)
     }
-    fn bytes(&mut self, max: usize, field: &'static str) -> Result<Vec<u8>, TransportError> {
+    fn bytes_slice(&mut self, max: usize, field: &'static str) -> Result<&'a [u8], TransportError> {
         let len_bytes = self.fixed::<4>(field)?;
         let len = usize::try_from(u32::from_be_bytes(len_bytes))
             .map_err(|_| TransportError::MalformedFrame(field))?;
@@ -2215,13 +2260,15 @@ impl<'a> Reader<'a> {
             .pos
             .checked_add(len)
             .ok_or(TransportError::MalformedFrame(field))?;
-        let out = self
+        let slice = self
             .bytes
             .get(self.pos..end)
-            .ok_or(TransportError::MalformedFrame(field))?
-            .to_vec();
+            .ok_or(TransportError::MalformedFrame(field))?;
         self.pos = end;
-        Ok(out)
+        Ok(slice)
+    }
+    fn bytes(&mut self, max: usize, field: &'static str) -> Result<Vec<u8>, TransportError> {
+        self.bytes_slice(max, field).map(|slice| slice.to_vec())
     }
     fn u64(&mut self, field: &'static str) -> Result<u64, TransportError> {
         Ok(u64::from_be_bytes(self.fixed::<8>(field)?))
@@ -3392,7 +3439,7 @@ mod tests {
             let dl = Deadline::after(Duration::from_secs(3));
             // Request 1: succeed cleanly so client pools the stream.
             let hello1 = read_frame(&mut stream, dl, &cancel).unwrap();
-            let (_, req1, desc1) = decode_hello(&hello1).unwrap();
+            let (_, _scope1, desc1) = decode_hello(&hello1).unwrap();
             let token1 = [1u8; 16];
             let session1 = [2u8; 16];
             write_frame(
@@ -3402,7 +3449,8 @@ mod tests {
                 &cancel,
             )
             .unwrap();
-            let _auth1 = read_frame(&mut stream, dl, &cancel).unwrap();
+            let auth1 = read_frame(&mut stream, dl, &cancel).unwrap();
+            let (req1, _, _, _, _) = decode_auth_frame(&auth1).unwrap();
             let resp1 = HostedResponse::accepted(req1.request_id, b"ok".to_vec())
                 .unwrap()
                 .encode()

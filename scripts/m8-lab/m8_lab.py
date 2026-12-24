@@ -43,15 +43,15 @@ CORE_SERVICES: tuple[tuple[str, str, str, int, str], ...] = (
     # (profile_key, logical_id, scheme, default_port, binary_name)
     ("hostedService", "SVC-HOSTED-01", "https", 18443, "pqvcs_m8_production_service"),
     ("postgres", "STORE-PG-01", "postgresql", 15432, "postgres"),
-    ("backupCustody", "BACKUP-CUSTODY-01", "https", 18444, "backup_custody"),
-    ("telemetry", "TELEMETRY-01", "https", 18445, "telemetry_server"),
+    ("backupCustody", "BACKUP-CUSTODY-01", "https", 18444, "pqvcs-hosted-service"),
+    ("telemetry", "TELEMETRY-01", "https", 18445, "pqvcs-hosted-service"),
 )
 
 WITNESS_SERVICES: tuple[tuple[str, str, int, str], ...] = (
-    ("WITNESS-OP-01", "https", 18451, "witness_operator"),
-    ("WITNESS-OP-02", "https", 18452, "witness_operator"),
-    ("WITNESS-OP-03", "https", 18453, "witness_operator"),
-    ("WITNESS-OP-04", "https", 18454, "witness_operator"),
+    ("WITNESS-OP-01", "https", 18451, "pqvcs-hosted-service"),
+    ("WITNESS-OP-02", "https", 18452, "pqvcs-hosted-service"),
+    ("WITNESS-OP-03", "https", 18453, "pqvcs-hosted-service"),
+    ("WITNESS-OP-04", "https", 18454, "pqvcs-hosted-service"),
 )
 
 ALL_LOGICAL_IDS: tuple[str, ...] = tuple(
@@ -406,11 +406,12 @@ def init_lab(
         "path": adapter_pin["path"],
         "sha384": adapter_pin["sha384"],
     }
+    daemon_pin = _pin_for_binary(repo_root, "pqvcs-hosted-service")
     binary_pins = {
         "hosted-service": _pin_for_binary(repo_root, "pqvcs_m8_production_service"),
-        "backup-custody": _pin_for_binary(repo_root, "backup_custody"),
-        "telemetry-server": _pin_for_binary(repo_root, "telemetry_server"),
-        "witness-operator": _pin_for_binary(repo_root, "witness_operator"),
+        "backup-custody": dict(daemon_pin),
+        "telemetry-server": dict(daemon_pin),
+        "witness-operator": dict(daemon_pin),
     }
 
     resolutions = {
@@ -819,7 +820,7 @@ def start_lab(
     validate_profile(profile)
 
     # Check required binaries up front (fail closed before starting anything).
-    required_binaries = ("backup_custody", "telemetry_server", "witness_operator")
+    required_binaries = ("pqvcs-hosted-service",)
     resolved_bins: dict[str, Path] = {
         name: _resolve_binary(bin_dir.resolve(), name) for name in required_binaries
     }
@@ -891,7 +892,7 @@ def start_lab(
             (pids_dir / "docker-pg.name").write_text(pg_cfg["containerName"] + "\n", encoding="utf-8")
             started.append({"logicalId": "STORE-PG-01", "container": pg_cfg["containerName"]})
 
-        # Launch backup_custody, telemetry_server, and 4 witness_operator instances.
+        # Launch backup-custody, telemetry-server, and 4 witness-operator daemon instances.
         receipt_secret_file = secrets_dir / "backup-receipt.secret"
         if not receipt_secret_file.is_file():
             receipt_secret_file.write_text(secrets.token_urlsafe(32) + "\n", encoding="utf-8")
@@ -900,14 +901,14 @@ def start_lab(
         launch_specs: list[tuple[str, str, str, str, dict[str, str] | None]] = [
             (
                 "BACKUP-CUSTODY-01",
-                "backup_custody",
+                "backup-custody",
                 "backup-custody",
                 profile["services"]["backupCustody"]["endpoint"],
                 {"backup.receipt_secret_file": str(receipt_secret_file)},
             ),
             (
                 "TELEMETRY-01",
-                "telemetry_server",
+                "telemetry-server",
                 "telemetry",
                 profile["services"]["telemetry"]["endpoint"],
                 None,
@@ -915,10 +916,11 @@ def start_lab(
         ]
         for witness in profile["services"]["witnessOperators"]:
             launch_specs.append(
-                (witness["logicalId"], "witness_operator", "witness", witness["endpoint"], None)
+                (witness["logicalId"], "witness-operator", "witness", witness["endpoint"], None)
             )
 
-        for logical_id, bin_name, daemon_kind, endpoint, extra in launch_specs:
+        daemon_bin = str(resolved_bins["pqvcs-hosted-service"])
+        for logical_id, daemon_subcommand, daemon_kind, endpoint, extra in launch_specs:
             parsed = urlparse(endpoint)
             host = (parsed.hostname or "127.0.0.1").strip("[]")
             port = parsed.port
@@ -941,7 +943,7 @@ def start_lab(
             log_path = logs_dir / f"{slug}.log"
             with log_path.open("ab") as log_handle:
                 proc = subprocess.Popen(
-                    [str(resolved_bins[bin_name]), "--config", str(cfg_path)],
+                    [daemon_bin, "daemon", daemon_subcommand, "--config", str(cfg_path)],
                     stdout=log_handle,
                     stderr=subprocess.STDOUT,
                 )

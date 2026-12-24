@@ -5,16 +5,19 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
+use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 
+use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::Problem;
 use crate::wc::state::{WcRecord, WcState, WcStateDelta};
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
 
 use super::os_bytes;
 
@@ -264,4 +267,72 @@ pub(super) fn finalize_state_delta(
         None
     };
     (save_state, state_delta)
+}
+
+#[cfg(any(test, debug_assertions))]
+std::thread_local! {
+    static FILE_OPEN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, debug_assertions))]
+pub(super) fn note_file_open() {
+    FILE_OPEN_COUNT.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// Resets the test-only regular-file open counter to zero on the current thread.
+#[cfg(any(test, debug_assertions))]
+pub fn reset_file_open_count() {
+    FILE_OPEN_COUNT.with(|c| c.set(0));
+}
+
+/// Loads colocated Git exclude files into `rules`. Returns `Ok(())` when all
+/// present exclude files were read, or `Err((path, message))` on the first
+/// unreadable/invalid exclude file.
+pub(super) fn load_git_excludes(
+    root: &Path,
+    ord_dir: &Path,
+    pre_resolved: Option<&[(ExcludeSource, PathBuf)]>,
+    rules: &mut IgnoreRules,
+) -> Result<(), (PathBuf, String)> {
+    let fallback;
+    let files: &[(ExcludeSource, PathBuf)] = match pre_resolved {
+        Some(files) => files,
+        None => match git_excludes(root, ord_dir) {
+            Some(files) => {
+                fallback = files;
+                &fallback
+            }
+            None => return Ok(()),
+        },
+    };
+    for (source, path) in files {
+        let read = match source {
+            ExcludeSource::InfoExclude => read_bounded(path, MAX_EXCLUDE_FILE_BYTES),
+            ExcludeSource::ExcludesFile => {
+                read_bounded_following_symlinks(path, MAX_EXCLUDE_FILE_BYTES)
+            }
+        };
+        match read {
+            Ok(BoundedFile::Bytes(contents)) => rules.add_exclude_file(*source, &contents),
+            Ok(BoundedFile::NotFound) => {}
+            Ok(BoundedFile::NotRegular) => {
+                return Err((path.clone(), "expected a regular file".to_string()));
+            }
+            Ok(BoundedFile::TooLarge) => {
+                return Err((
+                    path.clone(),
+                    format!("exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"),
+                ));
+            }
+            Err(e) => return Err((path.clone(), e.to_string())),
+        }
+    }
+    Ok(())
+}
+
+/// Returns the number of regular files opened by working-copy scans on the
+/// current thread.
+#[cfg(any(test, debug_assertions))]
+pub fn file_open_count() -> usize {
+    FILE_OPEN_COUNT.with(std::cell::Cell::get)
 }

@@ -219,18 +219,16 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     let text = format_marker(marker);
     let dir = repo.dir();
     let target = marker_path(repo);
-    let temp = dir.join(format!(
-        "{MARKER}.tmp-{}-{}",
-        std::process::id(),
-        random_hex()?
-    ));
-    let written = File::create_new(&temp)
-        .and_then(|mut f| {
-            f.write_all(text.as_bytes())?;
-            f.sync_all()
-        })
-        .and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
-    if let Err(e) = written {
+    let (temp, mut f) = pqvcs_cli_core::temp_name::create_prefixed_temp_file(
+        dir,
+        pqvcs_cli_core::temp_name::CHECKOUT_PENDING_TEMP_PREFIX,
+    )
+    .map_err(|(path, e)| CliError::io(path, e))?;
+    let written = f.write_all(text.as_bytes()).and_then(|()| f.sync_all());
+    drop(f);
+    let renamed =
+        written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
+    if let Err(e) = renamed {
         // Best effort: the temporary file is ours and useless now.
         let _ = fs::remove_file(&temp);
         return Err(CliError::io(target.as_path(), e));

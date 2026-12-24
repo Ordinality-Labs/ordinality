@@ -8,24 +8,31 @@
 //! tests are synthetic contract tests; they are not live PostgreSQL or W3
 //! qualification evidence.
 
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "postgres")]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 
-use pqvcs_server_error::{BackendError, BackendErrorKind, StorageFailure};
+#[cfg(any(feature = "postgres", test))]
+use pqvcs_server_error::BackendError;
+use pqvcs_server_error::{BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
 
+#[cfg(feature = "postgres")]
 use crate::pool::DurableTx;
-use crate::{
-    check_file, check_id, check_outbox, check_record, decode_u64, fresh_fence, sha384,
-    PgHostedStore, CORRUPT, MAX_ID_BYTES, MAX_RECORD_BYTES,
-};
+#[cfg(any(feature = "postgres", test))]
+use crate::{check_file, check_id, check_outbox, check_record, sha384, CORRUPT};
+#[cfg(feature = "postgres")]
+use crate::{decode_u64, fresh_fence, PgHostedStore};
+use crate::{MAX_ID_BYTES, MAX_RECORD_BYTES};
 
 /// Maximum immutable objects attached to one fenced operation.
 pub const MAX_TRANSACTION_OBJECTS: usize = 64;
 /// Maximum quota resources charged by one fenced operation.
 pub const MAX_QUOTA_CHARGES: usize = 64;
 
+#[cfg(any(feature = "postgres", test))]
 pub(crate) const TRANSACTION_SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.tx_intents (
  scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48),
@@ -613,11 +620,13 @@ fn validate_commit(commit: &CommitInput) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[cfg(any(feature = "postgres", test))]
 fn put_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
     out.extend_from_slice(bytes);
 }
 
+#[cfg(any(feature = "postgres", test))]
 fn digest_sequence(tag: &[u8], rows: &[Vec<u8>]) -> [u8; 48] {
     let mut preimage = tag.to_vec();
     preimage.extend_from_slice(&(rows.len() as u64).to_be_bytes());
@@ -627,12 +636,14 @@ fn digest_sequence(tag: &[u8], rows: &[Vec<u8>]) -> [u8; 48] {
     sha384(&preimage)
 }
 
+#[cfg(feature = "postgres")]
 #[derive(Debug, Clone)]
 struct InsertedRecordIds {
     audit_id: i64,
     outbox_ids: Vec<i64>,
 }
 
+#[cfg(any(feature = "postgres", test))]
 #[derive(Debug, Clone)]
 struct QuotaApplication {
     resource: Vec<u8>,
@@ -642,6 +653,7 @@ struct QuotaApplication {
     after: u64,
 }
 
+#[cfg(any(feature = "postgres", test))]
 fn quota_digest(applications: &[QuotaApplication]) -> [u8; 48] {
     let mut preimage = b"pqvcs/hosted-store/tx-quota/v1\0".to_vec();
     preimage.extend_from_slice(&(applications.len() as u64).to_be_bytes());
@@ -655,6 +667,7 @@ fn quota_digest(applications: &[QuotaApplication]) -> [u8; 48] {
     sha384(&preimage)
 }
 
+#[cfg(any(feature = "postgres", test))]
 fn objects_digest(objects: &[ImmutableObject]) -> [u8; 48] {
     let mut ordered = objects.iter().collect::<Vec<_>>();
     ordered.sort_by_key(|object| object.path.as_bytes());
@@ -667,6 +680,7 @@ fn objects_digest(objects: &[ImmutableObject]) -> [u8; 48] {
     sha384(&preimage)
 }
 
+#[cfg(any(feature = "postgres", test))]
 fn receipt_for(
     intent: &OperationIntent,
     objects: &[ImmutableObject],
@@ -719,6 +733,7 @@ fn receipt_for(
     }
 }
 
+#[cfg(any(feature = "postgres", test))]
 fn storage_quota_exceeded() -> StorageFailure {
     StorageFailure::Backend(BackendError::with_detail(
         BackendErrorKind::CapacityExceeded,
@@ -726,24 +741,29 @@ fn storage_quota_exceeded() -> StorageFailure {
     ))
 }
 
+#[cfg(feature = "postgres")]
 fn i64_exact(value: u64) -> Result<i64, StorageFailure> {
     i64::try_from(value).map_err(|_| StorageFailure::BoundsExceeded)
 }
 
+#[cfg(feature = "postgres")]
 fn u64_exact(value: i64) -> Result<u64, StorageFailure> {
     u64::try_from(value).map_err(|_| CORRUPT)
 }
 
+#[cfg(feature = "postgres")]
 fn array48(bytes: &[u8]) -> Result<[u8; 48], StorageFailure> {
     bytes.try_into().map_err(|_| CORRUPT)
 }
 
+#[cfg(feature = "postgres")]
 fn lock_scope(tx: &mut DurableTx<'_>, scope: &[u8; 48]) -> Result<(), StorageFailure> {
     let lock = i64::from_be_bytes(scope[..8].try_into().map_err(|_| CORRUPT)?);
     tx.execute("SELECT pg_advisory_xact_lock($1)", &[&lock])?;
     Ok(())
 }
 
+#[cfg(any(feature = "postgres", test))]
 fn validate_intent_store(intent: &OperationIntent) -> Result<(), StorageFailure> {
     check_id(&intent.operation)?;
     check_id(&intent.request_id)?;
@@ -751,6 +771,7 @@ fn validate_intent_store(intent: &OperationIntent) -> Result<(), StorageFailure>
     check_record(&intent.subject)
 }
 
+#[cfg(any(feature = "postgres", test))]
 fn validate_commit_store(commit: &CommitInput) -> Result<(), StorageFailure> {
     check_record(&commit.state)?;
     check_record(&commit.result)?;
@@ -785,6 +806,7 @@ fn validate_commit_store(commit: &CommitInput) -> Result<(), StorageFailure> {
     Ok(())
 }
 
+#[cfg(any(feature = "postgres", test))]
 fn validate_objects_store(
     objects: &[ImmutableObject],
     max_object_bytes: usize,
@@ -805,6 +827,7 @@ fn validate_objects_store(
     Ok(())
 }
 
+#[cfg(feature = "postgres")]
 fn check_state_coordinates_tx(
     tx: &mut DurableTx<'_>,
     scope: &[u8; 48],
@@ -848,6 +871,7 @@ fn check_state_coordinates_tx(
     Ok(true)
 }
 
+#[cfg(feature = "postgres")]
 fn check_quota_available_tx(
     tx: &mut DurableTx<'_>,
     scope: &[u8; 48],
@@ -893,6 +917,7 @@ fn check_quota_available_tx(
     Ok(applications)
 }
 
+#[cfg(feature = "postgres")]
 impl PgHostedStore {
     fn committed_row_to_receipt(
         row: &postgres::Row,
@@ -1257,6 +1282,7 @@ impl PgHostedStore {
     }
 }
 
+#[cfg(feature = "postgres")]
 impl FencedTransactionStore for PgHostedStore {
     fn resolve_operation(
         &mut self,

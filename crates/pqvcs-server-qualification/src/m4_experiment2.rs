@@ -466,24 +466,24 @@ fn normalized_components(path: &[u8], case_insensitive: bool) -> Vec<Vec<u8>> {
 /// Classifies a repo-relative path under platform-specific separator/case rules.
 pub fn classify_repository_path(platform: ExperimentPlatform, path: &[u8]) -> RepositoryArea {
     let components = normalized_components(path, platform.case_insensitive_paths());
-    let mut in_sor = false;
-    let mut sor_child: Option<Vec<u8>> = None;
+    let mut in_ord = false;
+    let mut ord_child: Option<Vec<u8>> = None;
     let mut in_git = false;
     for component in components {
-        if in_sor {
-            if sor_child.is_none() {
-                sor_child = Some(component);
+        if in_ord {
+            if ord_child.is_none() {
+                ord_child = Some(component);
             }
             continue;
         }
         if component == b".ord" {
-            in_sor = true;
+            in_ord = true;
         } else if component == b".git" {
             in_git = true;
         }
     }
-    if in_sor {
-        if let Some(child) = sor_child.as_deref() {
+    if in_ord {
+        if let Some(child) = ord_child.as_deref() {
             if child == b"oplog" {
                 return RepositoryArea::OrdOperationLog;
             }
@@ -1312,7 +1312,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_sor_case_and_separator_are_private_but_linux_is_exact() {
+    fn windows_ord_case_and_separator_are_private_but_linux_is_exact() {
         assert_eq!(
             classify_repository_path(ExperimentPlatform::Windows, br"dir\.ORD\oplog"),
             RepositoryArea::OrdOperationLog

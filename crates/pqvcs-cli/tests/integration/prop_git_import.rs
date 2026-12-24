@@ -709,10 +709,10 @@ fn decoded_op(stored: &pqvcs_kernel::record::StoredRecord) -> LocalOperationReco
 fn syncs(repo: &Repo, idx: &OpIndex) -> Vec<(usize, u64, GitSyncRecord)> {
     idx.ops()
         .iter()
-        .zip(idx.records())
+        .zip(idx.read_all_records().unwrap())
         .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
         .map(|(op, stored)| {
-            let raw = decoded_op(stored);
+            let raw = decoded_op(&stored);
             (op.position, op.op_type, load(repo, &raw.outputs[1]))
         })
         .collect()
@@ -769,7 +769,8 @@ struct ImportEvidence {
 
 fn import_evidence(ord: &OrdHarness, from: usize) -> ImportEvidence {
     with_index(ord, |repo, idx| {
-        let new: Vec<_> = idx.ops().iter().zip(idx.records()).skip(from).collect();
+        let records = idx.read_all_records().unwrap();
+        let new: Vec<_> = idx.ops().iter().zip(&records).skip(from).collect();
         let op_types = new.iter().map(|(op, _)| op.op_type).collect::<Vec<_>>();
         assert!(
             op_types.iter().all(|kind| matches!(

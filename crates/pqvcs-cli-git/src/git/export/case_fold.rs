@@ -1,8 +1,12 @@
 use super::*;
 
-fn folded_df_collides(a: &[u8], b: &[u8]) -> bool {
+fn df_collides(a: &[u8], b: &[u8]) -> bool {
     (a.starts_with(b) && a.get(b.len()) == Some(&b'/'))
         || (b.starts_with(a) && b.get(a.len()) == Some(&b'/'))
+}
+
+fn case_only_df_collides(a: &[u8], a_folded: &[u8], b: &[u8], b_folded: &[u8]) -> bool {
+    df_collides(a_folded, b_folded) && !df_collides(a, b)
 }
 
 pub(super) fn filter_case_colliding_refs(
@@ -51,7 +55,9 @@ pub(super) fn filter_case_colliding_refs(
         }
         if !is_surviving_observed(&winner)
             && let Some((existing, _)) = surviving_observed.iter().find(|(obs, obs_folded)| {
-                *obs != winner && (*obs_folded == folded || folded_df_collides(&folded, obs_folded))
+                *obs != winner
+                    && (*obs_folded == folded
+                        || case_only_df_collides(&winner, &folded, obs, obs_folded))
             })
         {
             skipped.push((
@@ -75,10 +81,9 @@ pub(super) fn filter_case_colliding_refs(
     });
     let mut accepted: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     for (name, folded) in survivors {
-        if let Some((winner, _)) = accepted
-            .iter()
-            .find(|(_, acc_folded)| folded_df_collides(&folded, acc_folded))
-        {
+        if let Some((winner, _)) = accepted.iter().find(|(acc_name, acc_folded)| {
+            case_only_df_collides(&name, &folded, acc_name, acc_folded)
+        }) {
             skipped.push((
                 name.clone(),
                 format!(
