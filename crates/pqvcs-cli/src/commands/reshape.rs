@@ -110,7 +110,7 @@ where
         ));
     }
 
-    write_stdout(&out)
+    crate::term::print_human(&out, ctx.presentation())
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),

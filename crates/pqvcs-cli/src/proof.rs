@@ -1663,69 +1663,11 @@ pub fn capture_scan_with_store(
     )
 }
 
-/// Captures a typed proof snapshot for an explicit proposed `(new_view, new_revision_id)`
-/// staged in `store`, comparing the parent of the current working copy against
-/// `new_revision_id`.
-pub fn capture_change_with_store(
-    repo: &Repo,
-    idx: &OpIndex,
-    new_view: &View,
-    new_revision_id: &ObjectId,
-    input: CaptureInput<'_>,
-    store: &dyn ObjectStore,
-) -> Result<ProofSnapshot, ProofSnapshotError> {
-    let (agent_run_id, delegation_id) = match input.signer {
-        Signer::Device(_) => (None, None),
-        Signer::Agent {
-            run, delegation_id, ..
-        } => (Some(*run), Some(array48(delegation_id)?)),
-    };
-    capture_change_with_store_actor(
-        repo,
-        idx,
-        new_view,
-        new_revision_id,
-        input.authority,
-        input.intent,
-        agent_run_id,
-        delegation_id,
-        store,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 fn capture_scan_with_store_actor(
     repo: &Repo,
     idx: &OpIndex,
     scan: &RevisionScan,
-    authority: AuthorityScope,
-    intent_bytes: &[u8],
-    agent_run_id: Option<[u8; 16]>,
-    delegation_id: Option<[u8; DIGEST_LEN]>,
-    store: &dyn ObjectStore,
-) -> Result<ProofSnapshot, ProofSnapshotError> {
-    let Some((new_view, new_revision_id)) = &scan.changed else {
-        return Err(ProofSnapshotError::UnchangedScan);
-    };
-    capture_change_with_store_actor(
-        repo,
-        idx,
-        new_view,
-        new_revision_id,
-        authority,
-        intent_bytes,
-        agent_run_id,
-        delegation_id,
-        store,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn capture_change_with_store_actor(
-    repo: &Repo,
-    idx: &OpIndex,
-    new_view: &View,
-    new_revision_id: &ObjectId,
     authority: AuthorityScope,
     intent_bytes: &[u8],
     agent_run_id: Option<[u8; 16]>,
@@ -1749,6 +1691,9 @@ fn capture_change_with_store_actor(
     let previous_log_position =
         u64::try_from(last.position).map_err(|_| ProofSnapshotError::InconsistentScan)?;
 
+    let Some((new_view, new_revision_id)) = &scan.changed else {
+        return Err(ProofSnapshotError::UnchangedScan);
+    };
     let new_change = decode_change(store, new_revision_id)?;
     let new_view_bytes = new_view.encode()?;
     let new_view_id = ObjectId::of_encoded(repo.config().hash, &new_view_bytes);
