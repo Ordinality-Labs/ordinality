@@ -14,7 +14,9 @@ use pqvcs_kernel::KernelError;
 
 use crate::wc::file_kind;
 use crate::wc::portable::is_hfs_repository_alias;
-use crate::wc::state::{mtime_ns, Entry, PathState, WcFingerprint, WcRecord};
+use crate::wc::state::{
+    fingerprint_of_metadata, mtime_ns, Entry, PathState, WcFingerprint, WcRecord,
+};
 use crate::wc::tree::join;
 
 use super::batch::{file_fingerprint, FileOutcome, Read};
@@ -255,10 +257,11 @@ impl<'a> Scan<'a> {
         old_rec: Option<&WcRecord>,
     ) -> Result<(), CliError> {
         let mtime = mtime_ns(meta);
+        let fp = fingerprint_of_metadata(meta);
         if let Some(rec) = old_rec {
             if let PathState::Normal(entry) = &rec.state {
                 if entry.kind == EntryKind::Symlink
-                    && self.old_state.is_fresh(rec, meta.len(), mtime)
+                    && self.old_state.is_fresh(rec, meta.len(), mtime, fp)
                 {
                     let entry = entry.clone();
                     self.record(
@@ -367,7 +370,8 @@ impl<'a> Scan<'a> {
         }
         // Fast path: unchanged file matching its WC_State record (Requirement 8.7).
         if let Some((rec, id)) = known {
-            if self.old_state.is_fresh(rec, meta.len(), mtime) {
+            let current_fp = fingerprint_of_metadata(meta);
+            if self.old_state.is_fresh(rec, meta.len(), mtime, current_fp) {
                 let fp = file_fingerprint(abs, meta, meta.len(), mtime);
                 self.apply_file_outcome(
                     FileOutcome {
@@ -384,6 +388,8 @@ impl<'a> Scan<'a> {
                 return Ok(());
             }
         }
+        #[cfg(any(test, debug_assertions))]
+        super::helpers::note_file_open();
         let mut file = match open_read_only(abs) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {

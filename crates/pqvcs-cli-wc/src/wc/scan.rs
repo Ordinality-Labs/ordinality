@@ -17,11 +17,10 @@ use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, EntryKind, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
+use crate::wc::ignore::{ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
 #[cfg(all(test, unix))]
 use crate::wc::state::mtime_ns;
@@ -31,11 +30,15 @@ use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
+use pqvcs_cli_core::wc::GitWcRules;
 
 mod helpers;
+mod verify;
 use helpers::list_dir;
+#[cfg(any(test, debug_assertions))]
+pub use helpers::{file_open_count, reset_file_open_count};
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
+pub use verify::verify_wc_matches_state;
 
 /// Reads the working copy and records a snapshot Operation if it changed
 /// (design.md, "CLI: snapshot"). Returns the Op_ID, or `None` when nothing
@@ -476,14 +479,18 @@ impl<'a> Scan<'a> {
                 if *old_rec == new_rec {
                     self.upserts.remove(path);
                     if !self.gains_freshness
-                        && !self
-                            .old_state
-                            .is_fresh(old_rec, old_rec.size, old_rec.mtime_ns)
+                        && !self.old_state.is_fresh(
+                            old_rec,
+                            old_rec.size,
+                            old_rec.mtime_ns,
+                            old_rec.fingerprint,
+                        )
                         && WcState::is_fresh_at(
                             self.started,
                             old_rec,
                             old_rec.size,
                             old_rec.mtime_ns,
+                            old_rec.fingerprint,
                         )
                     {
                         self.gains_freshness = true;
@@ -553,54 +560,17 @@ impl<'a> Scan<'a> {
         ord_dir: &Path,
         pre_resolved: Option<&[(ExcludeSource, PathBuf)]>,
     ) -> bool {
-        let fallback;
-        let files: &[(ExcludeSource, PathBuf)] = match pre_resolved {
-            Some(files) => files,
-            None => match git_excludes(root, ord_dir) {
-                Some(files) => {
-                    fallback = files;
-                    &fallback
-                }
-                None => return true,
-            },
-        };
-        for (source, path) in files {
-            let read = match source {
-                ExcludeSource::InfoExclude => read_bounded(path, MAX_EXCLUDE_FILE_BYTES),
-                ExcludeSource::ExcludesFile => {
-                    read_bounded_following_symlinks(path, MAX_EXCLUDE_FILE_BYTES)
-                }
-            };
-            match read {
-                Ok(BoundedFile::Bytes(contents)) => self.rules.add_exclude_file(*source, &contents),
-                Ok(BoundedFile::NotFound) => {}
-                Ok(BoundedFile::NotRegular) => {
-                    self.kept.push(Vec::new());
-                    self.warn(Warning::Unreadable {
-                        path: shown_path(root, path, self.folding.case),
-                        error: "expected a regular file".to_string(),
-                    });
-                    return false;
-                }
-                Ok(BoundedFile::TooLarge) => {
-                    self.kept.push(Vec::new());
-                    self.warn(Warning::Unreadable {
-                        path: shown_path(root, path, self.folding.case),
-                        error: format!("exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"),
-                    });
-                    return false;
-                }
-                Err(e) => {
-                    self.kept.push(Vec::new());
-                    self.warn(Warning::Unreadable {
-                        path: shown_path(root, path, self.folding.case),
-                        error: e.to_string(),
-                    });
-                    return false;
-                }
+        match helpers::load_git_excludes(root, ord_dir, pre_resolved, &mut self.rules) {
+            Ok(()) => true,
+            Err((path, error)) => {
+                self.kept.push(Vec::new());
+                self.warn(Warning::Unreadable {
+                    path: shown_path(root, &path, self.folding.case),
+                    error,
+                });
+                false
             }
         }
-        true
     }
 
     /// Whether scanning or another keep rule already put a structurally
