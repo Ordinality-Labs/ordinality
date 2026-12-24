@@ -5,13 +5,13 @@ use std::fmt;
 
 use aws_lc_rs::digest;
 
-use crate::capsule::{
+use pqvcs_wire::capsule::{
     decode_manifest, Manifest, SubjectKind, KIND_PROVENANCE_RECEIPT, MAX_CAPSULE_BYTES,
     SECTION_COUNT, TAG,
 };
-use crate::config::Profile;
-use crate::error::StorageFailure;
-use crate::wire::{WireError, WireErrorKind};
+use pqvcs_wire::config::Profile;
+use pqvcs_wire::error::StorageFailure;
+use pqvcs_wire::wire::{WireError, WireErrorKind};
 
 const STRICT_HEAD_SECTION: u64 = 11;
 
@@ -752,7 +752,7 @@ pub fn read_offline_capsule<R: OfflineBundleBytes + ?Sized>(
         let item_count =
             usize::try_from(item_count_u32).map_err(|_| StorageFailure::BoundsExceeded)?;
         let minimum_item_bytes = u64::from(item_count_u32) * 4;
-        if item_count > crate::wire::MAX_LIST_ITEMS
+        if item_count > pqvcs_wire::wire::MAX_LIST_ITEMS
             || minimum_item_bytes > body_len.saturating_sub(4)
         {
             return Err(OfflineBundleError::wire(
@@ -927,10 +927,10 @@ pub fn validate_export_input(
                 "sections must be ascending types 1 through 12",
             ));
         }
-        if section.items.len() > crate::wire::MAX_LIST_ITEMS {
+        if section.items.len() > pqvcs_wire::wire::MAX_LIST_ITEMS {
             return Err(OfflineBundleError::ResourceLimit {
                 resource: "section items",
-                limit: u64::try_from(crate::wire::MAX_LIST_ITEMS)
+                limit: u64::try_from(pqvcs_wire::wire::MAX_LIST_ITEMS)
                     .map_err(|_| StorageFailure::BoundsExceeded)?,
                 actual: u64::try_from(section.items.len())
                     .map_err(|_| StorageFailure::BoundsExceeded)?,
