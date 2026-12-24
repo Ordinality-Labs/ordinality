@@ -198,13 +198,17 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 "Activating Preview Import button must not trigger row selection focus capture"
             )
 
-            # Activating Inspect Diff via Space focuses #bridge-diff-body (not <tr>)
+            # Activating Inspect Diff via Space preserves focus on the button (not <tr>)
             inspect_btn = page.locator(
                 '#bridge-revisions-tbody button[data-row-action="inspect-diff"][data-change-id="ord-change-7c1b"]'
             )
             inspect_btn.focus()
             page.keyboard.press("Space")
-            assert page.evaluate("document.activeElement && document.activeElement.id") == "bridge-diff-body"
+            assert page.evaluate("document.activeElement.tagName") == "BUTTON", (
+                "Activating Inspect Diff button must not hijack focus back to <tr>"
+            )
+            assert page.evaluate("document.activeElement.getAttribute('data-row-action')") == "inspect-diff"
+            assert page.evaluate("document.activeElement.getAttribute('data-change-id')") == "ord-change-7c1b"
 
             # ------------------------------------------------------------------
             # 3. CLI Log Entries (#cli-log-entries) keyboard scroll region

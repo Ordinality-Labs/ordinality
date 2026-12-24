@@ -23,14 +23,23 @@ import json
 import re
 import sys
 from dataclasses import dataclass
-from html.parser import HTMLParser
 from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
+if str(PROTOTYPE_DIR) not in sys.path:
+    sys.path.insert(0, str(PROTOTYPE_DIR))
+
+from prototype_audit_a11y import (
+    StructuralA11yParser,
+    audit_core_suite_structure,
+    audit_html_icon_and_wordmark_a11y,
+    audit_prototype_html_a11y,
+)
 ASSET_FILES = (
     "index.html",
     "styles.css",
     "tokens.css",
+    "workbench-layout.css",
     "walkthrough-chrome.css",
     "fixtures.js",
     "app.js",
@@ -38,7 +47,13 @@ ASSET_FILES = (
     "README.md",
 )
 HOME_WORKBENCH_FILES = ("Home.html", "home-fixtures.js", "home-workbench.js")
-LIVE_ANNOUNCER_PAGES = ("Home.html", "HowItWorks.html", "TryIt.html", "index.html")
+LIVE_ANNOUNCER_PAGES = (
+    "Home.html",
+    "HowItWorks.html",
+    "TryIt.html",
+    "index.html",
+    "action-log-workbench/index.html",
+)
 WALKTHROUGH_PAGES = (
     "Home.html",
     "HowItWorks.html",
@@ -534,152 +549,6 @@ def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, ob
     }
 
 
-_VOID_HTML_TAGS = frozenset(
-    {
-        "area",
-        "base",
-        "br",
-        "col",
-        "embed",
-        "hr",
-        "img",
-        "input",
-        "link",
-        "meta",
-        "param",
-        "source",
-        "track",
-        "wbr",
-    }
-)
-
-
-class _IconAndWordmarkA11yParser(HTMLParser):
-    """Detect unhidden Material Symbols ligatures and truncated 'rdinality' wordmarks."""
-
-    def __init__(self, rel_name: str) -> None:
-        super().__init__(convert_charrefs=True)
-        self.rel_name = rel_name
-        self.errors: list[str] = []
-        self._stack: list[dict[str, object]] = []
-
-    def _check_icon_tag(self, attr_map: dict[str, str], line_no: int) -> None:
-        classes = set(attr_map.get("class", "").split())
-        if "material-symbols-outlined" not in classes:
-            return
-        aria_hidden = attr_map.get("aria-hidden", "").strip().lower() == "true"
-        semantic_img = (
-            attr_map.get("role", "").strip().lower() == "img"
-            and bool(attr_map.get("aria-label", "").strip())
-        )
-        if not aria_hidden and not semantic_img:
-            self.errors.append(
-                f"{self.rel_name}:{line_no}: decorative .material-symbols-outlined "
-                'icon missing aria-hidden="true"'
-            )
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        tag_lower = tag.lower()
-        attr_map = {key.lower(): (value or "") for key, value in attrs}
-        line_no = self.getpos()[0]
-        self._check_icon_tag(attr_map, line_no)
-        if tag_lower not in _VOID_HTML_TAGS:
-            self._stack.append(
-                {
-                    "tag": tag_lower,
-                    "line": line_no,
-                    "attrs": attr_map,
-                    "text_parts": [],
-                    "has_sr_only_ordinality": False,
-                    "rdinality_lines": [],
-                }
-            )
-
-    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        attr_map = {key.lower(): (value or "") for key, value in attrs}
-        self._check_icon_tag(attr_map, self.getpos()[0])
-
-    def handle_data(self, data: str) -> None:
-        if self._stack:
-            text_parts = self._stack[-1]["text_parts"]
-            assert isinstance(text_parts, list)
-            text_parts.append(data)
-
-    def handle_endtag(self, tag: str) -> None:
-        tag_lower = tag.lower()
-        idx: int | None = None
-        for i in range(len(self._stack) - 1, -1, -1):
-            if self._stack[i]["tag"] == tag_lower:
-                idx = i
-                break
-        if idx is None:
-            return
-        while len(self._stack) > idx:
-            self._finalize_frame(self._stack.pop())
-
-    def finish(self) -> None:
-        while self._stack:
-            self._finalize_frame(self._stack.pop())
-
-    def _finalize_frame(self, frame: dict[str, object]) -> None:
-        text_parts = frame["text_parts"]
-        attrs = frame["attrs"]
-        rdinality_lines = frame["rdinality_lines"]
-        assert isinstance(text_parts, list)
-        assert isinstance(attrs, dict)
-        assert isinstance(rdinality_lines, list)
-
-        text = "".join(text_parts).strip()
-        classes = set(str(attrs.get("class", "")).split())
-        parent = self._stack[-1] if self._stack else None
-
-        if frame["tag"] == "span":
-            if "sr-only" in classes and text == "Ordinality" and parent is not None:
-                parent["has_sr_only_ordinality"] = True
-            if text.lower() == "rdinality":
-                line_no = frame["line"]
-                if str(attrs.get("aria-hidden", "")).strip().lower() != "true":
-                    self.errors.append(
-                        f"{self.rel_name}:{line_no}: visual 'rdinality' span "
-                        'missing aria-hidden="true"'
-                    )
-                if parent is not None:
-                    parent_rd_lines = parent["rdinality_lines"]
-                    assert isinstance(parent_rd_lines, list)
-                    parent_rd_lines.append(line_no)
-                else:
-                    self.errors.append(
-                        f"{self.rel_name}:{line_no}: 'rdinality' wordmark "
-                        'missing <span class="sr-only">Ordinality</span>'
-                    )
-
-        if rdinality_lines and not frame["has_sr_only_ordinality"]:
-            for rd_line in rdinality_lines:
-                self.errors.append(
-                    f"{self.rel_name}:{rd_line}: 'rdinality' wordmark "
-                    'missing <span class="sr-only">Ordinality</span>'
-                )
-
-
-def audit_html_icon_and_wordmark_a11y(rel_name: str, text: str) -> list[str]:
-    """Audit a single HTML document for unhidden icon ligatures and truncated wordmarks."""
-    parser = _IconAndWordmarkA11yParser(rel_name)
-    parser.feed(text)
-    parser.close()
-    parser.finish()
-    return parser.errors
-
-
-def audit_prototype_html_a11y(prototype_dir: Path = PROTOTYPE_DIR) -> list[str]:
-    """Audit all prototype HTML files for icon ligature and brand wordmark accessibility."""
-    errors: list[str] = []
-    for html_path in sorted(prototype_dir.rglob("*.html")):
-        rel_name = html_path.relative_to(prototype_dir).as_posix()
-        text = html_path.read_text(encoding="utf-8")
-        errors.extend(audit_html_icon_and_wordmark_a11y(rel_name, text))
-    return errors
-
-
 def audit() -> dict[str, object]:
     legacy_hits: list[dict[str, object]] = []
     honesty_hits: list[dict[str, object]] = []
@@ -699,13 +568,23 @@ def audit() -> dict[str, object]:
             for rule, pattern in HONESTY_PATTERNS:
                 if pattern.search(line):
                     honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
-            if rel_name in ("index.html", "styles.css", "tokens.css", "walkthrough-chrome.css"):
+            if rel_name in (
+                "index.html",
+                "styles.css",
+                "tokens.css",
+                "workbench-layout.css",
+                "walkthrough-chrome.css",
+            ):
                 for rule, pattern in SUITE_CLUTTER_PATTERNS:
                     if pattern.search(line):
                         clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
 
     html_path = PROTOTYPE_DIR / "index.html"
     html_text = html_path.read_text(encoding="utf-8") if html_path.exists() else ""
+    app_js_path = PROTOTYPE_DIR / "app.js"
+    app_js_text = app_js_path.read_text(encoding="utf-8") if app_js_path.exists() else ""
+    layout_css_path = PROTOTYPE_DIR / "workbench-layout.css"
+    layout_css_text = layout_css_path.read_text(encoding="utf-8") if layout_css_path.exists() else ""
 
     covered_views = [name for name, marker in CORE_VIEWS if marker in html_text]
     missing_views = [name for name, marker in CORE_VIEWS if marker not in html_text]
@@ -714,21 +593,50 @@ def audit() -> dict[str, object]:
         '<html lang="en">',
         "<header",
         '<nav aria-label="Primary"',
-        "<main>",
+        '<main id="main-content" tabindex="-1">',
         'aria-current="page"',
     ):
         if required_token not in html_text:
             a11y_errors.append(f"missing accessibility/semantic token in index.html: {required_token}")
+
+    a11y_errors.extend(audit_core_suite_structure(html_text, app_js_text, layout_css_text))
 
     sync_feedback_match = re.search(r'<[^>]*\bid="sync-rail-feedback"[^>]*>', html_text)
     if not sync_feedback_match:
         a11y_errors.append("missing #sync-rail-feedback element in index.html")
     else:
         sync_tag = sync_feedback_match.group(0)
-        if 'role="status"' not in sync_tag or 'aria-live="polite"' not in sync_tag:
+        if 'aria-live=' in sync_tag or 'role="status"' in sync_tag:
             a11y_errors.append(
-                'index.html #sync-rail-feedback must include role="status" and aria-live="polite"'
+                "index.html #sync-rail-feedback must route speech via OrdLiveAnnouncer without inline aria-live or role=\"status\""
             )
+
+    for feedback_id in (
+        "resolver-save-feedback",
+        "proof-verify-feedback",
+        "log-undo-feedback",
+    ):
+        fb_match = re.search(rf'<[^>]*\bid="{feedback_id}"[^>]*>', html_text)
+        if not fb_match:
+            a11y_errors.append(f"missing #{feedback_id} element in index.html")
+        elif "aria-live=" in fb_match.group(0) or 'role="status"' in fb_match.group(0):
+            a11y_errors.append(
+                f'index.html #{feedback_id} must not declare inline aria-live or role="status"'
+            )
+
+    action_log_html_path = PROTOTYPE_DIR / "action-log-workbench" / "index.html"
+    if action_log_html_path.exists():
+        action_log_text = action_log_html_path.read_text(encoding="utf-8")
+        for feedback_id in ("undo-feedback", "proof-run-status"):
+            fb_match = re.search(rf'<[^>]*\bid="{feedback_id}"[^>]*>', action_log_text)
+            if not fb_match:
+                a11y_errors.append(
+                    f"missing #{feedback_id} element in action-log-workbench/index.html"
+                )
+            elif "aria-live=" in fb_match.group(0) or 'role="status"' in fb_match.group(0):
+                a11y_errors.append(
+                    f'action-log-workbench/index.html #{feedback_id} must not declare inline aria-live or role="status"'
+                )
 
     announcer_path = PROTOTYPE_DIR / "live-announcer.js"
     if announcer_path.exists():

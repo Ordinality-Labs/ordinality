@@ -16,6 +16,7 @@ aws-lc-sys = { version = "=0.47.0", default-features = false, features = ["prebu
 fastcdc = { version = "=5.0.0", default-features = false }
 thiserror = "=2.0.21"
 hex = "=0.4.3"
+serde = { version = "=1.0.230", default-features = false, features = ["std"] }
 serde_json = "=1.0.157"
 crc32c = "=0.6.9"
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
