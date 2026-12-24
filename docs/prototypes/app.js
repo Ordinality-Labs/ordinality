@@ -231,6 +231,7 @@
       proofVerifications: initialProofState.proofVerifications,
       proofHighlightKey: initialProofState.proofHighlightKey,
       selectedLogActor: 'all',
+      selectedDelegationNode: 'all',
       selectedOpId: 'op_91f4c2',
       actionLogFilter: 'all',
       actionLogNode: 'all',
@@ -240,6 +241,8 @@
       actionLogDryRunOpen: false,
       actionLogUndoConfirmed: false,
       actionLogVerifyCount: 0,
+      cliFilterOpen: false,
+      cliFilterQuery: '',
       rehearsalSelectedPair: '#4091|#4093',
       rehearsalLastCmd: '$ ord rehearse pairs --base main --json',
       rehearsalLastJson: '',
@@ -3484,19 +3487,230 @@
     document.getElementById('hosted-activate-policy-btn').disabled = release.activated;
   }
 
-  /* ── CLI Drawer Rendering ─────────────────────────────────────────────── */
+  /* ── CLI Drawer Rendering & Local Command Execution ───────────────────── */
+
+  function copyCliText(text, btn) {
+    var done = function () {
+      if (btn) {
+        var orig = btn.textContent;
+        btn.textContent = 'Copied';
+        setTimeout(function () {
+          if (btn.isConnected) btn.textContent = orig;
+        }, 1200);
+      }
+      announceStatus('Copied command: ' + text);
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text).then(done, done);
+    } else {
+      done();
+    }
+  }
+
+  function findActionLogOpByTarget(token) {
+    if (!token) {
+      return state.data.actionLog.find(function (o) {
+        return o.opId === state.selectedOpId;
+      }) || state.data.actionLog[0];
+    }
+    var clean = token.replace(/^#/, '');
+    return state.data.actionLog.find(function (o) {
+      return (
+        o.opId === clean ||
+        o.opId.indexOf(clean) === 0 ||
+        (o.runId && o.runId === clean) ||
+        o.changeId === clean
+      );
+    });
+  }
+
+  function executeCliCommand(rawInput) {
+    var trimmed = String(rawInput || '').trim().replace(/^\$\s*/, '');
+    if (!trimmed) return;
+
+    var tokens = trimmed.split(/\s+/);
+    var cmdHead = tokens[0] === 'ord' ? tokens[1] || '' : tokens[0];
+    var args = tokens[0] === 'ord' ? tokens.slice(2) : tokens.slice(1);
+    var displayCmd = '$ ' + (tokens[0] === 'ord' ? trimmed : 'ord ' + trimmed);
+
+    if (cmdHead === 'status') {
+      var unresolvedConflicts = state.data.conflicts.filter(function (c) {
+        return !c.saved;
+      }).length;
+      var parked = getParkedCount();
+      var drift = state.data.repo.uncommittedDrift || 0;
+      var out =
+        'colocated .ord <-> .git (' +
+        (drift > 0 ? 'drift detected' : 'synced') +
+        ') | ' +
+        unresolvedConflicts +
+        ' conflicted ' +
+        (unresolvedConflicts === 1 ? 'file' : 'files') +
+        ' | ' +
+        parked +
+        ' parked ' +
+        (parked === 1 ? 'revision' : 'revisions') +
+        ' | ' +
+        drift +
+        ' uncommitted drift | ' +
+        state.data.actionLog.length +
+        ' operations';
+      appendCliLog(displayCmd, out);
+      announceStatus(out);
+      return;
+    }
+
+    if (cmdHead === 'log') {
+      var actorIdx = args.indexOf('--actor');
+      var nodeIdx = args.indexOf('--node');
+      if (actorIdx !== -1 && args[actorIdx + 1]) {
+        var reqActor = args[actorIdx + 1].toLowerCase();
+        if (['all', 'human', 'agent'].indexOf(reqActor) !== -1) {
+          state.actionLogFilter = reqActor;
+          state.actionLogNode = 'all';
+        }
+      } else if (nodeIdx !== -1 && args[nodeIdx + 1]) {
+        state.actionLogNode = args[nodeIdx + 1];
+        state.actionLogFilter = 'all';
+      } else if (args.length === 0) {
+        state.actionLogFilter = 'all';
+        state.actionLogNode = 'all';
+      }
+      var visibleCount = renderActionLog();
+      var matchingItems = Object.keys(ACTION_LOG_ITEMS)
+        .map(function (k) {
+          return ACTION_LOG_ITEMS[k];
+        })
+        .filter(function (item) {
+          var actorMatch =
+            state.actionLogFilter === 'all' || item.actor === state.actionLogFilter;
+          var nodeMatch =
+            state.actionLogNode === 'all' ||
+            state.actionLogNode === 'root' ||
+            item.node === state.actionLogNode;
+          return actorMatch && nodeMatch;
+        });
+      var logOut =
+        matchingItems.length === 0
+          ? '0 matching action log events.'
+          : matchingItems
+              .map(function (item) {
+                return '#' + item.id + '  ' + item.node + '  ' + item.title;
+              })
+              .join('\n');
+      appendCliLog(displayCmd, logOut);
+      announceStatus(formatActionStreamAnnouncement(visibleCount));
+      return;
+    }
+
+    if (cmdHead === 'undo') {
+      var isDryRun = args.indexOf('--dry-run') !== -1 || args.indexOf('-n') !== -1;
+      syncSharedRevisionContext('4091', {});
+      state.actionLogDryRunOpen = true;
+      if (isDryRun) {
+        renderActionLog();
+        var dryMsg =
+          'Dry-run ready: 2 files restored (src/auth/token.rs, src/auth/session.rs), #4092 preserved.';
+        appendCliLog(displayCmd, dryMsg);
+        announceStatus(dryMsg);
+      } else {
+        state.actionLogUndoConfirmed = true;
+        renderActionLog();
+        var undoMsg =
+          'Executed: ord undo --run 8f2a (2 files restored, #4092 preserved)';
+        appendCliLog(displayCmd, undoMsg);
+        announceStatus(undoMsg);
+      }
+      return;
+    }
+
+    if (cmdHead === 'proof') {
+      var op = state.data.actionLog.find(function (o) {
+        return o.opId === state.selectedOpId;
+      });
+      var bundleId = (op && op.proofId) || state.selectedProofId || 'pcc_8f2a9c41';
+      var bundle =
+        state.data.proofBundles.find(function (b) {
+          return b.bundleId === bundleId;
+        }) || state.data.proofBundles[0];
+      var proofOut = bundle
+        ? bundle.bundleId +
+          ' (' +
+          bundle.changeId +
+          '): ' +
+          bundle.verdict +
+          ' | ML-DSA-87 + ECDSA P-384 ' +
+          bundle.signatureCheck +
+          ' | SHA-384 ' +
+          bundle.sha384TreeMatch +
+          ' | 0 network calls'
+        : 'ACCEPTED (EXIT 0) | 0 network calls';
+      appendCliLog(displayCmd, proofOut);
+      announceStatus(proofOut);
+      return;
+    }
+
+    var helpOut =
+      'Local prototype commands: ord status | ord log [--actor all|human|agent|bridge] | ord undo [--dry-run] [<op_id>|--op <op_id>|--run <run_id>] | ord proof verify --offline';
+    appendCliLog(displayCmd, helpOut);
+    announceStatus(helpOut);
+  }
 
   function renderCliDrawer() {
     var container = document.getElementById('cli-log-entries');
+    var filterBar = document.getElementById('cli-filter-bar');
+    var filterBtn = document.getElementById('cli-filter-btn');
+    var filterInput = document.getElementById('cli-filter-input');
+
+    if (filterBar && filterBtn) {
+      filterBar.classList.toggle('is-hidden', !state.cliFilterOpen);
+      filterBtn.setAttribute('aria-pressed', String(state.cliFilterOpen));
+    }
+    if (filterInput && filterInput.value !== state.cliFilterQuery) {
+      filterInput.value = state.cliFilterQuery;
+    }
+
     if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.enhanceScrollRegion === 'function') {
       window.OrdKeyboardWidgets.enhanceScrollRegion(container, 'ord CLI command log output');
     }
-    container.innerHTML = state.cliLog
+
+    var query = (state.cliFilterQuery || '').trim().toLowerCase();
+    var visibleEntries = query
+      ? state.cliLog.filter(function (entry) {
+          return (
+            entry.cmd.toLowerCase().indexOf(query) !== -1 ||
+            entry.out.toLowerCase().indexOf(query) !== -1
+          );
+        })
+      : state.cliLog;
+
+    if (visibleEntries.length === 0) {
+      container.innerHTML =
+        '<div class="cli-empty">' +
+        (state.cliLog.length === 0
+          ? 'CLI command log cleared. Run an ord command below or click a quick-command chip.'
+          : 'No logged commands match "' + escapeHtml(state.cliFilterQuery) + '".') +
+        '</div>';
+      return;
+    }
+
+    container.innerHTML = visibleEntries
       .map(function (entry) {
+        var rawCmd = entry.cmd.replace(/^\$\s*/, '');
         return (
           '<div class="cli-entry">' +
-          '<div class="cli-entry-cmd">' +
+          '<div class="cli-entry-head">' +
+          '<span class="cli-entry-cmd">' +
           escapeHtml(entry.cmd) +
+          '</span>' +
+          '<div class="cli-entry-actions">' +
+          '<button type="button" class="btn btn-xs cli-replay-btn" data-cli-cmd="' +
+          escapeHtml(rawCmd) +
+          '">Replay</button>' +
+          '<button type="button" class="btn btn-xs cli-copy-btn" data-cli-cmd="' +
+          escapeHtml(rawCmd) +
+          '">Copy</button>' +
+          '</div>' +
           '</div>' +
           '<div class="cli-entry-out">' +
           escapeHtml(entry.out) +
@@ -3505,6 +3719,18 @@
         );
       })
       .join('');
+
+    container.querySelectorAll('.cli-replay-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        executeCliCommand(btn.getAttribute('data-cli-cmd'));
+      });
+    });
+
+    container.querySelectorAll('.cli-copy-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        copyCliText(btn.getAttribute('data-cli-cmd'), btn);
+      });
+    });
   }
 
   /* ── Event Wiring ─────────────────────────────────────────────────────── */
@@ -4452,6 +4678,61 @@
     closeCliBtn.addEventListener('click', function () {
       closeCliDrawer();
     });
+
+    var cliFilterBtn = document.getElementById('cli-filter-btn');
+    var cliFilterInput = document.getElementById('cli-filter-input');
+    var cliFilterClearBtn = document.getElementById('cli-filter-clear-btn');
+    var cliClearBtn = document.getElementById('cli-clear-btn');
+    var cliCommandForm = document.getElementById('cli-command-form');
+    var cliCommandInput = document.getElementById('cli-command-input');
+
+    if (cliFilterBtn) {
+      cliFilterBtn.addEventListener('click', function () {
+        state.cliFilterOpen = !state.cliFilterOpen;
+        renderCliDrawer();
+        if (state.cliFilterOpen && cliFilterInput) {
+          cliFilterInput.focus();
+        }
+      });
+    }
+    if (cliFilterInput) {
+      cliFilterInput.addEventListener('input', function () {
+        state.cliFilterQuery = cliFilterInput.value;
+        renderCliDrawer();
+      });
+    }
+    if (cliFilterClearBtn) {
+      cliFilterClearBtn.addEventListener('click', function () {
+        state.cliFilterQuery = '';
+        renderCliDrawer();
+        if (cliFilterInput) cliFilterInput.focus();
+      });
+    }
+    if (cliClearBtn) {
+      cliClearBtn.addEventListener('click', function () {
+        state.cliLog = [];
+        renderCliDrawer();
+        announceStatus('Cleared ord CLI command log.');
+      });
+    }
+    document.querySelectorAll('#cli-quick-chips .cli-chip-btn').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        var cmd = chip.getAttribute('data-quick-cmd');
+        if (cliCommandInput) {
+          cliCommandInput.value = cmd;
+        }
+        executeCliCommand(cmd);
+      });
+    });
+    if (cliCommandForm && cliCommandInput) {
+      cliCommandForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var raw = cliCommandInput.value.trim();
+        if (!raw) return;
+        cliCommandInput.value = '';
+        executeCliCommand(raw);
+      });
+    }
 
     toggleSettingsBtn.addEventListener('click', function () {
       if (settingsPopover.classList.contains('is-open')) {

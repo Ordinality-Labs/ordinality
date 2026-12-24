@@ -210,7 +210,9 @@ def run_verification(screenshots_dir: Path | None) -> None:
             # ------------------------------------------------------------------
             # 4. Action Log Workbench .inspector-tabs roving tabindex & keys
             # ------------------------------------------------------------------
-            page.goto(f"http://127.0.0.1:{port}/index.html#action-log", wait_until="load")
+            page.locator("#close-cli-btn").click()
+            page.locator('.nav-tab[data-view="action-log"]').click()
+            assert page.locator("#view-action-log").is_visible()
             assert page.evaluate("typeof window.OrdKeyboardWidgets === 'object'")
 
             tab_diffs = page.locator("#tab-btn-diffs")

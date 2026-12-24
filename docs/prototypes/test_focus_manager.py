@@ -281,8 +281,8 @@ def verify_action_log_workbench(browser, port: int, screenshots_dir: Path | None
     )
     assert info["hasIndicator"], f"Missing visible focus indicator on .action-card-select: {info}"
 
-    assert not console_errors, f"action-log-workbench console errors: {console_errors}"
-    assert not page_errors, f"action-log-workbench page errors: {page_errors}"
+    assert not console_errors, f"index.html#action-log console errors: {console_errors}"
+    assert not page_errors, f"index.html#action-log page errors: {page_errors}"
     page.close()
 
 

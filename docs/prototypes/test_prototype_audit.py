@@ -29,6 +29,7 @@ from prototype_audit import (
     collect_css_files,
     collect_html_files,
     contrast_ratio,
+    is_core_view_covered,
     load_ord_cli_schema,
     main,
     run_audit,
@@ -80,6 +81,30 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertGreater(report["cli_commands"]["checked_command_count"], 0)
         self.assertIn("tokens.css", ASSET_FILES)
         self.assertEqual(main(["--json"]), 0)
+
+    def test_cli_command_drawer_coverage_requires_interactive_controls(self) -> None:
+        passive_html = '<aside id="cli-drawer"><button id="close-cli-btn">Close</button></aside>'
+        self.assertFalse(
+            is_core_view_covered("cli-command-drawer", 'id="cli-drawer"', passive_html, "")
+        )
+        interactive_html = (
+            '<aside id="cli-drawer">'
+            '<button id="cli-filter-btn">Filter</button>'
+            '<button id="cli-clear-btn">Clear</button>'
+            '<div id="cli-quick-chips"></div>'
+            '<input id="cli-command-input">'
+            '<button id="cli-run-btn">Run</button>'
+            "</aside>"
+        )
+        interactive_js = "var cls = 'cli-replay-btn cli-copy-btn';"
+        self.assertTrue(
+            is_core_view_covered(
+                "cli-command-drawer", 'id="cli-drawer"', interactive_html, interactive_js
+            )
+        )
+        self.assertFalse(
+            is_core_view_covered("cli-command-drawer", 'id="cli-drawer"', interactive_html, "")
+        )
 
     def test_rejects_each_decorative_clutter_class(self) -> None:
         cases = [
@@ -396,6 +421,7 @@ class PrototypeAuditTest(unittest.TestCase):
                 '<a href="Home.html">Home</a>'
                 '<a href="HowItWorks.html">How It Works</a>'
                 '<a href="index.html">Unified Shell</a>'
+                '<a href="index.html#action-log">Action Log</a>'
                 '<a href="TryIt.html">Try It</a>'
                 '<a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>'
             )
