@@ -2,8 +2,19 @@
 //! and `ord log -r` avoid redundant repository locks and preference reloads.
 
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use crate::common::{stderr, stdout, OrdHarness, TestDir};
+
+fn canonicalize_entry(path: &Path) -> PathBuf {
+    assert!(
+        path.is_absolute(),
+        "expected absolute path, got {}",
+        path.display()
+    );
+    let parent = fs::canonicalize(path.parent().expect("path has parent")).unwrap();
+    parent.join(path.file_name().expect("path has file name"))
+}
 
 #[test]
 fn config_path_skips_repo_lock_and_config_parse() {
@@ -16,16 +27,17 @@ fn config_path_skips_repo_lock_and_config_parse() {
     // immediately with `LOCK_WAIT_ENV=0`.
     let _write_lock = Repo::open(&ord.work(), LockMode::Write).unwrap();
 
-    let expected_repo_config = ord.work().join(".ord").join("config");
-    let expected_local_prefs = ord.work().join(".ord").join("preferences");
+    let expected_repo_dir = fs::canonicalize(ord.work().join(".ord")).unwrap();
+    let expected_repo_config = expected_repo_dir.join("config");
+    let expected_local_prefs = expected_repo_dir.join("preferences");
 
     let mut auto_cmd = ord.command(["config", "path"]);
     auto_cmd.env(LOCK_WAIT_ENV, "0");
     let auto_out = auto_cmd.output().unwrap();
     assert_eq!(auto_out.status.code(), Some(0), "{}", stderr(&auto_out));
     assert_eq!(
-        stdout(&auto_out).trim(),
-        expected_repo_config.display().to_string()
+        canonicalize_entry(Path::new(stdout(&auto_out).trim())),
+        expected_repo_config
     );
 
     let mut auto_json_cmd = ord.command(["config", "path", "--json"]);
@@ -49,8 +61,8 @@ fn config_path_skips_repo_lock_and_config_parse() {
     let local_out = local_cmd.output().unwrap();
     assert_eq!(local_out.status.code(), Some(0), "{}", stderr(&local_out));
     assert_eq!(
-        stdout(&local_out).trim(),
-        expected_local_prefs.display().to_string()
+        canonicalize_entry(Path::new(stdout(&local_out).trim())),
+        expected_local_prefs
     );
 
     let mut local_json_cmd = ord.command(["config", "path", "--local", "--json"]);
