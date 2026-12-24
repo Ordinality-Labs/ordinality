@@ -13,6 +13,7 @@ mod tests;
 
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
+use crate::commands::bisect::{self, BisectCommand};
 use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::diff::{self, DiffArgs};
@@ -182,6 +183,9 @@ enum Command {
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand)]
     Rehearse(RehearseCommand),
+    /// Binary-search revision history to isolate a regression without recording operations.
+    #[command(subcommand)]
+    Bisect(BisectCommand),
     /// Generate a sanitized diagnostic bundle for bug reports (read-only).
     Bugreport(BugreportArgs),
 }
@@ -322,6 +326,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
+        Command::Bisect(command) => bisect::bisect(command, &ctx),
         Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
     }
 }
@@ -378,6 +383,16 @@ fn json_command(command: &Command) -> Option<&'static str> {
         }
         Command::Rehearse(RehearseCommand::Pairs(args)) if args.json => Some("rehearse pairs"),
         Command::Rehearse(RehearseCommand::Pr(args)) if args.json => Some("rehearse pr"),
+        Command::Bisect(command) => match command {
+            BisectCommand::Start(args) if args.json => Some("bisect start"),
+            BisectCommand::Good(args) if args.json => Some("bisect good"),
+            BisectCommand::Bad(args) if args.json => Some("bisect bad"),
+            BisectCommand::Skip(args) if args.json => Some("bisect skip"),
+            BisectCommand::Run(args) if args.json => Some("bisect run"),
+            BisectCommand::Status(args) if args.json => Some("bisect status"),
+            BisectCommand::Reset(args) if args.json => Some("bisect reset"),
+            _ => None,
+        },
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),

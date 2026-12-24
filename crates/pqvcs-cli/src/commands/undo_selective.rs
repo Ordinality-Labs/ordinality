@@ -40,6 +40,7 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
         return undo_selective_dry_run(args, ctx);
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    super::bisect::refuse_bisect_in_progress(&repo)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;

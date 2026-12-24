@@ -114,6 +114,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         return undo_run_dry_run(args, ctx);
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    super::bisect::refuse_bisect_in_progress(&repo)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;

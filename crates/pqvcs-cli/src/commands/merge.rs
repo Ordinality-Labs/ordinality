@@ -104,6 +104,7 @@ fn merge_with_terminal(
     let message = if args.message.is_none() && is_terminal {
         let prompt = {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -134,6 +135,7 @@ fn merge_with_terminal(
         args.message.clone()
     };
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    super::bisect::refuse_bisect_in_progress(&repo)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;

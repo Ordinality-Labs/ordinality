@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod apply;
+pub mod bisect;
 pub(crate) mod bugreport;
 pub(crate) mod config;
 pub mod diff;

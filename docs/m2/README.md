@@ -854,6 +854,18 @@ Merges every candidate onto one pinned base, then every pair of candidates, in m
 - `--overlay-cap-mib` (default 1024) bounds the new objects held in memory. Reaching it stops the run with `complete: false` and the reason; finished pairs are kept.
 - The same input gives byte-identical output. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse pairs"`) whose `data.schema` is `pqvcs/rehearsal/v1` (`docs/m9/schemas/rehearsal-v1.schema.json`).
 - The corpus replay compares the result with `git merge-tree` and lists every disagreement: `python docs/m9/corpus_tool.py replay --adapter rehearsal [--corpus trail]`.
+
+### `ord bisect <start | good | bad | skip | run | status | reset>`
+
+Binary-searches revision history across linear and merge-containing DAGs to isolate the first bad revision without recording operations in `.ord/oplog`, writing to `.ord/objects`, or touching `.git/BISECT_LOG`.
+
+- `ord bisect start [--bad <rev>] --good <rev>... [--no-checkout] [--json]`: starts a local bisect session in `.ord/bisect-state.json` (`pqvcs/bisect-state/v1`). Requires a clean working copy with no unresolved conflicts. Resolves all revision arguments through the standard revset resolver (including `@`, branches, `Change_ID` / `Revision` prefixes, parent offsets, `run:<prefix>`, and `run:<prefix>:before`).
+- `ord bisect good [<rev>] [--json]` / `ord bisect bad [<rev>] [--json]` / `ord bisect skip [<rev>...] [--json]`: marks the current candidate (or explicit revision(s)) and materializes the next balanced-ancestor midpoint into the working copy.
+- `ord bisect run [--isolated] [--json] -- <command> [args...]`: runs `<command>` automatically on each candidate (exit `0` = good, `125` = skip, `1..=127` = bad, `>= 128` or signal = abort). With `--isolated`, materializes each candidate in a temporary directory without touching the active working copy.
+- `ord bisect status [--json]`: displays the active bisect bounds, remaining candidates, estimated steps, and current tested revision.
+- `ord bisect reset [--json]`: restores the original working-copy tree and removes `.ord/bisect-state.json`.
+
+When a culprit is isolated, `ord bisect` reports its `Revision`, `Change_ID`, description, offline-verified signer `Key_ID`, and coding-agent `Run_ID` (with a ready-to-run `ord undo --run <prefix>` hint when an agent run introduced the regression). While a bisect session is active, mutating commands (`save`, `rebase`, `merge`, `restore`, `undo`) refuse until you run `ord bisect reset`. All subcommands support `--json` in the `ordinality.cli.v1` envelope with payload schema `pqvcs/bisect/v1`.
 ||||||| 1f7e7988
 
 ## What `verify` proves

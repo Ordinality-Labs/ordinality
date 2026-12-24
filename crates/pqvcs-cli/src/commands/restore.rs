@@ -58,6 +58,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         return restore_dry_run(args, ctx);
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    super::bisect::refuse_bisect_in_progress(&repo)?;
     super::undo::refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;

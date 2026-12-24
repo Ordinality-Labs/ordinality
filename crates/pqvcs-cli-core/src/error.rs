@@ -174,6 +174,14 @@ pub enum CliError {
     /// `ord rehearse` was given an argument it cannot use.
     #[error("{0}")]
     Rehearse(String),
+    /// `ord bisect` failed due to invalid arguments, state, or run abort.
+    #[error("{0}")]
+    Bisect(String),
+    /// A mutating command was invoked while a bisect session is active.
+    #[error(
+        "a bisect session is in progress; your bisect state and working copy were kept unchanged; run 'ord bisect reset' to end the session before running this command"
+    )]
+    BisectInProgress,
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
@@ -336,6 +344,8 @@ impl CliError {
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",
             Self::Rehearse(_) => "rehearse_error",
+            Self::Bisect(_) => "bisect_error",
+            Self::BisectInProgress => "bisect_in_progress",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",

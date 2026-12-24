@@ -81,6 +81,7 @@ fn save_with_terminal(
     let (message, repo) = if args.message.is_none() && is_terminal {
         let (editor_spec, template, repo_root, config, colocated, signer_kind) = {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            super::bisect::refuse_bisect_in_progress(&repo)?;
             let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
                 crate::hooks::SignerKind::Agent
             } else {
@@ -156,6 +157,7 @@ fn save_with_terminal(
         (Some(final_message), repo)
     } else {
         let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        super::bisect::refuse_bisect_in_progress(&repo)?;
         let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
             crate::hooks::SignerKind::Agent
         } else {
