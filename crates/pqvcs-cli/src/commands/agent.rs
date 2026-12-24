@@ -117,9 +117,6 @@ pub struct AgentListArgs {
     /// Show only runs that exited with a non-zero exit code.
     #[arg(long)]
     pub failed: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord agent show`.
@@ -134,9 +131,6 @@ pub struct AgentShowArgs {
     /// Include unified patch diffs for changed files.
     #[arg(long)]
     pub patch: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord agent diff`.
@@ -148,9 +142,6 @@ pub struct AgentDiffArgs {
     /// Show per-file change kinds and line counts instead of unified hunks.
     #[arg(long)]
     pub stat: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
     /// Limit diff output to these file or directory paths.
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -203,19 +194,39 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
             AgentCommand::Close(close_args) => agent_close(close_args, ctx),
         };
     }
-    let status = run_agent(args, ctx)?;
-    if status == 0 {
+    let outcome = run_agent(args, ctx)?;
+    if ctx.json() {
+        super::log::print(&json::success(
+            "agent",
+            Json::Object(vec![
+                ("run_id", Json::text(outcome.run_id)),
+                ("workload", Json::text(outcome.workload)),
+                ("exit_code", Json::Signed(i64::from(outcome.exit_code))),
+                ("start_op", Json::text(outcome.start_op.render())),
+                ("delegation_expired", Json::Bool(outcome.delegation_expired)),
+            ]),
+        ))?;
+    }
+    if outcome.exit_code == 0 {
         Ok(())
     } else {
         // Every key-holding value and the active lock were dropped when
         // `run_agent` returned. Exit directly so the exact child status is
         // preserved; `main` would otherwise map every error to 1.
-        std::process::exit(status)
+        std::process::exit(outcome.exit_code)
     }
 }
 
-/// The implementation, returning the child's exit status.
-fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
+struct AgentRunOutcome {
+    run_id: String,
+    workload: String,
+    exit_code: i32,
+    start_op: ObjectId,
+    delegation_expired: bool,
+}
+
+/// The implementation, returning the completed run's summary and child exit status.
+fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<AgentRunOutcome, CliError> {
     check_args(args)?;
     if [AGENT_RUN_VAR, AGENT_KEY_VAR]
         .iter()
@@ -273,6 +284,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         .ok_or(CliError::BadAgentArgs("the delegation expiry overflows"))?;
     let mut workload = b"local:".to_vec();
     workload.extend_from_slice(policy.name.as_bytes());
+    let workload_text = escape(&workload);
     let deny_paths = policy.deny_paths();
     let patterns = build_delegation_patterns(&policy.scope, &deny_paths)?;
     let delegation = DelegationRecord {
@@ -311,7 +323,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         run,
     };
     let view = current_view(&repo, &idx)?;
-    record(
+    let start_op = record(
         &repo,
         &mut idx,
         &agent,
@@ -328,7 +340,14 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     drop(device);
 
     // shortcut: the Agent_Key sits in the environment of every process the agent starts, readable by the same OS user; upgrade to a local signing socket if agents start sharing machines with other users.
-    let mut child = match spawn_child(&resolved, operands, &run, secret, ctx.child_dir()) {
+    let mut child = match spawn_child(
+        &resolved,
+        operands,
+        &run,
+        secret,
+        ctx.child_dir(),
+        ctx.json(),
+    ) {
         Ok(child) => child,
         Err(launch) => {
             if SystemClock.now() < expiry {
@@ -367,11 +386,13 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     run_metadata.exit_code = Some(exit_code_for_metadata(status));
     write_run_metadata(&repo, &run, &run_metadata)?;
     let mut idx = super::open_index_write(&repo)?;
-    if SystemClock.now() < expiry {
+    let delegation_expired_flag = if SystemClock.now() < expiry {
         end_run(&repo, &mut idx, &agent)?;
+        false
     } else {
         delegation_expired();
-    }
+        true
+    };
 
     // The key is dropped before the lock is released and before a nonzero
     // status exits the process.
@@ -380,7 +401,13 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     drop(idx);
     drop(repo);
     drop(signal_guard);
-    Ok(status.code().unwrap_or(1))
+    Ok(AgentRunOutcome {
+        run_id: hex::encode(run),
+        workload: workload_text,
+        exit_code: status.code().unwrap_or(1),
+        start_op,
+        delegation_expired: delegation_expired_flag,
+    })
 }
 
 /// The writing-command preparation needed at `ord agent` start. Pending and
@@ -579,15 +606,18 @@ fn spawn_child(
     run: &[u8; 16],
     secret: SecretKey,
     child_dir: Option<&Path>,
+    suppress_stdout: bool,
 ) -> Result<Child, CliError> {
     let program = program.as_ref();
     let secret_text = secret.to_text()?;
-    crate::executable::command_for(program, child_dir)
-        .args(operands)
+    let mut cmd = crate::executable::command_for(program, child_dir);
+    cmd.args(operands)
         .env(AGENT_RUN_VAR, hex::encode(run))
-        .env(AGENT_KEY_VAR, secret_text.as_str())
-        .spawn()
-        .map_err(|e| io_err(Path::new(program), e))
+        .env(AGENT_KEY_VAR, secret_text.as_str());
+    if suppress_stdout {
+        cmd.stdout(std::process::Stdio::null());
+    }
+    cmd.spawn().map_err(|e| io_err(Path::new(program), e))
 }
 
 /// The current View object named by the index.
@@ -912,7 +942,7 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
         runs.push(summary);
     }
 
-    if args.json {
+    if ctx.json() {
         let items = runs
             .iter()
             .map(|summary| Json::Object(run_summary_fields(summary)))
@@ -1060,7 +1090,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         .and_then(|(run, named)| super::log::read_delegation_record(&repo, run, named))
         .map(|record| delegation_scope_patterns(&record, &repo.config().repository));
 
-    if args.json {
+    if ctx.json() {
         let mut members = run_summary_fields(&summary);
         append_scope_json(&mut members, scope_patterns.as_ref());
         let paths = changes

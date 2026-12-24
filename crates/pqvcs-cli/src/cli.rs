@@ -82,6 +82,9 @@ struct GlobalArgs {
     /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
     #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
     time: Option<TimeChoice>,
+    /// Write one minified JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
+    #[arg(long = "json", global = true)]
+    json: bool,
 }
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -223,10 +226,7 @@ fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
 
 fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>) {
     match fast {
-        FastPath::Version { json } => (
-            version::version(&VersionArgs { json }),
-            json.then_some("version"),
-        ),
+        FastPath::Version { json } => (version::version_with_json(json), json.then_some("version")),
         FastPath::Status => (
             RunContext::current().and_then(|ctx| {
                 let presentation = Presentation::resolve(ColorChoice::Auto, false, None, false);
@@ -240,9 +240,8 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
                     &ConfigCommand::List(ConfigListArgs {
                         global: false,
                         local: false,
-                        json,
                     }),
-                    &ctx,
+                    &ctx.with_json(json),
                 )
             }),
             json.then_some("config list"),
@@ -253,9 +252,8 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
                     &ConfigCommand::Path(ConfigPathArgs {
                         global: false,
                         local: false,
-                        json,
                     }),
-                    &ctx,
+                    &ctx.with_json(json),
                 )
             }),
             json.then_some("config path"),
@@ -263,20 +261,30 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
     }
 }
 
+fn is_json_invocation(cli: &Cli) -> bool {
+    cli.global.json
+        || matches!(
+            &cli.command,
+            Command::Provenance(args) if args.format == Some(ProvenanceFormat::Json)
+        )
+}
+
 fn run(cli: &Cli) -> Result<(), CliError> {
-    if let Command::Version(a) = &cli.command {
+    let is_json = is_json_invocation(cli);
+    if let Command::Version(_) = &cli.command {
         if cli.global.change_dir.is_empty() && cli.global.repository.is_none() {
-            return version::version(a);
+            return version::version_with_json(is_json);
         }
     }
     let presentation = Presentation::resolve(
         cli.global.color,
         cli.global.no_pager,
         cli.global.time,
-        json_command(&cli.command).is_some(),
+        is_json,
     );
     let ctx = RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
-        .with_presentation(presentation);
+        .with_presentation(presentation)
+        .with_json(is_json);
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
@@ -300,7 +308,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Gc(a) => gc::gc(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
-        Command::Version(a) => version::version(a),
+        Command::Version(a) => version::version(a, &ctx),
         Command::Agent(a) => agent::agent(a, &ctx),
         Command::Hosted(command) => hosted::hosted(command, &ctx),
         Command::Git(command) => git::git(command, &ctx),
@@ -312,64 +320,111 @@ fn run(cli: &Cli) -> Result<(), CliError> {
     }
 }
 
-fn json_command(command: &Command) -> Option<&'static str> {
+fn command_name(command: &Command) -> &'static str {
     match command {
-        Command::Apply(args) if args.json => Some("apply"),
-        Command::Status(args) if args.json => Some("status"),
-        Command::Diff(args) if args.json => Some("diff"),
-        Command::Evolog(args) if args.json => Some("evolog"),
+        Command::Init(_) => "init",
+        Command::Status(_) => "status",
+        Command::Diff(_) => "diff",
+        Command::Save(_) => "save",
+        Command::Rebase(_) => "rebase",
+        Command::Merge(_) => "merge",
+        Command::Duplicate(_) => "duplicate",
+        Command::Resolve(_) => "resolve",
+        Command::Restore(_) => "restore",
+        Command::Apply(_) => "apply",
+        Command::Undo(_) => "undo",
+        Command::Redo(_) => "redo",
+        Command::Log(_) => "log",
+        Command::Evolog(_) => "evolog",
         Command::Op(command) => match command {
-            OpCommand::Log(args) if args.json => Some("op log"),
-            OpCommand::Show(args) if args.json => Some("op show"),
-            OpCommand::Diff(args) if args.json => Some("op diff"),
-            _ => None,
+            OpCommand::Log(_) => "op log",
+            OpCommand::Show(_) => "op show",
+            OpCommand::Diff(_) => "op diff",
         },
-        Command::Version(args) if args.json => Some("version"),
-        Command::Verify(args) if args.json => Some("verify"),
-        Command::Provenance(args) if args.format == ProvenanceFormat::Json => Some("provenance"),
-        Command::Gc(args) if args.json => Some("gc"),
+        Command::Who(_) => "who",
+        Command::Verify(_) => "verify",
+        Command::Provenance(_) => "provenance",
+        Command::Gc(_) => "gc",
         Command::Config(command) => match command {
-            ConfigCommand::List(args) if args.json => Some("config list"),
-            ConfigCommand::Get(args) if args.json => Some("config get"),
-            ConfigCommand::Set(args) if args.json => Some("config set"),
-            ConfigCommand::Unset(args) if args.json => Some("config unset"),
-            ConfigCommand::Path(args) if args.json => Some("config path"),
-            _ => None,
+            ConfigCommand::List(_) => "config list",
+            ConfigCommand::Get(_) => "config get",
+            ConfigCommand::Set(_) => "config set",
+            ConfigCommand::Unset(_) => "config unset",
+            ConfigCommand::Path(_) => "config path",
         },
-        Command::Proof(ProofCommand::Create(args)) if args.json => Some("proof create"),
-        Command::Proof(ProofCommand::Warrant(args)) if args.json => Some("proof warrant"),
-        Command::Proof(ProofCommand::Verify(args)) if args.json => Some("proof verify"),
-        Command::Proof(ProofCommand::Show(args)) if args.json => Some("proof show"),
-        Command::Hosted(command) => match &**command {
-            HostedCommand::Preview(args) if args.json => Some("hosted preview"),
-            HostedCommand::Status(args) if args.json => Some("hosted status"),
-            HostedCommand::PolicyImport(args) if args.json => Some("hosted policy-import"),
-            _ => None,
+        Command::Proof(command) => match command {
+            ProofCommand::Create(_) => "proof create",
+            ProofCommand::Warrant(_) => "proof warrant",
+            ProofCommand::Verify(_) => "proof verify",
+            ProofCommand::Protect(_) => "proof protect",
+            ProofCommand::Show(_) => "proof show",
         },
-        Command::Git(GitCommand::Mapping(args)) if args.json => Some("git mapping"),
-        Command::File(command) => match command {
-            FileCommand::Annotate(args) if args.json => Some("file annotate"),
-            FileCommand::List(args) if args.json => Some("file list"),
-            FileCommand::Search(args) if args.json => Some("file search"),
-            _ => None,
-        },
-        Command::Blame(args) if args.json => Some("file annotate"),
-        Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
-        Command::Key(KeyCommand::List(args)) if args.json => Some("key list"),
-        Command::Rehearse(RehearseCommand::Inventory(args)) if args.json => {
-            Some("rehearse inventory")
-        }
-        Command::Rehearse(RehearseCommand::Pairs(args)) if args.json => Some("rehearse pairs"),
+        Command::Version(_) => "version",
         Command::Agent(args) => match &args.subcommand {
-            Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
-            Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),
-            Some(AgentCommand::Diff(diff_args)) if diff_args.json => Some("agent diff"),
-            Some(AgentCommand::Policy(policy_args)) if policy_args.json => Some("agent policy"),
-            Some(AgentCommand::Close(close_args)) if close_args.json => Some("agent close"),
-            _ => None,
+            Some(AgentCommand::List(_)) => "agent list",
+            Some(AgentCommand::Show(_)) => "agent show",
+            Some(AgentCommand::Diff(_)) => "agent diff",
+            Some(AgentCommand::Policy(_)) => "agent policy",
+            Some(AgentCommand::Close(_)) => "agent close",
+            None => "agent",
         },
-        _ => None,
+        Command::Hosted(command) => match &**command {
+            HostedCommand::Preview(_) => "hosted preview",
+            HostedCommand::Enroll(_) => "hosted enroll",
+            HostedCommand::Unenroll(_) => "hosted unenroll",
+            HostedCommand::Status(_) => "hosted status",
+            HostedCommand::TrustPublisher(_) => "hosted trust-publisher",
+            HostedCommand::PolicyImport(_) => "hosted policy-import",
+            HostedCommand::DisableSync => "hosted disable-sync",
+            HostedCommand::EnableSync => "hosted enable-sync",
+        },
+        Command::Git(command) => match command {
+            GitCommand::Colocate => "git colocate",
+            GitCommand::Sync => "git sync",
+            GitCommand::Fetch(_) => "git fetch",
+            GitCommand::Push(_) => "git push",
+            GitCommand::Mapping(_) => "git mapping",
+        },
+        Command::File(command) => match command {
+            FileCommand::Annotate(_) => "file annotate",
+            FileCommand::Show(_) => "file show",
+            FileCommand::List(_) => "file list",
+            FileCommand::Search(_) => "file search",
+        },
+        Command::Blame(_) => "file annotate",
+        Command::Tag(command) => match command {
+            TagCommand::List(_) => "tag list",
+            TagCommand::Set(_) => "tag set",
+            TagCommand::Delete(_) => "tag delete",
+        },
+        Command::Key(command) => match command {
+            KeyCommand::Export(_) => "key export",
+            KeyCommand::List(_) => "key list",
+            KeyCommand::Label(_) => "key label",
+            KeyCommand::Trust(_) => "key trust",
+            KeyCommand::Untrust(_) => "key untrust",
+        },
+        Command::Rehearse(command) => match command {
+            RehearseCommand::Inventory(_) => "rehearse inventory",
+            RehearseCommand::Pairs(_) => "rehearse pairs",
+        },
     }
+}
+
+fn has_json_flag_before_separator(args: &[OsString]) -> bool {
+    for arg in args.iter().skip(1) {
+        if arg == OsStr::new("--") {
+            return false;
+        }
+        if arg == OsStr::new("--json") {
+            return true;
+        }
+    }
+    false
+}
+
+fn infer_command_name(args: &[OsString]) -> &'static str {
+    dispatch::scan_stage_one(args).map_or("ord", dispatch::StageOneMatch::command_name)
 }
 
 fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
@@ -418,6 +473,21 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 idx = idx.saturating_add(1);
                 continue;
             }
+        }
+        if text == "--no-pager" || text == "--json" {
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        if matches!(text, "--color" | "--time") {
+            if raw_args.get(idx.saturating_add(1)).is_some() {
+                idx = idx.saturating_add(2);
+                continue;
+            }
+            return Ok(raw_args);
+        }
+        if text.starts_with("--color=") || text.starts_with("--time=") {
+            idx = idx.saturating_add(1);
+            continue;
         }
         if text.starts_with('-') {
             return Ok(raw_args);
@@ -484,7 +554,11 @@ fn finish_exit(
             } else {
                 eprintln!("ord: {e}");
             }
-            ExitCode::FAILURE
+            if matches!(e, CliError::Usage(_)) {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -500,18 +574,45 @@ pub fn run_binary() -> ExitCode {
         }
     }
 
-    let expanded_args = match expand_cli_aliases(raw_args) {
+    let raw_has_json = has_json_flag_before_separator(&raw_args);
+    let expanded_args = match expand_cli_aliases(raw_args.clone()) {
         Ok(args) => args,
         Err(e) => {
+            if raw_has_json {
+                eprintln!(
+                    "{}",
+                    crate::json::error(infer_command_name(&raw_args), &e).trim_end()
+                );
+                return ExitCode::from(2);
+            }
             eprintln!("ord: {e}");
             return ExitCode::FAILURE;
         }
     };
+    let expanded_has_json = raw_has_json || has_json_flag_before_separator(&expanded_args);
     let cli = match dispatch::parse_cli_from(&expanded_args) {
         Ok(cli) => cli,
-        Err(err) => err.exit(),
+        Err(err) => {
+            if matches!(
+                err.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) {
+                err.exit();
+            }
+            if expanded_has_json {
+                let message = err.render().to_string();
+                let usage_err = CliError::Usage(message.trim().to_owned());
+                eprintln!(
+                    "{}",
+                    crate::json::error(infer_command_name(&expanded_args), &usage_err).trim_end()
+                );
+                let code = u8::try_from(err.exit_code()).unwrap_or(2);
+                return ExitCode::from(code);
+            }
+            err.exit();
+        }
     };
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
-    let json_cmd = json_command(&cli.command);
+    let json_cmd = is_json_invocation(&cli).then(|| command_name(&cli.command));
     finish_exit(run(&cli), json_cmd, is_proof_verify)
 }

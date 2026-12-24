@@ -40,7 +40,7 @@ pub(super) fn agent_diff(args: &AgentDiffArgs, ctx: &RunContext) -> Result<(), C
         include_patch,
     )?;
 
-    if args.json {
+    if ctx.json() {
         return log::print(&json::success(
             "agent diff",
             Json::Object(vec![

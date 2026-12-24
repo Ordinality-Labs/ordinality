@@ -22,6 +22,7 @@ use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -117,17 +118,42 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
         })?;
     }
 
-    let mut out = String::new();
-    for line in &plan.summary_lines {
-        out.push_str(line);
-        out.push('\n');
-    }
-    if !plan.conflicted_revs.is_empty() {
-        out.push_str(&format_conflict_summary(
-            &plan.conflicted_revs,
-            &plan.next_view.working_copy,
-        ));
-    }
+    let out = if ctx.json() {
+        json::success(
+            "duplicate",
+            Json::Object(vec![
+                ("dry_run", Json::Bool(false)),
+                ("op_id", Json::text(op.render())),
+                (
+                    "created",
+                    Json::Array(
+                        plan.created
+                            .iter()
+                            .map(|id| Json::text(id.render()))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "working_copy",
+                    Json::text(plan.next_view.working_copy.render()),
+                ),
+                ("conflicts", conflicted_revs_json(&plan.conflicted_revs)),
+            ]),
+        )
+    } else {
+        let mut out = String::new();
+        for line in &plan.summary_lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+        if !plan.conflicted_revs.is_empty() {
+            out.push_str(&format_conflict_summary(
+                &plan.conflicted_revs,
+                &plan.next_view.working_copy,
+            ));
+        }
+        out
+    };
 
     write_stdout(&out)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
@@ -145,6 +171,26 @@ fn duplicate_dry_run(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliEr
         let view = state.effective_view()?;
         let plan = compute_duplicate(state.repo, state.overlay, state.idx, &view, args, true)?;
 
+        if ctx.json() {
+            let body = json::success(
+                "duplicate",
+                Json::Object(vec![
+                    ("dry_run", Json::Bool(true)),
+                    (
+                        "created",
+                        Json::Array(
+                            plan.created
+                                .iter()
+                                .map(|id| Json::text(id.render()))
+                                .collect(),
+                        ),
+                    ),
+                    ("conflicts", conflicted_revs_json(&plan.conflicted_revs)),
+                ]),
+            );
+            return write_stdout(&body);
+        }
+
         let mut out = String::new();
         for line in &plan.summary_lines {
             out.push_str(line);
@@ -158,6 +204,28 @@ fn duplicate_dry_run(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliEr
         )?);
         write_stdout(&out)
     })
+}
+
+fn conflicted_revs_json(conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)]) -> Json {
+    Json::Array(
+        conflicted_revs
+            .iter()
+            .map(|(rev, paths)| {
+                Json::Object(vec![
+                    ("revision", Json::text(rev.render())),
+                    (
+                        "paths",
+                        Json::Array(
+                            paths
+                                .iter()
+                                .map(|p| Json::text(crate::display::escape(p)))
+                                .collect(),
+                        ),
+                    ),
+                ])
+            })
+            .collect(),
+    )
 }
 
 fn compute_duplicate(

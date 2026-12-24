@@ -51,6 +51,7 @@ use crate::diff_search::DiffFilter;
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
+use crate::json::{self, Json};
 use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::prefs::{LayeredPreferences, LogPlaceholder, LogTemplate, PrefKey, TemplateSegment};
@@ -119,13 +120,8 @@ pub struct LogArgs {
     )]
     pub graph_style: GraphStyleArg,
     /// Output format (`text`, `dot`, or `mermaid`).
-    #[arg(
-        long = "format",
-        value_enum,
-        default_value_t = LogFormat::Text,
-        conflicts_with = "ops"
-    )]
-    pub format: LogFormat,
+    #[arg(long = "format", value_enum, conflicts_with = "ops")]
+    pub format: Option<LogFormat>,
     /// Show only revisions whose description contains TEXT.
     #[arg(long, value_name = "TEXT", conflicts_with = "ops")]
     pub grep: Option<String>,
@@ -171,6 +167,11 @@ pub struct LogArgs {
 
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if ctx.json() && args.format.is_some() {
+        return Err(CliError::Usage(
+            "cannot combine --json with --format on `ord log`".to_owned(),
+        ));
+    }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let prefs = LayeredPreferences::load(Some(repo.dir()))?;
@@ -217,7 +218,11 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             until_ms,
             reverse: args.reverse,
         };
-        listing.operations(&query)?
+        if ctx.json() {
+            listing.operations_json(&query)?
+        } else {
+            listing.operations(&query)?
+        }
     } else {
         let is_terminal = io::stdout().is_terminal();
         let no_color_unset = crate::env::var_os("NO_COLOR").is_none();
@@ -247,7 +252,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             revision: effective_revision,
             all: args.all,
             no_graph: args.no_graph,
-            format: args.format,
+            format: args.format.unwrap_or(LogFormat::Text),
             render_options,
             grep: args.grep.as_deref(),
             diff_filter: diff_filter.as_ref(),
@@ -260,9 +265,13 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             reverse: args.reverse,
             paths: &paths,
         };
-        listing.revisions(&query)?
+        listing.revisions_inner(&query, ctx.json())?
     };
-    print_paged(&text, ctx)
+    if ctx.json() {
+        print(&text)
+    } else {
+        print_paged(&text, ctx)
+    }
 }
 
 struct RevisionQuery<'a> {
@@ -547,16 +556,38 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// Revisions matching `query` in deterministic topological DAG order,
     /// rendered with an ASCII DAG graph by default or flat lines with
     /// `--no-graph`.
+    #[cfg(test)]
     fn revisions(&mut self, query: &RevisionQuery<'_>) -> Result<String, CliError> {
+        self.revisions_inner(query, false)
+    }
+
+    fn revisions_inner(
+        &mut self,
+        query: &RevisionQuery<'_>,
+        as_json: bool,
+    ) -> Result<String, CliError> {
+        let empty = || {
+            if as_json {
+                json::success(
+                    "log",
+                    Json::Object(vec![
+                        ("mode", Json::text("revisions")),
+                        ("revisions", Json::Array(Vec::new())),
+                    ]),
+                )
+            } else {
+                empty_format_output(query.format)
+            }
+        };
         let view = self.view()?;
         if query.revision.is_none() && query.limit < usize::MAX {
             if query.limit == 0 {
-                return Ok(empty_format_output(query.format));
+                return Ok(empty());
             }
             let Some(view) = view else {
-                return Ok(empty_format_output(query.format));
+                return Ok(empty());
             };
-            return self.revisions_bounded(&view, query);
+            return self.revisions_bounded(&view, query, as_json);
         }
 
         let (repo, store, idx) = (self.repo, self.store, self.idx);
@@ -576,12 +607,12 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 Some(view) => {
                     revset::ancestors_of_cached(store, [view.working_copy.clone()], &mut changes)?
                 }
-                None => return Ok(empty_format_output(query.format)),
+                None => return Ok(empty()),
             }
         };
 
         if query.limit == 0 || selected.is_empty() {
-            return Ok(empty_format_output(query.format));
+            return Ok(empty());
         }
 
         for id in &selected {
@@ -683,6 +714,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             &mut changes,
             view.as_ref(),
             query,
+            as_json,
         )
     }
 
@@ -693,6 +725,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         &mut self,
         view: &View,
         query: &RevisionQuery<'_>,
+        as_json: bool,
     ) -> Result<String, CliError> {
         let mut roots = Vec::with_capacity(if query.all {
             view.branches()
@@ -814,6 +847,15 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         if matched.is_empty() {
+            if as_json {
+                return Ok(json::success(
+                    "log",
+                    Json::Object(vec![
+                        ("mode", Json::text("revisions")),
+                        ("revisions", Json::Array(Vec::new())),
+                    ]),
+                ));
+            }
             return Ok(empty_format_output(query.format));
         }
 
@@ -842,6 +884,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             &mut changes,
             Some(view),
             query,
+            as_json,
         )
     }
 
@@ -854,6 +897,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         changes: &mut HashMap<ObjectId, Change>,
         view: Option<&View>,
         query: &RevisionQuery<'_>,
+        as_json: bool,
     ) -> Result<String, CliError> {
         let want_details = query.stat || query.name_status;
         let mut tree_cache = TreeCache::new(self.repo.store());
@@ -915,6 +959,56 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
+        if as_json {
+            let mut items = Vec::with_capacity(ordered.len());
+            for id in ordered {
+                let Some(change) = changes.get(id) else {
+                    continue;
+                };
+                let (time, signer, _tag) = self.revision_origin(id, change);
+                let is_wc = working_copy == Some(id);
+                let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
+                let branches = branch_map.get(id).cloned().unwrap_or_default();
+                let remotes = remote_map.get(id).cloned().unwrap_or_default();
+                let tags = tag_map.get(id).cloned().unwrap_or_default();
+                let parents = effective_parents
+                    .get(id)
+                    .map_or_else(Vec::new, |ps| ps.iter().map(ObjectId::render).collect());
+                items.push(Json::Object(vec![
+                    ("change_id", Json::text(change.id.render())),
+                    ("revision", Json::text(id.render())),
+                    (
+                        "parents",
+                        Json::Array(parents.into_iter().map(Json::text).collect()),
+                    ),
+                    ("time", Json::Number(time)),
+                    ("timestamp", Json::text(format_time(time))),
+                    ("signer", Json::text(signer)),
+                    ("description", Json::text(escape(&change.description))),
+                    ("working_copy", Json::Bool(is_wc)),
+                    ("conflict", Json::Bool(has_conflict)),
+                    (
+                        "branches",
+                        Json::Array(branches.into_iter().map(Json::text).collect()),
+                    ),
+                    (
+                        "remotes",
+                        Json::Array(remotes.into_iter().map(Json::text).collect()),
+                    ),
+                    (
+                        "tags",
+                        Json::Array(tags.into_iter().map(Json::text).collect()),
+                    ),
+                ]));
+            }
+            return Ok(json::success(
+                "log",
+                Json::Object(vec![
+                    ("mode", Json::text("revisions")),
+                    ("revisions", Json::Array(items)),
+                ]),
+            ));
+        }
         if matches!(query.format, LogFormat::Dot | LogFormat::Mermaid) {
             return Ok(render_export_format(&ExportInput {
                 format: query.format,
@@ -1061,6 +1155,83 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             });
         }
         Ok(log_graph::render_with_options(&nodes, query.render_options))
+    }
+
+    /// Matching Operations in `ordinality.cli.v1` JSON format.
+    fn operations_json(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
+        let want_op_type = query.op_type.map(normalize_op_type);
+        let author_needle = query.author.map(str::to_lowercase);
+        let mut tree_cache = TreeCache::new(self.repo.store());
+        let mut items = Vec::new();
+        for op in self.idx.ops().iter().rev() {
+            if items.len() >= query.limit {
+                break;
+            }
+            let op_type_label = type_name(op.op_type);
+            if let Some(ref want) = want_op_type {
+                if normalize_op_type(&op_type_label) != *want {
+                    continue;
+                }
+            }
+            let time = self.time(op);
+            if let Some(since) = query.since_ms {
+                if time < since {
+                    continue;
+                }
+            }
+            if let Some(until) = query.until_ms {
+                if time > until {
+                    continue;
+                }
+            }
+            let signer = self.signer(op);
+            if let Some(ref needle) = author_needle {
+                let signer_matches = signer.to_lowercase().contains(needle);
+                let run_matches = op
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| hex::encode(run).contains(needle));
+                if !signer_matches && !run_matches {
+                    continue;
+                }
+            }
+            let detail = if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
+                self.ensure_git_metadata()?
+                    .git_operations
+                    .get(&op.position)
+                    .map(|info| render_git_operation(op.op_type, info))
+            } else {
+                let created: &[ObjectId] = if !op.created.is_empty() {
+                    op.created.as_slice()
+                } else {
+                    self.details
+                        .get(op.position)
+                        .and_then(|d| d.outputs.get(1..))
+                        .unwrap_or(&[])
+                };
+                render_local_operation(self.repo, &mut tree_cache, created)
+            };
+            items.push(Json::Object(vec![
+                ("op_id", Json::text(op.op_id.render())),
+                ("time", Json::Number(time)),
+                ("timestamp", Json::text(format_time(time))),
+                ("type", Json::text(op_type_label)),
+                ("signer", Json::text(signer)),
+                ("undone", Json::Bool(op.undone)),
+                ("run_id", Json::opt_text(op.run.as_deref().map(hex::encode))),
+                ("detail", Json::opt_text(detail)),
+            ]));
+        }
+        if query.reverse {
+            items.reverse();
+        }
+        Ok(json::success(
+            "log",
+            Json::Object(vec![
+                ("mode", Json::text("ops")),
+                ("operations", Json::Array(items)),
+            ]),
+        ))
     }
 
     /// Matching Operations, newest first (or oldest first with `--reverse`),

@@ -18,6 +18,7 @@ use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
+use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -126,7 +127,39 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
             })
         }
     };
-    let text = render_restore(&plan.resolved_paths, &report);
+    let text = if ctx.json() {
+        json::success(
+            "restore",
+            Json::Object(vec![
+                ("dry_run", Json::Bool(false)),
+                ("op_id", Json::text(op.render())),
+                ("from", Json::text(escape(from_expr.as_bytes()))),
+                ("revision", Json::text(restored.render())),
+                (
+                    "paths",
+                    Json::Array(
+                        plan.resolved_paths
+                            .iter()
+                            .map(|p| Json::text(escape(p)))
+                            .collect(),
+                    ),
+                ),
+                ("all_paths", Json::Bool(plan.resolved_paths.is_empty())),
+                (
+                    "rescued",
+                    Json::Array(
+                        report
+                            .rescued
+                            .iter()
+                            .map(|id| Json::text(id.to_string()))
+                            .collect(),
+                    ),
+                ),
+            ]),
+        )
+    } else {
+        render_restore(&plan.resolved_paths, &report)
+    };
     write_stdout(&text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -151,6 +184,26 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
             from_expr,
             &paths,
         )?;
+        if ctx.json() {
+            let body = json::success(
+                "restore",
+                Json::Object(vec![
+                    ("dry_run", Json::Bool(true)),
+                    ("from", Json::text(escape(from_expr.as_bytes()))),
+                    (
+                        "paths",
+                        Json::Array(
+                            plan.resolved_paths
+                                .iter()
+                                .map(|p| Json::text(escape(p)))
+                                .collect(),
+                        ),
+                    ),
+                    ("all_paths", Json::Bool(plan.resolved_paths.is_empty())),
+                ]),
+            );
+            return write_stdout(&body);
+        }
         let header = if plan.resolved_paths.is_empty() {
             format!(
                 "would restore all paths from {}",

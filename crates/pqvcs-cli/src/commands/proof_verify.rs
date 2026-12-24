@@ -38,9 +38,6 @@ pub struct ProofVerifyArgs {
     /// Logical evaluation time for warrant predicates.
     #[arg(long)]
     pub evaluation_time: Option<u64>,
-    /// Emit the stable JSON result projection (`pqvcs/proof-verify-result/v1`).
-    #[arg(long)]
-    pub json: bool,
 }
 
 const MAX_OBJECT_ROOT_FILE_BYTES: u64 = 256 << 20;
@@ -514,7 +511,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                     &refusal,
                     args.evaluation_time,
                     ProofVersion::V1,
-                    args.json,
+                    ctx.json(),
                 ),
                 1,
             )
@@ -538,7 +535,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                             &refusal,
                             args.evaluation_time,
                             version,
-                            args.json,
+                            ctx.json(),
                         ),
                         1,
                     ));
@@ -612,13 +609,18 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 &proof.digests,
                 args.evaluation_time,
                 version,
-                args.json,
+                ctx.json(),
             );
             print!("{output}");
             Ok(())
         }
         ProofVerdict::Refused(refusal) => Err(proof_output::verify_error(
-            proof_output::format_verify_refusal(&refusal, args.evaluation_time, version, args.json),
+            proof_output::format_verify_refusal(
+                &refusal,
+                args.evaluation_time,
+                version,
+                ctx.json(),
+            ),
             1,
         )),
         ProofVerdict::Incomplete(incomplete) => Err(proof_output::verify_error(
@@ -626,7 +628,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 &incomplete,
                 args.evaluation_time,
                 version,
-                args.json,
+                ctx.json(),
             ),
             2,
         )),

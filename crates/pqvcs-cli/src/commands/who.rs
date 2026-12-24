@@ -22,11 +22,14 @@ use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use super::log::{device_algorithm, device_key, print_paged, warn_unreadable_key, Listing};
+use super::log::{
+    device_algorithm, device_key, format_time, print, print_paged, warn_unreadable_key, Listing,
+};
 use super::tree_path::{self, TreeEntry};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::AGENT_RUN_VAR;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -60,7 +63,11 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
                     crate::git::import::warn_if_git_stale(&repo, &idx);
                 }
             }
-            key_report(&repo, presentation.style())?
+            if ctx.json() {
+                key_report_json(&repo)?
+            } else {
+                key_report(&repo, presentation.style())?
+            }
         }
         Some(path) => path_report(
             &repo,
@@ -69,9 +76,46 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
             args.revision.as_deref(),
             limit,
             presentation,
+            ctx.json(),
         )?,
     };
-    print_paged(&text, ctx)
+    if ctx.json() {
+        print(&text)
+    } else {
+        print_paged(&text, ctx)
+    }
+}
+
+fn key_report_json(repo: &Repo) -> Result<String, CliError> {
+    let store = KeyStore::device_default()?;
+    let config = repo.config();
+    let (key_id, alg, label) = match device_key(repo, &store)? {
+        Some((id, alg)) => {
+            let trust = TrustStore::load_merged(Some(repo), Some(&store))?;
+            let label = trust.label(&id).map(str::to_owned);
+            (Some(hex::encode(id.as_bytes())), alg, label)
+        }
+        None => (None, device_algorithm(config.profile), None),
+    };
+    let profile = match config.profile {
+        Profile::Default => "default",
+        Profile::Strict => "strict",
+    };
+    Ok(json::success(
+        "who",
+        Json::Object(vec![
+            ("mode", Json::text("key")),
+            ("key_id", Json::opt_text(key_id)),
+            (
+                "label",
+                Json::opt_text(label.as_deref().map(|l| escape(l.as_bytes()))),
+            ),
+            ("profile", Json::text(profile)),
+            ("algorithm", Json::text(escape(alg.id()))),
+            ("key_store", Json::text(store.describe())),
+            ("run_id", Json::opt_text(agent_run())),
+        ]),
+    ))
 }
 
 /// The Device_Key, one `name: value` line each.
@@ -140,6 +184,14 @@ fn change_name(here: &TreeEntry, before: &TreeEntry, style: Style) -> String {
     }
 }
 
+fn change_action_name(here: &TreeEntry, before: &TreeEntry) -> &'static str {
+    match (here, before) {
+        (Some(_), None) => "added",
+        (None, _) => "deleted",
+        (Some(_), Some(_)) => "changed",
+    }
+}
+
 /// Revisions where `path` changed, newest first.
 fn path_report(
     repo: &Repo,
@@ -148,13 +200,106 @@ fn path_report(
     revision: Option<&str>,
     limit: usize,
     presentation: Presentation,
+    as_json: bool,
 ) -> Result<String, CliError> {
     let names = tree_path::repo_names(repo.root(), cwd, path, repo.config().case_insensitive)?;
     let idx = super::open_index_read_only(repo)?;
     crate::git::import::warn_if_git_stale(repo, &idx);
     let mut listing =
         Listing::open_with_presentation(repo, &idx, warn_unreadable_key, presentation)?;
-    path_report_with_listing(repo, &idx, &mut listing, &names, revision, limit)
+    if as_json {
+        path_report_json(repo, &idx, &mut listing, &names, revision, limit)
+    } else {
+        path_report_with_listing(repo, &idx, &mut listing, &names, revision, limit)
+    }
+}
+
+fn path_report_json<S: ObjectStore>(
+    repo: &Repo,
+    idx: &crate::ops::OpIndex,
+    listing: &mut Listing<'_, S>,
+    names: &[Vec<u8>],
+    revision: Option<&str>,
+    limit: usize,
+) -> Result<String, CliError> {
+    let path_str = names
+        .iter()
+        .map(|n| escape(n))
+        .collect::<Vec<_>>()
+        .join("/");
+    let mut id = match revision {
+        Some(expr) => revset::resolve(repo, idx, expr)?,
+        None => match listing.view()? {
+            Some(view) => view.working_copy,
+            None => {
+                return Ok(json::success(
+                    "who",
+                    Json::Object(vec![
+                        ("mode", Json::text("path")),
+                        ("path", Json::text(path_str)),
+                        ("entries", Json::Array(Vec::new())),
+                    ]),
+                ));
+            }
+        },
+    };
+    if limit == 0 {
+        return Ok(json::success(
+            "who",
+            Json::Object(vec![
+                ("mode", Json::text("path")),
+                ("path", Json::text(path_str)),
+                ("entries", Json::Array(Vec::new())),
+            ]),
+        ));
+    }
+
+    let mut change = listing.change(&id)?;
+    let mut here = tree_path::lookup(repo, &change.tree, names)?;
+    let mut entries = Vec::new();
+    loop {
+        let parent = match change.parents.first() {
+            Some(parent_id) => {
+                let parent = listing.change(parent_id)?;
+                let entry = tree_path::lookup(repo, &parent.tree, names)?;
+                Some((parent_id.clone(), parent, entry))
+            }
+            None => None,
+        };
+        let before = parent.as_ref().and_then(|(_, _, entry)| entry.clone());
+        if here != before {
+            let action = change_action_name(&here, &before);
+            let (time, signer, _tag) = listing.revision_origin(&id, &change);
+            entries.push(Json::Object(vec![
+                ("action", Json::text(action)),
+                ("change_id", Json::text(change.id.render())),
+                ("revision", Json::text(id.render())),
+                ("time", Json::Number(time)),
+                ("timestamp", Json::text(format_time(time))),
+                ("signer", Json::text(signer)),
+                ("description", Json::text(escape(&change.description))),
+            ]));
+            if entries.len() >= limit {
+                break;
+            }
+        }
+        match parent {
+            Some((parent_id, parent_change, entry)) => {
+                id = parent_id;
+                change = parent_change;
+                here = entry;
+            }
+            None => break,
+        }
+    }
+    Ok(json::success(
+        "who",
+        Json::Object(vec![
+            ("mode", Json::text("path")),
+            ("path", Json::text(path_str)),
+            ("entries", Json::Array(entries)),
+        ]),
+    ))
 }
 
 pub(crate) fn path_report_with_listing<S: ObjectStore>(

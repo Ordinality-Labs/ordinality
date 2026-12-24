@@ -24,9 +24,6 @@ pub struct AgentPolicyArgs {
     /// Resolve guardrails with this named profile active.
     #[arg(long = "profile", value_name = "NAME")]
     pub profile: Option<String>,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Checks `ord agent`'s arguments before touching the repository
@@ -313,7 +310,7 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
         false,
     )?;
 
-    if args.json {
+    if ctx.json() {
         let scope_json = policy
             .scope
             .iter()

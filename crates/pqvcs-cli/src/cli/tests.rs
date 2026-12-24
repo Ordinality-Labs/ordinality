@@ -344,3 +344,56 @@ fn non_fast_path_commands_build_scoped_tree_not_full_tree() {
         );
     }
 }
+
+#[test]
+fn global_json_flag_parses_identically_in_every_position() {
+    for args in [
+        &["--json", "version"][..],
+        &["version", "--json"],
+        &["--json", "status"],
+        &["status", "--json"],
+        &["--json", "config", "list"],
+        &["config", "--json", "list"],
+        &["config", "list", "--json"],
+        &["--json", "save", "-m", "msg"],
+        &["save", "--json", "-m", "msg"],
+        &["--json", "agent", "--", "true"],
+        &["agent", "--json", "--", "true"],
+        &["agent", "--", "true", "--json"],
+        &["--json", "status", "--bogus-flag"],
+        &["status", "--json", "--bogus-flag"],
+    ] {
+        assert_parse_matches_full_cli(args);
+    }
+}
+
+#[test]
+fn json_flag_detection_stops_at_double_dash_separator() {
+    use super::{has_json_flag_before_separator, infer_command_name};
+
+    assert!(has_json_flag_before_separator(&os_args(&[
+        "ord", "--json", "status"
+    ])));
+    assert!(has_json_flag_before_separator(&os_args(&[
+        "ord", "agent", "--json", "--", "echo", "hi"
+    ])));
+    assert!(!has_json_flag_before_separator(&os_args(&[
+        "ord", "agent", "--", "echo", "--json"
+    ])));
+    assert!(!has_json_flag_before_separator(&os_args(&[
+        "ord", "status"
+    ])));
+
+    assert_eq!(
+        infer_command_name(&os_args(&["ord", "--json", "status", "--bogus"])),
+        "status"
+    );
+    assert_eq!(
+        infer_command_name(&os_args(&["ord", "--json", "config", "get"])),
+        "config get"
+    );
+    assert_eq!(
+        infer_command_name(&os_args(&["ord", "--json", "no-such-cmd"])),
+        "ord"
+    );
+}

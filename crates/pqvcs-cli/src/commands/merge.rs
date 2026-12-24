@@ -27,6 +27,7 @@ use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -101,7 +102,7 @@ fn merge_with_terminal(
     if args.dry_run {
         return merge_dry_run(args, ctx);
     }
-    let message = if args.message.is_none() && is_terminal {
+    let message = if args.message.is_none() && is_terminal && !ctx.json() {
         let prompt = {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
             refuse_git_in_progress(&repo, args.force)?;
@@ -149,6 +150,7 @@ fn merge_with_terminal(
         args,
         message.as_deref(),
         snapshot_op.as_ref(),
+        ctx.json(),
     )
 }
 
@@ -159,6 +161,7 @@ fn apply_merge_locked(
     args: &MergeArgs,
     message: Option<&str>,
     snapshot_op: Option<&ObjectId>,
+    json_output: bool,
 ) -> Result<(), CliError> {
     let plan = (|| -> Result<MergeOutcomePlan, CliError> {
         let view = load_current_view(repo.store(), idx)?;
@@ -175,6 +178,19 @@ fn apply_merge_locked(
         conflicted_revs,
     } = plan
     else {
+        if json_output {
+            return write_stdout(&json::success(
+                "merge",
+                Json::Object(vec![
+                    ("dry_run", Json::Bool(false)),
+                    ("up_to_date", Json::Bool(true)),
+                    ("created", Json::Array(Vec::new())),
+                    ("conflicted_revisions", Json::Array(Vec::new())),
+                    ("summary", Json::String("already up to date".to_owned())),
+                ]),
+            ))
+            .map_err(|e| after_snapshot(snapshot_op, e));
+        }
         return write_stdout("already up to date\n").map_err(|e| after_snapshot(snapshot_op, e));
     };
 
@@ -207,20 +223,72 @@ fn apply_merge_locked(
         })?;
     }
 
-    let mut out = summary;
-    if !conflicted_revs.is_empty() {
-        out.push_str(&format_conflict_summary(
-            &conflicted_revs,
-            &next_view.working_copy,
-        ));
-    }
+    let output_result = if json_output {
+        write_stdout(&json::success(
+            "merge",
+            Json::Object(vec![
+                ("dry_run", Json::Bool(false)),
+                ("up_to_date", Json::Bool(false)),
+                ("op", Json::String(op.to_string())),
+                (
+                    "working_copy",
+                    Json::String(next_view.working_copy.to_string()),
+                ),
+                (
+                    "created",
+                    Json::Array(
+                        created
+                            .iter()
+                            .map(|id| Json::String(id.to_string()))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "conflicted_revisions",
+                    merge_conflicts_json(&conflicted_revs),
+                ),
+                ("summary", Json::String(summary.trim_end().to_owned())),
+            ]),
+        ))
+    } else {
+        let mut out = summary;
+        if !conflicted_revs.is_empty() {
+            out.push_str(&format_conflict_summary(
+                &conflicted_revs,
+                &next_view.working_copy,
+            ));
+        }
+        write_stdout(&out)
+    };
 
-    write_stdout(&out)
+    output_result
         .and_then(|()| super::finish(repo, idx, signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
         })
+}
+
+fn merge_conflicts_json(conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)]) -> Json {
+    Json::Array(
+        conflicted_revs
+            .iter()
+            .map(|(rev_id, paths)| {
+                Json::Object(vec![
+                    ("revision", Json::String(rev_id.to_string())),
+                    (
+                        "paths",
+                        Json::Array(
+                            paths
+                                .iter()
+                                .map(|p| Json::String(String::from_utf8_lossy(p).into_owned()))
+                                .collect(),
+                        ),
+                    ),
+                ])
+            })
+            .collect(),
+    )
 }
 
 /// Read-only preview of `ord merge --dry-run`. Opens under the shared lock and
@@ -241,13 +309,54 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         let MergeOutcomePlan::Apply {
             old_wc_tree,
             new_wc_tree,
+            next_view,
+            created,
             summary,
             conflicted_revs,
-            ..
         } = plan
         else {
+            if ctx.json() {
+                return write_stdout(&json::success(
+                    "merge",
+                    Json::Object(vec![
+                        ("dry_run", Json::Bool(true)),
+                        ("up_to_date", Json::Bool(true)),
+                        ("created", Json::Array(Vec::new())),
+                        ("conflicted_revisions", Json::Array(Vec::new())),
+                        ("summary", Json::String("already up to date".to_owned())),
+                    ]),
+                ));
+            }
             return write_stdout("already up to date\n");
         };
+
+        if ctx.json() {
+            return write_stdout(&json::success(
+                "merge",
+                Json::Object(vec![
+                    ("dry_run", Json::Bool(true)),
+                    ("up_to_date", Json::Bool(false)),
+                    (
+                        "working_copy",
+                        Json::String(next_view.working_copy.to_string()),
+                    ),
+                    (
+                        "created",
+                        Json::Array(
+                            created
+                                .iter()
+                                .map(|id| Json::String(id.to_string()))
+                                .collect(),
+                        ),
+                    ),
+                    (
+                        "conflicted_revisions",
+                        merge_conflicts_json(&conflicted_revs),
+                    ),
+                    ("summary", Json::String(summary.trim_end().to_owned())),
+                ]),
+            ));
+        }
 
         let mut out = summary;
         out.push_str(&format_dry_run_conflicts(&conflicted_revs));

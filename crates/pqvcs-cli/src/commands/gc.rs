@@ -57,9 +57,6 @@ pub struct GcArgs {
         default_value_t = DEFAULT_KEEP_DISCARDED_DAYS
     )]
     pub keep_discarded_days: u64,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Summary of what `ord gc` did (or would do under `--dry-run`).
@@ -110,7 +107,7 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let repo = Repo::open(ctx.repo_dir(), lock_mode)?;
     let summary = gc_repo(&repo, args, SystemClock.now())?;
-    if args.json {
+    if ctx.json() {
         print!("{}", json::success("gc", summary_json(&summary)));
     } else {
         print!("{}", render(&summary));

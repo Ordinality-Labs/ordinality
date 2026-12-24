@@ -72,9 +72,6 @@ pub struct ConfigListArgs {
     /// Operate on repository-local configuration and preferences.
     #[arg(long, conflicts_with = "global")]
     pub local: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord config get`.
@@ -88,9 +85,6 @@ pub struct ConfigGetArgs {
     /// Operate on repository-local configuration and preferences.
     #[arg(long, conflicts_with = "global")]
     pub local: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord config set`.
@@ -107,9 +101,6 @@ pub struct ConfigSetArgs {
     /// Write to repository-local configuration or preferences.
     #[arg(long, conflicts_with = "global")]
     pub local: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord config unset`.
@@ -123,9 +114,6 @@ pub struct ConfigUnsetArgs {
     /// Remove from repository-local configuration or preferences.
     #[arg(long, conflicts_with = "global")]
     pub local: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord config path`.
@@ -137,9 +125,6 @@ pub struct ConfigPathArgs {
     /// Print the repository-local preferences file path.
     #[arg(long, conflicts_with = "global")]
     pub local: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,7 +299,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
         ConfigScope::Global => {
             let global_path = global_preferences_path()?;
             let prefs = read_preferences_if_exists(&global_path)?;
-            if args.json {
+            if ctx.json() {
                 let entries: Vec<Json> = prefs
                     .iter()
                     .map(|(k, v)| {
@@ -334,7 +319,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
             let cfg = repo.config();
             let local_prefs = read_preferences_if_exists(&local_preferences_path(repo.dir()))?;
-            if args.json {
+            if ctx.json() {
                 let mut entries = Vec::new();
                 for key in ALL_STORAGE_KEYS {
                     entries.push(entry_json(
@@ -395,7 +380,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             let cfg = repo.config();
             let layered = LayeredPreferences::load(Some(repo.dir()))?;
             let pref_entries = layered.effective_entries();
-            if args.json {
+            if ctx.json() {
                 let mut entries = Vec::new();
                 for key in ALL_STORAGE_KEYS {
                     entries.push(entry_json(
@@ -470,7 +455,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
         let cfg = repo.config();
-        if args.json {
+        if ctx.json() {
             let data = if scope == ConfigScope::Local {
                 Json::Object(vec![
                     ("key", Json::text(key.as_str())),
@@ -520,7 +505,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
 
-    if args.json {
+    if ctx.json() {
         let data = Json::Object(vec![
             ("key", Json::text(pref_key.as_key_string())),
             ("value", Json::text(value)),
@@ -643,7 +628,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         repo.write_config(updated)?;
 
-        if args.json {
+        if ctx.json() {
             let data = Json::Object(vec![
                 ("key", Json::text(key.as_str())),
                 ("value", key.json_value(repo.config())),
@@ -682,7 +667,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
 
-    if args.json {
+    if ctx.json() {
         let data = Json::Object(vec![
             ("key", Json::text(pref_key.as_key_string())),
             ("value", Json::text(saved_value)),
@@ -727,7 +712,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         repo.write_config(updated)?;
 
-        if args.json {
+        if ctx.json() {
             let data = Json::Object(vec![
                 ("key", Json::text(key.as_str())),
                 ("value", key.json_value(repo.config())),
@@ -761,7 +746,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
 
-    if args.json {
+    if ctx.json() {
         let data = Json::Object(vec![
             ("key", Json::text(pref_key.as_key_string())),
             ("value", Json::Null),
@@ -789,7 +774,7 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
     let display = target_path.display().to_string();
-    if args.json {
+    if ctx.json() {
         let data = Json::Object(vec![
             ("path", Json::text(display)),
             ("scope", Json::text(active_scope.as_str())),

@@ -80,11 +80,7 @@ pub struct PushArgs {
 
 /// Arguments of `ord git mapping`.
 #[derive(Debug, Args)]
-pub struct MappingArgs {
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
-}
+pub struct MappingArgs {}
 
 /// Runs a Git bridge command.
 pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
@@ -109,7 +105,7 @@ fn open_write(ctx: &RunContext) -> Result<(Repo, OpIndex, KeyStore), CliError> {
 /// replayed Mapping, including commits of older and undone exports and imports.
 /// Reads under the shared lock, like `ord log`, and warns on stderr if `.git`
 /// has moved ahead of the last sync without mutating the repository.
-fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn mapping(_args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
@@ -119,7 +115,7 @@ fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map(|(git, revision)| (hex::encode(git.bytes()), revision.render()))
         .collect();
     entries.sort_unstable();
-    if args.json {
+    if ctx.json() {
         let entries = entries
             .into_iter()
             .map(|(git, revision)| {
@@ -146,12 +142,30 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
     let (repo, mut idx, key_store) = open_write(ctx)?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     if crate::git::colocate::read_config(&repo)?.is_some() {
+        if ctx.json() {
+            return super::save::write_stdout(&json::success(
+                "git colocate",
+                Json::Object(vec![
+                    ("already_colocated", Json::Bool(true)),
+                    ("colocated", Json::Bool(true)),
+                ]),
+            ));
+        }
         return super::save::write_stdout("already colocated with Git; nothing to do\n");
     }
     crate::git::colocate::colocate(&repo)?;
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     super::save::print_snapshot_warnings(&report);
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+    if ctx.json() {
+        return super::save::write_stdout(&json::success(
+            "git colocate",
+            Json::Object(vec![
+                ("already_colocated", Json::Bool(false)),
+                ("colocated", Json::Bool(true)),
+            ]),
+        ));
+    }
     super::save::write_stdout(
         "colocated with Git; use Git normally, or run 'ord git sync' for an explicit sync\n",
     )
@@ -168,6 +182,12 @@ fn sync(ctx: &RunContext) -> Result<(), CliError> {
     super::save::print_snapshot_warnings(&report);
     let export_summary =
         super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+    if ctx.json() {
+        return super::save::write_stdout(&json::success(
+            "git sync",
+            sync_summary_json(&import_summary, &export_summary),
+        ));
+    }
     let output = format_sync_summary(&import_summary, &export_summary);
     super::save::write_stdout(&output)
 }
@@ -225,7 +245,11 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
     drop(signer);
     drop(idx);
     drop(repo);
-    git.run_interactive(&git_args)?;
+    if ctx.json() {
+        let _ = git.run(&git_args, b"")?;
+    } else {
+        git.run_interactive(&git_args)?;
+    }
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -237,6 +261,26 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
         &signer,
         &mut post_bridge,
     )?;
+    if ctx.json() {
+        let parked = imported
+            .parked_refs
+            .iter()
+            .map(|r| Json::text(escape(r)))
+            .collect();
+        return super::save::write_stdout(&json::success(
+            "git fetch",
+            Json::Object(vec![
+                ("remote", Json::opt_text(args.remote.as_deref())),
+                ("all", Json::Bool(args.all)),
+                ("prune", Json::Bool(args.prune)),
+                (
+                    "imported_commits",
+                    Json::Number(u64::try_from(imported.commits).unwrap_or(u64::MAX)),
+                ),
+                ("parked_refs", Json::Array(parked)),
+            ]),
+        ));
+    }
     let output = format_fetch_summary(&imported);
     super::save::write_stdout(&output)
 }
@@ -272,6 +316,19 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         use_force_with_lease = true;
         push_specs = collect_stack_branches(&repo, &idx, &git, &remote, args.include_trunk)?;
         if push_specs.is_empty() {
+            if ctx.json() {
+                return super::save::write_stdout(&json::success(
+                    "git push",
+                    push_summary_json(
+                        &remote,
+                        &[],
+                        use_force_with_lease,
+                        args.dry_run,
+                        true,
+                        &export_summary,
+                    ),
+                ));
+            }
             return super::save::write_stdout("Git push: stack is already up to date.\n");
         }
     } else {
@@ -290,6 +347,19 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     if args.dry_run {
+        if ctx.json() {
+            return super::save::write_stdout(&json::success(
+                "git push",
+                push_summary_json(
+                    &remote,
+                    &push_specs,
+                    use_force_with_lease,
+                    true,
+                    false,
+                    &export_summary,
+                ),
+            ));
+        }
         let output =
             format_push_dry_run(&remote, &push_specs, use_force_with_lease, &export_summary);
         return super::save::write_stdout(&output);
@@ -311,7 +381,11 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     drop(signer);
     drop(idx);
     drop(repo);
-    git.run_interactive(&git_args)?;
+    if ctx.json() {
+        let _ = git.run(&git_args, b"")?;
+    } else {
+        git.run_interactive(&git_args)?;
+    }
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -323,6 +397,19 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         &signer,
         &mut post_bridge,
     )?;
+    if ctx.json() {
+        return super::save::write_stdout(&json::success(
+            "git push",
+            push_summary_json(
+                &remote,
+                &push_specs,
+                use_force_with_lease,
+                false,
+                false,
+                &export_summary,
+            ),
+        ));
+    }
     let output = format_push_summary(&remote, &push_specs, use_force_with_lease, &export_summary);
     super::save::write_stdout(&output)
 }
@@ -638,6 +725,94 @@ fn format_sync_summary(import: &ImportSummary, export: &ExportSummary) -> String
         }
     }
     out
+}
+
+fn push_summary_json(
+    remote: &str,
+    specs: &[String],
+    force_with_lease: bool,
+    dry_run: bool,
+    up_to_date: bool,
+    export: &ExportSummary,
+) -> Json {
+    Json::Object(vec![
+        ("remote", Json::text(escape(remote.as_bytes()))),
+        (
+            "refs",
+            Json::Array(
+                specs
+                    .iter()
+                    .map(|s| Json::text(escape(s.as_bytes())))
+                    .collect(),
+            ),
+        ),
+        ("force_with_lease", Json::Bool(force_with_lease)),
+        ("dry_run", Json::Bool(dry_run)),
+        ("up_to_date", Json::Bool(up_to_date)),
+        (
+            "exported_commits",
+            Json::Number(u64::try_from(export.commits).unwrap_or(u64::MAX)),
+        ),
+    ])
+}
+
+fn sync_summary_json(import: &ImportSummary, export: &ExportSummary) -> Json {
+    let mut combined_import = import.clone();
+    combined_import.extend(export.reimported.clone());
+    let parked_refs = combined_import
+        .parked_refs
+        .iter()
+        .map(|r| Json::text(escape(r)))
+        .collect();
+    let updated_refs = export
+        .updates
+        .iter()
+        .map(|update| {
+            let action = match update.kind {
+                RefChangeKind::Created => "created",
+                RefChangeKind::Updated => "updated",
+                RefChangeKind::Deleted => "deleted",
+            };
+            Json::Object(vec![
+                ("name", Json::text(escape(&update.name))),
+                ("action", Json::text(action)),
+            ])
+        })
+        .collect();
+    let head = match &export.head {
+        Some(HeadState::Attached(name)) => Json::Object(vec![
+            ("state", Json::text("attached")),
+            ("target", Json::text(escape(name))),
+        ]),
+        Some(HeadState::Detached(id)) => Json::Object(vec![
+            ("state", Json::text("detached")),
+            ("target", Json::text(hex::encode(id.bytes()))),
+        ]),
+        Some(HeadState::Unborn(name)) => Json::Object(vec![
+            ("state", Json::text("unborn")),
+            ("target", Json::text(escape(name))),
+        ]),
+        None => Json::Null,
+    };
+    let warnings = export
+        .warnings
+        .iter()
+        .map(|w| Json::text(w.as_str()))
+        .collect();
+    Json::Object(vec![
+        (
+            "imported_commits",
+            Json::Number(u64::try_from(combined_import.commits).unwrap_or(u64::MAX)),
+        ),
+        ("parked_refs", Json::Array(parked_refs)),
+        (
+            "exported_commits",
+            Json::Number(u64::try_from(export.commits).unwrap_or(u64::MAX)),
+        ),
+        ("updated_refs", Json::Array(updated_refs)),
+        ("head", head),
+        ("warnings", Json::Array(warnings)),
+    ])
 }
 
 #[cfg(test)]

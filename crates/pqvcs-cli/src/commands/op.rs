@@ -45,9 +45,6 @@ pub struct OpLogArgs {
     /// Show at most this many operations.
     #[arg(short = 'n', value_name = "COUNT")]
     pub count: Option<u64>,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord op show`.
@@ -59,9 +56,6 @@ pub struct OpShowArgs {
     /// Show working-copy paths changed by this operation.
     #[arg(long)]
     pub stat: bool,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord op diff`.
@@ -76,9 +70,6 @@ pub struct OpDiffArgs {
     /// Show working-copy paths changed between the two operations.
     #[arg(long)]
     pub stat: bool,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Dispatches an `ord op` subcommand.
@@ -154,7 +145,7 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
 
-    if args.json {
+    if ctx.json() {
         let mut items = Vec::new();
         for op in idx.ops().iter().rev().take(limit) {
             items.push(op_metadata_json(&mut listing, op)?);
@@ -203,7 +194,7 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
 
-    if args.json {
+    if ctx.json() {
         let mut created_json = Vec::with_capacity(target.created.len());
         for rev_id in &target.created {
             let change = listing.change(rev_id)?;
@@ -315,7 +306,7 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
 
-    if args.json {
+    if ctx.json() {
         let mut fields = vec![
             ("from", op_metadata_json(&mut listing, &from_op)?),
             ("to", op_metadata_json(&mut listing, &to_op)?),

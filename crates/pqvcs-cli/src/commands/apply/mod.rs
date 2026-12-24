@@ -84,9 +84,6 @@ pub struct ApplyArgs {
     /// Allow apply during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
-    /// Emit machine-readable JSON output.
-    #[arg(long)]
-    pub json: bool,
     /// Patch file(s) to apply (`-` or omitted reads standard input).
     #[arg(value_name = "PATCH")]
     pub patches: Vec<PathBuf>,
@@ -300,7 +297,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
         })?;
     }
 
-    let output = if args.json {
+    let output = if ctx.json() {
         render_apply_json(
             "apply",
             args,
@@ -344,7 +341,7 @@ fn apply_dry_run(
             args.three_way,
         )?;
         let mode = if args.check { "check" } else { "dry_run" };
-        let output = if args.json {
+        let output = if ctx.json() {
             render_apply_json(mode, args, &plan, None, None)
         } else {
             let verb = if args.check {

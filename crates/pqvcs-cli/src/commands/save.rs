@@ -26,6 +26,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_view, strip_repo_prefix};
+use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
@@ -258,6 +259,8 @@ fn save_with_terminal(
     )?;
     batch.finish()?;
 
+    let described_render = described.render();
+    let next_render = next.render();
     let save_created = [described, next];
     let mut pending_ops = Vec::with_capacity(2);
     if let Some((ref snap_view, ref snap_rev)) = scan.changed {
@@ -280,27 +283,62 @@ fn save_with_terminal(
         .cloned()
         .ok_or(KernelError::InvalidParams("save recorded no operation"))?;
 
-    let short_id: String = current
-        .id
-        .render()
-        .chars()
-        .take(CHANGE_PREFIX_CHARS)
-        .collect();
-    let mut text = format!(
-        "saved {short_id} ({} added, {} modified, {} deleted)",
-        diff.added.len(),
-        diff.modified.len(),
-        diff.deleted.len(),
-    );
-    if !description.is_empty() {
-        text.push_str(": ");
-        text.push_str(&escape(&description));
-    }
-    if let Some(path) = proof_path {
-        text.push_str("\nproof ");
-        text.push_str(&path.display().to_string());
-    }
-    text.push('\n');
+    let text = if ctx.json() {
+        json::success(
+            "save",
+            Json::Object(vec![
+                ("change_id", Json::text(current.id.render())),
+                ("revision", Json::text(described_render)),
+                ("next_working_copy", Json::text(next_render)),
+                ("op_id", Json::text(op.render())),
+                ("description", Json::text(escape(&description))),
+                (
+                    "added",
+                    Json::Array(diff.added.iter().map(|p| Json::text(escape(p))).collect()),
+                ),
+                (
+                    "modified",
+                    Json::Array(
+                        diff.modified
+                            .iter()
+                            .map(|p| Json::text(escape(p)))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "deleted",
+                    Json::Array(diff.deleted.iter().map(|p| Json::text(escape(p))).collect()),
+                ),
+                (
+                    "proof",
+                    Json::opt_text(proof_path.as_ref().map(|p| p.display().to_string())),
+                ),
+            ]),
+        )
+    } else {
+        let short_id: String = current
+            .id
+            .render()
+            .chars()
+            .take(CHANGE_PREFIX_CHARS)
+            .collect();
+        let mut text = format!(
+            "saved {short_id} ({} added, {} modified, {} deleted)",
+            diff.added.len(),
+            diff.modified.len(),
+            diff.deleted.len(),
+        );
+        if !description.is_empty() {
+            text.push_str(": ");
+            text.push_str(&escape(&description));
+        }
+        if let Some(path) = proof_path {
+            text.push_str("\nproof ");
+            text.push_str(&path.display().to_string());
+        }
+        text.push('\n');
+        text
+    };
     let persist_wc_state = || -> Result<(), CliError> {
         if scan.changed.is_some() || scan.save_state() {
             scan.state.save(&repo)?;

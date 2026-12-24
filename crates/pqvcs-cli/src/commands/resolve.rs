@@ -22,6 +22,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::prefs::{LayeredPreferences, PrefKey};
@@ -246,6 +247,9 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
         ));
     }
     if rev_expr.is_some() {
+        if ctx.json() {
+            return emit_conflict_list_json(ctx, rev_expr, &args.paths);
+        }
         let out = render_conflict_list(ctx, rev_expr, &args.paths)?;
         return write_stdout(&out);
     }
@@ -406,8 +410,95 @@ fn render_conflict_list(
 }
 
 fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>) -> Result<(), CliError> {
+    if ctx.json() {
+        return emit_conflict_list_json(ctx, rev_expr, &[]);
+    }
     let out = render_conflict_list(ctx, rev_expr, &[])?;
     write_stdout(&out)
+}
+
+fn emit_conflict_list_json(
+    ctx: &RunContext,
+    rev_expr: Option<&str>,
+    raw_paths: &[PathBuf],
+) -> Result<(), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let idx = super::open_index_read_only(&repo)?;
+    let target = load_target_revision(&repo, &idx, rev_expr)?;
+    let conflicts = conflict_entries(&target.flat);
+    if conflicts.is_empty() {
+        return write_stdout(&json::success(
+            "resolve",
+            Json::Object(vec![
+                ("mode", Json::String("list".to_owned())),
+                ("revision", Json::String(target.rev_id.to_string())),
+                ("conflicts", Json::Array(Vec::new())),
+            ]),
+        ));
+    }
+    let target_paths = if raw_paths.is_empty() {
+        conflicts.keys().cloned().collect::<Vec<_>>()
+    } else {
+        let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
+        let case_insensitive = repo.config().case_insensitive;
+        let mut out = Vec::with_capacity(paths.len());
+        let mut seen = BTreeSet::new();
+        for req in &paths {
+            let resolved = resolve_conflict_path(&conflicts, req, case_insensitive)?;
+            if seen.insert(resolved.clone()) {
+                out.push(resolved);
+            }
+        }
+        out
+    };
+    let wc_state = if target.is_wc {
+        Some(WcState::load(&repo)?)
+    } else {
+        None
+    };
+    let mut items = Vec::with_capacity(target_paths.len());
+    for path in target_paths {
+        let Some(entry) = conflicts.get(&path) else {
+            continue;
+        };
+        let conflict = load_conflict(&repo, &entry.target)?;
+        let summary = conflict::summarize_multi(repo.store(), &conflict)?;
+        let modified = match &wc_state {
+            Some(state) => is_conflict_modified_on_disk(&repo, state, &path, &conflict)?,
+            None => false,
+        };
+        items.push(Json::Object(vec![
+            (
+                "path",
+                Json::String(String::from_utf8_lossy(&path).into_owned()),
+            ),
+            ("kind", Json::String(summary.kind.as_str().to_owned())),
+            (
+                "origin",
+                match conflict::origin_label(summary.origin) {
+                    Some(origin) => Json::String(origin.to_owned()),
+                    None => Json::Null,
+                },
+            ),
+            (
+                "hunk_count",
+                match summary.hunk_count {
+                    Some(n) => Json::Number(n as u64),
+                    None => Json::Null,
+                },
+            ),
+            ("modified_on_disk", Json::Bool(modified)),
+            ("sides", Json::Number(summary.adds.len() as u64)),
+        ]));
+    }
+    write_stdout(&json::success(
+        "resolve",
+        Json::Object(vec![
+            ("mode", Json::String("list".to_owned())),
+            ("revision", Json::String(target.rev_id.to_string())),
+            ("conflicts", Json::Array(items)),
+        ]),
+    ))
 }
 
 fn load_working_copy(repo: &Repo, idx: &OpIndex) -> Result<TargetRevision, CliError> {
@@ -540,6 +631,25 @@ fn extract_side(
         _ => {
             return Err(KernelError::InvalidParams("invalid conflict side").into());
         }
+    }
+
+    if ctx.json() {
+        return write_stdout(&json::success(
+            "resolve",
+            Json::Object(vec![
+                ("mode", Json::String("extract".to_owned())),
+                ("revision", Json::String(target.rev_id.to_string())),
+                (
+                    "path",
+                    Json::String(String::from_utf8_lossy(&resolved).into_owned()),
+                ),
+                ("side", Json::String(side_label.to_owned())),
+                (
+                    "destination",
+                    Json::String(dest.to_string_lossy().into_owned()),
+                ),
+            ]),
+        ));
     }
 
     let text = format!(
@@ -754,8 +864,40 @@ fn apply_resolution(
         None
     };
 
-    let text = render_resolved(&resolved_details, checkout_report.as_ref());
-    write_stdout(&text)
+    let output_result = if ctx.json() {
+        let mode_label = match mode {
+            ResolutionMode::Take(_) => "take",
+            ResolutionMode::MarkResolved { .. } => "mark_resolved",
+        };
+        write_stdout(&json::success(
+            "resolve",
+            Json::Object(vec![
+                ("mode", Json::String(mode_label.to_owned())),
+                ("op", Json::String(op.to_string())),
+                (
+                    "resolved",
+                    Json::Array(
+                        resolved_details
+                            .iter()
+                            .map(|(path, how)| {
+                                Json::Object(vec![
+                                    (
+                                        "path",
+                                        Json::String(String::from_utf8_lossy(path).into_owned()),
+                                    ),
+                                    ("action", Json::String(how.clone())),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ]),
+        ))
+    } else {
+        let text = render_resolved(&resolved_details, checkout_report.as_ref());
+        write_stdout(&text)
+    };
+    output_result
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -903,14 +1045,16 @@ fn apply_tool_workflow(
         let step_result = (|| -> Result<ObjectId, CliError> {
             let prepared = prepare_tool_file(ctx, &current_target_rev, is_wc, path)?;
 
-            let progress = format!(
-                "[{}/{}] merging {} with {}\n",
-                index.saturating_add(1),
-                total,
-                escape(path),
-                escape(tool.as_bytes()),
-            );
-            write_stdout(&progress)?;
+            if !ctx.json() {
+                let progress = format!(
+                    "[{}/{}] merging {} with {}\n",
+                    index.saturating_add(1),
+                    total,
+                    escape(path),
+                    escape(tool.as_bytes()),
+                );
+                write_stdout(&progress)?;
+            }
 
             let merged_bytes = mergetool::run_merge_tool(
                 &tool,
@@ -934,8 +1078,11 @@ fn apply_tool_workflow(
                 &merged_bytes,
             )?;
 
-            let text = render_resolved(&[(path.clone(), how.clone())], checkout_report.as_ref());
-            write_stdout(&text)?;
+            if !ctx.json() {
+                let text =
+                    render_resolved(&[(path.clone(), how.clone())], checkout_report.as_ref());
+                write_stdout(&text)?;
+            }
             Ok(new_target_rev)
         })();
 
@@ -946,14 +1093,43 @@ fn apply_tool_workflow(
             }
             Err(err) => {
                 if !committed_paths.is_empty() {
-                    let remaining = resolved_paths.get(index..).unwrap_or(&[]);
-                    let summary = render_partial_tool_summary(&committed_paths, remaining);
-                    let _ = write_stdout(&summary);
+                    if !ctx.json() {
+                        let remaining = resolved_paths.get(index..).unwrap_or(&[]);
+                        let summary = render_partial_tool_summary(&committed_paths, remaining);
+                        let _ = write_stdout(&summary);
+                    }
                     return Err(err);
                 }
                 return Err(after_snapshot(snapshot_op.as_ref(), err));
             }
         }
+    }
+
+    if ctx.json() {
+        return write_stdout(&json::success(
+            "resolve",
+            Json::Object(vec![
+                ("mode", Json::String("tool".to_owned())),
+                ("tool", Json::String(tool)),
+                (
+                    "resolved",
+                    Json::Array(
+                        committed_paths
+                            .iter()
+                            .map(|path| {
+                                Json::Object(vec![
+                                    (
+                                        "path",
+                                        Json::String(String::from_utf8_lossy(path).into_owned()),
+                                    ),
+                                    ("action", Json::String(how.clone())),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ]),
+        ));
     }
 
     Ok(())

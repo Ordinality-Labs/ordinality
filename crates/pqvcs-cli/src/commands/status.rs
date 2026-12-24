@@ -39,14 +39,10 @@ use crate::wc::tree::{EmptyDirs, TreeCache, TreeDiffEntry};
 
 /// Arguments of `ord status`.
 #[derive(Debug, Default, Args)]
-pub struct StatusArgs {
-    /// Write the JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
-}
+pub struct StatusArgs {}
 
 /// Snapshots the working copy and shows what changed.
-pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub fn status(_args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (mut idx, open_report) = OpIndex::open(&repo)?;
     let mut warnings = Vec::new();
@@ -55,7 +51,7 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
             "discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
             open_report.discarded_tail_bytes
         );
-        if args.json {
+        if ctx.json() {
             warnings.push(warning);
         } else {
             write_warning(&warning);
@@ -86,7 +82,7 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
         for warning in &report.warnings {
             if !matches!(warning, Warning::Portability { .. }) {
                 let message = warning.to_string();
-                if args.json {
+                if ctx.json() {
                     warnings.push(message);
                 } else {
                     write_warning(&message);
@@ -97,7 +93,7 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
             bridge.set_wc_state(WcState::load(&repo)?);
         }
         let status_report = collect_status(&repo, &idx, &report, &mut bridge, warnings)?;
-        let text = if args.json {
+        let text = if ctx.json() {
             status_json::render_status_json(&status_report)
         } else {
             status_render::render_status_text(&status_report, ctx.presentation().style())

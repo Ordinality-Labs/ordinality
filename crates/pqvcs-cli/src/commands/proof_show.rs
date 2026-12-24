@@ -21,6 +21,8 @@ pub enum ProofCommand {
     /// Issue a device-signed agent change warrant for an active agent run.
     Warrant(super::proof_create::ProofWarrantArgs),
     /// Verify one portable proof bundle offline (with optional local `--repo` or `--object-root` lookups).
+    ///
+    /// With `--json`, emits the `pqvcs/proof-verify-result/v1` payload inside the `ordinality.cli.v1` envelope.
     Verify(super::proof_verify::ProofVerifyArgs),
     /// Compose a protected proof from explicit local evidence.
     Protect(super::proof_protect::ProofProtectArgs),
@@ -33,9 +35,6 @@ pub enum ProofCommand {
 pub struct ShowArgs {
     /// Canonical `.ocp` proof bundle to inspect.
     pub path: PathBuf,
-    /// Emit the stable JSON diagnostic projection (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Runs a proof command.
@@ -77,7 +76,7 @@ fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         CliError::ProofShowInvalid(format!("{} at {}", error.code_str(), error.field))
     })?;
     let projection = projection_json(&envelope);
-    if args.json {
+    if ctx.json() {
         super::log::print(&json::success("proof show", projection))
     } else {
         super::log::print(&render(&envelope))

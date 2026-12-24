@@ -168,20 +168,23 @@ fn status_json_outside_repository_emits_error_envelope_on_stderr() {
 }
 
 #[test]
-fn verbs_without_stable_json_do_not_advertise_or_accept_it() {
-    let ord = OrdHarness::shared("json-inactive-verbs");
+fn global_json_flag_is_advertised_and_accepted_on_all_verbs() {
+    let ord = OrdHarness::shared("json-all-verbs");
     for args in [vec!["save", "--help"], vec!["log", "--help"]] {
         let help = ord.run(args);
         assert_eq!(help.status.code(), Some(0));
         assert!(
-            !String::from_utf8_lossy(&help.stdout).contains("--json"),
-            "help unexpectedly advertises JSON: {}",
+            String::from_utf8_lossy(&help.stdout).contains("--json"),
+            "help should advertise global --json: {}",
             String::from_utf8_lossy(&help.stdout)
         );
     }
 
     let out = ord.run(["save", "--json"]);
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(1));
     assert_eq!(out.stdout, b"");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("--json"));
+    assert_eq!(
+        stderr(&out),
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"save\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in an ord repository (no .ord directory here or above)\"}}\n"
+    );
 }

@@ -19,6 +19,7 @@ use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
 use crate::commands::{prepare, prepare_for_recovery, RunContext};
 use crate::error::CliError;
 use crate::helpers::load_view;
+use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::op_resolve::resolve_op;
 use crate::ops::{record, OpIndex};
@@ -182,8 +183,31 @@ pub(crate) fn apply_undo_operation(
         &[],
         Some(&target.op_id),
     )?;
+    let cmd_name = match kind {
+        UndoTargetKind::Redo => "redo",
+        UndoTargetKind::LatestUndo | UndoTargetKind::OpPrefix(_) => "undo",
+    };
     checkout::checkout(&repo, &mut idx, &signer, &from, &to)
         .and_then(|_| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| {
+            if ctx.json() {
+                super::log::print(&json::success(
+                    cmd_name,
+                    Json::Object(vec![
+                        ("op_id", Json::text(op.render())),
+                        ("target_op_id", Json::text(target.op_id.render())),
+                        (
+                            "target_op_type",
+                            Json::text(super::log::type_name(target.op_type)),
+                        ),
+                        ("working_copy", Json::text(view.working_copy.render())),
+                        ("dry_run", Json::Bool(false)),
+                    ]),
+                ))
+            } else {
+                Ok(())
+            }
+        })
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
@@ -262,6 +286,20 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 
         let from = working_copy_tree(state.overlay, &from_view)?;
         let to = working_copy_tree(state.overlay, &to_view)?;
+        if ctx.json() {
+            return super::log::print(&json::success(
+                "undo",
+                Json::Object(vec![
+                    ("dry_run", Json::Bool(true)),
+                    ("summary", Json::text(header)),
+                    (
+                        "from_working_copy",
+                        Json::text(from_view.working_copy.render()),
+                    ),
+                    ("to_working_copy", Json::text(to_view.working_copy.render())),
+                ]),
+            ));
+        }
         let out = render_dry_run_preview(state.overlay, &header, &from, &to)?;
         super::log::print(&out)
     })

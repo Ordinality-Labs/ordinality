@@ -360,6 +360,51 @@ impl NestedChild {
         }
     }
 
+    fn command_name(self) -> &'static str {
+        match self {
+            Self::OpLog => "op log",
+            Self::OpShow => "op show",
+            Self::OpDiff => "op diff",
+            Self::ConfigList => "config list",
+            Self::ConfigGet => "config get",
+            Self::ConfigSet => "config set",
+            Self::ConfigUnset => "config unset",
+            Self::ConfigPath => "config path",
+            Self::ProofCreate => "proof create",
+            Self::ProofWarrant => "proof warrant",
+            Self::ProofVerify => "proof verify",
+            Self::ProofProtect => "proof protect",
+            Self::ProofShow => "proof show",
+            Self::HostedPreview => "hosted preview",
+            Self::HostedEnroll => "hosted enroll",
+            Self::HostedUnenroll => "hosted unenroll",
+            Self::HostedStatus => "hosted status",
+            Self::HostedTrustPublisher => "hosted trust-publisher",
+            Self::HostedPolicyImport => "hosted policy-import",
+            Self::HostedDisableSync => "hosted disable-sync",
+            Self::HostedEnableSync => "hosted enable-sync",
+            Self::GitColocate => "git colocate",
+            Self::GitSync => "git sync",
+            Self::GitFetch => "git fetch",
+            Self::GitPush => "git push",
+            Self::GitMapping => "git mapping",
+            Self::FileAnnotate => "file annotate",
+            Self::FileShow => "file show",
+            Self::FileList => "file list",
+            Self::FileSearch => "file search",
+            Self::TagList => "tag list",
+            Self::TagSet => "tag set",
+            Self::TagDelete => "tag delete",
+            Self::KeyExport => "key export",
+            Self::KeyList => "key list",
+            Self::KeyLabel => "key label",
+            Self::KeyTrust => "key trust",
+            Self::KeyUntrust => "key untrust",
+            Self::RehearseInventory => "rehearse inventory",
+            Self::RehearsePairs => "rehearse pairs",
+        }
+    }
+
     fn build_command(self) -> ClapCommand {
         match self {
             Self::OpLog => OpLogArgs::augment_args(ClapCommand::new("log")),
@@ -523,6 +568,18 @@ pub(super) struct StageOneMatch {
     child: Option<NestedChild>,
 }
 
+impl StageOneMatch {
+    pub(super) fn command_name(self) -> &'static str {
+        if let Some(child) = self.child {
+            return child.command_name();
+        }
+        match self.top {
+            TopCommand::Blame => "file annotate",
+            other => other.cli_name(),
+        }
+    }
+}
+
 fn is_hyphen_prefixed(arg: &OsStr) -> bool {
     arg.as_encoded_bytes().first() == Some(&b'-')
 }
@@ -536,7 +593,7 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
         if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
             return None;
         }
-        if text == "--no-pager" {
+        if text == "--no-pager" || text == "--json" {
             idx = idx.saturating_add(1);
             continue;
         }

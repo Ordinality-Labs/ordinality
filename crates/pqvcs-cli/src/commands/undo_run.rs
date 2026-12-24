@@ -34,6 +34,7 @@ use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{corrupt, load_change_from_store, load_view};
+use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -140,12 +141,27 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
-        let text = format!("nothing to undo for run {}\n", prepared.run_hex);
+        let text = if ctx.json() {
+            json::success(
+                "undo",
+                Json::Object(vec![
+                    ("mode", Json::text("run")),
+                    ("run_id", Json::text(prepared.run_hex)),
+                    ("dry_run", Json::Bool(false)),
+                    ("applied", Json::Bool(false)),
+                    ("plans", Json::Array(Vec::new())),
+                ]),
+            )
+        } else {
+            format!("nothing to undo for run {}\n", prepared.run_hex)
+        };
         return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
-    let preview = render_preview(&prepared.plans);
-    if let Err(e) = write_stdout(&preview) {
-        return Err(after_snapshot(snapshot_op.as_ref(), e));
+    if !ctx.json() {
+        let preview = render_preview(&prepared.plans);
+        if let Err(e) = write_stdout(&preview) {
+            return Err(after_snapshot(snapshot_op.as_ref(), e));
+        }
     }
     if let Some(plan) = prepared
         .plans
@@ -161,6 +177,20 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let confirmed = confirm(args.yes).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if !confirmed {
+        if ctx.json() {
+            let body = json::success(
+                "undo",
+                Json::Object(vec![
+                    ("mode", Json::text("run")),
+                    ("run_id", Json::text(prepared.run_hex)),
+                    ("dry_run", Json::Bool(false)),
+                    ("applied", Json::Bool(false)),
+                    ("confirmed", Json::Bool(false)),
+                    ("plans", plans_json(&prepared.plans)),
+                ]),
+            );
+            return write_stdout(&body).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+        }
         return Ok(());
     }
 
@@ -193,7 +223,22 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         source: Box::new(source),
     })?;
 
-    let text = render_done(&prepared, &target, &checkout_report);
+    let text = if ctx.json() {
+        json::success(
+            "undo",
+            Json::Object(vec![
+                ("mode", Json::text("run")),
+                ("run_id", Json::text(prepared.run_hex.clone())),
+                ("dry_run", Json::Bool(false)),
+                ("applied", Json::Bool(true)),
+                ("op_id", Json::text(op.render())),
+                ("revision", Json::text(target.revision.render())),
+                ("plans", plans_json(&prepared.plans)),
+            ]),
+        )
+    } else {
+        render_done(&prepared, &target, &checkout_report)
+    };
     write_stdout(&text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -220,11 +265,25 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             case_insensitive,
         )?;
         if prepared.plans.is_empty() {
-            let text = format!("nothing to undo for run {}\n", prepared.run_hex);
+            let text = if ctx.json() {
+                json::success(
+                    "undo",
+                    Json::Object(vec![
+                        ("mode", Json::text("run")),
+                        ("run_id", Json::text(prepared.run_hex)),
+                        ("dry_run", Json::Bool(true)),
+                        ("plans", Json::Array(Vec::new())),
+                    ]),
+                )
+            } else {
+                format!("nothing to undo for run {}\n", prepared.run_hex)
+            };
             return write_stdout(&text);
         }
-        let preview = render_preview(&prepared.plans);
-        write_stdout(&preview)?;
+        if !ctx.json() {
+            let preview = render_preview(&prepared.plans);
+            write_stdout(&preview)?;
+        }
         if let Some(plan) = prepared
             .plans
             .iter()
@@ -234,8 +293,34 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
                 path: escape(&plan.path),
             });
         }
+        if ctx.json() {
+            let body = json::success(
+                "undo",
+                Json::Object(vec![
+                    ("mode", Json::text("run")),
+                    ("run_id", Json::text(prepared.run_hex)),
+                    ("dry_run", Json::Bool(true)),
+                    ("plans", plans_json(&prepared.plans)),
+                ]),
+            );
+            return write_stdout(&body);
+        }
         Ok(())
     })
+}
+
+fn plans_json(plans: &[Plan]) -> Json {
+    Json::Array(
+        plans
+            .iter()
+            .map(|plan| {
+                Json::Object(vec![
+                    ("path", Json::text(escape(&plan.path))),
+                    ("action", Json::text(plan.action.name())),
+                ])
+            })
+            .collect(),
+    )
 }
 
 /// Resolves the run, computes its before and after Trees, and plans every

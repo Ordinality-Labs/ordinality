@@ -16,6 +16,7 @@ use pqvcs_wire::change_proof::{
 };
 
 use super::RunContext;
+use crate::json::{self, Json};
 use crate::protected_compose::{compose_protected_v2, ProtectedComposeInput};
 use crate::CliError;
 
@@ -310,10 +311,26 @@ pub fn protect(args: &ProofProtectArgs, ctx: &RunContext) -> Result<(), CliError
             source,
         })?;
     output.sync_all().map_err(|source| CliError::Io {
-        path: output_path,
+        path: output_path.clone(),
         source,
     })?;
-    println!("protected proof written");
+    if ctx.json() {
+        let body = json::success(
+            "proof protect",
+            Json::Object(vec![
+                ("output", Json::text(output_path.display().to_string())),
+                (
+                    "bytes",
+                    Json::Number(u64::try_from(protected.len()).unwrap_or(u64::MAX)),
+                ),
+                ("evaluation_time", Json::Number(args.evaluation_time)),
+                ("strict_witness", Json::Bool(!args.non_strict_witness)),
+            ]),
+        );
+        print!("{body}");
+    } else {
+        println!("protected proof written");
+    }
     Ok(())
 }
 

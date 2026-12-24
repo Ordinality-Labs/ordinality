@@ -61,9 +61,9 @@ pub struct ProvenanceArgs {
     /// Revision or revset expression to summarize (for example `main..@`).
     #[arg(value_name = "REVSET")]
     pub revset: String,
-    /// Output format (`text`, `markdown`, or `json`).
-    #[arg(long, value_enum, default_value_t = ProvenanceFormat::Text)]
-    pub format: ProvenanceFormat,
+    /// Output format (`text`, `markdown`, or `json`; defaults to `text`, or `json` with `--json`).
+    #[arg(long, value_enum)]
+    pub format: Option<ProvenanceFormat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +122,23 @@ impl ProvenanceReport {
 /// Runs `ord provenance <REVSET>` under a shared read lock without taking a
 /// working-copy snapshot.
 pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let effective_format = match (ctx.json(), args.format) {
+        (true, Some(ProvenanceFormat::Text)) => {
+            return Err(CliError::Usage(
+                "--json cannot be combined with --format text".to_owned(),
+            ));
+        }
+        (true, Some(ProvenanceFormat::Markdown)) => {
+            return Err(CliError::Usage(
+                "--json cannot be combined with --format markdown".to_owned(),
+            ));
+        }
+        (true, None | Some(ProvenanceFormat::Json)) | (false, Some(ProvenanceFormat::Json)) => {
+            ProvenanceFormat::Json
+        }
+        (false, Some(fmt)) => fmt,
+        (false, None) => ProvenanceFormat::Text,
+    };
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let verification = verify::verify_repo(&repo)?;
     if let Some(warning) = verify::tail_warning(&verification.report) {
@@ -134,7 +151,7 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
 
     let report = collect_report(&repo, &idx, you, &args.revset, &selected, verification)?;
 
-    let output = match args.format {
+    let output = match effective_format {
         ProvenanceFormat::Text => render_text(&report),
         ProvenanceFormat::Markdown => render_markdown(&report),
         ProvenanceFormat::Json => json::success("provenance", report_json(&report)),

@@ -280,6 +280,9 @@ pub enum CliError {
         /// Proof-create exit status.
         exit_code: u8,
     },
+    /// CLI argument parsing or flag usage validation failed.
+    #[error("{0}")]
+    Usage(String),
     /// A proof verifier verdict that carries its stable JSON projection.
     #[error("proof verification failed")]
     ProofVerify {
@@ -354,6 +357,7 @@ impl CliError {
             Self::Io { .. } => "io_error",
             Self::ProofCreate { .. } => "proof_creation_failed",
             Self::ProofVerify { .. } => "proof_verification_failed",
+            Self::Usage(_) => "invalid_arguments",
         }
     }
 }
@@ -501,5 +505,12 @@ mod tests {
         assert!(shown.contains("--from @-"), "{shown}");
         assert!(shown.contains("omit '--from'"), "{shown}");
         assert_eq!(err.stable_kind(), "restore_from_working_copy");
+    }
+
+    #[test]
+    fn usage_error_has_stable_kind() {
+        let err = CliError::Usage("unexpected argument '--unknown'".to_owned());
+        assert_eq!(err.to_string(), "unexpected argument '--unknown'");
+        assert_eq!(err.stable_kind(), "invalid_arguments");
     }
 }

@@ -40,11 +40,7 @@ pub enum TagCommand {
 
 /// Arguments of `ord tag list`.
 #[derive(Debug, Args)]
-pub struct TagListArgs {
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
-}
+pub struct TagListArgs {}
 
 /// Arguments of `ord tag set`.
 #[derive(Debug, Args)]
@@ -104,7 +100,7 @@ fn validate_tag_name(name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn list(_args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let view = match idx.current_view() {
@@ -112,7 +108,7 @@ fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
         None => None,
     };
 
-    if args.json {
+    if ctx.json() {
         let mut items = Vec::new();
         if let Some(view) = &view {
             for (name, rev) in view.tags() {
@@ -208,12 +204,24 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
 
     let target_change = load_change(&repo, &target)?;
-    let text = format!(
-        "tagged {} -> {} {}\n",
-        escape(name_bytes),
-        prefix(&target_change.id.render(), CHANGE_PREFIX),
-        hex_prefix(target.digest(), HEX_PREFIX),
-    );
+    let text = if ctx.json() {
+        json::success(
+            "tag set",
+            Json::Object(vec![
+                ("name", Json::text(escape(name_bytes))),
+                ("revision", Json::text(format_object_id(&target))),
+                ("change_id", Json::text(target_change.id.render())),
+                ("op_id", Json::text(op.render())),
+            ]),
+        )
+    } else {
+        format!(
+            "tagged {} -> {} {}\n",
+            escape(name_bytes),
+            prefix(&target_change.id.render(), CHANGE_PREFIX),
+            hex_prefix(target.digest(), HEX_PREFIX),
+        )
+    };
     write_stdout(&text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -261,7 +269,17 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
         None,
     )?;
 
-    let text = format!("deleted tag {}\n", escape(name_bytes));
+    let text = if ctx.json() {
+        json::success(
+            "tag delete",
+            Json::Object(vec![
+                ("name", Json::text(escape(name_bytes))),
+                ("op_id", Json::text(op.render())),
+            ]),
+        )
+    } else {
+        format!("deleted tag {}\n", escape(name_bytes))
+    };
     write_stdout(&text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {

@@ -64,9 +64,6 @@ pub struct DiffArgs {
     /// Show per-file change kinds and line counts instead of unified hunks.
     #[arg(long)]
     pub stat: bool,
-    /// Write the JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
     /// Limit diff output to these file or directory paths.
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -121,7 +118,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let simulated_view = if should_scan_wc(args) && idx.current_view().is_some() {
         let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-        if !args.json {
+        if !ctx.json() {
             print_snapshot_warnings(&scan.report);
         }
         scan.changed.map(|(view, _)| view)
@@ -175,7 +172,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         )?);
     }
 
-    if args.json {
+    if ctx.json() {
         return print_direct(&json::success(
             "diff",
             Json::Object(vec![

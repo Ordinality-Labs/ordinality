@@ -8,6 +8,7 @@ use crate::commands::undo::{apply_undo_operation, working_copy_tree, UndoTargetK
 use crate::commands::RunContext;
 use crate::error::CliError;
 use crate::helpers::load_view;
+use crate::json::{self, Json};
 
 /// Arguments of `ord redo`.
 #[derive(Debug, Args)]
@@ -49,6 +50,24 @@ fn redo_dry_run(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let from_view = state.effective_view()?;
         let from = working_copy_tree(state.overlay, &from_view)?;
         let to = working_copy_tree(state.overlay, &to_view)?;
+        if ctx.json() {
+            return super::log::print(&json::success(
+                "redo",
+                Json::Object(vec![
+                    ("dry_run", Json::Bool(true)),
+                    ("target_op_id", Json::text(target.op_id.render())),
+                    (
+                        "target_op_type",
+                        Json::text(super::log::type_name(target.op_type)),
+                    ),
+                    (
+                        "from_working_copy",
+                        Json::text(from_view.working_copy.render()),
+                    ),
+                    ("to_working_copy", Json::text(to_view.working_copy.render())),
+                ]),
+            ));
+        }
         let header = format!(
             "would redo {} ({})",
             id_prefix(&target.op_id),

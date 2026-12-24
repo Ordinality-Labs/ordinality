@@ -92,6 +92,7 @@ pub struct RunContext {
     external_dir: PathBuf,
     child_dir: Option<PathBuf>,
     presentation: Presentation,
+    json: bool,
 }
 
 impl RunContext {
@@ -146,6 +147,7 @@ impl RunContext {
                 external_dir: effective.clone(),
                 child_dir: Some(effective),
                 presentation: Presentation::plain(),
+                json: false,
             });
         }
         if let Some(repo_path) = repository {
@@ -164,6 +166,7 @@ impl RunContext {
                 external_dir: caller_abs,
                 child_dir: None,
                 presentation: Presentation::plain(),
+                json: false,
             });
         }
         Ok(Self {
@@ -171,6 +174,7 @@ impl RunContext {
             external_dir: caller_abs,
             child_dir: None,
             presentation: Presentation::plain(),
+            json: false,
         })
     }
 
@@ -214,6 +218,17 @@ impl RunContext {
     /// Resolved terminal presentation settings (color, pager, and timestamp format).
     pub const fn presentation(&self) -> Presentation {
         self.presentation
+    }
+
+    /// Attaches the global `--json` output mode to this run context.
+    pub const fn with_json(mut self, json: bool) -> Self {
+        self.json = json;
+        self
+    }
+
+    /// Whether global `--json` output mode is active for this invocation.
+    pub const fn json(&self) -> bool {
+        self.json
     }
 }
 

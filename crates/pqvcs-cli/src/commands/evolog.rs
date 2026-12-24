@@ -51,9 +51,6 @@ pub struct EvologArgs {
     /// Show paths changed between each revision and its first predecessor.
     #[arg(long)]
     pub stat: bool,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,7 +124,7 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
 
-    if args.json {
+    if ctx.json() {
         let mut entries = Vec::with_capacity(ordered.len());
         for id in &ordered {
             let Some(change) = changes.get(id) else {

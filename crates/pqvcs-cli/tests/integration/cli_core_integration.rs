@@ -7,6 +7,7 @@ mod cli_diff;
 mod cli_evolog_op;
 mod cli_file;
 mod cli_gc;
+mod cli_global_json;
 mod cli_hooks;
 mod cli_hosted;
 mod cli_init;

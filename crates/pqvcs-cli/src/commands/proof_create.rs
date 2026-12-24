@@ -42,9 +42,6 @@ pub struct ProofCreateArgs {
     /// The description of the saved change.
     #[arg(short = 'm', long = "message")]
     pub message: Option<String>,
-    /// Emit the stable JSON result or refusal.
-    #[arg(long)]
-    pub json: bool,
     /// Use an existing signed agent change warrant.
     #[arg(long, value_name = "PATH")]
     pub warrant: Option<PathBuf>,
@@ -62,9 +59,6 @@ pub struct ProofWarrantArgs {
     /// Write the signed `.acw` warrant to this path.
     #[arg(long, value_name = "PATH")]
     pub output: PathBuf,
-    /// Emit JSON output.
-    #[arg(long)]
-    pub json: bool,
 }
 const POLICY_BYTES: &[u8] = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
 
@@ -219,7 +213,7 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
     let output_path = ctx.resolve_external(&args.output);
     let stored_warrant = StoredRecord::from_signed(&signed_warrant).encode()?;
     write_atomic(&output_path, &stored_warrant, false)?;
-    if args.json {
+    if ctx.json() {
         let output = Json::Object(vec![
             ("warrant_id", Json::text(hex::encode(&warrant_id))),
             (
@@ -540,7 +534,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
                         proof_output::format_create_refusal(
                             &error,
                             &warrant.fields.paths,
-                            args.json,
+                            ctx.json(),
                         ),
                     ));
                 }
@@ -1120,7 +1114,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         ])
         .render()
             + "\n";
-        if args.json {
+        if ctx.json() {
             Ok(output)
         } else {
             Ok(format!("proof {}\n", proof_path.display()))

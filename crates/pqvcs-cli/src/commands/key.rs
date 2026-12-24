@@ -62,11 +62,7 @@ pub struct KeyExportArgs {
 
 /// Arguments of `ord key list`.
 #[derive(Debug, Args)]
-pub struct KeyListArgs {
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
-}
+pub struct KeyListArgs {}
 
 /// Arguments of `ord key label`.
 #[derive(Debug, Args)]
@@ -132,14 +128,40 @@ fn export(args: &KeyExportArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         None => load_active_device_public_key(ctx)?,
     };
+    let key_id_hex = hex::encode(public_key.key_id().as_bytes());
     let bytes = PublicKeyFile { key: public_key }.encode()?;
+    let byte_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     match &args.output {
         Some(path) => {
             let dest = ctx.resolve_external(path);
             write_atomic(&dest, &bytes, false)?;
+            if ctx.json() {
+                let data = Json::Object(vec![
+                    ("key_id", Json::text(key_id_hex)),
+                    ("output", Json::text(dest.display().to_string())),
+                    ("bytes", Json::Number(byte_len)),
+                ]);
+                return print(&json::success("key export", data));
+            }
             Ok(())
         }
-        None => write_stdout_bytes(&bytes),
+        None => {
+            if ctx.json() {
+                let (encoding, content) = match std::str::from_utf8(&bytes) {
+                    Ok(text) => ("utf-8", text.to_owned()),
+                    Err(_) => ("hex", hex::encode(&bytes)),
+                };
+                let data = Json::Object(vec![
+                    ("key_id", Json::text(key_id_hex)),
+                    ("output", Json::Null),
+                    ("encoding", Json::text(encoding)),
+                    ("bytes", Json::Number(byte_len)),
+                    ("content", Json::text(content)),
+                ]);
+                return print(&json::success("key export", data));
+            }
+            write_stdout_bytes(&bytes)
+        }
     }
 }
 
@@ -167,7 +189,7 @@ struct ListedKey {
     in_repository: bool,
 }
 
-fn list(args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn list(_args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = match Repo::open(ctx.repo_dir(), LockMode::Read) {
         Ok(repo) => Some(repo),
         Err(CliError::NoRepository) => None,
@@ -210,7 +232,7 @@ fn list(args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
 
-    if args.json {
+    if ctx.json() {
         let keys_json = items
             .iter()
             .map(|(id, item)| {
@@ -309,6 +331,14 @@ fn label(args: &KeyLabelArgs, ctx: &RunContext) -> Result<(), CliError> {
         store.save(&path, true)?;
         "global"
     };
+    if ctx.json() {
+        let data = Json::Object(vec![
+            ("key_id", Json::text(hex::encode(id.as_bytes()))),
+            ("label", Json::text(escape(args.label.as_bytes()))),
+            ("scope", Json::text(scope_name)),
+        ]);
+        return print(&json::success("key label", data));
+    }
     print(&format!(
         "labeled {} as {} ({scope_name})\n",
         hex::encode(id.as_bytes()),
@@ -371,6 +401,18 @@ fn trust(args: &KeyTrustArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     let id_hex = hex::encode(id.as_bytes());
+    if ctx.json() {
+        let data = Json::Object(vec![
+            ("key_id", Json::text(id_hex)),
+            (
+                "label",
+                Json::opt_text(args.label.as_deref().map(|l| escape(l.as_bytes()))),
+            ),
+            ("trusted", Json::Bool(true)),
+            ("scope", Json::text(scope_name)),
+        ]);
+        return print(&json::success("key trust", data));
+    }
     let msg = match &args.label {
         Some(label) => format!(
             "trusted {id_hex} ({}) ({scope_name})\n",
@@ -431,6 +473,14 @@ fn untrust(args: &KeyUntrustArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         "global"
     };
+    if ctx.json() {
+        let data = Json::Object(vec![
+            ("key_id", Json::text(hex::encode(id.as_bytes()))),
+            ("trusted", Json::Bool(false)),
+            ("scope", Json::text(scope_name)),
+        ]);
+        return print(&json::success("key untrust", data));
+    }
     print(&format!(
         "untrusted {} ({scope_name})\n",
         hex::encode(id.as_bytes())

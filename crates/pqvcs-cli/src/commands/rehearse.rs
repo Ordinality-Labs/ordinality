@@ -46,10 +46,6 @@ pub struct InventoryArgs {
         value_parser = clap::value_parser!(u16).range(1..=1024).map(usize::from)
     )]
     pub limit: usize,
-    /// Emit machine-readable JSON (`pqvcs/rehearsal-inventory/v1` in the
-    /// `ordinality.cli.v1` envelope).
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord rehearse pairs`.
@@ -77,10 +73,6 @@ pub struct PairsArgs {
     /// Stop with an incomplete result after this many MiB of new objects.
     #[arg(long, value_name = "MIB", default_value_t = DEFAULT_CAP_BYTES >> 20, value_parser = clap::value_parser!(u32).range(1..=65536).map(u64::from))]
     pub overlay_cap_mib: u64,
-    /// Emit machine-readable JSON (`pqvcs/rehearsal/v1` in the
-    /// `ordinality.cli.v1` envelope).
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Dispatches an `ord rehearse` subcommand.
@@ -99,7 +91,7 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
         limit: args.limit.clamp(1, MAX_LIMIT),
     };
     let listing = inventory::collect(&repo, &request)?;
-    let body = if args.json {
+    let body = if ctx.json() {
         render::json(&listing)
     } else {
         render::text(&listing)
@@ -125,7 +117,7 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
         cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
     };
     let result = pairs::rehearse(&repo, &request)?;
-    let body = if args.json {
+    let body = if ctx.json() {
         pairs_render::json(&result)
     } else {
         pairs_render::text(&result)

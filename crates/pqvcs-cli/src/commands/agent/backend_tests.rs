@@ -184,7 +184,7 @@ fn agent_mode_dead_run_recovery_errors_for_a_non_delegating_device_key() {
 fn spawning_a_missing_program_is_an_io_error() {
     let (_, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
     let program = OsString::from("sor-test-no-such-program-7f3a");
-    let err = spawn_child(&program, &[], &[7; 16], secret, None).unwrap_err();
+    let err = spawn_child(&program, &[], &[7; 16], secret, None, false).unwrap_err();
     assert!(
         matches!(&err, CliError::Io { source, .. } if source.kind() == io::ErrorKind::NotFound),
         "{err}"

@@ -73,9 +73,6 @@ pub struct FileAnnotateArgs {
     /// Restrict output to an inclusive 1-based line range `START,END`.
     #[arg(short = 'L', value_name = "START,END")]
     pub lines: Option<String>,
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
     /// Path to the file to annotate.
     pub path: PathBuf,
 }
@@ -96,9 +93,6 @@ pub struct FileListArgs {
     /// Revision to list (default `@`).
     #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
     /// Optional path prefixes to filter listed files.
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -116,9 +110,6 @@ pub struct FileSearchArgs {
     /// Perform case-insensitive matching.
     #[arg(short = 'i', long = "ignore-case")]
     pub ignore_case: bool,
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
     /// Regular expression (or literal string with `-F`) to search for.
     pub pattern: String,
     /// Optional path prefixes to restrict the search.
@@ -160,9 +151,9 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         &names,
         args.revision.as_deref(),
         range,
-        args.json,
+        ctx.json(),
     )?;
-    if args.json {
+    if ctx.json() {
         print(&out)
     } else {
         print_paged(&out, ctx)
@@ -374,6 +365,37 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         return Err(KernelError::InvalidParams("path is not a file").into());
     }
 
+    if ctx.json() {
+        let bytes = read_file(repo.store(), &target_id)?;
+        let rev_hex = hex::encode(rev_id.digest());
+        let path_bytes = join_names(&names);
+        let path_str = bytes_to_json_str(&path_bytes);
+        let kind_str = match kind {
+            EntryKind::File => "file",
+            EntryKind::Executable => "executable",
+            EntryKind::Symlink => "symlink",
+            _ => "other",
+        };
+        let (encoding, content) = match std::str::from_utf8(&bytes) {
+            Ok(text) => ("utf-8", Cow::Borrowed(text)),
+            Err(_) => ("hex", Cow::Owned(hex::encode(&bytes))),
+        };
+        let capacity = 256usize
+            .saturating_add(path_str.len())
+            .saturating_add(content.len());
+        let out = json::success_stream("file show", capacity, |w| {
+            w.object(|data| {
+                data.field_str("revision", &rev_hex);
+                data.field_str("path", &path_str);
+                data.field_str("kind", kind_str);
+                data.field_str("encoding", encoding);
+                data.field_u64("bytes", u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+                data.field_str("content", &content);
+            });
+        });
+        return print(&out);
+    }
+
     let mut reader = open_file(repo.store(), &target_id)?;
     let mut out = io::stdout().lock();
     while let Some(chunk) = reader.next_chunk()? {
@@ -408,7 +430,7 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map(|(path, entry)| (path.as_slice(), entry))
         .collect();
 
-    if args.json {
+    if ctx.json() {
         let rev_hex = hex::encode(rev_id.digest());
         let paths_bytes: usize = matched_entries.iter().fold(0usize, |acc, (p, _)| {
             acc.saturating_add(p.len()).saturating_add(3)
@@ -464,7 +486,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let entries = flatten_revision_tree(&repo, &change.tree)?;
     validate_path_filters(&entries, &filters)?;
 
-    if args.json {
+    if ctx.json() {
         let rev_hex = hex::encode(rev_id.digest());
         let capacity = 4096usize.saturating_add(args.pattern.len());
         let mut skipped_conflicted: Vec<&[u8]> = Vec::new();
