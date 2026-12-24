@@ -238,7 +238,7 @@ pub fn isolate_git_env(env: &mut EnvGuard, home: &Path) {
 
 /// Runs the real Git binary in a scratch repository with thread-local env overrides.
 pub fn real_git(dir: &Path, args: &[&str]) -> Output {
-    let mut command = Command::new("git");
+    let mut command = Command::new(crate::common::git::git_executable());
     apply_to_command(&mut command);
     command.current_dir(dir).args(args).output().unwrap()
 }

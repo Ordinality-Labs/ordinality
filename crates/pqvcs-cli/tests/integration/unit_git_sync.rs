@@ -49,13 +49,13 @@ impl Scratch {
         let root = fixture.repo.root();
         let out = real_git(root, &["init", "--template=", "-qb", "main"]);
         assert!(out.status.success(), "git init: {out:?}");
+        crate::common::git::append_git_config_at(
+            root,
+            "\n[user]\n\tname = Sync Test\n\temail = sync@ord.invalid\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+        );
         Git::find(root).unwrap();
         pqvcs_cli::git::colocate::colocate(&fixture.repo).unwrap();
-        let scratch = Self { fixture, _env: env };
-        scratch.git(&["config", "user.name", "Sync Test"]);
-        scratch.git(&["config", "user.email", "sync@ord.invalid"]);
-        scratch.git(&["config", "core.autocrlf", "false"]);
-        scratch
+        Self { fixture, _env: env }
     }
 
     fn git(&self, args: &[&str]) -> Vec<u8> {
