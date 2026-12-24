@@ -27,7 +27,7 @@ trap 'rm -rf "$tmp"' EXIT
 # The Stand_In_Gh, taken from the one copy in the CLI tests' helpers.
 mkdir -p "$tmp/stand-in/bin"
 sed -n '/^pub const STAND_IN_GH_SCRIPT: &str = r#"/,/^"#;$/p' \
-    crates/pqvcs-sign/src/test_utils.rs | sed '1s/.*r#"//; $d' > "$tmp/stand-in/bin/gh-real"
+    crates/pqvcs-sign-test-support/src/lib.rs | sed '1s/.*r#"//; $d' > "$tmp/stand-in/bin/gh-real"
 cat > "$tmp/stand-in/bin/gh" <<'EOF'
 #!/bin/sh
 "$(dirname "$0")/gh-real" "$@"
@@ -513,11 +513,12 @@ group_validate_only() {
 
     new_workspace validate-only-verify-proof-jq
     : > "$ws/sample.ocp"
-    env -u ORD_BIN PATH="$tmp/path-jq-only" GITHUB_WORKSPACE="$ws" INPUT_FILES='sample.ocp' \
+    mkdir -p "$ws/signers"
+    env -u ORD_BIN PATH="$tmp/path-jq-only" GITHUB_WORKSPACE="$ws" INPUT_FILES='sample.ocp' INPUT_TRUST_ANCHORS='signers' \
         "$bash_bin" "$root/actions/verify-proof/run.sh" --validate-only > "$log" 2>&1 || { cat "$log"; exit 1; }
     check "verify-proof validate-only succeeds when jq is on PATH" test -f "$ws/sample.ocp"
 
-    if env -u ORD_BIN PATH="$tmp/stand-in/bin" GITHUB_WORKSPACE="$ws" INPUT_FILES='sample.ocp' \
+    if env -u ORD_BIN PATH="$tmp/stand-in/bin" GITHUB_WORKSPACE="$ws" INPUT_FILES='sample.ocp' INPUT_TRUST_ANCHORS='signers' \
         "$bash_bin" "$root/actions/verify-proof/run.sh" --validate-only > "$log" 2>&1; then
         echo "FAILED: verify-proof validate-only missing jq fails" >&2
         exit 1
