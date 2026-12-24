@@ -162,6 +162,7 @@ fn seed_history(ord: &OrdHarness, writer: &LooseWriter) -> Observed {
     )
     .into_bytes();
     let commit = writer.write(GitObjectType::Commit, &body).unwrap();
+    writer.flush().unwrap();
     for name in [MAIN, TOPIC] {
         fixture_ref(ord, name, &commit);
     }
@@ -247,6 +248,7 @@ fn setup(ord: &OrdHarness, seeded: bool) -> (Refs, Option<Observed>) {
     let sentinel = writer
         .write(GitObjectType::Blob, b"keep this ref\n")
         .unwrap();
+    writer.flush().unwrap();
     let protected: Refs = ["refs/tags/fixture", "refs/ord/parked/topic/not-a-number"]
         .into_iter()
         .map(|name| {

@@ -211,8 +211,9 @@ struct BufferedDiffLine<'a> {
     trailing_markers: Vec<&'a str>,
 }
 
-/// Renders unified patches for human-readable terminal output, escaping all
-/// untrusted content bytes via [`escape`] before applying semantic [`Style`].
+/// Renders unified patches for human-readable terminal output by applying
+/// semantic [`Style`] to already-escaped patch lines (hunk body lines are
+/// escaped by `push_diff_line`, and headers/symlinks by `escape`).
 pub(crate) fn render_patches_styled(out: &mut String, diffs: &[FileDiff], style: Style) {
     render_patches_styled_with_options(out, diffs, style, false);
 }
@@ -297,10 +298,9 @@ pub(crate) fn render_patches_styled_with_options(
                     body: rest,
                     trailing_markers: Vec::new(),
                 });
-            } else if let Some(rest) = line.strip_prefix(' ') {
+            } else if line.starts_with(' ') {
                 flush_diff_run(out, &mut deleted, &mut added, style);
-                let escaped = escape(rest.as_bytes());
-                let _ = writeln!(out, " {escaped}");
+                let _ = writeln!(out, "{line}");
             } else {
                 flush_diff_run(out, &mut deleted, &mut added, style);
                 let _ = writeln!(out, "{}", escape(line.as_bytes()));
@@ -328,15 +328,13 @@ fn flush_diff_run(
 
     if !can_pair {
         for item in deleted.drain(..) {
-            let escaped = escape(item.body.as_bytes());
-            let _ = writeln!(out, "{}", style.deleted(&format!("-{escaped}")));
+            let _ = writeln!(out, "{}", style.deleted(&format!("-{}", item.body)));
             for marker in item.trailing_markers {
                 let _ = writeln!(out, "{}", style.dim(marker));
             }
         }
         for item in added.drain(..) {
-            let escaped = escape(item.body.as_bytes());
-            let _ = writeln!(out, "{}", style.added(&format!("+{escaped}")));
+            let _ = writeln!(out, "{}", style.added(&format!("+{}", item.body)));
             for marker in item.trailing_markers {
                 let _ = writeln!(out, "{}", style.dim(marker));
             }
@@ -349,17 +347,15 @@ fn flush_diff_run(
     let mut paired_add = Vec::with_capacity(pair_count);
 
     for (old_item, new_item) in deleted.iter().zip(added.iter()) {
-        let old_escaped = escape(old_item.body.as_bytes());
-        let new_escaped = escape(new_item.body.as_bytes());
-        if old_escaped.len() <= MAX_INTRALINE_LINE_BYTES
-            && new_escaped.len() <= MAX_INTRALINE_LINE_BYTES
+        if old_item.body.len() <= MAX_INTRALINE_LINE_BYTES
+            && new_item.body.len() <= MAX_INTRALINE_LINE_BYTES
         {
-            let (del_line, add_line) = render_intraline_pair(&old_escaped, &new_escaped, style);
+            let (del_line, add_line) = render_intraline_pair(old_item.body, new_item.body, style);
             paired_del.push(del_line);
             paired_add.push(add_line);
         } else {
-            paired_del.push(style.deleted(&format!("-{old_escaped}")));
-            paired_add.push(style.added(&format!("+{new_escaped}")));
+            paired_del.push(style.deleted(&format!("-{}", old_item.body)));
+            paired_add.push(style.added(&format!("+{}", new_item.body)));
         }
     }
 
@@ -367,8 +363,7 @@ fn flush_diff_run(
         if let Some(rendered) = paired_del.get(idx) {
             let _ = writeln!(out, "{rendered}");
         } else {
-            let escaped = escape(item.body.as_bytes());
-            let _ = writeln!(out, "{}", style.deleted(&format!("-{escaped}")));
+            let _ = writeln!(out, "{}", style.deleted(&format!("-{}", item.body)));
         }
         for marker in item.trailing_markers {
             let _ = writeln!(out, "{}", style.dim(marker));
@@ -378,8 +373,7 @@ fn flush_diff_run(
         if let Some(rendered) = paired_add.get(idx) {
             let _ = writeln!(out, "{rendered}");
         } else {
-            let escaped = escape(item.body.as_bytes());
-            let _ = writeln!(out, "{}", style.added(&format!("+{escaped}")));
+            let _ = writeln!(out, "{}", style.added(&format!("+{}", item.body)));
         }
         for marker in item.trailing_markers {
             let _ = writeln!(out, "{}", style.dim(marker));
@@ -877,17 +871,16 @@ diff --ord a/lib.rs b/lib.rs
 
     #[test]
     fn intraline_preserves_no_newline_markers_and_escapes_ansi() {
-        let patch = "\
-diff --ord a/msg.txt b/msg.txt
---- a/msg.txt
-+++ b/msg.txt
-@@ -1,1 +1,1 @@
--hello \x1b[31mold\x1b[0m
-\\ No newline at end of file
-+hello \x1b[31mnew\x1b[0m
-\\ No newline at end of file
-";
-        let diffs = [text_file_diff(b"msg.txt", patch)];
+        let text_diff = crate::commands::file_diff::diff_text_lines(
+            b"hello \x1b[31mold\x1b[0m",
+            b"hello \x1b[31mnew\x1b[0m",
+            crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
+        );
+        let patch = format!(
+            "diff --ord a/msg.txt b/msg.txt\n--- a/msg.txt\n+++ b/msg.txt\n{}",
+            text_diff.hunks
+        );
+        let diffs = [text_file_diff(b"msg.txt", &patch)];
         let mut plain = String::new();
         let mut colored = String::new();
         render_patches_styled(&mut plain, &diffs, Style::plain());
