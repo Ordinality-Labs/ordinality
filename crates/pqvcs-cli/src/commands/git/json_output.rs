@@ -1,0 +1,131 @@
+//! JSON payload formatting helpers for `ord git` subcommands.
+
+use crate::git::import::ImportSummary;
+use crate::git::sync::{ExportSummary, RefChangeKind};
+use crate::json::{self, Json};
+
+use super::FetchArgs;
+
+/// Stable schema tag for `ord git colocate --json` payloads.
+pub const GIT_COLOCATE_JSON_SCHEMA: &str = "pqvcs/git-colocate/v1";
+/// Stable schema tag for `ord git sync --json` payloads.
+pub const GIT_SYNC_JSON_SCHEMA: &str = "pqvcs/git-sync/v1";
+/// Stable schema tag for `ord git fetch --json` payloads.
+pub const GIT_FETCH_JSON_SCHEMA: &str = "pqvcs/git-fetch/v1";
+/// Stable schema tag for `ord git push --json` payloads.
+pub const GIT_PUSH_JSON_SCHEMA: &str = "pqvcs/git-push/v1";
+
+pub(super) fn format_mapping_json(entries: Vec<(String, String)>) -> String {
+    let entries = entries
+        .into_iter()
+        .map(|(git, revision)| {
+            Json::Object(vec![
+                ("git", Json::text(git)),
+                ("revision", Json::text(revision)),
+            ])
+        })
+        .collect();
+    json::success(
+        "git mapping",
+        Json::Object(vec![("entries", Json::Array(entries))]),
+    )
+}
+
+pub(super) fn format_colocate_json(already_colocated: bool) -> String {
+    json::success_stream("git colocate", 256, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", GIT_COLOCATE_JSON_SCHEMA);
+            obj.field_bool("already_colocated", already_colocated);
+            obj.field_bool("colocated", true);
+        });
+    })
+}
+
+pub(super) fn format_sync_json(
+    import_summary: &ImportSummary,
+    export_summary: &ExportSummary,
+) -> String {
+    let mut combined_import = import_summary.clone();
+    combined_import.extend(export_summary.reimported.clone());
+    let changed = !(combined_import.is_empty()
+        && export_summary.commits == 0
+        && export_summary.updates.is_empty()
+        && export_summary.head.is_none()
+        && export_summary.warnings.is_empty());
+    json::success_stream("git sync", 384, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", GIT_SYNC_JSON_SCHEMA);
+            obj.field_bool("changed", changed);
+            obj.field_u64("imported_commits", combined_import.commits as u64);
+            obj.field_array("parked_refs", |arr| {
+                for r in &combined_import.parked_refs {
+                    arr.str(&String::from_utf8_lossy(r));
+                }
+            });
+            obj.field_u64("exported_commits", export_summary.commits as u64);
+            obj.field_array("updated_refs", |arr| {
+                for update in &export_summary.updates {
+                    let action = match update.kind {
+                        RefChangeKind::Created => "created",
+                        RefChangeKind::Updated => "updated",
+                        RefChangeKind::Deleted => "deleted",
+                    };
+                    arr.object(|u| {
+                        u.field_str("action", action);
+                        u.field_str("name", &String::from_utf8_lossy(&update.name));
+                    });
+                }
+            });
+        });
+    })
+}
+
+pub(super) fn format_fetch_json(args: &FetchArgs, imported: &ImportSummary) -> String {
+    json::success_stream("git fetch", 256, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", GIT_FETCH_JSON_SCHEMA);
+            obj.field_bool("prune", args.prune);
+            obj.field_bool("all", args.all);
+            match &args.remote {
+                Some(remote) => obj.field_str("remote", remote),
+                None => obj.field_null("remote"),
+            }
+            obj.field_array("refspecs", |arr| {
+                for spec in &args.refspecs {
+                    arr.str(spec);
+                }
+            });
+            obj.field_u64("imported_commits", imported.commits as u64);
+            obj.field_array("parked_refs", |arr| {
+                for r in &imported.parked_refs {
+                    arr.str(&String::from_utf8_lossy(r));
+                }
+            });
+        });
+    })
+}
+
+pub(super) fn format_push_json(
+    dry_run: bool,
+    up_to_date: bool,
+    remote: &str,
+    force_with_lease: bool,
+    refspecs: &[String],
+    exported_commits: usize,
+) -> String {
+    json::success_stream("git push", 320, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", GIT_PUSH_JSON_SCHEMA);
+            obj.field_bool("dry_run", dry_run);
+            obj.field_bool("up_to_date", up_to_date);
+            obj.field_str("remote", remote);
+            obj.field_bool("force_with_lease", force_with_lease);
+            obj.field_array("refspecs", |arr| {
+                for spec in refspecs {
+                    arr.str(spec);
+                }
+            });
+            obj.field_u64("exported_commits", exported_commits as u64);
+        });
+    })
+}

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -111,7 +111,15 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
-        finish_snapshot(&root, &op, &signer, !args.no_git, preflight, args.json)
+        finish_snapshot(
+            &root,
+            &op,
+            &signer,
+            !args.no_git,
+            preflight,
+            args.json,
+            ctx.presentation(),
+        )
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -194,6 +202,7 @@ fn finish_snapshot(
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
     as_json: bool,
+    presentation: crate::term::Presentation,
 ) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -255,7 +264,7 @@ fn finish_snapshot(
                 obj.field_u64("tracked_files", tracked_files as u64);
             });
         });
-        return write_stdout(&out);
+        return crate::term::print_direct(&out);
     }
     let root_shown = escape(repo.root().as_os_str().as_encoded_bytes());
     let mut text = format!(
@@ -274,7 +283,7 @@ fn finish_snapshot(
             bridge.config(),
         )?);
     }
-    write_stdout(&text)?;
+    crate::term::print_human(&text, presentation)?;
     super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))
 }
 
@@ -328,14 +337,4 @@ fn io_error(path: &Path, source: io::Error) -> CliError {
         path: path.to_path_buf(),
         source,
     }
-}
-
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
 }

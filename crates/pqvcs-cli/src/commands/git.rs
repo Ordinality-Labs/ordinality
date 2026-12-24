@@ -20,21 +20,15 @@ use crate::git::binary::Git;
 use crate::git::import::ImportSummary;
 use crate::git::sync::{ExportSummary, RefChangeKind};
 use crate::git::{lfs, submodule};
-use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::wc::tree::{flatten, EmptyDirs};
 use crate::CliError;
 
-/// Stable schema tag for `ord git colocate --json` payloads.
-pub const GIT_COLOCATE_JSON_SCHEMA: &str = "pqvcs/git-colocate/v1";
-/// Stable schema tag for `ord git sync --json` payloads.
-pub const GIT_SYNC_JSON_SCHEMA: &str = "pqvcs/git-sync/v1";
-/// Stable schema tag for `ord git fetch --json` payloads.
-pub const GIT_FETCH_JSON_SCHEMA: &str = "pqvcs/git-fetch/v1";
-/// Stable schema tag for `ord git push --json` payloads.
-pub const GIT_PUSH_JSON_SCHEMA: &str = "pqvcs/git-push/v1";
+pub use json_output::{
+    GIT_COLOCATE_JSON_SCHEMA, GIT_FETCH_JSON_SCHEMA, GIT_PUSH_JSON_SCHEMA, GIT_SYNC_JSON_SCHEMA,
+};
 
 /// Commands for the colocated Git bridge.
 #[derive(Debug, Subcommand)]
@@ -96,7 +90,7 @@ pub struct PushArgs {
     #[arg(long, conflicts_with = "refspecs")]
     pub stack: bool,
     /// Force-update remote refs safely using `--force-with-lease`.
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Set upstream tracking for pushed branches.
     #[arg(short = 'u', long)]
@@ -217,19 +211,7 @@ fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
         .collect();
     entries.sort_unstable();
     if args.json {
-        let entries = entries
-            .into_iter()
-            .map(|(git, revision)| {
-                Json::Object(vec![
-                    ("git", Json::text(git)),
-                    ("revision", Json::text(revision)),
-                ])
-            })
-            .collect();
-        super::log::print(&json::success(
-            "git mapping",
-            Json::Object(vec![("entries", Json::Array(entries))]),
-        ))
+        super::log::print(&json_output::format_mapping_json(entries))
     } else {
         let mut lines = String::new();
         for (git, revision) in entries {
@@ -244,14 +226,7 @@ fn colocate(args: &ColocateArgs, ctx: &RunContext) -> Result<(), CliError> {
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     if crate::git::colocate::read_config(&repo)?.is_some() {
         if args.json {
-            let out = json::success_stream("git colocate", 192, |w| {
-                w.object(|obj| {
-                    obj.field_str("schema", GIT_COLOCATE_JSON_SCHEMA);
-                    obj.field_bool("already_colocated", true);
-                    obj.field_bool("colocated", true);
-                });
-            });
-            return super::save::write_stdout(&out);
+            return super::save::write_stdout(&json_output::format_colocate_json(true));
         }
         return super::save::write_stdout("already colocated with Git; nothing to do\n");
     }
@@ -262,14 +237,7 @@ fn colocate(args: &ColocateArgs, ctx: &RunContext) -> Result<(), CliError> {
     let git_config = bridge.config().cloned();
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
     if args.json {
-        let out = json::success_stream("git colocate", 256, |w| {
-            w.object(|obj| {
-                obj.field_str("schema", GIT_COLOCATE_JSON_SCHEMA);
-                obj.field_bool("already_colocated", false);
-                obj.field_bool("colocated", true);
-            });
-        });
-        return super::save::write_stdout(&out);
+        return super::save::write_stdout(&json_output::format_colocate_json(false));
     }
     let notices =
         format_colocation_interop_notices(&repo, &idx, git_dir.as_deref(), git_config.as_ref())?;
@@ -292,39 +260,7 @@ fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
     let export_summary =
         super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
     if args.json {
-        let mut combined_import = import_summary.clone();
-        combined_import.extend(export_summary.reimported.clone());
-        let changed = !(combined_import.is_empty()
-            && export_summary.commits == 0
-            && export_summary.updates.is_empty()
-            && export_summary.head.is_none()
-            && export_summary.warnings.is_empty());
-        let out = json::success_stream("git sync", 384, |w| {
-            w.object(|obj| {
-                obj.field_str("schema", GIT_SYNC_JSON_SCHEMA);
-                obj.field_bool("changed", changed);
-                obj.field_u64("imported_commits", combined_import.commits as u64);
-                obj.field_array("parked_refs", |arr| {
-                    for r in &combined_import.parked_refs {
-                        arr.str(&String::from_utf8_lossy(r));
-                    }
-                });
-                obj.field_u64("exported_commits", export_summary.commits as u64);
-                obj.field_array("updated_refs", |arr| {
-                    for update in &export_summary.updates {
-                        let action = match update.kind {
-                            RefChangeKind::Created => "created",
-                            RefChangeKind::Updated => "updated",
-                            RefChangeKind::Deleted => "deleted",
-                        };
-                        arr.object(|u| {
-                            u.field_str("action", action);
-                            u.field_str("name", &String::from_utf8_lossy(&update.name));
-                        });
-                    }
-                });
-            });
-        });
+        let out = json_output::format_sync_json(&import_summary, &export_summary);
         return super::save::write_stdout(&out);
     }
     let output = format_sync_summary(&import_summary, &export_summary);
@@ -411,28 +347,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
         &mut post_bridge,
     )?;
     if args.json {
-        let out = json::success_stream("git fetch", 256, |w| {
-            w.object(|obj| {
-                obj.field_str("schema", GIT_FETCH_JSON_SCHEMA);
-                obj.field_bool("prune", args.prune);
-                obj.field_bool("all", args.all);
-                match &args.remote {
-                    Some(remote) => obj.field_str("remote", remote),
-                    None => obj.field_null("remote"),
-                }
-                obj.field_array("refspecs", |arr| {
-                    for spec in &args.refspecs {
-                        arr.str(spec);
-                    }
-                });
-                obj.field_u64("imported_commits", imported.commits as u64);
-                obj.field_array("parked_refs", |arr| {
-                    for r in &imported.parked_refs {
-                        arr.str(&String::from_utf8_lossy(r));
-                    }
-                });
-            });
-        });
+        let out = json_output::format_fetch_json(args, &imported);
         return super::save::write_stdout(&out);
     }
     let output = format_fetch_summary(&imported);
@@ -490,21 +405,14 @@ fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let plan = resolve_push_plan(&repo, &idx, args)?;
     if args.json {
         let up_to_date = args.stack && plan.push_specs.is_empty();
-        let out = json::success_stream("git push", 256, |w| {
-            w.object(|obj| {
-                obj.field_str("schema", GIT_PUSH_JSON_SCHEMA);
-                obj.field_bool("dry_run", true);
-                obj.field_bool("up_to_date", up_to_date);
-                obj.field_str("remote", &plan.remote);
-                obj.field_bool("force_with_lease", plan.use_force_with_lease);
-                obj.field_array("refspecs", |arr| {
-                    for spec in &plan.push_specs {
-                        arr.str(spec);
-                    }
-                });
-                obj.field_u64("exported_commits", 0);
-            });
-        });
+        let out = json_output::format_push_json(
+            true,
+            up_to_date,
+            &plan.remote,
+            plan.use_force_with_lease,
+            &plan.push_specs,
+            0,
+        );
         return super::save::write_stdout(&out);
     }
     if args.stack && plan.push_specs.is_empty() {
@@ -550,17 +458,14 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     } = resolve_push_plan(&repo, &idx, args)?;
     if args.stack && push_specs.is_empty() {
         if args.json {
-            let out = json::success_stream("git push", 256, |w| {
-                w.object(|obj| {
-                    obj.field_str("schema", GIT_PUSH_JSON_SCHEMA);
-                    obj.field_bool("dry_run", false);
-                    obj.field_bool("up_to_date", true);
-                    obj.field_str("remote", &remote);
-                    obj.field_bool("force_with_lease", use_force_with_lease);
-                    obj.field_array("refspecs", |_| {});
-                    obj.field_u64("exported_commits", export_summary.commits as u64);
-                });
-            });
+            let out = json_output::format_push_json(
+                false,
+                true,
+                &remote,
+                use_force_with_lease,
+                &[],
+                export_summary.commits,
+            );
             return super::save::write_stdout(&out);
         }
         return super::save::write_stdout("Git push: stack is already up to date.\n");
@@ -613,21 +518,14 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         &mut post_bridge,
     )?;
     if args.json {
-        let out = json::success_stream("git push", 320, |w| {
-            w.object(|obj| {
-                obj.field_str("schema", GIT_PUSH_JSON_SCHEMA);
-                obj.field_bool("dry_run", false);
-                obj.field_bool("up_to_date", false);
-                obj.field_str("remote", &remote);
-                obj.field_bool("force_with_lease", use_force_with_lease);
-                obj.field_array("refspecs", |arr| {
-                    for spec in &push_specs {
-                        arr.str(spec);
-                    }
-                });
-                obj.field_u64("exported_commits", export_summary.commits as u64);
-            });
-        });
+        let out = json_output::format_push_json(
+            false,
+            false,
+            &remote,
+            use_force_with_lease,
+            &push_specs,
+            export_summary.commits,
+        );
         return super::save::write_stdout(&out);
     }
     let output = format_push_summary(&remote, &push_specs, use_force_with_lease, &export_summary);
@@ -1092,5 +990,6 @@ fn format_sync_summary(import: &ImportSummary, export: &ExportSummary) -> String
     out
 }
 
+mod json_output;
 #[cfg(test)]
 mod tests;
