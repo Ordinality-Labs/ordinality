@@ -17,13 +17,6 @@ use pqvcs_server_governance::request_index::RequestToken;
 use pqvcs_server_hosted::prepare::{HeadPosition, IfMatch};
 use pqvcs_server_ops::envelope_v2::NativeHash;
 
-fn typed_id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; HashAlg::Sha384.width()],
-    }
-}
-
 fn head(index: u64, fill: u8) -> HeadPosition {
     HeadPosition {
         index,
@@ -54,13 +47,13 @@ fn domain() -> [u8; 16] {
 fn accepted_head(head_position: HeadPosition, receipt_fill: u8) -> ResponseObservation {
     let mut outcome = ResponseObservation::accepted(200);
     outcome.head = Some(head_position);
-    outcome.receipt = Some(typed_id(receipt_fill));
+    outcome.receipt = Some(TypedId::sha384_filled(receipt_fill));
     outcome
 }
 
 fn accepted_receipt(receipt_fill: u8) -> ResponseObservation {
     let mut outcome = ResponseObservation::accepted(200);
-    outcome.receipt = Some(typed_id(receipt_fill));
+    outcome.receipt = Some(TypedId::sha384_filled(receipt_fill));
     outcome
 }
 
@@ -106,7 +99,7 @@ fn hold_operation(token: u64, hold_fill: u8, generation: u64) -> InvocationOpera
         class: OperationClass::HoldTransition,
         idempotency: Some(RequestToken::from_u64(token)),
         conditional_head: None,
-        hold: Some(typed_id(hold_fill)),
+        hold: Some(TypedId::sha384_filled(hold_fill)),
         expected_generation: Some(generation),
         operation_label: Vec::new(),
     }
