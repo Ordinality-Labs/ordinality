@@ -12,6 +12,11 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+try:
+    from scripts.automation.harness_helpers import write_executable
+except ModuleNotFoundError:
+    from harness_helpers import write_executable
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "prune-gha-target-caches.py"
 _PRUNE_GHA_MODULE = None
@@ -28,19 +33,6 @@ def _load_prune_gha_module():
     spec.loader.exec_module(module)
     _PRUNE_GHA_MODULE = module
     return module
-
-
-def write_executable(path: Path, content: str) -> None:
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
-    path.chmod(0o755)
-    if os.name == "nt" and content.startswith("#!") and path.suffix == "":
-        sh_exe = shutil.which("sh")
-        if sh_exe:
-            cmd_path = path.with_suffix(".cmd")
-            with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as handle:
-                # MSYS sh crashes (0xC0000005) expanding glob-like args such as ".a[]"; disable globbing.
-                handle.write(f'@echo off\nset MSYS=noglob\n"{sh_exe}" "%~dp0{path.name}" %*\n')
 
 
 class PruneGhaTargetCachesTest(unittest.TestCase):
@@ -164,6 +156,8 @@ if [ "$is_delete" = "1" ]; then
 fi
 cat "{caches_file.as_posix()}"
 """,
+            win_cmd_shim=True,
+            msys_noglob=True,
         )
         env = os.environ.copy()
         env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")

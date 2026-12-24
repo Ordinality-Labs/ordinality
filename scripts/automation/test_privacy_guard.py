@@ -10,6 +10,11 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+try:
+    from scripts.automation.harness_helpers import git, write_text
+except ModuleNotFoundError:
+    from harness_helpers import git, write_text
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "privacy-guard.py"
 ZERO_OID = "0" * 40
@@ -35,23 +40,6 @@ def load_module():
 
 
 PG = load_module()
-
-
-def write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
-
-
-def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
-    result = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    return result.stdout.strip()
 
 
 class PrivacyGuardUnitTest(unittest.TestCase):

@@ -1,10 +1,16 @@
 import contextlib
 import importlib.util
 import io
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+try:
+    from scripts.automation.harness_helpers import write_text
+except ModuleNotFoundError:
+    from harness_helpers import write_text
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "check-action-pins.py"
@@ -20,12 +26,6 @@ def load_module():
 
 
 CAP = load_module()
-
-
-def write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
 
 
 class CheckActionPinsTest(unittest.TestCase):

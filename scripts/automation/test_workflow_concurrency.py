@@ -1,8 +1,14 @@
 import re
+import sys
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+try:
+    from scripts.automation.harness_helpers import extract_indented_block, strip_yaml_scalar
+except ModuleNotFoundError:
+    from harness_helpers import extract_indented_block, strip_yaml_scalar
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS_DIR = ROOT / ".github" / "workflows"
@@ -39,29 +45,6 @@ class ConcurrencyConfig:
     scope: str
     group: str | None
     cancel_in_progress: str | None
-
-
-def strip_yaml_scalar(raw: str) -> str:
-    value = raw.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-        return value[1:-1]
-    if " #" in value:
-        value = value.split(" #", 1)[0].rstrip()
-    return value
-
-
-def extract_indented_block(lines: list[str], header_index: int, header_indent: int) -> list[str]:
-    block: list[str] = []
-    for line in lines[header_index + 1 :]:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            block.append(line)
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if indent <= header_indent:
-            break
-        block.append(line)
-    return block
 
 
 def extract_concurrency_configs(text: str) -> list[ConcurrencyConfig]:
