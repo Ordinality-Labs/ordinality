@@ -164,18 +164,17 @@ and Git colocation.
 - Neither the default composite profile nor the strict ML-DSA-87 profile is
   represented as CNSA 2.0 compliant, and no FIPS-validated build or
   cryptographic certification is offered.
-- Native source builds are validated in CI on Linux (`x86_64`) and Windows
-  (`x86_64`). macOS is not a supported or CI-validated platform in continuous
-  CI (`check.yml` runs the `macos-15` job only on manual dispatch). Tagged
-  releases publish prebuilt `ord` and `pqvcs-sign` archives for Linux
+- Native source builds are validated in CI on Linux (`x86_64`), Windows
+  (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`).
+  Tagged releases publish prebuilt `ord` and `pqvcs-sign` archives for Linux
   (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS
   (`aarch64-apple-darwin`), plus a `SHA256SUMS` manifest and GitHub build
   provenance attestations. Intel macOS (`x86_64-apple-darwin`) and Apple
-  Developer notarization are out of scope for the initial release milestone;
+  Developer notarization are not supported in the initial release milestone;
   crates.io publication (`publish = false`) and GitHub Marketplace listings
   remain out of scope.
 
-## Install prebuilt release archives
+## Install prebuilt binaries
 
 Tagged GitHub Releases publish prebuilt `ord` and `pqvcs-sign` archives for
 Linux (`x86_64-unknown-linux-gnu`), Windows (`x86_64-pc-windows-msvc`), and
@@ -187,16 +186,14 @@ Tools, or Visual Studio C++ Build Tools.
 ### Homebrew (Apple Silicon macOS and Linux `x86_64`)
 
 ```console
-# Requires a tagged release published to the tap (not published in Homebrew core)
 brew tap Ordinality-Labs/tap
 brew install ordinality
 ordinality version --json
 ```
 
 The Homebrew formula (`packaging/homebrew/ordinality.rb.tmpl`, rendered
-automatically on each tagged release; notarized macOS packages are not
-published) installs `ord`, the collision-free `ordinality` symlink, and
-`pqvcs-sign`.
+automatically on each tagged release) installs `ord`, the collision-free
+`ordinality` symlink, and `pqvcs-sign`.
 
 ### Collision-aware installer scripts (Linux, Apple Silicon macOS, and Windows)
 
@@ -275,8 +272,8 @@ Prerequisites:
 - Git 2.34 or newer for Git colocation.
 - Python 3 (`python3` or `python`) for the Linux quickstart JSON parsing,
   local validation scripts, and tracked Git hooks.
-- On Linux (and Unix), Bash for source builds, `scripts/install-ord.sh`, and
-  `scripts/check.sh`.
+- On Linux and Apple Silicon macOS, Bash (and Xcode Command Line Tools on
+  macOS) for source builds, `scripts/install-ord.sh`, and `scripts/check.sh`.
 - On native Windows, Visual Studio 2022 Build Tools with the **Desktop
   development with C++** workload, including the MSVC x64 compiler and linker,
   plus PowerShell 7 (`pwsh`) for `scripts/install-ord.ps1` and

@@ -39,11 +39,11 @@ static TEMP_INDEX_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// not exist. Used as the compare-and-swap precondition under `.git/index.lock`
 /// so an index reset never overwrites staging written after capture.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct IndexSnapshot(Option<Vec<u8>>);
+pub struct IndexSnapshot(Option<Vec<u8>>);
 
 /// The staged tree and raw `.git/index` snapshot captured together.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CapturedIndex {
+pub struct CapturedIndex {
     /// The tree ID produced by `git write-tree` on `snapshot`.
     pub staged: GitId,
     /// The exact `.git/index` bytes that `staged` was computed from.
@@ -140,7 +140,7 @@ impl IndexSession {
 
 /// The outcome of [`capture_staged_once`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CaptureOutcome {
+pub enum CaptureOutcome {
     /// The staged tree equals the old `HEAD` tree or the working copy's
     /// Clean_Conversion: nothing in the index needs rescuing. Carries the
     /// staged tree and index snapshot so the subsequent reset verifies that
@@ -179,9 +179,7 @@ pub(crate) enum CaptureOutcome {
 /// makes `write-tree` fail. While a Git operation is in progress the whole
 /// index update is skipped (Requirement 11.4); the capture reports it as
 /// well so a caller that forgot still gets a clean outcome.
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) fn capture_staged_once(
+pub fn capture_staged_once(
     git: &Git,
     old_head_tree: Option<&GitId>,
     working_copy_tree: Option<&GitId>,
@@ -200,7 +198,7 @@ pub(crate) fn capture_staged_once_in_session(
 
 /// What an index reset replaces the index with.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResetTarget {
+pub(crate) enum ResetTarget {
     /// The tree of this commit, after `HEAD` moved to it.
     Commit(GitId),
     /// No entries, after `HEAD` became unborn.
@@ -219,7 +217,7 @@ pub fn empty_tree(format: ObjectFormat) -> GitId {
 /// re-listing would find nothing. Serialized into the export marker by the
 /// caller in whatever form it chooses.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingReset {
+pub(crate) struct PendingReset {
     /// What the index must be reset to.
     pub target: ResetTarget,
     /// The sparse-checkout paths captured before the first reset attempt.
@@ -229,7 +227,7 @@ pub struct PendingReset {
 
 /// The outcome of [`reset_to_head`] and [`retry_pending_reset`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResetOutcome {
+pub(crate) enum ResetOutcome {
     /// The index was reset to the commit's tree, sparse-checkout
     /// skip-worktree marks were set again and the stat information refreshed.
     Updated,
@@ -256,7 +254,7 @@ pub enum ResetOutcome {
 /// leaves it untouched and returns [`ResetOutcome::Changed`]. A crashed
 /// attempt leaves an owned textual lock or recognisable temporary files, both
 /// of which the next bridge command removes before retrying.
-#[cfg(test)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn reset_to_head(
     git: &Git,
     cfg: &GitConfig,
@@ -289,7 +287,7 @@ pub(crate) fn reset_to_head_in_session(
 /// Retries a pending index reset, preserving the sparse paths captured before
 /// the first attempt, only if `.git/index` still matches `expected` under
 /// `.git/index.lock` (Requirement 8.9).
-#[cfg(test)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn retry_pending_reset(
     git: &Git,
     cfg: &GitConfig,
@@ -444,7 +442,6 @@ enum CaptureRead {
     Written(Vec<u8>),
 }
 
-#[cfg(test)]
 fn capture_staged_with(
     git: &Git,
     old_head_tree: Option<&GitId>,
@@ -521,7 +518,7 @@ fn capture_staged_with_session(
     Ok(CaptureOutcome::Rescue(captured))
 }
 
-#[cfg(test)]
+#[cfg_attr(not(test), allow(dead_code))]
 fn reset_with(
     git: &Git,
     cfg: &GitConfig,
