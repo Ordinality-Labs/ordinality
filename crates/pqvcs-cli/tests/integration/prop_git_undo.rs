@@ -559,6 +559,7 @@ fn do_save(ord: &OrdHarness, state: &mut CaseState, step: StepContext, dirty: bo
             include: Vec::new(),
             allow_empty: true,
             no_verify: false,
+            paths: Vec::new(),
         },
     );
     let context = step.context("save");
