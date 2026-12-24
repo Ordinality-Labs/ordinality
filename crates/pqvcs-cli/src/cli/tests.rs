@@ -607,8 +607,8 @@ fn alias_prescanner_skips_every_clap_global_flag() {
     }
 
     assert!(
-        global_count >= 5,
-        "expected at least 5 global flags on Cli, found {global_count}"
+        global_count >= 6,
+        "expected at least 6 global flags on Cli, found {global_count}"
     );
 }
 
@@ -617,6 +617,7 @@ fn alias_prescanner_handles_mixed_globals_and_short_circuits() {
     let mixed = os_args(&[
         "ord",
         "--no-pager",
+        "-q",
         "-C",
         "dir-a",
         "--color=never",
@@ -627,7 +628,7 @@ fn alias_prescanner_handles_mixed_globals_and_short_circuits() {
         "--json",
     ]);
     let scan = scan_leading_for_alias(&mixed).expect("mixed globals should reach candidate");
-    assert_eq!(scan.candidate_idx, 8);
+    assert_eq!(scan.candidate_idx, 9);
     assert_eq!(
         scan.change_dir,
         vec![
@@ -639,6 +640,7 @@ fn alias_prescanner_handles_mixed_globals_and_short_circuits() {
 
     let with_repo = os_args(&[
         "ord",
+        "--quiet",
         "--color",
         "never",
         "--repository=repo-path",
@@ -647,7 +649,7 @@ fn alias_prescanner_handles_mixed_globals_and_short_circuits() {
         "st",
     ]);
     let scan = scan_leading_for_alias(&with_repo).expect("repo + globals should reach candidate");
-    assert_eq!(scan.candidate_idx, 6);
+    assert_eq!(scan.candidate_idx, 7);
     assert!(scan.change_dir.is_empty());
     assert_eq!(scan.repository, Some(std::path::PathBuf::from("repo-path")));
 

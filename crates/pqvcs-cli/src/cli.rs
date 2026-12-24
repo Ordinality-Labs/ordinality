@@ -514,7 +514,7 @@ fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan> {
                 continue;
             }
         }
-        if text == "--no-pager" {
+        if text == "--no-pager" || text == "-q" || text == "--quiet" {
             idx = idx.saturating_add(1);
             continue;
         }
