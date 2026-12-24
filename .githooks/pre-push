@@ -83,6 +83,80 @@ run_automation_tests_for_pushed_paths() {
     printf '%s\n' "$pushed_changed_files" | without_hook_git_environment "$python_bin" scripts/automation/run_tests.py --paths-stdin
 }
 
+resolve_replay_ord_bin() {
+    if [ -n "${ORD_M8_REPLAY_BIN:-}" ]; then
+        if [ -f "${ORD_M8_REPLAY_BIN}" ] && [ -x "${ORD_M8_REPLAY_BIN}" ]; then
+            printf '%s\n' "${ORD_M8_REPLAY_BIN}"
+            return 0
+        fi
+        return 1
+    fi
+    _target_dir="${CARGO_TARGET_DIR:-${repo_root}/target}"
+    _target_dir="${_target_dir%/}"
+    if is_windows_host && [ -f "${_target_dir}/debug/ord.exe" ] && [ -x "${_target_dir}/debug/ord.exe" ]; then
+        printf '%s\n' "${_target_dir}/debug/ord.exe"
+        return 0
+    fi
+    if [ -f "${_target_dir}/debug/ord" ] && [ -x "${_target_dir}/debug/ord" ]; then
+        printf '%s\n' "${_target_dir}/debug/ord"
+        return 0
+    fi
+    return 1
+}
+
+run_binary_replay_unittest() {
+    (
+        export ORD_M8_REPLAY_BIN="$1"
+        without_hook_git_environment "$python_bin" -m unittest docs/m8/test_qualification_cases.py
+    )
+}
+
+has_existing_pushed_binary_replay_files() {
+    for _candidate in \
+        docs/m8/test_qualification_cases.py \
+        docs/m7/protected_journey_evidence.py \
+        scripts/m8-check.py \
+        scripts/m8_replay.py; do
+        case "
+${pushed_changed_files}
+" in
+            *"
+${_candidate}
+"*)
+                if [ -f "$_candidate" ]; then
+                    return 0
+                fi
+                ;;
+        esac
+    done
+    return 1
+}
+
+run_pushed_binary_replay_syntax_check() {
+    set --
+    for _candidate in \
+        docs/m8/test_qualification_cases.py \
+        docs/m7/protected_journey_evidence.py \
+        scripts/m8-check.py \
+        scripts/m8_replay.py; do
+        case "
+${pushed_changed_files}
+" in
+            *"
+${_candidate}
+"*)
+                if [ -f "$_candidate" ]; then
+                    set -- "$@" "$_candidate"
+                fi
+                ;;
+        esac
+    done
+    if [ "$#" -eq 0 ]; then
+        return 0
+    fi
+    without_hook_git_environment "$python_bin" -m py_compile "$@"
+}
+
 without_hook_git_environment_command() {
     _launcher_python="$1"
     shift
@@ -109,6 +183,7 @@ fail_open_all() {
     needs_action_pins=true
     needs_automation=true
     needs_m8_lab=true
+    needs_binary_replay=true
     rust_fail_open=true
 }
 
@@ -132,6 +207,7 @@ classify_diff() {
     parsed_action_pins=""
     parsed_automation=""
     parsed_m8_lab=""
+    parsed_binary_replay=""
     for line in $scope_out; do
         case "$line" in
             rust=true|rust=false) parsed_rust="${line#rust=}" ;;
@@ -141,9 +217,10 @@ classify_diff() {
             action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
             automation=true|automation=false) parsed_automation="${line#automation=}" ;;
             m8_lab=true|m8_lab=false) parsed_m8_lab="${line#m8_lab=}" ;;
+            binary_replay=true|binary_replay=false) parsed_binary_replay="${line#binary_replay=}" ;;
         esac
     done
-    if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ]; then
+    if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ] || [ -z "$parsed_binary_replay" ]; then
         return 1
     fi
     if is_windows_host; then
@@ -165,6 +242,9 @@ classify_diff() {
     fi
     if [ "$parsed_m8_lab" = "true" ]; then
         needs_m8_lab=true
+    fi
+    if [ "$parsed_binary_replay" = "true" ]; then
+        needs_binary_replay=true
     fi
     return 0
 }
@@ -201,6 +281,7 @@ needs_deps=false
 needs_action_pins=false
 needs_automation=false
 needs_m8_lab=false
+needs_binary_replay=false
 
 if ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
     fail_open_all
@@ -317,8 +398,8 @@ if [ "$has_non_delete_push" = "true" ]; then
     run_naming_guard
 fi
 
-if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ]; then
-    printf '==> [pre-push] no Rust, dependency, workflow, automation, or M8 lab files changed; skipping remaining checks\n'
+if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_binary_replay" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, or binary replay files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -353,6 +434,13 @@ if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ] || [ "$
 fi
 
 if [ "$needs_rust" = "false" ]; then
+    if [ "$needs_binary_replay" = "true" ]; then
+        if [ -f docs/m8/test_qualification_cases.py ] && replay_ord_bin="$(resolve_replay_ord_bin)"; then
+            step "binary replay conformance tests" run_binary_replay_unittest "$replay_ord_bin"
+        elif has_existing_pushed_binary_replay_files; then
+            step "binary replay syntax check" run_pushed_binary_replay_syntax_check
+        fi
+    fi
     if [ "$needs_deps" = "true" ]; then
         # shellcheck source=scripts/cargo-env.sh
         . "$repo_root/scripts/cargo-env.sh"
