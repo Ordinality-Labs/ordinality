@@ -6,12 +6,15 @@ import unittest
 from pathlib import Path
 
 from ci_scope_test_support import (
+    BASE_LINUX_GATE_ENV,
     BASH,
     CHECK_WORKFLOW,
     CODEQL_CONFIG,
     CODEQL_WORKFLOW,
+    LINUX_GATE_BASE_ENV,
     ZERO_OID,
     CiScopeTestBase,
+    assert_docs_static_workflow_contract,
     git,
 )
 
@@ -32,8 +35,8 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         named = [line.strip() for line in invocations if "-ActiveUnitsFile" in line]
         self.assertEqual(
             len(named),
-            3,
-            f"expected three Windows compile jobs to pass -ActiveUnitsFile, got: {invocations}",
+            4,
+            f"expected four Windows check.ps1 invocations across three compile jobs to pass -ActiveUnitsFile (including E5 in windows_static), got: {invocations}",
         )
         for line in named:
             self.assertIn(
@@ -167,7 +170,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("python3 docs/m7/gen_wire_table.py --check", conformance_static_block)
         self.assertIn("! -name 'test_qualification_cases.py'", conformance_static_block)
 
-        for job_name in ("linux_build", "linux_secondary", "linux_shard"):
+        for job_name in ("linux_build", "linux_secondary", "linux_shard", "linux_refusals", "linux_e5"):
             with self.subTest(linux_job=job_name):
                 self.assertIn(
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
@@ -209,6 +212,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn(
             "LINUX_CONFORMANCE_STATIC_RESULT: ${{ needs.linux_conformance_static.result }}",
             linux_gate,
+        )
+        assert_docs_static_workflow_contract(
+            self, scope_block, conformance_static_block, self._extract_check_workflow_job_body(workflow_text, "linux_docs_static"), linux_gate
         )
         self.assertNotIn("needs.scope.outputs.rust", linux_gate)
 
@@ -365,11 +371,14 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 "SCOPE_AUTOMATION": "false",
                 "SCOPE_M8_LAB": "false",
                 "SCOPE_SIGN_ACTION": "false",
+                "SCOPE_VERIFY_PROOF_ACTION": "false",
                 "LINUX_AUTOMATION_RESULT": "skipped",
                 "LINUX_BUILD_RESULT": "skipped",
                 "LINUX_STATIC_RESULT": "skipped",
                 "LINUX_SECONDARY_RESULT": "skipped",
                 "LINUX_SHARD_RESULT": "skipped",
+                "LINUX_REFUSALS_RESULT": "skipped",
+                "LINUX_E5_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
             }
@@ -382,27 +391,31 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 SCOPE_FAULT="true",
                 SCOPE_NO_DEFAULT="true",
                 SCOPE_E5="true",
-                LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection","E5"]',
+                LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection"]',
                 LINUX_AUTOMATION_RESULT="success",
                 LINUX_BUILD_RESULT="success",
                 LINUX_STATIC_RESULT="success",
                 LINUX_SECONDARY_RESULT="success",
                 LINUX_SHARD_RESULT="success",
+                LINUX_REFUSALS_RESULT="success",
+                LINUX_E5_RESULT="success",
             )
             base_env.update(overrides)
             return base_env
 
         cases = [
             # (label, env_overrides, expected_rc, expected_verify)
-            ("draft_pr_skips_automation_and_rust", non_rust_env(SCOPE_SKIP="true", SCOPE_LINUX_RUST="", SCOPE_ACTIONS="", SCOPE_AUTOMATION="", SCOPE_M8_LAB="", SCOPE_SIGN_ACTION=""), 0, "verify=false"),
+            ("draft_pr_skips_automation_and_rust", non_rust_env(SCOPE_SKIP="true", SCOPE_LINUX_RUST="", SCOPE_ACTIONS="", SCOPE_AUTOMATION="", SCOPE_M8_LAB="", SCOPE_SIGN_ACTION="", SCOPE_VERIFY_PROOF_ACTION=""), 0, "verify=false"),
             ("docs_only_pr_passes_when_automation_skipped", non_rust_env(), 0, "verify=false"),
             ("non_rust_automation_pr_passes_when_automation_succeeds", non_rust_env(SCOPE_AUTOMATION="true", LINUX_AUTOMATION_RESULT="success"), 0, "verify=false"),
             ("non_rust_automation_pr_fails_when_automation_skipped", non_rust_env(SCOPE_AUTOMATION="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
             ("non_rust_m8_lab_pr_passes_when_automation_succeeds", non_rust_env(SCOPE_M8_LAB="true", LINUX_AUTOMATION_RESULT="success"), 0, "verify=false"),
             ("non_rust_m8_lab_pr_fails_when_automation_skipped", non_rust_env(SCOPE_M8_LAB="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
-            ("non_rust_sign_action_pr_passes_when_sign_action_succeeds", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_RESULT="success"), 0, "verify=false"),
-            ("non_rust_sign_action_pr_fails_when_sign_action_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success"), 1, None),
-            ("non_rust_actions_pr_fails_when_verify_proof_action_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"), 1, None),
+            ("non_rust_actions_only_pr_passes_when_smoke_jobs_skipped", non_rust_env(SCOPE_ACTIONS="true"), 0, "verify=false"),
+            ("non_rust_sign_action_pr_passes_when_sign_action_succeeds", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"), 0, "verify=false"),
+            ("non_rust_sign_action_pr_fails_when_sign_action_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true"), 1, None),
+            ("non_rust_verify_proof_action_pr_passes_when_succeeds", non_rust_env(SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success"), 0, "verify=false"),
+            ("non_rust_verify_proof_action_pr_fails_when_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true"), 1, None),
             ("non_rust_sign_action_pr_fails_when_sign_action_fails", non_rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="failure"), 1, None),
             ("non_rust_ready_pr_fails_when_automation_fails", non_rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
             ("non_rust_ready_pr_fails_when_automation_cancelled", non_rust_env(LINUX_AUTOMATION_RESULT="cancelled"), 1, None),
@@ -415,16 +428,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             ("rust_ready_pr_fails_when_automation_fails", rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
         ]
 
-        self.run_gate_script_cases(
-            gate_script,
-            cases,
-            base_env={
-                "SCOPE_CONFORMANCE_STATIC": "false",
-                "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
-            },
-            use_github_output=True,
-            subtest_key="case",
-        )
+        self.run_gate_script_cases(gate_script, cases, base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV}, use_github_output=True, subtest_key="case")
 
     def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
@@ -432,14 +436,12 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         scope_body = self._extract_check_workflow_job_body(workflow_text, "scope")
         self.assertIn("actions: ${{ steps.scope.outputs.actions }}", scope_body)
         self.assertIn("sign_action: ${{ steps.scope.outputs.sign_action }}", scope_body)
+        self.assertIn("verify_proof_action: ${{ steps.scope.outputs.verify_proof_action }}", scope_body)
 
         sign_body = self._extract_check_workflow_job_body(workflow_text, "linux_sign_action")
         sign_lines = {line.strip() for line in sign_body.splitlines()}
         self.assertIn("runs-on: ubuntu-latest", sign_lines)
-        self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.actions == 'true' || needs.scope.outputs.sign_action == 'true')",
-            sign_lines,
-        )
+        self.assertIn("if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sign_action == 'true'", sign_lines)
         self.assertNotIn("contents: write", sign_body)
         self.assertIn("uses: ./actions/setup-rust-toolchain", sign_lines)
         self.assertIn("uses: ./actions/sign", sign_lines)
@@ -461,15 +463,10 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
     def test_check_workflow_linux_verify_proof_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
-        verify_body = self._extract_check_workflow_job_body(
-            workflow_text, "linux_verify_proof_action"
-        )
+        verify_body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_proof_action")
         verify_lines = {line.strip() for line in verify_body.splitlines()}
         self.assertIn("runs-on: ubuntu-latest", verify_lines)
-        self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.actions == 'true'",
-            verify_lines,
-        )
+        self.assertIn("if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_proof_action == 'true'", verify_lines)
         self.assertNotIn("contents: write", verify_body)
         self.assertIn("uses: ./actions/setup-rust-toolchain", verify_lines)
         self.assertIn("uses: ./actions/verify-proof", verify_lines)

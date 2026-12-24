@@ -16,8 +16,10 @@ _AUTOMATION_DIR = str(Path(__file__).resolve().parent)
 if _AUTOMATION_DIR not in sys.path:
     sys.path.insert(0, _AUTOMATION_DIR)
 
+from ci_scope_worker_plan_test import CiScopeWorkerPlanMixin  # noqa: E402
 from harness_helpers import git as _harness_git, write_executable  # noqa: E402
-
+from ci_scope_conformance_test import BASE_LINUX_GATE_ENV, CiScopeConformanceMixin, assert_docs_static_workflow_contract, docs_static_linux_gate_cases  # noqa: E402
+from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
 # Resolve bash through PATH: on Windows a bare "bash" resolves to System32 (WSL), which cannot read C:/ paths.
@@ -44,8 +46,8 @@ _CLASSIFY_WORKER_SCRIPT = (
     '  mode="$_req_mode"; _input=""; _i=0\n'
     '  while (( _i < _req_n )); do IFS= read -r _line; (( _i == 0 )) && _input="$_line" || _input+=$'"'"'\\n'"'"'"$_line"; _i=$(( _i + 1 )); done\n'
     '  classify_paths "$_input"\n'
-    '  printf "rust=%s\\nlinux_rust=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nstatic_scripts=%s\\nconformance_static=%s\\nbinary_replay=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\ntier=%s\\naffected_crates=%s\\n__END__\\n" '
-    '"$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$tier" "$affected_crates"\n'
+    '  printf "rust=%s\\nlinux_rust=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nstatic_scripts=%s\\nconformance_static=%s\\ndocs_static=%s\\nbinary_replay=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\nverify_proof_action=%s\\npulumi=%s\\ntier=%s\\naffected_crates=%s\\n__END__\\n" '
+    '"$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$docs_static" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$pulumi" "$tier" "$affected_crates"\n'
     "done\n"
 )
 
@@ -102,7 +104,6 @@ def expected_check_outputs(
         for lane, enabled in (
             ("NoDefaultBackend", no_default),
             ("FaultInjection", fault),
-            ("E5", e5),
         )
         if enabled
     ]
@@ -111,7 +112,6 @@ def expected_check_outputs(
         for lane, enabled in (
             ("NoDefaultTests", no_default),
             ("FaultTests", fault),
-            ("E5", e5),
         )
         if enabled
     ]
@@ -173,7 +173,7 @@ class CiScopeTestBase(unittest.TestCase):
         with (cls._template_repo / ".git" / "config").open("a", encoding="utf-8") as cfg:
             cfg.write(
                 "\n[user]\n\tname = Scope Test\n\temail = scope-test@example.invalid\n"
-                "[commit]\n\tgpgsign = false\n[maintenance]\n\tauto = false\n"
+                "[commit]\n\tgpgsign = false\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n"
             )
         (cls._template_repo / "README.md").write_text("init\n", encoding="utf-8")
         git(cls._template_repo, "add", "README.md")

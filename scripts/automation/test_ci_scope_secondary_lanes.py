@@ -6,9 +6,13 @@ import unittest
 from pathlib import Path
 
 from ci_scope_test_support import (
+    BASE_LINUX_GATE_ENV,
     BASH,
     CHECK_WORKFLOW,
     CiScopeTestBase,
+    LINUX_GATE_BASE_ENV,
+    assert_docs_static_workflow_contract,
+    docs_static_linux_gate_cases,
 )
 
 
@@ -27,13 +31,18 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             self.assertIn(expected, scope_body)
 
         linux_secondary = self._extract_check_workflow_job_body(workflow_text, "linux_secondary")
+        self.assertIn("if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')", linux_secondary)
+        self.assertIn("lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}", linux_secondary)
+
+        linux_e5 = self._extract_check_workflow_job_body(workflow_text, "linux_e5")
+        for expected in ("needs: [scope, linux_build]", "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.e5 == 'true'", "name: linux-nextest-archive", "name: linux-e5-test-adapter", 'scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"'):
+            self.assertIn(expected, linux_e5)
+        for forbidden in ("rust-target-", "uses: ./actions/setup-rust-toolchain"):
+            self.assertNotIn(forbidden, linux_e5)
+
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
-            linux_secondary,
-        )
-        self.assertIn(
-            "lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}",
-            linux_secondary,
+            "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, labeled]\n",
+            workflow_text,
         )
 
         windows_build = self._extract_check_workflow_job_body(workflow_text, "windows_build")
@@ -60,12 +69,22 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             workflow_text, "windows_secondary"
         )
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')",
             windows_secondary,
         )
         self.assertIn(
             "lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_lanes || '[]') }}",
             windows_secondary,
+        )
+        windows_static = self._extract_check_workflow_job_body(
+            workflow_text, "windows_static"
+        )
+        self.assertIn(
+            "      - name: Run Windows E5 checks\n"
+            "        if: needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'\n"
+            "        shell: pwsh\n"
+            '        run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
+            windows_static,
         )
         for removed_job in ("windows_fault_build", "windows_fault"):
             self.assertNotIn(f"\n  {removed_job}:\n", workflow_text)
@@ -83,95 +102,52 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             for line in linux_gate_match.group(1).splitlines()
         )
 
+        base_linux_env = {
+            "SCOPE_RESULT": "success",
+            "SCOPE_SKIP": "false",
+            "SCOPE_LINUX_RUST": "true",
+            "SCOPE_ACTIONS": "false",
+            "SCOPE_SIGN_ACTION": "false",
+            "SCOPE_FAULT": "false",
+            "SCOPE_NO_DEFAULT": "false",
+            "SCOPE_E5": "false",
+            "LINUX_SECONDARY_LANES": "[]",
+            "LINUX_AUTOMATION_RESULT": "success",
+            "LINUX_BUILD_RESULT": "success",
+            "LINUX_STATIC_RESULT": "success",
+            "LINUX_SECONDARY_RESULT": "skipped",
+            "LINUX_SHARD_RESULT": "success",
+            "LINUX_REFUSALS_RESULT": "success",
+            "LINUX_SIGN_ACTION_RESULT": "skipped",
+            "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+        }
         linux_cases = (
             (
                 "all_secondary_disabled_and_skipped_passes_without_verify",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
-                    "SCOPE_FAULT": "false",
-                    "SCOPE_NO_DEFAULT": "false",
-                    "SCOPE_E5": "false",
-                    "LINUX_SECONDARY_LANES": "[]",
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
+                dict(base_linux_env),
                 0,
                 "verify=false",
             ),
             (
                 "e5_only_succeeds_without_four_lane_verify",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
-                    "SCOPE_FAULT": "false",
-                    "SCOPE_NO_DEFAULT": "false",
-                    "SCOPE_E5": "true",
-                    "LINUX_SECONDARY_LANES": '["E5"]',
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
-                    "LINUX_SECONDARY_RESULT": "success",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
+                {**base_linux_env, "SCOPE_E5": "true", "LINUX_E5_RESULT": "success"},
                 0,
                 "verify=false",
             ),
             (
-                "e5_enabled_but_secondary_skipped_fails",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
-                    "SCOPE_FAULT": "false",
-                    "SCOPE_NO_DEFAULT": "false",
-                    "SCOPE_E5": "true",
-                    "LINUX_SECONDARY_LANES": '["E5"]',
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
+                "e5_enabled_but_linux_e5_skipped_fails",
+                {**base_linux_env, "SCOPE_E5": "true", "LINUX_E5_RESULT": "skipped"},
                 1,
                 None,
             ),
             (
                 "fault_and_no_default_enabled_verifies_evidence",
                 {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
+                    **base_linux_env,
                     "SCOPE_FAULT": "true",
                     "SCOPE_NO_DEFAULT": "true",
-                    "SCOPE_E5": "false",
                     "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection"]',
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "success",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=true",
@@ -193,6 +169,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_REFUSALS_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -217,6 +194,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -241,6 +219,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -265,6 +244,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "failure",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -291,6 +271,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -317,6 +298,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -343,23 +325,20 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
             ),
+            *docs_static_linux_gate_cases(),
         )
 
         self.run_gate_script_cases(
-            linux_gate_script,
-            list(linux_cases),
-            base_env={
-                "SCOPE_CONFORMANCE_STATIC": "false",
-                "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
-            },
-            use_github_output=True,
-            subtest_key="linux_gate_case",
+            linux_gate_script, list(linux_cases),
+            base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV},
+            use_github_output=True, subtest_key="linux_gate_case",
         )
 
         # Exercise check (windows) gate script with per-lane combinations.
@@ -399,7 +378,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                 0,
             ),
             (
-                "e5_only_with_fault_disabled_passes",
+                "e5_only_covered_by_windows_static_with_windows_secondary_skipped_passes",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
@@ -407,16 +386,16 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "SCOPE_FAULT": "false",
                     "SCOPE_NO_DEFAULT": "false",
                     "SCOPE_E5": "true",
-                    "WINDOWS_SECONDARY_LANES": '["E5"]',
+                    "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_STATIC_RESULT": "success",
-                    "WINDOWS_SECONDARY_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 0,
             ),
             (
-                "e5_enabled_but_windows_secondary_skipped_fails",
+                "e5_enabled_but_windows_static_failed_fails",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
@@ -424,9 +403,9 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "SCOPE_FAULT": "false",
                     "SCOPE_NO_DEFAULT": "false",
                     "SCOPE_E5": "true",
-                    "WINDOWS_SECONDARY_LANES": '["E5"]',
+                    "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_STATIC_RESULT": "failure",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },

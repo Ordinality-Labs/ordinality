@@ -1,6 +1,7 @@
 mod plane;
 mod plane_ops;
 mod service;
+mod snapshot;
 
 #[cfg(test)]
 pub(crate) use plane::Plane;
@@ -9,6 +10,7 @@ pub(crate) use service::{
     decode_wire_key, encode_ingest, encode_item, proof_matches_active_release, read_opt,
     read_u64_opt, report_input, service_projection, verify_release,
 };
+use snapshot::{review_delta_for, ControlPlaneReadState, ReadStateDelta};
 
 use std::sync::Arc;
 

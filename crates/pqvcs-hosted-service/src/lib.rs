@@ -32,10 +32,6 @@ pub mod daemon_config;
 pub mod daemon_telemetry;
 /// Independently configured witness-operator daemon.
 pub mod daemon_witness;
-/// M8 production-adapter implementation and unit tests.
-pub mod m8_production_adapter;
-/// M8 production TLS hosted-service implementation and unit tests.
-pub mod m8_production_service;
 /// Canonical client payload builders for the hosted control-plane operations.
 pub mod payload;
 /// M8 quarantined recovery coordination and canary rollout controls.
@@ -59,5 +55,6 @@ pub use lifecycle::{
     ARCHIVE_TIME_SUBJECT,
 };
 pub use lifecycle_journal::{
-    DEFAULT_LIFECYCLE_COMPACTION_INTERVAL, LIFECYCLE_JOURNAL_HEAD_BYTES, LIFECYCLE_JOURNAL_HEAD_TAG,
+    LifecycleReadHandle, DEFAULT_LIFECYCLE_COMPACTION_INTERVAL, LIFECYCLE_JOURNAL_HEAD_BYTES,
+    LIFECYCLE_JOURNAL_HEAD_TAG,
 };

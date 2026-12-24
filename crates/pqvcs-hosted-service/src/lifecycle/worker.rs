@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, RwLock};
 
 use pqvcs_hosted_store::transaction::{
     FencedTransactionStore, TransactionCoordinator, TransactionCoverage,
@@ -29,7 +30,8 @@ use crate::lifecycle::{
     LifecycleTransactionContext, LifecycleWork, ARCHIVE_STATE_SUBJECT, MAX_COMMIT_ROUNDS,
 };
 use crate::lifecycle_journal::{
-    CachedArchiveState, CachedTimeHighWater, DEFAULT_LIFECYCLE_COMPACTION_INTERVAL,
+    CachedArchiveState, CachedTimeHighWater, LifecycleReadHandle, PublishedArchiveService,
+    DEFAULT_LIFECYCLE_COMPACTION_INTERVAL,
 };
 
 /// Durable archive/export lifecycle worker over a scoped state and object store.
@@ -42,6 +44,10 @@ pub struct LifecycleWorker<S> {
     pub(crate) cached_service: Option<CachedArchiveState>,
     pub(crate) cached_time: Option<CachedTimeHighWater>,
     pub(crate) compaction_interval: u64,
+    pub(crate) published_service: PublishedArchiveService,
+    pub(crate) published_time: Arc<RwLock<Option<CachedTimeHighWater>>>,
+    pub(crate) time_commit_lock: Arc<Mutex<()>>,
+    pub(crate) published_audit_chains: Arc<RwLock<BTreeMap<[u8; 48], AuditChain>>>,
 }
 
 impl<S> LifecycleWorker<S>
@@ -59,6 +65,26 @@ where
             cached_service: None,
             cached_time: None,
             compaction_interval: DEFAULT_LIFECYCLE_COMPACTION_INTERVAL,
+            published_service: Arc::new(RwLock::new(None)),
+            published_time: Arc::new(RwLock::new(None)),
+            time_commit_lock: Arc::new(Mutex::new(())),
+            published_audit_chains: Arc::new(RwLock::new(BTreeMap::new())),
+        }
+    }
+
+    /// Creates a shared read-only handle for concurrent export downloads and
+    /// audit-chain snapshots backed by cloned store handles.
+    pub fn read_handle(&self) -> LifecycleReadHandle<S>
+    where
+        S: Clone,
+    {
+        LifecycleReadHandle {
+            store: self.store.clone(),
+            subject: self.subject.clone(),
+            published_service: Arc::clone(&self.published_service),
+            published_time: Arc::clone(&self.published_time),
+            time_commit_lock: Arc::clone(&self.time_commit_lock),
+            published_audit_chains: Arc::clone(&self.published_audit_chains),
         }
     }
 
@@ -102,6 +128,7 @@ where
             binding: operations_audit,
             chains,
         });
+        self.publish_audit_chains();
         Ok(())
     }
 
@@ -248,6 +275,7 @@ where
                             cached.entry_count = committed.revision;
                             cached.legacy_snapshot = true;
                         }
+                        self.publish_cached_service();
                     }
                     Err(
                         StorageFailure::GenerationMismatch { .. }

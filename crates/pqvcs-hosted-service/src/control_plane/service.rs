@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use pqvcs_hosted_net::{
     current_peer_identity, HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole,
@@ -23,22 +23,35 @@ use pqvcs_server_proofs::change_proof::{self, RecordKind};
 use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedScope as CoreScope};
 
 use crate::control_plane::plane::Plane;
-use crate::control_plane::{bad, done, fixed, key, rb, rej, ru, store_err, wire_scope, SUBJECT};
+use crate::control_plane::{
+    bad, done, fixed, key, rb, rej, ru, store_err, wire_scope, ControlPlaneReadState,
+    ReadStateDelta, SUBJECT,
+};
 use crate::control_plane_audit::{
     replay_control_plane_audit_chains, ControlPlaneAuditState, ControlPlaneOperationsAudit,
 };
 use crate::payload;
 
 /// Durable hosted control-plane service handler.
+///
+/// Read and admission paths borrow an `Arc` clone of the latest immutable
+/// [`ControlPlaneReadSnapshot`] under a brief `RwLock` read guard and never
+/// wait on in-flight storage or custody I/O. Mutating operations serialize
+/// through `writer`, build the next snapshot in memory after durable commit,
+/// and atomically swap the published snapshot before returning.
 pub struct ControlPlaneService<S> {
-    inner: Mutex<Plane<S>>,
+    read_state: RwLock<ControlPlaneReadState>,
+    writer: Mutex<Plane<S>>,
 }
 
 impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
     /// Opens and replays the durable control-plane journal.
     pub fn open(store: S) -> Result<Self, TransportError> {
+        let plane = Plane::open(store)?;
+        let read_state = plane.build_read_state();
         Ok(Self {
-            inner: Mutex::new(Plane::open(store)?),
+            read_state: RwLock::new(read_state),
+            writer: Mutex::new(plane),
         })
     }
 
@@ -48,9 +61,16 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
         store: S,
         clock: impl Fn() -> Result<u64, TransportError> + Send + Sync + 'static,
     ) -> Result<Self, TransportError> {
+        let plane = Plane::open_with_clock(store, Arc::new(clock))?;
+        let read_state = plane.build_read_state();
         Ok(Self {
-            inner: Mutex::new(Plane::open_with_clock(store, Arc::new(clock))?),
+            read_state: RwLock::new(read_state),
+            writer: Mutex::new(plane),
         })
+    }
+
+    fn sync_read_state(&self, plane: &mut Plane<S>) -> Result<(), TransportError> {
+        ControlPlaneReadState::sync_from_plane(&self.read_state, plane)
     }
 
     /// Installs the fenced transaction executor before the service starts
@@ -70,7 +90,7 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
         C: TransactionCoverage + Send + 'static,
     {
         let mut plane = self
-            .inner
+            .writer
             .lock()
             .map_err(|_| rej("control-plane lock poisoned"))?;
         if plane.transaction_executor.is_some() {
@@ -89,19 +109,18 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
             binding: operations_audit,
             chains,
         });
+        plane.pending_read_delta = ReadStateDelta::ScopesOnly;
+        self.sync_read_state(&mut plane)?;
         Ok(())
     }
 
     /// Returns a snapshot of all replayed and live scoped operations-audit chains.
     pub fn audit_chains(&self) -> Result<BTreeMap<[u8; 48], AuditChain>, TransportError> {
-        let plane = self
-            .inner
-            .lock()
-            .map_err(|_| rej("control-plane lock poisoned"))?;
-        let Some(audit_state) = plane.operations_audit.as_ref() else {
-            return Ok(BTreeMap::new());
-        };
-        Ok(audit_state.chains.clone())
+        let rs = self
+            .read_state
+            .read()
+            .map_err(|_| rej("control-plane snapshot lock poisoned"))?;
+        Ok(rs.audit_chains.clone().unwrap_or_default())
     }
 
     /// Returns an independently transportable audit checkpoint for one scope.
@@ -110,15 +129,14 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
         scope_digest: [u8; 48],
         checkpoint_time_ms: u64,
     ) -> Result<AuditCheckpoint, TransportError> {
-        let plane = self
-            .inner
-            .lock()
-            .map_err(|_| rej("control-plane lock poisoned"))?;
-        let Some(audit_state) = plane.operations_audit.as_ref() else {
+        let rs = self
+            .read_state
+            .read()
+            .map_err(|_| rej("control-plane snapshot lock poisoned"))?;
+        let Some(chains) = rs.audit_chains.as_ref() else {
             return Err(rej("control-plane operations audit chain absent"));
         };
-        let chain = audit_state
-            .chains
+        let chain = chains
             .get(&scope_digest)
             .ok_or_else(|| rej("control-plane audit scope absent"))?;
         chain
@@ -132,15 +150,14 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
         &self,
         checkpoint: &AuditCheckpoint,
     ) -> Result<(), TransportError> {
-        let plane = self
-            .inner
-            .lock()
-            .map_err(|_| rej("control-plane lock poisoned"))?;
-        let Some(audit_state) = plane.operations_audit.as_ref() else {
+        let rs = self
+            .read_state
+            .read()
+            .map_err(|_| rej("control-plane snapshot lock poisoned"))?;
+        let Some(chains) = rs.audit_chains.as_ref() else {
             return Err(rej("control-plane operations audit chain absent"));
         };
-        let chain = audit_state
-            .chains
+        let chain = chains
             .get(checkpoint.scope_digest())
             .ok_or_else(|| rej("control-plane audit scope absent"))?;
         verify_audit_checkpoint(chain, checkpoint).map_err(|error| {
@@ -156,31 +173,34 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
     pub fn admission_state(
         &self,
     ) -> Result<(HostedScopeService, BTreeMap<WireScope, CoreScope>), TransportError> {
-        let plane = self
-            .inner
-            .lock()
-            .map_err(|_| rej("control-plane lock poisoned"))?;
+        let rs = self
+            .read_state
+            .read()
+            .map_err(|_| rej("control-plane snapshot lock poisoned"))?;
         let mut enrolled = BTreeMap::new();
-        for scope in plane.core_scopes.values() {
+        for scope in rs.core_scopes.values() {
             enrolled.insert(wire_scope(scope)?, scope.clone());
         }
-        Ok((plane.scopes.clone(), enrolled))
+        Ok(((*rs.scopes).clone(), enrolled))
     }
 
     /// Borrows the replayed hosted-scope service and the single requested core
-    /// scope (if replayed) while holding the control-plane lock, without
-    /// cloning `HostedScopeService` or the full scope map.
+    /// scope (if replayed) from the published immutable snapshot without
+    /// cloning `HostedScopeService` or waiting on in-flight mutations.
     pub fn with_admission_scope<R>(
         &self,
         wire_scope: &WireScope,
         f: impl FnOnce(&HostedScopeService, Option<&CoreScope>) -> R,
     ) -> Result<R, TransportError> {
-        let plane = self
-            .inner
-            .lock()
-            .map_err(|_| rej("control-plane lock poisoned"))?;
-        let core_scope = plane.core_scopes.get(&key(wire_scope));
-        Ok(f(&plane.scopes, core_scope))
+        let (scopes, core_scopes) = {
+            let rs = self
+                .read_state
+                .read()
+                .map_err(|_| rej("control-plane snapshot lock poisoned"))?;
+            (Arc::clone(&rs.scopes), Arc::clone(&rs.core_scopes))
+        };
+        let core_scope = core_scopes.get(&key(wire_scope));
+        Ok(f(&scopes, core_scope))
     }
 
     /// Applies one explicitly configured local bootstrap enrollment through
@@ -206,10 +226,39 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
             expected_revision: 0,
             payload: payload::enroll(preview_bytes, identities),
         };
-        self.inner
+        let mut plane = self
+            .writer
             .lock()
-            .map_err(|_| rej("control-plane lock poisoned"))?
-            .enroll_bootstrap(actor, request)
+            .map_err(|_| rej("control-plane lock poisoned"))?;
+        let result = plane.enroll_bootstrap(actor, request);
+        self.sync_read_state(&mut plane)?;
+        result
+    }
+
+    fn dispatch_authenticated(
+        &self,
+        identity: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        if Plane::<S>::durable_kind_for(&request, false)?.is_none() {
+            let rs = self
+                .read_state
+                .read()
+                .map_err(|_| rej("control-plane snapshot lock poisoned"))?;
+            if rs.durable_failure {
+                return HostedResponse::new(request.request_id, "host-unavailable", Vec::new());
+            }
+            if !rs.state_dirty {
+                return rs.handle_read_only(identity, request);
+            }
+        }
+        let mut plane = self
+            .writer
+            .lock()
+            .map_err(|_| rej("control-plane lock poisoned"))?;
+        let result = plane.handle(identity, request);
+        self.sync_read_state(&mut plane)?;
+        result
     }
 }
 
@@ -224,10 +273,7 @@ impl<S: HostedStateStore + Send + 'static> ServiceHandler for ControlPlaneServic
         }
         let identity =
             current_peer_identity().ok_or_else(|| rej("missing authenticated peer identity"))?;
-        self.inner
-            .lock()
-            .map_err(|_| rej("control-plane lock poisoned"))?
-            .handle(&identity, request)
+        self.dispatch_authenticated(&identity, request)
     }
 
     fn handle_authenticated(
@@ -239,10 +285,7 @@ impl<S: HostedStateStore + Send + 'static> ServiceHandler for ControlPlaneServic
         if role != PeerRole::Client {
             return Err(TransportError::ScopeDenied);
         }
-        self.inner
-            .lock()
-            .map_err(|_| rej("control-plane lock poisoned"))?
-            .handle(identity, request)
+        self.dispatch_authenticated(identity, request)
     }
 }
 

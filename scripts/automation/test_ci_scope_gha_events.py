@@ -161,7 +161,7 @@ class CiScopeGhaEventsTest(CiScopeTestBase):
                 "windows_rust": "false",
                 "actions": "true",
                 "cache_pruning": "true",
-                "sign_action": "true",
+                "sign_action": "false",
             },
         )
 
@@ -195,7 +195,7 @@ class CiScopeGhaEventsTest(CiScopeTestBase):
                 "windows_rust": "false",
                 "actions": "true",
                 "cache_pruning": "true",
-                "sign_action": "true",
+                "sign_action": "false",
             },
         )
 
@@ -318,7 +318,7 @@ class CiScopeGhaEventsTest(CiScopeTestBase):
             },
             mode="check",
         )
-        self.assertEqual(wf_out, expected_check_outputs(True, True, cache_pruning=True))
+        self.assertEqual(wf_out, expected_check_outputs(True, True, cache_pruning=True, sign_action=False))
 
     def test_check_mode_gha_os_scoped_and_excluded_paths(self) -> None:
         repo, base = self.init_repo()
@@ -603,7 +603,7 @@ class CiScopeGhaEventsTest(CiScopeTestBase):
                 "windows_rust": "true",
                 "actions": "true",
                 "cache_pruning": "true",
-                "sign_action": "true",
+                "sign_action": "false",
             },
         )
 

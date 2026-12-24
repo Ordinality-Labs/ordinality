@@ -2,6 +2,7 @@
 //! up unreachable objects and crash artifacts.
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,9 @@ use pqvcs_kernel::record::LocalOperationRecord;
 use pqvcs_kernel::store::{FsStore, PackIndexSnapshot, PreparedObject};
 use pqvcs_kernel::{DecodeError, KernelError};
 
+mod guard;
+
+use super::orphan::OrphanItem;
 use super::RunContext;
 use crate::error::CliError;
 use crate::json::{self, Json};
@@ -36,14 +40,14 @@ const MAX_OBJECT_WALK_WORKERS: usize = 8;
 /// Maximum number of distinct unseen objects inspected in one frontier batch.
 const OBJECT_WALK_BATCH_SIZE: usize = 64;
 /// Maximum total bytes of verified loose object payloads retained in memory
-/// from the reachability walk for reuse during packing (64 MiB).
-const MAX_RETAINED_LOOSE_BYTES: usize = 64 * 1024 * 1024;
+/// from the reachability walk for reuse during packing (8 MiB).
+const MAX_RETAINED_LOOSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Arguments of `ord gc`.
 #[derive(Debug, Args)]
 pub struct GcArgs {
     /// Scan reachability and crash artifacts under a read lock without modifying storage.
-    #[arg(long)]
+    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Verify every reachable leaf chunk payload (hash and canonical framing) instead of
     /// checking pack index and loose object existence.
@@ -57,6 +61,11 @@ pub struct GcArgs {
         default_value_t = DEFAULT_KEEP_DISCARDED_DAYS
     )]
     pub keep_discarded_days: u64,
+    /// Proceed even when local orphans or recovery markers exist (human-only;
+    /// refused inside `ord agent` runs; writes a `RESCUE` (9) operation for
+    /// unsaved working-copy files before pruning).
+    #[arg(long)]
+    pub force: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
@@ -99,27 +108,51 @@ pub struct GcSummary {
     pub metadata_files_before: u64,
     /// Total metadata file count in `.ord` after GC (same as before on `--dry-run`).
     pub metadata_files_after: u64,
+    /// Whether the pre-prune orphan safety guard would block (or blocked) a non-`--force` run.
+    pub guard_blocked: bool,
+    /// Blocking orphan items reported by the shared read-only orphan scanner.
+    pub blocking_orphans: Vec<OrphanItem>,
+    /// Revision ID prefix of the `RESCUE` (9) operation recorded under `--force`, if any.
+    pub rescued_revision: Option<String>,
 }
 
 /// Runs `ord gc` on the repository around `ctx.repo_dir()`.
 pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.force && guard::in_agent_env() {
+        return Err(CliError::AgentGcForce);
+    }
     let lock_mode = if args.dry_run {
         LockMode::Read
     } else {
         LockMode::Write
     };
     let repo = Repo::open(ctx.repo_dir(), lock_mode)?;
-    let summary = gc_repo(&repo, args, SystemClock.now())?;
+    let summary = gc_repo_with_key_store(&repo, args, SystemClock.now(), ctx.key_store_dir())?;
     if args.json {
-        print!("{}", json::success("gc", summary_json(&summary)));
+        crate::term::print_direct(&json::success("gc", summary_json(&summary)))?;
     } else {
-        print!("{}", render(&summary));
+        crate::term::print_human(&render(&summary), ctx.presentation())?;
     }
     Ok(())
 }
 
 /// Runs garbage collection and packfile compaction on an already-opened `repo`.
 pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, CliError> {
+    gc_repo_with_key_store(repo, args, now_ms, None)
+}
+
+fn gc_repo_with_key_store(
+    repo: &Repo,
+    args: &GcArgs,
+    now_ms: u64,
+    key_store_dir: Option<&Path>,
+) -> Result<GcSummary, CliError> {
+    let guard::GuardOutcome {
+        guard_blocked,
+        blocking_orphans,
+        rescued_revision,
+    } = guard::evaluate_guard(repo, args, now_ms, key_store_dir)?;
+
     let oplog_path = repo.dir().join("oplog");
     let ops: Vec<LocalOperationRecord> = if args.dry_run {
         let (_log, _report, operations) = OpLogFile::open_read_only_with_operations(&oplog_path)
@@ -204,6 +237,9 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
             metadata_bytes_after: metadata_bytes_before,
             metadata_files_before,
             metadata_files_after: metadata_files_before,
+            guard_blocked,
+            blocking_orphans,
+            rescued_revision: None,
         });
     }
 
@@ -274,6 +310,9 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
         metadata_bytes_after,
         metadata_files_before,
         metadata_files_after,
+        guard_blocked,
+        blocking_orphans,
+        rescued_revision,
     })
 }
 
@@ -319,6 +358,10 @@ fn collect_reachable(
         if let Some(disk) = rec.state.disk_content() {
             stack.push(disk.clone());
         }
+    }
+
+    for root in super::shelve::collect_gc_roots(repo)? {
+        stack.push(root);
     }
 
     let mut batch: Vec<ObjectId> = Vec::with_capacity(OBJECT_WALK_BATCH_SIZE);
@@ -567,7 +610,8 @@ fn extract_children(inspected: InspectedObject) -> (Vec<ObjectId>, Vec<ObjectId>
     }
 }
 
-/// Lists orphaned `wc-state.tmp-*` and `config.tmp-*` staging files directly inside `.ord/`.
+/// Lists orphaned `wc-state.tmp-*`, `wc-state.journal.tmp-*`, and `config.tmp-*`
+/// staging files directly inside `.ord/`.
 fn list_repo_dir_temp_files(repo_dir: &Path) -> Result<Vec<(PathBuf, u64)>, CliError> {
     let mut out = Vec::new();
     let entries = fs::read_dir(repo_dir).map_err(|source| CliError::Io {
@@ -583,7 +627,9 @@ fn list_repo_dir_temp_files(repo_dir: &Path) -> Result<Vec<(PathBuf, u64)>, CliE
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if (name_str.starts_with("wc-state.tmp-") || name_str.starts_with("config.tmp-"))
+        if (name_str.starts_with("wc-state.tmp-")
+            || name_str.starts_with("wc-state.journal.tmp-")
+            || name_str.starts_with("config.tmp-"))
             && entry
                 .file_type()
                 .map_err(|source| CliError::Io {
@@ -720,7 +766,7 @@ pub fn render(summary: &GcSummary) -> String {
             .saturating_add(summary.unreachable_bytes_removed)
             .saturating_add(summary.temp_bytes_removed)
             .saturating_add(summary.discarded_sidecar_bytes_removed);
-        format!(
+        let mut out = format!(
             "dry-run: {} reachable objects; would pack {} loose objects ({} bytes), remove {} unreachable loose objects, {} temp files, and {} discarded sidecars ({} files / {} bytes before compression)\n",
             summary.reachable_objects,
             summary.packed_objects,
@@ -730,7 +776,15 @@ pub fn render(summary: &GcSummary) -> String {
             summary.discarded_sidecars_removed,
             total_removable_files,
             total_removable_bytes,
-        )
+        );
+        if summary.guard_blocked {
+            let _ = writeln!(
+                out,
+                "safety guard: would block a real 'ord gc' ({} blocking orphan item(s)); run 'ord doctor' to inspect recovery commands",
+                summary.blocking_orphans.len(),
+            );
+        }
+        out
     } else {
         let bytes_reclaimed = summary
             .metadata_bytes_before
@@ -738,7 +792,7 @@ pub fn render(summary: &GcSummary) -> String {
         let files_reclaimed = summary
             .metadata_files_before
             .saturating_sub(summary.metadata_files_after);
-        format!(
+        let mut out = format!(
             "gc: packed {} objects ({} bytes -> {} bytes), removed {} loose, {} unreachable, {} temp, {} discarded sidecars; reclaimed {} bytes and {} files ({} -> {} bytes, {} -> {} files)\n",
             summary.packed_objects,
             summary.packed_uncompressed_bytes,
@@ -753,7 +807,14 @@ pub fn render(summary: &GcSummary) -> String {
             summary.metadata_bytes_after,
             summary.metadata_files_before,
             summary.metadata_files_after,
-        )
+        );
+        if let Some(rev) = &summary.rescued_revision {
+            let _ = writeln!(
+                out,
+                "rescued unsaved working-copy files into revision {rev} (RESCUE)"
+            );
+        }
+        out
     }
 }
 
@@ -815,6 +876,24 @@ pub fn summary_json(summary: &GcSummary) -> Json {
         (
             "metadata_files_after",
             Json::Number(summary.metadata_files_after),
+        ),
+        ("guard_blocked", Json::Bool(summary.guard_blocked)),
+        (
+            "blocking_orphans",
+            Json::Array(
+                summary
+                    .blocking_orphans
+                    .iter()
+                    .map(OrphanItem::to_json)
+                    .collect(),
+            ),
+        ),
+        (
+            "rescued_revision",
+            match &summary.rescued_revision {
+                Some(rev) => Json::text(rev),
+                None => Json::Null,
+            },
         ),
     ])
 }

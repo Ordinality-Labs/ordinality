@@ -19,9 +19,10 @@ use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedScope as CoreScope}
 use crate::control_plane::plane::Plane;
 use crate::control_plane::{
     bad, decode_stored_result, encode_stored_result, event, journal_head, key, matches_wire,
-    next_journal_chain_hash, outcome, parse_event, rb, rej, retry_outcome, ru, store_err,
-    Evaluation, IndexedEvent, EV_ENROLL, EV_POLICY, EV_REVIEW, MAX_EVENTS, R_CLAIM, R_GET,
-    R_HANDOFF, R_LIST, R_PROOF, R_REPORT, R_REVIEWED, SUBJECT,
+    next_journal_chain_hash, outcome, parse_event, rb, rej, retry_outcome, review_delta_for, ru,
+    store_err, ControlPlaneReadState, Evaluation, IndexedEvent, ReadStateDelta, EV_ENROLL,
+    EV_POLICY, EV_REVIEW, MAX_EVENTS, R_CLAIM, R_GET, R_HANDOFF, R_LIST, R_PROOF, R_REPORT,
+    R_REVIEWED, SUBJECT,
 };
 use crate::control_plane_audit::{
     control_plane_effect_digest, hosted_scope_digest, operations_actor_alias,
@@ -136,6 +137,7 @@ impl<S: HostedStateStore> Plane<S> {
         {
             audit_state.chains = chains;
         }
+        self.pending_read_delta = ReadStateDelta::FullSync;
         Ok(())
     }
 
@@ -469,6 +471,11 @@ impl<S: HostedStateStore> Plane<S> {
                 self.event_count = next_count;
                 self.journal_chain_hash = next_chain_hash;
                 self.legacy_snapshot = false;
+                self.pending_read_delta = if kind == EV_REVIEW {
+                    review_delta_for(actor, &request.payload, evaluation_time_ms)
+                } else {
+                    ReadStateDelta::ScopesOnly
+                };
                 self.request_index
                     .entry((kind, request.request_id.clone()))
                     .or_insert(IndexedEvent {
@@ -629,6 +636,13 @@ impl<S: HostedStateStore> Plane<S> {
         request: &HostedRequest,
         allow_bootstrap_enroll: bool,
     ) -> Result<Option<u64>, TransportError> {
+        Self::durable_kind_for(request, allow_bootstrap_enroll)
+    }
+
+    pub(super) fn durable_kind_for(
+        request: &HostedRequest,
+        allow_bootstrap_enroll: bool,
+    ) -> Result<Option<u64>, TransportError> {
         match request.operation.as_str() {
             "enroll" if allow_bootstrap_enroll => Ok(Some(EV_ENROLL)),
             "enroll" => Ok(None),
@@ -640,6 +654,10 @@ impl<S: HostedStateStore> Plane<S> {
             }
             _ => Ok(None),
         }
+    }
+
+    pub(super) fn build_read_state(&self) -> ControlPlaneReadState {
+        ControlPlaneReadState::from_plane(self)
     }
 
     pub(crate) fn journal_entry(

@@ -4,8 +4,11 @@ import unittest
 
 from ci_scope_test_support import (
     BASH,
+    CiScopeConformanceMixin,
     CiScopeTestBase,
+    CiScopeWorkerPlanMixin,
     GRAPH_HELPER,
+    PulumiCiScopeMixin,
     ROOT,
     SCRIPT,
     git,
@@ -13,7 +16,7 @@ from ci_scope_test_support import (
 )
 
 
-class CiScopeTest(CiScopeTestBase):
+class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScopeMixin, CiScopeTestBase):
     def test_classify_stdin_emits_tier_and_affected_crates(self) -> None:
         scoped_crate = self.run_classify_stdin(
             "crates/pqvcs-cli/src/main.rs\n",
@@ -174,7 +177,7 @@ class CiScopeTest(CiScopeTestBase):
                 "automation": "true",
                 "m8_lab": "false",
                 "cache_pruning": "true",
-                "sign_action": "true",
+                "sign_action": "false",
             },
         )
         self.assertEqual(
@@ -189,7 +192,7 @@ class CiScopeTest(CiScopeTestBase):
                 "automation": "true",
                 "m8_lab": "false",
                 "cache_pruning": "true",
-                "sign_action": "true",
+                "sign_action": "false",
             },
         )
         self.assertEqual(
@@ -366,8 +369,8 @@ class CiScopeTest(CiScopeTestBase):
                 self.assertEqual(gha_out["e5"], "true")
                 self.assertEqual(gha_out["fault"], "false")
                 self.assertEqual(gha_out["no_default"], "false")
-                self.assertEqual(gha_out["linux_secondary_lanes"], '["E5"]')
-                self.assertEqual(gha_out["windows_secondary_lanes"], '["E5"]')
+                self.assertEqual(gha_out["linux_secondary_lanes"], "[]")
+                self.assertEqual(gha_out["windows_secondary_lanes"], "[]")
 
                 codeql_gha_out = self.run_gha_mode(
                     repo,
@@ -388,7 +391,9 @@ class CiScopeTest(CiScopeTestBase):
         for path, expected_automation in (
             (".github/workflows/privacy-guard.yml", "true"),
             (".github/actions/demo/action.yml", "false"),
+            ("actions/compare-repro-records/action.yml", "false"),
             ("actions/sign/action.yml", "false"),
+            ("actions/verify-proof/action.yml", "false"),
             ("actions/custom/action.yaml", "false"),
             ("scripts/check-action-pins.py", "true"),
         ):
@@ -397,6 +402,11 @@ class CiScopeTest(CiScopeTestBase):
                 self.assertEqual(out["action_pins"], "true")
                 self.assertEqual(out["automation"], expected_automation)
                 self.assertEqual(out["m8_lab"], "false")
+
+        for path, exp_pins in (("actions/compare-repro-records/action.yml", "true"), ("actions/verify-proof/action.yml", "true"), ("actions/verify-proof/run.sh", "false")):
+            with self.subTest(non_rust_action_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual((out["rust"], out["linux_rust"], out["windows_rust"], out["macos_rust"], out["actions"], out["action_pins"], out["sign_action"]), ("false", "false", "false", "false", "true", exp_pins, "false"))
 
         for path in (
             "scripts/automation/test_githooks.py",
@@ -413,6 +423,7 @@ class CiScopeTest(CiScopeTestBase):
         for path, expected_check_rust, expected_static_scripts, expected_cache_pruning in (
             ("scripts/prune-gha-target-caches.py", "false", "false", "true"),
             ("scripts/prune-target-cache.py", "false", "true", "true"),
+            ("scripts/prune_target_cache_units.py", "false", "true", "true"),
         ):
             with self.subTest(cache_or_mtime_script=path):
                 out_check = self.run_classify_stdin(
@@ -684,39 +695,23 @@ class CiScopeTest(CiScopeTestBase):
                 self.assertEqual(out["automation"], "true")
 
         excluded_non_rust_paths = (
-            "scripts/install-hooks.sh",
-            "scripts/install-hooks.ps1",
-            "scripts/install-ord.sh",
-            "scripts/m5-demo-contract.sh",
-            "scripts/m5-handoff.ps1",
-            "scripts/m6-local-baseline.sh",
-            "scripts/m7-qualify.py",
-            "scripts/m7_incident_contract.py",
-            "scripts/m8_matrix.py",
-            "scripts/qualify_common.py",
-            "scripts/experiment-2.sh",
-            "scripts/experiment-2/selftest.sh",
-            "scripts/evidence-gate.sh",
-            "scripts/final-unresolved-items-register.ps1",
+            "scripts/install-hooks.sh", "scripts/install-hooks.ps1", "scripts/install-ord.sh",
+            "scripts/m5-demo-contract.sh", "scripts/m5-handoff.ps1", "scripts/m6-local-baseline.sh",
+            "scripts/m7-qualify.py", "scripts/m7_incident_contract.py", "scripts/m8_matrix.py",
+            "scripts/qualify_common.py", "scripts/experiment-2.sh", "scripts/experiment-2/selftest.sh",
+            "scripts/evidence-gate.sh", "scripts/final-unresolved-items-register.ps1",
             "scripts/independent-acceptance.sh",
-            "scripts/onramp-action-test.sh",
-            "scripts/public-release-gate.sh",
-            "scripts/repro-record.ps1",
-            "scripts/update-third-party-notice.py",
-            "scripts/verifier-admission-checkpoint.sh",
-            ".github/dependabot.yml",
-            ".github/hooks/entire.json",
-            ".gitleaks.toml",
-            "actions/sign/action.yml",
-            "actions/sign/run.sh",
+            "scripts/public-release-gate.sh", "scripts/repro-record.ps1",
+            "scripts/update-third-party-notice.py", "scripts/verifier-admission-checkpoint.sh",
+            ".github/dependabot.yml", ".github/hooks/entire.json", ".gitleaks.toml",
+            "examples/ci/sign-release.yml", "examples/ci/verify-proofs.yml",
+            "actions/compare-repro-records/action.yml", "actions/sign/action.yml", "actions/sign/run.sh",
+            "actions/verify-proof/action.yml", "actions/verify-proof/run.sh",
         )
         for path in excluded_non_rust_paths:
             with self.subTest(excluded_non_rust_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
-                self.assertEqual(out["rust"], "false")
-                self.assertEqual(out["linux_rust"], "false")
-                self.assertEqual(out["windows_rust"], "false")
-                self.assertEqual(out["deps"], "false")
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual((out["rust"], out["linux_rust"], out["windows_rust"], out["macos_rust"], out["deps"]), ("false", "false", "false", "false", "false"))
 
         for policy_path in ("deny.toml", "supply-chain/approved-graph.toml"):
             with self.subTest(policy_path=policy_path):
@@ -743,6 +738,7 @@ class CiScopeTest(CiScopeTestBase):
             "scripts/sccache-probe.sh",
             ".github/workflows/check.yml",
             "actions/setup-rust-toolchain/action.yml",
+            "actions/cargo-registry-cache/action.yml",
             ".cargo/config.toml",
             ".config/nextest.toml",
             ".gitattributes",
@@ -750,6 +746,7 @@ class CiScopeTest(CiScopeTestBase):
             "Cargo.lock",
             "rust-toolchain.toml",
             "artifacts/m5-handoff/m5-handoff-packet.schema.json",
+            "examples/demo.rs",
             "crates/pqvcs-kernel/src/lib.rs",
             "new-top-level/file.txt",
         )
@@ -806,31 +803,35 @@ class CiScopeTest(CiScopeTestBase):
                 self.assertEqual(out["actions"], "false")
 
     def test_classify_stdin_sign_action_paths(self) -> None:
-        for path in (
-            "actions/sign/action.yml",
-            "actions/sign/run.sh",
-            "actions/sign/README.md",
-            "crates/pqvcs-sign/src/main.rs",
-            "crates/pqvcs-sign/Cargo.toml",
-            "Cargo.toml",
-            "Cargo.lock",
-            "rust-toolchain.toml",
-            ".github/workflows/check.yml",
-        ):
-            with self.subTest(sign_action_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
-                self.assertEqual(out["sign_action"], "true")
-
-        for path in (
-            "README.md",
-            "docs/onramp/README.md",
-            "crates/pqvcs-kernel/src/lib.rs",
-            ".github/workflows/gitleaks.yml",
-            "scripts/ci-scope.sh",
-        ):
-            with self.subTest(non_sign_action_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
-                self.assertEqual(out["sign_action"], "false")
+        cases = (
+            ("actions/sign/action.yml", "true", "true", "false"),
+            ("actions/sign/run.sh", "true", "true", "false"),
+            ("actions/sign/README.md", "true", "true", "false"),
+            ("crates/pqvcs-sign/src/main.rs", "false", "true", "false"),
+            ("crates/pqvcs-sign/Cargo.toml", "false", "true", "false"),
+            ("actions/verify-proof/action.yml", "true", "false", "true"),
+            ("actions/verify-proof/run.sh", "true", "false", "true"),
+            ("crates/pqvcs-cli/src/main.rs", "false", "false", "true"),
+            ("crates/pqvcs-cli/Cargo.toml", "false", "false", "true"),
+            ("actions/setup-rust-toolchain/action.yml", "true", "true", "true"),
+            ("Cargo.toml", "false", "true", "true"),
+            ("Cargo.lock", "false", "true", "true"),
+            ("rust-toolchain.toml", "false", "true", "true"),
+            (".github/workflows/check.yml", "true", "false", "false"),
+            (".github/workflows/gitleaks.yml", "true", "false", "false"),
+            (".github/workflows/privacy-guard.yml", "true", "false", "false"),
+            (".github/workflows/sample.yml", "true", "false", "false"),
+            ("README.md", "false", "false", "false"),
+            ("docs/onramp/README.md", "false", "false", "false"),
+            ("crates/pqvcs-kernel/src/lib.rs", "false", "false", "false"),
+            ("scripts/ci-scope.sh", "false", "false", "false"),
+        )
+        for path, exp_actions, exp_sign, exp_verify in cases:
+            with self.subTest(action_smoke_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual((out["actions"], out["sign_action"], out["verify_proof_action"]), (exp_actions, exp_sign, exp_verify))
+        empty = self.run_classify_stdin("", mode="check", include_metadata=True, use_subprocess=True)
+        self.assertEqual((empty["actions"], empty["sign_action"], empty["verify_proof_action"]), ("true", "true", "true"))
 
 
 if __name__ == "__main__":

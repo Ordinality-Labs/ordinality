@@ -18,10 +18,11 @@ use crate::control_plane::{
     bad, decode_wire_key, done, encode_ingest, encode_item, event, fixed, journal_head,
     kernel_proof_verifier, key, next_journal_chain_hash, outcome, parse_event, parse_journal_head,
     parse_snap, principal, proof_matches_active_release, rb, read_opt, read_u64_opt, rej,
-    report_input, retry_outcome, ru, service_projection, store_err, system_now_ms, verify_release,
-    wire_scope, Applied, FencedOperationExecutor, IndexedEvent, LoadedJournal, ServerClock,
-    EV_ENROLL, EV_POLICY, EV_REVIEW, MAX_EVENTS, R_CLAIM, R_GET, R_HANDOFF, R_LIST, R_PROOF,
-    R_REPORT, R_REVIEWED, R_TRUST_ANCHORS, SUBJECT, TAG,
+    report_input, retry_outcome, review_delta_for, ru, service_projection, store_err,
+    system_now_ms, verify_release, wire_scope, Applied, FencedOperationExecutor, IndexedEvent,
+    LoadedJournal, ReadStateDelta, ServerClock, EV_ENROLL, EV_POLICY, EV_REVIEW, MAX_EVENTS,
+    R_CLAIM, R_GET, R_HANDOFF, R_LIST, R_PROOF, R_REPORT, R_REVIEWED, R_TRUST_ANCHORS, SUBJECT,
+    TAG,
 };
 use crate::control_plane_audit::ControlPlaneAuditState;
 
@@ -41,6 +42,7 @@ pub(crate) struct Plane<S> {
     pub(super) durable_failure: bool,
     pub(super) transaction_executor: Option<Box<dyn FencedOperationExecutor + Send>>,
     pub(super) operations_audit: Option<ControlPlaneAuditState>,
+    pub(super) pending_read_delta: ReadStateDelta,
 }
 impl<S: HostedStateStore> Plane<S> {
     pub(super) fn load_journal_events(store: &mut S) -> Result<LoadedJournal, TransportError> {
@@ -145,6 +147,7 @@ impl<S: HostedStateStore> Plane<S> {
             durable_failure: false,
             transaction_executor: None,
             operations_audit: None,
+            pending_read_delta: ReadStateDelta::None,
         };
         for raw_event in loaded.events {
             let (kind, actor, request_id, payload, outcome, result, evaluation_time_ms) =
@@ -546,6 +549,11 @@ impl<S: HostedStateStore> Plane<S> {
                             outcome: applied.outcome.to_owned(),
                             result: applied.result.clone(),
                         });
+                    self.pending_read_delta = if kind == EV_REVIEW {
+                        review_delta_for(actor, &request.payload, evaluation_time_ms)
+                    } else {
+                        ReadStateDelta::ScopesOnly
+                    };
                 }
                 Err(error) => {
                     self.durable_failure = true;
