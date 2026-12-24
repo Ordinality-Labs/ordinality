@@ -663,10 +663,27 @@ pub(crate) fn attached_sync_point_branch(
     repo: &Repo,
     idx: &OpIndex,
 ) -> Result<SyncPointBranch, CliError> {
+    let local_head = crate::head::read(repo)?;
     if !crate::git::colocate::is_colocated(repo) {
-        return Ok(SyncPointBranch::DefaultMain);
+        return Ok(match local_head {
+            Some(crate::head::LocalHead::Attached(name)) => SyncPointBranch::Attached {
+                name,
+                fallback_to_main: false,
+            },
+            Some(crate::head::LocalHead::Detached) => SyncPointBranch::Detached,
+            None => SyncPointBranch::DefaultMain,
+        });
     }
     let in_progress = crate::git::index::in_progress(&repo.root().join(".git"))?.is_some();
+    if let Some(local_head) = local_head {
+        return Ok(match local_head {
+            crate::head::LocalHead::Attached(name) => SyncPointBranch::Attached {
+                name,
+                fallback_to_main: false,
+            },
+            crate::head::LocalHead::Detached => SyncPointBranch::Detached,
+        });
+    }
     let fallback_state = if in_progress {
         SyncPointBranch::Detached
     } else {

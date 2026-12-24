@@ -22,6 +22,7 @@ pub mod display;
 pub mod env;
 pub mod error;
 pub mod executable;
+pub mod head;
 pub mod helpers;
 pub mod keys;
 pub mod ops;

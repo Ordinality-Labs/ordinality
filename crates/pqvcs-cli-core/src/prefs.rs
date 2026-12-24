@@ -84,6 +84,8 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "git",
     "file",
     "blame",
+    "branch",
+    "switch",
     "tag",
     "rehearse",
     "help",

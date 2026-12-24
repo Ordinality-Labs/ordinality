@@ -38,6 +38,7 @@ pub use pqvcs_cli_core::display;
 pub(crate) use pqvcs_cli_core::env;
 pub use pqvcs_cli_core::error;
 pub(crate) use pqvcs_cli_core::executable;
+pub use pqvcs_cli_core::head;
 pub(crate) use pqvcs_cli_core::helpers;
 pub use pqvcs_cli_core::keys;
 pub use pqvcs_cli_core::ops;

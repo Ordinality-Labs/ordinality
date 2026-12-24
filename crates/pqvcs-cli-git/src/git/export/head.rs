@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 
+use pqvcs_cli_core::head::LocalHead;
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState};
 
 use super::MAIN_REF;
+use crate::git::drift::ref_for_branch;
 use crate::git::mapping::Mapping;
 use crate::git::refs::{self, GitState};
 
@@ -21,6 +23,7 @@ pub(super) fn target_head(
     mapping: &Mapping,
     branches: &BTreeMap<Vec<u8>, Option<GitId>>,
     git: &GitId,
+    local_head: Option<&LocalHead>,
 ) -> HeadState {
     let points_to_head = |name: &[u8]| branches.get(name).and_then(Option::as_ref) == Some(git);
     if let HeadState::Attached(name) = &observed.head {
@@ -30,6 +33,19 @@ pub(super) fn target_head(
             } else {
                 HeadState::Detached(git.clone())
             };
+        }
+    }
+    if let Some(local_head) = local_head {
+        match local_head {
+            LocalHead::Attached(branch) => {
+                let full_ref = ref_for_branch(branch);
+                if points_to_head(&full_ref) {
+                    return HeadState::Attached(full_ref);
+                }
+            }
+            LocalHead::Detached => {
+                return HeadState::Detached(git.clone());
+            }
         }
     }
     if let Some(HeadState::Attached(name) | HeadState::Unborn(name)) =

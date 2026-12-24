@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod apply;
+pub mod branch;
 pub mod config;
 pub mod diff;
 pub(crate) mod dry_run;
@@ -37,6 +38,7 @@ pub mod resolve;
 pub mod restore;
 pub mod save;
 pub mod status;
+pub mod switch;
 pub mod tag;
 pub(crate) use crate::tree_path;
 pub mod undo;
