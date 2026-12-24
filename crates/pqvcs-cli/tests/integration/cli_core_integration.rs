@@ -23,6 +23,7 @@ mod cli_lock_timeout;
 mod cli_log_export;
 mod cli_log_who;
 mod cli_preferences;
+mod cli_preferences_perf;
 mod cli_presentation;
 mod cli_proof_warrant;
 mod cli_recovery_bugreport;
