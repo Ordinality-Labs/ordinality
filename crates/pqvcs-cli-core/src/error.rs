@@ -457,7 +457,7 @@ fn containing_dir(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
 }
 
-fn format_locked(
+pub(crate) fn format_locked(
     waited: Duration,
     holder_pid: Option<u32>,
     holder_command: Option<&str>,

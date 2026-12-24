@@ -1,5 +1,6 @@
 use std::io;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use pqvcs_kernel::crypto::{KeyId, Profile, SigAlgorithm};
 use pqvcs_kernel::error::{
@@ -351,7 +352,16 @@ fn dead_end_cli_errors_include_actionable_next_command_hints() {
             CliError::ConfigUnknownKey("bad.key".to_owned()),
             "ord config list",
         ),
-        ("Locked", CliError::Locked, ".ord/lock"),
+        (
+            "Locked",
+            CliError::Locked {
+                waited: Duration::from_millis(250),
+                holder_pid: Some(4242),
+                holder_command: Some("save".to_owned()),
+                holder_timestamp: Some(1_735_030_000),
+            },
+            ".ord/lock",
+        ),
         ("NothingToSave", CliError::NothingToSave, "ord status"),
         ("NothingToUndo", CliError::NothingToUndo, "ord op log"),
         ("NothingToRedo", CliError::NothingToRedo, "ord op log"),
@@ -479,7 +489,16 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             },
             true,
         ),
-        ("Locked", CliError::Locked, true),
+        (
+            "Locked",
+            CliError::Locked {
+                waited: Duration::from_millis(500),
+                holder_pid: Some(4242),
+                holder_command: Some("save\x1b[31m\n".to_owned()),
+                holder_timestamp: Some(1_735_030_000),
+            },
+            true,
+        ),
         (
             "Kernel",
             CliError::Kernel(KernelError::AppendStateUncertain),
