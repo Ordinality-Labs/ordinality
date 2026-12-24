@@ -9,15 +9,16 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 
+use pqvcs_kernel::atomic_rename;
 use pqvcs_kernel::crypto::keys::{KeyId, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, StoredRecord};
-use pqvcs_kernel::{atomic_rename, regular_file};
+use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     LocalEnrollmentPin, RetentionTerms, TransferChoices, TransferKind,
@@ -33,6 +34,9 @@ use crate::error::CliError;
 use crate::json::{self, Json};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::temp_name;
+
+mod json_output;
+use json_output::{policy_import_json, preview_json, status_json, status_unenrolled_json};
 
 const PIN_FILE: &str = "hosted-enrollment";
 const POLICY_DIR: &str = "hosted-policy";
@@ -784,23 +788,19 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
 }
 
 fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, CliError> {
-    let file = regular_file::open_read_only(path).map_err(|source| io_error(path, source))?;
-    if file
-        .metadata()
-        .map_err(|source| io_error(path, source))?
-        .len()
-        > max
-    {
-        return Err(hosted_error("bounded input exceeds the size limit"));
+    match regular_file::read_bounded(path, max) {
+        Ok(BoundedFile::Bytes(bytes)) => Ok(bytes),
+        Ok(BoundedFile::TooLarge) => Err(hosted_error("bounded input exceeds the size limit")),
+        Ok(BoundedFile::NotFound) => Err(io_error(
+            path,
+            std::io::Error::from(std::io::ErrorKind::NotFound),
+        )),
+        Ok(BoundedFile::NotRegular) => Err(io_error(
+            path,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "expected a regular file"),
+        )),
+        Err(source) => Err(io_error(path, source)),
     }
-    let mut bytes = Vec::new();
-    file.take(max.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|source| io_error(path, source))?;
-    if bytes.len() as u64 > max {
-        return Err(hosted_error("bounded input exceeds the size limit"));
-    }
-    Ok(bytes)
 }
 
 fn staged_policy_bytes(repo: &Repo, digest: [u8; 48]) -> Result<Option<Vec<u8>>, CliError> {
@@ -850,23 +850,6 @@ fn stage_policy_release(repo: &Repo, digest: [u8; 48], bytes: &[u8]) -> Result<P
     Ok(path)
 }
 
-fn policy_import_json(
-    policy: pqvcs_wire::hosted_enrollment::HostedPolicyPin,
-    activated: bool,
-    dry_run: bool,
-    rule_preview: &str,
-) -> Json {
-    Json::Object(vec![
-        ("schema", Json::text("ordinality.hosted-policy-import.v1")),
-        ("activated", Json::Bool(activated)),
-        ("dry_run", Json::Bool(dry_run)),
-        ("policy_id", Json::text(hex::encode(policy.policy_id))),
-        ("epoch", Json::Number(policy.epoch)),
-        ("digest", Json::text(hex::encode(policy.digest))),
-        ("rule_preview", Json::text(rule_preview)),
-    ])
-}
-
 fn expected_repository_identity(repo: &Repo) -> Result<HostedRepositoryIdentity, CliError> {
     let config = repo.config();
     let profile = match config.profile {
@@ -913,26 +896,20 @@ fn build_preview(repo: &Repo, args: &EnrollmentArgs) -> Result<EnrollmentPreview
 
 fn read_pin_optional(repo: &Repo) -> Result<Option<LocalEnrollmentPin>, CliError> {
     let path = pin_path(repo);
-    let file = match regular_file::open_read_only(&path) {
-        Ok(file) => file,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    let bytes = match regular_file::read_bounded(&path, MAX_PIN_BYTES) {
+        Ok(BoundedFile::Bytes(bytes)) => bytes,
+        Ok(BoundedFile::NotFound) => return Ok(None),
+        Ok(BoundedFile::TooLarge) => {
+            return Err(hosted_error("enrollment pin exceeds the size limit"));
+        }
+        Ok(BoundedFile::NotRegular) => {
+            return Err(io_error(
+                &path,
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "expected a regular file"),
+            ));
+        }
         Err(source) => return Err(io_error(&path, source)),
     };
-    if file
-        .metadata()
-        .map_err(|source| io_error(&path, source))?
-        .len()
-        > MAX_PIN_BYTES
-    {
-        return Err(hosted_error("enrollment pin exceeds the size limit"));
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_PIN_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|source| io_error(&path, source))?;
-    if bytes.len() as u64 > MAX_PIN_BYTES {
-        return Err(hosted_error("enrollment pin exceeds the size limit"));
-    }
     LocalEnrollmentPin::decode(&bytes)
         .map(Some)
         .map_err(|error| hosted_error(&format!("invalid enrollment pin: {error}")))
@@ -973,99 +950,6 @@ fn names<T: Copy>(items: impl IntoIterator<Item = T>, name: impl Fn(T) -> &'stat
     items.into_iter().map(name).collect::<Vec<_>>().join(",")
 }
 
-fn preview_json(preview: &EnrollmentPreview, digest: [u8; 48]) -> Json {
-    Json::Object(vec![
-        (
-            "schema",
-            Json::text("ordinality.hosted-enrollment-preview.v1"),
-        ),
-        ("preview_digest", Json::text(hex::encode(digest))),
-        ("team", Json::text(hex::encode(preview.scope.team_id))),
-        (
-            "repository",
-            Json::text(hex::encode(preview.scope.repository.repository_id)),
-        ),
-        (
-            "repository_format",
-            Json::Number(preview.scope.repository.format),
-        ),
-        (
-            "hash_algorithm",
-            Json::text(String::from_utf8_lossy(
-                &preview.scope.repository.hash_algorithm,
-            )),
-        ),
-        (
-            "signature_profile",
-            Json::text(String::from_utf8_lossy(
-                &preview.scope.repository.signature_profile,
-            )),
-        ),
-        (
-            "authority_journal",
-            Json::text(hex::encode(preview.scope.authority_journal_id)),
-        ),
-        (
-            "target_log",
-            Json::text(hex::encode(preview.scope.target_log_id)),
-        ),
-        (
-            "target",
-            Json::text(String::from_utf8_lossy(&preview.scope.target)),
-        ),
-        (
-            "trusted_policy_publisher",
-            Json::text(hex::encode(preview.trusted_policy_publisher)),
-        ),
-        (
-            "requested_grants",
-            Json::Array(
-                preview
-                    .requested_grants
-                    .iter()
-                    .map(|grant| Json::text(grant.name()))
-                    .collect(),
-            ),
-        ),
-        (
-            "transfer_choices",
-            Json::Array(
-                transfer_names(preview)
-                    .into_iter()
-                    .map(Json::text)
-                    .collect(),
-            ),
-        ),
-        (
-            "evidence_classes",
-            Json::Array(
-                preview
-                    .selected_evidence
-                    .iter()
-                    .map(|class| Json::text(class.name()))
-                    .collect(),
-            ),
-        ),
-        (
-            "retention",
-            Json::Object(vec![
-                (
-                    "retention_ms",
-                    Json::Number(preview.retention_terms.retention_ms),
-                ),
-                (
-                    "cancellation_export_ms",
-                    Json::Number(preview.retention_terms.cancellation_export_ms),
-                ),
-            ]),
-        ),
-        (
-            "witness_roster_digest",
-            Json::text(hex::encode(preview.witness_roster_digest)),
-        ),
-    ])
-}
-
 fn preview_text(preview: &EnrollmentPreview, digest: [u8; 48]) -> String {
     format!(
         "hosted enrollment preview\npreview_digest = {}\nteam = {}\nrepository = {}\nrepository_format = {}\nhash_algorithm = {}\nsignature_profile = {}\nauthority_journal = {}\ntarget_log = {}\ntarget = {}\ntrusted_policy_publisher = {}\nrequested_grants = {}\ntransfer_choices = {}\nevidence_classes = {}\nretention_ms = {}\ncancellation_export_ms = {}\nwitness_roster_digest = {}\n",
@@ -1088,33 +972,6 @@ fn preview_text(preview: &EnrollmentPreview, digest: [u8; 48]) -> String {
     )
 }
 
-fn status_json(pin: &LocalEnrollmentPin) -> Json {
-    Json::Object(vec![
-        ("enrolled", Json::Bool(true)),
-        (
-            "preview_digest",
-            Json::text(hex::encode(pin.preview_digest)),
-        ),
-        ("team", Json::text(hex::encode(pin.preview.scope.team_id))),
-        (
-            "repository",
-            Json::text(hex::encode(pin.preview.scope.repository.repository_id)),
-        ),
-        ("sync_enabled", Json::Bool(pin.sync_enabled)),
-        (
-            "active_policy",
-            pin.active_policy.map_or(Json::Null, |policy| {
-                Json::Object(vec![
-                    ("policy_id", Json::text(hex::encode(policy.policy_id))),
-                    ("epoch", Json::Number(policy.epoch)),
-                    ("digest", Json::text(hex::encode(policy.digest))),
-                ])
-            }),
-        ),
-        ("last_sync", Json::text(pin.last_sync.name())),
-    ])
-}
-
 fn status_text(pin: &LocalEnrollmentPin) -> String {
     let policy = pin.active_policy.map_or("none".to_owned(), |policy| {
         format!(
@@ -1135,24 +992,12 @@ fn status_text(pin: &LocalEnrollmentPin) -> String {
     )
 }
 
-fn status_unenrolled_json() -> Json {
-    Json::Object(vec![
-        ("enrolled", Json::Bool(false)),
-        (
-            "next_step",
-            Json::text(
-                "run `ord hosted preview --out <file> ...` to inspect enrollment terms before enrolling",
-            ),
-        ),
-    ])
-}
-
 fn status_unenrolled_text() -> String {
     "hosted enrollment\nenrolled = false\nnext_step = run `ord hosted preview --out <file> ...` to inspect enrollment terms, then `ord hosted enroll --from-preview <file> --approve-digest <digest>`\n"
         .to_owned()
 }
 
-fn transfer_names(preview: &EnrollmentPreview) -> Vec<&'static str> {
+pub(super) fn transfer_names(preview: &EnrollmentPreview) -> Vec<&'static str> {
     let mut out = Vec::new();
     for (enabled, name) in [
         (

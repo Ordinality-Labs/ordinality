@@ -486,6 +486,33 @@ fn signature_files_over_64_kib_are_refused_after_reading_at_most_that_much() {
         read_signature_file(&mut &over[..]),
         Err(ArtifactError::TooLarge)
     ));
+
+    // A typical ~7.8 KiB Signature_File completes in 2 read() calls (1 data read
+    // + 1 EOF probe) instead of doubling from 32 bytes.
+    struct CountingSlice<'a> {
+        data: &'a [u8],
+        pos: usize,
+        reads: usize,
+    }
+    impl std::io::Read for CountingSlice<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reads += 1;
+            let rem = &self.data[self.pos..];
+            let n = rem.len().min(buf.len());
+            buf[..n].copy_from_slice(&rem[..n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+    let typical = vec![0x5Au8; 7_819];
+    let mut counting = CountingSlice {
+        data: &typical,
+        pos: 0,
+        reads: 0,
+    };
+    assert_eq!(read_signature_file(&mut counting).unwrap(), typical);
+    assert_eq!(counting.reads, 2);
+
     let case = one_case(SIGNATURE_FILE_VECTORS[2].1);
     let pin = [KeyId::from_slice(case.one("key_id")).unwrap()];
     let opts = VerifyOptions {

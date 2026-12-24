@@ -117,8 +117,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                 }
             }
             let detail = if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
-                self.ensure_git_metadata()?
-                    .git_operations
+                self.ensure_git_operations()?
                     .get(&op.position)
                     .map(|info| render_git_operation(op.op_type, info))
             } else {

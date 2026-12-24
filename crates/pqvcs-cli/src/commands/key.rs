@@ -218,7 +218,7 @@ fn list(_args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
             Some(r) => device_key(r, store)?.map(|(id, _)| id),
             None => {
                 let entry = device_entry_name(device_algorithm(Profile::Default));
-                store.load(entry)?.map(|secret| secret.key_id())
+                store.load_metadata(entry)?.map(|(id, _)| id)
             }
         };
         if let Some(id) = active_id {

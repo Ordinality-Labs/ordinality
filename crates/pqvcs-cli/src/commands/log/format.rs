@@ -1,5 +1,6 @@
 //! Display options, DAG export assembly, and local-operation summaries for `ord log`.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -15,9 +16,10 @@ use pqvcs_kernel::KernelError;
 use super::super::diff::{compute_tree_diffs, render_patches_styled, DiffOptions};
 use super::super::log_export::{self, ExportNode};
 use super::super::log_graph::{GraphStyle, NodeKind, RenderOptions};
-use super::{hex_prefix, prefix, GitOperationInfo, CHANGE_PREFIX, HEX_PREFIX};
+use super::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::git::mapping::{self, Mapping};
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::term::Style;
@@ -261,6 +263,47 @@ pub(crate) fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) 
     )
 }
 
+/// Replays recorded Git sync operations once to populate per-operation summaries
+/// (and returns the reconstructed [`Mapping`]).
+pub(super) fn load_git_operations(
+    repo: &Repo,
+    store: &impl ObjectStore,
+    idx: &OpIndex,
+) -> Result<(Mapping, HashMap<usize, GitOperationInfo>), CliError> {
+    let git_op_positions: Vec<usize> = idx
+        .ops()
+        .iter()
+        .filter(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+        .map(|op| op.position)
+        .collect();
+    if git_op_positions.len() != idx.git_syncs().len() {
+        return Err(CliError::GitData(
+            "git sync operation has no Git_Sync_Record output",
+        ));
+    }
+    let mut git_operations = HashMap::new();
+    let mapping = mapping::load_single_pass_with_store(
+        repo,
+        store,
+        idx,
+        |sync_index, previous, sync| {
+            let position = *git_op_positions.get(sync_index).ok_or(CliError::GitData(
+                "git sync operation has no Git_Sync_Record output",
+            ))?;
+            git_operations.insert(
+                position,
+                GitOperationInfo {
+                    commits: sync.commits.len(),
+                    refs_since_previous_sync: changed_git_refs(previous, sync),
+                },
+            );
+            Ok(())
+        },
+        |_sync, _commit_id, _commit| Ok(()),
+    )?;
+    Ok((mapping, git_operations))
+}
+
 /// Maximum width of the `+/-` bar in `--stat` output.
 const MAX_STAT_BAR_WIDTH: usize = 20;
 
@@ -343,6 +386,55 @@ pub(super) fn revision_patch_lines(
     let mut rendered = String::new();
     render_patches_styled(&mut rendered, &diffs, style);
     Ok(rendered.lines().map(str::to_owned).collect())
+}
+
+pub(super) struct ObservedIdentity {
+    pub(super) author: Vec<u8>,
+    pub(super) committer: Vec<u8>,
+}
+
+pub(in crate::commands) struct GitOperationInfo {
+    pub(in crate::commands) commits: usize,
+    /// Refs that differ from the previous Git_Sync_Record. A record holds
+    /// every live ref, so this includes moves made in Git, not only the
+    /// ref updates this Operation applied.
+    pub(in crate::commands) refs_since_previous_sync: Vec<Vec<u8>>,
+}
+
+pub(super) struct CachedReadStore<'a, S> {
+    inner: &'a S,
+    cache: RefCell<&'a mut HashMap<ObjectId, Vec<u8>>>,
+}
+
+impl<'a, S> CachedReadStore<'a, S> {
+    pub(super) fn new(inner: &'a S, cache: &'a mut HashMap<ObjectId, Vec<u8>>) -> Self {
+        Self {
+            inner,
+            cache: RefCell::new(cache),
+        }
+    }
+}
+
+impl<S: ObjectStore> ObjectStore for CachedReadStore<'_, S> {
+    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+        self.inner.put(encoded)
+    }
+
+    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+        if let Some(bytes) = self.cache.borrow().get(id) {
+            return Ok(bytes.clone());
+        }
+        let bytes = self.inner.get(id)?;
+        self.cache.borrow_mut().insert(id.clone(), bytes.clone());
+        Ok(bytes)
+    }
+
+    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        if self.cache.borrow().contains_key(id) {
+            return Ok(true);
+        }
+        self.inner.contains(id)
+    }
 }
 
 #[cfg(test)]
