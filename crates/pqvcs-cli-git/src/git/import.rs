@@ -988,8 +988,9 @@ fn parked_numbering(
     state: &GitState,
     sync: Option<&GitSyncRecord>,
     view: &View,
+    cfg: &GitConfig,
 ) -> Result<ParkedNumbering, CliError> {
-    let mut numbering = ParkedNumbering::default();
+    let mut numbering = ParkedNumbering::new(refs::files_ignorecase(cfg));
     for (branch, _) in view.branches() {
         numbering.observe_branch(branch);
     }
@@ -1482,7 +1483,7 @@ fn prepare_import(
         revisions.push(revision);
     }
 
-    let mut numbering = parked_numbering(object_store, idx, state, sync, &old_view)?;
+    let mut numbering = parked_numbering(object_store, idx, state, sync, &old_view, cfg)?;
     let (mut branches, tags, mut parked) = update_refs(
         object_store,
         mapping,
