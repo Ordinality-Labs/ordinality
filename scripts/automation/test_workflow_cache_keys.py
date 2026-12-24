@@ -488,18 +488,18 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             assert match is not None
             return match.group(1)
 
-        for job_name in ("linux_secondary", "windows_secondary", "windows_static"):
-            with self.subTest(nextest_cache_job=job_name):
-                body = job_body(job_name)
-                cache_pos = body.find("- name: Cache cargo-nextest")
-                check_pos = body.find("- name: Check preinstalled cargo-nextest")
-                self.assertGreater(cache_pos, -1)
-                self.assertGreater(check_pos, cache_pos)
-                self.assertIn("path: ~/.cargo/bin/cargo-nextest*", body)
-                self.assertIn(
-                    "key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152",
-                    body,
-                )
+        assert_secondary_jobs_restore_cargo_nextest_cache(self)
+
+        windows_static = job_body("windows_static")
+        cache_pos = windows_static.find("- name: Cache cargo-nextest")
+        check_pos = windows_static.find("- name: Check preinstalled cargo-nextest")
+        self.assertGreater(cache_pos, -1)
+        self.assertGreater(check_pos, cache_pos)
+        self.assertIn("path: ~/.cargo/bin/cargo-nextest*", windows_static)
+        self.assertIn(
+            "key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152",
+            windows_static,
+        )
 
         windows_build = job_body("windows_build")
         self.assertIn(
@@ -520,6 +520,18 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         windows_shard = job_body("windows_shard")
         self.assertIn(
             '-TestListJson "$env:RUNNER_TEMP\\windows-nextest-list.json"',
+            windows_shard,
+        )
+        self.assertIn(
+            '-JunitOutput "$env:RUNNER_TEMP\\windows-shard-${{ matrix.shard }}-junit.xml"',
+            windows_shard,
+        )
+        self.assertIn(
+            "name: windows-shard-junit-${{ matrix.shard }}",
+            windows_shard,
+        )
+        self.assertIn(
+            "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
             windows_shard,
         )
 
@@ -672,11 +684,15 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
             assert match is not None
             body = match.group(1)
+            self.assertIn("CARGO_INCREMENTAL: 0", body)
             self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", body)
             self.assertNotIn("Swatinem/rust-cache", body)
             self.assertIn(f"uses: {CARGO_REGISTRY_CACHE_ACTION}", body)
             self.assertIn("key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0", body)
             self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold", body)
+            self.assertIn(f"uses: actions/cache/restore@{EXPECTED_ACTIONS_CACHE_SHA}", body)
+            self.assertIn("key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-", body)
+            self.assertIn("python3 scripts/prune-target-cache.py --restore-mtimes --target target", body)
             self.assertIn('build-from-source: "true"', body)
             if job_name == "linux_sign_action":
                 self.assertIn('cache: "true"', body)
@@ -754,6 +770,34 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
         "run: python3 scripts/prune-target-cache.py --restore-mtimes --target target",
         bencher_step.group(1),
     )
+
+
+def assert_secondary_jobs_restore_cargo_nextest_cache(
+    test_case: unittest.TestCase,
+) -> None:
+    check_path = ROOT / ".github" / "workflows" / "check.yml"
+    workflow_text = check_path.read_text(encoding="utf-8")
+    expected_restore_step = (
+        "      - name: Restore cargo-nextest cache\n"
+        "        if: runner.environment == 'github-hosted'\n"
+        f"        uses: actions/cache/restore@{EXPECTED_ACTIONS_CACHE_SHA} # {EXPECTED_ACTIONS_CACHE_VERSION}\n"
+        "        with:\n"
+        "          path: ~/.cargo/bin/cargo-nextest*\n"
+        "          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152\n"
+        "      - name: Check preinstalled cargo-nextest\n"
+    )
+    for job_name in ("linux_secondary", "windows_secondary"):
+        with test_case.subTest(nextest_restore_job=job_name):
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            test_case.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            body = match.group(1)
+            test_case.assertIn(expected_restore_step, body)
+            test_case.assertNotIn("- name: Cache cargo-nextest", body)
 
 
 if __name__ == "__main__":
