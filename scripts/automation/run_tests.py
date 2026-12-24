@@ -74,12 +74,23 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/codeql/codeql-config.yml": ("test_ci_scope",),
     ".github/workflows/check.yml": (
         "test_ci_scope",
+        "test_docs_static_scope",
         "test_required_checks",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
-    ".githooks/pre-push": ("test_githooks", "test_githooks_zero_diff", "test_naming_guard"),
-    "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks", "test_naming_guard"),
+    ".githooks/pre-push": (
+        "test_docs_static_scope",
+        "test_githooks",
+        "test_githooks_zero_diff",
+        "test_naming_guard",
+    ),
+    "scripts/ci-scope.sh": (
+        "test_ci_scope",
+        "test_docs_static_scope",
+        "test_githooks",
+        "test_naming_guard",
+    ),
     "scripts/ci-scope-graph.py": ("test_ci_scope", "test_repro_paths"),
     "scripts/sccache-probe.sh": ("test_ci_runner",),
     "Dockerfile": ("test_ci_runner",),
@@ -264,7 +275,6 @@ _CARGO_TEST_WEIGHT: float = 25.0
 _MAX_BATCH_CHUNK: int = 4
 
 _MODULE_TEST_WEIGHTS: dict[str, float] = {
-    "test_prune_nextest_archive": 8.0,
     "test_ci_runner": 6.0,
     "test_check_static_workers": 5.0,
     "test_githooks": 4.0,
