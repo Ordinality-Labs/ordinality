@@ -1,6 +1,5 @@
 //! Shared delivery-group, journal frame, and request-intent fixtures for `pqvcs-server-sim` tests.
 
-use crate::SimFs;
 use pqvcs_server_admission::delivery_predicate::VerifiedFinalityCursor;
 use pqvcs_server_admission::group_install::{
     GroupInstallInput, GroupInstaller, GroupPaths, JournalRootVerifier, MerkleFrontier,
@@ -12,6 +11,7 @@ use pqvcs_server_governance::request_index::{RequestIntent, RequestScope, Reques
 use pqvcs_server_ops::envelope_v2::NativeHash;
 use pqvcs_server_ops::group_boundary::{crc32c, Descriptor, StorageRole, Tuple};
 use pqvcs_server_ops::log_bootstrap::{LogBootstrap, LogBootstrapPaths};
+use pqvcs_server_sim::SimFs;
 
 use super::helpers::root_of;
 

@@ -138,6 +138,7 @@ pub(super) fn clone_repo(args: &CloneArgs, ctx: &RunContext) -> Result<(), CliEr
             no_git: false,
             strict: false,
             sha512: false,
+            json: false,
             directory: Some(target_dir),
         },
         ctx,
@@ -367,6 +368,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
             destination: vec![upstream_ref],
             force: args.force,
             dry_run: false,
+            json: false,
         },
         ctx,
     )

@@ -1,17 +1,21 @@
 # Verify Ordinality .ocp proof bundles offline with `ord proof verify`.
-# By default, downloads the matching prebuilt `ord` GitHub Release binary,
-# verifies its SHA-256 digest against `SHA256SUMS` and its GitHub build
-# provenance attestation, and verifies every matching `.ocp` file offline.
-# Set `build-from-source: "true"` to compile `pqvcs-cli` (`ord`) from this
-# repository's own source (with optional Cargo caching).
+# By default, downloads and verifies a prebuilt `ord` binary (supporting
+# `v0.1.0-preview.N` preview archives verified against `SHA256SUMS.txt` or
+# standard GitHub Release archives verified against `SHA256SUMS` and GitHub
+# build provenance attestation), and verifies every matching `.ocp` file
+# offline. Set `build-from-source: "true"` to compile `pqvcs-cli` (`ord`)
+# from this repository's own source (with optional Cargo caching).
 #
 # Security rules kept by this file:
 # - every input reaches shell scripts through env:, never inline interpolation;
+# - downloaded preview archives are strictly SHA-256 verified against
+#   `SHA256SUMS.txt` before extraction and execution; checksum mismatches fail
+#   closed immediately without falling back;
 # - every external action is pinned to a full 40-character commit SHA;
 # - proof verification runs strictly offline without network access or
 #   repository write locks.
 name: Verify Ordinality proofs
-description: Download and verify a prebuilt `ord` release binary (or build from source) and verify `.ocp` proof bundles offline with `ord proof verify`.
+description: Download and verify a prebuilt `ord` release or preview binary (or build from source) and verify `.ocp` proof bundles offline with `ord proof verify`.
 
 inputs:
   files:
@@ -86,9 +90,18 @@ runs:
         INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
       run: '"$GITHUB_ACTION_PATH/run.sh" --validate-only'
 
+    - name: Download and verify preview ord binary
+      id: preview_prebuilt
+      if: inputs.build-from-source != 'true' && (inputs.version == '' || startsWith(inputs.version, 'v0.1.0-preview.'))
+      shell: bash
+      env:
+        INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+        GITHUB_TOKEN: ${{ inputs.token }}
+      run: '"$GITHUB_ACTION_PATH/../fetch-preview-binary.sh" --binary ord --dest "$RUNNER_TEMP/ord-verify-proof-prebuilt"'
+
     - name: Download and verify prebuilt ord
       id: download
-      if: inputs.build-from-source != 'true'
+      if: inputs.build-from-source != 'true' && steps.preview_prebuilt.outputs.used-binary != 'true'
       shell: bash
       env:
         INPUT_VERSION: ${{ inputs.version }}
@@ -278,5 +291,5 @@ runs:
         INPUT_CACHE: ${{ inputs.cache }}
         INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
         INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
-        ORD_BIN: ${{ steps.download.outputs.bin || steps.build.outputs.bin }}
+        ORD_BIN: ${{ steps.preview_prebuilt.outputs.used-binary == 'true' && steps.preview_prebuilt.outputs.bin || steps.download.outputs.bin || steps.build.outputs.bin }}
       run: '"$GITHUB_ACTION_PATH/run.sh"'
