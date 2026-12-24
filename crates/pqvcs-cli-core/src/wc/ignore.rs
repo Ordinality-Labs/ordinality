@@ -648,22 +648,6 @@ pub fn git_excludes(root: &Path, sor_dir: &Path) -> Option<Vec<(ExcludeSource, P
     Some(exclude_file_list(root, user_excludes_file(root)))
 }
 
-/// Like [`git_excludes`], but uses a caller-supplied pre-resolved
-/// `core.excludesFile` path (e.g. from `GitConfig::excludes_file`) instead of
-/// reading Git configuration files from disk.
-pub fn git_excludes_with_resolved(
-    root: &Path,
-    ord_dir: &Path,
-    excludes_file: Option<PathBuf>,
-) -> Option<Vec<(ExcludeSource, PathBuf)>> {
-    if !crate::helpers::is_real_dir(&root.join(".git"))
-        || !crate::helpers::is_real_file(&ord_dir.join("git").join("config"))
-    {
-        return None;
-    }
-    Some(exclude_file_list(root, excludes_file))
-}
-
 fn exclude_file_list(root: &Path, excludes_file: Option<PathBuf>) -> Vec<(ExcludeSource, PathBuf)> {
     let mut files = Vec::with_capacity(2);
     if let Some(path) = excludes_file {

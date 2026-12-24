@@ -574,37 +574,3 @@ fn walk_scope_cursor_matches_nested_and_git_exclude_precedence() {
     assert!(!r.is_ignored_in_scope(b"sub/only", false));
     assert!(!r.is_ignored_in_scope(b"root.log", false));
 }
-
-#[test]
-fn git_excludes_with_resolved_skips_config_reads_and_preserves_colocation_gate() {
-    let dir = TestDir::new("excludes-resolved");
-    let root = dir.path();
-    let ord = root.join(".ord");
-    fs::create_dir_all(root.join(".git").join("info")).unwrap();
-    fs::create_dir_all(ord.join("git")).unwrap();
-
-    // Not colocated yet -> None even with a pre-resolved path.
-    let custom = root.join("custom-ignore");
-    assert!(git_excludes_with_resolved(root, &ord, Some(custom.clone())).is_none());
-
-    // Mark colocated and write a conflicting `.git/config` that must be ignored.
-    fs::write(ord.join("git").join("config"), b"format = 1\n").unwrap();
-    fs::write(
-        root.join(".git").join("config"),
-        b"[core]\n\texcludesFile = should-not-be-read\n",
-    )
-    .unwrap();
-
-    let info = root.join(".git").join("info").join("exclude");
-    assert_eq!(
-        git_excludes_with_resolved(root, &ord, Some(custom.clone())),
-        Some(vec![
-            (ExcludeSource::ExcludesFile, custom),
-            (ExcludeSource::InfoExclude, info.clone()),
-        ])
-    );
-    assert_eq!(
-        git_excludes_with_resolved(root, &ord, None),
-        Some(vec![(ExcludeSource::InfoExclude, info)])
-    );
-}
