@@ -110,6 +110,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_sparse_registry_config",
     ),
     "scripts/generate-firewall-graph.py": ("test_generate_firewall_graph",),
+    ".config/linux-shard-weights.json": ("test_ci_scope",),
     ".config/windows-shard-weights.json": ("test_check_ps1", "test_windows_shard_weights"),
     "scripts/update-windows-shard-weights.py": ("test_windows_shard_weights",),
     "scripts/check-action-pins.py": ("test_check_action_pins", "test_githooks"),
