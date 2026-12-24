@@ -24,7 +24,7 @@ use crate::error::CliError;
 use crate::helpers::write_warning;
 use crate::keys::{ensure_key_store_outside_repo, Signer};
 use crate::ops::{record, OpIndex};
-use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
+use crate::repo::{flush_dir, LockMode, Repo};
 use crate::temp_name;
 use crate::wc::scan;
 use crate::wc::tree::{flatten, EmptyDirs};
@@ -89,10 +89,6 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
     let staged_repo = staging.join(".ord");
-    if let Err(error) = validate_repo_owner(&staged_repo) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error);
-    }
     if let Err(source) = fs::rename(&staged_repo, &target) {
         let error = match exists(&target) {
             Ok(true) => CliError::RepositoryExists(target.clone()),
