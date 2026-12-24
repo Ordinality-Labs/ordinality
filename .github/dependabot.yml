@@ -1,6 +1,11 @@
 version: 2
 updates:
   - package-ecosystem: "github-actions"
-    directories: ["/", "/actions/setup-rust-toolchain"]
+    directories:
+      - "/"
+      - "/actions/compare-repro-records"
+      - "/actions/setup-rust-toolchain"
+      - "/actions/sign"
+      - "/actions/verify-proof"
     schedule:
       interval: "weekly"
