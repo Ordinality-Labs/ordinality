@@ -15,8 +15,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::path::Path;
 
-use crate::common::git::{git_ok, ord_ok, RepoTemplate};
+use crate::common::git::{append_git_config, git_ok, ord_ok, RepoTemplate};
 use crate::common::{self, OrdHarness};
 use pqvcs_cli::commands::save::record_save_commit;
 use pqvcs_cli::commands::verify::verify_repo;
@@ -30,7 +31,7 @@ use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{GitId, ObjectFormat};
+use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
@@ -219,6 +220,55 @@ fn git_objects(ord: &OrdHarness) -> BTreeMap<String, String> {
         .collect()
 }
 
+fn is_lower_hex(s: &str, expected_len: usize) -> bool {
+    s.len() == expected_len
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn has_packfiles(objects_dir: &Path) -> bool {
+    let pack_dir = objects_dir.join("pack");
+    if !pack_dir.is_dir() {
+        return false;
+    }
+    fs::read_dir(&pack_dir).unwrap().any(|entry| {
+        let entry = entry.unwrap();
+        entry.path().extension().and_then(|ext| ext.to_str()) == Some("pack")
+    })
+}
+
+/// All object IDs currently stored in the scratch `.git`. Scans loose object
+/// shards under `.git/objects/??/*` in-process when no packfiles exist, falling
+/// back to `git cat-file --batch-all-objects` if a `.pack` file is present.
+fn git_object_ids(ord: &OrdHarness) -> BTreeSet<String> {
+    let objects_dir = ord.work().join(".git/objects");
+    if has_packfiles(&objects_dir) {
+        return git_objects(ord).into_keys().collect();
+    }
+    let mut ids = BTreeSet::new();
+    for entry in fs::read_dir(&objects_dir).unwrap() {
+        let entry = entry.unwrap();
+        let shard_name = entry.file_name();
+        let Some(shard) = shard_name.to_str() else {
+            continue;
+        };
+        if !is_lower_hex(shard, 2) || !entry.file_type().unwrap().is_dir() {
+            continue;
+        }
+        for obj in fs::read_dir(entry.path()).unwrap() {
+            let obj = obj.unwrap();
+            let obj_name = obj.file_name();
+            let Some(rest) = obj_name.to_str() else {
+                continue;
+            };
+            if is_lower_hex(rest, 38) {
+                ids.insert(format!("{shard}{rest}"));
+            }
+        }
+    }
+    ids
+}
+
 fn reachable_commits(ord: &OrdHarness) -> BTreeSet<String> {
     let out = git_ok(ord, &["rev-list", "--all"]);
     String::from_utf8(out)
@@ -330,10 +380,7 @@ fn stage_rescue_input(ord: &OrdHarness, seed: u64) -> StagedInput {
     let path_text = std::str::from_utf8(&path).unwrap();
     fs::write(ord.work().join(path_text), &bytes).unwrap();
     git_ok(ord, &["add", "--", path_text]);
-    let blob = String::from_utf8(git_ok(ord, &["hash-object", "--", path_text]))
-        .unwrap()
-        .trim()
-        .to_owned();
+    let blob = hex::encode(git_object_id(FORMAT, GitObjectType::Blob, &bytes).bytes());
     StagedInput { path, bytes, blob }
 }
 
@@ -375,13 +422,14 @@ fn interrupt_export(
     before_repo_payloads
 }
 
-fn interfere_while_marked(ord: &OrdHarness, seed: u64) {
+fn interfere_while_marked(ord: &OrdHarness, seed: u64) -> bool {
     // Optional Git interference while the marker is present. One class moves
     // only HEAD; the other creates a real commit that recovery must preserve
     // by the drift rule rather than overwrite.
     match (seed / 8) % 4 {
         0 => {
             git_ok(ord, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
+            true
         }
         1 => {
             git_ok(
@@ -394,21 +442,21 @@ fn interfere_while_marked(ord: &OrdHarness, seed: u64) {
                     &format!("interference {seed:#x}"),
                 ],
             );
+            true
         }
-        _ => {}
+        _ => false,
     }
 }
 
 fn assert_git_objects_preserved(
     seed: u64,
-    before: &BTreeMap<String, String>,
-    after: &BTreeMap<String, String>,
+    before: &BTreeSet<String>,
+    has_object: impl Fn(&str) -> bool,
     actor: &str,
 ) {
-    for (id, kind) in before {
-        assert_eq!(
-            after.get(id),
-            Some(kind),
+    for id in before {
+        assert!(
+            has_object(id),
             "seed {seed:#x}: {actor} deleted object {id}"
         );
     }
@@ -456,7 +504,9 @@ fn assert_staged_input_preserved(
     staged: &StagedInput,
     after_repo_payloads: &RepositoryPayloads,
 ) {
-    let rescued = after_repo_payloads.contains(&(staged.path.clone(), staged.bytes.clone()));
+    if after_repo_payloads.contains(&(staged.path.clone(), staged.bytes.clone())) {
+        return;
+    }
     let path_text = std::str::from_utf8(&staged.path).unwrap();
     let index_entry =
         String::from_utf8(git_ok(ord, &["ls-files", "--stage", "--", path_text])).unwrap();
@@ -467,7 +517,7 @@ fn assert_staged_input_preserved(
             String::from_utf8_lossy(&staged.path)
         );
     assert!(
-        rescued || still_staged,
+        still_staged,
         "seed {seed:#x}: staged bytes were neither rescued nor left in Git's index; index entry {index_entry:?}"
     );
 }
@@ -475,20 +525,25 @@ fn assert_staged_input_preserved(
 fn assert_commits_preserved(
     ord: &OrdHarness,
     seed: u64,
-    before_recovery: &BTreeMap<String, String>,
+    before_recovery: &BTreeSet<String>,
+    after_recovery: &BTreeMap<String, String>,
     recovered_mapping: &mapping::Mapping,
 ) {
     // A commit may survive either because a Git ref still reaches it or
     // because the bridge imported/exported its Git_Commit_Record into the
     // Repository. Reaching it only as a dangling object is not enough.
-    let reachable = reachable_commits(ord);
-    for (id, kind) in before_recovery {
-        if kind != "commit" || reachable.contains(id) {
+    let mut reachable: Option<BTreeSet<String>> = None;
+    for id in before_recovery {
+        if after_recovery.get(id).map(String::as_str) != Some("commit") {
             continue;
         }
         let git_id = GitId::new(FORMAT, &hex::decode(id).unwrap()).unwrap();
+        if recovered_mapping.revision_for_git(&git_id).is_some() {
+            continue;
+        }
+        let reachable = reachable.get_or_insert_with(|| reachable_commits(ord));
         assert!(
-            recovered_mapping.revision_for_git(&git_id).is_some(),
+            reachable.contains(id),
             "seed {seed:#x}: commit {id} is neither reachable from a ref nor mapped in the Repository"
         );
     }
@@ -510,18 +565,38 @@ fn run_case(seed: u64, ord: OrdHarness, signer: &Signer, cli_verify_smoke: bool)
     // Every object written before the crash, including the export objects that
     // Requirement 13.1 stores before the marker. Interference below may add
     // more objects before recovery; those are captured separately.
-    let after_crash = git_objects(&ord);
-    interfere_while_marked(&ord, seed);
-    let before_recovery = git_objects(&ord);
-    assert_git_objects_preserved(seed, &after_crash, &before_recovery, "Git interference");
+    let after_crash = git_object_ids(&ord);
+    let before_recovery = if interfere_while_marked(&ord, seed) {
+        let before = git_object_ids(&ord);
+        assert_git_objects_preserved(
+            seed,
+            &after_crash,
+            |id| before.contains(id),
+            "Git interference",
+        );
+        before
+    } else {
+        after_crash
+    };
 
     let (after_repo_payloads, recovered_mapping) = recover_export(&ord, signer, seed, &point);
     assert_repository_payloads_preserved(seed, &before_repo_payloads, &after_repo_payloads);
     assert_staged_input_preserved(&ord, seed, &staged, &after_repo_payloads);
 
     let after_recovery = git_objects(&ord);
-    assert_git_objects_preserved(seed, &before_recovery, &after_recovery, "recovery");
-    assert_commits_preserved(&ord, seed, &before_recovery, &recovered_mapping);
+    assert_git_objects_preserved(
+        seed,
+        &before_recovery,
+        |id| after_recovery.contains_key(id),
+        "recovery",
+    );
+    assert_commits_preserved(
+        &ord,
+        seed,
+        &before_recovery,
+        &after_recovery,
+        &recovered_mapping,
+    );
 
     git_ok(&ord, &["fsck", "--strict"]);
     verify_in_process(&ord, seed);
@@ -556,6 +631,7 @@ fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
                 "main",
             ],
         );
+        append_git_config(ord, "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n");
         init_repo_in_process(ord, &signer);
     });
     common::run_parallel(
