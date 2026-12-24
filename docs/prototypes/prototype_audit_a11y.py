@@ -1,4 +1,5 @@
-"""Accessibility HTML parsers and structural audit helpers for Ordinality prototypes."""
+#!/usr/bin/env python3
+"""Accessibility HTML parsers and audit helpers for 1280px Ordinality prototypes."""
 
 from __future__ import annotations
 
