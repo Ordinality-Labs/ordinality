@@ -98,10 +98,10 @@ fn exact_include_does_not_pull_in_case_clash_sibling() {
     let entries = list_dir(&root(&f)).unwrap();
     let has_both = entries
         .iter()
-        .any(|(n, _)| n.as_deref() == Some(b"Big.bin"))
+        .any(|e| e.name.as_deref() == Some(b"Big.bin"))
         && entries
             .iter()
-            .any(|(n, _)| n.as_deref() == Some(b"big.bin"));
+            .any(|e| e.name.as_deref() == Some(b"big.bin"));
     if !has_both {
         return;
     }
@@ -813,6 +813,8 @@ fn add_excludes_uses_pre_resolved_excludes_and_falls_back_when_unset() {
     assert!(!t.contains_key("c.frominfo"));
     assert!(t.contains_key("d.keep"));
 }
+
+mod dirent_and_allocs;
 
 #[test]
 fn scan_honors_pre_resolved_excludes_file_from_git_wc_rules() {
