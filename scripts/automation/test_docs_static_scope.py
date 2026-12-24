@@ -142,6 +142,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "SCOPE_FAULT": "false",
             "SCOPE_NO_DEFAULT": "false",
             "SCOPE_E5": "false",
+            "SCOPE_DOCTEST": "false",
             "LINUX_SECONDARY_LANES": "[]",
             "LINUX_AUTOMATION_RESULT": "success",
             "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
