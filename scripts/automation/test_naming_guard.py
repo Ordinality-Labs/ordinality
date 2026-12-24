@@ -289,9 +289,130 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         self.assertEqual(final_data["files"], {})
         self.assertEqual(self.run_guard("--strict-baseline").returncode, 0)
 
+    def test_rev_range_scans_changed_blobs_from_range_tips_and_respects_baseline(self) -> None:
+        # Base commit contains an untouched legacy violation (not in baseline),
+        # a baselined legacy file, a clean file to delete later, and a baseline
+        # manifest with an orphaned entry so we can verify --rev-range scopes
+        # to changed files and skips the full-tree stale-baseline walk.
+        write_text(self.repo / "docs/untouched.md", f"untouched: {LEGACY_WORD}\n")
+        write_text(
+            self.repo / "docs/baselined.md",
+            f"line 1: {LEGACY_DOT}\nline 2: {LEGACY_WORD}\n",
+        )
+        write_text(self.repo / "docs/to-delete.md", "will be removed\n")
+        write_text(
+            self.repo / "scripts/naming-guard-baseline.json",
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "brand_exemptions": {},
+                    "files": {
+                        "docs/baselined.md": 2,
+                        "docs/orphaned.md": 1,
+                    },
+                },
+                indent=2,
+            )
+            + "\n",
+        )
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-m", "base with untouched legacy and baseline")
+        base_sha = git(self.repo, "rev-parse", "HEAD")
+
+        # Clean doc commit (including spaces in filename) passes under --rev-range
+        # without flagging untouched legacy files or orphaned baseline entries.
+        self.commit_file("docs/clean note.md", "clean .ord documentation\n", "clean doc")
+        clean_sha = git(self.repo, "rev-parse", "HEAD")
+
+        clean_res = self.run_guard("--rev-range", f"{base_sha}..{clean_sha}")
+        self.assertEqual(clean_res.returncode, 0, clean_res.stdout + clean_res.stderr)
+        self.assertIn("Naming guard passed (1 changed files checked).", clean_res.stdout)
+        self.assertNotIn("docs/orphaned.md", clean_res.stdout)
+
+        # Unstaged working-tree legacy token does not fail a clean committed blob.
+        write_text(self.repo / "docs/clean note.md", f"unstaged {LEGACY_WORD}\n")
+        dirty_wt_res = self.run_guard("--rev-range", f"{base_sha}..{clean_sha}")
+        self.assertEqual(dirty_wt_res.returncode, 0, dirty_wt_res.stdout + dirty_wt_res.stderr)
+        git(self.repo, "checkout", "--", "docs/clean note.md")
+
+        # Newly introduced legacy token in pushed commit is caught even if working tree is cleaned.
+        self.commit_file("docs/pushed.md", f"bad token: {LEGACY_REFS}heads/main\n", "bad push")
+        pushed_sha = git(self.repo, "rev-parse", "HEAD")
+        write_text(self.repo / "docs/pushed.md", "cleaned in working tree\n")
+        pushed_res = self.run_guard("--rev-range", f"{clean_sha}..{pushed_sha}")
+        self.assertNotEqual(pushed_res.returncode, 0)
+        self.assertIn("docs/pushed.md:1:", pushed_res.stderr)
+        self.assertIn("use 'refs/ord/' instead", pushed_res.stderr)
+        git(self.repo, "checkout", "--", "docs/pushed.md")
+
+        # Increasing a baselined file's legacy match count is caught under --rev-range.
+        self.commit_file(
+            "docs/baselined.md",
+            f"line 1: {LEGACY_DOT}\nline 2: {LEGACY_WORD}\nline 3: {LEGACY_CHANGE}\n",
+            "increase baselined",
+        )
+        inc_sha = git(self.repo, "rev-parse", "HEAD")
+        inc_res = self.run_guard("--rev-range", f"{pushed_sha}..{inc_sha}")
+        self.assertNotEqual(inc_res.returncode, 0)
+        self.assertIn("increased from baseline 2 to 3", inc_res.stderr)
+
+        # Pure deletion commit passes cleanly without blob-read errors.
+        git(self.repo, "rm", "docs/to-delete.md")
+        git(self.repo, "commit", "-m", "delete file")
+        del_sha = git(self.repo, "rev-parse", "HEAD")
+        del_res = self.run_guard("--rev-range", f"{inc_sha}..{del_sha}")
+        self.assertEqual(del_res.returncode, 0, del_res.stdout + del_res.stderr)
+        self.assertIn("Naming guard passed (0 changed files checked).", del_res.stdout)
+
+        # Multi-range push scans blobs from non-HEAD branch tips as well.
+        git(self.repo, "checkout", "-b", "side-branch", clean_sha)
+        self.commit_file("docs/side.md", f"side brand: {LEGACY_BRAND_A}\n", "side brand")
+        side_sha = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "main")
+        multi_res = self.run_guard(
+            "--rev-range",
+            f"{base_sha}..{clean_sha}",
+            "--rev-range",
+            f"{clean_sha}..{side_sha}",
+        )
+        self.assertNotEqual(multi_res.returncode, 0)
+        self.assertIn("docs/side.md:1:", multi_res.stderr)
+        self.assertIn("forbidden legacy brand token", multi_res.stderr)
+
+    def test_rev_range_falls_back_to_full_tree_on_unresolvable_range_or_strict_baseline(self) -> None:
+        self.commit_file("docs/untouched.md", f"legacy: {LEGACY_WORD}\n", "base")
+        base_sha = git(self.repo, "rev-parse", "HEAD")
+        self.commit_file("docs/clean.md", "clean update\n", "clean doc")
+        clean_sha = git(self.repo, "rev-parse", "HEAD")
+
+        # Valid --rev-range skips untouched legacy file.
+        scoped = self.run_guard("--rev-range", f"{base_sha}..{clean_sha}")
+        self.assertEqual(scoped.returncode, 0, scoped.stdout + scoped.stderr)
+
+        # --strict-baseline with --rev-range runs full tracked-tree validation.
+        strict = self.run_guard("--strict-baseline", "--rev-range", f"{base_sha}..{clean_sha}")
+        self.assertNotEqual(strict.returncode, 0)
+        self.assertIn("docs/untouched.md", strict.stderr)
+
+        # Any unresolvable range falls back to full tracked-tree scan.
+        for bad_range in ("deadbeef" * 5 + "..HEAD", "HEAD", f"{base_sha}..deadbeef"):
+            with self.subTest(bad_range=bad_range):
+                fallback = self.run_guard(
+                    "--rev-range",
+                    f"{base_sha}..{clean_sha}",
+                    "--rev-range",
+                    bad_range,
+                )
+                self.assertNotEqual(fallback.returncode, 0)
+                self.assertIn("docs/untouched.md", fallback.stderr)
+
     def test_cli_rejects_conflicting_flags(self) -> None:
         self.commit_file("README.md", "clean\n", "initial")
         self.assertNotEqual(self.run_guard("--staged", "--update-baseline").returncode, 0)
+        self.assertNotEqual(self.run_guard("--staged", "--rev-range", "HEAD~1..HEAD").returncode, 0)
+        self.assertNotEqual(
+            self.run_guard("--rev-range", "HEAD~1..HEAD", "--update-baseline").returncode, 0
+        )
         self.assertNotEqual(self.run_guard("--strict-baseline", "--update-baseline").returncode, 0)
 
 
