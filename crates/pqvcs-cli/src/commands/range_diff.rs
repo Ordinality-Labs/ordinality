@@ -44,7 +44,7 @@ const SIMILARITY_MAX_EDIT_PERCENT: usize = 60;
 
 /// Arguments of `ord range-diff`.
 #[derive(Debug, Default, Args)]
-pub struct RangeDiffArgs {
+pub(crate) struct RangeDiffArgs {
     /// Compare `<REV>` against its first predecessor in `Change.predecessors`.
     #[arg(
         short = 'r',
@@ -155,7 +155,7 @@ struct RangeDiffEntry {
 
 /// Compares two revision ranges or a revision against its first predecessor
 /// under a shared read lock.
-pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.revision.is_none() && !matches!(args.specs.len(), 2 | 3) {
         return Err(CliError::Kernel(KernelError::InvalidParams(
             "range-diff requires `-r <REV>`, `<RANGE1> <RANGE2>`, or `<BASE> <REV1> <REV2>`",
