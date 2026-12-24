@@ -7,7 +7,7 @@
   By default, downloads the matching prebuilt GitHub Release archive, verifies
   its SHA-256 digest against SHA256SUMS, checks `ord version --json`, and
   installs it as both <prefix>/ord(.exe) and <prefix>/ordinality(.exe). Pass
-  -FromSource to build target/release/ord(.exe) locally, or -Bin PATH to
+  -FromSource to build target/release-dist/ord(.exe) locally, or -Bin PATH to
   install an existing local binary. `ordinality` is the explicit,
   collision-free way to invoke Ordinality's CLI. If another ord already wins
   PATH resolution, the default mode refuses before writing anything;
@@ -326,7 +326,7 @@ if ($FromSource) {
             $env:CARGO_BUILD_JOBS = '3'
         }
         $targetDir = Join-Path $repoRoot 'target'
-        & cargo build --release --locked -p pqvcs-cli --target-dir $targetDir
+        & cargo build --profile release-dist --locked -p pqvcs-cli --target-dir $targetDir
         if ($LASTEXITCODE -ne 0) {
             Exit-InstallFailure "cargo build failed with exit code $LASTEXITCODE"
         }
@@ -339,7 +339,7 @@ if ($FromSource) {
         }
     }
 
-    $releaseDir = Join-Path (Join-Path $repoRoot 'target') 'release'
+    $releaseDir = Join-Path (Join-Path $repoRoot 'target') 'release-dist'
     $candidateExe = Join-Path $releaseDir 'ord.exe'
     $candidatePlain = Join-Path $releaseDir 'ord'
     if (Test-Path -LiteralPath $candidateExe -PathType Leaf) {
