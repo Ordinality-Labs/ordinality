@@ -25,7 +25,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
-use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
+use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretKey};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::error::{DAMAGED, NO_ATOMIC_CREATE, PERMISSIONS, WRONG_OWNER};
 use pqvcs_keystore::file::read_private_key_file;
@@ -336,7 +336,7 @@ fn laptop_key(
         .map_err(|e| store_error(e, &path, mode))?
     {
         Some(pair) => {
-            confirm_key_durability(&store, KEY_FILE_NAME)
+            confirm_key_durability(&store, KEY_FILE_NAME, pair.key_id())
                 .map_err(|e| store_error(e, &path, mode))?;
             (pair, Created::Existing)
         }
@@ -411,12 +411,20 @@ fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError
 }
 
 #[cfg(not(all(test, unix)))]
-fn confirm_key_durability(store: &KeyStore, entry: &str) -> Result<(), KeyStoreError> {
-    store.confirm_durability(entry)
+fn confirm_key_durability(
+    store: &KeyStore,
+    entry: &str,
+    key_id: KeyId,
+) -> Result<(), KeyStoreError> {
+    store.confirm_durability_for(entry, key_id)
 }
 
 #[cfg(all(test, unix))]
-fn confirm_key_durability(store: &KeyStore, entry: &str) -> Result<(), KeyStoreError> {
+fn confirm_key_durability(
+    store: &KeyStore,
+    entry: &str,
+    key_id: KeyId,
+) -> Result<(), KeyStoreError> {
     if tests::take_confirm_durability_fault(store.dir()) {
         return Err(KeyStoreError::PublicationUncertain {
             entry: entry.to_owned(),
@@ -424,7 +432,7 @@ fn confirm_key_durability(store: &KeyStore, entry: &str) -> Result<(), KeyStoreE
             source: io::Error::other("injected directory flush failure"),
         });
     }
-    store.confirm_durability(entry)
+    store.confirm_durability_for(entry, key_id)
 }
 
 #[cfg(all(test, unix))]
