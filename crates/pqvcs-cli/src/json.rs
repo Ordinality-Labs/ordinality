@@ -62,31 +62,42 @@ pub(crate) fn print_success_stream(
 }
 
 /// One runtime-error envelope, terminated by a newline. `message` is a human
-/// diagnostic; `error.kind` is the stable machine-readable field.
+/// diagnostic; `error.kind` is the stable machine-readable field; `error.hint`
+/// is an additive recovery hint when one applies.
 pub fn error(command: &str, error: &CliError) -> String {
-    let message = error.to_string();
-    let capacity = 256usize.saturating_add(message.len());
+    let diagnostic = error.diagnostic();
+    let capacity = 256usize
+        .saturating_add(diagnostic.summary.len())
+        .saturating_add(diagnostic.hint.as_ref().map_or(0, String::len));
     pqvcs_kernel::json::error_envelope_stream(
         SCHEMA,
         command,
         error.stable_kind(),
-        &message,
+        &diagnostic.summary,
         capacity,
-        |_| {},
+        |obj| {
+            if let Some(hint) = &diagnostic.hint {
+                obj.field_str("hint", hint);
+            }
+        },
     )
 }
 
 /// Streams one runtime-error envelope directly into locked buffered standard
 /// error; write errors are ignored because there is nowhere left to report them.
 pub(crate) fn eprint_error_stream(command: &str, error: &CliError) {
-    let message = error.to_string();
+    let diagnostic = error.diagnostic();
     let _ = pqvcs_kernel::json::write_error_envelope_stream(
         io::stderr().lock(),
         SCHEMA,
         command,
         error.stable_kind(),
-        &message,
-        |_| {},
+        &diagnostic.summary,
+        |obj| {
+            if let Some(hint) = &diagnostic.hint {
+                obj.field_str("hint", hint);
+            }
+        },
     );
 }
 
@@ -110,5 +121,23 @@ mod tests {
             });
         });
         assert_eq!(streamed, dom);
+    }
+
+    #[test]
+    fn error_envelope_includes_additive_hint_when_present() {
+        let rendered = error("status", &CliError::NoRepository);
+        assert_eq!(
+            rendered,
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in an ord repository (no .ord directory here or above)\",\"hint\":\"run 'ord init' to create a repository here, or pass '-C <dir>' to target an existing repository\"}}\n"
+        );
+    }
+
+    #[test]
+    fn error_envelope_omits_hint_when_absent() {
+        let rendered = error("proof create", &CliError::ProofCreate { exit_code: 3 });
+        assert_eq!(
+            rendered,
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"proof create\",\"ok\":false,\"error\":{\"kind\":\"proof_creation_failed\",\"message\":\"proof creation failed\"}}\n"
+        );
     }
 }

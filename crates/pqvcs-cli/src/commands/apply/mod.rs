@@ -41,7 +41,7 @@ use crate::helpers::load_view;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::keys::LazySigner;
 use crate::ops::record;
-use crate::repo::{LockMode, Repo};
+use crate::repo::LockMode;
 use crate::wc::checkout;
 
 use self::parser::{parse_patch, FilePatch};
@@ -140,7 +140,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let key_store = KeyStore::device_default()?;
-    let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let mut repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
 
     let now = SystemClock.now();
@@ -189,7 +189,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
                 if !final_msg.is_empty() || resolved_message.is_some() {
                     resolved_message = Some(final_msg);
                 }
-                repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+                repo = ctx.open_repo(LockMode::Write)?;
                 refuse_git_in_progress(&repo, args.force)?;
             }
         }

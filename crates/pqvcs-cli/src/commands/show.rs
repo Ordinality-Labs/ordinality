@@ -28,7 +28,7 @@ use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
-use crate::repo::{LockMode, Repo};
+use crate::repo::LockMode;
 use crate::revset;
 use crate::term::{format_timestamp, print_paged, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use crate::wc::overlay::ScanOverlayStore;
@@ -85,7 +85,7 @@ pub struct ShowArgs {
 /// Shows revision metadata, signer provenance, and unified diff under a shared
 /// read lock.
 pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let rev_expr = args.revision.as_deref().unwrap_or("@");

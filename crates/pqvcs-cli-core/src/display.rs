@@ -111,6 +111,25 @@ pub fn escape_cow(bytes: &[u8]) -> Cow<'_, str> {
     Cow::Owned(escape(bytes))
 }
 
+/// Escapes unsafe terminal control characters in `text` (ASCII C0/DEL, C1,
+/// Unicode bidirectional controls, and line/paragraph separators) as lowercase
+/// `\xHH` bytes while preserving printable characters and existing backslashes.
+pub(crate) fn escape_controls(text: &str) -> String {
+    if !text.chars().any(is_unsafe_display_char) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut utf8_buf = [0u8; 4];
+    for ch in text.chars() {
+        if is_unsafe_display_char(ch) {
+            push_hex_bytes(&mut out, ch.encode_utf8(&mut utf8_buf).as_bytes());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Printable-ASCII byte-escaping codec for internal wire/cache serialization:
 /// bytes `0x20..=0x7E` stay as they are, except `\`, which becomes `\\`; every
 /// other byte becomes `\xHH` (lowercase hex). The result is printable ASCII

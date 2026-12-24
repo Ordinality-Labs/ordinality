@@ -31,7 +31,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
 use crate::ops::OpIndex;
-use crate::repo::{LockMode, Repo};
+use crate::repo::LockMode;
 use crate::revset;
 use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 use crate::wc::tree::TreeCache;
@@ -85,7 +85,7 @@ pub struct EvologArgs {
 
 /// Lists the predecessor evolution history of a Change read-only.
 pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let mut listing =
         Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
