@@ -17,8 +17,8 @@ use pqvcs_hosted_net::tls::{
     TlsServiceListener, TlsTrust,
 };
 use pqvcs_hosted_net::{
-    CancellationToken, ClientPoolConfig, Deadline, HostedRequest, HostedResponse, HostedScope,
-    HostedTransport, OperatorTransport, PeerCredential, PeerRole, ServiceConfig,
+    CancellationToken, ClientPoolConfig, Deadline, HelloVersion, HostedRequest, HostedResponse,
+    HostedScope, HostedTransport, OperatorTransport, PeerCredential, PeerRole, ServiceConfig,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
@@ -147,8 +147,9 @@ fn measure_upstream_wire_bytes(
         let _ = c2s.join();
     });
 
-    let client =
-        TlsClient::new(proxy_addr, client_cred, client_mat, trust, SERVICE).expect("proxy client");
+    let client = TlsClient::new(proxy_addr, client_cred, client_mat, trust, SERVICE)
+        .expect("proxy client")
+        .with_hello_version(HelloVersion::V2);
     // Warm up the TLS handshake on the pooled connection so handshake bytes are excluded.
     let warmup = HostedRequest {
         scope: scope.clone(),
