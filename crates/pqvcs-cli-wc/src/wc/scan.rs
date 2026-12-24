@@ -26,12 +26,12 @@ use crate::wc::state::mtime_ns;
 use crate::wc::state::{reason, Entry, PathState, WcRecord, WcState};
 use crate::wc::tree::{join, EmptyDirs, SnapshotTreeState, TreeCache};
 use pqvcs_cli_core::error::CliError;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use pqvcs_cli_core::ops::record;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::GitWcRules;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use pqvcs_kernel::record::op_type;
 
 mod helpers;
