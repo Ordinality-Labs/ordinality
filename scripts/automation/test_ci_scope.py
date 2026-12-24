@@ -1613,6 +1613,7 @@ class CiScopeTest(unittest.TestCase):
             (
                 [".github/workflows/bencher.yml"],
                 [
+                    "test_ci_scope",
                     "test_required_checks",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
@@ -3487,17 +3488,9 @@ elif "files" in payload:
             "scope must expose cache_pruning output",
         )
 
-        # All six compile jobs must run Prepare & Prune on PRs with cache_pruning == 'true'
-        # in --dry-run mode, while keeping Save target cache strictly main-push-only.
-        compile_jobs = (
-            "linux_build",
-            "linux_static",
-            "linux_secondary",
-            "windows_build",
-            "windows_static",
-            "windows_secondary",
-        )
-        for job_name in compile_jobs:
+        # All six compile jobs plus macos must run Prepare & Prune with active-units,
+        # while keeping Save target cache strictly main-push-only.
+        for job_name in ("linux_build", "linux_static", "linux_secondary", "windows_build", "windows_static", "windows_secondary", "macos"):
             with self.subTest(compile_job=job_name):
                 body = self._extract_check_workflow_job_body(workflow_text, job_name)
                 pr_clause = (
@@ -3514,8 +3507,13 @@ elif "files" in payload:
                 assert prep_match is not None
                 self.assertIn(pr_clause, prep_match.group(1))
                 self.assertIn("--prepare", prep_match.group(1))
-                if job_name.startswith("windows_"):
-                    self.assertIn("CARGO_ACTIVE_UNITS_FILE=", prep_match.group(1))
+                self.assertIn("CARGO_ACTIVE_UNITS_FILE=", prep_match.group(1))
+                if not job_name.startswith("windows_"):
+                    self.assertIn("--skip-atime-rewind", prep_match.group(1))
+                if job_name.startswith("linux_"):
+                    self.assertIn('--active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"', body)
+                if job_name == "macos":
+                    self.assertIn("--message-format=json-render-diagnostics", body)
 
                 prune_match = re.search(
                     r"^      - name: Prune stale target artifacts\n(.*?)(?=^      - |\Z)",
@@ -3525,6 +3523,7 @@ elif "files" in payload:
                 self.assertIsNotNone(prune_match, f"{job_name} missing Prune stale target artifacts")
                 assert prune_match is not None
                 self.assertIn(pr_clause, prune_match.group(1))
+                self.assertIn("--active-units", prune_match.group(1))
                 self.assertIn("--dry-run", prune_match.group(1))
 
                 save_match = re.search(
@@ -3548,6 +3547,10 @@ elif "files" in payload:
                 if job_name == "windows_build":
                     expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
                 self.assertEqual(save_if, expected_save_if)
+
+        bencher_text = (ROOT / ".github" / "workflows" / "bencher.yml").read_text(encoding="utf-8")
+        for needle in ("--prepare --skip-atime-rewind", "CARGO_ACTIVE_UNITS_FILE=", "--message-format=json-render-diagnostics", "--active-units"):
+            self.assertIn(needle, bencher_text)
 
         # Read-only PR dry-run cache pruning job must not request actions: write.
         dry_run_body = self._extract_check_workflow_job_body(

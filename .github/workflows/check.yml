@@ -227,7 +227,11 @@ jobs:
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -246,7 +250,7 @@ jobs:
         with:
           tool: nextest@0.9.152
       - name: Build Linux nextest archive
-        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json"
+        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
       - name: Upload Linux nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -270,7 +274,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json")
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             prune_args+=(--dry-run)
           fi
@@ -359,7 +363,11 @@ jobs:
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Check preinstalled cargo-deny
         id: preinstalled
         run: |
@@ -379,13 +387,13 @@ jobs:
         with:
           tool: cargo-deny@0.22.3
       - name: Run Linux static checks
-        run: scripts/check.sh --ci-static
+        run: scripts/check.sh --ci-static --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json")
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             prune_args+=(--dry-run)
           fi
@@ -477,7 +485,11 @@ jobs:
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -498,9 +510,9 @@ jobs:
       - name: Run scripts/check.sh (--ci-lane ${{ matrix.lane }})
         run: |
           if [[ "${{ matrix.lane }}" == "E5" ]]; then
-            scripts/check.sh --ci-lane E5
+            scripts/check.sh --ci-lane E5 --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
           else
-            scripts/check.sh --ci-lane "${{ matrix.lane }}" --evidence-dir "${RUNNER_TEMP}/qualification-evidence"
+            scripts/check.sh --ci-lane "${{ matrix.lane }}" --evidence-dir "${RUNNER_TEMP}/qualification-evidence" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
           fi
       - name: Upload Linux qualification evidence (${{ matrix.lane }})
         if: matrix.lane != 'E5'
@@ -515,7 +527,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json")
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             prune_args+=(--dry-run)
           fi
@@ -2028,7 +2040,11 @@ jobs:
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2047,13 +2063,30 @@ jobs:
         with:
           tool: nextest@0.9.152
       - name: Build workspace on Apple Silicon macOS
-        run: cargo build --locked --workspace --all-targets
+        run: |
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo build --locked --workspace --all-targets --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
+          else
+            cargo build --locked --workspace --all-targets
+          fi
       - name: Test core CLI and signing crates (default features)
-        run: cargo nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-keystore -p pqvcs-sign -p pqvcs-cli
+        run: |
+          cargo nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-keystore -p pqvcs-sign -p pqvcs-cli
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-kernel -p pqvcs-keystore -p pqvcs-sign -p pqvcs-cli >> "$CARGO_ACTIVE_UNITS_FILE"
+          fi
       - name: Test interim backend (--no-default-features)
-        run: cargo nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test backend_integration -E 'test(backend_)'
+        run: |
+          cargo nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test backend_integration -E 'test(backend_)'
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test backend_integration >> "$CARGO_ACTIVE_UNITS_FILE"
+          fi
       - name: Test fault injection (pqvcs-cli)
-        run: cargo nextest run --locked --profile ci -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
+        run: |
+          cargo nextest run --locked --profile ci -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli --features fault-injection --test fault_integration >> "$CARGO_ACTIVE_UNITS_FILE"
+          fi
       - name: Smoke-test pqvcs-sign locally on macOS
         run: |
           onramp_bash=""
@@ -2122,7 +2155,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json")
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             prune_args+=(--dry-run)
           fi
