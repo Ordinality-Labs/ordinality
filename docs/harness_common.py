@@ -257,6 +257,7 @@ def build_base_env(
     env["GIT_AUTHOR_EMAIL"] = git_author_email
     env["GIT_COMMITTER_NAME"] = git_author_name
     env["GIT_COMMITTER_EMAIL"] = git_author_email
+    env["ORD_LEGACY_PROOF_JSON"] = "1"
     return env
 
 

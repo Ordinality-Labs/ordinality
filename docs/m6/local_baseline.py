@@ -176,7 +176,7 @@ def require_success(result: CommandResult, field: str) -> CommandResult:
 
 
 def base_env(root: Path) -> dict[str, str]:
-    env = harness_common.build_base_env(
+    return harness_common.build_base_env(
         root,
         git_author_name="Ordinality M6 Baseline",
         git_author_email="m6-baseline@ord.invalid",
@@ -184,8 +184,6 @@ def base_env(root: Path) -> dict[str, str]:
         hosted_env_code="ERR_M6_HOSTED_CONFIGURATION",
         create_key_dir=True,
     )
-    env["ORD_LEGACY_PROOF_JSON"] = "1"
-    return env
 
 
 def resolve_ord(ord_bin: str) -> str:
