@@ -72,6 +72,18 @@ if [ "$(PATH="$test_path" command -v gh)" != "$tmp/stand-in/bin/gh" ]; then
 fi
 
 bash_bin="${BASH:-bash}"
+case "$bash_bin" in
+/*) ;;
+*) bash_bin="$(command -v "$bash_bin")" ;;
+esac
+
+jq_bin="$(command -v jq || true)"
+if [ -z "$jq_bin" ]; then
+    echo "onramp-action-test: jq is not on PATH; refusing to run" >&2
+    exit 1
+fi
+mkdir -p "$tmp/path-jq-only"
+ln -s "$jq_bin" "$tmp/path-jq-only/jq"
 
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -166,6 +178,7 @@ run_validate_only() {
         GITHUB_EVENT_NAME=push \
         GITHUB_REF_TYPE=branch \
         GITHUB_REF_NAME=onramp-test \
+        GH_TOKEN=fake-token \
         INPUT_KEY="$key" \
         INPUT_FILES=$'dist/*\ndist/**/nested.txt\n' \
         INPUT_HASH=sha384 \
@@ -407,6 +420,109 @@ group_validate_only() {
     new_workspace validate-only-unmatched
     if run_validate_only INPUT_FILES=$'dist/*\nnothing/*.zip' > "$log" 2>&1; then echo "FAILED: validate-only unmatched glob fails" >&2; exit 1; fi
     check "validate-only rejects unmatched glob without PQVCS_SIGN_BIN" grep -q "the pattern 'nothing/\*.zip' matches no regular file" "$log"
+
+    new_workspace validate-only-key-trailing-lf
+    run_validate_only INPUT_KEY="${key}"$'\n' > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "validate-only accepts key with single trailing LF" test ! -e "$ws/dist/random.bin.pqsig"
+
+    new_workspace validate-only-key-trailing-crlf
+    run_validate_only INPUT_KEY="${key}"$'\r\n' > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "validate-only accepts key with single trailing CRLF" test ! -e "$ws/dist/random.bin.pqsig"
+
+    local bad_key_prefix="not-a-secret-key-secret-value-1234"
+    new_workspace validate-only-bad-key-prefix
+    if run_validate_only INPUT_KEY="$bad_key_prefix" > "$log" 2>&1; then echo "FAILED: validate-only key without prefix fails" >&2; exit 1; fi
+    check "validate-only rejects key missing prefix" grep -q 'pqvcs-secret-key-v1:' "$log"
+    check "validate-only missing-prefix error never leaks key text" bash -c '! grep -Fq -- "$1" "$2"' _ "$bad_key_prefix" "$log"
+
+    local bad_key_upper="pqvcs-secret-key-v1:ABCDEF0123456789"
+    new_workspace validate-only-bad-key-upper
+    if run_validate_only INPUT_KEY="$bad_key_upper" > "$log" 2>&1; then echo "FAILED: validate-only uppercase hex key fails" >&2; exit 1; fi
+    check "validate-only rejects uppercase hex key" grep -q 'lowercase hexadecimal' "$log"
+    check "validate-only uppercase-hex error never leaks key text" bash -c '! grep -Fq -- "$1" "$2"' _ "ABCDEF0123456789" "$log"
+
+    local bad_key_odd="pqvcs-secret-key-v1:0123456789abc"
+    new_workspace validate-only-bad-key-odd
+    if run_validate_only INPUT_KEY="$bad_key_odd" > "$log" 2>&1; then echo "FAILED: validate-only odd-length hex key fails" >&2; exit 1; fi
+    check "validate-only rejects odd-length hex key" grep -q 'even number of lowercase hexadecimal' "$log"
+    check "validate-only odd-length error never leaks key text" bash -c '! grep -Fq -- "$1" "$2"' _ "0123456789abc" "$log"
+
+    new_workspace validate-only-bad-key-empty-hex
+    if run_validate_only INPUT_KEY="pqvcs-secret-key-v1:" > "$log" 2>&1; then echo "FAILED: validate-only empty hex key fails" >&2; exit 1; fi
+    check "validate-only rejects empty hex after prefix" grep -q 'lowercase hexadecimal' "$log"
+
+    local bad_key_long="pqvcs-secret-key-v1:$(printf 'a%.0s' {1..430})"
+    new_workspace validate-only-bad-key-long
+    if run_validate_only INPUT_KEY="$bad_key_long" > "$log" 2>&1; then echo "FAILED: validate-only oversized hex key fails" >&2; exit 1; fi
+    check "validate-only rejects hex key longer than 428 chars" grep -q 'up to 428 digits' "$log"
+    check "validate-only oversized-key error never leaks key text" bash -c '! grep -Fq -- "$1" "$2"' _ "$bad_key_long" "$log"
+
+    new_workspace validate-only-bad-key-double-lf
+    if run_validate_only INPUT_KEY="${key}"$'\n\n' > "$log" 2>&1; then echo "FAILED: validate-only double-LF key fails" >&2; exit 1; fi
+    check "validate-only rejects key with multiple trailing newlines" grep -q 'lowercase hexadecimal' "$log"
+    check "validate-only double-LF error never leaks key text" bash -c '! grep -Fq -- "$1" "$2"' _ "$key" "$log"
+
+    new_workspace validate-only-outdir-file
+    if run_validate_only INPUT_OUTPUT_DIR="dist/random.bin" > "$log" 2>&1; then echo "FAILED: validate-only file output-dir fails" >&2; exit 1; fi
+    check "validate-only rejects regular-file output-dir" grep -q "output-dir 'dist/random.bin' cannot be created because 'dist/random.bin' exists and is not a directory" "$log"
+
+    new_workspace validate-only-outdir-parent-file
+    if run_validate_only INPUT_OUTPUT_DIR="dist/random.bin/nested/sigs" > "$log" 2>&1; then echo "FAILED: validate-only parent-file output-dir fails" >&2; exit 1; fi
+    check "validate-only rejects output-dir under regular file" grep -q "output-dir 'dist/random.bin/nested/sigs' cannot be created because 'dist/random.bin' exists and is not a directory" "$log"
+
+    new_workspace validate-only-outdir-broken-symlink
+    ln -s nonexistent-target "$ws/broken-out"
+    if run_validate_only INPUT_OUTPUT_DIR="broken-out/sigs" > "$log" 2>&1; then echo "FAILED: validate-only broken-symlink output-dir fails" >&2; exit 1; fi
+    check "validate-only rejects output-dir under broken symlink" grep -q "output-dir 'broken-out/sigs' cannot be created because 'broken-out' exists and is not a directory" "$log"
+
+    new_workspace validate-only-outdir-new
+    run_validate_only INPUT_OUTPUT_DIR="new-sigs/nested" > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "validate-only accepts non-existent output-dir without creating it" test ! -e "$ws/new-sigs"
+
+    new_workspace validate-only-no-jq
+    if run_validate_only PATH="$tmp/stand-in/bin" > "$log" 2>&1; then echo "FAILED: validate-only missing jq fails" >&2; exit 1; fi
+    check "validate-only rejects missing jq on PATH" grep -q "required tool 'jq' is not executable on PATH" "$log"
+
+    new_workspace validate-only-no-gh-release
+    if run_validate_only PATH="$tmp/path-jq-only" > "$log" 2>&1; then echo "FAILED: validate-only missing gh fails for upload=release" >&2; exit 1; fi
+    check "validate-only rejects missing gh for upload=release" grep -q "required tool 'gh' is not executable on PATH" "$log"
+
+    new_workspace validate-only-no-gh-check
+    if run_validate_only INPUT_UPLOAD=auto INPUT_TAG= GITHUB_EVENT_NAME=push GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v9.9 PATH="$tmp/path-jq-only" > "$log" 2>&1; then echo "FAILED: validate-only missing gh fails for tag push auto" >&2; exit 1; fi
+    check "validate-only rejects missing gh for tag push upload=auto" grep -q "required tool 'gh' is not executable on PATH" "$log"
+
+    new_workspace validate-only-empty-token
+    if run_validate_only GH_TOKEN= > "$log" 2>&1; then echo "FAILED: validate-only empty GH_TOKEN fails" >&2; exit 1; fi
+    check "validate-only rejects empty GH_TOKEN for upload=release" grep -q 'GH_TOKEN is empty' "$log"
+
+    new_workspace validate-only-empty-token-check
+    if run_validate_only INPUT_UPLOAD=auto INPUT_TAG= GITHUB_EVENT_NAME=push GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v9.9 GH_TOKEN= > "$log" 2>&1; then echo "FAILED: validate-only empty GH_TOKEN fails for tag push auto" >&2; exit 1; fi
+    check "validate-only rejects empty GH_TOKEN for tag push upload=auto" grep -q 'GH_TOKEN is empty' "$log"
+
+    new_workspace validate-only-empty-repo
+    if run_validate_only GITHUB_REPOSITORY= > "$log" 2>&1; then echo "FAILED: validate-only empty GITHUB_REPOSITORY fails" >&2; exit 1; fi
+    check "validate-only rejects empty GITHUB_REPOSITORY for upload=release" grep -q 'GITHUB_REPOSITORY is empty' "$log"
+
+    new_workspace validate-only-upload-none-skips-upload-prereqs
+    run_validate_only INPUT_UPLOAD=none PATH="$tmp/path-jq-only" GH_TOKEN= GITHUB_REPOSITORY= > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "validate-only with upload=none succeeds without gh, GH_TOKEN, or GITHUB_REPOSITORY" test ! -e "$ws/dist/random.bin.pqsig"
+
+    new_workspace validate-only-dry-run-skips-upload-prereqs
+    run_validate_only INPUT_DRY_RUN=true PATH="$tmp/path-jq-only" GH_TOKEN= GITHUB_REPOSITORY= > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "validate-only with dry-run=true succeeds without gh, GH_TOKEN, or GITHUB_REPOSITORY" test ! -e "$ws/dist/random.bin.pqsig"
+
+    new_workspace validate-only-verify-proof-jq
+    : > "$ws/sample.ocp"
+    env -u ORD_BIN PATH="$tmp/path-jq-only" GITHUB_WORKSPACE="$ws" INPUT_FILES='sample.ocp' \
+        "$bash_bin" "$root/actions/verify-proof/run.sh" --validate-only > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "verify-proof validate-only succeeds when jq is on PATH" test -f "$ws/sample.ocp"
+
+    if env -u ORD_BIN PATH="$tmp/stand-in/bin" GITHUB_WORKSPACE="$ws" INPUT_FILES='sample.ocp' \
+        "$bash_bin" "$root/actions/verify-proof/run.sh" --validate-only > "$log" 2>&1; then
+        echo "FAILED: verify-proof validate-only missing jq fails" >&2
+        exit 1
+    fi
+    check "verify-proof validate-only rejects missing jq on PATH" grep -q "required tool 'jq' is not executable on PATH" "$log"
 }
 
 # 10. Failures.

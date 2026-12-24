@@ -51,7 +51,7 @@ If your repository has immutable releases turned on, assets can't be added after
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `files` | (required) | Glob patterns, one per line, relative to the workspace. `**` matches any depth. Each pattern must match at least one regular file, or the step fails and names the pattern. |
-| `key` | (required) | The signing key's text, normally `${{ secrets.PQVCS_SIGNING_KEY }}`. If it is empty (for example, the secret is missing), the step fails before building. |
+| `key` | (required) | The signing key's text, normally `${{ secrets.PQVCS_SIGNING_KEY }}`. If it is empty or malformed (for example, the secret is missing or not valid `pqvcs-secret-key-v1:` lowercase hex), the step fails before building. |
 | `hash` | `sha384` | The artifact digest's hash: `sha384` or `sha512`. |
 | `tag` | empty | The release tag. Empty means the release event's tag, or the pushed tag on a tag push. |
 | `upload` | `auto` | `auto`: attach on a release event or a tag push, otherwise keep the files. `release`: always attach (fails before signing if no tag is found). `none`: never attach. |
@@ -71,7 +71,7 @@ If your repository has immutable releases turned on, assets can't be added after
 
 ## What it does
 
-1. Validates all inputs (`key`, `hash`, `upload`, `overwrite`, `dry-run`, `cache`, any required release `tag`, and `files` glob patterns) before building, failing at once if any check fails.
+1. Validates all inputs and prerequisites (`key` format, `hash`, `upload`, `overwrite`, `dry-run`, `cache`, any required release `tag`, `output-dir` path conflicts, `files` glob patterns, `jq` on `PATH`, and—when uploading with `dry-run: false`—`gh` on `PATH`, `GITHUB_REPOSITORY`, and `GH_TOKEN`) before building, failing at once if any check fails.
 2. By default (`cache: "false"`), builds `pqvcs-sign` from `crates.io` and the lockfile without `actions/cache` for either Cargo sources or build outputs, so a poisoned or stale cache entry can't run with your key. The key is not in the build's environment, and a clean uncached build takes a few minutes of runner time on every run. If you explicitly opt in with `cache: "true"`, the action restores and saves the Cargo registry and `pqvcs-sign` target directory via SHA-pinned `actions/cache` before the signing step receives `INPUT_KEY`, keeping `INPUT_KEY` and `PQVCS_SIGNING_KEY` unset during cache restore, build, and cache save. Only enable `cache: "true"` if your workflow's threat model trusts GitHub Actions cache entries for the signing binary; keep the default `cache: "false"` for clean uncached release builds.
 3. Signs every file with these claims from the run: the repository URL, the commit, the tag, and the run URL. They are claims by the signer; GitHub doesn't vouch for them.
 4. Verifies every signature against the key's own Key_ID.

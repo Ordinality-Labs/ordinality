@@ -78,6 +78,7 @@ runs:
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
         INPUT_CACHE: ${{ inputs.cache }}
         RELEASE_TAG: ${{ github.event.release.tag_name }}
+        GH_TOKEN: ${{ inputs.token }}
       run: '"$GITHUB_ACTION_PATH/run.sh" --validate-only'
 
     - name: Resolve cache keys (opt-in)

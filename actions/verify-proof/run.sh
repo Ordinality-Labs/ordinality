@@ -113,6 +113,8 @@ while IFS= read -r pattern || [ -n "$pattern" ]; do
 done <<< "${INPUT_FILES-}"
 [ "${#files[@]}" -gt 0 ] || fail "the files input is empty"
 
+command -v jq >/dev/null 2>&1 || fail "required tool 'jq' is not executable on PATH: install jq before running this action"
+
 if [ "$validate_only" = true ]; then
     exit 0
 fi
