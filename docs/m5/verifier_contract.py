@@ -613,7 +613,7 @@ def validate_fixture_details(bundle: Mapping[str, Any]) -> None:
         fixture_reader.require_text(row["rule"], f"{path}.rule")
 
     fixture_reader.require_text(bundle["integration"]["mergeEngineId"], "fixture.integration.mergeEngineId")
-    fixture_reader.require_text(bundle["integration"]["mergeEngineVersion"], "fixture.integration.mergeEngineVersion")
+    fixture_reader.require_int(bundle["integration"]["mergeEngineVersion"], "fixture.integration.mergeEngineVersion")
 
     require_bool(bundle["durability"]["dataSync"], "fixture.durability.dataSync")
     require_bool(bundle["durability"]["directorySync"], "fixture.durability.directorySync")
@@ -1154,6 +1154,17 @@ def evaluate_fixture(fixture: Mapping[str, Any], evaluation_time: int | None = N
         decoded_capsule = None
         manifest = None
 
+    if (
+        integration["mergeEngineId"] != fixture_reader.MERGE_ENGINE_ID
+        or integration["mergeEngineVersion"] != fixture_reader.MERGE_ENGINE_VERSION
+    ):
+        return failure(
+            "ERR_PCC_MERGE_ENGINE_MISMATCH",
+            "integration.mergeEngineId",
+            evidence,
+            category="integration",
+            evaluation_time=evaluation_time,
+        )
     if integration["baseTreeHex"] != previous["treeHex"]:
         return failure(
             "ERR_PCC_INTEGRATION_MISMATCH",

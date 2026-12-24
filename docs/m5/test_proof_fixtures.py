@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import sys
 import unittest
 from pathlib import Path
@@ -79,6 +80,32 @@ class ProofFixtureCorpusTests(unittest.TestCase):
         decoded = reader.decode_capsule(bytes.fromhex(capsule["bytesHex"]))
         self.assertEqual([row["kind"] for row in decoded["sections"]], list(range(1, 13)))
         self.assertEqual(len(capsule["capsuleDigestHex"]), 96)
+
+    def test_merge_engine_constants_and_strict_validation(self) -> None:
+        positive = self.fixtures["positive-agent-change"]
+        integration = positive["bundle"]["integration"]
+        self.assertEqual(integration["mergeEngineId"], reader.MERGE_ENGINE_ID)
+        self.assertEqual(integration["mergeEngineVersion"], reader.MERGE_ENGINE_VERSION)
+        self.assertNotIsInstance(integration["mergeEngineVersion"], bool)
+
+        for bad_version in ("m4-deterministic/v1", True, False, -1, None):
+            mutated = copy.deepcopy(positive)
+            mutated["bundle"]["integration"]["mergeEngineVersion"] = bad_version
+            with self.subTest(bad_version=bad_version):
+                with self.assertRaisesRegex(reader.FixtureError, r"integration\.mergeEngineVersion"):
+                    reader.validate_shape(mutated, "test")
+
+        wrong_id = copy.deepcopy(positive)
+        wrong_id["bundle"]["integration"]["mergeEngineId"] = "pqvcs-merge"
+        reader.validate_shape(wrong_id, "test")
+        with self.assertRaisesRegex(reader.FixtureError, r"integration\.mergeEngineId"):
+            reader.validate_positive_bindings(wrong_id["bundle"])
+
+        wrong_version = copy.deepcopy(positive)
+        wrong_version["bundle"]["integration"]["mergeEngineVersion"] = 2
+        reader.validate_shape(wrong_version, "test")
+        with self.assertRaisesRegex(reader.FixtureError, r"integration\.mergeEngineVersion"):
+            reader.validate_positive_bindings(wrong_version["bundle"])
 
 
 if __name__ == "__main__":
