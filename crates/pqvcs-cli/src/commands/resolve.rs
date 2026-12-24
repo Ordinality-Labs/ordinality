@@ -912,9 +912,8 @@ fn apply_tool_workflow(
         ));
     }
 
-    // Resolve and validate tool selection and $ORD_MERGETOOL / merge.tool_cmd
-    // before opening for writing or snapshotting the repository so mistyped or
-    // missing tools fail fast with zero history mutations.
+    // Resolve and validate tool selection and $ORD_MERGETOOL / merge.tool_cmd before
+    // opening for writing or snapshotting so mistyped/missing tools fail fast cleanly.
     let (tool, configured_cmd) = resolve_configured_tool(ctx, explicit_tool)?;
     mergetool::validate_tool(&tool, configured_cmd.as_deref())?;
 
