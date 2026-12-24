@@ -114,6 +114,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/installed_tool.py": ("test_repair_worker",),
     "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
     "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
+    "scripts/automation/githooks_binary_replay_test.py": ("test_githooks",),
     "scripts/automation/githooks_test_support.py": ("test_githooks",),
 }
 
