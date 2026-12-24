@@ -23,7 +23,7 @@ use pqvcs_kernel::KernelError;
 
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use crate::wc::state::mtime_ns;
 use crate::wc::state::{reason, Entry, PathState, WcRecord, WcState};
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
