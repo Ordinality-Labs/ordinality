@@ -1,5 +1,7 @@
 //! Thin `pub use` facade over all CLI command-domain crates.
 
+pub(crate) mod completions;
+
 pub use pqvcs_cli_agent::commands::{agent, undo_run};
 pub use pqvcs_cli_engine::commands::{
     finish, finish_sync_with_context, finish_with_context, has_colocated_git, open_index_read_only,

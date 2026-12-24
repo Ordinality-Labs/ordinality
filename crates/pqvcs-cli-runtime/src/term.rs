@@ -62,6 +62,43 @@ pub enum TimeFormat {
     Utc,
 }
 
+/// Resolved diagnostic verbosity level from global `-q`/`--quiet` and
+/// `-v`/`--verbose` flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Verbosity {
+    /// Suppress non-error advisory output and warnings.
+    Quiet,
+    /// Standard output and warnings.
+    #[default]
+    Normal,
+    /// Emit additional diagnostic context on standard error.
+    Verbose,
+}
+
+impl Verbosity {
+    /// Resolves a verbosity level from the mutually exclusive `--quiet` and
+    /// `--verbose` CLI flags.
+    pub const fn from_flags(quiet: bool, verbose: bool) -> Self {
+        if quiet {
+            Self::Quiet
+        } else if verbose {
+            Self::Verbose
+        } else {
+            Self::Normal
+        }
+    }
+
+    /// Whether non-error advisory output and warnings should be suppressed.
+    pub const fn is_quiet(self) -> bool {
+        matches!(self, Self::Quiet)
+    }
+
+    /// Whether additional diagnostic context should be emitted on standard error.
+    pub const fn is_verbose(self) -> bool {
+        matches!(self, Self::Verbose)
+    }
+}
+
 /// Resolved terminal presentation settings carried through [`crate::RunContext`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Presentation {
@@ -71,8 +108,8 @@ pub struct Presentation {
     pub pager: bool,
     /// How timestamps are formatted in human-readable output.
     pub time: TimeFormat,
-    /// Whether human-readable success output is suppressed (`-q`/`--quiet`).
-    pub quiet: bool,
+    /// Diagnostic verbosity level (`quiet`, `normal`, or `verbose`).
+    pub verbosity: Verbosity,
 }
 
 impl Presentation {
@@ -82,7 +119,7 @@ impl Presentation {
             color: false,
             pager: false,
             time: TimeFormat::Utc,
-            quiet: false,
+            verbosity: Verbosity::Normal,
         }
     }
 
@@ -94,12 +131,14 @@ impl Presentation {
         no_pager: bool,
         time: Option<TimeChoice>,
         is_json: bool,
+        verbosity: Verbosity,
     ) -> Self {
         Self::resolve_with_tty_probe_and_vt(
             color,
             no_pager,
             time,
             is_json,
+            verbosity,
             || io::stdout().is_terminal(),
             crate::console::enable_stdout_vt,
         )
@@ -111,11 +150,18 @@ impl Presentation {
         no_pager: bool,
         time: Option<TimeChoice>,
         is_json: bool,
+        verbosity: Verbosity,
         stdout_is_tty: bool,
     ) -> Self {
-        Self::resolve_with_tty_and_vt(color, no_pager, time, is_json, stdout_is_tty, || {
-            VtEnableResult::Enabled
-        })
+        Self::resolve_with_tty_and_vt(
+            color,
+            no_pager,
+            time,
+            is_json,
+            verbosity,
+            stdout_is_tty,
+            || VtEnableResult::Enabled,
+        )
     }
 
     /// Resolves presentation settings with explicit `stdout_is_tty` and VT
@@ -125,6 +171,7 @@ impl Presentation {
         no_pager: bool,
         time: Option<TimeChoice>,
         is_json: bool,
+        verbosity: Verbosity,
         stdout_is_tty: bool,
         enable_vt: impl FnOnce() -> VtEnableResult,
     ) -> Self {
@@ -133,6 +180,7 @@ impl Presentation {
             no_pager,
             time,
             is_json,
+            verbosity,
             || stdout_is_tty,
             enable_vt,
         )
@@ -147,11 +195,15 @@ impl Presentation {
         no_pager: bool,
         time: Option<TimeChoice>,
         is_json: bool,
+        verbosity: Verbosity,
         probe_tty: impl FnOnce() -> bool,
         enable_vt: impl FnOnce() -> VtEnableResult,
     ) -> Self {
         if is_json {
-            return Self::plain();
+            return Self {
+                verbosity,
+                ..Self::plain()
+            };
         }
         let mut probe = Some(probe_tty);
         let mut cached_tty: Option<bool> = None;
@@ -165,7 +217,7 @@ impl Presentation {
         };
 
         let color_enabled = resolve_color_with_vt(color, &mut stdout_is_tty, enable_vt);
-        let pager_enabled = !no_pager && stdout_is_tty();
+        let pager_enabled = !no_pager && !verbosity.is_quiet() && stdout_is_tty();
         let time_format = match time {
             Some(TimeChoice::Relative) => TimeFormat::Relative,
             Some(TimeChoice::Utc) => TimeFormat::Utc,
@@ -176,15 +228,17 @@ impl Presentation {
             color: color_enabled,
             pager: pager_enabled,
             time: time_format,
-            quiet: false,
+            verbosity,
         }
     }
 
     /// Sets whether human-readable success output is suppressed (`-q`/`--quiet`).
     pub const fn with_quiet(mut self, quiet: bool) -> Self {
-        self.quiet = quiet;
         if quiet {
+            self.verbosity = Verbosity::Quiet;
             self.pager = false;
+        } else if self.verbosity.is_quiet() {
+            self.verbosity = Verbosity::Normal;
         }
         self
     }
@@ -193,6 +247,31 @@ impl Presentation {
     pub const fn style(self) -> Style {
         Style {
             enabled: self.color,
+        }
+    }
+
+    /// Whether non-error advisory output and warnings should be suppressed.
+    pub const fn is_quiet(self) -> bool {
+        self.verbosity.is_quiet()
+    }
+
+    /// Whether diagnostic context should be emitted on standard error.
+    pub const fn is_verbose(self) -> bool {
+        self.verbosity.is_verbose()
+    }
+
+    /// Emits a warning to standard error unless [`Verbosity::Quiet`] is active.
+    pub fn warn(self, text: &str) {
+        if !self.is_quiet() {
+            crate::helpers::write_warning(text);
+        }
+    }
+
+    /// Emits a diagnostic line to standard error when [`Verbosity::Verbose`] is active.
+    pub fn verbose(self, text: &str) {
+        if self.is_verbose() {
+            let mut err = io::stderr().lock();
+            let _ = writeln!(err, "ord: verbose: {text}");
         }
     }
 }
@@ -583,10 +662,10 @@ pub fn print_direct(text: &str) -> Result<(), CliError> {
 }
 
 /// Writes human-readable `text` directly to standard output unless
-/// `presentation.quiet` is enabled. A closed pipe (`BrokenPipe`) ends the
+/// `presentation.is_quiet()` is enabled. A closed pipe (`BrokenPipe`) ends the
 /// output quietly.
 pub fn print_human(text: &str, presentation: Presentation) -> Result<(), CliError> {
-    if presentation.quiet {
+    if presentation.is_quiet() {
         return Ok(());
     }
     print_direct(text)
@@ -594,9 +673,9 @@ pub fn print_human(text: &str, presentation: Presentation) -> Result<(), CliErro
 
 /// Writes `text` through a pager when `presentation.pager` is true and a pager
 /// command can be resolved and spawned; otherwise falls back cleanly to direct
-/// standard output. Suppressed when `presentation.quiet` is true.
+/// standard output. Suppressed when `presentation.is_quiet()` is true.
 pub fn print_paged(text: &str, presentation: Presentation) -> Result<(), CliError> {
-    if presentation.quiet || text.is_empty() {
+    if presentation.is_quiet() || text.is_empty() {
         return Ok(());
     }
     if !presentation.pager {

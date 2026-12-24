@@ -12,6 +12,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::history::ChangeId;
 
 use crate::display::escape;
@@ -130,7 +131,7 @@ pub(crate) fn write_draft_message(repo_dir: &Path, message: &str) -> Result<Path
         ));
         match write_private_file(&tmp, message.as_bytes()) {
             Ok(()) => {
-                if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&tmp, &dest) {
+                if let Err(source) = rename_with_retry(&tmp, &dest) {
                     let _ = fs::remove_file(&tmp);
                     return Err(CliError::Io { path: dest, source });
                 }

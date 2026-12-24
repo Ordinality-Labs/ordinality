@@ -580,6 +580,7 @@ mod f2_transactional_lifecycle {
         committed_state_lens: Vec<usize>,
         committed_journal_lens: Vec<usize>,
         load_journal_calls: usize,
+        load_journal_from_calls: Vec<(u64, usize)>,
         time_load_calls: usize,
     }
 
@@ -636,6 +637,10 @@ mod f2_transactional_lifecycle {
 
         fn load_journal_calls(&self) -> usize {
             self.inner.lock().unwrap().load_journal_calls
+        }
+
+        fn load_journal_from_calls(&self) -> Vec<(u64, usize)> {
+            self.inner.lock().unwrap().load_journal_from_calls.clone()
         }
 
         fn time_load_calls(&self) -> usize {
@@ -910,21 +915,40 @@ mod f2_transactional_lifecycle {
             &mut self,
             subject: &[u8],
         ) -> Result<Option<JournalSnapshot>, StorageFailure> {
-            let entries = {
+            self.load_journal_from(subject, 0)
+        }
+
+        fn load_journal_from(
+            &mut self,
+            subject: &[u8],
+            min_sequence: u64,
+        ) -> Result<Option<JournalSnapshot>, StorageFailure> {
+            let (head, entries) = {
                 let mut guard = self.inner.lock().unwrap();
                 guard.load_journal_calls += 1;
-                guard
+                let entries: Vec<_> = guard
                     .journal
-                    .iter()
+                    .range(min_sequence..)
                     .map(|(sequence, payload)| pqvcs_hosted_store::JournalEntry {
                         sequence: *sequence,
                         payload: payload.clone(),
                     })
-                    .collect()
+                    .collect();
+                guard
+                    .load_journal_from_calls
+                    .push((min_sequence, entries.len()));
+                let head = if subject == pqvcs_hosted_service::ARCHIVE_TIME_SUBJECT {
+                    guard.time_state.clone()
+                } else {
+                    guard.state.clone()
+                };
+                (head, entries)
             };
-            Ok(self
-                .load(subject)?
-                .map(|head| JournalSnapshot { head, entries }))
+            match head {
+                None if entries.is_empty() => Ok(None),
+                None => Err(StorageFailure::Corrupted),
+                Some(head) => Ok(Some(JournalSnapshot { head, entries })),
+            }
         }
 
         fn append_journal(
@@ -2792,6 +2816,77 @@ mod f2_transactional_lifecycle {
             pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count() - decodes_before,
             1,
             "cold-start hydration after compaction should decode exactly 1 checkpoint"
+        );
+    }
+
+    #[test]
+    fn lifecycle_journal_hydration_bounds_fetch_to_latest_checkpoint_sequence() {
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut worker =
+            open_tx_worker(store.clone(), coverage.clone(), EXIT_NOW).with_compaction_interval(10);
+
+        let mut proof_ids = Vec::new();
+        let mut fixtures = Vec::new();
+        for idx in 0..35_u8 {
+            let fixture = exit_fixture(
+                100 + idx,
+                EXIT_CANCEL_EXPORT_LONG,
+                default_exit_client_grants(),
+            );
+            let proof_input = padded_input(&fixture.scope, 128, &format!("bnd-{idx}"));
+            let exp = expected(&proof_input);
+            set_ctx(
+                &mut worker,
+                "bnd-client",
+                &fixture.scope,
+                format!("bnd-arch-{idx}").as_bytes(),
+            );
+            let HostOutcome::Accepted(receipt) = worker
+                .retain_proof_set_checked(
+                    fixture.client,
+                    &request(&format!("bnd-arch-{idx}")),
+                    &proof_input,
+                    interval(EXIT_NOW + u64::from(idx), EXIT_NOW + u64::from(idx)),
+                    &fixture.scopes,
+                    &exp,
+                )
+                .unwrap()
+            else {
+                panic!("expected bnd-arch-{idx} Accepted");
+            };
+            proof_ids.push(receipt.proof_id);
+            fixtures.push(fixture);
+        }
+
+        // Checkpoints at 10, 20, 30 plus 5 trailing deltas (31..=35); all 35 rows retained.
+        assert_eq!(store.journal_entries().len(), 35);
+        let calls_before = store.load_journal_from_calls().len();
+        let mut restarted = open_tx_worker(store.clone(), coverage, EXIT_NOW + 40);
+        for (i, tag) in [(0usize, "bnd-exp-0"), (34usize, "bnd-exp-34")] {
+            set_ctx(
+                &mut restarted,
+                "bnd-client",
+                &fixtures[i].scope,
+                tag.as_bytes(),
+            );
+            let _ = artifact_from(
+                restarted
+                    .create_export_checked(
+                        fixtures[i].client,
+                        &request(tag),
+                        &fixtures[i].scope,
+                        &[proof_ids[i]],
+                        interval(EXIT_NOW + 40 + i as u64, EXIT_NOW + 40 + i as u64),
+                        &fixtures[i].scopes,
+                    )
+                    .unwrap(),
+            );
+        }
+        assert_eq!(
+            &store.load_journal_from_calls()[calls_before..],
+            &[(30, 6)],
+            "restarting after 35 mutations (interval 10) must request min_sequence=30 and fetch 6 rows"
         );
     }
 

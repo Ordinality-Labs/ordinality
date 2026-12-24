@@ -126,6 +126,7 @@ pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-wire.workspace = true
 pqvcs-wire-proofs.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 hex.workspace = true
 thiserror.workspace = true
 
