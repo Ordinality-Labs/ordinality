@@ -2126,8 +2126,7 @@ fn finish_interrupted_refs(
         // Legacy markers carry no observed refs. Keep them readable and use
         // the previous Sync_Point exactly as recovery did before the keys existed.
         let previous_refs = previous.map(sync_ref_map).unwrap_or_default();
-        let mut names = BTreeSet::new();
-        names.extend(previous_refs.keys().cloned());
+        let mut names: BTreeSet<_> = previous_refs.keys().cloned().collect();
         names.extend(planned_refs.keys().cloned());
         let no_previous = previous.is_none();
         for name in names {
@@ -2151,10 +2150,9 @@ fn finish_interrupted_refs(
                         continue;
                     }
                 }
-                let old = current.raw_ref_oid(&name).cloned();
                 updates.push(RefUpdate {
+                    old: current.raw_ref_oid(&name).cloned(),
                     name,
-                    old,
                     new: target,
                 });
             }
