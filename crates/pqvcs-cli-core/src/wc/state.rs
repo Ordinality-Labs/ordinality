@@ -363,10 +363,10 @@ impl WcState {
         let bytes = match fs::read(file) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_err(file, e)),
+            Err(e) => return Err(CliError::io(file, e)),
         };
         let mut state = Self::decode(&bytes).map_err(|e| {
-            io_err(
+            CliError::io(
                 file,
                 io::Error::new(io::ErrorKind::InvalidData, format!("corrupt wc-state: {e}")),
             )
@@ -382,8 +382,8 @@ impl WcState {
                     Ok(Some((len, frames))) => (true, len, frames),
                     Ok(None) => (false, 0, 0),
                     Err(e) => {
-                        return Err(io_err(
-                            &jpath,
+                        return Err(CliError::io(
+                            jpath.as_path(),
                             io::Error::new(
                                 io::ErrorKind::InvalidData,
                                 format!("corrupt wc-state journal: {e}"),
@@ -393,7 +393,7 @@ impl WcState {
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => (false, 0, 0),
-            Err(e) => return Err(io_err(&jpath, e)),
+            Err(e) => return Err(CliError::io(jpath, e)),
         };
 
         state.journal_meta = Some(JournalMeta {
@@ -428,7 +428,7 @@ impl WcState {
         let target = dir.join(FILE_NAME);
         let (temp, mut file) =
             temp_name::create_prefixed_temp_file(dir, temp_name::WC_STATE_TEMP_PREFIX)
-                .map_err(|(path, source)| io_err(&path, source))?;
+                .map_err(|(path, source)| CliError::io(path, source))?;
         let written = file.write_all(&bytes).and_then(|()| file.sync_all());
         drop(file);
         let renamed =
@@ -436,13 +436,13 @@ impl WcState {
         if let Err(e) = renamed {
             // Best effort: the temporary file is ours and useless now.
             let _ = fs::remove_file(&temp);
-            return Err(io_err(&target, e));
+            return Err(CliError::io(target, e));
         }
         let jpath = dir.join(JOURNAL_FILE_NAME);
         match fs::remove_file(&jpath) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err(&jpath, e)),
+            Err(e) => return Err(CliError::io(jpath, e)),
         }
         flush_dir(dir)?;
         Ok(JournalMeta {
@@ -487,7 +487,7 @@ impl WcState {
                 Ok(mut file) => {
                     file.write_all(&frame)
                         .and_then(|()| file.sync_data())
-                        .map_err(|e| io_err(&jpath, e))?;
+                        .map_err(|e| CliError::io(jpath.as_path(), e))?;
                     self.journal_meta = Some(JournalMeta {
                         journal_exists: true,
                         journal_len: meta.journal_len.saturating_add(frame.len() as u64),
@@ -501,7 +501,7 @@ impl WcState {
                     self.journal_meta = Some(self.save_base_to(dir)?);
                     return Ok(());
                 }
-                Err(e) => return Err(io_err(&jpath, e)),
+                Err(e) => return Err(CliError::io(jpath, e)),
             }
         }
         // Creating a new journal file: write header + first frame to a staging
@@ -509,7 +509,7 @@ impl WcState {
         let header = encode_header(meta.base_len, meta.base_written_ms, meta.base_crc32c);
         let (temp, mut file) =
             temp_name::create_prefixed_temp_file(dir, temp_name::WC_STATE_JOURNAL_TEMP_PREFIX)
-                .map_err(|(path, source)| io_err(&path, source))?;
+                .map_err(|(path, source)| CliError::io(path, source))?;
         let written = file
             .write_all(&header)
             .and_then(|()| file.write_all(&frame))
@@ -519,7 +519,7 @@ impl WcState {
             written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &jpath));
         if let Err(e) = renamed {
             let _ = fs::remove_file(&temp);
-            return Err(io_err(&jpath, e));
+            return Err(CliError::io(jpath, e));
         }
         flush_dir(dir)?;
         self.journal_meta = Some(JournalMeta {
@@ -769,13 +769,6 @@ fn decode_state(
         },
         _ => return Err(bad()),
     })
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(any(test, debug_assertions))]
