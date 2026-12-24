@@ -1,6 +1,5 @@
 //! Shared mock and fixture helpers for `pqvcs-server-sim` integration tests.
 
-use crate::{SimFs, SimStorageCounts, SimStorageFs, SimStorageOperation};
 use aws_lc_rs::digest;
 use pqvcs_server_admission::group_install::{JournalRootVerifier, Rfc9162FrontierVerifier};
 use pqvcs_server_error::error::StorageFailure;
@@ -15,6 +14,7 @@ use pqvcs_server_ops::unpublished_work::WorkCharge;
 use pqvcs_server_proofs::floor_custody::FloorStorageFs;
 use pqvcs_server_proofs::object_role_closure::MarkerSignatureVerifier;
 use pqvcs_server_proofs::proof_preimage::NativeHasher;
+use pqvcs_server_sim::{SimFs, SimStorageCounts, SimStorageFs, SimStorageOperation};
 use std::cell::RefCell;
 use std::rc::Rc;
 

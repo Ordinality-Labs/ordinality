@@ -1,6 +1,5 @@
 //! Shared publication-pair, checkpoint, and witness-quorum fixtures for `pqvcs-server-sim` tests.
 
-use crate::SimFs;
 use aws_lc_rs::digest;
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
@@ -18,6 +17,7 @@ use pqvcs_server_proofs::strict_heads::StrictWitnessSignatureVerifier;
 use pqvcs_server_proofs::witness_quorum::{
     WitnessQuorumInput, WitnessQuorumPaths, WitnessQuorumPins, WitnessQuorumVerifiers,
 };
+use pqvcs_server_sim::SimFs;
 use pqvcs_wire::signer_roster::{Operator, Roster};
 
 use super::b;
