@@ -4911,10 +4911,8 @@ elif "files" in payload:
         self.assertEqual(
             list(steps_by_name.keys()),
             [
-                "Resolve pinned Rust toolchain cache path",
-                "Restore pinned Rust toolchain cache",
-                "Install pinned Rust toolchain",
-                "Save pinned Rust toolchain cache",
+                "Resolve pinned Rust toolchain cache path", "Restore pinned Rust toolchain cache",
+                "Install pinned Rust toolchain", "Save pinned Rust toolchain cache",
             ],
         )
 
