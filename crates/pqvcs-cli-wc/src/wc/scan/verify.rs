@@ -43,7 +43,7 @@ pub fn verify_wc_matches_state(
 
     let mut verifier = Verifier {
         state,
-        rules: IgnoreRules::new(),
+        rules: IgnoreRules::with_ignore_case(git_rules.ignore_case),
         visited: vec![false; state.records.len()],
         visited_count: 0,
     };
