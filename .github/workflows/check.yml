@@ -163,14 +163,17 @@ jobs:
         shell: bash
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+          PLAYWRIGHT_VENV: ${{ runner.temp }}/playwright-venv
         run: |
           set -euo pipefail
-          python3 -m pip install --disable-pip-version-check --no-input "playwright==${PLAYWRIGHT_VERSION}"
+          python3 -m venv "${PLAYWRIGHT_VENV}"
+          "${PLAYWRIGHT_VENV}/bin/python3" -m pip install --disable-pip-version-check --no-input "playwright==${PLAYWRIGHT_VERSION}"
           if [[ "${{ steps.playwright_cache.outputs.cache-hit }}" != "true" ]]; then
-            python3 -m playwright install --with-deps chromium
+            "${PLAYWRIGHT_VENV}/bin/python3" -m playwright install --with-deps chromium
           else
-            python3 -m playwright install-deps chromium
+            "${PLAYWRIGHT_VENV}/bin/python3" -m playwright install-deps chromium
           fi
+          printf '%s\n' "${PLAYWRIGHT_VENV}/bin" >> "$GITHUB_PATH"
       - name: Run 1280x800 Playwright prototype suites
         shell: bash
         env:
