@@ -23,7 +23,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::read_bounded;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::{ensure_signer_file, read_signer};
 use crate::repo::{LockMode, Repo};
 use crate::trust::{
@@ -211,23 +211,23 @@ fn list(args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     if args.json {
-        let keys_json = items
-            .iter()
-            .map(|(id, item)| {
-                Json::Object(vec![
-                    ("key_id", Json::text(hex::encode(id.as_bytes()))),
-                    ("label", Json::opt_text(item.label.as_deref())),
-                    ("trusted", Json::Bool(item.trusted)),
-                    ("scope", Json::text(item.scope.as_str())),
-                    ("active_device", Json::Bool(item.active_device)),
-                    ("in_repository", Json::Bool(item.in_repository)),
-                ])
-            })
-            .collect();
-        let body = json::success(
-            "key list",
-            Json::Object(vec![("keys", Json::Array(keys_json))]),
-        );
+        let capacity = 128usize.saturating_add(items.len().saturating_mul(256));
+        let body = json::success_stream("key list", capacity, |w| {
+            w.object(|data| {
+                data.field_array("keys", |arr| {
+                    for (id, item) in &items {
+                        arr.object(|entry| {
+                            entry.field_str("key_id", &hex::encode(id.as_bytes()));
+                            entry.field_opt_str("label", item.label.as_deref());
+                            entry.field_bool("trusted", item.trusted);
+                            entry.field_str("scope", item.scope.as_str());
+                            entry.field_bool("active_device", item.active_device);
+                            entry.field_bool("in_repository", item.in_repository);
+                        });
+                    }
+                });
+            });
+        });
         return print(&body);
     }
 

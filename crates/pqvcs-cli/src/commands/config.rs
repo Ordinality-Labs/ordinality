@@ -17,7 +17,7 @@ use pqvcs_kernel::crypto::keys::Profile;
 
 use crate::commands::{editor, mergetool, RunContext};
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json::{self, JsonObject};
 use crate::prefs::{
     global_preferences_path, local_preferences_path, read_preferences_if_exists,
     tokenize_alias_value, validate_agent_pref_value, write_preferences, LayeredPreferences,
@@ -263,20 +263,22 @@ impl ConfigKey {
         }
     }
 
-    fn json_value(self, config: &Config) -> Json {
+    fn write_json_field(self, obj: &mut JsonObject<'_>, field: &str, config: &Config) {
         match self {
-            Self::Format => Json::Number(config.format),
-            Self::Repository => Json::text(hex::encode(config.repository)),
-            Self::Hash => Json::text(config.hash.name()),
-            Self::Profile => Json::text(profile_name(config.profile)),
-            Self::CaseInsensitive => Json::Bool(config.case_insensitive),
-            Self::Normalization => Json::text(config.normalization.as_str()),
-            Self::MaxNewFileSize => Json::Number(config.max_new_file_size),
-            Self::GitProvenanceTrailers => Json::Bool(config.git_provenance_trailers),
-            Self::Mergetool => Json::opt_text(config.mergetool.as_deref()),
-            Self::PreSaveHook => Json::opt_text(config.pre_save_hook.as_deref()),
-            Self::AllowTrackedPreSaveHook => Json::Bool(config.allow_tracked_pre_save_hook),
-            Self::GitPreCommitHook => Json::Bool(config.git_pre_commit_hook),
+            Self::Format => obj.field_u64(field, config.format),
+            Self::Repository => obj.field_str(field, &hex::encode(config.repository)),
+            Self::Hash => obj.field_str(field, config.hash.name()),
+            Self::Profile => obj.field_str(field, profile_name(config.profile)),
+            Self::CaseInsensitive => obj.field_bool(field, config.case_insensitive),
+            Self::Normalization => obj.field_str(field, config.normalization.as_str()),
+            Self::MaxNewFileSize => obj.field_u64(field, config.max_new_file_size),
+            Self::GitProvenanceTrailers => obj.field_bool(field, config.git_provenance_trailers),
+            Self::Mergetool => obj.field_opt_str(field, config.mergetool.as_deref()),
+            Self::PreSaveHook => obj.field_opt_str(field, config.pre_save_hook.as_deref()),
+            Self::AllowTrackedPreSaveHook => {
+                obj.field_bool(field, config.allow_tracked_pre_save_hook);
+            }
+            Self::GitPreCommitHook => obj.field_bool(field, config.git_pre_commit_hook),
         }
     }
 }
@@ -299,13 +301,24 @@ pub fn config(command: &ConfigCommand, ctx: &RunContext) -> Result<(), CliError>
     }
 }
 
-fn entry_json(key: String, value: Json, mutable: bool, scope: PrefScope) -> Json {
-    Json::Object(vec![
-        ("key", Json::text(key)),
-        ("value", value),
-        ("mutable", Json::Bool(mutable)),
-        ("scope", Json::text(scope.as_str())),
-    ])
+fn write_storage_config_fields(obj: &mut JsonObject<'_>, cfg: &Config) {
+    for key in ALL_STORAGE_KEYS {
+        key.write_json_field(obj, key.as_str(), cfg);
+    }
+}
+
+fn write_storage_entry_object(obj: &mut JsonObject<'_>, key: ConfigKey, cfg: &Config) {
+    obj.field_str("key", key.as_str());
+    key.write_json_field(obj, "value", cfg);
+    obj.field_bool("mutable", key.is_mutable());
+    obj.field_str("scope", PrefScope::Repo.as_str());
+}
+
+fn write_pref_entry_object(obj: &mut JsonObject<'_>, key: &str, value: &str, scope: PrefScope) {
+    obj.field_str("key", key);
+    obj.field_str("value", value);
+    obj.field_bool("mutable", true);
+    obj.field_str("scope", scope.as_str());
 }
 
 fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -315,17 +328,25 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             let global_path = global_preferences_path()?;
             let prefs = read_preferences_if_exists(&global_path)?;
             if args.json {
-                let entries: Vec<Json> = prefs
-                    .iter()
-                    .map(|(k, v)| {
-                        entry_json(k.as_key_string(), Json::text(v), true, PrefScope::Global)
-                    })
-                    .collect();
-                let data = Json::Object(vec![
-                    ("entries", Json::Array(entries)),
-                    ("scope", Json::text(PrefScope::Global.as_str())),
-                ]);
-                super::log::print(&json::success("config list", data))
+                let capacity = 256usize.saturating_add(prefs.iter().count().saturating_mul(96));
+                let body = json::success_stream("config list", capacity, |w| {
+                    w.object(|data| {
+                        data.field_array("entries", |arr| {
+                            for (k, v) in prefs.iter() {
+                                arr.object(|entry| {
+                                    write_pref_entry_object(
+                                        entry,
+                                        &k.as_key_string(),
+                                        v,
+                                        PrefScope::Global,
+                                    );
+                                });
+                            }
+                        });
+                        data.field_str("scope", PrefScope::Global.as_str());
+                    });
+                });
+                super::log::print(&body)
             } else {
                 super::log::print(&prefs.render())
             }
@@ -335,55 +356,30 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             let cfg = repo.config();
             let local_prefs = read_preferences_if_exists(&local_preferences_path(repo.dir()))?;
             if args.json {
-                let mut entries = Vec::new();
-                for key in ALL_STORAGE_KEYS {
-                    entries.push(entry_json(
-                        key.as_str().to_owned(),
-                        key.json_value(cfg),
-                        key.is_mutable(),
-                        PrefScope::Repo,
-                    ));
-                }
-                for (key, value) in local_prefs.iter() {
-                    entries.push(entry_json(
-                        key.as_key_string(),
-                        Json::text(value),
-                        true,
-                        PrefScope::Local,
-                    ));
-                }
-                let data = Json::Object(vec![
-                    ("format", ConfigKey::Format.json_value(cfg)),
-                    ("repository", ConfigKey::Repository.json_value(cfg)),
-                    ("hash", ConfigKey::Hash.json_value(cfg)),
-                    ("profile", ConfigKey::Profile.json_value(cfg)),
-                    (
-                        "case_insensitive",
-                        ConfigKey::CaseInsensitive.json_value(cfg),
-                    ),
-                    ("normalization", ConfigKey::Normalization.json_value(cfg)),
-                    (
-                        "max_new_file_size",
-                        ConfigKey::MaxNewFileSize.json_value(cfg),
-                    ),
-                    (
-                        "git_provenance_trailers",
-                        ConfigKey::GitProvenanceTrailers.json_value(cfg),
-                    ),
-                    ("mergetool", ConfigKey::Mergetool.json_value(cfg)),
-                    ("pre_save_hook", ConfigKey::PreSaveHook.json_value(cfg)),
-                    (
-                        "allow_tracked_pre_save_hook",
-                        ConfigKey::AllowTrackedPreSaveHook.json_value(cfg),
-                    ),
-                    (
-                        "git_pre_commit_hook",
-                        ConfigKey::GitPreCommitHook.json_value(cfg),
-                    ),
-                    ("entries", Json::Array(entries)),
-                    ("scope", Json::text(PrefScope::Local.as_str())),
-                ]);
-                super::log::print(&json::success("config list", data))
+                let capacity =
+                    1536usize.saturating_add(local_prefs.iter().count().saturating_mul(96));
+                let body = json::success_stream("config list", capacity, |w| {
+                    w.object(|data| {
+                        write_storage_config_fields(data, cfg);
+                        data.field_array("entries", |arr| {
+                            for key in ALL_STORAGE_KEYS {
+                                arr.object(|entry| write_storage_entry_object(entry, key, cfg));
+                            }
+                            for (key, value) in local_prefs.iter() {
+                                arr.object(|entry| {
+                                    write_pref_entry_object(
+                                        entry,
+                                        &key.as_key_string(),
+                                        value,
+                                        PrefScope::Local,
+                                    );
+                                });
+                            }
+                        });
+                        data.field_str("scope", PrefScope::Local.as_str());
+                    });
+                });
+                super::log::print(&body)
             } else {
                 let mut out = cfg.render();
                 out.push_str(&local_prefs.render());
@@ -396,55 +392,24 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             let layered = LayeredPreferences::load(Some(repo.dir()))?;
             let pref_entries = layered.effective_entries();
             if args.json {
-                let mut entries = Vec::new();
-                for key in ALL_STORAGE_KEYS {
-                    entries.push(entry_json(
-                        key.as_str().to_owned(),
-                        key.json_value(cfg),
-                        key.is_mutable(),
-                        PrefScope::Repo,
-                    ));
-                }
-                for (key, value, src_scope) in &pref_entries {
-                    entries.push(entry_json(
-                        key.clone(),
-                        Json::text(value.clone()),
-                        true,
-                        *src_scope,
-                    ));
-                }
-                let data = Json::Object(vec![
-                    ("format", ConfigKey::Format.json_value(cfg)),
-                    ("repository", ConfigKey::Repository.json_value(cfg)),
-                    ("hash", ConfigKey::Hash.json_value(cfg)),
-                    ("profile", ConfigKey::Profile.json_value(cfg)),
-                    (
-                        "case_insensitive",
-                        ConfigKey::CaseInsensitive.json_value(cfg),
-                    ),
-                    ("normalization", ConfigKey::Normalization.json_value(cfg)),
-                    (
-                        "max_new_file_size",
-                        ConfigKey::MaxNewFileSize.json_value(cfg),
-                    ),
-                    (
-                        "git_provenance_trailers",
-                        ConfigKey::GitProvenanceTrailers.json_value(cfg),
-                    ),
-                    ("mergetool", ConfigKey::Mergetool.json_value(cfg)),
-                    ("pre_save_hook", ConfigKey::PreSaveHook.json_value(cfg)),
-                    (
-                        "allow_tracked_pre_save_hook",
-                        ConfigKey::AllowTrackedPreSaveHook.json_value(cfg),
-                    ),
-                    (
-                        "git_pre_commit_hook",
-                        ConfigKey::GitPreCommitHook.json_value(cfg),
-                    ),
-                    ("entries", Json::Array(entries)),
-                    ("scope", Json::text("merged")),
-                ]);
-                super::log::print(&json::success("config list", data))
+                let capacity = 1536usize.saturating_add(pref_entries.len().saturating_mul(96));
+                let body = json::success_stream("config list", capacity, |w| {
+                    w.object(|data| {
+                        write_storage_config_fields(data, cfg);
+                        data.field_array("entries", |arr| {
+                            for key in ALL_STORAGE_KEYS {
+                                arr.object(|entry| write_storage_entry_object(entry, key, cfg));
+                            }
+                            for (key, value, src_scope) in &pref_entries {
+                                arr.object(|entry| {
+                                    write_pref_entry_object(entry, key, value, *src_scope);
+                                });
+                            }
+                        });
+                        data.field_str("scope", "merged");
+                    });
+                });
+                super::log::print(&body)
             } else {
                 let mut out = cfg.render();
                 for (key, value, _) in pref_entries {
@@ -471,21 +436,17 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
         let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
         let cfg = repo.config();
         if args.json {
-            let data = if scope == ConfigScope::Local {
-                Json::Object(vec![
-                    ("key", Json::text(key.as_str())),
-                    ("value", key.json_value(cfg)),
-                    ("mutable", Json::Bool(key.is_mutable())),
-                    ("scope", Json::text(PrefScope::Repo.as_str())),
-                ])
-            } else {
-                Json::Object(vec![
-                    ("key", Json::text(key.as_str())),
-                    ("value", key.json_value(cfg)),
-                    ("mutable", Json::Bool(key.is_mutable())),
-                ])
-            };
-            return super::log::print(&json::success("config get", data));
+            let body = json::success_stream("config get", 256, |w| {
+                w.object(|data| {
+                    data.field_str("key", key.as_str());
+                    key.write_json_field(data, "value", cfg);
+                    data.field_bool("mutable", key.is_mutable());
+                    if scope == ConfigScope::Local {
+                        data.field_str("scope", PrefScope::Repo.as_str());
+                    }
+                });
+            });
+            return super::log::print(&body);
         }
         let line = format!("{}\n", key.format_value(cfg));
         return super::log::print(&line);
@@ -521,13 +482,16 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if args.json {
-        let data = Json::Object(vec![
-            ("key", Json::text(pref_key.as_key_string())),
-            ("value", Json::text(value)),
-            ("mutable", Json::Bool(true)),
-            ("scope", Json::text(active_scope.as_str())),
-        ]);
-        super::log::print(&json::success("config get", data))
+        let key_str = pref_key.as_key_string();
+        let capacity = 256usize
+            .saturating_add(key_str.len())
+            .saturating_add(value.len());
+        let body = json::success_stream("config get", capacity, |w| {
+            w.object(|data| {
+                write_pref_entry_object(data, &key_str, &value, active_scope);
+            });
+        });
+        super::log::print(&body)
     } else {
         let line = format!("{value}\n");
         super::log::print(&line)
@@ -644,13 +608,16 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         repo.write_config(updated)?;
 
         if args.json {
-            let data = Json::Object(vec![
-                ("key", Json::text(key.as_str())),
-                ("value", key.json_value(repo.config())),
-                ("mutable", Json::Bool(true)),
-                ("scope", Json::text(PrefScope::Repo.as_str())),
-            ]);
-            return super::log::print(&json::success("config set", data));
+            let cfg = repo.config();
+            let body = json::success_stream("config set", 256, |w| {
+                w.object(|data| {
+                    data.field_str("key", key.as_str());
+                    key.write_json_field(data, "value", cfg);
+                    data.field_bool("mutable", true);
+                    data.field_str("scope", PrefScope::Repo.as_str());
+                });
+            });
+            return super::log::print(&body);
         }
         let line = format!("{} = {}\n", key.as_str(), key.format_value(repo.config()));
         return super::log::print(&line);
@@ -683,13 +650,16 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if args.json {
-        let data = Json::Object(vec![
-            ("key", Json::text(pref_key.as_key_string())),
-            ("value", Json::text(saved_value)),
-            ("mutable", Json::Bool(true)),
-            ("scope", Json::text(target_scope.as_str())),
-        ]);
-        super::log::print(&json::success("config set", data))
+        let key_str = pref_key.as_key_string();
+        let capacity = 256usize
+            .saturating_add(key_str.len())
+            .saturating_add(saved_value.len());
+        let body = json::success_stream("config set", capacity, |w| {
+            w.object(|data| {
+                write_pref_entry_object(data, &key_str, &saved_value, target_scope);
+            });
+        });
+        super::log::print(&body)
     } else {
         let line = format!("{} = {}\n", pref_key.as_key_string(), saved_value);
         super::log::print(&line)
@@ -728,13 +698,16 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
         repo.write_config(updated)?;
 
         if args.json {
-            let data = Json::Object(vec![
-                ("key", Json::text(key.as_str())),
-                ("value", key.json_value(repo.config())),
-                ("mutable", Json::Bool(true)),
-                ("scope", Json::text(PrefScope::Repo.as_str())),
-            ]);
-            return super::log::print(&json::success("config unset", data));
+            let cfg = repo.config();
+            let body = json::success_stream("config unset", 256, |w| {
+                w.object(|data| {
+                    data.field_str("key", key.as_str());
+                    key.write_json_field(data, "value", cfg);
+                    data.field_bool("mutable", true);
+                    data.field_str("scope", PrefScope::Repo.as_str());
+                });
+            });
+            return super::log::print(&body);
         }
         let line = format!("{} = {}\n", key.as_str(), key.format_value(repo.config()));
         return super::log::print(&line);
@@ -762,13 +735,17 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if args.json {
-        let data = Json::Object(vec![
-            ("key", Json::text(pref_key.as_key_string())),
-            ("value", Json::Null),
-            ("mutable", Json::Bool(true)),
-            ("scope", Json::text(target_scope.as_str())),
-        ]);
-        super::log::print(&json::success("config unset", data))
+        let key_str = pref_key.as_key_string();
+        let capacity = 256usize.saturating_add(key_str.len());
+        let body = json::success_stream("config unset", capacity, |w| {
+            w.object(|data| {
+                data.field_str("key", &key_str);
+                data.field_null("value");
+                data.field_bool("mutable", true);
+                data.field_str("scope", target_scope.as_str());
+            });
+        });
+        super::log::print(&body)
     } else {
         let line = format!("unset {}\n", pref_key.as_key_string());
         super::log::print(&line)
@@ -790,11 +767,14 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let display = target_path.display().to_string();
     if args.json {
-        let data = Json::Object(vec![
-            ("path", Json::text(display)),
-            ("scope", Json::text(active_scope.as_str())),
-        ]);
-        super::log::print(&json::success("config path", data))
+        let capacity = 256usize.saturating_add(display.len());
+        let body = json::success_stream("config path", capacity, |w| {
+            w.object(|data| {
+                data.field_str("path", &display);
+                data.field_str("scope", active_scope.as_str());
+            });
+        });
+        super::log::print(&body)
     } else {
         let line = format!("{display}\n");
         super::log::print(&line)

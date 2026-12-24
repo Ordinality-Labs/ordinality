@@ -20,7 +20,7 @@ use pqvcs_kernel::{ArtifactError, SigError};
 
 use crate::display::{escape, utc_time};
 use crate::error::ToolError;
-use crate::json::{self, Json};
+use crate::json::{self, JsonObject};
 use crate::keys::{profile_name, ProfileArg};
 use crate::output::{self, BatchOut, OutputMode};
 use crate::regular_file::open_regular_file;
@@ -380,19 +380,22 @@ fn verify_batch_with_workers(
         .collect()
 }
 
-/// Builds the JSON object for a single verified file.
-fn verified_json(input: &Path, sig_path: &Path, v: &VerifiedArtifact) -> Json {
-    Json::Object(vec![
-        ("verified", Json::Bool(true)),
-        ("file", Json::text(input.display().to_string())),
-        ("signature", Json::text(sig_path.display().to_string())),
-        ("digest", Json::text(v.digest.render())),
-        ("key_id", Json::text(hex::encode(v.key_id.as_bytes()))),
-        ("profile", Json::text(profile_name(v.profile))),
-        ("algorithm", Json::text(escape(v.alg.id()))),
-        ("statement_id", Json::text(v.statement_id.to_string())),
-        ("claims", claims_json(&v.claims)),
-    ])
+/// Streams the JSON object fields for a single verified file.
+fn write_verified_fields(
+    obj: &mut JsonObject<'_>,
+    input: &Path,
+    sig_path: &Path,
+    v: &VerifiedArtifact,
+) {
+    obj.field_bool("verified", true);
+    obj.field_str("file", &input.display().to_string());
+    obj.field_str("signature", &sig_path.display().to_string());
+    obj.field_str("digest", &v.digest.render());
+    obj.field_str("key_id", &hex::encode(v.key_id.as_bytes()));
+    obj.field_str("profile", profile_name(v.profile));
+    obj.field_str("algorithm", &escape(v.alg.id()));
+    obj.field_str("statement_id", &v.statement_id.to_string());
+    obj.field_object("claims", |claims| write_claims_fields(claims, &v.claims));
 }
 
 /// Writes the human-readable verification block for one file into `out`,
@@ -465,10 +468,12 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
                 out.finish()
             }
             OutputMode::Quiet => Ok(()),
-            OutputMode::Json => output::write_raw_out(&json::success(
-                "verify",
-                verified_json(single, &sig_path, &v),
-            )),
+            OutputMode::Json => {
+                let rendered = json::success_stream("verify", 512, |w| {
+                    w.object(|data| write_verified_fields(data, single, &sig_path, &v));
+                });
+                output::write_raw_out(&rendered)
+            }
         };
     }
 
@@ -482,7 +487,7 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
     let mut out = BatchOut::default();
     let mut verified_paths: Vec<PathBuf> = Vec::new();
     let mut failed: Vec<(PathBuf, ToolError)> = Vec::new();
-    let mut json_files: Vec<Json> = Vec::new();
+    let mut json_files: Vec<(&Path, PathBuf, VerifiedArtifact)> = Vec::new();
 
     for (input, outcome) in args.files.iter().zip(outcomes) {
         match outcome {
@@ -490,7 +495,7 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
                 verified_paths.push(input.clone());
                 match mode {
                     OutputMode::Human => write_verified_human(&mut out, input, &v, args),
-                    OutputMode::Json => json_files.push(verified_json(input, &sig_path, &v)),
+                    OutputMode::Json => json_files.push((input.as_path(), sig_path, v)),
                     OutputMode::Quiet => {}
                 }
             }
@@ -519,11 +524,18 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
         }
         OutputMode::Quiet => Ok(()),
         OutputMode::Json => {
-            let data = Json::Object(vec![
-                ("verified", Json::Bool(true)),
-                ("files", Json::Array(json_files)),
-            ]);
-            output::write_raw_out(&json::success("verify", data))
+            let capacity = 128usize.saturating_add(json_files.len().saturating_mul(512));
+            let rendered = json::success_stream("verify", capacity, |w| {
+                w.object(|data| {
+                    data.field_bool("verified", true);
+                    data.field_array("files", |arr| {
+                        for (input, sig_path, v) in &json_files {
+                            arr.object(|item| write_verified_fields(item, input, sig_path, v));
+                        }
+                    });
+                });
+            });
+            output::write_raw_out(&rendered)
         }
     }
 }
@@ -566,42 +578,39 @@ pub fn inspect_with_mode(args: &InspectArgs, mode: OutputMode) -> Result<(), Too
         }
         OutputMode::Quiet => Ok(()),
         OutputMode::Json => {
-            let data = Json::Object(vec![
-                ("verified", Json::Bool(false)),
-                ("file", Json::text(args.signature.display().to_string())),
-                (
-                    "profile",
-                    Json::text(profile_name(statement.header.profile)),
-                ),
-                ("algorithm", Json::text(escape(statement.header.alg.id()))),
-                (
-                    "key_id",
-                    Json::text(hex::encode(s.signer.key_id().as_bytes())),
-                ),
-                ("digest", Json::text(s.digest.render())),
-                ("length", Json::Number(s.length)),
-                ("statement_id", Json::text(statement_id.to_string())),
-                ("claims", claims_json(&s.claims)),
-            ]);
-            output::write_raw_out(&json::success("inspect", data))
+            let rendered = json::success_stream("inspect", 512, |w| {
+                w.object(|data| {
+                    data.field_bool("verified", false);
+                    data.field_str("file", &args.signature.display().to_string());
+                    data.field_str("profile", profile_name(statement.header.profile));
+                    data.field_str("algorithm", &escape(statement.header.alg.id()));
+                    data.field_str("key_id", &hex::encode(s.signer.key_id().as_bytes()));
+                    data.field_str("digest", &s.digest.render());
+                    data.field_u64("length", s.length);
+                    data.field_str("statement_id", &statement_id.to_string());
+                    data.field_object("claims", |claims| write_claims_fields(claims, &s.claims));
+                });
+            });
+            output::write_raw_out(&rendered)
         }
     }
 }
 
-/// Encodes untrusted Claims for JSON output, escaping bytes before JSON string
+/// Streams untrusted Claims for JSON output, escaping bytes before JSON string
 /// encoding so control characters and invalid UTF-8 remain deterministic
 /// printable text.
-fn claims_json(c: &Claims) -> Json {
-    let opt = |v: &Option<Vec<u8>>| Json::opt_text(v.as_deref().map(escape));
-    Json::Object(vec![
-        ("name", opt(&c.name)),
-        ("repository", opt(&c.source_repository)),
-        ("revision", opt(&c.source_revision)),
-        ("tag", opt(&c.release_tag)),
-        ("run", opt(&c.ci_run)),
-        ("signed_at_utc", Json::text(utc_time(c.signing_time))),
-        ("signed_at_ms", Json::Number(c.signing_time)),
-    ])
+fn write_claims_fields(obj: &mut JsonObject<'_>, c: &Claims) {
+    let write_opt = |obj: &mut JsonObject<'_>, key: &str, v: &Option<Vec<u8>>| {
+        let escaped = v.as_deref().map(escape);
+        obj.field_opt_str(key, escaped.as_deref());
+    };
+    write_opt(obj, "name", &c.name);
+    write_opt(obj, "repository", &c.source_repository);
+    write_opt(obj, "revision", &c.source_revision);
+    write_opt(obj, "tag", &c.release_tag);
+    write_opt(obj, "run", &c.ci_run);
+    obj.field_str("signed_at_utc", &utc_time(c.signing_time));
+    obj.field_u64("signed_at_ms", c.signing_time);
 }
 
 /// Prints the Claims, escaped; an absent claim shows as `(none)`.

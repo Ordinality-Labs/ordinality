@@ -20,7 +20,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::refs::valid_ref_name;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::current_signer;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
@@ -113,18 +113,25 @@ fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if args.json {
-        let mut items = Vec::new();
-        if let Some(view) = &view {
-            for (name, rev) in view.tags() {
-                let change = load_change(&repo, rev)?;
-                items.push(Json::Object(vec![
-                    ("name", Json::text(escape(name))),
-                    ("revision", Json::text(format_object_id(rev))),
-                    ("change_id", Json::text(change.id.render())),
-                ]));
-            }
-        }
-        let body = json::success("tag list", Json::Object(vec![("tags", Json::Array(items))]));
+        let tag_count = view.as_ref().map_or(0, |v| v.tags().len());
+        let capacity = 128usize.saturating_add(tag_count.saturating_mul(224));
+        let body = json::try_success_stream("tag list", capacity, |w| {
+            w.object(|data| -> Result<(), CliError> {
+                data.field_array("tags", |arr| -> Result<(), CliError> {
+                    if let Some(view) = &view {
+                        for (name, rev) in view.tags() {
+                            let change = load_change(&repo, rev)?;
+                            arr.object(|item| {
+                                item.field_str("name", &escape(name));
+                                item.field_str("revision", &format_object_id(rev));
+                                item.field_str("change_id", &change.id.render());
+                            });
+                        }
+                    }
+                    Ok(())
+                })
+            })
+        })?;
         return write_stdout(&body);
     }
 

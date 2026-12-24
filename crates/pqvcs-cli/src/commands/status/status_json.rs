@@ -8,118 +8,111 @@ use super::{
     LineEndings, PathChange, PathChangeKind, StatusReport,
 };
 use crate::display::escape;
-use crate::json::{self, Json};
+use crate::json::{self, JsonObject};
 
 pub(super) fn render_status_json(status: &StatusReport) -> String {
-    let changes = status.changes.iter().map(path_change_json).collect();
-    let conflicts = status
-        .conflicts
-        .iter()
-        .map(|item| {
-            Json::Object(vec![
-                ("path", Json::text(escape(&item.path))),
-                ("kind", Json::text(item.kind)),
-                ("origin", Json::opt_text(item.origin)),
-                ("current", Json::text(item.current_kind)),
-                ("base", Json::text(item.base_kind)),
-                ("other", Json::text(item.other_kind)),
-            ])
-        })
-        .collect();
-    let unmaterialized_paths = status
-        .unmaterialized
-        .iter()
-        .map(|item| {
-            Json::Object(vec![
-                ("path", Json::text(escape(&item.path))),
-                ("reason", Json::text(escape(&item.reason))),
-            ])
-        })
-        .collect();
-    let pending_paths = status
-        .pending
-        .iter()
-        .map(|item| {
-            Json::Object(vec![
-                ("path", Json::text(escape(&item.path))),
-                ("reason", Json::text(escape(&item.reason))),
-            ])
-        })
-        .collect();
-    let too_large = status
-        .too_large
-        .iter()
-        .map(|item| {
-            Json::Object(vec![
-                ("path", Json::text(escape(&item.path))),
-                ("bytes", Json::Number(item.bytes)),
-            ])
-        })
-        .collect();
-    let rescues = status
-        .rescues
-        .iter()
-        .map(|item| {
-            Json::Object(vec![
-                ("change_id", Json::text(&item.change_id)),
-                ("change_id_prefix", Json::text(&item.change_id_prefix)),
-                ("files_count", Json::Number(item.files_count)),
-                ("summary", Json::text(&item.summary)),
-            ])
-        })
-        .collect();
-    let portability_warnings = status
-        .portability
-        .iter()
-        .map(|item| {
-            Json::Object(vec![
-                ("path", Json::text(escape(&item.path))),
-                ("reason", Json::text(item.reason)),
-            ])
-        })
-        .collect();
-    let warnings = status.warnings.iter().map(Json::text).collect();
-    let git = match &status.git {
-        Some((observation, view)) => git_observation_json(observation, view),
-        None => Json::Null,
-    };
+    let items_count = status
+        .changes
+        .len()
+        .saturating_add(status.conflicts.len())
+        .saturating_add(status.unmaterialized.len())
+        .saturating_add(status.pending.len())
+        .saturating_add(status.too_large.len())
+        .saturating_add(status.rescues.len())
+        .saturating_add(status.portability.len())
+        .saturating_add(status.warnings.len());
+    let capacity = 512usize.saturating_add(items_count.saturating_mul(96));
 
-    json::success(
-        "status",
-        Json::Object(vec![
-            ("working_copy", Json::text(&status.working_copy)),
-            (
-                "working_copy_prefix",
-                Json::text(&status.working_copy_prefix),
-            ),
-            ("parent", Json::opt_text(status.parent.as_deref())),
-            (
-                "parent_prefix",
-                Json::opt_text(status.parent_prefix.as_deref()),
-            ),
-            ("changes", Json::Array(changes)),
-            ("conflicts", Json::Array(conflicts)),
-            ("unmaterialized_paths", Json::Array(unmaterialized_paths)),
-            ("pending_paths", Json::Array(pending_paths)),
-            ("too_large", Json::Array(too_large)),
-            ("rescues", Json::Array(rescues)),
-            ("portability_warnings", Json::Array(portability_warnings)),
-            ("git", git),
-            ("warnings", Json::Array(warnings)),
-        ]),
-    )
+    json::success_stream("status", capacity, |w| {
+        w.object(|data| {
+            data.field_str("working_copy", &status.working_copy);
+            data.field_str("working_copy_prefix", &status.working_copy_prefix);
+            data.field_opt_str("parent", status.parent.as_deref());
+            data.field_opt_str("parent_prefix", status.parent_prefix.as_deref());
+            data.field_array("changes", |arr| {
+                for change in &status.changes {
+                    arr.object(|item| write_path_change(item, change));
+                }
+            });
+            data.field_array("conflicts", |arr| {
+                for conflict in &status.conflicts {
+                    arr.object(|item| {
+                        item.field_str("path", &escape(&conflict.path));
+                        item.field_str("kind", conflict.kind);
+                        item.field_opt_str("origin", conflict.origin);
+                        item.field_str("current", conflict.current_kind);
+                        item.field_str("base", conflict.base_kind);
+                        item.field_str("other", conflict.other_kind);
+                    });
+                }
+            });
+            data.field_array("unmaterialized_paths", |arr| {
+                for entry in &status.unmaterialized {
+                    arr.object(|item| {
+                        item.field_str("path", &escape(&entry.path));
+                        item.field_str("reason", &escape(&entry.reason));
+                    });
+                }
+            });
+            data.field_array("pending_paths", |arr| {
+                for entry in &status.pending {
+                    arr.object(|item| {
+                        item.field_str("path", &escape(&entry.path));
+                        item.field_str("reason", &escape(&entry.reason));
+                    });
+                }
+            });
+            data.field_array("too_large", |arr| {
+                for entry in &status.too_large {
+                    arr.object(|item| {
+                        item.field_str("path", &escape(&entry.path));
+                        item.field_u64("bytes", entry.bytes);
+                    });
+                }
+            });
+            data.field_array("rescues", |arr| {
+                for entry in &status.rescues {
+                    arr.object(|item| {
+                        item.field_str("change_id", &entry.change_id);
+                        item.field_str("change_id_prefix", &entry.change_id_prefix);
+                        item.field_u64("files_count", entry.files_count);
+                        item.field_str("summary", &entry.summary);
+                    });
+                }
+            });
+            data.field_array("portability_warnings", |arr| {
+                for entry in &status.portability {
+                    arr.object(|item| {
+                        item.field_str("path", &escape(&entry.path));
+                        item.field_str("reason", entry.reason);
+                    });
+                }
+            });
+            match &status.git {
+                Some((observation, view)) => {
+                    data.field_object("git", |git| write_git_observation(git, observation, view));
+                }
+                None => data.field_null("git"),
+            }
+            data.field_array("warnings", |arr| {
+                for warning in &status.warnings {
+                    arr.str(warning);
+                }
+            });
+        });
+    })
 }
 
-fn git_observation_json(observation: &GitObservation, view: &View) -> Json {
+fn write_git_observation(obj: &mut JsonObject<'_>, observation: &GitObservation, view: &View) {
     match observation {
-        GitObservation::Unavailable(reason) => Json::Object(vec![
-            ("status", Json::text("unavailable")),
-            ("reason", Json::text(*reason)),
-        ]),
-        GitObservation::OwnershipRefused(message) => Json::Object(vec![
-            ("status", Json::text("ownership_refused")),
-            ("message", Json::text(escape(message.trim().as_bytes()))),
-        ]),
+        GitObservation::Unavailable(reason) => {
+            obj.field_str("status", "unavailable");
+            obj.field_str("reason", reason);
+        }
+        GitObservation::OwnershipRefused(message) => {
+            obj.field_str("status", "ownership_refused");
+            obj.field_str("message", &escape(message.trim().as_bytes()));
+        }
         GitObservation::Active {
             state,
             operation,
@@ -127,97 +120,91 @@ fn git_observation_json(observation: &GitObservation, view: &View) -> Json {
             pending_index,
             ..
         } => {
-            let head = match &state.head {
+            obj.field_str("status", "active");
+            obj.field_object("head", |head| match &state.head {
                 HeadState::Attached(name) => {
                     let branch = name
                         .strip_prefix(b"refs/heads/")
                         .map_or(name.as_slice(), |branch| branch);
                     let oid = state.refs.get(name);
-                    Json::Object(vec![
-                        ("state", Json::text("attached")),
-                        ("branch", Json::text(escape(branch))),
-                        ("oid", Json::opt_text(oid.map(|id| hex::encode(id.bytes())))),
-                        ("oid_prefix", Json::opt_text(oid.map(git_prefix))),
-                    ])
+                    let oid_hex = oid.map(|id| hex::encode(id.bytes()));
+                    let oid_prefix = oid.map(git_prefix);
+                    head.field_str("state", "attached");
+                    head.field_str("branch", &escape(branch));
+                    head.field_opt_str("oid", oid_hex.as_deref());
+                    head.field_opt_str("oid_prefix", oid_prefix.as_deref());
                 }
-                HeadState::Detached(id) => Json::Object(vec![
-                    ("state", Json::text("detached")),
-                    ("branch", Json::Null),
-                    ("oid", Json::text(hex::encode(id.bytes()))),
-                    ("oid_prefix", Json::text(git_prefix(id))),
-                ]),
+                HeadState::Detached(id) => {
+                    head.field_str("state", "detached");
+                    head.field_null("branch");
+                    head.field_str("oid", &hex::encode(id.bytes()));
+                    head.field_str("oid_prefix", &git_prefix(id));
+                }
                 HeadState::Unborn(name) => {
                     let branch = name
                         .strip_prefix(b"refs/heads/")
                         .map_or(name.as_slice(), |branch| branch);
-                    Json::Object(vec![
-                        ("state", Json::text("unborn")),
-                        ("branch", Json::text(escape(branch))),
-                        ("oid", Json::Null),
-                        ("oid_prefix", Json::Null),
-                    ])
+                    head.field_str("state", "unborn");
+                    head.field_str("branch", &escape(branch));
+                    head.field_null("oid");
+                    head.field_null("oid_prefix");
                 }
-            };
-            let parked_branches = view
-                .branches()
-                .iter()
-                .filter(|(name, _)| name.starts_with(b"parked:"))
-                .map(|(name, revision)| {
+            });
+            obj.field_array("parked_branches", |arr| {
+                for (name, revision) in view
+                    .branches()
+                    .iter()
+                    .filter(|(name, _)| name.starts_with(b"parked:"))
+                {
                     let git_ref = parked_git_ref(name);
                     let git_oid = git_ref.as_ref().and_then(|refname| state.refs.get(refname));
-                    Json::Object(vec![
-                        ("name", Json::text(escape(name))),
-                        (
-                            "git_ref",
-                            Json::opt_text(git_ref.as_ref().map(|r| escape(r))),
-                        ),
-                        (
-                            "git_oid",
-                            Json::opt_text(git_oid.map(|id| hex::encode(id.bytes()))),
-                        ),
-                        ("git_oid_prefix", Json::opt_text(git_oid.map(git_prefix))),
-                        ("revision", Json::text(revision_full(revision))),
-                        ("revision_prefix", Json::text(revision_prefix(revision))),
-                    ])
-                })
-                .collect();
-            let sparse_paths = sparse.iter().map(|path| Json::text(escape(path))).collect();
-            Json::Object(vec![
-                ("status", Json::text("active")),
-                ("head", head),
-                ("parked_branches", Json::Array(parked_branches)),
-                ("pending_index", Json::Bool(*pending_index)),
-                ("operation", Json::opt_text(*operation)),
-                ("sparse_paths", Json::Array(sparse_paths)),
-            ])
+                    let git_ref_escaped = git_ref.as_ref().map(|r| escape(r));
+                    let git_oid_hex = git_oid.map(|id| hex::encode(id.bytes()));
+                    let git_oid_prefix = git_oid.map(git_prefix);
+                    arr.object(|item| {
+                        item.field_str("name", &escape(name));
+                        item.field_opt_str("git_ref", git_ref_escaped.as_deref());
+                        item.field_opt_str("git_oid", git_oid_hex.as_deref());
+                        item.field_opt_str("git_oid_prefix", git_oid_prefix.as_deref());
+                        item.field_str("revision", &revision_full(revision));
+                        item.field_str("revision_prefix", &revision_prefix(revision));
+                    });
+                }
+            });
+            obj.field_bool("pending_index", *pending_index);
+            obj.field_opt_str("operation", *operation);
+            obj.field_array("sparse_paths", |arr| {
+                for path in sparse {
+                    arr.str(&escape(path));
+                }
+            });
         }
     }
 }
 
-fn path_change_json(change: &PathChange) -> Json {
-    let path = Json::text(escape(&change.path));
+fn write_path_change(obj: &mut JsonObject<'_>, change: &PathChange) {
+    let path = escape(&change.path);
+    obj.field_str("path", &path);
     match change.kind {
-        PathChangeKind::Added => Json::Object(vec![("path", path), ("kind", Json::text("added"))]),
+        PathChangeKind::Added => {
+            obj.field_str("kind", "added");
+        }
         PathChangeKind::Modified { line_endings } => {
             let le = match line_endings {
                 LineEndings::No => "none",
                 LineEndings::Only => "only",
                 LineEndings::GitIgnoresOnly => "git_ignores_only",
             };
-            Json::Object(vec![
-                ("path", path),
-                ("kind", Json::text("modified")),
-                ("line_endings", Json::text(le)),
-            ])
+            obj.field_str("kind", "modified");
+            obj.field_str("line_endings", le);
         }
         PathChangeKind::Deleted => {
-            Json::Object(vec![("path", path), ("kind", Json::text("deleted"))])
+            obj.field_str("kind", "deleted");
         }
-        PathChangeKind::KindChanged { from, to } => Json::Object(vec![
-            ("path", path),
-            ("kind", Json::text("kind_changed")),
-            ("from", Json::text(kind_name(from))),
-            ("to", Json::text(kind_name(to))),
-        ]),
+        PathChangeKind::KindChanged { from, to } => {
+            obj.field_str("kind", "kind_changed");
+            obj.field_str("from", kind_name(from));
+            obj.field_str("to", kind_name(to));
+        }
     }
 }
