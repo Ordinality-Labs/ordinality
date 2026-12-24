@@ -494,6 +494,31 @@ def remap_tmp_paths(text, prefixes):
     return text
 
 
+def resolve_rustfmt_binary():
+    rustfmt_in_path = shutil.which("rustfmt")
+    rustup_in_path = shutil.which("rustup")
+    if rustfmt_in_path and rustup_in_path:
+        try:
+            if os.path.dirname(os.path.realpath(rustfmt_in_path)) == os.path.dirname(
+                os.path.realpath(rustup_in_path)
+            ):
+                proc = subprocess.run(
+                    [rustup_in_path, "which", "rustfmt"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    candidate = proc.stdout.strip()
+                    if candidate and os.path.isfile(candidate):
+                        return candidate
+        except OSError:
+            pass
+    return rustfmt_in_path or "rustfmt"
+
+
 def resolve_worker_count():
     override = os.environ.get("ORD_PRE_COMMIT_RUSTFMT_WORKERS", "").strip()
     if override:
@@ -742,7 +767,7 @@ def main():
     if pos != len(stdout):
         return 2
 
-    rustfmt_bin = shutil.which("rustfmt") or "rustfmt"
+    rustfmt_bin = resolve_rustfmt_binary()
     base_cmd = [
         rustfmt_bin,
         "--edition",
@@ -824,7 +849,11 @@ if [ "$rust" = "true" ]; then
         run_staged_rustfmt "$python_bin" || fmt_rc=$?
     fi
     if [ "$fmt_rc" -eq 2 ]; then
-        step "cargo fmt --check" cargo fmt --all -- --check
+        if [ -f "scripts/check_fmt.py" ]; then
+            step "cargo fmt --check" "$python_bin" scripts/check_fmt.py
+        else
+            step "cargo fmt --check" cargo fmt --all -- --check
+        fi
     elif [ "$fmt_rc" -ne 0 ]; then
         exit "$fmt_rc"
     fi

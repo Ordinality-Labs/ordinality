@@ -771,6 +771,187 @@ class CheckFmtUnitTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     self.test_workspace_discovery_matches_cargo_fmt_verbose_1_to_1()
 
+    def test_resolve_rustfmt_binary_direct_and_fallbacks(self) -> None:
+        self.addCleanup(check_fmt._resolve_rustfmt_binary_cached.cache_clear)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            sysroot_bin = root / "sysroot-rustfmt"
+            sysroot_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            check_fmt._resolve_rustfmt_binary_cached.cache_clear()
+            ok_proc = subprocess.CompletedProcess(
+                ["rustup", "which", "rustfmt"], 0, stdout=f"{sysroot_bin}\n", stderr=""
+            )
+            with mock.patch.object(check_fmt.subprocess, "run", return_value=ok_proc) as run_mock:
+                self.assertEqual(check_fmt.resolve_rustfmt_binary(root), str(sysroot_bin))
+                self.assertEqual(check_fmt.resolve_rustfmt_binary(root), str(sysroot_bin))
+                self.assertEqual(run_mock.call_count, 1)
+
+            check_fmt._resolve_rustfmt_binary_cached.cache_clear()
+            with (
+                mock.patch.object(check_fmt.subprocess, "run", side_effect=FileNotFoundError("rustup")),
+                mock.patch.object(check_fmt.shutil, "which", return_value="/usr/bin/rustfmt"),
+            ):
+                self.assertEqual(check_fmt.resolve_rustfmt_binary(root), "/usr/bin/rustfmt")
+
+            check_fmt._resolve_rustfmt_binary_cached.cache_clear()
+            err_proc = subprocess.CompletedProcess(["rustup", "which", "rustfmt"], 1, stdout="", stderr="err")
+            with (
+                mock.patch.object(check_fmt.subprocess, "run", return_value=err_proc),
+                mock.patch.object(check_fmt.shutil, "which", return_value="/usr/local/bin/rustfmt"),
+            ):
+                self.assertEqual(check_fmt.resolve_rustfmt_binary(root), "/usr/local/bin/rustfmt")
+
+            check_fmt._resolve_rustfmt_binary_cached.cache_clear()
+            with (
+                mock.patch.object(check_fmt.subprocess, "run", side_effect=OSError("boom")),
+                mock.patch.object(check_fmt.shutil, "which", return_value=None),
+            ):
+                self.assertEqual(check_fmt.resolve_rustfmt_binary(root), "rustfmt")
+
+            cmds = check_fmt.build_rustfmt_commands(
+                {"2021": [("crates/a/src/lib.rs", 10)]}, workers=2, rustfmt_bin=str(sysroot_bin)
+            )
+            self.assertEqual(cmds[0][0], str(sysroot_bin))
+
+    def test_discover_rust_files_symlinks_target_nested_members_and_explicit_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "ws"
+            parent = root / "crates" / "parent"
+            nested = parent / "nested"
+            outside = Path(tmpdir) / "outside"
+            for d in (parent / "src", parent / "target" / "debug", nested / "src", nested / "target" / "release", outside):
+                d.mkdir(parents=True)
+
+            parent_lib = parent / "src" / "lib.rs"
+            nested_lib = nested / "src" / "lib.rs"
+            parent_lib.write_text("pub fn parent() {}\n", encoding="utf-8")
+            nested_lib.write_text("pub fn nested() {}\n", encoding="utf-8")
+            (parent / "target" / "debug" / "gen.rs").write_text("pub fn g() {}\n", encoding="utf-8")
+            (nested / "target" / "release" / "gen.rs").write_text("pub fn g() {}\n", encoding="utf-8")
+            (outside / "ext.rs").write_text("pub fn ext() {}\n", encoding="utf-8")
+
+            symlink_supported = True
+            try:
+                os.symlink(parent, parent / "src" / "loop_dir", target_is_directory=True)
+                os.symlink(outside, parent / "src" / "ext_dir", target_is_directory=True)
+                os.symlink(parent_lib, parent / "src" / "alias.rs")
+            except OSError:
+                symlink_supported = False
+
+            members = [
+                check_fmt.MemberPackage("parent", "2021", parent),
+                check_fmt.MemberPackage("nested", "2024", nested),
+            ]
+            expected = {
+                "2021": [("crates/parent/src/lib.rs", parent_lib.stat().st_size)],
+                "2024": [("crates/parent/nested/src/lib.rs", nested_lib.stat().st_size)],
+            }
+            self.assertEqual(check_fmt.discover_rust_files(root, members), expected)
+            self.assertEqual(check_fmt.discover_rust_files(root, members, paths=["crates/parent"]), expected)
+            self.assertEqual(
+                check_fmt.discover_rust_files(root, members, paths=["crates/parent/nested"]),
+                {"2024": expected["2024"]},
+            )
+            self.assertEqual(
+                check_fmt.discover_rust_files(root, members, paths=["crates/parent/src/lib.rs"]),
+                {"2021": expected["2021"]},
+            )
+            if symlink_supported:
+                self.assertEqual(
+                    check_fmt.discover_rust_files(root, members, paths=["crates/parent/src/alias.rs"]),
+                    {"2021": expected["2021"]},
+                )
+
+    @unittest.skipIf(os.name == "nt", "POSIX shell stubs require Unix PATH execution")
+    def test_pre_commit_fallback_uses_check_fmt_and_resolves_direct_rustfmt(self) -> None:
+        sh = check_fmt.shutil.which("sh")
+        if not (sh and check_fmt.shutil.which("git") and check_fmt.shutil.which("bash")):
+            self.skipTest("sh, bash, and git are required")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            repo = tmp / "repo"
+            repo.mkdir()
+            for args in (
+                ["init"],
+                ["symbolic-ref", "HEAD", "refs/heads/main"],
+                ["config", "user.name", "Test"],
+                ["config", "user.email", "12345+test@users.noreply.github.com"],
+                ["config", "commit.gpgsign", "false"],
+            ):
+                subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+            for rel in (".githooks/pre-commit", "scripts/ci-scope.sh", "scripts/cargo-env.sh"):
+                dst = repo / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                check_fmt.shutil.copy2(REPO_ROOT / rel, dst)
+            for rel in (
+                "scripts/privacy-guard.py",
+                "scripts/naming-guard.py",
+                "scripts/check-action-pins.py",
+                "scripts/automation/run_tests.py",
+            ):
+                p = repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("# stub\n", encoding="utf-8")
+            (repo / "scripts" / "m8-lab").mkdir(parents=True, exist_ok=True)
+            (repo / "scripts" / "m8-lab" / "test_ok.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+
+            check_fmt_log = tmp / "check_fmt.log"
+            (repo / "scripts" / "check_fmt.py").write_text(
+                "import os\nfrom pathlib import Path\n"
+                "Path(os.environ['TEST_CHECK_FMT_LOG']).write_text('ran\\n', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            (repo / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/a"]\n\n[workspace.package]\nedition = "2021"\n', encoding="utf-8"
+            )
+            (repo / "crates" / "a" / "src").mkdir(parents=True)
+            (repo / "crates" / "a" / "Cargo.toml").write_text(
+                '[package]\nname = "a"\nversion = "0.1.0"\nedition.workspace = true\n', encoding="utf-8"
+            )
+            (repo / "crates" / "a" / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            direct_log, cargo_log = tmp / "direct_rustfmt.log", tmp / "cargo.log"
+            direct_bin = tmp / "sysroot_rustfmt"
+            direct_bin.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TEST_DIRECT_RUSTFMT_LOG\"\n", encoding="utf-8")
+            direct_bin.chmod(0o755)
+            for name, body in (
+                ("cargo", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TEST_CARGO_LOG\"\n"),
+                ("cargo-deny", "#!/bin/sh\nexit 0\n"),
+                ("rustfmt", "#!/bin/sh\nprintf 'shim-used\\n' >&2\nexit 99\n"),
+                ("rustup", f"#!/bin/sh\nprintf '%s\\n' '{direct_bin.as_posix()}'\n"),
+            ):
+                p = bin_dir / name
+                p.write_text(body, encoding="utf-8")
+                p.chmod(0o755)
+
+            env = os.environ.copy()
+            env.pop("OS", None)
+            env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+            env["TEST_CHECK_FMT_LOG"] = str(check_fmt_log)
+            env["TEST_DIRECT_RUSTFMT_LOG"] = str(direct_log)
+            env["TEST_CARGO_LOG"] = str(cargo_log)
+
+            res_fail_open = subprocess.run([sh, ".githooks/pre-commit"], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(res_fail_open.returncode, 0, res_fail_open.stdout + res_fail_open.stderr)
+            self.assertTrue(check_fmt_log.is_file())
+            self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
+
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+            (repo / "crates" / "a" / "src" / "lib.rs").write_text("pub fn ok2() {}\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "crates/a/src/lib.rs"], check=True, capture_output=True)
+            res_direct = subprocess.run([sh, ".githooks/pre-commit"], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(res_direct.returncode, 0, res_direct.stdout + res_direct.stderr)
+            self.assertIn("crates/a/src/lib.rs", direct_log.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
