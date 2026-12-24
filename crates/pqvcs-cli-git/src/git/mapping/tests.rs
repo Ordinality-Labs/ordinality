@@ -5,9 +5,18 @@ mod git_tests {
     use pqvcs_kernel::history::{ChangeId, View};
     use pqvcs_kernel::record::op_type;
 
-    use super::super::*;
+    use super::super::{
+        cache_path, encode_cache, full_cache_read_count, header_cache_read_count,
+        last_header_read_bytes, load, load_cached_sync_point, load_read_only,
+        load_read_only_with_store, load_single_pass, read_cache, reset_cache_read_counts,
+        write_cache, CliError, GitCommitRecord, GitId, GitSyncRecord, LockMode, ObjectId, OpIndex,
+        Repo, MAX_MAPPING_CACHE_BYTES,
+    };
     use pqvcs_cli_core::ops::record;
-    use pqvcs_cli_core::ops::test_support::*;
+    use pqvcs_cli_core::ops::test_support::{fixture, init, revision, undo, view, Fixture};
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::error::KernelError;
+    use pqvcs_kernel::store::ObjectStore;
 
     const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 

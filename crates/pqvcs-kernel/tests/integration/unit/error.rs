@@ -1,4 +1,4 @@
-use pqvcs_kernel::error::*;
+use pqvcs_kernel::error::DecodeError;
 
 #[test]
 fn untrusted_bytes_are_escaped_and_truncated() {
