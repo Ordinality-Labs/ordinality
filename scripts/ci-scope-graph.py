@@ -16,7 +16,9 @@ import argparse
 import fnmatch
 import sys
 import tomllib
+from collections.abc import Iterable
 from pathlib import Path
+from typing import NamedTuple
 
 FAULT_ROOTS = frozenset({"pqvcs-cli", "pqvcs-cli-wc", "pqvcs-cli-git"})
 NO_DEFAULT_ROOTS = frozenset(
@@ -93,10 +95,17 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".ignore",
     ".mergify.yml",
     ".githooks/*",
+    "scripts/guard_git.py",
     "scripts/privacy-guard.py",
+    "scripts/naming-guard.py",
+    "scripts/naming-guard-baseline.json",
     "scripts/check-action-pins.py",
+    "scripts/diff-pe-summary.py",
     "scripts/install-hooks.*",
     "scripts/install-ord.sh",
+    "scripts/prune-gha-target-caches.py",
+    "scripts/stitch_loop_sync.py",
+    "scripts/update-windows-shard-weights.py",
     "scripts/m5-*",
     "scripts/m6-*",
     "scripts/m7-*",
@@ -113,9 +122,9 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/repro-record.ps1",
     "scripts/update-third-party-notice.py",
     "scripts/verifier-admission-checkpoint.*",
-    ".github/codeql/codeql-config.yml",
+    ".github/codeql/*",
     ".github/dependabot.yml",
-    ".github/hooks/entire.json",
+    ".github/hooks/*",
     ".github/ISSUE_TEMPLATE/*",
     ".github/badges/*",
     ".gitleaks.toml",
@@ -133,10 +142,14 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/file-size-ratchet-baseline.json",
     "scripts/check-cli-docs-coverage.py",
     "scripts/prune-target-cache.py",
+    "scripts/prune_target_cache_units.py",
     "scripts/test_artifact_schemas.py",
     "scripts/validate_artifact_schemas.py",
     "scripts/test_doc_honesty.py",
+    "examples/ci/*",
+    "actions/compare-repro-records/*",
     "actions/sign/*",
+    "actions/verify-proof/*",
 )
 
 # Dependency-only subtrees that Cargo never compiles when a crate is only used
@@ -249,6 +262,9 @@ def _extract_workspace_deps(
 
 def load_workspace_closures(
     repo_root: Path,
+    *,
+    roots: Iterable[str] | None = None,
+    include_root_dev: bool = True,
 ) -> tuple[dict[str, str], dict[str, tuple[frozenset[str], frozenset[str]]]]:
     root_manifest = _load_toml(repo_root / "Cargo.toml")
     workspace = root_manifest.get("workspace")
@@ -284,7 +300,12 @@ def load_workspace_closures(
         if _has_doctests(member_path, manifest):
             doctest_crates.add(pkg_name)
 
-    required_roots = FAULT_ROOTS | NO_DEFAULT_ROOTS | E5_STATIC_ROOTS
+    custom_roots = frozenset(roots) if roots is not None else None
+    required_roots = (
+        custom_roots
+        if custom_roots is not None
+        else (FAULT_ROOTS | NO_DEFAULT_ROOTS | E5_STATIC_ROOTS)
+    )
     missing_roots = sorted(required_roots - set(pkg_to_member_dir))
     if missing_roots:
         raise ValueError(f"Missing expected workspace crates: {', '.join(missing_roots)}")
@@ -311,11 +332,16 @@ def load_workspace_closures(
             include_dev=True,
         )
 
-    def compute_closure(roots: frozenset[str]) -> tuple[frozenset[str], frozenset[str]]:
-        seen: set[str] = set(roots)
+    def compute_closure(
+        closure_roots: frozenset[str],
+        *,
+        with_root_dev: bool = True,
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        seen: set[str] = set(closure_roots)
         stack: list[str] = []
-        for root_pkg in sorted(roots):
-            for dep in sorted(direct_deps_with_dev[root_pkg]):
+        root_dep_map = direct_deps_with_dev if with_root_dev else direct_deps_no_dev
+        for root_pkg in sorted(closure_roots):
+            for dep in sorted(root_dep_map[root_pkg]):
                 if dep not in seen:
                     seen.add(dep)
                     stack.append(dep)
@@ -325,7 +351,12 @@ def load_workspace_closures(
                 if dep not in seen:
                     seen.add(dep)
                     stack.append(dep)
-        return roots, frozenset(seen - roots)
+        return closure_roots, frozenset(seen - closure_roots)
+
+    if custom_roots is not None:
+        return member_dir_to_pkg, {
+            "custom": compute_closure(custom_roots, with_root_dev=include_root_dev),
+        }
 
     e5_roots = E5_STATIC_ROOTS | frozenset(doctest_crates)
     closures = {
@@ -336,8 +367,21 @@ def load_workspace_closures(
     return member_dir_to_pkg, closures
 
 
-def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, bool]:
+class WorkspaceGraph(NamedTuple):
+    member_dir_to_pkg: dict[str, str]
+    closures: dict[str, tuple[frozenset[str], frozenset[str]]]
+
+
+def load_workspace_graph(repo_root: Path) -> WorkspaceGraph:
     member_dir_to_pkg, closures = load_workspace_closures(repo_root)
+    return WorkspaceGraph(member_dir_to_pkg=member_dir_to_pkg, closures=closures)
+
+
+def classify_secondary_lanes_for_graph(
+    graph: WorkspaceGraph, paths: list[str]
+) -> dict[str, bool]:
+    member_dir_to_pkg = graph.member_dir_to_pkg
+    closures = graph.closures
 
     cleaned: list[str] = []
     for raw in paths:
@@ -383,6 +427,16 @@ def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, boo
         return {"fault": True, "no_default": True, "e5": True}
 
     return lanes
+
+
+def classify_secondary_lanes(
+    repo_root: Path,
+    paths: list[str],
+    *,
+    graph: WorkspaceGraph | None = None,
+) -> dict[str, bool]:
+    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
+    return classify_secondary_lanes_for_graph(resolved_graph, paths)
 
 
 def main(argv: list[str] | None = None) -> int:
