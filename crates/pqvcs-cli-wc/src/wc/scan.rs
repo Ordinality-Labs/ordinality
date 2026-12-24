@@ -22,7 +22,7 @@ use pqvcs_kernel::KernelError;
 
 use crate::wc::file_kind;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
-use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
+use crate::wc::portable::{is_hfs_repository_alias, portability_warnings_for_added, NameFolding};
 use crate::wc::state::{
     fingerprint_of_metadata, mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState,
 };
@@ -364,16 +364,11 @@ pub fn scan_revision_with_store_and_rules(
         }
     };
     // Step 6.
-    if new.keys().any(|p| !old.contains_key(p)) {
-        let paths: Vec<&[u8]> = new.keys().map(Vec::as_slice).collect();
-        for (path, problem) in portability_warnings(repo.root(), &paths) {
-            if !old.contains_key(path) {
-                report.warnings.push(Warning::Portability {
-                    path: path.to_vec(),
-                    problem,
-                });
-            }
-        }
+    for (path, problem) in portability_warnings_for_added(repo.root(), &old, &new) {
+        report.warnings.push(Warning::Portability {
+            path: path.to_vec(),
+            problem,
+        });
     }
     let records_changed = old_state.records != new_state.records;
     let gains_freshness = !records_changed

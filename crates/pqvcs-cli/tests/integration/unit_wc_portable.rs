@@ -355,3 +355,105 @@ fn precedence_across_shared_directories() {
         ]
     );
 }
+
+#[test]
+fn portability_warnings_for_added_handles_ancestors_and_sub_slash_siblings() {
+    use std::collections::BTreeMap;
+
+    let root = PathBuf::from(format!("/{}", "r".repeat(240)));
+    let long_clashing_child = format!("docs/{}", "f".repeat(30));
+
+    let mut old: BTreeMap<Vec<u8>, ()> = BTreeMap::new();
+    for p in [
+        b"Docs/existing".as_slice(),
+        b"a-1/file.txt".as_slice(),
+        b"a.txt".as_slice(),
+        b"a/deep/one.txt".as_slice(),
+        b"a/deep/two.txt".as_slice(),
+        b"unrelated/NUL".as_slice(),
+    ] {
+        old.insert(p.to_vec(), ());
+    }
+
+    // No newly added paths -> no warnings (existing `unrelated/NUL` is ignored).
+    assert!(portability_warnings_for_added(&root, &old, &old).is_empty());
+
+    let mut new = old.clone();
+    // Add a sibling that clashes with `a-1` (byte `-` < `/`), a sibling under
+    // losing directory `docs` with a Windows name error, a long path under
+    // losing directory `docs`, and a clean path under `a`.
+    for p in [
+        b"A-1/new.txt".as_slice(),
+        b"a-1/another.txt".as_slice(),
+        b"a/new_ok.txt".as_slice(),
+        b"docs/nul".as_slice(),
+        long_clashing_child.as_bytes(),
+    ] {
+        new.insert(p.to_vec(), ());
+    }
+
+    let all_paths: Vec<&[u8]> = new.keys().map(Vec::as_slice).collect();
+    let expected: Vec<(&[u8], Problem)> = portability_warnings(&root, &all_paths)
+        .into_iter()
+        .filter(|(p, _)| !old.contains_key(*p))
+        .collect();
+    let got = portability_warnings_for_added(&root, &old, &new);
+    assert_eq!(got, expected);
+    // `A-1` wins in byte order over `a-1`, so `a-1/another.txt` loses with CaseClash;
+    // `docs/nul` gets ReservedName (beats CaseClash); `docs/fff...` gets CaseClash (beats PathTooLong).
+    assert_eq!(
+        got,
+        vec![
+            (b"a-1/another.txt".as_slice(), Problem::CaseClash),
+            (long_clashing_child.as_bytes(), Problem::CaseClash),
+            (b"docs/nul".as_slice(), Problem::ReservedName),
+        ]
+    );
+}
+
+#[test]
+#[ignore = "manual scaling microbenchmark: run with -- --ignored --nocapture"]
+fn portability_warnings_for_added_10k_microbench() {
+    use std::collections::BTreeMap;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let root = Path::new("/repo");
+    let mut old: BTreeMap<Vec<u8>, ()> = BTreeMap::new();
+    for dir in 0..100u32 {
+        for file in 0..100u32 {
+            old.insert(format!("dir_{dir:03}/file_{file:03}.rs").into_bytes(), ());
+        }
+    }
+    let mut new = old.clone();
+    new.insert(b"dir_042/new_file.rs".to_vec(), ());
+
+    let iters = 200u32;
+
+    let t_full = Instant::now();
+    for _ in 0..iters {
+        let all: Vec<&[u8]> = new.keys().map(Vec::as_slice).collect();
+        let res: Vec<_> = portability_warnings(root, &all)
+            .into_iter()
+            .filter(|(p, _)| !old.contains_key(*p))
+            .collect();
+        black_box(res);
+    }
+    let full_us = t_full.elapsed().as_secs_f64() * 1e6 / f64::from(iters);
+
+    let t_inc = Instant::now();
+    for _ in 0..iters {
+        let res = portability_warnings_for_added(root, &old, &new);
+        black_box(res);
+    }
+    let inc_us = t_inc.elapsed().as_secs_f64() * 1e6 / f64::from(iters);
+
+    eprintln!(
+        "10k-tree 1-added-file microbench ({iters} iters): full={full_us:.1} us, incremental={inc_us:.1} us, speedup={:.1}x",
+        full_us / inc_us
+    );
+    assert!(
+        inc_us < full_us,
+        "expected incremental ({inc_us:.1} us) to beat full scan ({full_us:.1} us)"
+    );
+}

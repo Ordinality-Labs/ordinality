@@ -9,18 +9,19 @@ use std::collections::HashMap;
 use std::fmt;
 
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::object::check_object;
-use pqvcs_kernel::store::{FsStore, ObjectStore};
+use pqvcs_kernel::store::{FsStore, ObjectStore, PreparedObject};
 use pqvcs_kernel::KernelError;
 
 /// In-memory overlay over a backing [`ObjectStore`]. New objects written while
-/// scanning are validated and held once in memory unless [`Self::persist`],
-/// [`Self::persist_into`], or [`Self::persist_to_fs`] is called; existing
-/// repository objects are read through the backing store.
+/// scanning are validated and held once in memory as [`PreparedObject`]s unless
+/// [`Self::persist`], [`Self::persist_into`], or [`Self::persist_to_fs`] is
+/// called; objects already present in the backing store are validated and
+/// skipped without buffering, and existing repository objects are read through
+/// the backing store.
 pub struct ScanOverlayStore<'a> {
     backing: &'a dyn ObjectStore,
     alg: HashAlgorithm,
-    written: RefCell<HashMap<ObjectId, Vec<u8>>>,
+    written: RefCell<HashMap<ObjectId, PreparedObject>>,
 }
 
 impl<'a> ScanOverlayStore<'a> {
@@ -33,14 +34,21 @@ impl<'a> ScanOverlayStore<'a> {
         }
     }
 
-    /// Writes every object captured in memory into `target` in a single batch.
+    /// Writes every newly buffered object captured in memory into `target` in a
+    /// single [`ObjectStore::put_prepared_batch`] call.
+    ///
+    /// Objects already present in `self.backing` when passed to [`Self::put`]
+    /// are validated without being buffered; callers passing a `target`
+    /// distinct from `self.backing` receive only newly buffered objects.
     pub fn persist_into(&self, target: &dyn ObjectStore) -> Result<(), KernelError> {
-        let written = self.written.borrow();
-        if written.is_empty() {
-            return Ok(());
-        }
-        let slices: Vec<&[u8]> = written.values().map(Vec::as_slice).collect();
-        target.put_batch(&slices)?;
+        let objects: Vec<PreparedObject> = {
+            let written = self.written.borrow();
+            if written.is_empty() {
+                return Ok(());
+            }
+            written.values().cloned().collect()
+        };
+        target.put_prepared_batch(objects)?;
         Ok(())
     }
 
@@ -69,18 +77,21 @@ impl fmt::Debug for ScanOverlayStore<'_> {
 
 impl ObjectStore for ScanOverlayStore<'_> {
     fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        check_object(encoded)?;
-        let id = ObjectId::of_encoded(self.alg, encoded);
-        self.written
-            .borrow_mut()
-            .entry(id.clone())
-            .or_insert_with(|| encoded.to_vec());
+        let prepared = PreparedObject::prepare(self.alg, encoded.to_vec())?;
+        let id = prepared.id().clone();
+        if self.written.borrow().contains_key(&id) {
+            return Ok(id);
+        }
+        if self.backing.contains(&id)? {
+            return Ok(id);
+        }
+        self.written.borrow_mut().insert(id.clone(), prepared);
         Ok(id)
     }
 
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        if let Some(bytes) = self.written.borrow().get(id) {
-            return Ok(bytes.clone());
+        if let Some(prepared) = self.written.borrow().get(id) {
+            return Ok(prepared.as_bytes().to_vec());
         }
         self.backing.get(id)
     }
@@ -130,6 +141,8 @@ mod tests {
         single_puts: Cell<usize>,
         batch_puts: Cell<usize>,
         batch_items: Cell<usize>,
+        prepared_batch_puts: Cell<usize>,
+        prepared_batch_items: Cell<usize>,
     }
 
     impl BatchSpyStore {
@@ -139,6 +152,8 @@ mod tests {
                 single_puts: Cell::new(0),
                 batch_puts: Cell::new(0),
                 batch_items: Cell::new(0),
+                prepared_batch_puts: Cell::new(0),
+                prepared_batch_items: Cell::new(0),
             }
         }
     }
@@ -161,6 +176,17 @@ mod tests {
             self.batch_puts.set(self.batch_puts.get() + 1);
             self.batch_items.set(self.batch_items.get() + encoded.len());
             self.inner.put_batch(encoded)
+        }
+
+        fn put_prepared_batch(
+            &self,
+            objects: Vec<PreparedObject>,
+        ) -> Result<Vec<ObjectId>, KernelError> {
+            self.prepared_batch_puts
+                .set(self.prepared_batch_puts.get() + 1);
+            self.prepared_batch_items
+                .set(self.prepared_batch_items.get() + objects.len());
+            self.inner.put_prepared_batch(objects)
         }
     }
 
@@ -223,7 +249,33 @@ mod tests {
     }
 
     #[test]
-    fn persist_and_persist_into_forward_through_put_batch() {
+    fn put_skips_already_backed_objects_after_validating() {
+        let backing = BatchSpyStore::new(HashAlgorithm::Sha384);
+        let existing_bytes = encoded_blob(b"already-in-backing");
+        let existing_id = backing.put(&existing_bytes).unwrap();
+        let overlay = ScanOverlayStore::new(&backing, HashAlgorithm::Sha384);
+
+        // Corrupt bytes still fail fast even when overlay is empty.
+        let err = overlay.put(b"corrupt-object").unwrap_err();
+        assert!(matches!(err, KernelError::Decode(_)), "got {err:?}");
+
+        // Valid already-backed object returns its ID and leaves `written` empty.
+        let got_id = overlay.put(&existing_bytes).unwrap();
+        assert_eq!(got_id, existing_id);
+        assert!(overlay.written.borrow().is_empty());
+        assert!(overlay.contains(&existing_id).unwrap());
+        assert_eq!(overlay.get(&existing_id).unwrap(), existing_bytes);
+
+        // Persisting an empty overlay makes zero batch calls.
+        let target = BatchSpyStore::new(HashAlgorithm::Sha384);
+        overlay.persist_into(&target).unwrap();
+        assert_eq!(target.single_puts.get(), 0);
+        assert_eq!(target.batch_puts.get(), 0);
+        assert_eq!(target.prepared_batch_puts.get(), 0);
+    }
+
+    #[test]
+    fn persist_and_persist_into_forward_through_put_prepared_batch() {
         let backing = BatchSpyStore::new(HashAlgorithm::Sha384);
         let overlay = ScanOverlayStore::new(&backing, HashAlgorithm::Sha384);
         let id_a = overlay.put(&encoded_blob(b"obj-a")).unwrap();
@@ -232,15 +284,19 @@ mod tests {
         let target = BatchSpyStore::new(HashAlgorithm::Sha384);
         overlay.persist_into(&target).unwrap();
         assert_eq!(target.single_puts.get(), 0);
-        assert_eq!(target.batch_puts.get(), 1);
-        assert_eq!(target.batch_items.get(), 2);
+        assert_eq!(target.batch_puts.get(), 0);
+        assert_eq!(target.batch_items.get(), 0);
+        assert_eq!(target.prepared_batch_puts.get(), 1);
+        assert_eq!(target.prepared_batch_items.get(), 2);
         assert!(target.contains(&id_a).unwrap());
         assert!(target.contains(&id_b).unwrap());
 
         overlay.persist().unwrap();
         assert_eq!(backing.single_puts.get(), 0);
-        assert_eq!(backing.batch_puts.get(), 1);
-        assert_eq!(backing.batch_items.get(), 2);
+        assert_eq!(backing.batch_puts.get(), 0);
+        assert_eq!(backing.batch_items.get(), 0);
+        assert_eq!(backing.prepared_batch_puts.get(), 1);
+        assert_eq!(backing.prepared_batch_items.get(), 2);
         assert!(backing.contains(&id_a).unwrap());
         assert!(backing.contains(&id_b).unwrap());
     }
