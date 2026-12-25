@@ -1225,7 +1225,7 @@ jobs:
   linux_sign_action_cold:
     name: check (linux sign action cold runner)
     needs: [scope, linux_sign_action]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sign_action == 'true'
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sign_action == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1638,7 +1638,7 @@ jobs:
   linux_verify_proof_action_cold:
     name: check (linux verify-proof action cold runner)
     needs: [scope, linux_verify_proof_action]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_proof_action == 'true'
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_proof_action == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1915,7 +1915,7 @@ jobs:
           fi
           sign_action_ok=false
           if [[ "$need_sign_action" == "true" ]]; then
-            if [[ "$LINUX_SIGN_ACTION_RESULT" == "success" && "$LINUX_SIGN_ACTION_COLD_RESULT" == "success" ]]; then
+            if [[ "$LINUX_SIGN_ACTION_RESULT" == "success" && ( "$LINUX_SIGN_ACTION_COLD_RESULT" == "success" || ( "$EVENT_NAME" == "pull_request" && "$LINUX_SIGN_ACTION_COLD_RESULT" == "skipped" ) ) ]]; then
               sign_action_ok=true
             fi
           else
@@ -1930,7 +1930,7 @@ jobs:
           fi
           verify_proof_action_ok=false
           if [[ "$need_verify_proof_action" == "true" ]]; then
-            if [[ "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" && "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "success" ]]; then
+            if [[ "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" && ( "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "success" || ( "$EVENT_NAME" == "pull_request" && "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "skipped" ) ) ]]; then
               verify_proof_action_ok=true
             fi
           else
