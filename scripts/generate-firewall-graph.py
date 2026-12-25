@@ -19,31 +19,50 @@ from pathlib import Path
 
 SCHEMA_VERSION = "1"
 
-TREE_SCOPES: dict[str, tuple[str, ...]] = {
-    "workspace": ("--workspace",),
+TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "workspace": (
+        ("--workspace",),
+        ("syn@3.0.10", "rand@0.10.4", "pqvcs-wire", "pqvcs-wire-proofs", "rustix@1.1.6"),
+    ),
     "interim": (
-        "-p",
-        "pqvcs-kernel",
-        "-p",
-        "pqvcs-sign",
-        "-p",
-        "pqvcs-cli-core",
-        "-p",
-        "pqvcs-cli",
-        "-p",
-        "pqvcs-keystore",
-        "--no-default-features",
+        (
+            "-p",
+            "pqvcs-kernel",
+            "-p",
+            "pqvcs-sign",
+            "-p",
+            "pqvcs-cli-core",
+            "-p",
+            "pqvcs-cli-wc",
+            "-p",
+            "pqvcs-cli-git",
+            "-p",
+            "pqvcs-cli",
+            "-p",
+            "pqvcs-keystore",
+            "--no-default-features",
+        ),
+        ("syn@3.0.10", "rand@0.10.4", "pqvcs-wire", "pqvcs-wire-proofs", "rustix@1.1.6"),
+    ),
+    "pqvcs-kernel": (
+        ("-p", "pqvcs-kernel"),
+        ("syn@3.0.10", "rustix@1.1.6"),
+    ),
+    "pqvcs-cli": (
+        ("-p", "pqvcs-cli"),
+        ("syn@3.0.10", "rustix@1.1.6"),
+    ),
+    "pqvcs-cli-no-dev": (
+        ("-p", "pqvcs-cli", "-e", "no-dev"),
+        ("syn@3.0.10", "rustix@1.1.6"),
+    ),
+    "pqvcs-hosted-service": (
+        ("-p", "pqvcs-hosted-service"),
+        ("rustix@1.1.6",),
     ),
 }
 
-TREE_PACKAGES: tuple[str, ...] = (
-    "syn@3.0.10",
-    "rand@0.10.4",
-    "pqvcs-wire",
-    "pqvcs-wire-proofs",
-)
-
-MAX_WORKERS = 1 + len(TREE_SCOPES) * len(TREE_PACKAGES)
+MAX_WORKERS = 1 + sum(len(scope_packages) for _, scope_packages in TREE_SCOPES.values())
 _STDERR_LOCK = threading.Lock()
 
 
@@ -114,8 +133,8 @@ def generate_bundle(repo_root: Path, cargo_args: list[str]) -> dict[str, object]
     cargo_lock_sha256 = hashlib.sha256(lock_bytes).hexdigest()
 
     tree_specs: list[tuple[str, str, list[str]]] = []
-    for scope_name, scope_args in TREE_SCOPES.items():
-        for package in TREE_PACKAGES:
+    for scope_name, (scope_args, scope_packages) in TREE_SCOPES.items():
+        for package in scope_packages:
             tree_specs.append(
                 (
                     scope_name,
@@ -161,8 +180,8 @@ def generate_bundle(repo_root: Path, cargo_args: list[str]) -> dict[str, object]
         all_futures = [metadata_future, *tree_futures.values()]
         try:
             metadata_json = metadata_future.result()
-            for scope_name in TREE_SCOPES:
-                for package in TREE_PACKAGES:
+            for scope_name, (_, scope_packages) in TREE_SCOPES.items():
+                for package in scope_packages:
                     raw_tree_outputs[(scope_name, package)] = tree_futures[
                         (scope_name, package)
                     ].result()
@@ -181,9 +200,9 @@ def generate_bundle(repo_root: Path, cargo_args: list[str]) -> dict[str, object]
         raise ValueError("cargo metadata output is missing a non-empty workspace_root")
 
     tree_features: dict[str, dict[str, list[str]]] = {}
-    for scope_name in TREE_SCOPES:
+    for scope_name, (_, scope_packages) in TREE_SCOPES.items():
         scope_map: dict[str, list[str]] = {}
-        for package in TREE_PACKAGES:
+        for package in scope_packages:
             scope_map[package] = parse_tree_features(raw_tree_outputs[(scope_name, package)])
         tree_features[scope_name] = scope_map
 
