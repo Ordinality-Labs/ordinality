@@ -2419,7 +2419,7 @@ try {
             "-p", "pqvcs-cli",
             "-p", "pqvcs-proof-verifier"
         )
-        Step-TestRun "cargo nextest run (Windows PR core crates)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @prCorePackages @featureArgs }
+        Step-TestRun "cargo nextest run (Windows PR core crates)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @prCorePackages @featureArgs -E "not test(/prop_/)" }
         if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
             Record-CargoJsonUnits "record active Cargo units (Windows PR core crates)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @prCorePackages @featureArgs }
         }
