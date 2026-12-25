@@ -689,26 +689,26 @@ private_key_pkcs8_der_hex = {}\n",
     write_file(&operator_credentials_path, operator_creds.as_bytes(), true)?;
 
     // 10. Optional PostgreSQL schema initialization
-    if !opts.skip_db {
-        if let Some(url) = opts.postgres_url.as_deref() {
-            #[cfg(feature = "postgres")]
-            {
-                let store_cfg = StoreConfig::new(url.to_owned())
-                    .map_err(|err| format!("invalid PostgreSQL URL: {err}"))?;
-                let store = PgHostedStore::new(store_cfg, core_scope.clone())
-                    .map_err(|err| format!("failed to initialize PostgreSQL store: {err}"))?;
-                store
-                    .install_schema()
-                    .map_err(|err| format!("PostgreSQL schema install failed: {err}"))?;
-            }
-            #[cfg(not(feature = "postgres"))]
-            {
-                let _ = url;
-                return Err(
-                    "PostgreSQL schema initialization requires building pqvcs-hosted-service with --features postgres (or pass --skip-db)"
-                        .to_owned(),
-                );
-            }
+    if !opts.skip_db
+        && let Some(url) = opts.postgres_url.as_deref()
+    {
+        #[cfg(feature = "postgres")]
+        {
+            let store_cfg = StoreConfig::new(url.to_owned())
+                .map_err(|err| format!("invalid PostgreSQL URL: {err}"))?;
+            let store = PgHostedStore::new(store_cfg, core_scope.clone())
+                .map_err(|err| format!("failed to initialize PostgreSQL store: {err}"))?;
+            store
+                .install_schema()
+                .map_err(|err| format!("PostgreSQL schema install failed: {err}"))?;
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            let _ = url;
+            return Err(
+                "PostgreSQL schema initialization requires building pqvcs-hosted-service with --features postgres (or pass --skip-db)"
+                    .to_owned(),
+            );
         }
     }
 

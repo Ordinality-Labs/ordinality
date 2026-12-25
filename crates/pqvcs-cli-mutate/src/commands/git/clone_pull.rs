@@ -228,16 +228,15 @@ fn resolve_upstream_branch(git: &Git, current_branch: &str, explicit: Option<&st
             OsStr::new(key.as_str()),
         ],
         b"",
-    ) {
-        if let Ok(text) = std::str::from_utf8(&out) {
-            let trimmed = text.trim();
-            if let Some(branch) = trimmed.strip_prefix("refs/heads/") {
-                if !branch.is_empty() {
-                    return branch.to_owned();
-                }
-            } else if !trimmed.is_empty() {
-                return trimmed.to_owned();
+    ) && let Ok(text) = std::str::from_utf8(&out)
+    {
+        let trimmed = text.trim();
+        if let Some(branch) = trimmed.strip_prefix("refs/heads/") {
+            if !branch.is_empty() {
+                return branch.to_owned();
             }
+        } else if !trimmed.is_empty() {
+            return trimmed.to_owned();
         }
     }
     current_branch.to_owned()

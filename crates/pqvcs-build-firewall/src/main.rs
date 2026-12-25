@@ -66,14 +66,13 @@ fn compare_builds_command(args: &[String]) -> ExitCode {
                 if let Some(parent) = path
                     .parent()
                     .filter(|parent| !parent.as_os_str().is_empty())
+                    && let Err(error) = fs::create_dir_all(parent)
                 {
-                    if let Err(error) = fs::create_dir_all(parent) {
-                        eprintln!(
-                            "reproducibility: ERROR (failed to create directory {}: {error})",
-                            parent.display()
-                        );
-                        return ExitCode::FAILURE;
-                    }
+                    eprintln!(
+                        "reproducibility: ERROR (failed to create directory {}: {error})",
+                        parent.display()
+                    );
+                    return ExitCode::FAILURE;
                 }
                 if let Err(error) = fs::write(&path, release.to_sha256sums()) {
                     eprintln!(

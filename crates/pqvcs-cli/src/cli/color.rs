@@ -27,17 +27,17 @@ pub(super) fn scan_color_and_json(args: &[OsString]) -> (ColorChoice, bool) {
             continue;
         }
         if text == "--color" {
-            if let Some(next) = args.get(idx.saturating_add(1)).and_then(|v| v.to_str()) {
-                if let Some(parsed) = parse_color_choice(next) {
-                    color = parsed;
-                    idx = idx.saturating_add(2);
-                    continue;
-                }
-            }
-        } else if let Some(rest) = text.strip_prefix("--color=") {
-            if let Some(parsed) = parse_color_choice(rest) {
+            if let Some(next) = args.get(idx.saturating_add(1)).and_then(|v| v.to_str())
+                && let Some(parsed) = parse_color_choice(next)
+            {
                 color = parsed;
+                idx = idx.saturating_add(2);
+                continue;
             }
+        } else if let Some(rest) = text.strip_prefix("--color=")
+            && let Some(parsed) = parse_color_choice(rest)
+        {
+            color = parsed;
         }
         idx = idx.saturating_add(1);
     }

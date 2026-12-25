@@ -25,24 +25,24 @@ impl Verify<'_> {
         let at = usize::try_from(position)
             .ok()
             .and_then(|i| group.get(i).copied());
-        if let KernelError::BrokenChain { .. } = err {
-            if let Some(at) = at {
-                self.fail(
-                    at,
-                    "the previous-operation hash doesn't match the signer's previous operation",
-                );
-                return;
-            }
+        if let KernelError::BrokenChain { .. } = err
+            && let Some(at) = at
+        {
+            self.fail(
+                at,
+                "the previous-operation hash doesn't match the signer's previous operation",
+            );
+            return;
         }
-        if let Some(p) = at {
-            if let Some(op) = ops.get(p) {
-                if op.rec.signer != key.key_id() {
-                    self.fail(p, "the operation's signer is not the key that verifies it");
-                    return;
-                }
-                self.fail(p, format!("the signature doesn't verify: {err}"));
+        if let Some(p) = at
+            && let Some(op) = ops.get(p)
+        {
+            if op.rec.signer != key.key_id() {
+                self.fail(p, "the operation's signer is not the key that verifies it");
                 return;
             }
+            self.fail(p, format!("the signature doesn't verify: {err}"));
+            return;
         }
         if let Some(&p) = group.first() {
             self.fail(p, format!("the signer's operations don't verify: {err}"));

@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
-use crate::common::git::{colocated_with_save_repo, git_text};
+use crate::common::git::{colocated_with_save_repo, disable_git_maintenance_at, git_text};
 use crate::common::{binary, shared_keys, stderr, stdout, OrdHarness, TestDir};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
@@ -26,12 +26,15 @@ fn scrub_git_env(cmd: &mut Command) {
         "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_COMMON_DIR",
-        "GIT_CONFIG_GLOBAL",
         "GIT_CONFIG_SYSTEM",
     ] {
         cmd.env_remove(var);
     }
     cmd.env("GIT_CONFIG_NOSYSTEM", "1");
+    cmd.env(
+        "GIT_CONFIG_GLOBAL",
+        if cfg!(windows) { "NUL" } else { "/dev/null" },
+    );
 }
 
 fn run_ord_in(work: &Path, key_dir: &Path, args: &[&str]) -> Output {
@@ -66,8 +69,13 @@ fn setup_bare_remote(name: &str) -> (TestDir, std::path::PathBuf, std::path::Pat
     fs::create_dir_all(&bare).unwrap();
     fs::create_dir_all(&seed).unwrap();
 
-    git_in(&bare, &["init", "--bare", "-b", "main"]);
-    git_in(&seed, &["init", "-b", "main"]);
+    git_in(
+        &bare,
+        &["init", "--quiet", "--template=", "--bare", "-b", "main"],
+    );
+    disable_git_maintenance_at(&bare);
+    git_in(&seed, &["init", "--quiet", "--template=", "-b", "main"]);
+    disable_git_maintenance_at(&seed);
     git_in(&seed, &["config", "user.name", "Remote Author"]);
     git_in(&seed, &["config", "user.email", "remote@example.com"]);
     fs::write(seed.join("readme.txt"), b"hello remote\n").unwrap();
@@ -81,7 +89,7 @@ fn setup_bare_remote(name: &str) -> (TestDir, std::path::PathBuf, std::path::Pat
 
 #[test]
 fn standalone_branch_and_switch_lifecycle_aliases_json_dry_run_undo_and_verify() {
-    let ord = OrdHarness::new("daily-branch-switch-standalone");
+    let ord = OrdHarness::shared("daily-branch-switch-standalone");
     ok(ord_command(&ord, &["init", "--no-git"]));
 
     fs::write(ord.work().join("a.txt"), b"v1\n").unwrap();
@@ -239,7 +247,7 @@ fn colocated_branch_and_switch_updates_git_head_without_parked_drift_and_undo_re
 
 #[test]
 fn standalone_save_amend_and_path_scoped_save_with_evolog_undo_and_verify() {
-    let ord = OrdHarness::new("daily-save-amend-paths");
+    let ord = OrdHarness::shared("daily-save-amend-paths");
     ok(ord_command(&ord, &["init", "--no-git"]));
 
     // `--amend` on a fresh repo with no prior saved change fails cleanly.
@@ -296,7 +304,7 @@ fn standalone_save_amend_and_path_scoped_save_with_evolog_undo_and_verify() {
 
 #[test]
 fn standalone_stash_push_list_json_pop_dry_run_drop_undo_and_verify() {
-    let ord = OrdHarness::new("daily-stash-lifecycle");
+    let ord = OrdHarness::shared("daily-stash-lifecycle");
     ok(ord_command(&ord, &["init", "--no-git"]));
 
     fs::write(ord.work().join("a.txt"), b"base a\n").unwrap();
@@ -412,6 +420,7 @@ fn git_clone_creates_colocated_repo_and_supports_branch_switch_save_verify() {
         stdout(&clone_out),
         stderr(&clone_out)
     );
+    disable_git_maintenance_at(&dest);
 
     assert!(dest.join(".git").exists());
     assert!(dest.join(".ord").exists());
@@ -453,6 +462,7 @@ fn git_pull_fast_forward_rebase_ff_only_dry_run_and_verify() {
         ],
     );
     assert!(clone_out.status.success(), "{}", stderr(&clone_out));
+    disable_git_maintenance_at(&local);
 
     // Push a fast-forward commit from seed to bare remote.
     fs::write(seed.join("remote1.txt"), b"remote 1\n").unwrap();
@@ -577,7 +587,7 @@ fn guardrails_git_in_progress_and_agent_scope_enforced_on_new_commands() {
     ok(ord_command(&ord, &["verify"]));
 
     // Agent guardrails: `--no-verify` refused and `deny_paths` enforced on path-scoped save and `--amend`.
-    let agent_ord = OrdHarness::new("daily-agent-guardrails");
+    let agent_ord = OrdHarness::shared("daily-agent-guardrails");
     ok(ord_command(&agent_ord, &["init", "--no-git"]));
     fs::create_dir_all(agent_ord.work().join("secrets")).unwrap();
     fs::write(agent_ord.work().join("allowed.txt"), b"ok\n").unwrap();

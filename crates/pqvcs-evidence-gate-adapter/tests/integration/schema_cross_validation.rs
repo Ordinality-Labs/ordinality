@@ -45,16 +45,16 @@ fn repo_root() -> PathBuf {
 
 fn find_python3() -> String {
     for candidate in ["python3", "python"] {
-        if let Ok(output) = Command::new(candidate).arg("--version").output() {
-            if output.status.success() {
-                let version = format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                if version.starts_with("Python 3.") {
-                    return candidate.to_owned();
-                }
+        if let Ok(output) = Command::new(candidate).arg("--version").output()
+            && output.status.success()
+        {
+            let version = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if version.starts_with("Python 3.") {
+                return candidate.to_owned();
             }
         }
     }

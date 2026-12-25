@@ -992,10 +992,10 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
             }
             Some(receipt)
         };
-        if let Some(prior) = &prior_receipt {
-            if input.head.heartbeat_serial < prior.heartbeat_serial {
-                return Err(WitnessQuorumError::MonotonicityViolation("heartbeatSerial").into());
-            }
+        if let Some(prior) = &prior_receipt
+            && input.head.heartbeat_serial < prior.heartbeat_serial
+        {
+            return Err(WitnessQuorumError::MonotonicityViolation("heartbeatSerial").into());
         }
 
         let operators = verify_note_signers(&epoch_pins, &note, input.signed_note, verifiers.notes)

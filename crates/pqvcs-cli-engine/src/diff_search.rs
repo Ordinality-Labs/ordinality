@@ -138,22 +138,19 @@ impl DiffFilter {
                 continue;
             }
 
-            if !pickaxe_matched {
-                if let Some(pickaxe) = &self.pickaxe {
-                    let before = pickaxe.count_literal_occurrences(&old_bytes);
-                    let after = pickaxe.count_literal_occurrences(&new_bytes);
-                    if before != after {
-                        pickaxe_matched = true;
-                    }
+            if !pickaxe_matched && let Some(pickaxe) = &self.pickaxe {
+                let before = pickaxe.count_literal_occurrences(&old_bytes);
+                let after = pickaxe.count_literal_occurrences(&new_bytes);
+                if before != after {
+                    pickaxe_matched = true;
                 }
             }
 
-            if !regex_matched {
-                if let Some(regex) = &self.regex {
-                    if diff_lines_match(&old_bytes, &new_bytes, regex) {
-                        regex_matched = true;
-                    }
-                }
+            if !regex_matched
+                && let Some(regex) = &self.regex
+                && diff_lines_match(&old_bytes, &new_bytes, regex)
+            {
+                regex_matched = true;
             }
 
             if pickaxe_matched && regex_matched {
@@ -183,10 +180,10 @@ fn is_candidate_diff(entry: &TreeDiffEntry) -> bool {
     if entry.old == entry.new {
         return false;
     }
-    if let (Some(old), Some(new)) = (&entry.old, &entry.new) {
-        if old.target == new.target {
-            return false;
-        }
+    if let (Some(old), Some(new)) = (&entry.old, &entry.new)
+        && old.target == new.target
+    {
+        return false;
     }
     true
 }
@@ -270,18 +267,18 @@ fn diff_lines_match(old_bytes: &[u8], new_bytes: &[u8], regex: &PatternMatcher) 
 
     for (m_old, m_new) in matches {
         while old_pos < m_old {
-            if let Some(line) = old_lines.get(old_pos) {
-                if regex.is_match(strip_line_ending(line)) {
-                    return true;
-                }
+            if let Some(line) = old_lines.get(old_pos)
+                && regex.is_match(strip_line_ending(line))
+            {
+                return true;
             }
             old_pos = old_pos.saturating_add(1);
         }
         while new_pos < m_new {
-            if let Some(line) = new_lines.get(new_pos) {
-                if regex.is_match(strip_line_ending(line)) {
-                    return true;
-                }
+            if let Some(line) = new_lines.get(new_pos)
+                && regex.is_match(strip_line_ending(line))
+            {
+                return true;
             }
             new_pos = new_pos.saturating_add(1);
         }
@@ -290,18 +287,18 @@ fn diff_lines_match(old_bytes: &[u8], new_bytes: &[u8], regex: &PatternMatcher) 
     }
 
     while old_pos < old_lines.len() {
-        if let Some(line) = old_lines.get(old_pos) {
-            if regex.is_match(strip_line_ending(line)) {
-                return true;
-            }
+        if let Some(line) = old_lines.get(old_pos)
+            && regex.is_match(strip_line_ending(line))
+        {
+            return true;
         }
         old_pos = old_pos.saturating_add(1);
     }
     while new_pos < new_lines.len() {
-        if let Some(line) = new_lines.get(new_pos) {
-            if regex.is_match(strip_line_ending(line)) {
-                return true;
-            }
+        if let Some(line) = new_lines.get(new_pos)
+            && regex.is_match(strip_line_ending(line))
+        {
+            return true;
         }
         new_pos = new_pos.saturating_add(1);
     }

@@ -199,13 +199,13 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     // 3. Preferences check.
-    if presentation.is_verbose() {
-        if let Ok(path) = global_preferences_path() {
-            presentation.verbose(&format!(
-                "global preferences path: {}",
-                escape(path.as_os_str().as_encoded_bytes())
-            ));
-        }
+    if presentation.is_verbose()
+        && let Ok(path) = global_preferences_path()
+    {
+        presentation.verbose(&format!(
+            "global preferences path: {}",
+            escape(path.as_os_str().as_encoded_bytes())
+        ));
     }
     match LayeredPreferences::load(discovered_repo_dir.as_deref()) {
         Ok(layered) => {

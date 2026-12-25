@@ -156,14 +156,14 @@ impl ShelfManifest {
                 escape(name.as_bytes())
             ))
         })?;
-        if let Some(expected) = expected_name {
-            if name != expected {
-                return Err(CliError::Shelve(format!(
-                    "damaged shelf manifest {shown}: manifest name '{}' does not match file name '{}'",
-                    escape(name.as_bytes()),
-                    escape(expected.as_bytes()),
-                )));
-            }
+        if let Some(expected) = expected_name
+            && name != expected
+        {
+            return Err(CliError::Shelve(format!(
+                "damaged shelf manifest {shown}: manifest name '{}' does not match file name '{}'",
+                escape(name.as_bytes()),
+                escape(expected.as_bytes()),
+            )));
         }
 
         let message = match obj.get("message") {

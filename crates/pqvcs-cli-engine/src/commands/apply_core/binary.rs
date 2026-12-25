@@ -611,10 +611,10 @@ fn read_dynamic_trees(reader: &mut BitReader<'_>) -> Result<(HuffmanTree, Huffma
     let mut cl_lengths = [0u8; 19];
     for i in 0..hclen {
         let val = u8::try_from(reader.read_bits(3)?).unwrap_or(0);
-        if let Some(&target) = CODE_LEN_ORDER.get(i) {
-            if let Some(slot) = cl_lengths.get_mut(target) {
-                *slot = val;
-            }
+        if let Some(&target) = CODE_LEN_ORDER.get(i)
+            && let Some(slot) = cl_lengths.get_mut(target)
+        {
+            *slot = val;
         }
     }
     let cl_tree = HuffmanTree::from_lengths(&cl_lengths)?;

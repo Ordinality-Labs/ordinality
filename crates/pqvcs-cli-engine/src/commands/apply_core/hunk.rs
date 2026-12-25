@@ -264,10 +264,11 @@ fn find_exact_match(
         .saturating_sub(min_pos)
         .max(max_start.saturating_sub(start));
     for offset in 1..=max_offset {
-        if let Some(before) = start.checked_sub(offset) {
-            if before >= min_pos && matches_at(haystack, needle, before) {
-                return Some(before);
-            }
+        if let Some(before) = start.checked_sub(offset)
+            && before >= min_pos
+            && matches_at(haystack, needle, before)
+        {
+            return Some(before);
         }
         let after = start.saturating_add(offset);
         if after <= max_start && matches_at(haystack, needle, after) {

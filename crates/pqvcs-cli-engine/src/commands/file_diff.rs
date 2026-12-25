@@ -98,11 +98,11 @@ pub fn diff_text_lines(before: &[u8], after: &[u8], context: usize) -> TextDiff 
         let change_end = idx;
         let win_start = change_start.saturating_sub(context);
         let win_end = change_end.saturating_add(context).min(ops.len());
-        if let Some(last) = windows.last_mut() {
-            if win_start <= last.1 {
-                last.1 = last.1.max(win_end);
-                continue;
-            }
+        if let Some(last) = windows.last_mut()
+            && win_start <= last.1
+        {
+            last.1 = last.1.max(win_end);
+            continue;
         }
         windows.push((win_start, win_end));
     }
@@ -256,11 +256,11 @@ pub fn diff_text_words(before: &[u8], after: &[u8], context: usize) -> TextDiff 
         let change_end = idx;
         let win_start = change_start.saturating_sub(context);
         let win_end = change_end.saturating_add(context).min(ops.len());
-        if let Some(last) = windows.last_mut() {
-            if win_start <= last.1 {
-                last.1 = last.1.max(win_end);
-                continue;
-            }
+        if let Some(last) = windows.last_mut()
+            && win_start <= last.1
+        {
+            last.1 = last.1.max(win_end);
+            continue;
         }
         windows.push((win_start, win_end));
     }
@@ -552,12 +552,12 @@ fn is_hunk_context_line(raw: &[u8]) -> bool {
     // Markdown ATX heading at column 0: 1..=6 `#` followed by space and non-empty text.
     if no_nl.starts_with('#') {
         let hashes = no_nl.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) {
-            if let Some(rest) = no_nl.get(hashes..) {
-                if rest.starts_with(' ') && !rest.trim().is_empty() {
-                    return true;
-                }
-            }
+        if (1..=6).contains(&hashes)
+            && let Some(rest) = no_nl.get(hashes..)
+            && rest.starts_with(' ')
+            && !rest.trim().is_empty()
+        {
+            return true;
         }
         return false;
     }
@@ -575,15 +575,15 @@ fn is_hunk_context_line(raw: &[u8]) -> bool {
     // Strip up to 4 visibility / qualifier prefixes (e.g. `pub(crate) async unsafe`).
     let mut rest = trimmed;
     for _ in 0..4 {
-        if let Some(after_pub) = rest.strip_prefix("pub(") {
-            if let Some(close) = after_pub.find(')') {
-                let next_idx = close.saturating_add(1);
-                if let Some(tail) = after_pub.get(next_idx..) {
-                    let tail = tail.trim_start();
-                    if !tail.is_empty() {
-                        rest = tail;
-                        continue;
-                    }
+        if let Some(after_pub) = rest.strip_prefix("pub(")
+            && let Some(close) = after_pub.find(')')
+        {
+            let next_idx = close.saturating_add(1);
+            if let Some(tail) = after_pub.get(next_idx..) {
+                let tail = tail.trim_start();
+                if !tail.is_empty() {
+                    rest = tail;
+                    continue;
                 }
             }
         }

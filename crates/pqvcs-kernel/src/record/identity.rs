@@ -161,10 +161,10 @@ impl Signable for IdentityRecord {
             (1..=5, ..) => return Err(invalid("identity fields for kind")),
             _ => return Err(invalid("identity kind")),
         };
-        if let Some(pk) = change.public_key() {
-            if pk.key_id() != subject {
-                return Err(invalid("subject public key"));
-            }
+        if let Some(pk) = change.public_key()
+            && pk.key_id() != subject
+        {
+            return Err(invalid("subject public key"));
         }
         Ok(Self {
             account,

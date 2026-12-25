@@ -98,10 +98,10 @@ pub(super) fn refresh_zeroed_entries(
     let mut ancestor_dirs: Vec<&[u8]> = Vec::new();
     for entry in &zeroed {
         for (offset, &byte) in entry.path.iter().enumerate() {
-            if byte == b'/' {
-                if let Some(dir) = entry.path.get(..offset) {
-                    ancestor_dirs.push(dir);
-                }
+            if byte == b'/'
+                && let Some(dir) = entry.path.get(..offset)
+            {
+                ancestor_dirs.push(dir);
             }
         }
     }

@@ -1150,23 +1150,23 @@ pub fn parse_inventory_contract(
             "selected proof count exceeds export budget",
         ));
     }
-    if purpose == PortableInventoryPurpose::Export {
-        if let Some(report_values) = value.get("reports").and_then(Value::as_array) {
-            let mut total_objects = report_values.len();
-            let mut all_object_arrays = true;
-            for item in proof_values {
-                let Some(objects) = item.get("objects").and_then(Value::as_array) else {
-                    all_object_arrays = false;
-                    break;
-                };
-                let Some(next) = total_objects.checked_add(objects.len()) else {
-                    return Err(shape("proofs", "aggregate object count overflows"));
-                };
-                total_objects = next;
-            }
-            if all_object_arrays && total_objects > MAX_EXPORT_OBJECTS {
-                return Err(shape("proofs", "export inventory exceeds fixture budget"));
-            }
+    if purpose == PortableInventoryPurpose::Export
+        && let Some(report_values) = value.get("reports").and_then(Value::as_array)
+    {
+        let mut total_objects = report_values.len();
+        let mut all_object_arrays = true;
+        for item in proof_values {
+            let Some(objects) = item.get("objects").and_then(Value::as_array) else {
+                all_object_arrays = false;
+                break;
+            };
+            let Some(next) = total_objects.checked_add(objects.len()) else {
+                return Err(shape("proofs", "aggregate object count overflows"));
+            };
+            total_objects = next;
+        }
+        if all_object_arrays && total_objects > MAX_EXPORT_OBJECTS {
+            return Err(shape("proofs", "export inventory exceeds fixture budget"));
         }
     }
     let mut proofs = Vec::with_capacity(proof_values.len());
@@ -1429,15 +1429,15 @@ fn parse_review_subject(value: &Value, path: &str) -> Result<PortableReviewSubje
         .ok_or_else(|| shape(path, "unsupported review subject kind"))?;
     let proof_digest = nullable_hex(value, path, "proofDigestHex")?;
     let report_digest = nullable_hex(value, path, "reportDigestHex")?;
-    if let Some(digest) = &proof_digest {
-        if digest.len() != 48 {
-            return Err(shape(path, "proofDigestHex is not a SHA-384 digest"));
-        }
+    if let Some(digest) = &proof_digest
+        && digest.len() != 48
+    {
+        return Err(shape(path, "proofDigestHex is not a SHA-384 digest"));
     }
-    if let Some(digest) = &report_digest {
-        if digest.len() != 48 {
-            return Err(shape(path, "reportDigestHex is not a SHA-384 digest"));
-        }
+    if let Some(digest) = &report_digest
+        && digest.len() != 48
+    {
+        return Err(shape(path, "reportDigestHex is not a SHA-384 digest"));
     }
     match kind {
         PortableReviewSubjectKind::AcceptedProof

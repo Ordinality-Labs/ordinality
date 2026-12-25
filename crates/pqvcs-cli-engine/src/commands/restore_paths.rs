@@ -347,12 +347,11 @@ impl RestoreResolver {
             match matcher {
                 Component::Exact(exact) => {
                     let tree = cache.load(dir_id)?;
-                    if let Some(entry) = tree.get(exact) {
-                        if entry.kind == EntryKind::Directory
-                            && cache.try_load(&entry.target)?.is_some()
-                        {
-                            next.push(entry.target.clone());
-                        }
+                    if let Some(entry) = tree.get(exact)
+                        && entry.kind == EntryKind::Directory
+                        && cache.try_load(&entry.target)?.is_some()
+                    {
+                        next.push(entry.target.clone());
                     }
                 }
                 Component::Folded(key) => {

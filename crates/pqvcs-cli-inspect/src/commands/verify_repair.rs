@@ -71,17 +71,18 @@ pub(crate) fn classify_failure(
 ) -> RepairDiagnosis {
     if let Some((corrupt_pos, valid_prefix_bytes)) = corruption_info {
         let corrupt_usize = usize::try_from(corrupt_pos).unwrap_or(usize::MAX);
-        if position == corrupt_usize && valid_ops > 0 {
-            if let Some((last_valid_op, last_valid_view)) = last_op {
-                return RepairDiagnosis::SalvageableOplog {
-                    corrupt_position: corrupt_pos,
-                    valid_ops,
-                    valid_prefix_bytes,
-                    oplog_len,
-                    last_valid_op,
-                    last_valid_view,
-                };
-            }
+        if position == corrupt_usize
+            && valid_ops > 0
+            && let Some((last_valid_op, last_valid_view)) = last_op
+        {
+            return RepairDiagnosis::SalvageableOplog {
+                corrupt_position: corrupt_pos,
+                valid_ops,
+                valid_prefix_bytes,
+                oplog_len,
+                last_valid_op,
+                last_valid_view,
+            };
         }
     }
     RepairDiagnosis::Unrepairable {

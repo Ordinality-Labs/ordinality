@@ -497,12 +497,12 @@ impl Repo {
         view: &'a View,
     ) -> Result<&'a ObjectId, CliError> {
         let ws_rev = self.workspace_working_copy(view)?;
-        if let Some(local_rev) = self.read_wc_rev()? {
-            if local_rev != *ws_rev {
-                return Err(CliError::StaleWorkspace {
-                    workspace: self.workspace_name().to_owned(),
-                });
-            }
+        if let Some(local_rev) = self.read_wc_rev()?
+            && local_rev != *ws_rev
+        {
+            return Err(CliError::StaleWorkspace {
+                workspace: self.workspace_name().to_owned(),
+            });
         }
         Ok(ws_rev)
     }
