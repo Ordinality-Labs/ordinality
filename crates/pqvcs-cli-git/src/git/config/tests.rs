@@ -896,3 +896,89 @@ fn write_cache_retries_transient_busy_errors_and_cleans_up_temp_on_failure() {
         .collect();
     assert!(leftover.is_empty(), "leftover temp files: {leftover:?}");
 }
+
+#[test]
+fn write_cache_performs_no_file_sync_or_dir_flush() {
+    use crate::git::atomic_write::file_sync_log;
+
+    let dir = TestDir::new("config-cache-no-sync");
+    let root = dir.path().join("repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("ORD_GIT");
+
+    let repo = init_repos(&root);
+    let git = Git::find(&root).unwrap();
+    let cache_path = repo.dir().join("git").join("config-cache");
+
+    file_sync_log::take();
+    pqvcs_cli_core::repo::dir_flush_log::take();
+    read(&git, &repo).unwrap();
+    assert!(cache_path.exists());
+    assert!(file_sync_log::take().is_empty());
+    assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
+
+    let cache = read_cache(&cache_path).expect("written config-cache");
+    write_cache(&cache_path, &cache).unwrap();
+    assert!(file_sync_log::take().is_empty());
+    assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
+}
+
+#[test]
+fn config_cache_rejects_empty_zero_filled_legacy_and_tail_truncated_inputs() {
+    let mut cache = sample_cache();
+    cache.files.push(FileKey {
+        path: PathBuf::from("/tmp/repo/.git/config"),
+        size: 100,
+        mtime_ns: 12345,
+    });
+    cache.candidates.push(CandidateFile {
+        path: PathBuf::from("/tmp/example/.gitconfig"),
+        key: None,
+    });
+    let rendered = render_cache(&cache);
+    assert!(rendered.starts_with("format = 5\n") && rendered.ends_with("end = 1\n"));
+    assert!(parse_cache(rendered.as_bytes()).is_some());
+
+    // Empty, zero-filled, and legacy format-4 inputs are rejected.
+    assert!(parse_cache(b"").is_none());
+    assert!(parse_cache(&vec![0u8; rendered.len()]).is_none());
+    assert!(parse_cache(b"\0\0\0\n").is_none());
+    let legacy_v4 = rendered
+        .replacen("format = 5\n", "format = 4\n", 1)
+        .replacen("end = 1\n", "", 1);
+    assert!(parse_cache(legacy_v4.as_bytes()).is_none());
+
+    // Tail truncation right after msystem, file, or candidate is rejected.
+    for marker in ["msystem = none\n", "file = ", "candidate = "] {
+        let pos = rendered.find(marker).expect("marker present");
+        let nl = rendered.get(pos..).and_then(|s| s.find('\n')).unwrap();
+        let cut = pos.saturating_add(nl).saturating_add(1);
+        assert!(parse_cache(rendered.get(..cut).unwrap().as_bytes()).is_none());
+    }
+
+    // End-to-end: read_with_discovery falls back to read_fresh on empty, zero-filled,
+    // and tail-truncated config-cache files and rewrites a valid format-5 cache.
+    let dir = TestDir::new("config-cache-power-loss");
+    let root = dir.path().join("repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("ORD_GIT");
+    let repo = init_repos(&root);
+    let git = Git::find(&root).unwrap();
+    let expected = read(&git, &repo).unwrap();
+    let cache_path = repo.dir().join("git").join("config-cache");
+    let good = fs::read_to_string(&cache_path).unwrap();
+    let pos = good.find("msystem = ").expect("msystem line");
+    let nl = good.get(pos..).and_then(|s| s.find('\n')).unwrap();
+    let cut = pos.saturating_add(nl).saturating_add(1);
+    let tail_truncated = good.get(..cut).unwrap().as_bytes().to_vec();
+
+    for corrupt in [Vec::new(), vec![0u8; good.len()], tail_truncated] {
+        fs::write(&cache_path, &corrupt).unwrap();
+        assert!(read_cache(&cache_path).is_none());
+        let recovered = read(&git, &repo).unwrap();
+        assert_eq!(format!("{recovered:?}"), format!("{expected:?}"));
+        assert!(read_cache(&cache_path).is_some());
+    }
+}
