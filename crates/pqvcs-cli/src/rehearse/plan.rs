@@ -10,6 +10,7 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::ConflictOrigin;
 
 use super::capped::CappedStore;
+use super::git_probe::GitAccess;
 use super::graph;
 use super::groups;
 use super::inventory::render_id;
@@ -17,7 +18,9 @@ use super::pairs::{self, cap_message, infos, PairsRequest, Rehearsed};
 use super::pairs_types::{Completion, Rehearsal};
 use super::plan_types::{GroupBudget, WavePlacement, WavePlan, WaveRow, WaveSplit};
 use super::waves::{self, candidate_label};
+use crate::commands::open_index_read_only;
 use crate::error::CliError;
+use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::tree_merge::merge_trees;
@@ -32,11 +35,24 @@ pub(crate) struct PlanRequest {
 /// Runs the entire M9a rehearsal pipeline (pairs, groups, graph, waves, wave
 /// verification) inside one read-only in-memory overlay session.
 pub(crate) fn rehearse(repo: &Repo, request: &PlanRequest) -> Result<Rehearsal, CliError> {
+    let idx = open_index_read_only(repo)?;
+    let git = GitAccess::open(repo);
+    rehearse_with(repo, &idx, &git, request)
+}
+
+/// Runs the entire M9a rehearsal pipeline using caller-owned `OpIndex` and
+/// `GitAccess` instances.
+pub(super) fn rehearse_with(
+    repo: &Repo,
+    idx: &OpIndex,
+    git: &GitAccess,
+    request: &PlanRequest,
+) -> Result<Rehearsal, CliError> {
     let hash = repo.config().hash;
     let backing = ScanOverlayStore::new(repo.store(), hash);
     let store = CappedStore::new(&backing, request.pairs.cap_bytes);
 
-    let session = pairs::run_pairs_in_session(repo, &store, &request.pairs)?;
+    let session = pairs::run_pairs_in_session(repo, idx, git, &store, &request.pairs)?;
     let mut rehearsal = session.rehearsal;
     let pairs_stopped = matches!(rehearsal.completion, Completion::Incomplete(_));
 
