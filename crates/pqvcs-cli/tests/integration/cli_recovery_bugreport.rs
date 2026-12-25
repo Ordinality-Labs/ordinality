@@ -9,9 +9,8 @@ use std::path::Path;
 
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli_test_support::{OrdHarness, TestDir};
 use pqvcs_kernel::record::op_type;
-
-use crate::common::{OrdHarness, TestDir};
 
 fn stdout(out: &std::process::Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()

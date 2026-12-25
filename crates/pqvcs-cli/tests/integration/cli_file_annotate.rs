@@ -4,8 +4,8 @@ use pqvcs_cli::display::display_width;
 use pqvcs_kernel::history::{ChangeId, EntryKind};
 use pqvcs_kernel::record::op_type;
 
-use crate::common::fixture::{Built, By};
-use crate::common::{stderr, stdout};
+use pqvcs_cli_test_support::fixture::{Built, By};
+use pqvcs_cli_test_support::{stderr, stdout};
 
 #[test]
 fn annotate_and_blame_align_non_ascii_and_wide_signers_by_display_width() {
