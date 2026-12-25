@@ -8,12 +8,15 @@ from pathlib import Path
 from unittest import mock
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
-if str(AUTOMATION_DIR) not in sys.path:
-    sys.path.insert(0, str(AUTOMATION_DIR))
 
-from harness_helpers import extract_indented_block, strip_yaml_scalar  # noqa: E402
-import ruleset_sync  # noqa: E402
-from ruleset_sync import EXPECTED_REQUIRED_CHECKS  # noqa: E402
+try:
+    from scripts.automation import ruleset_sync
+    from scripts.automation.harness_helpers import extract_indented_block, strip_yaml_scalar
+    from scripts.automation.ruleset_sync import EXPECTED_REQUIRED_CHECKS
+except ModuleNotFoundError:
+    from harness_helpers import extract_indented_block, strip_yaml_scalar
+    import ruleset_sync
+    from ruleset_sync import EXPECTED_REQUIRED_CHECKS
 
 ROOT = Path(__file__).resolve().parents[2]
 MERGIFY_CONFIG = ROOT / ".mergify.yml"

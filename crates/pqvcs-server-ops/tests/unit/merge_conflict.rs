@@ -3,7 +3,10 @@ use pqvcs_server_foundation::rec_codec::{Ctx, HashAlg, RecordError, RecordErrorK
 
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::rec_codec::MAX_RECORD_BYTES;
-use pqvcs_server_ops::merge_conflict::*;
+use pqvcs_server_ops::merge_conflict::{
+    result_list_is_canonical_order, ConflictMode, ConflictSide, ConflictTerm, MergeConflict,
+    MergeConflictHash, MAX_PATH_BYTES, TAG,
+};
 use pqvcs_wire_test_support::rec_codec::{self as e, Parts};
 
 // Feature: m4-server-core, Property AT-13/AT-C11: merge-conflict/v1 positive and single-field negatives

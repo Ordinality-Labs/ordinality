@@ -43,10 +43,18 @@ if ($isWindowsHost -and -not $hasOfflineRunnerArg -and [string]::IsNullOrWhiteSp
     }
 }
 
+$previousPythonPath = $env:PYTHONPATH
+$env:PYTHONPATH = if ($previousPythonPath) { "$repoRoot$([IO.Path]::PathSeparator)$previousPythonPath" } else { $repoRoot }
+
 try {
     & $python.Source docs/m5/demo_contract.py @ContractArgs
     $exitCode = $LASTEXITCODE
 } finally {
+    if ($null -eq $previousPythonPath) {
+        Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+    } else {
+        $env:PYTHONPATH = $previousPythonPath
+    }
     if ($setOfflineRunner) {
         Remove-Item Env:ORD_M5_OFFLINE_RUNNER -ErrorAction SilentlyContinue
     }

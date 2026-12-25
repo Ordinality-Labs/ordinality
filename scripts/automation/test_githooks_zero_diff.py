@@ -8,19 +8,26 @@ import sys
 import unittest
 from pathlib import Path
 
-AUTOMATION_DIR = Path(__file__).resolve().parent
-if str(AUTOMATION_DIR) not in sys.path:
-    sys.path.insert(0, str(AUTOMATION_DIR))
-
-import test_githooks
-from test_githooks import (
-    BAD_EMAIL,
-    ZERO_OID,
-    git,
-    shell_path,
-    write_executable,
-    write_text,
-)
+try:
+    from scripts.automation import test_githooks
+    from scripts.automation.test_githooks import (
+        BAD_EMAIL,
+        ZERO_OID,
+        git,
+        shell_path,
+        write_executable,
+        write_text,
+    )
+except ModuleNotFoundError:
+    import test_githooks
+    from test_githooks import (
+        BAD_EMAIL,
+        ZERO_OID,
+        git,
+        shell_path,
+        write_executable,
+        write_text,
+    )
 
 
 @unittest.skipUnless(

@@ -1,4 +1,4 @@
-use pqvcs_server_identity::encoding::*;
+use pqvcs_server_identity::encoding::{push_len_prefixed, push_len_prefixed_saturating, push_u64};
 
 #[test]
 fn push_len_prefixed_saturating_encodes_big_endian_length_and_payload() {

@@ -2,7 +2,7 @@ use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::{RecordError, RecordErrorKind, TypedId};
 
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_ops::check_stmt::*;
+use pqvcs_server_ops::check_stmt::{required_check, CheckStatement, Expected, RequiredCheck, TAG};
 use pqvcs_wire_test_support::rec_codec::{self as e, Parts};
 
 // Feature: m4-server-core, Property AT-13/AT-C11: checkstmt/v1 positive and single-field negatives

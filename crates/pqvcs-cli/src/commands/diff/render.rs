@@ -10,9 +10,9 @@ use pqvcs_kernel::KernelError;
 
 use super::{entry_kind_str, DiffChangeKind, FileDiff};
 use crate::commands::log::format_stat_bar;
-use crate::display::escape;
+use crate::display::{escape, escape_cow};
 use crate::error::CliError;
-use crate::json::Json;
+use crate::json::{JsonArray, JsonObject, JsonSink};
 use crate::term::Style;
 use crate::wc::myers::collect_matches;
 use crate::wc::portable::fold_key;
@@ -423,63 +423,46 @@ fn render_word_diff_line_styled(out: &mut String, line: &str, style: Style) {
     out.push('\n');
 }
 
-/// Serializes changed file diffs into the `files` JSON array.
-pub(crate) fn diff_files_json(diffs: &[FileDiff], include_patch: bool) -> Json {
-    let items = diffs
-        .iter()
-        .map(|entry| {
-            let mut fields = vec![
-                ("path", Json::text(escape(&entry.path))),
-                ("change", Json::text(entry.change.as_str())),
-                (
-                    "before_kind",
-                    entry
-                        .before_kind
-                        .map_or(Json::Null, |kind| Json::text(entry_kind_str(kind))),
-                ),
-                (
-                    "after_kind",
-                    entry
-                        .after_kind
-                        .map_or(Json::Null, |kind| Json::text(entry_kind_str(kind))),
-                ),
-                ("binary", Json::Bool(entry.binary)),
-                (
-                    "insertions",
-                    entry.insertions.map_or(Json::Null, |n| {
-                        Json::Number(u64::try_from(n).unwrap_or(u64::MAX))
-                    }),
-                ),
-                (
-                    "deletions",
-                    entry.deletions.map_or(Json::Null, |n| {
-                        Json::Number(u64::try_from(n).unwrap_or(u64::MAX))
-                    }),
-                ),
-            ];
+/// Streams changed file diffs into the `files` JSON array.
+pub(crate) fn write_diff_files<S: JsonSink>(
+    arr: &mut JsonArray<'_, S>,
+    diffs: &[FileDiff],
+    include_patch: bool,
+) {
+    for entry in diffs {
+        arr.object(|obj| {
+            obj.field_str("path", &escape_cow(&entry.path));
+            obj.field_str("change", entry.change.as_str());
+            obj.field_opt_str("before_kind", entry.before_kind.map(entry_kind_str));
+            obj.field_opt_str("after_kind", entry.after_kind.map(entry_kind_str));
+            obj.field_bool("binary", entry.binary);
+            obj.field_opt_u64(
+                "insertions",
+                entry
+                    .insertions
+                    .map(|n| u64::try_from(n).unwrap_or(u64::MAX)),
+            );
+            obj.field_opt_u64(
+                "deletions",
+                entry
+                    .deletions
+                    .map(|n| u64::try_from(n).unwrap_or(u64::MAX)),
+            );
             if let Some(old_path) = &entry.old_path {
-                fields.push(("old_path", Json::text(escape(old_path))));
+                obj.field_str("old_path", &escape_cow(old_path));
             }
             if let Some(similarity) = entry.similarity {
-                fields.push(("similarity", Json::Number(u64::from(similarity))));
+                obj.field_u64("similarity", u64::from(similarity));
             }
             if include_patch {
-                fields.push((
-                    "patch",
-                    entry
-                        .patch
-                        .as_ref()
-                        .map_or(Json::Null, |patch| Json::text(patch.clone())),
-                ));
+                obj.field_opt_str("patch", entry.patch.as_deref());
             }
-            Json::Object(fields)
-        })
-        .collect();
-    Json::Array(items)
+        });
+    }
 }
 
-/// Serializes aggregate file/insertion/deletion counts into the `summary` JSON object.
-pub(crate) fn diff_summary_json(diffs: &[FileDiff]) -> Json {
+/// Streams aggregate file/insertion/deletion counts into the `summary` JSON object.
+pub(crate) fn write_diff_summary<S: JsonSink>(obj: &mut JsonObject<'_, S>, diffs: &[FileDiff]) {
     let total_ins: usize = diffs
         .iter()
         .filter_map(|d| d.insertions)
@@ -488,20 +471,9 @@ pub(crate) fn diff_summary_json(diffs: &[FileDiff]) -> Json {
         .iter()
         .filter_map(|d| d.deletions)
         .fold(0usize, usize::saturating_add);
-    Json::Object(vec![
-        (
-            "files",
-            Json::Number(u64::try_from(diffs.len()).unwrap_or(u64::MAX)),
-        ),
-        (
-            "insertions",
-            Json::Number(u64::try_from(total_ins).unwrap_or(u64::MAX)),
-        ),
-        (
-            "deletions",
-            Json::Number(u64::try_from(total_del).unwrap_or(u64::MAX)),
-        ),
-    ])
+    obj.field_u64("files", u64::try_from(diffs.len()).unwrap_or(u64::MAX));
+    obj.field_u64("insertions", u64::try_from(total_ins).unwrap_or(u64::MAX));
+    obj.field_u64("deletions", u64::try_from(total_del).unwrap_or(u64::MAX));
 }
 
 pub(crate) fn collect_matching_paths(
