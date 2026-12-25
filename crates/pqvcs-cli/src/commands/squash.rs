@@ -4,7 +4,7 @@
 //! descendants with conflict preservation.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, IsTerminal};
+use std::io::{self, BufRead, IsTerminal};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -16,6 +16,10 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use super::editor;
+use super::hunk_select::{
+    build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
+    HunkSelection,
+};
 use super::integrate::{
     dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
     load_current_view, parents_tree, reachable_children, resolve_single, rev_prefix, topo_sort,
@@ -57,6 +61,14 @@ pub struct SquashArgs {
     /// Allow squash during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
+    /// Interactively select hunks to squash (alias: `-i`/`--interactive`).
+    #[arg(
+        short = 'p',
+        long = "patch",
+        short_alias = 'i',
+        visible_alias = "interactive"
+    )]
+    pub patch: bool,
     /// Show what squash would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
@@ -65,14 +77,13 @@ pub struct SquashArgs {
     pub paths: Vec<PathBuf>,
 }
 
-/// Folds all or selected path changes from a source revision into a destination
-/// revision and replays descendants with conflict preservation.
+/// Folds all or selected path/hunk changes from a source revision into a
+/// destination revision and replays descendants with conflict preservation.
 pub fn squash(args: &SquashArgs, ctx: &RunContext) -> Result<(), CliError> {
-    if args.dry_run {
-        return squash_dry_run(args, ctx);
-    }
     let key_store = crate::keys::device_key_store()?;
-    squash_with_terminal(args, ctx, &key_store, io::stdin().is_terminal())
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    squash_with_terminal_and_input(args, ctx, &key_store, stdin.is_terminal(), &mut input)
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
@@ -84,19 +95,118 @@ pub fn squash_with_terminal_for_test(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    squash_with_terminal(args, ctx, key_store, is_terminal)
+    let mut empty: &[u8] = &[];
+    squash_with_terminal_and_input(args, ctx, key_store, is_terminal, &mut empty)
 }
 
-fn squash_with_terminal(
+/// Test-only entrypoint allowing integration tests to drive interactive
+/// `ord squash -p` deterministically with scripted input.
+#[cfg(any(test, debug_assertions))]
+pub fn squash_with_terminal_and_input_for_test<R: BufRead>(
     args: &SquashArgs,
     ctx: &RunContext,
     key_store: &KeyStore,
     is_terminal: bool,
+    input: &mut R,
 ) -> Result<(), CliError> {
-    if args.dry_run {
-        return squash_dry_run(args, ctx);
+    squash_with_terminal_and_input(args, ctx, key_store, is_terminal, input)
+}
+
+fn squash_with_terminal_and_input(
+    args: &SquashArgs,
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    is_terminal: bool,
+    input: &mut dyn BufRead,
+) -> Result<(), CliError> {
+    if args.patch && !is_terminal {
+        return Err(CliError::Editor(
+            "ord squash -p/--patch requires an interactive terminal".to_owned(),
+        ));
     }
-    let message = if args.message.is_none() && args.paths.is_empty() && is_terminal {
+
+    let interactive = if args.patch {
+        let (candidates, expected_source_tree) = {
+            let repo = ctx.open_repo(LockMode::Read)?;
+            refuse_git_in_progress(&repo, args.force)?;
+            let idx = super::open_index_read_only(&repo)?;
+            let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+            let simulated_view = if idx.current_view().is_some() {
+                let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+                scan.changed.map(|(view, _)| view)
+            } else {
+                None
+            };
+            let view = match simulated_view {
+                Some(view) => view,
+                None => load_current_view(&overlay, &idx)?,
+            };
+            let (source_id, _dest_id) =
+                resolve_source_and_dest(&repo, &overlay, &idx, &view, args)?;
+            let source_change = load_change(&overlay, &source_id)?;
+            let mut cache = TreeCache::new(&overlay);
+            let mut clean_trees = HashSet::new();
+            ensure_no_existing_conflicts(
+                &mut cache,
+                &mut clean_trees,
+                &source_id,
+                &source_change,
+                &view.working_copy,
+                "squash",
+            )?;
+            let source_parent_tree = parents_tree(
+                &mut cache,
+                repo.config().hash,
+                &source_change.parents,
+                ConflictOrigin::Rebase,
+            )?
+            .tree;
+            let repo_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
+            let candidates = build_candidates(
+                &overlay,
+                &source_parent_tree,
+                &source_change.tree,
+                &repo_paths,
+                repo.config().case_insensitive,
+            )?;
+            if candidates.is_empty() {
+                return Err(CliError::Integrate(
+                    "no changes to squash in the source revision".to_owned(),
+                ));
+            }
+            (candidates, source_change.tree)
+        };
+        // `repo` and its read lock are dropped before interactive hunk prompting.
+        let mut out_writer = ctx.stdout_writer();
+        let selection = prompt_select_hunks(&candidates, "Squash", input, &mut out_writer)?;
+        if !selection.has_accepted() {
+            return Err(CliError::Integrate(
+                "no hunks selected to squash".to_owned(),
+            ));
+        }
+        Some((selection, expected_source_tree))
+    } else {
+        None
+    };
+
+    if args.dry_run {
+        return run_reshape_dry_run(ctx, args.force, "ord squash", |repo, store, idx, view| {
+            let repo_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
+            compute_squash(
+                repo,
+                store,
+                idx,
+                view,
+                args,
+                &repo_paths,
+                interactive.as_ref(),
+                args.message.as_deref(),
+                true,
+            )
+        });
+    }
+
+    let message = if args.message.is_none() && args.paths.is_empty() && !args.patch && is_terminal {
         let prompt = {
             let repo = ctx.open_repo(LockMode::Read)?;
             refuse_git_in_progress(&repo, args.force)?;
@@ -144,24 +254,9 @@ fn squash_with_terminal(
             view,
             args,
             &repo_paths,
+            interactive.as_ref(),
             message.as_deref(),
             false,
-        )
-    })
-}
-
-fn squash_dry_run(args: &SquashArgs, ctx: &RunContext) -> Result<(), CliError> {
-    run_reshape_dry_run(ctx, args.force, "ord squash", |repo, store, idx, view| {
-        let repo_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
-        compute_squash(
-            repo,
-            store,
-            idx,
-            view,
-            args,
-            &repo_paths,
-            args.message.as_deref(),
-            true,
         )
     })
 }
@@ -238,6 +333,7 @@ fn compute_squash(
     view: &View,
     args: &SquashArgs,
     repo_paths: &[Vec<u8>],
+    interactive: Option<&(HunkSelection, ObjectId)>,
     message: Option<&str>,
     dry_run: bool,
 ) -> Result<ReshapePlan, CliError> {
@@ -298,40 +394,59 @@ fn compute_squash(
     )?
     .tree;
 
-    let (squashed_source_tree, remaining_source_tree, drop_source) = if repo_paths.is_empty() {
-        (source_change.tree.clone(), source_parent_tree.clone(), true)
-    } else {
-        let folding = repo.config().name_folding();
-        let mut resolved = Vec::with_capacity(repo_paths.len());
-        for path in repo_paths {
-            resolved.push(resolve_restore_path(
+    let (squashed_source_tree, remaining_source_tree, drop_source) =
+        if let Some((selection, expected_source_tree)) = interactive {
+            if source_change.tree != *expected_source_tree {
+                return Err(CliError::Integrate(
+                    "source revision changed during interactive hunk selection; please retry"
+                        .to_owned(),
+                ));
+            }
+            let squashed =
+                materialize_selected_tree(store, hash_alg, &source_parent_tree, selection)?;
+            if squashed == source_parent_tree {
+                return Err(CliError::Integrate(
+                    "no hunks selected to squash".to_owned(),
+                ));
+            }
+            let remaining =
+                materialize_remaining_tree(store, hash_alg, &source_change.tree, selection)?;
+            let drop_src = remaining == source_parent_tree;
+            (squashed, remaining, drop_src)
+        } else if repo_paths.is_empty() {
+            (source_change.tree.clone(), source_parent_tree.clone(), true)
+        } else {
+            let folding = repo.config().name_folding();
+            let mut resolved = Vec::with_capacity(repo_paths.len());
+            for path in repo_paths {
+                resolved.push(resolve_restore_path(
+                    &mut cache,
+                    &source_parent_tree,
+                    &source_change.tree,
+                    path,
+                    folding,
+                )?);
+            }
+            let squashed = apply_restore_paths(
                 &mut cache,
                 &source_parent_tree,
                 &source_change.tree,
-                path,
-                folding,
-            )?);
-        }
-        let squashed = apply_restore_paths(
-            &mut cache,
-            &source_parent_tree,
-            &source_change.tree,
-            &resolved,
-        )?;
-        if squashed == source_parent_tree {
-            return Err(CliError::Integrate(
-                "selected paths have no changes to squash".to_owned(),
-            ));
-        }
-        let remaining = apply_restore_paths(
-            &mut cache,
-            &source_change.tree,
-            &source_parent_tree,
-            &resolved,
-        )?;
-        let drop_src = remaining == source_parent_tree;
-        (squashed, remaining, drop_src)
-    };
+                &resolved,
+            )?;
+            if squashed == source_parent_tree {
+                return Err(CliError::Integrate(
+                    "selected paths have no changes to squash".to_owned(),
+                ));
+            }
+            let remaining = apply_restore_paths(
+                &mut cache,
+                &source_change.tree,
+                &source_parent_tree,
+                &resolved,
+            )?;
+            let drop_src = remaining == source_parent_tree;
+            (squashed, remaining, drop_src)
+        };
 
     let final_desc = match message {
         Some(msg) => msg.as_bytes().to_vec(),

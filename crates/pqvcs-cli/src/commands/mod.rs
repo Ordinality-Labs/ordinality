@@ -28,6 +28,7 @@ pub(crate) mod hosted;
 pub(crate) mod hosted_bundle;
 #[cfg(feature = "hosted-client")]
 pub(crate) mod hosted_online;
+pub(crate) mod hunk_select;
 pub mod init;
 pub(crate) mod integrate;
 pub mod key;

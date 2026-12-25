@@ -10,8 +10,12 @@ use super::FetchArgs;
 pub(crate) const GIT_COLOCATE_JSON_SCHEMA: &str = "pqvcs/git-colocate/v1";
 /// Stable schema tag for `ord git sync --json` payloads.
 pub(crate) const GIT_SYNC_JSON_SCHEMA: &str = "pqvcs/git-sync/v1";
+/// Stable schema tag for `ord clone --json` / `ord git clone --json` payloads.
+pub(crate) const GIT_CLONE_JSON_SCHEMA: &str = "pqvcs/clone/v1";
 /// Stable schema tag for `ord git fetch --json` payloads.
 pub(crate) const GIT_FETCH_JSON_SCHEMA: &str = "pqvcs/git-fetch/v1";
+/// Stable schema tag for `ord pull --json` / `ord git pull --json` payloads.
+pub(crate) const GIT_PULL_JSON_SCHEMA: &str = "pqvcs/pull/v1";
 /// Stable schema tag for `ord git push --json` payloads.
 pub(crate) const GIT_PUSH_JSON_SCHEMA: &str = "pqvcs/git-push/v1";
 
@@ -126,6 +130,58 @@ pub(super) fn format_push_json(
                 }
             });
             obj.field_u64("exported_commits", exported_commits as u64);
+        });
+    })
+}
+
+pub(super) fn format_clone_json(
+    command: &str,
+    url: &str,
+    root: &std::path::Path,
+    branch: Option<&str>,
+    depth: Option<u32>,
+    recursive: bool,
+) -> String {
+    json::success_stream(command, 320, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", GIT_CLONE_JSON_SCHEMA);
+            obj.field_str("url", url);
+            obj.field_str("root", &root.to_string_lossy());
+            match branch {
+                Some(b) => obj.field_str("branch", b),
+                None => obj.field_null("branch"),
+            }
+            match depth {
+                Some(d) => obj.field_u64("depth", u64::from(d)),
+                None => obj.field_null("depth"),
+            }
+            obj.field_bool("recursive", recursive);
+            obj.field_bool("colocated", true);
+        });
+    })
+}
+
+pub(super) fn format_pull_json(
+    command: &str,
+    action: &str,
+    dry_run: bool,
+    remote: &str,
+    branch: &str,
+    upstream: &str,
+    revision: Option<&str>,
+) -> String {
+    json::success_stream(command, 320, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", GIT_PULL_JSON_SCHEMA);
+            obj.field_str("action", action);
+            obj.field_bool("dry_run", dry_run);
+            obj.field_str("remote", remote);
+            obj.field_str("branch", branch);
+            obj.field_str("upstream", upstream);
+            match revision {
+                Some(rev) => obj.field_str("revision", rev),
+                None => obj.field_null("revision"),
+            }
         });
     })
 }

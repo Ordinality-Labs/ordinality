@@ -185,14 +185,26 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         GitCommand::Colocate(args) => colocate(args, ctx),
         GitCommand::Sync(args) => sync(args, ctx),
-        GitCommand::Clone(args) => clone_pull::clone_repo(args, ctx),
+        GitCommand::Clone(args) => clone_pull::clone_repo(args, ctx, "git clone"),
         GitCommand::Fetch(args) => fetch(args, ctx),
-        GitCommand::Pull(args) => clone_pull::pull(args, ctx),
+        GitCommand::Pull(args) => clone_pull::pull(args, ctx, "git pull"),
         GitCommand::Push(args) => push(args, ctx),
         GitCommand::Lfs(args) => git_lfs(args, ctx),
         GitCommand::Submodule(args) => git_submodule(args, ctx),
         GitCommand::Mapping(args) => mapping(args, ctx),
     }
+}
+
+/// Top-level `ord clone` entrypoint.
+pub fn clone_top(args: &CloneArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
+    clone_pull::clone_repo(args, ctx, "clone")
+}
+
+/// Top-level `ord pull` entrypoint.
+pub fn pull_top(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
+    clone_pull::pull(args, ctx, "pull")
 }
 
 /// Opens the repository with its writing lock and locates the key store.

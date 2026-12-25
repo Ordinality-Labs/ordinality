@@ -38,7 +38,7 @@ use crate::wc::scan::scan_revision_with_store;
 use crate::wc::state::Entry;
 
 /// Maximum blob size considered for fuzzy rename/copy similarity scoring.
-use self::plan::{plan_tree_diffs, PlannedDiffEntry};
+pub(crate) use self::plan::{plan_tree_diffs, PlannedDiffEntry};
 #[cfg(test)]
 pub(crate) use self::render::render_patches;
 pub(crate) use self::render::{

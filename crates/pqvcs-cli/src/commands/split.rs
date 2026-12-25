@@ -4,6 +4,7 @@
 //! new `ChangeId` with the remaining changes.
 
 use std::collections::{HashMap, HashSet};
+use std::io::{self, BufRead, IsTerminal};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -12,19 +13,26 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_keystore::KeyStore;
 
+use super::hunk_select::{
+    build_candidates, materialize_selected_tree, prompt_select_hunks, HunkSelection,
+};
 use super::integrate::{
     dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
-    parents_tree, reachable_children, resolve_single, rev_prefix, topo_sort,
+    load_current_view, parents_tree, reachable_children, resolve_single, rev_prefix, topo_sort,
 };
 use super::rebase::replay_revision;
 use super::reshape::{change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan};
 use super::restore::{apply_restore_paths, resolve_restore_path};
 use super::save::paths_for_repo;
+use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::error::CliError;
 use crate::ops::OpIndex;
-use crate::repo::Repo;
+use crate::repo::{LockMode, Repo};
+use crate::wc::overlay::ScanOverlayStore;
+use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
 
 /// Arguments of `ord split`.
@@ -39,6 +47,14 @@ pub struct SplitArgs {
     /// Allow split during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
+    /// Interactively select hunks for the first revision (alias: `-i`/`--interactive`).
+    #[arg(
+        short = 'p',
+        long = "patch",
+        short_alias = 'i',
+        visible_alias = "interactive"
+    )]
+    pub patch: bool,
     /// Show what split would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
@@ -47,26 +63,136 @@ pub struct SplitArgs {
     pub paths: Vec<PathBuf>,
 }
 
-/// Partitions a revision by path into two sequential revisions and replays
-/// descendants onto the second revision.
+/// Partitions a revision by path or interactive hunk selection into two
+/// sequential revisions and replays descendants onto the second revision.
 pub fn split(args: &SplitArgs, ctx: &RunContext) -> Result<(), CliError> {
-    if args.dry_run {
-        return split_dry_run(args, ctx);
-    }
     let key_store = crate::keys::device_key_store()?;
-    run_reshape(ctx, &key_store, args.force, |repo, store, idx, view| {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    split_with_terminal_and_input(args, ctx, &key_store, stdin.is_terminal(), &mut input)
+}
+
+/// Test-only entrypoint allowing integration tests to drive interactive
+/// `ord split -p` deterministically without allocating a platform PTY.
+#[cfg(any(test, debug_assertions))]
+pub fn split_with_terminal_and_input_for_test<R: BufRead>(
+    args: &SplitArgs,
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    is_terminal: bool,
+    input: &mut R,
+) -> Result<(), CliError> {
+    split_with_terminal_and_input(args, ctx, key_store, is_terminal, input)
+}
+
+fn split_with_terminal_and_input(
+    args: &SplitArgs,
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    is_terminal: bool,
+    input: &mut dyn BufRead,
+) -> Result<(), CliError> {
+    if args.patch && !is_terminal {
+        return Err(CliError::Editor(
+            "ord split -p/--patch requires an interactive terminal".to_owned(),
+        ));
+    }
+
+    let interactive = if args.patch {
+        let (candidates, expected_target_tree) = {
+            let repo = ctx.open_repo(LockMode::Read)?;
+            refuse_git_in_progress(&repo, args.force)?;
+            let idx = super::open_index_read_only(&repo)?;
+            let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+            let simulated_view = if idx.current_view().is_some() {
+                let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+                scan.changed.map(|(view, _)| view)
+            } else {
+                None
+            };
+            let view = match simulated_view {
+                Some(view) => view,
+                None => load_current_view(&overlay, &idx)?,
+            };
+            let rev_expr = args.revision.as_deref().unwrap_or("@");
+            let target_id = resolve_single(&repo, &overlay, &idx, &view, rev_expr)?;
+            let target_change = load_change(&overlay, &target_id)?;
+            let mut cache = TreeCache::new(&overlay);
+            let mut clean_trees = HashSet::new();
+            ensure_no_existing_conflicts(
+                &mut cache,
+                &mut clean_trees,
+                &target_id,
+                &target_change,
+                &view.working_copy,
+                "split",
+            )?;
+            let parent_tree = parents_tree(
+                &mut cache,
+                repo.config().hash,
+                &target_change.parents,
+                ConflictOrigin::Rebase,
+            )?
+            .tree;
+            let repo_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
+            let candidates = build_candidates(
+                &overlay,
+                &parent_tree,
+                &target_change.tree,
+                &repo_paths,
+                repo.config().case_insensitive,
+            )?;
+            if candidates.is_empty() {
+                return Err(CliError::Integrate(
+                    "no changes to split in this revision".to_owned(),
+                ));
+            }
+            (candidates, target_change.tree)
+        };
+        // `repo` and its read lock are dropped before interactive hunk prompting.
+        let mut out_writer = ctx.stdout_writer();
+        let selection = prompt_select_hunks(&candidates, "Include", input, &mut out_writer)?;
+        if !selection.has_accepted() {
+            return Err(CliError::Integrate(
+                "no hunks selected for the first revision".to_owned(),
+            ));
+        }
+        Some((selection, expected_target_tree))
+    } else {
+        None
+    };
+
+    if args.dry_run {
+        return run_reshape_dry_run(ctx, args.force, "ord split", |repo, store, idx, view| {
+            let repo_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
+            compute_split(
+                repo,
+                store,
+                idx,
+                view,
+                args,
+                &repo_paths,
+                interactive.as_ref(),
+                true,
+            )
+        });
+    }
+    run_reshape(ctx, key_store, args.force, |repo, store, idx, view| {
         let repo_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
-        compute_split(repo, store, idx, view, args, &repo_paths, false)
+        compute_split(
+            repo,
+            store,
+            idx,
+            view,
+            args,
+            &repo_paths,
+            interactive.as_ref(),
+            false,
+        )
     })
 }
 
-fn split_dry_run(args: &SplitArgs, ctx: &RunContext) -> Result<(), CliError> {
-    run_reshape_dry_run(ctx, args.force, "ord split", |repo, store, idx, view| {
-        let repo_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
-        compute_split(repo, store, idx, view, args, &repo_paths, true)
-    })
-}
-
+#[allow(clippy::too_many_arguments)]
 fn compute_split(
     repo: &Repo,
     store: &dyn ObjectStore,
@@ -74,9 +200,10 @@ fn compute_split(
     view: &View,
     args: &SplitArgs,
     repo_paths: &[Vec<u8>],
+    interactive: Option<&(HunkSelection, ObjectId)>,
     dry_run: bool,
 ) -> Result<ReshapePlan, CliError> {
-    if repo_paths.is_empty() {
+    if interactive.is_none() && repo_paths.is_empty() {
         return Err(CliError::Integrate(
             "split requires at least one path to place in the first revision".to_owned(),
         ));
@@ -122,27 +249,46 @@ fn compute_split(
     )?
     .tree;
 
-    let folding = repo.config().name_folding();
-    let mut resolved = Vec::with_capacity(repo_paths.len());
-    for path in repo_paths {
-        resolved.push(resolve_restore_path(
-            &mut cache,
-            &parent_tree,
-            &target_change.tree,
-            path,
-            folding,
-        )?);
-    }
-    let first_tree = apply_restore_paths(&mut cache, &parent_tree, &target_change.tree, &resolved)?;
+    let first_tree = if let Some((selection, expected_target_tree)) = interactive {
+        if target_change.tree != *expected_target_tree {
+            return Err(CliError::Integrate(
+                "target revision changed during interactive hunk selection; please retry"
+                    .to_owned(),
+            ));
+        }
+        materialize_selected_tree(store, hash_alg, &parent_tree, selection)?
+    } else {
+        let folding = repo.config().name_folding();
+        let mut resolved = Vec::with_capacity(repo_paths.len());
+        for path in repo_paths {
+            resolved.push(resolve_restore_path(
+                &mut cache,
+                &parent_tree,
+                &target_change.tree,
+                path,
+                folding,
+            )?);
+        }
+        apply_restore_paths(&mut cache, &parent_tree, &target_change.tree, &resolved)?
+    };
     if first_tree == parent_tree {
         return Err(CliError::Integrate(
-            "selected paths have no changes in this revision".to_owned(),
+            if interactive.is_some() {
+                "no hunks selected for the first revision"
+            } else {
+                "selected paths have no changes in this revision"
+            }
+            .to_owned(),
         ));
     }
     if first_tree == target_change.tree {
         return Err(CliError::Integrate(
-            "selected paths cover all changes in this revision; nothing remains for the second revision"
-                .to_owned(),
+            if interactive.is_some() {
+                "selected hunks cover all changes in this revision; nothing remains for the second revision"
+            } else {
+                "selected paths cover all changes in this revision; nothing remains for the second revision"
+            }
+            .to_owned(),
         ));
     }
 
