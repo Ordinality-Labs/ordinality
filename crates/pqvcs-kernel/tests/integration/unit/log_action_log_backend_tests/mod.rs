@@ -238,11 +238,11 @@ impl LogStorage for CountingStorage {
             + 1;
         self.max_batch_seen
             .fetch_max(entries.len(), std::sync::atomic::Ordering::SeqCst);
-        if let Some(block) = &self.block_batch {
-            if block.batch == call_num {
-                let _ = block.started.send(());
-                let _ = block.release.recv();
-            }
+        if let Some(block) = &self.block_batch
+            && block.batch == call_num
+        {
+            let _ = block.started.send(());
+            let _ = block.release.recv();
         }
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);

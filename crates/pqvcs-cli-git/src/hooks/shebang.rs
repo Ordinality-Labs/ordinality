@@ -349,13 +349,13 @@ pub(super) fn resolve_shebang_command_with(
                         cmd.arg(hook_path);
                         return Ok(cmd);
                     }
-                    if matches!(basename, "sh" | "bash") {
-                        if let Some(sh) = find_sh() {
-                            let mut cmd = Command::new(sh);
-                            cmd.args(args);
-                            cmd.arg(hook_path);
-                            return Ok(cmd);
-                        }
+                    if matches!(basename, "sh" | "bash")
+                        && let Some(sh) = find_sh()
+                    {
+                        let mut cmd = Command::new(sh);
+                        cmd.args(args);
+                        cmd.arg(hook_path);
+                        return Ok(cmd);
                     }
                     return Err(hook_failed(
                         stage,
@@ -365,13 +365,13 @@ pub(super) fn resolve_shebang_command_with(
                         ),
                     ));
                 }
-            } else if matches!(program.as_str(), "sh" | "bash") {
-                if let Some(sh) = find_sh() {
-                    let mut cmd = Command::new(sh);
-                    cmd.args(args);
-                    cmd.arg(hook_path);
-                    return Ok(cmd);
-                }
+            } else if matches!(program.as_str(), "sh" | "bash")
+                && let Some(sh) = find_sh()
+            {
+                let mut cmd = Command::new(sh);
+                cmd.args(args);
+                cmd.arg(hook_path);
+                return Ok(cmd);
             }
 
             Err(hook_failed(

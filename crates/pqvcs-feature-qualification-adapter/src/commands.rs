@@ -178,11 +178,11 @@ pub(crate) fn run_command_with_config_override(
         args.extend(os_args(target_args(kind)));
         args.extend(cargo_args.iter().map(OsString::from));
     }
-    if config_override.is_none() {
-        if let Some(spec) = partition {
-            args.push(OsString::from("--partition"));
-            args.push(OsString::from(spec.as_arg()));
-        }
+    if config_override.is_none()
+        && let Some(spec) = partition
+    {
+        args.push(OsString::from("--partition"));
+        args.push(OsString::from(spec.as_arg()));
     }
     args.extend(os_args(&["--run-ignored", "default"]));
     if config_override.is_none() {

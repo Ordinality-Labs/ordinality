@@ -220,13 +220,12 @@ fn packed_refs(data: &[u8], format: ObjectFormat) -> Result<RefMaps, ()> {
     let mut last_ref: Option<(Vec<u8>, GitId)> = None;
     for line in byte_lines(data) {
         if let Some(comment) = line.strip_prefix(b"#") {
-            if let Some(rest) = comment.strip_prefix(b" pack-refs with:") {
-                if rest
+            if let Some(rest) = comment.strip_prefix(b" pack-refs with:")
+                && rest
                     .split(|&b| b == b' ')
                     .any(|tok| tok == b"peeled" || tok == b"fully-peeled")
-                {
-                    has_peeled_header = true;
-                }
+            {
+                has_peeled_header = true;
             }
             continue;
         }
@@ -1026,10 +1025,10 @@ fn read_files_managed_ref(
         Ok(BoundedFile::Bytes(data)) => {
             if !data.starts_with(b"ref:") {
                 let lines = byte_lines(&data);
-                if let [line] = lines.as_slice() {
-                    if let Some(id) = parse_git_id(cfg.object_format, line) {
-                        return Ok(Some((name.to_vec(), id)));
-                    }
+                if let [line] = lines.as_slice()
+                    && let Some(id) = parse_git_id(cfg.object_format, line)
+                {
+                    return Ok(Some((name.to_vec(), id)));
                 }
             }
             Ok(read_single_ref(git, cfg.object_format, name)?.map(|id| (name.to_vec(), id)))
@@ -1044,10 +1043,10 @@ fn read_files_managed_ref(
                     read_single_ref(git, cfg.object_format, name)?.map(|id| (name.to_vec(), id))
                 );
             }
-            if packed_path.exists() {
-                if let Some(id) = read_single_ref(git, cfg.object_format, name)? {
-                    return Ok(Some((name.to_vec(), id)));
-                }
+            if packed_path.exists()
+                && let Some(id) = read_single_ref(git, cfg.object_format, name)?
+            {
+                return Ok(Some((name.to_vec(), id)));
             }
             read_folded_packed_ref(git_dir, &packed_path, cfg, git, name)
         }
@@ -1403,12 +1402,12 @@ pub(crate) fn transaction_reporting_atomic_with_barrier(
     if !is_mixed_case_head(cfg, git, head)? && can_unify_transaction(git, updates, head) {
         let head_op = head.and_then(|h| plan_unified_head(updates, h));
         if let Some(update) = head {
-            if let HeadState::Attached(name) | HeadState::Unborn(name) = &update.new {
-                if !valid_head_ref_name(name) {
-                    return Err(RefError::Cli(CliError::GitData(
-                        "invalid Git HEAD ref name",
-                    )));
-                }
+            if let HeadState::Attached(name) | HeadState::Unborn(name) = &update.new
+                && !valid_head_ref_name(name)
+            {
+                return Err(RefError::Cli(CliError::GitData(
+                    "invalid Git HEAD ref name",
+                )));
             }
             if matches!(
                 head_op,

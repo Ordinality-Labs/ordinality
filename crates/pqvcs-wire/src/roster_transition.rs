@@ -1032,13 +1032,13 @@ fn validate_key_rotation(
                 add(base, next_use.offset),
             ));
         }
-        if let Some(prior_use) = prior_scan.keys.get(bytes) {
-            if prior_use.operator != next_use.operator || prior_use.kind != next_use.kind {
-                return Err(scope(
-                    "nextRosterBytes.roster.keyBinding",
-                    add(base, next_use.offset),
-                ));
-            }
+        if let Some(prior_use) = prior_scan.keys.get(bytes)
+            && (prior_use.operator != next_use.operator || prior_use.kind != next_use.kind)
+        {
+            return Err(scope(
+                "nextRosterBytes.roster.keyBinding",
+                add(base, next_use.offset),
+            ));
         }
     }
     Ok(())

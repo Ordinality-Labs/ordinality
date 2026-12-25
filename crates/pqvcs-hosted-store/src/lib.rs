@@ -1834,10 +1834,10 @@ fn fresh_fence(tx: &mut DurableTx<'_>) -> Result<u64, StorageFailure> {
 }
 #[cfg(feature = "postgres")]
 fn verify_leaf_pin(expected: Option<[u8; 48]>, actual: &[u8; 48]) -> Result<(), StorageFailure> {
-    if let Some(pin) = expected {
-        if actual != &pin {
-            return Err(UNAVAILABLE);
-        }
+    if let Some(pin) = expected
+        && actual != &pin
+    {
+        return Err(UNAVAILABLE);
     }
     Ok(())
 }

@@ -361,10 +361,10 @@ impl History {
             if current == ancestor {
                 return true;
             }
-            if seen.insert(current) {
-                if let Some(parents) = self.parents.get(current) {
-                    stack.extend(parents.iter());
-                }
+            if seen.insert(current)
+                && let Some(parents) = self.parents.get(current)
+            {
+                stack.extend(parents.iter());
             }
         }
         false

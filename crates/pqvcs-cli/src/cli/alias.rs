@@ -33,12 +33,12 @@ pub(super) fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan>
             }
             return None;
         }
-        if let Some(rest) = text.strip_prefix("-C") {
-            if !rest.is_empty() {
-                change_dir.push(PathBuf::from(rest));
-                idx = idx.saturating_add(1);
-                continue;
-            }
+        if let Some(rest) = text.strip_prefix("-C")
+            && !rest.is_empty()
+        {
+            change_dir.push(PathBuf::from(rest));
+            idx = idx.saturating_add(1);
+            continue;
         }
         if text == "-R" || text == "--repository" {
             if let Some(dir) = raw_args.get(idx.saturating_add(1)) {
@@ -53,12 +53,12 @@ pub(super) fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan>
             idx = idx.saturating_add(1);
             continue;
         }
-        if let Some(rest) = text.strip_prefix("-R") {
-            if !rest.is_empty() {
-                repository = Some(PathBuf::from(rest));
-                idx = idx.saturating_add(1);
-                continue;
-            }
+        if let Some(rest) = text.strip_prefix("-R")
+            && !rest.is_empty()
+        {
+            repository = Some(PathBuf::from(rest));
+            idx = idx.saturating_add(1);
+            continue;
         }
         if text == "--no-pager"
             || text == "-q"
@@ -70,11 +70,11 @@ pub(super) fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan>
             continue;
         }
         if text == "--color" || text == "--time" || text == "--lock-timeout" {
-            if let Some(next) = raw_args.get(idx.saturating_add(1)) {
-                if !next.as_encoded_bytes().starts_with(b"-") {
-                    idx = idx.saturating_add(2);
-                    continue;
-                }
+            if let Some(next) = raw_args.get(idx.saturating_add(1))
+                && !next.as_encoded_bytes().starts_with(b"-")
+            {
+                idx = idx.saturating_add(2);
+                continue;
             }
             return None;
         }

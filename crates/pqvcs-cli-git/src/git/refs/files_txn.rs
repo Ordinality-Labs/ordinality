@@ -279,6 +279,7 @@ pub(super) fn try_apply_files_transaction(
     if !matches!(cfg.ref_storage, RefStorage::Files)
         || git.git_dir() != git.common_dir()
         || files_ignorecase(cfg)
+        || crate::git::binary::has_executable_override()
     {
         return Ok(FilesTxnOutcome::FallbackToGit);
     }
@@ -286,14 +287,13 @@ pub(super) fn try_apply_files_transaction(
     let git_dir = git.git_dir();
 
     // Validate HEAD target ref name before acquiring any locks.
-    if let Some(h) = head {
-        if let HeadState::Attached(name) | HeadState::Unborn(name) = &h.new {
-            if !valid_head_ref_name(name) {
-                return Err(RefError::Cli(CliError::GitData(
-                    "invalid Git HEAD ref name",
-                )));
-            }
-        }
+    if let Some(h) = head
+        && let HeadState::Attached(name) | HeadState::Unborn(name) = &h.new
+        && !valid_head_ref_name(name)
+    {
+        return Err(RefError::Cli(CliError::GitData(
+            "invalid Git HEAD ref name",
+        )));
     }
 
     // Reject duplicate ref names in a single transaction by falling back.
@@ -344,16 +344,16 @@ pub(super) fn try_apply_files_transaction(
             return Err(RefError::Moved);
         }
         let target_path = loose_ref_path(git_dir, &update.name).map_err(RefError::Cli)?;
-        if let Some(parent) = target_path.parent() {
-            if let Err(e) = fs::create_dir_all(parent) {
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory
-                ) {
-                    return Err(RefError::Moved);
-                }
-                return Err(RefError::Cli(CliError::io(parent, e)));
+        if let Some(parent) = target_path.parent()
+            && let Err(e) = fs::create_dir_all(parent)
+        {
+            if matches!(
+                e.kind(),
+                io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory
+            ) {
+                return Err(RefError::Moved);
             }
+            return Err(RefError::Cli(CliError::io(parent, e)));
         }
         match LockFile::acquire(target_path).map_err(RefError::Cli)? {
             Ok(lock) => ref_locks.push((update, lock)),
@@ -367,10 +367,10 @@ pub(super) fn try_apply_files_transaction(
         else {
             return Ok(FilesTxnOutcome::FallbackToGit);
         };
-        if let Some(h) = head {
-            if !head_link_matches(&link, &h.old, false) {
-                return Err(RefError::Moved);
-            }
+        if let Some(h) = head
+            && !head_link_matches(&link, &h.old, false)
+        {
+            return Err(RefError::Moved);
         }
         Some(link)
     } else {
@@ -415,20 +415,18 @@ pub(super) fn try_apply_files_transaction(
     } else {
         false
     };
-    if head_needs_write {
-        if let (Some(h), Some(lock)) = (head, head_lock.as_mut()) {
-            let content = match &h.new {
-                HeadState::Attached(name) | HeadState::Unborn(name) => {
-                    let mut buf = Vec::with_capacity(name.len().saturating_add(6));
-                    buf.extend_from_slice(b"ref: ");
-                    buf.extend_from_slice(name);
-                    buf.push(b'\n');
-                    buf
-                }
-                HeadState::Detached(id) => format!("{}\n", hex::encode(id.bytes())).into_bytes(),
-            };
-            lock.write_and_close(&content).map_err(RefError::Cli)?;
-        }
+    if head_needs_write && let (Some(h), Some(lock)) = (head, head_lock.as_mut()) {
+        let content = match &h.new {
+            HeadState::Attached(name) | HeadState::Unborn(name) => {
+                let mut buf = Vec::with_capacity(name.len().saturating_add(6));
+                buf.extend_from_slice(b"ref: ");
+                buf.extend_from_slice(name);
+                buf.push(b'\n');
+                buf
+            }
+            HeadState::Detached(id) => format!("{}\n", hex::encode(id.bytes())).into_bytes(),
+        };
+        lock.write_and_close(&content).map_err(RefError::Cli)?;
     }
 
     // Step 4: Commit all ref updates and HEAD.
@@ -518,23 +516,22 @@ pub(super) fn try_apply_files_transaction(
                 &sanitized_reason,
             );
         }
-    } else if let Some(HeadLink::Symbolic(branch)) = current_head_link.as_ref() {
-        if let Some(u) = updates
+    } else if let Some(HeadLink::Symbolic(branch)) = current_head_link.as_ref()
+        && let Some(u) = updates
             .iter()
             .find(|u| u.name == *branch && u.new.is_some())
-        {
-            let _ = append_reflog_entry(
-                git_dir,
-                b"HEAD",
-                cfg.object_format,
-                u.old.as_ref(),
-                u.new.as_ref(),
-                &committer_name,
-                &committer_email,
-                timestamp,
-                &sanitized_reason,
-            );
-        }
+    {
+        let _ = append_reflog_entry(
+            git_dir,
+            b"HEAD",
+            cfg.object_format,
+            u.old.as_ref(),
+            u.new.as_ref(),
+            &committer_name,
+            &committer_email,
+            timestamp,
+            &sanitized_reason,
+        );
     }
 
     Ok(FilesTxnOutcome::Applied)

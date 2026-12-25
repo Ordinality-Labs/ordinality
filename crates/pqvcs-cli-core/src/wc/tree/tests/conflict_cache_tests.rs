@@ -24,16 +24,16 @@ fn has_conflict_matches_unmemoized_oracle_for_clean_conflicted_nested_and_opaque
                     EntryKind::Conflict => return Ok(true),
                     EntryKind::Directory => {
                         let bytes = store.get(&entry.target)?;
-                        if let Ok(sub) = Tree::decode(&bytes) {
-                            if walk(
+                        if let Ok(sub) = Tree::decode(&bytes)
+                            && walk(
                                 store,
                                 &sub,
                                 child_depth,
                                 sep_prefix_len.saturating_add(entry.name.len()),
                                 budget,
-                            )? {
-                                return Ok(true);
-                            }
+                            )?
+                        {
+                            return Ok(true);
                         }
                     }
                     EntryKind::File

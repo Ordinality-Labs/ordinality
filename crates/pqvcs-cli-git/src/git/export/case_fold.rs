@@ -53,13 +53,14 @@ pub(super) fn filter_case_colliding_refs(
                 ));
             }
         }
-        if !is_surviving_observed(&winner) {
-            if let Some((existing, _)) = surviving_observed.iter().find(|(obs, obs_folded)| {
+        if !is_surviving_observed(&winner)
+            && let Some((existing, _)) = surviving_observed.iter().find(|(obs, obs_folded)| {
                 *obs != winner
                     && (*obs_folded == folded
                         || case_only_df_collides(&winner, &folded, obs, obs_folded))
-            }) {
-                skipped.push((
+            })
+        {
+            skipped.push((
                     winner.clone(),
                     format!(
                         "skipped {}: case collision with existing ref {} on case-insensitive Git files ref backend",
@@ -67,8 +68,7 @@ pub(super) fn filter_case_colliding_refs(
                         escape(existing)
                     ),
                 ));
-                continue;
-            }
+            continue;
         }
         survivors.push((winner, folded));
     }

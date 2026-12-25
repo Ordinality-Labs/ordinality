@@ -793,10 +793,10 @@ pub fn record_batch_coalesced(
     let mut stored_records = Vec::with_capacity(validated.len());
     for item in validated {
         let client_time = SystemClock.now();
-        if let Some((not_before, expiry)) = agent_window {
-            if client_time < not_before || client_time >= expiry {
-                return Err(CliError::AgentWindow);
-            }
+        if let Some((not_before, expiry)) = agent_window
+            && (client_time < not_before || client_time >= expiry)
+        {
+            return Err(CliError::AgentWindow);
         }
         let op = LocalOperationRecord {
             operation_type: item.op_type,
