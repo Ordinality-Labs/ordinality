@@ -114,13 +114,13 @@ fn parse_fault_args(mut args: impl Iterator<Item = String>) -> Result<FaultArgs,
                 "invalid --resume-from-version {resume_version}; expected <= {max_resume}"
             ));
         }
-        if let Some((target_version, _)) = fault {
-            if target_version <= resume_version || target_version > max_target {
-                return Err(format!(
+        if let Some((target_version, _)) = fault
+            && (target_version <= resume_version || target_version > max_target)
+        {
+            return Err(format!(
                     "--target-version {target_version} must be in {}..={max_target} when resuming from {resume_version}",
                     resume_version.saturating_add(1)
                 ));
-            }
         }
     }
     Ok(FaultArgs {
@@ -324,12 +324,12 @@ fn parse_matrix_args(mut args: impl Iterator<Item = String>) -> Result<MatrixArg
                 "unsupported --resume-from-version {resume_version} for restart-fault writer; expected 2"
             ));
         }
-        if let Some((fault_version, _)) = fault {
-            if fault_version <= resume_version {
-                return Err(format!(
+        if let Some((fault_version, _)) = fault
+            && fault_version <= resume_version
+        {
+            return Err(format!(
                     "--fault-version {fault_version} must be greater than --resume-from-version {resume_version}"
                 ));
-            }
         }
     }
     Ok(MatrixArgs {

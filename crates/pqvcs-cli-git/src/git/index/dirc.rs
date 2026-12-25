@@ -434,12 +434,11 @@ pub(super) fn compute_staged_tree(parsed: &ParsedDirc<'_>) -> Option<GitId> {
     if parsed.entries.is_empty() {
         return Some(empty_tree(parsed.format));
     }
-    if let Some(tree_ext) = parsed.tree_extension {
-        if let Some(root_id) =
+    if let Some(tree_ext) = parsed.tree_extension
+        && let Some(root_id) =
             parse_valid_root_cache_tree(parsed.format, tree_ext, parsed.entries.len())
-        {
-            return Some(root_id);
-        }
+    {
+        return Some(root_id);
     }
     hash_entries_as_tree(parsed.format, &parsed.entries)
 }

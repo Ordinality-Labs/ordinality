@@ -146,10 +146,10 @@ pub fn reconcile_for_view(
 ) -> Option<LocalHead> {
     match candidate {
         Some(LocalHead::Attached(branch)) => {
-            if let Some(tip) = view.branch(branch) {
-                if from_history || wc_parent.is_none_or(|parent| parent == tip) {
-                    return Some(LocalHead::Attached(branch.clone()));
-                }
+            if let Some(tip) = view.branch(branch)
+                && (from_history || wc_parent.is_none_or(|parent| parent == tip))
+            {
+                return Some(LocalHead::Attached(branch.clone()));
             }
             Some(fallback_head_for_view(view, wc_parent))
         }
@@ -300,10 +300,10 @@ fn parse_current_line(line: &[u8]) -> Result<LocalHead, CliError> {
     if line == b"detached" {
         return Ok(LocalHead::Detached);
     }
-    if let Some(name) = line.strip_prefix(b"attached ") {
-        if !name.is_empty() {
-            return Ok(LocalHead::Attached(name.to_vec()));
-        }
+    if let Some(name) = line.strip_prefix(b"attached ")
+        && !name.is_empty()
+    {
+        return Ok(LocalHead::Attached(name.to_vec()));
     }
     Err(CliError::Branch(
         "malformed .ord/head: expected 'attached <branch>' or 'detached'".to_owned(),

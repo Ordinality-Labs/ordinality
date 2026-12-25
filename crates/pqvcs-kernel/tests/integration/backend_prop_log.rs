@@ -57,11 +57,11 @@ struct Keys {
 
 impl Keys {
     fn new(profile: Profile) -> Self {
-        let gen = || KeyPair::generate(profile).unwrap();
-        let devices = [gen(), gen()];
-        let agents = [gen(), gen()];
-        let log_key = gen();
-        let policy = RecoveryPolicy::new(&[gen().public().clone()], 1, false).unwrap();
+        let gen_key = || KeyPair::generate(profile).unwrap();
+        let devices = [gen_key(), gen_key()];
+        let agents = [gen_key(), gen_key()];
+        let log_key = gen_key();
+        let policy = RecoveryPolicy::new(&[gen_key().public().clone()], 1, false).unwrap();
         let mut model = KeyStateModel::new();
         for (i, d) in devices.iter().enumerate() {
             let rec = IdentityRecord {

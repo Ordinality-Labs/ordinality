@@ -360,29 +360,29 @@ fn flush_pending_git_patch(
         patches.push(fp);
         return Ok(());
     }
-    if pending.new_file || pending.deleted_file {
-        if let Some((ref old_git, ref new_git)) = pending.git_paths {
-            let old_raw = if pending.new_file {
-                b"/dev/null".to_vec()
-            } else {
-                old_git.clone()
-            };
-            let new_raw = if pending.deleted_file {
-                b"/dev/null".to_vec()
-            } else {
-                new_git.clone()
-            };
-            let fp = build_file_patch(
-                &old_raw,
-                &new_raw,
-                Vec::new(),
-                pending.executable,
-                pending.effective_mode_change(reverse),
-                strip,
-                reverse,
-            )?;
-            patches.push(fp);
-        }
+    if (pending.new_file || pending.deleted_file)
+        && let Some((ref old_git, ref new_git)) = pending.git_paths
+    {
+        let old_raw = if pending.new_file {
+            b"/dev/null".to_vec()
+        } else {
+            old_git.clone()
+        };
+        let new_raw = if pending.deleted_file {
+            b"/dev/null".to_vec()
+        } else {
+            new_git.clone()
+        };
+        let fp = build_file_patch(
+            &old_raw,
+            &new_raw,
+            Vec::new(),
+            pending.executable,
+            pending.effective_mode_change(reverse),
+            strip,
+            reverse,
+        )?;
+        patches.push(fp);
     }
     Ok(())
 }
@@ -900,10 +900,10 @@ fn split_raw_lines(input: &[u8]) -> Vec<&[u8]> {
             start = end;
         }
     }
-    if start < input.len() {
-        if let Some(slice) = input.get(start..) {
-            out.push(slice);
-        }
+    if start < input.len()
+        && let Some(slice) = input.get(start..)
+    {
+        out.push(slice);
     }
     out
 }

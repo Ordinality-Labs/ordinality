@@ -1000,10 +1000,10 @@ fn validate_suffix(
     let mut native_heads_at = BTreeMap::new();
     for head in all_native_heads(input) {
         let position = head.checkpoint.publication_position;
-        if let Some(existing) = native_heads_at.insert(position, head) {
-            if existing.signed_head != head.signed_head {
-                return Err(scope("signedNativeHead"));
-            }
+        if let Some(existing) = native_heads_at.insert(position, head)
+            && existing.signed_head != head.signed_head
+        {
+            return Err(scope("signedNativeHead"));
         }
     }
 
@@ -1085,10 +1085,10 @@ fn validate_suffix(
                 })
         };
         validate_pair(previous, &checkpoint)?;
-        if let Some(head) = native_heads_at.get(&expected_position) {
-            if head.signed_head != item.signed_checkpoint {
-                return Err(scope("signedNativeHead"));
-            }
+        if let Some(head) = native_heads_at.get(&expected_position)
+            && head.signed_head != item.signed_checkpoint
+        {
+            return Err(scope("signedNativeHead"));
         }
         by_log.insert(key, checkpoint.clone());
         leaves.push(VerifiedPublicationLeaf {
@@ -1107,10 +1107,10 @@ fn note_for_position(
     covering: &ParsedPublicationNote,
     prior: Option<&ParsedPublicationNote>,
 ) -> Result<[u8; PUBLICATION_DIGEST_BYTES], PublicationRoleError> {
-    if let Some(prior) = prior {
-        if position < prior.tree_size {
-            return Ok(prior.digest32);
-        }
+    if let Some(prior) = prior
+        && position < prior.tree_size
+    {
+        return Ok(prior.digest32);
     }
     if position < covering.tree_size {
         Ok(covering.digest32)

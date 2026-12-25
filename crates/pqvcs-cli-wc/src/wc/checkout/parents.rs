@@ -102,12 +102,12 @@ impl<'a> Ctx<'a> {
                     return Ok(true);
                 }
                 Err(e) if is_busy(&e) => {
-                    if self.retry {
-                        if let Some(&ms) = waits.next() {
-                            fault::hit(Point::RetryWait(path.to_vec()))?;
-                            wait_for_retry(ms);
-                            continue;
-                        }
+                    if self.retry
+                        && let Some(&ms) = waits.next()
+                    {
+                        fault::hit(Point::RetryWait(path.to_vec()))?;
+                        wait_for_retry(ms);
+                        continue;
                     }
                     return Ok(false);
                 }
