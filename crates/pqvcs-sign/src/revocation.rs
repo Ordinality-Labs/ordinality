@@ -16,14 +16,15 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{
     verify_signature, KeyId, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
 };
+use pqvcs_keystore::SignerBackend;
 
 use crate::display::escape;
 use crate::error::ToolError;
 use crate::json::{self, Json};
 use crate::json_parse::{parse_json, JsonValue};
 use crate::keys::{
-    create_private, create_temp, profile_name, select_key_with_env_and_mode, sync_dir, write_key,
-    ProfileArg, SIGNING_KEY_VAR,
+    create_private, create_temp, profile_name, select_signer_with_env_and_mode, sync_dir,
+    write_key, ProfileArg, SignerBackendArg, SIGNING_KEY_VAR,
 };
 use crate::output::{self, OutputMode};
 use crate::regular_file::open_regular_file;
@@ -56,6 +57,15 @@ pub struct KeyRevokeArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
+    /// Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11`, `cloud-kms`).
+    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND")]
+    pub signer_backend: Option<SignerBackendArg>,
+    /// Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...`, `kms://...`).
+    #[arg(long = "key-uri", value_name = "URI")]
+    pub key_uri: Option<String>,
+    /// Trusted PEM CA bundle for HTTPS cloud KMS endpoints.
+    #[arg(long = "ca-bundle", value_name = "PATH")]
+    pub ca_bundle: Option<PathBuf>,
     /// The profile the signing key must have.
     #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
@@ -76,6 +86,15 @@ pub struct KeyRotateArgs {
     /// Existing key file to rotate instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
+    /// Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11`, `cloud-kms`).
+    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND")]
+    pub signer_backend: Option<SignerBackendArg>,
+    /// Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...`, `kms://...`).
+    #[arg(long = "key-uri", value_name = "URI")]
+    pub key_uri: Option<String>,
+    /// Trusted PEM CA bundle for HTTPS cloud KMS endpoints.
+    #[arg(long = "ca-bundle", value_name = "PATH")]
+    pub ca_bundle: Option<PathBuf>,
     /// Profile for the new replacement key (defaults to the existing key's profile).
     #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
@@ -234,9 +253,29 @@ fn signing_payload(
     out
 }
 
-/// Creates a signed revocation or rotation entry using `signer`.
+/// Creates a signed revocation or rotation entry using a [`KeyPair`].
+#[cfg(test)]
 pub fn sign_entry(
     signer: &KeyPair,
+    kind: EntryKind,
+    revoked_key_id: KeyId,
+    replacement_key_id: Option<KeyId>,
+    reason: String,
+    effective_at_ms: u64,
+) -> Result<RevocationEntry, ToolError> {
+    sign_entry_with_backend(
+        signer,
+        kind,
+        revoked_key_id,
+        replacement_key_id,
+        reason,
+        effective_at_ms,
+    )
+}
+
+/// Creates a signed revocation or rotation entry using a pluggable [`SignerBackend`].
+pub fn sign_entry_with_backend(
+    signer: &dyn SignerBackend,
     kind: EntryKind,
     revoked_key_id: KeyId,
     replacement_key_id: Option<KeyId>,
@@ -251,7 +290,7 @@ pub fn sign_entry(
         effective_at_ms,
     );
     let sig = signer.sign(&payload)?;
-    let pk = signer.public();
+    let pk = signer.public_key();
     Ok(RevocationEntry {
         kind,
         revoked_key_id,
@@ -451,8 +490,11 @@ fn write_manifest_atomic(path: &Path, manifest: &RevocationManifest) -> Result<(
 
 /// Runs `pqvcs-sign key revoke`.
 pub fn key_revoke_with_mode(args: &KeyRevokeArgs, mode: OutputMode) -> Result<(), ToolError> {
-    let selected = select_key_with_env_and_mode(
+    let selected = select_signer_with_env_and_mode(
+        args.signer_backend,
+        args.key_uri.as_deref(),
         args.key_file.as_deref(),
+        args.ca_bundle.as_deref(),
         args.profile.map(Profile::from),
         |name| std::env::var_os(name),
         mode,
@@ -462,10 +504,10 @@ pub fn key_revoke_with_mode(args: &KeyRevokeArgs, mode: OutputMode) -> Result<()
     } else {
         RevocationManifest::default()
     };
-    let revoked_key_id = args.target_key.unwrap_or_else(|| selected.pair.key_id());
+    let revoked_key_id = args.target_key.unwrap_or_else(|| selected.signer.key_id());
     let now_ms = SystemClock.now();
-    let entry = sign_entry(
-        &selected.pair,
+    let entry = sign_entry_with_backend(
+        selected.signer.as_ref(),
         EntryKind::Revoke,
         revoked_key_id,
         args.replacement_key,
@@ -480,7 +522,7 @@ pub fn key_revoke_with_mode(args: &KeyRevokeArgs, mode: OutputMode) -> Result<()
     write_manifest_atomic(&args.out, &manifest)?;
 
     let revoked_hex = hex::encode(revoked_key_id.as_bytes());
-    let signer_hex = hex::encode(selected.pair.key_id().as_bytes());
+    let signer_hex = hex::encode(selected.signer.key_id().as_bytes());
     match mode {
         OutputMode::Human => {
             outln!("revoked  {revoked_hex}");
@@ -512,15 +554,18 @@ pub fn key_revoke_with_mode(args: &KeyRevokeArgs, mode: OutputMode) -> Result<()
 
 /// Runs `pqvcs-sign key rotate`.
 pub fn key_rotate_with_mode(args: &KeyRotateArgs, mode: OutputMode) -> Result<(), ToolError> {
-    let selected = select_key_with_env_and_mode(
+    let selected = select_signer_with_env_and_mode(
+        args.signer_backend,
+        args.key_uri.as_deref(),
         args.key_file.as_deref(),
+        args.ca_bundle.as_deref(),
         None,
         |name| std::env::var_os(name),
         mode,
     )?;
     let new_profile = args
         .profile
-        .map_or_else(|| selected.pair.profile(), Profile::from);
+        .map_or_else(|| selected.signer.profile(), Profile::from);
     let mut manifest = if args.manifest_out.exists() {
         load_revocation_manifest(&args.manifest_out)?
     } else {
@@ -555,10 +600,10 @@ pub fn key_rotate_with_mode(args: &KeyRotateArgs, mode: OutputMode) -> Result<()
     drop(new_text);
 
     let now_ms = SystemClock.now();
-    let entry = sign_entry(
-        &selected.pair,
+    let entry = sign_entry_with_backend(
+        selected.signer.as_ref(),
         EntryKind::Rotate,
-        selected.pair.key_id(),
+        selected.signer.key_id(),
         Some(new_pair.key_id()),
         args.reason.clone(),
         now_ms,
@@ -570,7 +615,7 @@ pub fn key_rotate_with_mode(args: &KeyRotateArgs, mode: OutputMode) -> Result<()
     manifest.push_verified(entry);
     write_manifest_atomic(&args.manifest_out, &manifest)?;
 
-    let old_hex = hex::encode(selected.pair.key_id().as_bytes());
+    let old_hex = hex::encode(selected.signer.key_id().as_bytes());
     let new_hex = hex::encode(new_pair.key_id().as_bytes());
     match mode {
         OutputMode::Human => {

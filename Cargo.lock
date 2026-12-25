@@ -1380,12 +1380,15 @@ dependencies = [
 name = "pqvcs-sign"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "clap",
  "hex",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-sign-test-support",
  "proptest",
+ "rcgen",
+ "rustls",
  "thiserror",
  "zeroize",
 ]

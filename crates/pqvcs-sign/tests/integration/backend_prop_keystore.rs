@@ -72,6 +72,10 @@ fn go(
                 run: None,
                 force: false,
                 key_file: None,
+                signer_backend: None,
+                key_uri: None,
+                tlog_url: None,
+                ca_bundle: None,
                 profile,
             };
             sign_with_env(&args, env)

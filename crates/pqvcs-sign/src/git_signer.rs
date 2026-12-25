@@ -21,7 +21,7 @@ use pqvcs_kernel::hash::HashAlgorithm;
 use crate::base64::{decode_standard_whitespace, encode_standard_wrapped};
 use crate::display::{escape, utc_time};
 use crate::error::ToolError;
-use crate::keys::{profile_name, select_key_with_env_and_mode, ProfileArg};
+use crate::keys::{profile_name, select_signer_with_env_and_mode, ProfileArg, SignerBackendArg};
 use crate::output::OutputMode;
 use crate::revocation::{load_revocation_manifest, RevocationManifest};
 use crate::verify::{load_key_file_public, parse_key_id};
@@ -80,6 +80,15 @@ pub struct GitSignerArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long = "key-file", value_name = "F")]
     pub key_file: Option<PathBuf>,
+    /// Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11`, `cloud-kms`).
+    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND")]
+    pub signer_backend: Option<SignerBackendArg>,
+    /// Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...`, `kms://...`).
+    #[arg(long = "key-uri", value_name = "URI")]
+    pub key_uri: Option<String>,
+    /// Trusted PEM CA bundle for HTTPS cloud KMS endpoints.
+    #[arg(long = "ca-bundle", value_name = "PATH")]
+    pub ca_bundle: Option<PathBuf>,
     /// The profile the signing key must have (`default` or `strict`).
     #[arg(long = "profile", value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
@@ -260,8 +269,11 @@ fn short_key_id_upper(key_id_hex_upper: &str) -> &str {
 
 fn run_sign(args: &GitSignerArgs, status: &mut StatusSink) -> Result<(), ToolError> {
     let profile = resolve_profile(args.profile)?;
-    let selected = select_key_with_env_and_mode(
+    let selected = select_signer_with_env_and_mode(
+        args.signer_backend,
+        args.key_uri.as_deref(),
         args.key_file.as_deref(),
+        args.ca_bundle.as_deref(),
         profile,
         |name| std::env::var_os(name),
         OutputMode::Quiet,
@@ -283,7 +295,14 @@ fn run_sign(args: &GitSignerArgs, status: &mut StatusSink) -> Result<(), ToolErr
     {
         claims = claims.with_source_repository(user.as_bytes());
     }
-    let sig_bytes = SignatureFile::sign(&selected.pair, digest, length, claims)?.encode()?;
+    let sig_bytes = SignatureFile::sign_with(
+        selected.signer.public_key(),
+        digest,
+        length,
+        claims,
+        |msg| selected.signer.sign(msg),
+    )?
+    .encode()?;
     let armored = armor_signature(&sig_bytes);
 
     match &args.output {
@@ -305,7 +324,7 @@ fn run_sign(args: &GitSignerArgs, status: &mut StatusSink) -> Result<(), ToolErr
     }
 
     let unix_secs = now_ms / 1000;
-    let key_id_upper = hex::encode(selected.pair.key_id().as_bytes()).to_ascii_uppercase();
+    let key_id_upper = hex::encode(selected.signer.key_id().as_bytes()).to_ascii_uppercase();
     status.write_line(&format!(
         "[GNUPG:] SIG_CREATED D 22 10 00 {unix_secs} {key_id_upper}"
     ));
@@ -342,13 +361,16 @@ fn resolve_verify_pins(args: &GitSignerArgs) -> Result<Vec<KeyId>, ToolError> {
     }
     if pins.is_empty() {
         let profile = resolve_profile(args.profile)?;
-        let selected = select_key_with_env_and_mode(
+        let selected = select_signer_with_env_and_mode(
+            args.signer_backend,
+            args.key_uri.as_deref(),
             args.key_file.as_deref(),
+            args.ca_bundle.as_deref(),
             profile,
             |name| std::env::var_os(name),
             OutputMode::Quiet,
         )?;
-        pins.push(selected.pair.key_id());
+        pins.push(selected.signer.key_id());
     }
     Ok(pins)
 }
