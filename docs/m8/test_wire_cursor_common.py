@@ -8,11 +8,7 @@ import sys
 import unittest
 from pathlib import Path
 
-_DOCS_DIR = str(Path(__file__).resolve().parents[1])
-if _DOCS_DIR not in sys.path:
-    sys.path.insert(0, _DOCS_DIR)
-
-import wire_cursor_common as wcc  # noqa: E402
+from docs import wire_cursor_common as wcc
 
 
 class WireCursorCommonTests(unittest.TestCase):

@@ -24,12 +24,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-_DOCS_DIR = str(Path(__file__).resolve().parents[1])
-if _DOCS_DIR not in sys.path:
-    sys.path.insert(0, _DOCS_DIR)
-
-import harness_common  # noqa: E402
-from harness_common import (  # noqa: E402
+from docs import harness_common
+from docs.harness_common import (
     CommandResult,
     HarnessFailure,
     canonical_json,

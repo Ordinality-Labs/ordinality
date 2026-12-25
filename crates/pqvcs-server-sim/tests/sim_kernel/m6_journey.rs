@@ -308,9 +308,16 @@ fn run_local_baseline(directory: &TestDir) -> Value {
             "python3".to_owned()
         }
     });
+    let root = workspace_root();
+    let mut pythonpath = vec![root.clone()];
+    if let Some(existing) = std::env::var_os("PYTHONPATH") {
+        pythonpath.extend(std::env::split_paths(&existing));
+    }
+    let joined_pythonpath = std::env::join_paths(pythonpath).expect("join PYTHONPATH");
     let mut command = Command::new(python);
     command
-        .arg(workspace_root().join("docs/m6/local_baseline.py"))
+        .env("PYTHONPATH", joined_pythonpath)
+        .arg(root.join("docs/m6/local_baseline.py"))
         .arg("--ord")
         .arg(ord_binary())
         .arg("--json")

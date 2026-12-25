@@ -26,27 +26,42 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
-
-from qualify_common import (  # noqa: E402
-    SECRET_VALUE_PATTERNS,
-    SENSITIVE_KEY_NAMES,
-    SENSITIVE_KEY_SUFFIXES,
-    HarnessFailure,
-    _compact_key,
-    _json_object_no_duplicates,
-    _key_is_sensitive,
-    bind_validators,
-    fail,
-    load_cached_m8_bundle,
-    load_cached_python_module,
-    load_json_file,
-    sha384_bytes,
-    sha384_file,
-    sha384_json,
-)
+try:
+    from scripts.qualify_common import (
+        SECRET_VALUE_PATTERNS,
+        SENSITIVE_KEY_NAMES,
+        SENSITIVE_KEY_SUFFIXES,
+        HarnessFailure,
+        _compact_key,
+        _json_object_no_duplicates,
+        _key_is_sensitive,
+        bind_validators,
+        fail,
+        load_cached_m8_bundle,
+        load_cached_python_module,
+        load_json_file,
+        sha384_bytes,
+        sha384_file,
+        sha384_json,
+    )
+except ModuleNotFoundError:
+    from qualify_common import (
+        SECRET_VALUE_PATTERNS,
+        SENSITIVE_KEY_NAMES,
+        SENSITIVE_KEY_SUFFIXES,
+        HarnessFailure,
+        _compact_key,
+        _json_object_no_duplicates,
+        _key_is_sensitive,
+        bind_validators,
+        fail,
+        load_cached_m8_bundle,
+        load_cached_python_module,
+        load_json_file,
+        sha384_bytes,
+        sha384_file,
+        sha384_json,
+    )
 
 REPO = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = REPO / "docs" / "m7" / "qualification-case-manifest.json"

@@ -12,4 +12,5 @@ else
   exit 1
 fi
 
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 exec "$PYTHON" docs/m6/local_baseline.py "$@"

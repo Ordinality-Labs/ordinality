@@ -17,13 +17,11 @@ import unittest.mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO / "docs" / "m5"))
-sys.path.insert(0, str(REPO / "docs" / "m6"))
 RUNNER_PATH = REPO / "scripts" / "m7-offline.py"
 DOC_PATH = REPO / "docs" / "m7" / "offline-isolation.md"
 
-import demo_contract  # noqa: E402
-import local_baseline  # noqa: E402
+from docs.m5 import demo_contract
+from docs.m6 import local_baseline
 
 spec = importlib.util.spec_from_file_location("m7_offline", RUNNER_PATH)
 assert spec is not None and spec.loader is not None

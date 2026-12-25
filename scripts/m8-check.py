@@ -25,15 +25,9 @@ from pathlib import Path
 from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
-_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
-_M8_DOCS_DIR = str(REPO / "docs" / "m8")
-if _M8_DOCS_DIR not in sys.path:
-    sys.path.insert(0, _M8_DOCS_DIR)
 
-import independent_reader as independent  # noqa: E402
-from qualify_common import (  # noqa: E402
+from docs.m8 import independent_reader as independent
+from scripts.qualify_common import (
     SECRET_VALUE_PATTERNS,
     SENSITIVE_KEY_NAMES,
     SENSITIVE_KEY_SUFFIXES,
@@ -1806,7 +1800,10 @@ def _execute_registered_replay(ord_bin: str | None = None) -> dict[str, Any]:
         for export in exports:
             command += ["--export", str(export)]
         try:
-            completed = subprocess.run(command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=240)
+            env = dict(os.environ)
+            existing_pp = env.get("PYTHONPATH")
+            env["PYTHONPATH"] = f"{REPO}{os.pathsep}{existing_pp}" if existing_pp else str(REPO)
+            completed = subprocess.run(command, cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=240)
         except (OSError, subprocess.TimeoutExpired) as exc:
             fail(ERR_PREREQUISITE, f"replay runner could not execute ({type(exc).__name__})", "$.commands.replay")
         if completed.returncode != 0:
@@ -1859,9 +1856,13 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
             "generatedAtMs": int(time.time() * 1000),
         }
     elif command == "matrix":
+        env = dict(os.environ)
+        existing_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = f"{REPO}{os.pathsep}{existing_pp}" if existing_pp else str(REPO)
         completed = subprocess.run(
             [sys.executable, str(REPO / "scripts" / "m8_matrix.py")],
             cwd=REPO,
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,

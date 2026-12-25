@@ -8,7 +8,9 @@ use pqvcs_server_foundation::wire::WireErrorKind;
 // valid record and changes exactly one field, then asserts the exact error
 // kind and byte offset.
 
-use pqvcs_server_identity::authority_event::*;
+use pqvcs_server_identity::authority_event::{
+    decode, Body, EventType, MAX_PAYLOAD_BYTES, SEQ_DECISIVE_OFFSET, TAG, TYPE_DECISIVE_OFFSET,
+};
 use pqvcs_wire_test_support::wire as e;
 
 /// An ordered list of named encoded fields.

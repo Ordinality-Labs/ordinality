@@ -16,7 +16,9 @@ use std::ffi::{c_void, CStr};
 use std::fs::File;
 use std::io;
 use std::mem::{size_of, size_of_val, transmute};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
+use std::path::Path;
 use std::ptr::{self, NonNull};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,8 +28,8 @@ use std::sync::{Mutex, OnceLock};
 use windows_sys::core::PCWSTR;
 use windows_sys::core::{BOOL, PCSTR};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FARPROC, HANDLE, HLOCAL,
-    HMODULE, WIN32_ERROR,
+    CloseHandle, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND,
+    ERROR_SUCCESS, FARPROC, HANDLE, HLOCAL, HMODULE, WIN32_ERROR,
 };
 use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SE_OBJECT_TYPE};
 use windows_sys::Win32::Security::{
@@ -35,6 +37,10 @@ use windows_sys::Win32::Security::{
     OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     SECURITY_IMPERSONATION_LEVEL, SECURITY_MAX_SID_SIZE, TOKEN_ACCESS_MASK, TOKEN_DUPLICATE,
     TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, WELL_KNOWN_SID_TYPE,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    INVALID_FILE_ATTRIBUTES,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -202,6 +208,71 @@ fn advapi32() -> io::Result<&'static Advapi32Api> {
     }
     let api = load_advapi32_api()?;
     Ok(ADVAPI32_API.get_or_init(|| api))
+}
+
+/// Fast-path pre-check hint returned by [`precheck_repo_dir`].
+///
+/// This is strictly an optimization hint and never a security boundary:
+/// callers must still open the directory handle with
+/// `FILE_FLAG_OPEN_REPARSE_POINT` and re-verify `is_real_dir` and ownership
+/// on that handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DirPrecheck {
+    /// Path is missing, not a directory, or a reparse point.
+    NotRealDir,
+    /// Path appears to be a non-reparse directory, or `GetFileAttributesW`
+    /// could not decide (for example a long-path or access error) so the
+    /// caller should fall back to opening the handle.
+    OpenHandle,
+}
+
+fn classify_dir_attributes(attrs: u32, last_error: Option<i32>) -> DirPrecheck {
+    if attrs == INVALID_FILE_ATTRIBUTES {
+        return match last_error {
+            Some(code)
+                if code == ERROR_FILE_NOT_FOUND as i32 || code == ERROR_PATH_NOT_FOUND as i32 =>
+            {
+                DirPrecheck::NotRealDir
+            }
+            _ => DirPrecheck::OpenHandle,
+        };
+    }
+    if (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return DirPrecheck::NotRealDir;
+    }
+    DirPrecheck::OpenHandle
+}
+
+/// Fast `GetFileAttributesW` pre-check for ancestor `.ord` discovery.
+///
+/// Returns [`DirPrecheck::NotRealDir`] when `path` does not exist, is not a
+/// directory, or is a reparse point. Returns [`DirPrecheck::OpenHandle`] when
+/// `path` looks like a real directory or when `GetFileAttributesW` fails with
+/// another error (or the path exceeds `MAX_PATH` / contains an interior NUL),
+/// so callers fall back to `open_dir_handle`.
+pub(crate) fn precheck_repo_dir(path: &Path) -> DirPrecheck {
+    let mut wide = [0u16; 260];
+    let mut slots = wide.iter_mut();
+    for unit in path.as_os_str().encode_wide() {
+        if unit == 0 {
+            return DirPrecheck::OpenHandle;
+        }
+        let Some(slot) = slots.next() else {
+            return DirPrecheck::OpenHandle;
+        };
+        *slot = unit;
+    }
+    // Leave at least one trailing zero slot as the UTF-16 NUL terminator.
+    if slots.next().is_none() {
+        return DirPrecheck::OpenHandle;
+    }
+    // SAFETY: `wide` is NUL-terminated (initialized to 0 with at least one
+    // untouched trailing slot) and contains no interior NULs.
+    let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    let last_error = (attrs == INVALID_FILE_ATTRIBUTES)
+        .then(|| io::Error::last_os_error().raw_os_error())
+        .flatten();
+    classify_dir_attributes(attrs, last_error)
 }
 
 /// Owned Win32 kernel handle, released via `CloseHandle` on drop.
@@ -452,7 +523,6 @@ pub(crate) fn builtin_admin_sid_query_count() -> usize {
 pub(crate) fn admin_member_query_count() -> usize {
     ADMIN_MEMBER_QUERY_COUNT.load(Ordering::Relaxed)
 }
-
 /// Returns the cached user SID of the current process access token.
 ///
 /// `ord` is a short-lived CLI process that never impersonates another user, so
@@ -476,7 +546,6 @@ pub(crate) fn current_process_sid() -> io::Result<&'static Sid> {
 fn query_current_process_sid() -> io::Result<Sid> {
     #[cfg(test)]
     PROCESS_SID_QUERY_COUNT.fetch_add(1, Ordering::Relaxed);
-
     let api = advapi32()?;
     let token = OwnedHandle::open_current_process_token(TOKEN_QUERY)?;
     // `TOKEN_USER` plus a max-size SID fits well inside 128 bytes, so trying
@@ -726,6 +795,59 @@ pub(crate) fn parse_sid(text: &str) -> io::Result<Sid> {
 mod tests {
     use super::*;
     use std::mem::{align_of, size_of};
+
+    #[test]
+    fn classify_dir_attributes_filters_missing_non_dir_and_reparse_points() {
+        assert_eq!(
+            classify_dir_attributes(INVALID_FILE_ATTRIBUTES, Some(ERROR_FILE_NOT_FOUND as i32)),
+            DirPrecheck::NotRealDir
+        );
+        assert_eq!(
+            classify_dir_attributes(INVALID_FILE_ATTRIBUTES, Some(ERROR_PATH_NOT_FOUND as i32)),
+            DirPrecheck::NotRealDir
+        );
+        // Other errors (e.g. path-length or access errors) fall back to open_dir_handle.
+        assert_eq!(
+            classify_dir_attributes(INVALID_FILE_ATTRIBUTES, Some(206)),
+            DirPrecheck::OpenHandle
+        );
+        assert_eq!(
+            classify_dir_attributes(INVALID_FILE_ATTRIBUTES, None),
+            DirPrecheck::OpenHandle
+        );
+        // Regular file (not a directory).
+        assert_eq!(classify_dir_attributes(0, None), DirPrecheck::NotRealDir);
+        // Directory reparse point (junction or directory symlink).
+        assert_eq!(
+            classify_dir_attributes(
+                FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT,
+                None
+            ),
+            DirPrecheck::NotRealDir
+        );
+        // Plain real directory.
+        assert_eq!(
+            classify_dir_attributes(FILE_ATTRIBUTE_DIRECTORY, None),
+            DirPrecheck::OpenHandle
+        );
+    }
+
+    #[test]
+    fn cached_sid_and_admin_lookups_are_stable_across_calls() {
+        let user1 = current_process_sid().unwrap();
+        let user2 = current_process_sid().unwrap();
+        assert!(ptr::eq(user1, user2));
+        assert_eq!(user1, user2);
+
+        let admin1 = builtin_administrators_sid().unwrap();
+        let admin2 = builtin_administrators_sid().unwrap();
+        assert!(ptr::eq(admin1, admin2));
+        assert_eq!(admin1, admin2);
+
+        let member1 = current_token_is_admin_member().unwrap();
+        let member2 = current_token_is_admin_member().unwrap();
+        assert_eq!(member1, member2);
+    }
 
     #[test]
     fn sid_is_inline_copy_4_byte_aligned_and_bounds_checked() {

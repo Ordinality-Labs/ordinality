@@ -1,5 +1,5 @@
 use pqvcs_cli_core::CliError;
-use pqvcs_cli_git::git::import::*;
+use pqvcs_cli_git::git::import::import;
 use std::collections::BTreeSet;
 
 use pqvcs_cli_core::ops::test_support::{fixture, init};

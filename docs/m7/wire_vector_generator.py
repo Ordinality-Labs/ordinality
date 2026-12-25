@@ -16,11 +16,9 @@ from typing import Dict, Mapping, MutableMapping, Sequence
 
 HERE = Path(__file__).resolve().parent
 M4 = HERE.parent / "m4"
-sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(M4))
 
-import m7_wire as wire  # noqa: E402
-import python_trust  # noqa: E402
+from docs.m4 import python_trust
+from docs.m7 import m7_wire as wire
 
 ROOT = HERE.parent.parent
 OUT = HERE / "wire-vectors" / "manifest.json"

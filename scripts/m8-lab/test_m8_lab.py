@@ -13,10 +13,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 LAB_DIR = Path(__file__).resolve().parent
-if str(LAB_DIR) not in sys.path:
-    sys.path.insert(0, str(LAB_DIR))
 
-import m8_lab  # noqa: E402
+import m8_lab
 
 HOME_PATH_PATTERNS = (
     re.compile(r"/home/[A-Za-z0-9._-]+"),
