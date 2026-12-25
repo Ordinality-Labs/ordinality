@@ -176,7 +176,7 @@ fn a_hard_link_failure_is_no_hard_links() {
         &key,
         digest,
         length,
-        Claims::new(0).with_name(p.name.clone()),
+        pqvcs_kernel::artifact::Claims::new(0).with_name(p.name.clone()),
     )
     .unwrap()
     .encode()
