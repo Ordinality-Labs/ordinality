@@ -8,7 +8,23 @@ use pqvcs_server_qualification::contract_vector_checkpoint::{
 };
 use pqvcs_server_qualification::decoder_corpus::m4_decoder_corpus;
 
-use pqvcs_server_governance::evidence_operations_checkpoint::*;
+use pqvcs_server_governance::evidence_operations_checkpoint::{
+    canonical_unresolved_items_sha256, evaluate_evidence_operations_checkpoint,
+    EvidenceCoordinateKind, EvidenceOperationsCheckpointError,
+    EvidenceOperationsCheckpointIncomplete, EvidenceOperationsCheckpointInput,
+    EvidenceOperationsCheckpointReport, HistoryHorizonCheckpointEvidence,
+    HistoryMatrixCheckpointEvidence, IndependentCorpusCheckpointFacts,
+    IndependentReaderCheckpointEvidence, MatrixLaneCheckpointEvidence,
+    OperationsCheckpointEvidence, OperationsLaneCheckpointFacts, OperationsRetryCheckpointFacts,
+    PythonReaderCheckpointFacts, PythonReplayCheckpointFacts, PythonTrustCheckpointFacts,
+    UnresolvedItemCheckpointRow, UnresolvedItemsCheckpointRegister,
+    EVIDENCE_OPERATIONS_CHECKPOINT_SCHEMA_VERSION, HISTORY_HORIZON_CHECKPOINT_SCHEMA_VERSION,
+    HISTORY_MATRIX_CHECKPOINT_SCHEMA_VERSION, INDEPENDENT_READER_EVIDENCE_SCHEMA_VERSION,
+    OPERATIONS_CHECKPOINT_EVIDENCE_SCHEMA_VERSION, REQUIRED_CHECKPOINT_TASKS,
+    REQUIRED_HORIZON_CASES, REQUIRED_MATRIX_CASES, REQUIRED_MATRIX_CONTRADICTION_ROWS,
+    REQUIRED_MATRIX_INCONCLUSIVE_ROWS, REQUIRED_MATRIX_LEGAL_ROWS, REQUIRED_TARGET_PROFILE,
+    REQUIRED_UNRESOLVED_ITEM_IDS, UNRESOLVED_ITEMS_REGISTER_SCHEMA_VERSION,
+};
 use pqvcs_server_ops::profile_promotion::{
     CapabilityDagNode, CapabilityDagSignature, CapabilityOutcome, EvidenceClaim, EvidenceReference,
     EvidenceResolution, ProfileExit, SignedCapabilityDag, StartupTarget, TaskPin,

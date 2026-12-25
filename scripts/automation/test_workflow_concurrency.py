@@ -5,11 +5,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
-if _AUTOMATION_DIR not in sys.path:
-    sys.path.insert(0, _AUTOMATION_DIR)
-
-from harness_helpers import extract_indented_block, strip_yaml_scalar  # noqa: E402
+try:
+    from scripts.automation.harness_helpers import extract_indented_block, strip_yaml_scalar
+except ModuleNotFoundError:
+    from harness_helpers import extract_indented_block, strip_yaml_scalar
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS_DIR = ROOT / ".github" / "workflows"
