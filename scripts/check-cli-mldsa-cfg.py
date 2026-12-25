@@ -5,8 +5,11 @@ Pass 3 Clippy only lints the three crates with `mldsa-context` conditional
 compilation (`pqvcs-kernel`, `pqvcs-sign`, `pqvcs-keystore`). This guard
 enforces two invariants across `crates/`:
 
-1. None of the four CLI crates (`pqvcs-cli-core`, `pqvcs-cli-wc`,
-   `pqvcs-cli-git`, `pqvcs-cli`) may contain `mldsa-context` feature gates
+1. None of the CLI crates (`pqvcs-cli-core`, `pqvcs-cli-runtime`,
+   `pqvcs-cli-hosted`, `pqvcs-cli-wc`, `pqvcs-cli-git`, `pqvcs-cli-engine`,
+   `pqvcs-cli-proof`, `pqvcs-cli-rehearse`, `pqvcs-cli-agent`,
+   `pqvcs-cli-inspect`, `pqvcs-cli-mutate`, `pqvcs-cli`) may contain
+   `mldsa-context` feature gates
    (`#[cfg(... feature = "mldsa-context" ...)]`, `#[cfg_attr(...)]`,
    `cfg!(...)`, or `CARGO_FEATURE_MLDSA_CONTEXT`).
 2. `AwsLcSysContextBackend` (the only public `mldsa-context`-gated item in
@@ -26,8 +29,16 @@ ROOT = Path(__file__).resolve().parents[1]
 CLI_CRATES = frozenset(
     {
         "pqvcs-cli-core",
+        "pqvcs-cli-runtime",
+        "pqvcs-cli-hosted",
         "pqvcs-cli-wc",
         "pqvcs-cli-git",
+        "pqvcs-cli-engine",
+        "pqvcs-cli-proof",
+        "pqvcs-cli-rehearse",
+        "pqvcs-cli-agent",
+        "pqvcs-cli-inspect",
+        "pqvcs-cli-mutate",
         "pqvcs-cli",
     }
 )

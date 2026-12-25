@@ -570,6 +570,14 @@ def _validate_graph_proofs(root: Path, manifest: dict) -> None:
             "pqvcs-cli-core/default",
             "pqvcs-cli-wc/default",
             "pqvcs-cli-git/default",
+            "pqvcs-cli-runtime/default",
+            "pqvcs-cli-hosted/default",
+            "pqvcs-cli-engine/default",
+            "pqvcs-cli-proof/default",
+            "pqvcs-cli-rehearse/default",
+            "pqvcs-cli-agent/default",
+            "pqvcs-cli-inspect/default",
+            "pqvcs-cli-mutate/default",
             "pqvcs-kernel/default",
             "pqvcs-keystore/default",
             "pqvcs-proof-verifier/default",
@@ -578,13 +586,19 @@ def _validate_graph_proofs(root: Path, manifest: dict) -> None:
     )
     expect_equal(
         cli_toml["features"].get("hosted-client"),
-        ["dep:pqvcs-hosted-client", "dep:pqvcs-hosted-net"],
+        ["pqvcs-cli-hosted/hosted-client"],
         "pqvcs-cli hosted-client feature declaration",
     )
-    for opt_dep in ("pqvcs-hosted-client", "pqvcs-hosted-net"):
-        dep_spec = cli_toml.get("dependencies", {}).get(opt_dep)
-        require(isinstance(dep_spec, dict), f"pqvcs-cli {opt_dep} dependency missing")
-        expect_equal(dep_spec.get("optional"), True, f"pqvcs-cli {opt_dep} optional flag")
+    cli_hosted_toml = load_toml(root / "crates/pqvcs-cli-hosted/Cargo.toml")
+    expect_equal(
+        cli_hosted_toml["features"].get("hosted-client"),
+        ["dep:pqvcs-hosted-client", "dep:pqvcs-hosted-net", "dep:getrandom"],
+        "pqvcs-cli-hosted hosted-client feature declaration",
+    )
+    for opt_dep in ("pqvcs-hosted-client", "pqvcs-hosted-net", "getrandom"):
+        dep_spec = cli_hosted_toml.get("dependencies", {}).get(opt_dep)
+        require(isinstance(dep_spec, dict), f"pqvcs-cli-hosted {opt_dep} dependency missing")
+        expect_equal(dep_spec.get("optional"), True, f"pqvcs-cli-hosted {opt_dep} optional flag")
     hosted_client_toml = load_toml(root / "crates/pqvcs-hosted-client/Cargo.toml")
     require("pqvcs-hosted-net" in hosted_client_toml.get("dependencies", {}), "pqvcs-hosted-client hosted-net dependency missing")
 
@@ -613,9 +627,14 @@ def _validate_graph_proofs(root: Path, manifest: dict) -> None:
     expect_equal(positive.get("hostedClientHostedNetNormalEdge"), True, "positiveControl.hostedClientHostedNetNormalEdge")
     _cli_package, cli_all_node = _package_node(metadata_all, "pqvcs-cli")
     require("hosted-client" in cli_all_node["features"], "all-features metadata does not activate opt-in hosted-client on pqvcs-cli")
-    cli_all_deps = _normal_build_dep_names(metadata_all, cli_all_node)
-    require("pqvcs-hosted-client" in cli_all_deps, "all-features metadata lacks optional pqvcs-hosted-client edge on pqvcs-cli")
-    require("pqvcs-hosted-net" in cli_all_deps, "all-features metadata lacks optional pqvcs-hosted-net edge on pqvcs-cli")
+    _cli_hosted_package, cli_hosted_all_node = _package_node(metadata_all, "pqvcs-cli-hosted")
+    require("hosted-client" in cli_hosted_all_node["features"], "all-features metadata does not activate opt-in hosted-client on pqvcs-cli-hosted")
+    cli_hosted_all_deps = _normal_build_dep_names(metadata_all, cli_hosted_all_node)
+    require("pqvcs-hosted-client" in cli_hosted_all_deps, "all-features metadata lacks optional pqvcs-hosted-client edge on pqvcs-cli-hosted")
+    require("pqvcs-hosted-net" in cli_hosted_all_deps, "all-features metadata lacks optional pqvcs-hosted-net edge on pqvcs-cli-hosted")
+    cli_all_closure = _normal_build_closure(metadata_all, "pqvcs-cli")
+    require("pqvcs-hosted-client" in cli_all_closure, "all-features metadata lacks pqvcs-hosted-client in pqvcs-cli closure")
+    require("pqvcs-hosted-net" in cli_all_closure, "all-features metadata lacks pqvcs-hosted-net in pqvcs-cli closure")
     _hc_package, hc_all_node = _package_node(metadata_all, "pqvcs-hosted-client")
     require("pqvcs-hosted-net" in _normal_build_dep_names(metadata_all, hc_all_node), "all-features metadata lacks hosted-net normal edge on pqvcs-hosted-client")
 

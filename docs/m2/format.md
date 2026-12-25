@@ -775,7 +775,7 @@ The two composite cases hold the same key bytes bound to different algorithm IDs
 
 `.ord/runs/<Run_ID hex>/metadata` stores optional local, unsigned metadata for an agent run—its `-m` / `--message` task label, invoked command arguments, and child process exit status—without modifying signed `Local_Operation_Record` payloads. It is never exchanged, never hashed and never signed, and an independent verifier never needs it. Environment variables (including `ORD_AGENT_KEY`) are never written to this file.
 
-The layout implemented in `crates/pqvcs-cli/src/commands/agent/metadata.rs` is a standalone bounded binary format (not an M1/M2 canonical record: presence flags are 1-byte `u8`, lengths and counts are 4-byte big-endian `u32`, and `exit_code` is a 4-byte big-endian two's-complement `i32`):
+The layout implemented in `crates/pqvcs-cli-agent/src/commands/agent/metadata.rs` is a standalone bounded binary format (not an M1/M2 canonical record: presence flags are 1-byte `u8`, lengths and counts are 4-byte big-endian `u32`, and `exit_code` is a 4-byte big-endian two's-complement `i32`):
 
 | # | Field | Encoding | Decoder checks |
 | --- | --- | --- | --- |
@@ -899,7 +899,7 @@ An independent verifier never needs this file.
 
 ### Local label and trust store (`key-trust`, draft)
 
-Local signer labels and trust decisions are stored in a line-based UTF-8 text file implemented in `crates/pqvcs-cli/src/trust.rs`. This is a draft, non-frozen early-preview format; it is never exchanged, hashed, or signed, and an independent verifier never needs it.
+Local signer labels and trust decisions are stored in a line-based UTF-8 text file implemented in `crates/pqvcs-cli-runtime/src/trust.rs`. This is a draft, non-frozen early-preview format; it is never exchanged, hashed, or signed, and an independent verifier never needs it.
 
 Two store paths are read and merged:
 
