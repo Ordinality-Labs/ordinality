@@ -16,10 +16,13 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+#[cfg(debug_assertions)]
+use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 mod batch;
+mod sync_pool;
 
 pub use batch::FsStoreBatch;
 #[cfg(any(debug_assertions, not(target_os = "linux")))]
@@ -34,6 +37,9 @@ pub use batch::{batch_get_hook, stage_write_hook};
 #[cfg(all(debug_assertions, target_os = "linux"))]
 #[doc(hidden)]
 pub use batch::{sync_data_hook, syncfs_hook};
+use sync_pool::{run_fs_sync_tasks, FsSyncTask};
+#[cfg(debug_assertions)]
+use sync_pool::{MAX_SYNC_WORKERS, SYNC_INLINE_THRESHOLD};
 
 use super::pack::{self, PackSummary};
 use super::pack_cache::{PackCache, PackIndexSnapshot, PackReadSnapshot};
@@ -462,10 +468,6 @@ impl FsStore {
     }
 }
 
-/// Maximum number of concurrent sync workers used for per-file `sync_data`
-/// and targeted `sync_dir` calls.
-const MAX_SYNC_WORKERS: usize = 8;
-
 /// Records every parent directory that will receive a new subdirectory entry
 /// when `dir` is created via [`fs::create_dir_all`], walking up to the first
 /// already-existing ancestor.
@@ -486,12 +488,13 @@ pub fn record_missing_parents(dir: &Path, parents: &mut HashSet<PathBuf>) -> io:
 }
 
 /// Runs `f` across `items` using bounded worker threads.
+#[cfg(debug_assertions)]
 #[doc(hidden)]
 pub fn run_bounded_parallel<T: Sync>(
     items: &[T],
     f: impl Fn(&T) -> io::Result<()> + Sync,
 ) -> io::Result<()> {
-    if items.len() <= 1 {
+    if items.len() <= SYNC_INLINE_THRESHOLD {
         for item in items {
             f(item)?;
         }
@@ -500,22 +503,19 @@ pub fn run_bounded_parallel<T: Sync>(
     let worker_count = items.len().min(MAX_SYNC_WORKERS);
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
-    #[cfg(debug_assertions)]
     let synced_ctx = synced::current();
-    #[cfg(all(debug_assertions, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     let sync_data_ctx = sync_data_hook::current();
     let (next, failed, f) = (&next, &failed, &f);
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
-            #[cfg(debug_assertions)]
             let synced_ctx = Arc::clone(&synced_ctx);
-            #[cfg(all(debug_assertions, target_os = "linux"))]
-            let sync_data_ctx = Arc::clone(&sync_data_ctx);
+            #[cfg(target_os = "linux")]
+            let sync_data_ctx = sync_data_ctx.clone();
             handles.push(scope.spawn(move || -> io::Result<()> {
-                #[cfg(debug_assertions)]
                 synced::set_current(synced_ctx);
-                #[cfg(all(debug_assertions, target_os = "linux"))]
+                #[cfg(target_os = "linux")]
                 sync_data_hook::set_current(sync_data_ctx);
                 while !failed.load(Ordering::Relaxed) {
                     let idx = next.fetch_add(1, Ordering::Relaxed);
@@ -554,12 +554,13 @@ pub fn run_bounded_parallel<T: Sync>(
 }
 
 #[cfg(unix)]
-fn sync_dirs(dirs: &[PathBuf]) -> io::Result<()> {
-    run_bounded_parallel(dirs, |dir| sync_dir(dir))
+fn sync_dirs(dirs: Vec<PathBuf>) -> io::Result<()> {
+    let tasks = dirs.into_iter().map(FsSyncTask::Dir).collect();
+    run_fs_sync_tasks(tasks)
 }
 
 #[cfg(not(unix))]
-fn sync_dirs(_dirs: &[PathBuf]) -> io::Result<()> {
+fn sync_dirs(_dirs: Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 

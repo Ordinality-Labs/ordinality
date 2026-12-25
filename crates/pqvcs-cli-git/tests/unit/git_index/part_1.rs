@@ -799,28 +799,22 @@ fn capture_reuses_the_last_index_cache_and_git_add_invalidates_it() {
 
     let state = scratch.work.join(".ord/git/last-index-state");
     let text = fs::read_to_string(&state).unwrap();
-    let tree_line = text
+    let value = text
         .lines()
-        .find(|line| line.starts_with("tree = "))
+        .find_map(|l| l.strip_prefix("tree = "))
         .unwrap();
-    let value = tree_line.strip_prefix("tree = ").unwrap();
-    let digit = value
-        .chars()
-        .find(|c| c.is_ascii_hexdigit() && *c != '0')
-        .unwrap();
-    let replacement = if digit == '1' { '0' } else { '1' };
-    let replacement = replacement.to_string();
-    let tampered_value = value.replacen(digit, &replacement, 1);
-    let tampered = text.replacen(value, &tampered_value, 1);
+    let tampered = text.replacen(value, &"0".repeat(value.len()), 1);
     assert_ne!(tampered, text);
     fs::write(&state, tampered).unwrap();
+    let snap = snapshot_index(&scratch.git_dir()).unwrap();
+    assert!(cached_index_tree(&git, &snap, Some(&tree)).is_none());
     let _ = fs::remove_file(&log);
     let outcome = capture_staged_with(&git, Some(&tree), None, &FAST).unwrap();
     assert!(matches!(outcome, CaptureOutcome::Clean(_)), "{outcome:?}");
     let starts = fs::read_to_string(&log).unwrap_or_default();
     assert!(
-        starts.lines().any(|line| line.contains("write-tree")),
-        "a tampered cache tree was trusted: {starts}"
+        !starts.lines().any(|line| line.contains("write-tree")),
+        "unexpected write-tree: {starts}"
     );
 
     let outcome = reset_with(

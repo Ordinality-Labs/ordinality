@@ -26,10 +26,10 @@ use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_cli_git::git::binary::test_support::{fake_git, isolate_git_env, EnvGuard};
 use pqvcs_cli_git::git::config::{AutoCrlf, Eol, RefStorage};
 use pqvcs_cli_git::git::index::{
-    bridge_marked, capture_staged_with, empty_tree, in_progress, mark_with, parse_ls_files_t,
-    read_marked, reset_to_head, reset_with, retry_pending_reset, snapshot_index, sparse_paths,
-    state_path, write_last_index_state, write_marked, CaptureOutcome, MarkOutcome, PendingReset,
-    ResetOutcome, ResetPlan, ResetTarget,
+    bridge_marked, cached_index_tree, capture_staged_with, empty_tree, in_progress, mark_with,
+    parse_ls_files_t, read_marked, reset_to_head, reset_with, retry_pending_reset, snapshot_index,
+    sparse_paths, state_path, write_last_index_state, write_marked, CaptureOutcome, MarkOutcome,
+    PendingReset, ResetOutcome, ResetPlan, ResetTarget,
 };
 
 /// Retry waits of 1 ms keep the lock tests fast; the production schedule
@@ -287,6 +287,7 @@ fn debug_entry(scratch: &Scratch, path: &str) -> String {
     tail[..end].to_owned()
 }
 
+mod dirc_codec;
 mod part_1;
 mod part_2;
 #[cfg(unix)]

@@ -61,7 +61,8 @@ fn index_state_digest(index: &[u8], tree: &GitId) -> Vec<u8> {
 
 /// The cached target tree when `snapshot` is byte-for-byte the index the
 /// Bridge installed for `old_head_tree` after its last reset.
-pub(super) fn cached_index_tree(
+#[doc(hidden)]
+pub fn cached_index_tree(
     git: &Git,
     snapshot: &IndexSnapshot,
     old_head_tree: Option<&GitId>,
