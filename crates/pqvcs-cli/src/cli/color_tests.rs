@@ -11,7 +11,7 @@ fn os_args(args: &[&str]) -> Vec<OsString> {
 
 #[test]
 fn expand_cli_aliases_skips_and_preserves_all_five_global_flags() {
-    use crate::env::EnvGuard;
+    use pqvcs_cli_core::env::EnvGuard;
 
     let tmp =
         std::env::temp_dir().join(format!("ord-cli-alias-global-flags-{}", std::process::id()));
@@ -89,7 +89,7 @@ fn expand_cli_aliases_skips_and_preserves_all_five_global_flags() {
 
 #[test]
 fn clap_typo_suggestions_and_color_suppression() {
-    use crate::env::EnvGuard;
+    use pqvcs_cli_core::env::EnvGuard;
 
     let mut env = EnvGuard::new();
     env.remove("NO_COLOR");
