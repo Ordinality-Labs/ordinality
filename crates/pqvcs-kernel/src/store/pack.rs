@@ -30,14 +30,20 @@ use crate::regular_file;
 const PACK_MAGIC: &[u8; 8] = b"ORDPACK\x01";
 const IDX_MAGIC: &[u8; 8] = b"ORDPIDX\x01";
 
-const HEADER_LEN: usize = 16;
-const TRAILER_LEN: usize = 4;
-const ENTRY_HEADER_LEN: usize = 9; // comp (1) + uncompressed_len (4) + stored_len (4)
-const ENTRY_CRC_LEN: usize = 4;
+#[doc(hidden)]
+pub const HEADER_LEN: usize = 16;
+#[doc(hidden)]
+pub const TRAILER_LEN: usize = 4;
+#[doc(hidden)]
+pub const ENTRY_HEADER_LEN: usize = 9; // comp (1) + uncompressed_len (4) + stored_len (4)
+#[doc(hidden)]
+pub const ENTRY_CRC_LEN: usize = 4;
 const IDX_RECORD_META_LEN: usize = 16; // offset (8) + stored_len (4) + uncompressed_len (4)
 
-const COMP_RAW: u8 = 0;
-const COMP_LZ4: u8 = 1;
+#[doc(hidden)]
+pub const COMP_RAW: u8 = 0;
+#[doc(hidden)]
+pub const COMP_LZ4: u8 = 1;
 
 /// Maximum index file size accepted on read (256 MiB).
 const MAX_IDX_LEN: u64 = 256 << 20;
@@ -71,7 +77,8 @@ struct IndexEntry {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct LookupHit {
+#[doc(hidden)]
+pub struct LookupHit {
     offset: u64,
     stored_len: u32,
     uncompressed_len: u32,
@@ -79,7 +86,8 @@ pub(super) struct LookupHit {
 
 /// A verified `.idx` table retained in memory for repeated binary search.
 #[derive(Debug)]
-pub(super) struct LoadedPackIndex {
+#[doc(hidden)]
+pub struct LoadedPackIndex {
     idx_path: PathBuf,
     pack_path: PathBuf,
     alg: HashAlgorithm,
@@ -159,7 +167,8 @@ impl LoadedPackIndex {
 
 /// A `.pack` file handle whose header magic and algorithm were verified on open.
 #[derive(Debug)]
-pub(super) struct VerifiedPackFile {
+#[doc(hidden)]
+pub struct VerifiedPackFile {
     file: File,
     alg: HashAlgorithm,
 }
@@ -215,7 +224,8 @@ pub(crate) fn list_index_files(packs_dir: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// Lists orphaned `.pack` files under `packs_dir` that have no sibling `.idx` file.
-pub(crate) fn list_orphaned_packs(packs_dir: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
+#[doc(hidden)]
+pub fn list_orphaned_packs(packs_dir: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
     let entries = match fs::read_dir(packs_dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -320,7 +330,7 @@ pub(super) fn load_index(idx_path: &Path) -> io::Result<LoadedPackIndex> {
 }
 
 /// Reads and validates an `.idx` file, then binary-searches it for `id`.
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn lookup_in_index(idx_path: &Path, id: &ObjectId) -> io::Result<Option<LookupHit>> {
     load_index(idx_path)?.lookup(id)
 }
@@ -469,7 +479,7 @@ pub(super) fn read_pack_entry_from_file(
 }
 
 /// Reads and decompresses a single object entry from a `.pack` file at `hit`.
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn read_pack_entry(
     pack_path: &Path,
     id: &ObjectId,
@@ -480,11 +490,9 @@ fn read_pack_entry(
 }
 
 /// Looks up `id` across all published packs in `packs_dir`.
-#[cfg(test)]
-pub(crate) fn get_from_packs(
-    packs_dir: &Path,
-    id: &ObjectId,
-) -> Result<Option<Vec<u8>>, KernelError> {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn get_from_packs(packs_dir: &Path, id: &ObjectId) -> Result<Option<Vec<u8>>, KernelError> {
     for idx_path in list_index_files(packs_dir)? {
         if let Some(hit) = lookup_in_index(&idx_path, id)? {
             let pack_path = idx_path.with_extension("pack");
@@ -496,8 +504,9 @@ pub(crate) fn get_from_packs(
 }
 
 /// Returns whether `id` exists in any published pack index under `packs_dir`.
-#[cfg(test)]
-pub(crate) fn contains_in_packs(packs_dir: &Path, id: &ObjectId) -> Result<bool, KernelError> {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn contains_in_packs(packs_dir: &Path, id: &ObjectId) -> Result<bool, KernelError> {
     for idx_path in list_index_files(packs_dir)? {
         if lookup_in_index(&idx_path, id)?.is_some() {
             return Ok(true);
@@ -506,8 +515,9 @@ pub(crate) fn contains_in_packs(packs_dir: &Path, id: &ObjectId) -> Result<bool,
     Ok(false)
 }
 
-#[cfg(test)]
-pub(crate) mod publish_hook {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod publish_hook {
     use std::cell::RefCell;
     use std::io;
 
@@ -515,7 +525,8 @@ pub(crate) mod publish_hook {
         static FAIL_BEFORE_IDX: RefCell<bool> = const { RefCell::new(false) };
     }
 
-    pub(crate) fn fail_before_idx() {
+    #[doc(hidden)]
+    pub fn fail_before_idx() {
         FAIL_BEFORE_IDX.with(|f| *f.borrow_mut() = true);
     }
 
@@ -553,7 +564,8 @@ fn write_pack_chunk(
 /// Target IDs are validated, sorted by digest, and deduplicated before streaming
 /// so entries are written in deterministic order and only one raw + compressed
 /// object payload is held in memory at a time.
-pub(crate) fn write_pack_stream<F>(
+#[doc(hidden)]
+pub fn write_pack_stream<F>(
     packs_dir: &Path,
     alg: HashAlgorithm,
     mut ids: Vec<ObjectId>,
@@ -699,7 +711,7 @@ where
     }
     sync_dir(packs_dir)?;
 
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     publish_hook::check_before_idx()?;
 
     // Build and atomically publish the sorted index.
@@ -764,8 +776,9 @@ where
 /// publishing `.pack` then `.idx` atomically with fsync.
 ///
 /// Every object in `objects` must use `alg`. Duplicate `ObjectId`s are deduplicated.
-#[cfg(test)]
-pub(crate) fn write_pack(
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn write_pack(
     packs_dir: &Path,
     alg: HashAlgorithm,
     objects: Vec<(ObjectId, Vec<u8>)>,
@@ -782,6 +795,3 @@ pub(crate) fn write_pack(
             .ok_or_else(|| KernelError::NotFound(id.clone()))
     })
 }
-
-#[cfg(test)]
-mod tests;

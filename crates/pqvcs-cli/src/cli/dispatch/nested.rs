@@ -28,6 +28,9 @@ use crate::commands::key::{
     KeyCommand, KeyExportArgs, KeyLabelArgs, KeyListArgs, KeyTrustArgs, KeyUntrustArgs,
 };
 use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
+use crate::commands::pr::{
+    PrCommand, PrCreateArgs, PrListArgs, PrMergeArgs, PrReviewArgs, PrViewArgs,
+};
 use crate::commands::proof_create::{ProofCreateArgs, ProofWarrantArgs};
 use crate::commands::proof_protect::ProofProtectArgs;
 use crate::commands::proof_show::{ProofCommand, ShowArgs as ProofShowArgs};
@@ -84,6 +87,11 @@ pub(in crate::cli) enum NestedChild {
     GitLfs,
     GitSubmodule,
     GitMapping,
+    PrList,
+    PrView,
+    PrCreate,
+    PrReview,
+    PrMerge,
     FileAnnotate,
     FileShow,
     FileList,
@@ -160,6 +168,11 @@ impl NestedChild {
             (TopCommand::Git, "lfs") => Some(Self::GitLfs),
             (TopCommand::Git, "submodule") => Some(Self::GitSubmodule),
             (TopCommand::Git, "mapping") => Some(Self::GitMapping),
+            (TopCommand::Pr, "list") => Some(Self::PrList),
+            (TopCommand::Pr, "view") => Some(Self::PrView),
+            (TopCommand::Pr, "create") => Some(Self::PrCreate),
+            (TopCommand::Pr, "review") => Some(Self::PrReview),
+            (TopCommand::Pr, "merge") => Some(Self::PrMerge),
             (TopCommand::File, "annotate") => Some(Self::FileAnnotate),
             (TopCommand::File, "show") => Some(Self::FileShow),
             (TopCommand::File, "list") => Some(Self::FileList),
@@ -241,6 +254,11 @@ impl NestedChild {
             Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
             Self::GitSubmodule => SubmoduleArgs::augment_args(ClapCommand::new("submodule")),
             Self::GitMapping => MappingArgs::augment_args(ClapCommand::new("mapping")),
+            Self::PrList => PrListArgs::augment_args(ClapCommand::new("list")),
+            Self::PrView => PrViewArgs::augment_args(ClapCommand::new("view")),
+            Self::PrCreate => PrCreateArgs::augment_args(ClapCommand::new("create")),
+            Self::PrReview => PrReviewArgs::augment_args(ClapCommand::new("review")),
+            Self::PrMerge => PrMergeArgs::augment_args(ClapCommand::new("merge")),
             Self::FileAnnotate => FileAnnotateArgs::augment_args(ClapCommand::new("annotate")),
             Self::FileShow => FileShowArgs::augment_args(ClapCommand::new("show")),
             Self::FileList => FileListArgs::augment_args(ClapCommand::new("list")),
@@ -369,6 +387,15 @@ impl NestedChild {
             Self::GitMapping => {
                 Command::Git(GitCommand::Mapping(MappingArgs::from_arg_matches(matches)?))
             }
+            Self::PrList => Command::Pr(PrCommand::List(PrListArgs::from_arg_matches(matches)?)),
+            Self::PrView => Command::Pr(PrCommand::View(PrViewArgs::from_arg_matches(matches)?)),
+            Self::PrCreate => {
+                Command::Pr(PrCommand::Create(PrCreateArgs::from_arg_matches(matches)?))
+            }
+            Self::PrReview => {
+                Command::Pr(PrCommand::Review(PrReviewArgs::from_arg_matches(matches)?))
+            }
+            Self::PrMerge => Command::Pr(PrCommand::Merge(PrMergeArgs::from_arg_matches(matches)?)),
             Self::FileAnnotate => Command::File(FileCommand::Annotate(
                 FileAnnotateArgs::from_arg_matches(matches)?,
             )),

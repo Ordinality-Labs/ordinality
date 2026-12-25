@@ -2,6 +2,7 @@ use pqvcs_server_foundation::rec_codec::RecordErrorKind;
 use pqvcs_server_identity::hard_authorization::PolicyScope;
 use pqvcs_server_ops::rule_manifest::{RuleManifest, RuleTier};
 use pqvcs_wire::policy::{Policy, Rule};
+use pqvcs_wire::sha384;
 
 // Feature: m4-server-core, Property 11/AT-C07/AT-C09: signed rule loader
 use pqvcs_server_foundation::rec_codec::put_b;
@@ -381,11 +382,4 @@ fn debug_and_error_output_do_not_contain_rule_bytes() {
     ];
     let error = loader.load(resolution(&bytes, &bad_rules)).unwrap_err();
     assert!(!format!("{error}").contains("tier1-rule-bytes-v1"));
-}
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let d = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(d.as_ref());
-    out
 }

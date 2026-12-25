@@ -18,8 +18,9 @@ use crate::bridge_context::DesiredHead;
 /// Keeping the read there ensures a refused ownership check turns the bridge
 /// off before any export object is written, never after the command's own
 /// Operation was recorded.
+#[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn export_with_config(
+pub fn export_with_config(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),

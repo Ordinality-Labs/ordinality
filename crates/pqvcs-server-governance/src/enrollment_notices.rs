@@ -384,9 +384,11 @@ impl From<EndorsementError> for EnrollmentNoticeError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct KeyMaterial {
+#[doc(hidden)]
+pub struct KeyMaterial {
     algorithm: Vec<u8>,
-    key_id: [u8; 48],
+    #[doc(hidden)]
+    pub key_id: [u8; 48],
     components: Vec<[u8; 48]>,
     profile: Profile,
 }
@@ -395,7 +397,8 @@ fn malformed_key() -> EnrollmentNoticeError {
     EnrollmentNoticeError::Record(RecordError::new(RecordErrorKind::Malformed, 0))
 }
 
-fn key_material(typed_pk: &[u8]) -> Result<KeyMaterial, EnrollmentNoticeError> {
+#[doc(hidden)]
+pub fn key_material(typed_pk: &[u8]) -> Result<KeyMaterial, EnrollmentNoticeError> {
     let mut reader = Reader::new(typed_pk);
     let algorithm = reader.b().map_err(|_| malformed_key())?.bytes.to_vec();
     let public = reader.b().map_err(|_| malformed_key())?.bytes.to_vec();
@@ -772,6 +775,3 @@ pub fn evaluate_enrollment_wait(
         terminal_control: terminal,
     })
 }
-
-#[cfg(test)]
-mod tests;

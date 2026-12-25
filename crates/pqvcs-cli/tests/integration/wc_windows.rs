@@ -10,16 +10,16 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use crate::common::lib_fixture::{
-    blob, current_tree, file_entry as file, flatten_tree, go, read, record_restore, root,
-    setup_named as fixture, snap_report as snap, write, Fixture,
-};
-use crate::common::TestDir;
 use pqvcs_cli::wc::build_tree;
 use pqvcs_cli::wc::checkout;
 use pqvcs_cli::wc::portable::Problem;
 use pqvcs_cli::wc::scan::Warning;
 use pqvcs_cli::wc::state::{Entry, PathState, WcState};
+use pqvcs_cli_test_support::lib_fixture::{
+    blob, current_tree, file_entry as file, flatten_tree, go, read, record_restore, root,
+    setup_named as fixture, snap_report as snap, write, Fixture,
+};
+use pqvcs_cli_test_support::TestDir;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::ObjectId;

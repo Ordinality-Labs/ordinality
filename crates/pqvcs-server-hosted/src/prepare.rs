@@ -349,14 +349,22 @@ pub struct UsageCondition {
 /// Conditional inputs produced by prepare for the later fenced install owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConditionalCasInputs {
-    expected_head: HeadPosition,
-    old_hwm: Tuple,
-    head_object: StorageObjectMetadata,
-    deny_generation: u64,
-    policy_generation: u64,
-    quota: QuotaCondition,
-    usage: UsageCondition,
-    dependent_lineages: Vec<[u8; 16]>,
+    #[doc(hidden)]
+    pub expected_head: HeadPosition,
+    #[doc(hidden)]
+    pub old_hwm: Tuple,
+    #[doc(hidden)]
+    pub head_object: StorageObjectMetadata,
+    #[doc(hidden)]
+    pub deny_generation: u64,
+    #[doc(hidden)]
+    pub policy_generation: u64,
+    #[doc(hidden)]
+    pub quota: QuotaCondition,
+    #[doc(hidden)]
+    pub usage: UsageCondition,
+    #[doc(hidden)]
+    pub dependent_lineages: Vec<[u8; 16]>,
 }
 
 impl ConditionalCasInputs {
@@ -617,7 +625,8 @@ fn validate_prepare_input(input: &PrepareInput, limits: PrepareLimits) -> Result
     Ok(())
 }
 
-fn validate_sorted_lineages(lineages: &[[u8; 16]]) -> Result<(), PrepareError> {
+#[doc(hidden)]
+pub fn validate_sorted_lineages(lineages: &[[u8; 16]]) -> Result<(), PrepareError> {
     let mut previous = None;
     for lineage in lineages {
         if previous.is_some_and(|prior| prior >= *lineage) {
@@ -663,127 +672,4 @@ fn validate_usage_evidence(input: &PrepareInput) -> Result<(), PrepareError> {
         return Err(PrepareError::UsageEvidenceMismatch("charge"));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pqvcs_server_foundation::storage::FenceToken;
-    use pqvcs_server_ops::quota::ReservationId;
-
-    fn position(index: u64, fill: u8) -> HeadPosition {
-        HeadPosition::new(index, vec![fill; 48], NativeHash::Sha384).expect("valid head")
-    }
-
-    #[test]
-    fn head_position_shape_is_exact() {
-        assert!(HeadPosition::new(0, Vec::new(), NativeHash::Sha384).is_ok());
-        assert!(HeadPosition::new(0, vec![1; 48], NativeHash::Sha384).is_ok());
-        assert!(HeadPosition::new(1, Vec::new(), NativeHash::Sha384).is_err());
-        assert!(HeadPosition::new(1, vec![1; 64], NativeHash::Sha384).is_err());
-        assert!(HeadPosition::new(0, vec![1; 64], NativeHash::Sha512).is_ok());
-    }
-
-    #[test]
-    fn sorted_lineages_reject_duplicates_and_disorder() {
-        assert!(validate_sorted_lineages(&[[1; 16], [2; 16]]).is_ok());
-        assert!(validate_sorted_lineages(&[[2; 16], [1; 16]]).is_err());
-        assert!(validate_sorted_lineages(&[[1; 16], [1; 16]]).is_err());
-    }
-
-    #[test]
-    fn conditional_inputs_always_construct_replace_expected_and_stop_fence() {
-        let conditional = ConditionalCasInputs {
-            expected_head: position(3, 9),
-            old_hwm: Tuple {
-                count: 4,
-                end: 128,
-                root: vec![7; 48],
-            },
-            head_object: StorageObjectMetadata {
-                generation: 11,
-                fence: FenceToken::new(11),
-            },
-            deny_generation: 2,
-            policy_generation: 5,
-            quota: QuotaCondition {
-                reservation: ReservationId::from_u64(9),
-                generation: 8,
-                generations: QuotaGenerations {
-                    account: 3,
-                    tenant: 4,
-                },
-            },
-            usage: UsageCondition {
-                obligation: ObligationId::from_u64(10),
-                generation: 6,
-                sequence: 0,
-            },
-            dependent_lineages: vec![[1; 16]],
-        };
-        assert_eq!(
-            conditional.head_publish_mode(),
-            PublishMode::ReplaceExpected {
-                generation: 11,
-                fence: FenceToken::new(11)
-            }
-        );
-        let fence = conditional.ordinary_install_fence();
-        assert_eq!(fence.deny_generation, 2);
-        assert_eq!(fence.old_hwm.count, 4);
-        assert_eq!(fence.dependent_lineages, vec![[1; 16]]);
-    }
-
-    #[test]
-    fn install_prestate_comparison_names_each_stale_dimension() {
-        let current_head = position(4, 3);
-        let conditional = ConditionalCasInputs {
-            expected_head: current_head.clone(),
-            old_hwm: Tuple {
-                count: 1,
-                end: 32,
-                root: vec![1; 48],
-            },
-            head_object: StorageObjectMetadata {
-                generation: 2,
-                fence: FenceToken::new(2),
-            },
-            deny_generation: 3,
-            policy_generation: 4,
-            quota: QuotaCondition {
-                reservation: ReservationId::from_u64(1),
-                generation: 7,
-                generations: QuotaGenerations {
-                    account: 5,
-                    tenant: 6,
-                },
-            },
-            usage: UsageCondition {
-                obligation: ObligationId::from_u64(2),
-                generation: 8,
-                sequence: 0,
-            },
-            dependent_lineages: Vec::new(),
-        };
-        let mut current = PreparePrestate {
-            head: current_head,
-            hwm: conditional.old_hwm().clone(),
-            head_metadata: conditional.head_object(),
-            deny_generation: 3,
-            policy_generation: 4,
-            quota_generations: QuotaGenerations {
-                account: 5,
-                tenant: 6,
-            },
-        };
-        assert_eq!(conditional.validate_install_prestate(&current), Ok(()));
-        current.deny_generation = 4;
-        assert_eq!(
-            conditional.validate_install_prestate(&current),
-            Err(PrepareError::PreconditionFailed(
-                PreconditionDimension::DenyGeneration
-            ))
-        );
-        assert_eq!(PRECONDITION_FAILED_HTTP_STATUS, 412);
-    }
 }

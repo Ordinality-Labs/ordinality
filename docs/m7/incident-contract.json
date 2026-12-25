@@ -15,7 +15,7 @@
   ],
   "implementation": {
     "rustModule": "crates/pqvcs-server-ops/src/hosted_incident.rs",
-    "rustTests": "crates/pqvcs-server-ops/src/hosted_incident/tests.rs",
+    "rustTests": "crates/pqvcs-server-ops/tests/unit/hosted_incident/part_1.rs",
     "rustPackage": "pqvcs-server-ops",
     "testPrefix": "m7inc",
     "workerFilter": "test(m7inc)",

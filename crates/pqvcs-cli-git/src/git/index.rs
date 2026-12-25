@@ -44,7 +44,8 @@ static TEMP_INDEX_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone)]
 pub struct IndexSnapshot {
     bytes: Option<Vec<u8>>,
-    mtime: Option<SystemTime>,
+    #[doc(hidden)]
+    pub mtime: Option<SystemTime>,
 }
 
 impl PartialEq for IndexSnapshot {
@@ -75,7 +76,8 @@ fn read_index_file(path: &Path) -> Result<(Vec<u8>, Option<SystemTime>), CliErro
 }
 
 /// Reads the current `.git/index` bytes and mtime, or `None` if `.git/index` is absent.
-pub(crate) fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
+#[doc(hidden)]
+pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
     let path = git_dir.join("index");
     let mut file = match fs::File::open(&path) {
         Ok(file) => file,
@@ -97,12 +99,10 @@ pub(crate) fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> 
     })
 }
 
-mod lock;
-#[cfg(test)]
-use lock::{is_index_temp_name, INDEX_LOCK_OWNER_MAGIC};
+#[doc(hidden)]
+pub mod lock;
 use lock::{
-    is_lock_contention, lock_path, nul_join, recover_interrupted_index_update, trim_newline,
-    OwnedIndexLock, TempIndex,
+    nul_join, recover_interrupted_index_update, retry_loop, trim_newline, OwnedIndexLock, TempIndex,
 };
 
 /// The state file remembering which paths the Bridge marked skip-worktree:
@@ -143,13 +143,15 @@ pub fn in_progress(git_dir: &Path) -> Result<Option<&'static str>, CliError> {
 /// export do not repeat `recover_interrupted_index_update` or unlocked
 /// `in_progress` scans.
 #[derive(Debug, Default)]
-pub(crate) struct IndexSession {
+#[doc(hidden)]
+pub struct IndexSession {
     recovered: bool,
     in_progress_checked: bool,
 }
 
 impl IndexSession {
-    pub(crate) fn new() -> Self {
+    #[doc(hidden)]
+    pub fn new() -> Self {
         Self::default()
     }
 
@@ -221,7 +223,8 @@ pub fn capture_staged_once(
     capture_staged_with(git, old_head_tree, working_copy_tree, &[])
 }
 
-pub(crate) fn capture_staged_once_in_session(
+#[doc(hidden)]
+pub fn capture_staged_once_in_session(
     session: &mut IndexSession,
     git: &Git,
     old_head_tree: Option<&GitId>,
@@ -232,7 +235,8 @@ pub(crate) fn capture_staged_once_in_session(
 
 /// What an index reset replaces the index with.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ResetTarget {
+#[doc(hidden)]
+pub enum ResetTarget {
     /// The tree of this commit, after `HEAD` moved to it.
     Commit(GitId),
     /// No entries, after `HEAD` became unborn.
@@ -251,7 +255,8 @@ pub fn empty_tree(format: ObjectFormat) -> GitId {
 /// re-listing would find nothing. Serialized into the export marker by the
 /// caller in whatever form it chooses.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PendingReset {
+#[doc(hidden)]
+pub struct PendingReset {
     /// What the index must be reset to.
     pub target: ResetTarget,
     /// The sparse-checkout paths captured before the first reset attempt.
@@ -261,7 +266,8 @@ pub(crate) struct PendingReset {
 
 /// The outcome of [`reset_to_head`] and [`retry_pending_reset`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ResetOutcome {
+#[doc(hidden)]
+pub enum ResetOutcome {
     /// The index was reset to the commit's tree, sparse-checkout
     /// skip-worktree marks were set again and the stat information refreshed.
     Updated,
@@ -289,7 +295,8 @@ pub(crate) enum ResetOutcome {
 /// attempt leaves an owned textual lock or recognisable temporary files, both
 /// of which the next bridge command removes before retrying.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn reset_to_head(
+#[doc(hidden)]
+pub fn reset_to_head(
     git: &Git,
     cfg: &GitConfig,
     target: &ResetTarget,
@@ -299,8 +306,8 @@ pub(crate) fn reset_to_head(
     reset_with(git, cfg, target, expected, ResetPlan::Fresh, target_tree)
 }
 
-#[cfg(test)]
-pub(crate) fn reset_to_head_in_session(
+#[doc(hidden)]
+pub fn reset_to_head_in_session(
     session: &mut IndexSession,
     git: &Git,
     cfg: &GitConfig,
@@ -349,7 +356,8 @@ pub(crate) fn reset_to_head_in_session_with_barrier(
 /// the first attempt, only if `.git/index` still matches `expected` under
 /// `.git/index.lock` (Requirement 8.9).
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn retry_pending_reset(
+#[doc(hidden)]
+pub fn retry_pending_reset(
     git: &Git,
     cfg: &GitConfig,
     pending: &PendingReset,
@@ -389,7 +397,9 @@ pub(crate) fn retry_pending_reset_in_session(
 }
 
 /// Whether the sparse set is listed fresh or carried in from the first try.
-enum ResetPlan<'a> {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub enum ResetPlan<'a> {
     Fresh,
     Resume(&'a [Vec<u8>]),
 }
@@ -471,7 +481,8 @@ pub fn sparse_paths(git: &Git, cfg: &GitConfig) -> Result<Vec<Vec<u8>>, CliError
 }
 
 /// Parses `git ls-files -z -t` output into the paths tagged `S`, sorted.
-fn parse_ls_files_t(output: &[u8]) -> Result<Vec<Vec<u8>>, CliError> {
+#[doc(hidden)]
+pub fn parse_ls_files_t(output: &[u8]) -> Result<Vec<Vec<u8>>, CliError> {
     let mut paths = BTreeSet::new();
     for record in output.split(|&b| b == 0) {
         if record.is_empty() {
@@ -507,7 +518,8 @@ enum CaptureRead {
     Written(Vec<u8>),
 }
 
-fn capture_staged_with(
+#[doc(hidden)]
+pub fn capture_staged_with(
     git: &Git,
     old_head_tree: Option<&GitId>,
     working_copy_tree: Option<&GitId>,
@@ -593,8 +605,8 @@ fn capture_staged_with_session(
     Ok(CaptureOutcome::Rescue(captured))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-fn reset_with(
+#[doc(hidden)]
+pub fn reset_with(
     git: &Git,
     cfg: &GitConfig,
     target: &ResetTarget,
@@ -836,7 +848,8 @@ fn reset_with_session(
     Ok(ResetOutcome::Updated)
 }
 
-fn mark_with(
+#[doc(hidden)]
+pub fn mark_with(
     git: &Git,
     repo: &Repo,
     mark: &[Vec<u8>],
@@ -943,55 +956,15 @@ fn mark_with_session(
     Ok(MarkOutcome::Applied)
 }
 
-/// Runs `operation` until it succeeds or the retry schedule runs out on
-/// `.git/index.lock` contention. `Ok(None)` is pending: the caller reports
-/// it instead of failing. Contention is detected both ways: the lock file
-/// exists before the attempt, or the command fails while the lock file
-/// exists or with Git's lock message on its error output (the race where
-/// the lock appears after the check).
-fn retry_loop<T>(
-    git_dir: &Path,
-    schedule: &[u64],
-    mut operation: impl FnMut() -> Result<T, CliError>,
-) -> Result<Option<T>, CliError> {
-    let mut waits = schedule.iter();
-    loop {
-        if lock_path(git_dir).try_exists().unwrap_or(false) {
-            match waits.next() {
-                Some(&ms) => {
-                    std::thread::sleep(Duration::from_millis(ms));
-                    continue;
-                }
-                None => return Ok(None),
-            }
-        }
-        match operation() {
-            Ok(value) => return Ok(Some(value)),
-            Err(error) if is_lock_contention(git_dir, &error) => match waits.next() {
-                Some(&ms) => {
-                    std::thread::sleep(Duration::from_millis(ms));
-                    continue;
-                }
-                None => return Ok(None),
-            },
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-mod dirc;
-mod refresh;
+#[doc(hidden)]
+pub mod dirc;
+#[doc(hidden)]
+pub mod refresh;
 mod state;
-pub(crate) use state::replacement_refs_may_apply;
-use state::{
-    cached_index_tree, last_index_state_path, read_marked, state_path, write_last_index_state,
-    write_marked,
-};
-#[cfg(test)]
-pub(crate) use state::{read_marked_count, reset_read_marked_count};
-
-#[cfg(all(test, unix))]
-mod racy_tests;
-
-#[cfg(test)]
-mod tests;
+use state::last_index_state_path;
+#[doc(hidden)]
+pub use state::{cached_index_tree, read_marked, state_path, write_last_index_state, write_marked};
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use state::{read_marked_count, reset_read_marked_count};
+pub(crate) use state::{replacement_refs_may_apply, replacement_refs_may_apply_without_config};

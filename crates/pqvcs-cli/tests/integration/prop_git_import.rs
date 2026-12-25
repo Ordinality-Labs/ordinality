@@ -22,9 +22,9 @@ use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree,
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use proptest::prelude::*;
 
-use crate::common::git::{git_ok, git_stdin, init_default_in_process, GitProbe};
-use crate::common::{self, checked, load, OrdHarness, Rng};
 use crate::git_common::{cat_file_batch_all, init_git, RepoTemplate};
+use pqvcs_cli_test_support::git::{git_ok, git_stdin, init_default_in_process, GitProbe};
+use pqvcs_cli_test_support::{self as common, checked, load, OrdHarness, Rng};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const BASE_CONTENT: &[u8] = b"base\n";
@@ -1161,7 +1161,6 @@ fn run_case(seed: u64, template: &RepoTemplate, base: &str) -> Result<(), TestCa
                     no_verify: false,
                     verbose: false,
                     patch: false,
-                    json: false,
                     paths: Vec::new(),
                 },
             );

@@ -16,7 +16,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use crate::common::{
+use pqvcs_cli_test_support::{
     current_view, init_repo_with_snapshot as init_repo, inspect, load as get, ok_output as ok,
     op_types, set_case_insensitive, stdout, write_work as write, OrdHarness,
 };
@@ -428,11 +428,10 @@ fn save_tty_checks_nothing_to_save_and_errors_when_no_editor_configured() {
         amend: false,
         verbose: false,
         patch: false,
-        json: false,
         paths: Vec::new(),
     };
 
-    let config_home = crate::common::TestDir::new("save-tty-no-editor-cfg");
+    let config_home = pqvcs_cli_test_support::TestDir::new("save-tty-no-editor-cfg");
     let mut env = EnvGuard::new();
     env.set("ORD_CONFIG_HOME", config_home.path().as_os_str());
     env.set("PATH", "");
@@ -471,11 +470,11 @@ fn save_tty_launches_editor_releases_lock_and_picks_up_concurrent_edits() {
     init_repo(&ord);
     write(&ord, "a.txt", b"first");
 
-    let helper_dir = crate::common::TestDir::new("save-editor-script");
+    let helper_dir = pqvcs_cli_test_support::TestDir::new("save-editor-script");
     let template_dump = helper_dir.path().join("template.txt");
     let tmp_dir_record = helper_dir.path().join("tmpdir.txt");
     let script = helper_dir.path().join("fake-editor.sh");
-    let ord_bin = crate::common::binary();
+    let ord_bin = pqvcs_cli_test_support::binary();
     fs::write(
         &script,
         format!(
@@ -510,7 +509,6 @@ fn save_tty_launches_editor_releases_lock_and_picks_up_concurrent_edits() {
         amend: false,
         verbose: false,
         patch: false,
-        json: false,
         paths: Vec::new(),
     };
     save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
@@ -576,7 +574,7 @@ fn save_tty_abort_and_missing_editor_leave_oplog_unchanged_and_defer_hooks() {
     ok(ord.run_in_process(["save", "-m", "initial"]));
 
     // Configure a pre-save hook that records every invocation.
-    let helper_dir = crate::common::TestDir::new("save-abort-helpers");
+    let helper_dir = pqvcs_cli_test_support::TestDir::new("save-abort-helpers");
     let hook_marker = helper_dir.path().join("hook-ran.txt");
     let hook_cmd = format!("printf 'ran\\n' >> '{}'", hook_marker.display());
     ok(ord.run_in_process(["config", "set", "pre_save_hook", &hook_cmd]));
@@ -600,7 +598,6 @@ fn save_tty_abort_and_missing_editor_leave_oplog_unchanged_and_defer_hooks() {
         amend: false,
         verbose: false,
         patch: false,
-        json: false,
         paths: Vec::new(),
     };
 
@@ -716,7 +713,7 @@ fn save_tty_resolves_layered_editor_precedence_and_path_fallback() {
 
     let ord = OrdHarness::new("save-tty-precedence");
     init_repo(&ord);
-    let helper_dir = crate::common::TestDir::new("save-precedence-helpers");
+    let helper_dir = pqvcs_cli_test_support::TestDir::new("save-precedence-helpers");
     let config_home = ord.dir().join("config-home");
 
     let make_editor = |name: &str, label: &str| {
@@ -748,7 +745,6 @@ fn save_tty_resolves_layered_editor_precedence_and_path_fallback() {
         amend: false,
         verbose: false,
         patch: false,
-        json: false,
         paths: Vec::new(),
     };
 
@@ -816,7 +812,7 @@ fn save_tty_reuses_pre_editor_scan_and_falls_back_on_concurrent_edit_or_hook() {
     write(&ord, "tracked.txt", b"initial-content\n");
     ok(ord.run(["save", "-m", "initial"]));
 
-    let helper_dir = crate::common::TestDir::new("save-reuse-helpers");
+    let helper_dir = pqvcs_cli_test_support::TestDir::new("save-reuse-helpers");
     let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
     let key_store = KeyStore::file(ord.key_dir());
     let args = SaveArgs {
@@ -827,7 +823,6 @@ fn save_tty_reuses_pre_editor_scan_and_falls_back_on_concurrent_edit_or_hook() {
         amend: false,
         verbose: false,
         patch: false,
-        json: false,
         paths: Vec::new(),
     };
 

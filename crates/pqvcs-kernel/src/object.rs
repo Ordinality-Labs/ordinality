@@ -53,13 +53,15 @@ pub struct FileManifest {
 
 /// Fixed 19-byte canonical header length for [`DomainTag::CHUNK`]:
 /// `b"pqvcs/chunk/v1\0"` (15 bytes) followed by a 4-byte big-endian payload length.
-pub(crate) const CHUNK_HEADER_LEN: usize = 19;
+#[doc(hidden)]
+pub const CHUNK_HEADER_LEN: usize = 19;
 
 /// Builds the canonical 19-byte [`DomainTag::CHUNK`] header for a payload of
 /// `content_len` bytes, matching [`Encoder::bytes`].
 ///
 /// Returns [`KernelError::InvalidParams`] if `content_len` exceeds `u32::MAX`.
-pub(crate) fn chunk_header(content_len: usize) -> Result<[u8; CHUNK_HEADER_LEN], KernelError> {
+#[doc(hidden)]
+pub fn chunk_header(content_len: usize) -> Result<[u8; CHUNK_HEADER_LEN], KernelError> {
     let len = u32::try_from(content_len).map_err(|_| {
         KernelError::InvalidParams("byte string or list longer than u32::MAX can't be encoded")
     })?;
@@ -73,7 +75,8 @@ pub(crate) fn chunk_header(content_len: usize) -> Result<[u8; CHUNK_HEADER_LEN],
 /// Exact encoded size for a single-bytes record (`tag`, NUL, 4-byte length, `content`),
 /// or `0` if `content_len` exceeds `u32::MAX` (so `Encoder::bytes` reports
 /// [`KernelError::InvalidParams`] without an oversized allocation).
-fn content_encoded_capacity(tag: DomainTag, content_len: usize) -> usize {
+#[doc(hidden)]
+pub fn content_encoded_capacity(tag: DomainTag, content_len: usize) -> usize {
     if u32::try_from(content_len).is_ok() {
         tag.name()
             .len()
@@ -90,14 +93,16 @@ fn content_encoded_capacity(tag: DomainTag, content_len: usize) -> usize {
 const READ_TO_END_SLACK: usize = 32;
 
 /// Header length in bytes for a single-bytes canonical object (`tag`, NUL, 4-byte BE length).
-pub(crate) fn content_header_len(tag: DomainTag) -> usize {
+#[doc(hidden)]
+pub fn content_header_len(tag: DomainTag) -> usize {
     tag.name().len().saturating_add(5)
 }
 
 /// Allocates a single buffer pre-prefixed with `tag`, NUL, and a 4-byte length
 /// placeholder so callers can read payload bytes directly into the tail without
 /// an intermediate copy.
-pub(crate) fn pre_prefixed_content_buf(tag: DomainTag, payload_hint: usize) -> io::Result<Vec<u8>> {
+#[doc(hidden)]
+pub fn pre_prefixed_content_buf(tag: DomainTag, payload_hint: usize) -> io::Result<Vec<u8>> {
     let header_len = content_header_len(tag);
     let cap = header_len
         .saturating_add(payload_hint)
@@ -113,10 +118,8 @@ pub(crate) fn pre_prefixed_content_buf(tag: DomainTag, payload_hint: usize) -> i
 
 /// Writes the 4-byte big-endian payload length into a buffer created by
 /// [`pre_prefixed_content_buf`] and returns the payload length in bytes.
-pub(crate) fn finish_pre_prefixed_content(
-    buf: &mut [u8],
-    tag: DomainTag,
-) -> Result<u64, KernelError> {
+#[doc(hidden)]
+pub fn finish_pre_prefixed_content(buf: &mut [u8], tag: DomainTag) -> Result<u64, KernelError> {
     let header_len = content_header_len(tag);
     let len_offset = tag.name().len().saturating_add(1);
     let payload_len = buf
@@ -136,13 +139,15 @@ pub(crate) fn finish_pre_prefixed_content(
     Ok(u64::from(len_u32))
 }
 
-pub(crate) fn encode_content(tag: DomainTag, content: &[u8]) -> Result<Vec<u8>, KernelError> {
+#[doc(hidden)]
+pub fn encode_content(tag: DomainTag, content: &[u8]) -> Result<Vec<u8>, KernelError> {
     let mut e = Encoder::with_capacity(tag, content_encoded_capacity(tag, content.len()));
     e.bytes(content);
     e.finish()
 }
 
-pub(crate) fn decode_content_slice(bytes: &[u8], tag: DomainTag) -> Result<&[u8], DecodeError> {
+#[doc(hidden)]
+pub fn decode_content_slice(bytes: &[u8], tag: DomainTag) -> Result<&[u8], DecodeError> {
     let mut d = Decoder::new(bytes, tag)?;
     let content = d.bytes()?;
     d.finish()?;
@@ -153,7 +158,8 @@ fn decode_content(bytes: &[u8], tag: DomainTag) -> Result<Vec<u8>, DecodeError> 
     decode_content_slice(bytes, tag).map(<[u8]>::to_vec)
 }
 
-pub(crate) fn has_tag(encoded: &[u8], tag: DomainTag) -> bool {
+#[doc(hidden)]
+pub fn has_tag(encoded: &[u8], tag: DomainTag) -> bool {
     encoded
         .strip_prefix(tag.name().as_bytes())
         .is_some_and(|rest| rest.first() == Some(&0))
@@ -518,6 +524,3 @@ pub fn inspect_object(encoded: &[u8]) -> Result<InspectedObject, DecodeError> {
 pub fn check_object(encoded: &[u8]) -> Result<ObjectKind, DecodeError> {
     inspect_object(encoded).map(|obj| obj.kind())
 }
-
-#[cfg(test)]
-mod tests;

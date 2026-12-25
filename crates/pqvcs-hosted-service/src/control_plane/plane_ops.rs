@@ -658,11 +658,8 @@ impl<S: HostedStateStore> Plane<S> {
         ControlPlaneReadState::from_plane(self)
     }
 
-    pub(crate) fn journal_entry(
-        &self,
-        kind: u64,
-        request: &HostedRequest,
-    ) -> Option<(String, Vec<u8>)> {
+    #[doc(hidden)]
+    pub fn journal_entry(&self, kind: u64, request: &HostedRequest) -> Option<(String, Vec<u8>)> {
         let entry = self
             .request_index
             .get(&(kind, request.request_id.clone()))?;
@@ -686,7 +683,8 @@ impl<S: HostedStateStore> Plane<S> {
         sha384(&preimage)
     }
 
-    pub(crate) fn handle(
+    #[doc(hidden)]
+    pub fn handle(
         &mut self,
         actor: &str,
         request: HostedRequest,
@@ -694,7 +692,8 @@ impl<S: HostedStateStore> Plane<S> {
         self.handle_with_mode(actor, request, false)
     }
 
-    pub(crate) fn enroll_bootstrap(
+    #[doc(hidden)]
+    pub fn enroll_bootstrap(
         &mut self,
         actor: &str,
         request: HostedRequest,

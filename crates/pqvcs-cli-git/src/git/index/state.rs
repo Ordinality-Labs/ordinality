@@ -62,7 +62,8 @@ fn index_state_digest(index: &[u8], tree: &GitId) -> Vec<u8> {
 
 /// The cached target tree when `snapshot` is byte-for-byte the index the
 /// Bridge installed for `old_head_tree` after its last reset.
-pub(super) fn cached_index_tree(
+#[doc(hidden)]
+pub fn cached_index_tree(
     git: &Git,
     snapshot: &IndexSnapshot,
     old_head_tree: Option<&GitId>,
@@ -77,11 +78,8 @@ pub(super) fn cached_index_tree(
 
 /// Writes the last-index cache atomically. The digest is SHA-384 regardless
 /// of Git's object format; it identifies index bytes and their tree together.
-pub(super) fn write_last_index_state(
-    path: &Path,
-    index: &[u8],
-    tree: &GitId,
-) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn write_last_index_state(path: &Path, index: &[u8], tree: &GitId) -> Result<(), CliError> {
     let text = format!(
         "format = 1\nstate-sha384 = {}\ntree = {}\n",
         hex::encode(index_state_digest(index, tree)),
@@ -93,25 +91,104 @@ pub(super) fn write_last_index_state(
     atomic_write_with_retry(path, text.as_bytes(), WriteDurability::NONE)
 }
 
+#[doc(hidden)]
+pub fn state_path(repo: &Repo) -> PathBuf {
+    repo.dir().join("git").join(SKIP_WORKTREE_FILE)
+}
+
+#[cfg(debug_assertions)]
+std::thread_local! {
+    static READ_MARKED_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn reset_read_marked_count() {
+    READ_MARKED_CALLS.with(|count| count.set(0));
+}
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn read_marked_count() -> usize {
+    READ_MARKED_CALLS.with(std::cell::Cell::get)
+}
+
+/// Reads the remembered skip-worktree set; empty when the file is missing.
+/// NUL-separated paths have no invalid encoding, so any content parses.
+pub fn read_marked(path: &Path) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    #[cfg(debug_assertions)]
+    READ_MARKED_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(e) => return Err(CliError::io(path, e)),
+    };
+    Ok(bytes
+        .split(|&b| b == 0)
+        .filter(|p| !p.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect())
+}
+
+/// Writes the remembered skip-worktree set, NUL-separated and sorted,
+/// through a temporary file renamed into place.
+pub fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<(), CliError> {
+    let mut bytes = Vec::new();
+    for path in marked {
+        bytes.extend_from_slice(path);
+        bytes.push(0);
+    }
+    atomic_write_with_retry(path, &bytes, WriteDurability::FULL)
+}
+
 /// Whether Git replacement refs might affect a replacement-aware command in
 /// this repository. Errs on the side of `true` whenever it cannot tell.
 pub(crate) fn replacement_refs_may_apply(git: &Git, cfg: &GitConfig) -> bool {
     if !matches!(cfg.ref_storage, RefStorage::Files) {
         return true;
     }
+    loose_replacement_refs_may_apply(git)
+}
+
+/// Conservative check for whether Git replacement refs might apply when
+/// [`GitConfig`] is unavailable. Treats reftable repositories (or unreadable
+/// metadata) as potentially having replacement refs.
+pub(crate) fn replacement_refs_may_apply_without_config(git: &Git) -> bool {
+    let common = resolve_common_dir_for_replace(git);
+    let Some(common) = common else {
+        return true;
+    };
+    match common.join("reftable").try_exists() {
+        Ok(false) => {}
+        _ => return true,
+    }
+    loose_replacement_refs_may_apply_in(&common)
+}
+
+fn resolve_common_dir_for_replace(git: &Git) -> Option<PathBuf> {
     let git_dir = git.git_dir();
-    let common = match fs::read_to_string(git_dir.join("commondir")) {
+    match fs::read_to_string(git_dir.join("commondir")) {
         Ok(text) => {
             let dir = PathBuf::from(text.trim_end_matches(['\r', '\n']));
-            if dir.is_absolute() {
+            Some(if dir.is_absolute() {
                 dir
             } else {
                 git_dir.join(dir)
-            }
+            })
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => git_dir.to_path_buf(),
-        Err(_) => return true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(git_dir.to_path_buf()),
+        Err(_) => None,
+    }
+}
+
+fn loose_replacement_refs_may_apply(git: &Git) -> bool {
+    let Some(common) = resolve_common_dir_for_replace(git) else {
+        return true;
     };
+    loose_replacement_refs_may_apply_in(&common)
+}
+
+fn loose_replacement_refs_may_apply_in(common: &Path) -> bool {
     match fs::read_dir(common.join("refs").join("replace")) {
         Ok(mut entries) => {
             if entries.next().is_some() {
@@ -128,51 +205,4 @@ pub(crate) fn replacement_refs_may_apply(git: &Git, cfg: &GitConfig) -> bool {
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(_) => true,
     }
-}
-
-pub(super) fn state_path(repo: &Repo) -> PathBuf {
-    repo.dir().join("git").join(SKIP_WORKTREE_FILE)
-}
-
-#[cfg(test)]
-std::thread_local! {
-    static READ_MARKED_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(crate) fn reset_read_marked_count() {
-    READ_MARKED_CALLS.with(|count| count.set(0));
-}
-
-#[cfg(test)]
-pub(crate) fn read_marked_count() -> usize {
-    READ_MARKED_CALLS.with(std::cell::Cell::get)
-}
-
-/// Reads the remembered skip-worktree set; empty when the file is missing.
-/// NUL-separated paths have no invalid encoding, so any content parses.
-pub(super) fn read_marked(path: &Path) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    #[cfg(test)]
-    READ_MARKED_CALLS.with(|count| count.set(count.get().saturating_add(1)));
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(e) => return Err(CliError::io(path, e)),
-    };
-    Ok(bytes
-        .split(|&b| b == 0)
-        .filter(|p| !p.is_empty())
-        .map(<[u8]>::to_vec)
-        .collect())
-}
-
-/// Writes the remembered skip-worktree set, NUL-separated and sorted,
-/// through a temporary file renamed into place.
-pub(super) fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<(), CliError> {
-    let mut bytes = Vec::new();
-    for path in marked {
-        bytes.extend_from_slice(path);
-        bytes.push(0);
-    }
-    atomic_write_with_retry(path, &bytes, WriteDurability::FULL)
 }

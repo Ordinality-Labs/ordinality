@@ -107,7 +107,6 @@ fn prepare_skips_untouched_sibling_directories() {
         yes: false,
         force: false,
         dry_run: true,
-        json: false,
         stat: false,
         patch: false,
         exclude: Vec::new(),

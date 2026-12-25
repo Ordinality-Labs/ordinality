@@ -757,9 +757,5 @@ impl Verifier {
         }
     }
 }
-
 mod batch;
 pub use batch::BorrowedLocalOp;
-
-#[cfg(test)]
-mod batch_tests;

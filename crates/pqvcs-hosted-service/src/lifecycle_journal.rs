@@ -41,7 +41,8 @@ pub const LIFECYCLE_JOURNAL_HEAD_BYTES: usize = LIFECYCLE_JOURNAL_HEAD_TAG.len()
 /// Default number of lifecycle mutations between compacted journal checkpoints.
 pub const DEFAULT_LIFECYCLE_COMPACTION_INTERVAL: u64 = 256;
 
-fn next_lifecycle_journal_chain_hash(prev: &[u8; 48], entry_bytes: &[u8]) -> [u8; 48] {
+#[doc(hidden)]
+pub fn next_lifecycle_journal_chain_hash(prev: &[u8; 48], entry_bytes: &[u8]) -> [u8; 48] {
     let mut preimage =
         Vec::with_capacity(LIFECYCLE_JOURNAL_CHAIN_TAG.len() + 48 + 8 + entry_bytes.len());
     preimage.extend_from_slice(LIFECYCLE_JOURNAL_CHAIN_TAG);
@@ -51,7 +52,8 @@ fn next_lifecycle_journal_chain_hash(prev: &[u8; 48], entry_bytes: &[u8]) -> [u8
     sha384(&preimage)
 }
 
-fn encode_lifecycle_journal_head(
+#[doc(hidden)]
+pub fn encode_lifecycle_journal_head(
     checkpoint_seq: u64,
     entry_count: u64,
     chain_hash: [u8; 48],
@@ -86,18 +88,24 @@ fn parse_lifecycle_journal_head(bytes: &[u8]) -> Result<(u64, u64, [u8; 48]), Li
     Ok((checkpoint_seq, entry_count, chain_hash))
 }
 
-pub(super) struct CachedArchiveState {
+#[doc(hidden)]
+pub struct CachedArchiveState {
     pub(super) service: HostedArchiveService,
-    pub(super) revision: u64,
+    #[doc(hidden)]
+    pub revision: u64,
     pub(super) fence: FenceToken,
-    pub(super) checkpoint_seq: u64,
-    pub(super) entry_count: u64,
-    pub(super) chain_hash: [u8; 48],
+    #[doc(hidden)]
+    pub checkpoint_seq: u64,
+    #[doc(hidden)]
+    pub entry_count: u64,
+    #[doc(hidden)]
+    pub chain_hash: [u8; 48],
     pub(super) legacy_snapshot: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct CachedTimeHighWater {
+#[doc(hidden)]
+pub struct CachedTimeHighWater {
     high_water_ms: u64,
     revision: u64,
     fence: FenceToken,
@@ -530,8 +538,14 @@ where
         }
     }
 
-    fn hydrate_service(&mut self) -> Result<CachedArchiveState, LifecycleError> {
+    #[doc(hidden)]
+    pub fn hydrate_service(&mut self) -> Result<CachedArchiveState, LifecycleError> {
         hydrate_service_from_store(&mut self.store, &self.subject)
+    }
+
+    #[doc(hidden)]
+    pub fn store_ref(&self) -> &S {
+        &self.store
     }
 
     pub(super) fn ensure_cached_service(&mut self) -> Result<(), LifecycleError> {
@@ -945,6 +959,3 @@ where
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

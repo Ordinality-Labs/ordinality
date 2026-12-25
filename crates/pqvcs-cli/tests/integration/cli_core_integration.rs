@@ -35,6 +35,7 @@ mod cli_key;
 mod cli_lock_timeout;
 mod cli_log_export;
 mod cli_log_who;
+mod cli_pr;
 mod cli_preferences;
 mod cli_preferences_perf;
 mod cli_presentation;
@@ -64,8 +65,6 @@ mod cli_verify;
 mod cli_verify_batch;
 mod cli_verify_scope;
 mod cli_workspace;
-#[allow(dead_code)]
-mod common;
 mod common_tests;
 mod git_commands;
 #[allow(dead_code)]

@@ -1,4 +1,3 @@
-#[cfg(test)]
 use super::super::config::GitConfig;
 use super::super::convert::FilterReusePolicy;
 use super::{Assignment, Attributes, Value};
@@ -57,7 +56,8 @@ impl Attributes {
 
     /// Reports whether any delegated rule (`filter`, `ident`, or
     /// `working-tree-encoding`) can apply to `dir` or any descendant of `dir`.
-    pub(crate) fn has_delegated_rules_in_subtree(&self, dir: &[u8]) -> bool {
+    #[doc(hidden)]
+    pub fn has_delegated_rules_in_subtree(&self, dir: &[u8]) -> bool {
         self.has_root_delegated_rules()
             || self
                 .delegated_file_dirs
@@ -69,7 +69,8 @@ impl Attributes {
     /// `working-tree-encoding`) can apply to files directly inside `dir`
     /// (i.e. rules scoped to `dir`, an ancestor of `dir`, `.git/info/attributes`,
     /// global attributes, or root macros).
-    pub(crate) fn has_delegated_rules_for_dir(&self, dir: &[u8]) -> bool {
+    #[doc(hidden)]
+    pub fn has_delegated_rules_for_dir(&self, dir: &[u8]) -> bool {
         self.has_root_delegated_rules()
             || self
                 .delegated_file_dirs
@@ -80,12 +81,8 @@ impl Attributes {
     /// Reports whether any opaque delegated rule for export (a `filter`
     /// attribute that is not classified as deterministic under `cfg`) can apply
     /// to `dir` or any descendant of `dir`.
-    #[cfg(test)]
-    pub(crate) fn has_opaque_delegated_rules_in_subtree(
-        &self,
-        dir: &[u8],
-        cfg: &GitConfig,
-    ) -> bool {
+    #[doc(hidden)]
+    pub fn has_opaque_delegated_rules_in_subtree(&self, dir: &[u8], cfg: &GitConfig) -> bool {
         let is_opaque = |assignment: &Assignment| {
             assignment.name == b"filter"
                 && match &assignment.value {

@@ -15,14 +15,22 @@
 //!
 //! M2's Operation_Log, [`OpLogFile`], is a file of the same frames, shared
 //! code included, with a stricter tail rule (M2 Requirement 4).
-mod action_log;
-pub(crate) mod authorize;
-mod checkpoint;
-mod envelope;
-mod file;
-mod frames;
-mod memory;
-mod oplog;
+#[doc(hidden)]
+pub mod action_log;
+#[doc(hidden)]
+pub mod authorize;
+#[doc(hidden)]
+pub mod checkpoint;
+#[doc(hidden)]
+pub mod envelope;
+#[doc(hidden)]
+pub mod file;
+#[doc(hidden)]
+pub mod frames;
+#[doc(hidden)]
+pub mod memory;
+#[doc(hidden)]
+pub mod oplog;
 
 pub use action_log::{ActionLog, ConcurrentActionLog, KeyResolver, LogConfig, LogKind};
 pub use checkpoint::{
@@ -56,7 +64,8 @@ pub struct StoredEntry {
 impl StoredEntry {
     /// Exact encoded byte length of this entry, saturating on overflow (used as
     /// a buffer capacity hint).
-    pub(crate) fn encoded_len_hint(&self) -> usize {
+    #[doc(hidden)]
+    pub fn encoded_len_hint(&self) -> usize {
         let tag_len = Self::TAG.name().len().saturating_add(1);
         let fields = [
             self.envelope.len(),
@@ -71,7 +80,8 @@ impl StoredEntry {
 
     /// Appends the canonical encoding of this entry directly to `buf` without
     /// allocating an intermediate vector.
-    pub(crate) fn encode_into(&self, buf: &mut Vec<u8>) -> Result<(), KernelError> {
+    #[doc(hidden)]
+    pub fn encode_into(&self, buf: &mut Vec<u8>) -> Result<(), KernelError> {
         let fields = [
             self.envelope.as_slice(),
             self.payload.as_slice(),
@@ -161,6 +171,7 @@ pub trait LogStorage {
 }
 
 /// The error for an entry index outside the log.
-fn index_out_of_range() -> KernelError {
+#[doc(hidden)]
+pub fn index_out_of_range() -> KernelError {
     KernelError::InvalidParams("log index out of range")
 }

@@ -42,10 +42,12 @@ use crate::regular_file;
 pub const MAX_OP_RECORD: usize = 64 * 1024;
 
 /// The longest tail the strict rule accepts: one maximum frame.
-const MAX_TAIL: u64 = (MAX_OP_RECORD as u64) + FRAME_OVERHEAD;
+#[doc(hidden)]
+pub const MAX_TAIL: u64 = (MAX_OP_RECORD as u64) + FRAME_OVERHEAD;
 
 /// Canonical prefix of every `StoredRecord` frame body (`DomainTag::STORED_RECORD` + NUL).
-const STORED_RECORD_PREFIX: &[u8] = b"pqvcs/storedrecord/v1\0";
+#[doc(hidden)]
+pub const STORED_RECORD_PREFIX: &[u8] = b"pqvcs/storedrecord/v1\0";
 
 /// Strict tail rule for the Operation_Log: at most one maximum frame and no
 /// hidden `StoredRecord` frame with a valid CRC32C.
@@ -60,11 +62,13 @@ pub struct OpLogFile {
     path: PathBuf,
     /// Open file handle (`Some` for both writable and read-only opens; taken
     /// only temporarily during `append_batch`).
-    file: Option<File>,
+    #[doc(hidden)]
+    pub file: Option<File>,
     writable: bool,
     frames: Vec<Frame>,
     /// Where the next frame goes: the end of the last acknowledged frame.
-    end: u64,
+    #[doc(hidden)]
+    pub end: u64,
     append_state: AppendState,
 }
 
@@ -439,7 +443,8 @@ impl OpLogFile {
         res
     }
 
-    fn append_batch_with_io(
+    #[doc(hidden)]
+    pub fn append_batch_with_io(
         &mut self,
         io: &mut impl frames::AppendIo,
         records: &[StoredRecord],
@@ -542,7 +547,6 @@ impl OpLogFile {
         Ok(records)
     }
 }
-
 struct CustomSyncFile<'a, F> {
     file: &'a mut File,
     sync_fn: F,
@@ -569,182 +573,5 @@ impl<F: FnMut(&File) -> io::Result<()>> frames::AppendIo for CustomSyncFile<'_, 
     fn truncate(&mut self, len: u64) -> io::Result<()> {
         self.rolling_back = true;
         frames::AppendIo::truncate(self.file, len)
-    }
-}
-
-#[cfg(test)]
-mod backend_tests {
-    use std::fs;
-    use std::path::PathBuf;
-
-    use super::*;
-    use crate::crypto::{KeyId, Profile, SigAlgorithm, Signature, MLDSA87_SIGNATURE_LEN};
-    use crate::hash::{HashAlgorithm, ObjectId};
-    use crate::record::{op_type, Payload, SignedHeader};
-    use crate::store::test_dir::TestDir;
-
-    /// A Stored_Record of a strict-profile operation with fixed signature
-    /// bytes; nothing here checks signatures.
-    fn record(i: u8) -> StoredRecord {
-        let payload = Payload {
-            header: SignedHeader {
-                profile: Profile::Strict,
-                alg: SigAlgorithm::MlDsa87,
-                component_key_ids: vec![KeyId([i; 48])],
-            },
-            record: LocalOperationRecord {
-                operation_type: op_type::SNAPSHOT,
-                repository: vec![7; 16],
-                signer: KeyId([i; 48]),
-                delegation: None,
-                agent_run: None,
-                previous: vec![i; 48],
-                inputs: vec![ObjectId::of_encoded(HashAlgorithm::Sha384, &[i])],
-                outputs: vec![ObjectId::of_encoded(HashAlgorithm::Sha384, &[i, 1])],
-                client_time: u64::from(i),
-            },
-        };
-        StoredRecord {
-            payload: payload.encode().unwrap(),
-            signature: Signature::new(SigAlgorithm::MlDsa87, vec![i; MLDSA87_SIGNATURE_LEN]),
-        }
-    }
-
-    fn log_path(dir: &TestDir) -> PathBuf {
-        dir.path().join("oplog")
-    }
-
-    #[test]
-    fn append_batch_torn_tail_recovery_handles_partial_multi_frame_writes() {
-        let dir = TestDir::new("oplog-batch-torn");
-        let path = log_path(&dir);
-        let (mut log, _) = OpLogFile::open(&path).unwrap();
-        let r0 = record(0);
-        let r1 = record(1);
-        let r2 = record(2);
-        log.append(&r0).unwrap();
-        let start_r1 = log.end as usize;
-        log.append_batch(&[r1.clone(), r2.clone()]).unwrap();
-        let full = fs::read(&path).unwrap();
-        let r1_frame_len = 4 + r1.encode().unwrap().len() + 4;
-        let start_r2 = start_r1 + r1_frame_len;
-        drop(log);
-
-        // 1. Partial write truncated inside frame 1 (r1): recovers r0 only.
-        let cut_in_r1 = start_r1 + 25;
-        fs::write(&path, &full[..cut_in_r1]).unwrap();
-        let (recovered, report) = OpLogFile::open(&path).unwrap();
-        assert_eq!(recovered.read_all().unwrap(), std::slice::from_ref(&r0));
-        assert_eq!(report.discarded_tail_bytes, 25);
-        assert_eq!(report.discarded_tail_offset, start_r1 as u64);
-        let sidecar = report.sidecar.unwrap();
-        assert_eq!(fs::read(&sidecar).unwrap(), &full[start_r1..cut_in_r1]);
-        fs::remove_file(sidecar).unwrap();
-        drop(recovered);
-
-        // 2. Complete frame 1 (r1) + partial frame 2 (r2): keeps [r0, r1], discards torn r2.
-        let cut_in_r2 = start_r2 + 37;
-        fs::write(&path, &full[..cut_in_r2]).unwrap();
-        let (recovered, report) = OpLogFile::open(&path).unwrap();
-        assert_eq!(recovered.read_all().unwrap(), &[r0, r1]);
-        assert_eq!(report.discarded_tail_bytes, 37);
-        assert_eq!(report.discarded_tail_offset, start_r2 as u64);
-        let sidecar = report.sidecar.unwrap();
-        assert_eq!(fs::read(&sidecar).unwrap(), &full[start_r2..cut_in_r2]);
-        fs::remove_file(sidecar).unwrap();
-    }
-
-    #[test]
-    fn append_batch_rolls_back_on_write_and_sync_failure() {
-        use std::io::{self, Seek, SeekFrom, Write};
-
-        struct FaultIo {
-            file: File,
-            fail_write_after: Option<usize>,
-            fail_sync_once: bool,
-            fail_truncate: bool,
-        }
-
-        impl frames::AppendIo for FaultIo {
-            fn seek_to(&mut self, offset: u64) -> io::Result<()> {
-                self.file.seek(SeekFrom::Start(offset)).map(|_| ())
-            }
-
-            fn write_frame(&mut self, frame: &[u8]) -> io::Result<()> {
-                if let Some(keep) = self.fail_write_after.take() {
-                    self.file.write_all(&frame[..keep])?;
-                    return Err(io::Error::other("injected write failure"));
-                }
-                self.file.write_all(frame)
-            }
-
-            fn sync_data(&mut self) -> io::Result<()> {
-                if self.fail_sync_once {
-                    self.fail_sync_once = false;
-                    return Err(io::Error::other("injected sync failure"));
-                }
-                self.file.sync_data()
-            }
-
-            fn truncate(&mut self, len: u64) -> io::Result<()> {
-                if self.fail_truncate {
-                    return Err(io::Error::other("injected truncate failure"));
-                }
-                self.file.set_len(len)
-            }
-        }
-
-        let dir = TestDir::new("oplog-batch-fault");
-        let path = log_path(&dir);
-        let (mut log, _) = OpLogFile::open(&path).unwrap();
-        log.append(&record(0)).unwrap();
-        let baseline_end = log.end;
-        let baseline_bytes = fs::read(&path).unwrap();
-
-        // 1. Write failure after partial bytes rolls back to baseline_end.
-        let file = log.file.take().unwrap();
-        let mut fault = FaultIo {
-            file,
-            fail_write_after: Some(64),
-            fail_sync_once: false,
-            fail_truncate: false,
-        };
-        let err = log
-            .append_batch_with_io(&mut fault, &[record(1), record(2)])
-            .unwrap_err();
-        assert!(matches!(err, KernelError::Io(_)));
-        assert_eq!(log.end, baseline_end);
-        assert_eq!(log.read_all().unwrap(), &[record(0)]);
-        assert_eq!(fs::read(&path).unwrap(), baseline_bytes);
-
-        // 2. Sync failure after full write rolls back to baseline_end.
-        fault.fail_sync_once = true;
-        let err = log
-            .append_batch_with_io(&mut fault, &[record(1), record(2)])
-            .unwrap_err();
-        assert!(matches!(err, KernelError::Io(_)));
-        assert_eq!(log.end, baseline_end);
-        assert_eq!(log.read_all().unwrap(), &[record(0)]);
-        assert_eq!(fs::read(&path).unwrap(), baseline_bytes);
-
-        // 3. Subsequent clean batch succeeds after durable rollback.
-        log.append_batch_with_io(&mut fault, &[record(1), record(2)])
-            .unwrap();
-        assert_eq!(log.read_all().unwrap(), &[record(0), record(1), record(2)]);
-
-        // 4. Rollback failure poisons append_state.
-        let pre_poison_records = log.read_all().unwrap();
-        fault.fail_sync_once = true;
-        fault.fail_truncate = true;
-        let err = log
-            .append_batch_with_io(&mut fault, &[record(3), record(4)])
-            .unwrap_err();
-        assert!(matches!(err, KernelError::AppendRollbackUncertain { .. }));
-        assert_eq!(log.read_all().unwrap(), pre_poison_records);
-        let err = log
-            .append_batch_with_io(&mut fault, &[record(5)])
-            .unwrap_err();
-        assert!(matches!(err, KernelError::AppendStateUncertain));
-        log.file = Some(fault.file);
     }
 }

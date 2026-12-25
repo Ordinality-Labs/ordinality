@@ -70,8 +70,9 @@ impl Drop for TestDir {
 }
 
 /// Writes a fake Git script and returns its path.
-#[cfg(test)]
-pub(crate) fn fake_git(dir: &Path, name: &str, _unix: &str, _windows: &str) -> PathBuf {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn fake_git(dir: &Path, name: &str, _unix: &str, _windows: &str) -> PathBuf {
     #[cfg(windows)]
     let path = dir.join(format!("{name}.bat"));
     #[cfg(not(windows))]
@@ -113,7 +114,8 @@ pub fn real_git(dir: &Path, args: &[&str]) -> Output {
 }
 
 /// Single-quotes a path for a Unix shell script.
-#[cfg(all(test, not(windows)))]
-pub(crate) fn shell_quote(path: &Path) -> String {
+#[cfg(all(debug_assertions, not(windows)))]
+#[doc(hidden)]
+pub fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }

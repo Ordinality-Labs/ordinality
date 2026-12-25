@@ -3,8 +3,8 @@ mod plane_ops;
 mod service;
 mod snapshot;
 
-#[cfg(test)]
-pub(crate) use plane::Plane;
+#[doc(hidden)]
+pub use plane::Plane;
 pub use service::ControlPlaneService;
 pub(crate) use service::{
     decode_wire_key, encode_ingest, encode_item, proof_matches_active_release, read_opt,
@@ -21,9 +21,7 @@ use pqvcs_hosted_store::transaction::{
 };
 use pqvcs_hosted_store::HostedAuditReplay;
 use pqvcs_server_error::StorageFailure;
-#[cfg(test)]
-use pqvcs_server_foundation::rec_codec::put_n;
-use pqvcs_server_foundation::rec_codec::{put_b, put_u64, Reader};
+use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
 use pqvcs_server_hosted::hosted_scope::HostOutcome;
 use pqvcs_server_proofs::change_proof::{sha384, ProofSignatureVerifier};
 use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
@@ -32,11 +30,13 @@ pub(crate) const SUBJECT: &[u8] = b"hosted-control-plane";
 pub(crate) const TAG: &[u8] = b"pqvcs/hosted-control-plane/v1\0";
 pub(crate) const JOURNAL_HEAD_TAG: &[u8] = b"pqvcs/hosted-control-plane/v2\0";
 pub(crate) const JOURNAL_CHAIN_TAG: &[u8] = b"pqvcs/hosted-control-plane-journal-chain/v1\0";
-pub(crate) const JOURNAL_HEAD_BYTES: usize = JOURNAL_HEAD_TAG.len() + 8 + 48;
+#[doc(hidden)]
+pub const JOURNAL_HEAD_BYTES: usize = JOURNAL_HEAD_TAG.len() + 8 + 48;
 pub(crate) const MAX_EVENTS: usize = 65_536;
 pub(crate) const EV_ENROLL: u64 = 1;
 pub(crate) const EV_POLICY: u64 = 2;
-pub(crate) const EV_REVIEW: u64 = 3;
+#[doc(hidden)]
+pub const EV_REVIEW: u64 = 3;
 
 /// Returns the shared kernel-backed proof signature verifier supporting strict,
 /// interim, and RFC composite algorithms with cached parsed keys and batch
@@ -186,8 +186,8 @@ pub(crate) fn parse_event(bytes: &[u8]) -> Result<EventFields, TransportError> {
         evaluation_time_ms,
     ))
 }
-#[cfg(test)]
-pub(crate) fn snap(events: &[Vec<u8>]) -> Vec<u8> {
+#[doc(hidden)]
+pub fn snap(events: &[Vec<u8>]) -> Vec<u8> {
     let mut out = TAG.to_vec();
     let _ = put_n(&mut out, events.len());
     for event in events {

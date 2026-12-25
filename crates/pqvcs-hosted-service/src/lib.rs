@@ -42,12 +42,12 @@ pub mod recovery;
 mod control_plane;
 mod control_plane_audit;
 mod lifecycle;
-mod lifecycle_journal;
-
-#[cfg(test)]
-mod journal_regression_tests;
+#[doc(hidden)]
+pub mod lifecycle_journal;
 
 pub use control_plane::{kernel_proof_verifier, ControlPlaneService, ServerClock};
+#[doc(hidden)]
+pub use control_plane::{snap, Plane, EV_REVIEW, JOURNAL_HEAD_BYTES};
 pub use control_plane_audit::{hosted_scope_digest, ControlPlaneOperationsAudit};
 pub(crate) use lifecycle::decode_export_artifact;
 pub use lifecycle::{

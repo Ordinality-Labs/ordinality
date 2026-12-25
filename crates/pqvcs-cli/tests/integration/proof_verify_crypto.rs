@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 
 use pqvcs_wire_proofs::change_proof::{self, PccValue, RecordKind, W_NOT_BEFORE};
 
-use crate::common::{binary, OrdHarness, TestDir};
+use pqvcs_cli_test_support::{binary, OrdHarness, TestDir};
 
 const AUTH_SIGNATURE_BYTES_FIELD: u64 = 12;
 const WARRANT_DEVICE_SIGNATURE_BYTES_FIELD: u64 = 24;
@@ -113,9 +113,10 @@ fn proof_verify_refuses_all_zero_action_signature_with_recomputed_digests() {
     assert_eq!(valid_out.status.code(), Some(0));
     let valid_text = String::from_utf8(valid_out.stdout).unwrap();
     assert!(
-        valid_text.contains("\"schema\":\"pqvcs/proof-verify-result/v1\""),
+        valid_text.contains("\"schema\":\"ordinality.cli.v1\""),
         "{valid_text}"
     );
+    assert!(valid_text.contains("\"ok\":true"), "{valid_text}");
     assert!(valid_text.contains("\"accepted\":true"), "{valid_text}");
 
     for extra_args in [
@@ -133,11 +134,11 @@ fn proof_verify_refuses_all_zero_action_signature_with_recomputed_digests() {
             String::from_utf8_lossy(&forged_out.stdout),
             String::from_utf8_lossy(&forged_out.stderr)
         );
-        let text = String::from_utf8(forged_out.stdout).unwrap();
-        assert!(
-            text.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
-            "{text}"
-        );
+        assert!(forged_out.stdout.is_empty(), "{forged_out:?}");
+        let text = String::from_utf8(forged_out.stderr).unwrap();
+        assert!(text.contains("\"schema\":\"ordinality.cli.v1\""), "{text}");
+        assert!(text.contains("\"ok\":false"), "{text}");
+        assert!(text.contains("\"kind\":\"proof_refused\""), "{text}");
         assert!(text.contains("\"accepted\":false"), "{text}");
         assert!(
             text.contains("\"code\":\"ERR_PCC_ACTION_SIGNATURE_INVALID\""),
@@ -172,11 +173,11 @@ fn proof_verify_refuses_bit_flipped_action_signature_with_recomputed_digests() {
         ],
     );
     assert_eq!(out.status.code(), Some(1));
-    let text = String::from_utf8(out.stdout).unwrap();
-    assert!(
-        text.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
-        "{text}"
-    );
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(text.contains("\"schema\":\"ordinality.cli.v1\""), "{text}");
+    assert!(text.contains("\"ok\":false"), "{text}");
+    assert!(text.contains("\"kind\":\"proof_refused\""), "{text}");
     assert!(text.contains("\"accepted\":false"), "{text}");
     assert!(
         text.contains("\"code\":\"ERR_PCC_ACTION_SIGNATURE_INVALID\""),
@@ -201,11 +202,11 @@ fn proof_verify_refuses_untrusted_signer_key() {
         ],
     );
     assert_eq!(out.status.code(), Some(1));
-    let text = String::from_utf8(out.stdout).unwrap();
-    assert!(
-        text.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
-        "{text}"
-    );
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(text.contains("\"schema\":\"ordinality.cli.v1\""), "{text}");
+    assert!(text.contains("\"ok\":false"), "{text}");
+    assert!(text.contains("\"kind\":\"proof_refused\""), "{text}");
     assert!(text.contains("\"accepted\":false"), "{text}");
     assert!(
         text.contains("\"code\":\"ERR_PCC_ACTION_SIGNATURE_INVALID\""),
@@ -226,11 +227,11 @@ fn proof_verify_fails_closed_without_trust_anchors() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let text = String::from_utf8(out.stdout).unwrap();
-    assert!(
-        text.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
-        "{text}"
-    );
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(text.contains("\"schema\":\"ordinality.cli.v1\""), "{text}");
+    assert!(text.contains("\"ok\":false"), "{text}");
+    assert!(text.contains("\"kind\":\"proof_refused\""), "{text}");
     assert!(text.contains("\"accepted\":false"), "{text}");
     assert!(
         text.contains("\"code\":\"ERR_PCC_ACTION_SIGNATURE_INVALID\""),
@@ -375,11 +376,11 @@ fn proof_verify_refuses_tampered_warrant_device_signature() {
         String::from_utf8_lossy(&refused.stdout),
         String::from_utf8_lossy(&refused.stderr)
     );
-    let text = String::from_utf8(refused.stdout).unwrap();
-    assert!(
-        text.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
-        "{text}"
-    );
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    let text = String::from_utf8(refused.stderr).unwrap();
+    assert!(text.contains("\"schema\":\"ordinality.cli.v1\""), "{text}");
+    assert!(text.contains("\"ok\":false"), "{text}");
+    assert!(text.contains("\"kind\":\"proof_refused\""), "{text}");
     assert!(text.contains("\"accepted\":false"), "{text}");
     assert!(
         text.contains("\"code\":\"ERR_ACW_SIGNATURE_INVALID\""),
@@ -407,11 +408,18 @@ fn proof_verify_rejects_symlink_and_fifo_bundle_without_blocking() {
     );
     assert_eq!(
         link_out.status.code(),
-        Some(74),
-        "symlink proof bundle must fail with EX_IOERR (74): stdout={} stderr={}",
+        Some(1),
+        "symlink proof bundle must fail with exit 1 in JSON mode: stdout={} stderr={}",
         String::from_utf8_lossy(&link_out.stdout),
         String::from_utf8_lossy(&link_out.stderr)
     );
+    assert!(link_out.stdout.is_empty(), "{link_out:?}");
+    let link_err = String::from_utf8(link_out.stderr).unwrap();
+    assert!(
+        link_err.contains("\"schema\":\"ordinality.cli.v1\""),
+        "{link_err}"
+    );
+    assert!(link_err.contains("\"kind\":\"io\""), "{link_err}");
 
     let fifo_path = ord.dir().join("bundle-fifo.ocp");
     let mkfifo = Command::new("mkfifo")
@@ -430,11 +438,18 @@ fn proof_verify_rejects_symlink_and_fifo_bundle_without_blocking() {
     );
     assert_eq!(
         fifo_out.status.code(),
-        Some(74),
-        "FIFO proof bundle must fail immediately with EX_IOERR (74): stdout={} stderr={}",
+        Some(1),
+        "FIFO proof bundle must fail immediately with exit 1 in JSON mode: stdout={} stderr={}",
         String::from_utf8_lossy(&fifo_out.stdout),
         String::from_utf8_lossy(&fifo_out.stderr)
     );
+    assert!(fifo_out.stdout.is_empty(), "{fifo_out:?}");
+    let fifo_err = String::from_utf8(fifo_out.stderr).unwrap();
+    assert!(
+        fifo_err.contains("\"schema\":\"ordinality.cli.v1\""),
+        "{fifo_err}"
+    );
+    assert!(fifo_err.contains("\"kind\":\"io\""), "{fifo_err}");
 }
 
 #[cfg(unix)]
@@ -612,7 +627,7 @@ fn verify_proof_action_script_enforces_trust_anchors_and_rejects_forgeries() {
 
 #[test]
 fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory() {
-    let ord = crate::common::OrdHarness::shared("proof-producer");
+    let ord = OrdHarness::shared("proof-producer");
     assert!(ord.run(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("copied.txt"), b"copied bundle\n").unwrap();
     let create = ord.run(["proof", "create", "--json"]);
@@ -645,9 +660,10 @@ fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory()
         String::from_utf8_lossy(&recorded.stderr)
     );
     let recorded_result = String::from_utf8(recorded.stdout).unwrap();
+    assert!(recorded_result.contains("\"schema\":\"ordinality.cli.v1\""));
+    assert!(recorded_result.contains("\"ok\":true"));
     assert!(recorded_result.contains("\"accepted\":true"));
     assert!(recorded_result.contains("\"code\":\"OK\""));
-    assert!(recorded_result.contains("pqvcs/proof-verify-result/v1"));
 
     let verifier_dir = ord.dir().join("verifier-only");
     fs::create_dir(&verifier_dir).unwrap();

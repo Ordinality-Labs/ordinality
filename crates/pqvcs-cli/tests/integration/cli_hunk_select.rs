@@ -11,7 +11,7 @@ use pqvcs_cli::commands::squash::{squash_with_terminal_and_input_for_test, Squas
 use pqvcs_cli::commands::RunContext;
 use pqvcs_keystore::KeyStore;
 
-use crate::common::{
+use pqvcs_cli_test_support::{
     init_repo_with_snapshot as init_repo, ok_output as ok, stderr, stdout, write_work as write,
     OrdHarness,
 };
@@ -45,7 +45,6 @@ fn save_patch_selects_individual_hunks_and_undo_restores() {
         amend: false,
         verbose: false,
         patch: true,
-        json: false,
         paths: Vec::new(),
     };
 
@@ -114,7 +113,6 @@ fn save_patch_splits_compound_hunk_and_supports_whole_file_and_path_filter() {
         amend: false,
         verbose: false,
         patch: true,
-        json: false,
         paths: vec![PathBuf::from("compound.txt")],
     };
     let mut input = Cursor::new(b"?\ns\ny\nn\n".to_vec());
@@ -134,7 +132,6 @@ fn save_patch_splits_compound_hunk_and_supports_whole_file_and_path_filter() {
         amend: false,
         verbose: false,
         patch: true,
-        json: false,
         paths: Vec::new(),
     };
     // Sorted order of changed paths: added.txt, compound.txt, remove_me.txt.

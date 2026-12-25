@@ -1,4 +1,4 @@
-use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::rec_codec::HashAlg;
 use pqvcs_server_identity::checkpoint_v2::{CheckpointKind, CheckpointV2};
 use pqvcs_server_ops::locator::Locator;
 use pqvcs_server_proofs::cold_trust::VerifiedColdTrust;
@@ -12,12 +12,12 @@ use pqvcs_server_proofs::proof_composition::ProofComposition;
 use pqvcs_server_proofs::publication_roles::VerifiedPublicationRoles;
 use pqvcs_server_proofs::suffix_preimages::{VerifiedHistory, WarmStart};
 use pqvcs_wire::capsule::SubjectKind;
-use std::collections::BTreeSet;
 
 // Feature: m4-server-core, AT-C18: proof checkpoints distinguish cold-complete
 // state from one authenticated warm local snapshot; substituted cache state is
 // never a trust root and budget overflow is incomplete evidence.
 use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_foundation::rec_codec::TypedId;
 use pqvcs_server_foundation::wire::{SignedHeader, ALG_COMPOSITE_RFC};
 use pqvcs_server_identity::authority_event::{
     AuthorityEvent, Body, EventType, Genesis, RootPackage,
@@ -42,7 +42,7 @@ use pqvcs_server_proofs::proof_preimage::{DependencyCensus, ProofPreimageDiction
 use pqvcs_server_proofs::publication_roles::VerifiedPublicationLeaf;
 use pqvcs_server_proofs::suffix_preimages::PolicySnapshot;
 use pqvcs_wire::signer_roster::{Operator, Roster};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const DOMAIN: [u8; 16] = [1; 16];
 const REPO: [u8; 16] = [2; 16];
@@ -613,4 +613,4 @@ fn expect_scope(error: ProofCheckpointError, field: &'static str) {
     );
 }
 
-mod part1;
+mod part_1;

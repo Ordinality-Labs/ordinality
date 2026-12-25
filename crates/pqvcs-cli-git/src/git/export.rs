@@ -51,7 +51,9 @@ pub fn export(
 }
 
 mod batch;
-pub(crate) use batch::{export_with_config, flush_export_batch_and_writer};
+#[doc(hidden)]
+pub use batch::export_with_config;
+pub(crate) use batch::flush_export_batch_and_writer;
 
 /// Stages all Git loose objects and Ordinality `GitCommitRecord` objects for
 /// `view` into the caller's `FsStoreBatch` and a returned `LooseWriter`,
@@ -149,17 +151,20 @@ fn store_in(store: &dyn ObjectStore, object: &impl Canonical) -> Result<ObjectId
     Ok(store.put(&object.encode()?)?)
 }
 
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
+#[doc(hidden)]
+pub fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
     load_from(repo.store(), id)
 }
 
-#[cfg(test)]
-fn store(repo: &Repo, object: &impl Canonical) -> Result<ObjectId, CliError> {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn store(repo: &Repo, object: &impl Canonical) -> Result<ObjectId, CliError> {
     store_in(repo.store(), object)
 }
 
 #[derive(Debug)]
-enum BuildError {
+#[doc(hidden)]
+pub enum BuildError {
     Cli(CliError),
     Missing(String),
 }
@@ -184,23 +189,38 @@ enum Visit {
     Finish(ObjectId, Change),
 }
 
-struct Exporter<'a, S: SignerProvider + ?Sized> {
-    objects: Objects<'a>,
-    attrs_loader: AttributesLoader,
-    scratch: AttributeScratch,
-    filter_state: FilterState,
-    driver_fingerprints: BTreeMap<Vec<u8>, String>,
-    idx: &'a OpIndex,
-    signer: &'a S,
-    mapping: &'a Mapping,
-    resolved: Resolved,
-    written: HashMap<GitId, usize>,
-    commits: Vec<ExportedCommit>,
-    warnings: Vec<String>,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct Exporter<'a, S: SignerProvider + ?Sized> {
+    #[doc(hidden)]
+    pub objects: Objects<'a>,
+    #[doc(hidden)]
+    pub attrs_loader: AttributesLoader,
+    #[doc(hidden)]
+    pub scratch: AttributeScratch,
+    #[doc(hidden)]
+    pub filter_state: FilterState,
+    #[doc(hidden)]
+    pub driver_fingerprints: BTreeMap<Vec<u8>, String>,
+    #[doc(hidden)]
+    pub idx: &'a OpIndex,
+    #[doc(hidden)]
+    pub signer: &'a S,
+    #[doc(hidden)]
+    pub mapping: &'a Mapping,
+    #[doc(hidden)]
+    pub resolved: Resolved,
+    #[doc(hidden)]
+    pub written: HashMap<GitId, usize>,
+    #[doc(hidden)]
+    pub commits: Vec<ExportedCommit>,
+    #[doc(hidden)]
+    pub warnings: Vec<String>,
 }
 
 impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
-    fn resolve(&mut self, root: &ObjectId, wc: &ObjectId) -> Result<(), CliError> {
+    #[doc(hidden)]
+    pub fn resolve(&mut self, root: &ObjectId, wc: &ObjectId) -> Result<(), CliError> {
         let mut work = vec![Visit::Enter(root.clone())];
         let mut active = HashSet::new();
         while let Some(visit) = work.pop() {
@@ -445,32 +465,43 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
     }
 }
 
-mod format;
+#[doc(hidden)]
+pub mod format;
 use self::format::{git_hex, identity, replace_tree_and_parents};
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 std::thread_local! {
     static EXPORT_GIT_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_export_git_tree_read() {
     EXPORT_GIT_TREE_READS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-fn take_export_git_tree_reads() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_export_git_tree_reads() -> usize {
     EXPORT_GIT_TREE_READS.with(|count| count.replace(0))
 }
 
-struct Objects<'a> {
-    repo: &'a Repo,
-    store: &'a dyn ObjectStore,
-    git: &'a Git,
-    cfg: &'a GitConfig,
-    writer: LooseWriter,
-    reader: Option<CatFile>,
-    checker: Option<CatFileCheck>,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct Objects<'a> {
+    #[doc(hidden)]
+    pub repo: &'a Repo,
+    #[doc(hidden)]
+    pub store: &'a dyn ObjectStore,
+    #[doc(hidden)]
+    pub git: &'a Git,
+    #[doc(hidden)]
+    pub cfg: &'a GitConfig,
+    #[doc(hidden)]
+    pub writer: LooseWriter,
+    #[doc(hidden)]
+    pub reader: Option<CatFile>,
+    #[doc(hidden)]
+    pub checker: Option<CatFileCheck>,
 }
 
 impl Objects<'_> {
@@ -511,7 +542,7 @@ impl Objects<'_> {
                 "object ID does not match Git's object format",
             ));
         }
-        #[cfg(test)]
+        #[cfg(debug_assertions)]
         if expected == GitObjectType::Tree {
             record_export_git_tree_read();
         }
@@ -535,7 +566,7 @@ impl Objects<'_> {
         }
         let reader = match &mut self.reader {
             Some(reader) => reader,
-            slot => slot.insert(CatFile::start(self.git)?),
+            slot => slot.insert(CatFile::start_with_config(self.git, self.cfg)?),
         };
         match reader.read(id)? {
             Some((kind, body)) if kind == expected => Ok(Some(body)),
@@ -604,7 +635,9 @@ impl Objects<'_> {
     }
 }
 
-struct ParentDir {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct ParentDir {
     ord: Option<ObjectId>,
     git: GitId,
 }
@@ -633,8 +666,11 @@ enum LeafOutcome {
     PendingClean(usize),
 }
 
-struct TreeBuilder<'a, 'repo> {
-    objects: &'a mut Objects<'repo>,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct TreeBuilder<'a, 'repo> {
+    #[doc(hidden)]
+    pub objects: &'a mut Objects<'repo>,
     attrs_loader: &'a mut AttributesLoader,
     attrs: &'a Attributes,
     parent_attrs: Option<&'a Attributes>,
@@ -649,8 +685,9 @@ struct TreeBuilder<'a, 'repo> {
 }
 
 impl<'a, 'repo> TreeBuilder<'a, 'repo> {
+    #[doc(hidden)]
     #[allow(clippy::too_many_arguments)]
-    fn new(
+    pub fn new(
         objects: &'a mut Objects<'repo>,
         attrs_loader: &'a mut AttributesLoader,
         attrs: &'a Attributes,
@@ -775,7 +812,8 @@ impl TreeBuilder<'_, '_> {
         }))
     }
 
-    fn directory(
+    #[doc(hidden)]
+    pub fn directory(
         &mut self,
         path: &[u8],
         ord: Option<&ObjectId>,
@@ -1176,7 +1214,8 @@ fn mode(kind: EntryKind) -> u64 {
     }
 }
 
-const MAIN_REF: &[u8] = b"refs/heads/main";
+#[doc(hidden)]
+pub const MAIN_REF: &[u8] = b"refs/heads/main";
 
 fn planned<'a>(
     resolved: &'a Resolved,
@@ -1188,7 +1227,8 @@ fn planned<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn plan_refs(
+#[doc(hidden)]
+pub fn plan_refs(
     repo: &Repo,
     idx: &OpIndex,
     mapping: &Mapping,
@@ -1302,10 +1342,12 @@ fn plan_refs(
     Ok(())
 }
 
-mod rehydrate;
+#[doc(hidden)]
+pub mod rehydrate;
 pub(crate) use rehydrate::rehydrate_commits;
 
-mod head;
+#[doc(hidden)]
+pub mod head;
 use head::{repository_deletion_intent, target_head, unborn_head};
 
 mod case_fold;
@@ -1317,8 +1359,3 @@ fn warn_unchanged(report: &mut ExportReport, name: &[u8], reason: &str) {
         escape(name)
     ));
 }
-
-#[cfg(test)]
-mod reuse_tests;
-#[cfg(test)]
-mod tests;

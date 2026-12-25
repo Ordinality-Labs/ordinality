@@ -71,7 +71,8 @@ pub struct ScanInputError {
 }
 
 impl ScanInputError {
-    const fn new(kind: ScanInputErrorKind, position: u64) -> Self {
+    #[doc(hidden)]
+    pub const fn new(kind: ScanInputErrorKind, position: u64) -> Self {
         Self { kind, position }
     }
 }
@@ -121,7 +122,8 @@ pub struct Window {
     pub end: usize,
 }
 
-fn to_u64(n: usize) -> u64 {
+#[doc(hidden)]
+pub fn to_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 

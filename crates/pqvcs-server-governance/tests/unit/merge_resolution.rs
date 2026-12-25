@@ -1,4 +1,3 @@
-const SH_PROFILE_CONTENT_OFFSET: usize = 30;
 use pqvcs_server_error::error::{DomainError, RefusalReason};
 use pqvcs_server_foundation::config::ProfileSet;
 
@@ -7,7 +6,7 @@ use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_governance::merge_resolution::{
     Ctx, ErrorLabel, Expect, HashAlgorithm, MergeMode, MergeResolution, ObjectId,
     SignatureAlgorithm, SignedHeader, WireError, CTX_ID_LEN, KEY_ID_LEN, MAX_PATH_BYTES,
-    MAX_RECORD_BYTES, SHA384_DIGEST_LEN, SHA512_DIGEST_LEN, TAG,
+    MAX_RECORD_BYTES, SHA384_DIGEST_LEN, SHA512_DIGEST_LEN, SH_PROFILE_CONTENT_OFFSET, TAG,
 };
 use pqvcs_server_identity::field_wire::{test_b, MIN_KEY_ID_ITEM_LEN};
 use pqvcs_wire_test_support::rec_codec::Parts;

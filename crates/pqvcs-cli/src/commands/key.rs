@@ -61,12 +61,8 @@ pub struct KeyExportArgs {
 }
 
 /// Arguments of `ord key list`.
-#[derive(Debug, Args)]
-pub struct KeyListArgs {
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
-}
+#[derive(Debug, Default, Args)]
+pub struct KeyListArgs {}
 
 /// Arguments of `ord key label`.
 #[derive(Debug, Args)]
@@ -166,7 +162,7 @@ struct ListedKey {
     in_repository: bool,
 }
 
-fn list(args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn list(_args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = match ctx.open_repo(LockMode::Read) {
         Ok(repo) => Some(repo),
         Err(CliError::NoRepository) => None,
@@ -209,7 +205,7 @@ fn list(args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
 
-    if args.json {
+    if ctx.is_json() {
         return json::print_success_stream(ctx, "key list", |w| {
             w.object(|obj| {
                 obj.field_array("keys", |arr| {

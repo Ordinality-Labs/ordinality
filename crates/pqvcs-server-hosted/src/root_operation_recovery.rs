@@ -10,9 +10,6 @@
 #![allow(missing_docs)]
 
 mod codec;
-#[cfg(test)]
-mod tests;
-
 use std::fmt;
 
 use pqvcs_server_error::error::{BackendErrorKind, StorageFailure};
@@ -22,9 +19,11 @@ use pqvcs_server_identity::sign::{RootKeyType, SignPurpose, VerifiedPackage};
 use pqvcs_server_identity::strict_hss_l1::HSS_L1_LEAVES;
 use pqvcs_server_proofs::floor_custody::FloorStorageFs;
 
-use codec::{decode_head, decode_intent, decode_result, encode_head, encode_intent, encode_result};
-#[cfg(test)]
-use codec::{key_code, leaf_code, purpose_code, HEAD_TAG, HEAD_TAG_V2};
+#[doc(hidden)]
+pub use codec::{
+    decode_head, decode_intent, decode_result, encode_head, encode_intent, encode_result, key_code,
+    leaf_code, purpose_code, HEAD_TAG, HEAD_TAG_V2,
+};
 
 /// Recovery policy for one physical root key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,20 +106,22 @@ pub trait RootBurnEvidenceVerifier {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LeafState {
+#[doc(hidden)]
+pub enum LeafState {
     Reserved,
     Issued,
     Burned,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct LeafSpan {
-    start_q: u32,
-    end_q: u32,
-    state: LeafState,
-    purpose: SignPurpose,
-    request_id: SignRequestId,
-    digest48: [u8; 48],
+#[doc(hidden)]
+pub struct LeafSpan {
+    pub start_q: u32,
+    pub end_q: u32,
+    pub state: LeafState,
+    pub purpose: SignPurpose,
+    pub request_id: SignRequestId,
+    pub digest48: [u8; 48],
 }
 
 impl LeafSpan {
@@ -130,7 +131,8 @@ impl LeafSpan {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HeadState {
+#[doc(hidden)]
+pub enum HeadState {
     Idle,
     InFlight(SignRequestId),
     Quarantined,
@@ -138,10 +140,14 @@ enum HeadState {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Head {
-    sequence: u64,
-    state: Option<HeadState>,
-    spans: Vec<LeafSpan>,
+#[doc(hidden)]
+pub struct Head {
+    #[doc(hidden)]
+    pub sequence: u64,
+    #[doc(hidden)]
+    pub state: Option<HeadState>,
+    #[doc(hidden)]
+    pub spans: Vec<LeafSpan>,
 }
 
 impl Head {
@@ -222,7 +228,8 @@ fn spath(text: String) -> Result<StoragePath, RootOperationError> {
         .map_err(|_| RootOperationError::MalformedStoredRecord("path"))
 }
 
-fn head_path(root: &[u8; 48]) -> Result<StoragePath, RootOperationError> {
+#[doc(hidden)]
+pub fn head_path(root: &[u8; 48]) -> Result<StoragePath, RootOperationError> {
     spath(format!("{}/head.bin", root_dir(root)))
 }
 
@@ -230,7 +237,8 @@ fn intent_path(root: &[u8; 48], id: SignRequestId) -> Result<StoragePath, RootOp
     spath(format!("{}/intents/{}.bin", root_dir(root), id.hex()))
 }
 
-fn result_path(root: &[u8; 48], id: SignRequestId) -> Result<StoragePath, RootOperationError> {
+#[doc(hidden)]
+pub fn result_path(root: &[u8; 48], id: SignRequestId) -> Result<StoragePath, RootOperationError> {
     spath(format!("{}/results/{}.bin", root_dir(root), id.hex()))
 }
 
@@ -273,7 +281,8 @@ pub struct RootOperationRecovery<S> {
     root: [u8; 48],
     key_type: RootKeyType,
     policy: RootOperationPolicy,
-    head: Head,
+    #[doc(hidden)]
+    pub head: Head,
     version: Option<(u64, pqvcs_server_foundation::storage::FenceToken)>,
     strict_root_binding: bool,
     // A published head is visible before its parent directory is durable.
@@ -320,7 +329,8 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
     }
 
     /// Opens a strict ledger after the readiness module has validated its permit.
-    pub(crate) fn open_admitted(
+    #[doc(hidden)]
+    pub fn open_admitted(
         storage: S,
         root: [u8; 48],
         key_type: RootKeyType,
@@ -500,7 +510,8 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         Ok(Some((purpose, digest48, outcome)))
     }
 
-    pub(crate) fn durable_outcome_for_operation(
+    #[doc(hidden)]
+    pub fn durable_outcome_for_operation(
         &mut self,
         request_id: SignRequestId,
         purpose: SignPurpose,
@@ -643,7 +654,8 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             .ok_or(RootOperationError::NoInFlightOperation)
     }
 
-    fn write_result(
+    #[doc(hidden)]
+    pub fn write_result(
         &mut self,
         id: SignRequestId,
         purpose: SignPurpose,

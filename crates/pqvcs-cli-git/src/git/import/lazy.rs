@@ -65,7 +65,7 @@ impl ImportCaches {
         match slot {
             Some(caches) => Ok(caches),
             None => {
-                #[cfg(test)]
+                #[cfg(debug_assertions)]
                 record_import_caches_init();
                 Ok(slot.insert(Self {
                     empty_tree: store(object_store, &Tree::empty())?,
@@ -138,7 +138,7 @@ fn parked_numbering(
     view: &View,
     cfg: &GitConfig,
 ) -> Result<ParkedNumbering, CliError> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     record_parked_numbering_call();
     let mut numbering = ParkedNumbering::new(refs::files_ignorecase(cfg));
     for (branch, _) in view.branches() {
@@ -158,7 +158,7 @@ fn parked_numbering(
             if !seen.insert(view_id.clone()) {
                 continue;
             }
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             record_parked_numbering_view_load();
             let historical: View = load(object_store, view_id)?;
             for (branch, _) in historical.branches() {
@@ -169,7 +169,7 @@ fn parked_numbering(
     Ok(numbering)
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 std::thread_local! {
     static SHALLOW_COMMITS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static REACHABLE_FROM_SYNC_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -179,62 +179,68 @@ std::thread_local! {
     static IMPORT_CACHES_INITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 pub(super) fn record_shallow_commits_call() {
     SHALLOW_COMMITS_CALLS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-pub(super) fn take_shallow_commits_calls() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_shallow_commits_calls() -> usize {
     SHALLOW_COMMITS_CALLS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 pub(super) fn record_reachable_from_sync_call() {
     REACHABLE_FROM_SYNC_CALLS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-pub(super) fn take_reachable_from_sync_calls() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_reachable_from_sync_calls() -> usize {
     REACHABLE_FROM_SYNC_CALLS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 pub(super) fn record_latest_revisions_load() {
     LATEST_REVISIONS_LOADS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-pub(super) fn take_latest_revisions_loads() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_latest_revisions_loads() -> usize {
     LATEST_REVISIONS_LOADS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 pub(super) fn record_parked_numbering_call() {
     PARKED_NUMBERING_CALLS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-pub(super) fn take_parked_numbering_calls() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_parked_numbering_calls() -> usize {
     PARKED_NUMBERING_CALLS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 pub(super) fn record_parked_numbering_view_load() {
     PARKED_NUMBERING_VIEW_LOADS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-pub(super) fn take_parked_numbering_view_loads() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_parked_numbering_view_loads() -> usize {
     PARKED_NUMBERING_VIEW_LOADS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 pub(super) fn record_import_caches_init() {
     IMPORT_CACHES_INITS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-pub(super) fn take_import_caches_inits() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_import_caches_inits() -> usize {
     IMPORT_CACHES_INITS.with(|count| count.replace(0))
 }

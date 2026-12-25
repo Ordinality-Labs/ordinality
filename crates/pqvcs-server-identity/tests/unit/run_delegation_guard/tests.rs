@@ -279,7 +279,7 @@ fn mutant_wrong_e5_order_fails_exact_position() {
 #[test]
 fn mutant_wrong_input_slot_fails_exact_position() {
     let mut fixture = fixture();
-    fixture.action.inputs[1] = typed(99);
+    fixture.action.inputs[1] = TypedId::sha384_filled(99);
     let error = fixture.failure();
     assert_eq!(error.kind(), GuardFailureKind::EvidenceMismatch);
     assert_eq!(error.detail(), Some("summaryInput"));
@@ -289,7 +289,7 @@ fn mutant_wrong_input_slot_fails_exact_position() {
 #[test]
 fn mutant_extra_input_fails() {
     let mut fixture = fixture();
-    fixture.action.inputs.push(typed(99));
+    fixture.action.inputs.push(TypedId::sha384_filled(99));
     let error = fixture.failure();
     assert_eq!(error.kind(), GuardFailureKind::EvidenceMismatch);
     assert_eq!(error.detail(), Some("inputCount"));
@@ -429,7 +429,7 @@ fn mutant_dropped_presented_tail_fails_count_or_order() {
 #[test]
 fn mutant_boundary_payload_id_fails_exact_field() {
     let mut fixture = fixture();
-    fixture.boundary_id = typed(99);
+    fixture.boundary_id = TypedId::sha384_filled(99);
     let error = fixture.failure();
     assert_eq!(error.kind(), GuardFailureKind::BoundaryMismatch);
     assert_eq!(error.detail(), Some("boundaryPayload"));
@@ -438,7 +438,7 @@ fn mutant_boundary_payload_id_fails_exact_field() {
 #[test]
 fn mutant_final_view_output_fails() {
     let mut fixture = fixture();
-    fixture.action.outputs[0] = typed(99);
+    fixture.action.outputs[0] = TypedId::sha384_filled(99);
     let error = fixture.failure();
     assert_eq!(error.kind(), GuardFailureKind::EvidenceMismatch);
     assert_eq!(error.detail(), Some("finalView"));

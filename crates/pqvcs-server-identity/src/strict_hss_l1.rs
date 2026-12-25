@@ -46,7 +46,8 @@ const TREE_HEIGHT: usize = 15;
 const TREE_LEAF_BASE: u32 = 32_768;
 const W8_CHAIN_END: u8 = u8::MAX;
 
-const SIG_Q_OFFSET: usize = 4;
+#[doc(hidden)]
+pub const SIG_Q_OFFSET: usize = 4;
 const SIG_RANDOMIZER_START: usize = 12;
 const SIG_RANDOMIZER_END: usize = 44;
 const SIG_CHAINS_START: usize = 44;
@@ -106,7 +107,8 @@ define_positioned_error! {
 }
 
 impl HssL1Error {
-    const fn new(kind: HssL1ErrorKind, field: &'static str, offset: usize) -> Self {
+    #[doc(hidden)]
+    pub const fn new(kind: HssL1ErrorKind, field: &'static str, offset: usize) -> Self {
         Self {
             kind,
             offset,

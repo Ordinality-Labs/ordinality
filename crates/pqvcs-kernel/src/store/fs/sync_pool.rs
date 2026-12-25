@@ -8,28 +8,26 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
-#[cfg(any(unix, target_os = "linux", test))]
+#[cfg(any(unix, target_os = "linux", debug_assertions))]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 #[cfg(target_os = "linux")]
 use super::batch;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(debug_assertions, target_os = "linux"))]
 use super::sync_data_hook;
 #[cfg(unix)]
 use super::sync_dir;
-#[cfg(test)]
+#[cfg(debug_assertions)]
 use super::synced;
 
 /// Maximum number of concurrent sync workers used for per-file `sync_data`
 /// and targeted `sync_dir` calls.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const MAX_SYNC_WORKERS: usize = 8;
 
 /// Maximum number of file or directory sync items executed inline on the
 /// calling thread before dispatching to the shared `FsStore` sync worker pool.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const SYNC_INLINE_THRESHOLD: usize = 4;
 
 pub(super) enum FsSyncTask {
@@ -71,9 +69,9 @@ struct FsSyncBatch {
     aborted: AtomicBool,
     state: Mutex<FsSyncBatchState>,
     done_cv: Condvar,
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     synced_ctx: Arc<Mutex<Vec<PathBuf>>>,
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(debug_assertions, target_os = "linux"))]
     sync_data_ctx: sync_data_hook::Context,
 }
 
@@ -86,9 +84,9 @@ impl FsSyncBatch {
                 first_err: None,
             }),
             done_cv: Condvar::new(),
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             synced_ctx: synced::current(),
-            #[cfg(all(test, target_os = "linux"))]
+            #[cfg(all(debug_assertions, target_os = "linux"))]
             sync_data_ctx: sync_data_hook::current(),
         }
     }
@@ -163,9 +161,9 @@ impl FsSyncPoolCore {
                 continue;
             }
 
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             synced::set_current(Arc::clone(&queued.batch.synced_ctx));
-            #[cfg(all(test, target_os = "linux"))]
+            #[cfg(all(debug_assertions, target_os = "linux"))]
             sync_data_hook::set_current(queued.batch.sync_data_ctx.clone());
 
             let res = run_fs_sync_task(queued.task);

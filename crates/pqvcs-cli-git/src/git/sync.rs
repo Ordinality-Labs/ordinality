@@ -24,8 +24,6 @@ use pqvcs_kernel::KernelError;
 
 use super::atomic_write::{atomic_write_with_retry, WriteDurability};
 use super::binary::Git;
-#[cfg(test)]
-use super::config;
 use super::config::GitConfig;
 use super::drift::{branch_for_ref, tag_for_ref};
 use super::export::ExportReport;
@@ -47,59 +45,77 @@ use pqvcs_cli_core::CliError;
 /// The marker's file name in `.ord/git` (Requirement 13.2).
 pub const MARKER: &str = "export-pending";
 
-mod retry;
+#[doc(hidden)]
+pub mod retry;
 use retry::wait_for_index_retry;
 #[cfg(debug_assertions)]
 pub use retry::INDEX_RETRY_DELAY_ENV;
-#[cfg(test)]
-use retry::{index_retry_delay_ms, INDEX_RETRY_WAIT_HOOK};
 
-/// The test-only fault-injection hook, in the same style as checkout's. Built only for unit tests
-/// and with the `fault-injection` feature, which is off by default.
-#[cfg(any(test, feature = "fault-injection"))]
+/// The test-only fault-injection hook, in the same style as checkout's.
+/// Built only for unit tests and with the `fault-injection` feature, which is
+/// off by default.
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 pub mod fault;
 
 /// Normal builds: the points exist and do nothing.
-#[cfg(not(any(test, feature = "fault-injection")))]
+#[cfg(not(any(debug_assertions, feature = "fault-injection")))]
 pub(crate) mod fault;
+
+#[doc(hidden)]
+pub use state::{PendingIndex, PendingStage};
 
 /// A Rescue_Revision the marker names, with the staged Git tree it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct MarkerRescue {
-    revision: ObjectId,
+#[doc(hidden)]
+pub struct MarkerRescue {
+    #[doc(hidden)]
+    pub revision: ObjectId,
     /// Missing only in a marker written before `rescue-tree` was recorded.
-    staged_tree: Option<GitId>,
+    #[doc(hidden)]
+    pub staged_tree: Option<GitId>,
 }
 
 #[derive(Debug, Clone)]
-struct Marker {
-    sync: ObjectId,
-    from: Option<ObjectId>,
+#[doc(hidden)]
+pub struct Marker {
+    #[doc(hidden)]
+    pub sync: ObjectId,
+    #[doc(hidden)]
+    pub from: Option<ObjectId>,
     /// `HEAD` as the export read it before its transaction. Missing only in
     /// a marker written before the observed values were recorded.
-    before_head: Option<HeadState>,
+    #[doc(hidden)]
+    pub before_head: Option<HeadState>,
     /// The commit `before_head` resolved to before the export transaction
     /// (`Some(None)` when unborn). Missing only in legacy markers.
-    before_head_commit: Option<Option<GitId>>,
+    #[doc(hidden)]
+    pub before_head_commit: Option<Option<GitId>>,
     /// Each managed ref observed before the export's transaction, plus every
     /// transaction ref absent then as `None`. The map itself is missing only
     /// in a marker written before the observed values were recorded.
-    before_refs: Option<BTreeMap<Vec<u8>, Option<GitId>>>,
-    index: Option<PendingIndex>,
-    rescue: Option<MarkerRescue>,
+    #[doc(hidden)]
+    pub before_refs: Option<BTreeMap<Vec<u8>, Option<GitId>>>,
+    #[doc(hidden)]
+    pub index: Option<PendingIndex>,
+    #[doc(hidden)]
+    pub rescue: Option<MarkerRescue>,
     /// The Git_Sync_Record of the recorded export Operation: refs and `HEAD`
     /// are done and only index work remains.
-    exported: Option<ObjectId>,
+    #[doc(hidden)]
+    pub exported: Option<ObjectId>,
     /// The next Operation_Log position when the marker was written. The
     /// export Operation for this marker cannot appear before it.
-    operation_cursor: Option<usize>,
+    #[doc(hidden)]
+    pub operation_cursor: Option<usize>,
 }
 
-fn marker_path(repo: &Repo) -> PathBuf {
+#[doc(hidden)]
+pub fn marker_path(repo: &Repo) -> PathBuf {
     repo.dir().join("git").join(MARKER)
 }
 
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
+#[doc(hidden)]
+pub fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
@@ -107,7 +123,8 @@ fn store_in<T: Canonical>(store: &dyn ObjectStore, object: &T) -> Result<ObjectI
     Ok(store.put(&object.encode()?)?)
 }
 
-fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError> {
+#[doc(hidden)]
+pub fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError> {
     store_in(repo.store(), object)
 }
 
@@ -117,7 +134,8 @@ use staged_save::export_once;
 pub(crate) use staged_save::same_filesystem;
 pub use staged_save::{try_stage_save_export, StagedSaveExport, StagedSaveExportOutcome};
 
-fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     write_marker_with_durability(repo, marker, WriteDurability::FULL)
 }
 
@@ -232,7 +250,11 @@ fn parse_head(format: pqvcs_kernel::git::ObjectFormat, value: &str) -> Result<He
     }
 }
 
-fn parse_marker(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Result<Marker, CliError> {
+#[doc(hidden)]
+pub fn parse_marker(
+    repo: &Repo,
+    format: pqvcs_kernel::git::ObjectFormat,
+) -> Result<Marker, CliError> {
     let path = marker_path(repo);
     let bytes = match read_bounded(&path, MAX_EXPORT_MARKER_BYTES) {
         Ok(BoundedFile::Bytes(bytes)) => bytes,
@@ -390,7 +412,8 @@ fn parse_marker(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Result<
     })
 }
 
-fn marker_exists(repo: &Repo) -> bool {
+#[doc(hidden)]
+pub fn marker_exists(repo: &Repo) -> bool {
     marker_path(repo).is_file()
 }
 
@@ -421,7 +444,8 @@ pub fn marks_need_update_with_cache(
     Ok(mark_plan_with_cache(repo, wc_state, bridge_marked)?.changed)
 }
 
-fn filter_updates(
+#[doc(hidden)]
+pub fn filter_updates(
     planned: Vec<RefUpdate>,
     operation: Option<&'static str>,
     attached: Option<&[u8]>,
@@ -460,7 +484,8 @@ fn ref_update_collides(del: &[u8], cre: &[u8], ignorecase: bool) -> bool {
     del_folded == cre_folded || ref_path_collides(&del_folded, &cre_folded)
 }
 
-fn split_df_swap_deletions(
+#[doc(hidden)]
+pub fn split_df_swap_deletions(
     cfg: &GitConfig,
     updates: &[RefUpdate],
 ) -> Option<(Vec<RefUpdate>, Vec<RefUpdate>)> {
@@ -600,19 +625,19 @@ impl From<KernelError> for AttemptError {
 
 fn commit_tree_with(
     git: &Git,
+    cfg: &GitConfig,
     reader: &mut Option<CatFile>,
     id: &GitId,
 ) -> Result<Option<GitId>, CliError> {
     let reader = match reader {
         Some(reader) => reader,
-        slot => slot.insert(CatFile::start(git)?),
+        slot => slot.insert(CatFile::start_with_config(git, cfg)?),
     };
-    let Some((kind, body)) = reader.read(id)? else {
-        return Ok(None);
+    let body = match reader.read(id)? {
+        Some((GitObjectType::Commit, body)) => body,
+        Some(_) => return Err(CliError::GitData("Git ref does not name a commit")),
+        None => return Ok(None),
     };
-    if kind != GitObjectType::Commit {
-        return Err(CliError::GitData("Git ref does not name a commit"));
-    }
     let parsed = parse_commit_body(id.format(), &body).map_err(KernelError::from)?;
     Ok(Some(parsed.tree))
 }
@@ -639,7 +664,7 @@ fn resolve_commit_tree(
     {
         return Ok(Some(tree));
     }
-    commit_tree_with(git, reader, commit)
+    commit_tree_with(git, cfg, reader, commit)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -716,7 +741,8 @@ fn recorded_target_tree(
 /// replacements), when the commit is unmapped, when it has `foreign_entries`,
 /// or when it was `Origin::Observed` (whose Ordinality tree may contain HFS
 /// repository aliases that rescue must skip with warnings).
-fn recorded_rescue_base(
+#[doc(hidden)]
+pub fn recorded_rescue_base(
     repo: &Repo,
     mapping: &Mapping,
     planned: &GitSyncRecord,
@@ -758,7 +784,8 @@ fn working_copy_matches_first_parent(repo: &Repo, idx: &OpIndex) -> Result<bool,
     })
 }
 
-mod rescue;
+#[doc(hidden)]
+pub mod rescue;
 use rescue::ensure_rescue;
 
 struct MarkPlan {
@@ -834,7 +861,8 @@ fn note_index_pending(
     Ok(())
 }
 
-fn head_matches_plan(
+#[doc(hidden)]
+pub fn head_matches_plan(
     git: &Git,
     cfg: &GitConfig,
     planned_head: &HeadState,
@@ -1333,9 +1361,12 @@ fn perform_index_update_with_barrier(
 }
 
 #[derive(Debug, Default)]
-struct Interference {
-    refs: BTreeSet<Vec<u8>>,
-    head: bool,
+#[doc(hidden)]
+pub struct Interference {
+    #[doc(hidden)]
+    pub refs: BTreeSet<Vec<u8>>,
+    #[doc(hidden)]
+    pub head: bool,
 }
 
 impl Interference {
@@ -1344,14 +1375,16 @@ impl Interference {
     }
 }
 
-mod state;
+#[doc(hidden)]
+pub mod state;
 use state::{
-    copy_state, copy_updates, derive_post_export_state, detect_interference,
-    first_sync_has_unreconciled_commit, head_commit, head_matches_before_during_recovery,
-    logical_sync_state, marker_observed_state, planned_interference, planned_refs, render_head,
-    resolve_git_and_config, same_git_state, state_from_sync, sync_for_state, sync_ref_map,
-    ApplyRefsError, PendingIndex, PendingStage,
+    copy_state, copy_updates, derive_post_export_state, first_sync_has_unreconciled_commit,
+    head_matches_before_during_recovery, logical_sync_state, marker_observed_state,
+    planned_interference, planned_refs, render_head, resolve_git_and_config, same_git_state,
+    state_from_sync, sync_for_state, ApplyRefsError,
 };
+#[doc(hidden)]
+pub use state::{detect_interference, head_commit, sync_ref_map};
 
 fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
     updates
@@ -1944,8 +1977,3 @@ pub use resume::{
     resume_export_for_recovery_with_context, resume_export_with_context,
     resume_export_with_context_and_unavailable_policy, resume_export_with_unavailable_policy,
 };
-
-#[cfg(test)]
-mod context_tests;
-#[cfg(test)]
-mod tests;

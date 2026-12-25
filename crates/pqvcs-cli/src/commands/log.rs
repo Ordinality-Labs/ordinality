@@ -116,7 +116,7 @@ pub struct LogArgs {
         long = "graph-style",
         value_enum,
         default_value_t = GraphStyleArg::Auto,
-        conflicts_with = "ops"
+        conflicts_with_all = ["ops", "json"]
     )]
     pub graph_style: GraphStyleArg,
     /// Output format (`text`, `dot`, `mermaid`, or `html`).
@@ -144,7 +144,7 @@ pub struct LogArgs {
         short = 'T',
         long = "template",
         value_name = "TEMPLATE",
-        conflicts_with = "ops"
+        conflicts_with_all = ["ops", "json"]
     )]
     pub template: Option<String>,
     /// With `--ops`, show only operations of this type (e.g. `rebase`, `save`, `run start`).
@@ -168,9 +168,6 @@ pub struct LogArgs {
     /// Reverse output order (oldest first).
     #[arg(long)]
     pub reverse: bool,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
-    #[arg(long, conflicts_with_all = ["template", "graph_style"])]
-    pub json: bool,
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
@@ -181,7 +178,7 @@ pub(crate) const LOG_JSON_SCHEMA: &str = "pqvcs/log/v1";
 
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
-    if args.json && args.format != LogFormat::Text {
+    if ctx.is_json() && args.format != LogFormat::Text {
         return Err(
             KernelError::InvalidParams("--json cannot be combined with non-text --format").into(),
         );
@@ -231,7 +228,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             until_ms,
             reverse: args.reverse,
         };
-        if args.json {
+        if ctx.is_json() {
             listing.operations_json(&query)?
         } else {
             listing.operations(&query)?
@@ -255,7 +252,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             None => None,
         };
         let revset_aliases = effective_revision.is_some().then(|| prefs.revset_aliases());
-        let template = if args.json {
+        let template = if ctx.is_json() {
             None
         } else {
             let configured_template = prefs
@@ -287,7 +284,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             name_status: args.name_status,
             patch: args.patch,
             reverse: args.reverse,
-            json: args.json,
+            json: ctx.is_json(),
             paths: &paths,
         };
         listing.revisions(&query)?

@@ -18,9 +18,9 @@ mod tests {
     use pqvcs_kernel::store::{FsStore, ObjectStore};
 
     use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, ord_command, GitProbe};
-    use crate::common::git::{colocated_repo, colocated_with_save_repo, git_text};
-    use crate::common::OrdHarness;
     use crate::git_common::git;
+    use pqvcs_cli_test_support::git::{colocated_repo, colocated_with_save_repo, git_text};
+    use pqvcs_cli_test_support::OrdHarness;
 
     const CHILD_TIMEOUT: Duration = Duration::from_secs(15);
     const POLL: Duration = Duration::from_millis(10);
@@ -28,7 +28,7 @@ mod tests {
 
     fn save(ord: &OrdHarness, text: &str) {
         fs::write(ord.work().join("note.txt"), text).unwrap();
-        crate::common::git::ok_ord_in_process(ord, &["save", "-m", text.trim()]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["save", "-m", text.trim()]);
     }
 
     struct Running(Option<Child>);
@@ -192,7 +192,7 @@ mod tests {
         let body = git_ok(&ord, &["cat-file", "commit", &second]);
         assert_ne!(first, second);
 
-        crate::common::git::ok_ord_in_process(&ord, &["undo"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo"]);
         assert_eq!(git_text(&ord, &["rev-parse", "HEAD"]), first);
         let undo_id = {
             let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
@@ -213,7 +213,7 @@ mod tests {
         let missing = git(&ord, ["cat-file", "-e", &second]);
         assert!(!missing.status.success(), "git gc did not prune {second}");
 
-        crate::common::git::ok_ord_in_process(&ord, &["undo", "--op", &undo_id]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo", "--op", &undo_id]);
         assert_eq!(git_text(&ord, &["rev-parse", "HEAD"]), second);
         assert_eq!(git_ok(&ord, &["cat-file", "commit", &second]), body);
         assert_eq!(git_ok(&ord, &["show", "HEAD:note.txt"]), b"second\n");
@@ -221,7 +221,7 @@ mod tests {
     }
 
     fn mapping_lines(ord: &OrdHarness) -> Vec<String> {
-        let out = crate::common::git::ok_ord_in_process(ord, &["git", "mapping"]);
+        let out = pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "mapping"]);
         assert!(out.stderr.is_empty(), "{out:?}");
         String::from_utf8(out.stdout)
             .unwrap()
@@ -236,7 +236,7 @@ mod tests {
         let first = git_text(&ord, &["rev-parse", "HEAD"]);
         save(&ord, "second\n");
         let second = git_text(&ord, &["rev-parse", "HEAD"]);
-        crate::common::git::ok_ord_in_process(&ord, &["undo"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo"]);
         git_ok(
             &ord,
             &["-c", "gc.reflogExpireUnreachable=now", "gc", "--prune=now"],
@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn mapping_is_empty_without_colocated_git() {
         let ord = OrdHarness::shared("mapping-no-git");
-        crate::common::git::ok_ord_in_process(&ord, &["init", "--no-git"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init", "--no-git"]);
         save(&ord, "first\n");
         assert!(mapping_lines(&ord).is_empty());
         assert!(!ord.work().join(".git").exists());
@@ -330,7 +330,7 @@ mod tests {
         assert_eq!(fs::read(&lock_path).unwrap(), b"external Git lock\n");
         fs::remove_file(&lock_path).unwrap();
 
-        crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
         assert!(!marker.exists());
         assert!(!lock_path.exists());
         assert_eq!(git_ok(&ord, &["show", ":note.txt"]), b"second\n");
@@ -556,7 +556,7 @@ mod tests {
         drop(paused.child.take());
         git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
 
-        let out = crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
+        let out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
 
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -592,7 +592,7 @@ mod tests {
         );
         let moved = git_text(&ord, &["rev-parse", "refs/heads/main"]);
 
-        let out = crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
+        let out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
 
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
