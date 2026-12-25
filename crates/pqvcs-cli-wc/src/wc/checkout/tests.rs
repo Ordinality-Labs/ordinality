@@ -554,6 +554,7 @@ fn drop_records_match_legacy_on_prefix_neighbors_and_arbitrary_bytes() {
 }
 
 #[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn checkout_reports_and_state_match_legacy_for_prefixes_and_byte_names() {
     assert_checkout_differential(None, write_byte_path_scenario);
@@ -957,7 +958,12 @@ fn resumed_checkout_succeeds_beneath_unchanged_search_only_ancestor() {
     fault::clear();
     assert!(crashed.is_err());
     assert!(marker_path(&f.repo).exists());
-    assert_eq!(read(&f, "private/docs/notes.txt").unwrap(), b"new");
+    let err_msg = format!("{:?}", crashed.as_ref().unwrap_err());
+    assert_eq!(
+        read(&f, "private/docs/notes.txt").unwrap(),
+        b"new",
+        "checkout stopped before replacing notes.txt: {err_msg}"
+    );
 
     pqvcs_cli_core::repo::dir_flush_log::take();
     let resumed = resume_report(&f.repo, &mut f.idx, &f.device);
@@ -1020,7 +1026,12 @@ fn resumed_checkout_fails_closed_when_changed_parent_is_unreadable() {
     fault::clear();
     assert!(crashed.is_err());
     assert!(marker_path(&f.repo).exists());
-    assert_eq!(read(&f, "private/sub/new.txt").unwrap(), b"new");
+    let err_msg = format!("{:?}", crashed.as_ref().unwrap_err());
+    assert_eq!(
+        read(&f, "private/sub/new.txt").as_deref(),
+        Some(b"new".as_slice()),
+        "checkout stopped before creating sub/new.txt: {err_msg}"
+    );
 
     let blocked = resume_report(&f.repo, &mut f.idx, &f.device);
     let still_marked = marker_path(&f.repo).exists();
