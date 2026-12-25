@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -296,17 +297,48 @@ def _extract_enum_from_sources(
     return None
 
 
+def discover_cli_command_dirs(root: Path = ROOT) -> tuple[Path, ...]:
+    """Return sorted CLI source directories containing clap command/subcommand definitions."""
+    crates_dir = root / "crates"
+    dirs: list[Path] = []
+    primary = crates_dir / "pqvcs-cli" / "src" / "commands"
+    if primary.is_dir():
+        dirs.append(primary)
+    for crate_dir in sorted(crates_dir.glob("pqvcs-cli-*")):
+        commands_sub = crate_dir / "src" / "commands"
+        if commands_sub.is_dir():
+            dirs.append(commands_sub)
+        elif crate_dir.name == "pqvcs-cli-hosted":
+            src_dir = crate_dir / "src"
+            if src_dir.is_dir():
+                dirs.append(src_dir)
+    return tuple(dirs)
+
+
+def _resolve_command_source_dirs(
+    commands_dir: Path | Sequence[Path] | None,
+) -> tuple[Path, ...]:
+    if commands_dir is None:
+        return ()
+    if isinstance(commands_dir, Path):
+        if commands_dir.resolve() == CLI_COMMANDS_DIR.resolve():
+            return discover_cli_command_dirs(ROOT)
+        return (commands_dir,)
+    return tuple(commands_dir)
+
+
 def extract_visible_cli_surface(
     main_rs_text: str,
-    commands_dir: Path | None = None,
+    commands_dir: Path | Sequence[Path] | None = None,
 ) -> tuple[dict[str, list[str]], set[str]]:
     """Return (visible_cmd -> visible_subcommands, hidden_top_commands)."""
     stripped_main = strip_rust_comments(main_rs_text)
     variants = extract_enum_variants(stripped_main, "Command", already_stripped=True)
     stripped_sources: list[str] = [stripped_main]
-    if commands_dir is not None and commands_dir.is_dir():
-        for rs_file in sorted(commands_dir.rglob("*.rs")):
-            stripped_sources.append(strip_rust_comments(rs_file.read_text(encoding="utf-8")))
+    for source_dir in _resolve_command_source_dirs(commands_dir):
+        if source_dir.is_dir():
+            for rs_file in sorted(source_dir.rglob("*.rs")):
+                stripped_sources.append(strip_rust_comments(rs_file.read_text(encoding="utf-8")))
 
     visible_surface: dict[str, list[str]] = {}
     hidden_commands: set[str] = set()
@@ -410,7 +442,7 @@ def check_coverage(
     guides: tuple[Path, ...] = USER_GUIDES,
     readme: Path = README,
     root: Path = ROOT,
-    commands_dir: Path | None = None,
+    commands_dir: Path | Sequence[Path] | None = None,
     action_readmes: tuple[Path, ...] | None = None,
 ) -> tuple[list[str], dict[str, list[str]], list[str]]:
     """Return (cli_commands, documented_map, errors)."""

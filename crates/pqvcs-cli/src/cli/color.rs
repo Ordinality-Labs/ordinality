@@ -61,10 +61,10 @@ pub(super) fn resolve_clap_color_choice(args: &[OsString]) -> clap::ColorChoice 
     if color == ColorChoice::Always {
         return clap::ColorChoice::Always;
     }
-    if crate::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+    if pqvcs_cli_core::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
         return clap::ColorChoice::Never;
     }
-    if crate::env::var_os("TERM").is_some_and(|v| v == "dumb") {
+    if pqvcs_cli_core::env::var_os("TERM").is_some_and(|v| v == "dumb") {
         return clap::ColorChoice::Never;
     }
     clap::ColorChoice::Auto
