@@ -2747,7 +2747,7 @@ try {
     }
     exit 0
 } finally {
-    if ($startedSccache) {
+    if ($startedSccache -and ($env:CI -eq "true" -or $env:ORD_STOP_SCCACHE -eq "1")) {
         try {
             & $sccacheExe --stop-server *> $null
             if ($LASTEXITCODE -ne 0) {
