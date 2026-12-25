@@ -78,8 +78,8 @@ fn print_warning(message: &str) {
 pub mod fast_files;
 mod stale;
 use fast_files::{
-    fast_files_state_with_mapping, load_cached_sync_point_with_bridge, load_mapping_with_bridge,
-    resolve_fast_state, FastFilesRead,
+    copy_state, fast_files_state_with_mapping, load_cached_sync_point_with_bridge,
+    load_mapping_with_bridge, resolve_fast_state, FastFilesRead,
 };
 #[doc(hidden)]
 pub use stale::has_pending_import_with_mapping;
@@ -1404,15 +1404,6 @@ fn print_parked(repo: &Repo, parked: &Parked) -> Result<(), CliError> {
     Ok(())
 }
 
-fn copy_state(state: &GitState) -> GitState {
-    GitState {
-        head: state.head.clone(),
-        head_commit: state.head_commit.clone(),
-        refs: state.refs.clone(),
-        raw_tag_oids: state.raw_tag_oids.clone(),
-    }
-}
-
 enum ImportOutcome {
     NotColocated,
     Unavailable,
@@ -1435,9 +1426,9 @@ fn import_impl(
     if !colocated {
         return Ok(ImportOutcome::NotColocated);
     }
-    let dot_git = match ctx.as_deref_mut() {
-        Some(ctx) => ctx.validated_dot_git(repo)?,
-        None => super::colocate::validate_dot_git(repo.root())?,
+    let git_dirs = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.resolved_git_dirs(repo)?,
+        None => super::colocate::resolve_git_dirs(repo.root())?,
     };
     let bridge_config = if baseline.is_none() || ctx.is_some() {
         match ctx.as_deref_mut() {
@@ -1469,7 +1460,8 @@ fn import_impl(
     {
         match fast_files_state_with_mapping(
             repo,
-            &dot_git,
+            &git_dirs.git_dir,
+            &git_dirs.common_dir,
             bridge.object_format,
             mapping.as_ref(),
             effective_sync,
@@ -1482,10 +1474,15 @@ fn import_impl(
                     }
                     return Ok(ImportOutcome::Synced(state, ImportSummary::default()));
                 }
-                fast_state = Some((dot_git, bridge.object_format, state));
+                let dirs = (git_dirs.git_dir, git_dirs.common_dir);
+                fast_state = Some((dirs.0, dirs.1, bridge.object_format, state));
             }
-            FastFilesRead::Fallback { git_dir, format } => {
-                fast_fallback = Some((git_dir, format));
+            FastFilesRead::Fallback {
+                git_dir,
+                common_dir,
+                format,
+            } => {
+                fast_fallback = Some((git_dir, common_dir, format));
             }
             FastFilesRead::Skipped => {}
         }
