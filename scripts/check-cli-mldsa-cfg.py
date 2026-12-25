@@ -182,13 +182,20 @@ def tokenize_rust(source: str) -> list[tuple[str, str, int]]:
     return tokens
 
 
-def crate_name_for_path(path: Path, repo_root: Path) -> tuple[str | None, str]:
+def crate_name_for_path(
+    path: Path,
+    repo_root: Path,
+    resolved_root: Path | None = None,
+) -> tuple[str | None, str]:
     """Return `(crate_name, display_rel_path)` for a file under `crates/`."""
-    resolved_root = repo_root.resolve()
+    root = resolved_root if resolved_root is not None else repo_root.resolve()
     try:
-        rel = path.resolve().relative_to(resolved_root)
+        rel = path.relative_to(root)
     except ValueError:
-        return None, path.as_posix()
+        try:
+            rel = path.resolve().relative_to(root)
+        except ValueError:
+            return None, path.as_posix()
 
     parts = rel.parts
     if len(parts) >= 2 and parts[0] == "crates":
@@ -229,14 +236,23 @@ def iter_target_files(repo_root: Path, raw_paths: list[str]) -> list[Path]:
     return files
 
 
-def check_file(path: Path, repo_root: Path) -> list[str]:
+def check_file(
+    path: Path,
+    repo_root: Path,
+    resolved_root: Path | None = None,
+) -> list[str]:
     """Check one Rust source file against CLI `mldsa-context` cfg and backend rules."""
-    crate_name, rel = crate_name_for_path(path, repo_root)
+    crate_name, rel = crate_name_for_path(path, repo_root, resolved_root)
     if crate_name is None or crate_name == KERNEL_CRATE:
         return []
 
     check_cli_cfg = crate_name in CLI_CRATES
-    source = path.read_bytes().decode("utf-8", errors="surrogateescape")
+    raw = path.read_bytes()
+    has_backend_b = b"AwsLcSysContextBackend" in raw
+    has_cli_b = check_cli_cfg and (b"mldsa" in raw or b"MLDSA" in raw)
+    if not has_backend_b and not has_cli_b:
+        return []
+    source = raw.decode("utf-8", errors="surrogateescape")
     tokens = tokenize_rust(source)
     violations: list[str] = []
 
@@ -300,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
     files = iter_target_files(repo_root, args.paths)
     violations: list[str] = []
     for path in files:
-        violations.extend(check_file(path, repo_root))
+        violations.extend(check_file(path, repo_root, resolved_root=repo_root))
 
     if violations:
         for item in violations:
