@@ -3,7 +3,11 @@ use pqvcs_server_identity::endorsement::Role;
 
 // Feature: m4-server-core, Property AT-A-HUM: evidence-bound approval basis
 use pqvcs_server_foundation::rec_codec::HashAlg;
-use pqvcs_server_identity::approval_basis::*;
+use pqvcs_server_identity::approval_basis::{
+    evaluate_approval_basis, ApprovalAssurance, ApprovalBasisError, ApprovalBasisErrorKind,
+    ApprovalBasisInput, ApprovalBasisReport, AssuranceEvidence, AssuranceLevel,
+    AssuranceSatisfaction, DecisionBasis, EvidenceBinding,
+};
 
 fn id(seed: u8) -> TypedId {
     TypedId {

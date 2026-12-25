@@ -184,6 +184,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "AGENTS.md": ("test_agent_navigation_hygiene", "test_stitch_snapshot"),
     "CODE_OF_CONDUCT.md": ("test_storefront_audit",),
+    "scripts/automation/__init__.py": (*CI_SCOPE_MODULES, "test_required_checks", "test_stitch_snapshot"),
     "scripts/automation/ci_scope_test_support.py": CI_SCOPE_MODULES,
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/review_check.py": ("test_preflight",),
@@ -326,8 +327,7 @@ def _is_failed_discovery_test(case: unittest.TestCase) -> bool:
 
 
 def _run_batch(start_dir: str, test_ids: list[str]) -> dict[str, Any]:
-    if start_dir not in sys.path:
-        sys.path.insert(0, start_dir)
+    _ = start_dir
     loader = unittest.TestLoader()
     suite = loader.loadTestsFromNames(test_ids)
     result = _BatchResult()
@@ -454,8 +454,6 @@ def main(argv: list[str] | None = None) -> int:
 
     start_dir = args.start_directory.resolve()
     start_dir_str = str(start_dir)
-    if start_dir_str not in sys.path:
-        sys.path.insert(0, start_dir_str)
 
     workers = max(1, args.jobs)
     t0 = time.monotonic()
