@@ -307,6 +307,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "check the arguments passed to 'ord rehearse' and retry",
         ),
+        CliError::Forge(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "check your Git remote, forge CLI authentication (`gh`/`glab`), or pass `--forge`/`--repo` explicitly",
+        ),
         CliError::Bisect(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord bisect status' to inspect bisect state or 'ord bisect reset' to end the session",

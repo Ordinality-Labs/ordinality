@@ -11,8 +11,10 @@ pub(crate) enum Source {
     OrdBranch,
     /// A Git branch ref of a colocated repository.
     GitRef,
-    /// An open GitHub pull request, listed only with `--github`.
+    /// An open GitHub pull request, listed only with `--github` or `--forge`.
     GithubPr,
+    /// An open GitLab merge request, listed only with `--forge`.
+    GitlabMr,
 }
 
 impl Source {
@@ -23,6 +25,7 @@ impl Source {
             Self::OrdBranch => "ord-branch",
             Self::GitRef => "git-ref",
             Self::GithubPr => "github-pr",
+            Self::GitlabMr => "gitlab-mr",
         }
     }
 }
