@@ -3,7 +3,10 @@ use pqvcs_server_foundation::config::ProfileSet;
 
 // Feature: m4-server-core, Property AT-13/AT-C11: merge-record/v1 wire codec and admission
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_governance::merge_record::*;
+use pqvcs_server_governance::merge_record::{
+    ErrorLabel, Expect, HashAlgorithm, MergeRecord, ObjectId, WireError, REPO_ID_LEN,
+    SHA384_DIGEST_LEN, SHA512_DIGEST_LEN,
+};
 use pqvcs_wire_test_support::rec_codec::Parts;
 
 const TAG_LEN: usize = 22;

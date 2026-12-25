@@ -8,7 +8,7 @@ use crate::test_dir;
 use pqvcs_kernel::store::{FsStore, MemoryStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 use proptest::prelude::*;
-use strategies::*;
+use strategies::{blob, chunk, file_manifest, hash_algorithm, Record};
 use test_dir::TestDir;
 
 /// Canonical bytes of any object kind a store accepts.

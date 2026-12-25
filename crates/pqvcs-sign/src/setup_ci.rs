@@ -16,7 +16,7 @@ use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
 use crate::keys::{create_private, profile_name, write_key, ProfileArg, SIGNING_KEY_VAR};
-use crate::output::{self, OutputMode};
+use crate::output::OutputMode;
 use crate::version::interim_key_note;
 
 /// The Actions secret `setup-ci` writes unless `--secret-name` says otherwise.
@@ -167,22 +167,20 @@ pub fn setup_ci_with_mode(args: &SetupCiArgs, mode: OutputMode) -> Result<(), To
         }
         OutputMode::Quiet => Ok(()),
         OutputMode::Json => {
-            let key_id_hex = hex::encode(pair.key_id().as_bytes());
-            let algorithm = escape(pair.alg().id());
-            let interim_note = interim_key_note(pair.alg());
-            let capacity = 512usize.saturating_add(interim_note.as_ref().map_or(0, String::len));
-            let rendered = json::success_stream("setup-ci", capacity, |w| {
-                w.object(|data| {
-                    data.field_str("key_id", &key_id_hex);
-                    data.field_str("profile", profile_name(pair.profile()));
-                    data.field_str("algorithm", &algorithm);
-                    data.field_str("repo", &args.repo);
-                    data.field_str("secret_name", name);
-                    data.field_bool("replaced", exists);
-                    data.field_opt_str("interim_note", interim_note.as_deref());
+            let key_id = hex::encode(pair.key_id().as_bytes());
+            let alg = escape(pair.alg().id());
+            let note = interim_key_note(pair.alg());
+            json::write_success_stream("setup-ci", |w| {
+                w.object(|obj| {
+                    obj.field_str("key_id", &key_id);
+                    obj.field_str("profile", profile_name(pair.profile()));
+                    obj.field_str("algorithm", &alg);
+                    obj.field_str("repo", &args.repo);
+                    obj.field_str("secret_name", name);
+                    obj.field_bool("replaced", exists);
+                    obj.field_opt_str("interim_note", note.as_deref());
                 });
-            });
-            output::write_raw_out(&rendered)
+            })
         }
     }
 }
@@ -232,23 +230,19 @@ pub fn keygen_with_mode(args: &KeygenArgs, mode: OutputMode) -> Result<(), ToolE
         ),
         OutputMode::Quiet => Ok(()),
         OutputMode::Json => {
-            let key_id_hex = hex::encode(pair.key_id().as_bytes());
-            let algorithm = escape(pair.alg().id());
-            let path_display = path.display().to_string();
-            let interim_note = interim_key_note(pair.alg());
-            let capacity = 384usize
-                .saturating_add(path_display.len())
-                .saturating_add(interim_note.as_ref().map_or(0, String::len));
-            let rendered = json::success_stream("keygen", capacity, |w| {
-                w.object(|data| {
-                    data.field_str("key_id", &key_id_hex);
-                    data.field_str("profile", profile_name(pair.profile()));
-                    data.field_str("algorithm", &algorithm);
-                    data.field_str("path", &path_display);
-                    data.field_opt_str("interim_note", interim_note.as_deref());
+            let key_id = hex::encode(pair.key_id().as_bytes());
+            let alg = escape(pair.alg().id());
+            let path_str = path.display().to_string();
+            let note = interim_key_note(pair.alg());
+            json::write_success_stream("keygen", |w| {
+                w.object(|obj| {
+                    obj.field_str("key_id", &key_id);
+                    obj.field_str("profile", profile_name(pair.profile()));
+                    obj.field_str("algorithm", &alg);
+                    obj.field_str("path", &path_str);
+                    obj.field_opt_str("interim_note", note.as_deref());
                 });
-            });
-            output::write_raw_out(&rendered)
+            })
         }
     }
 }
