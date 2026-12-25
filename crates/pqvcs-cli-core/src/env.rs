@@ -24,10 +24,26 @@ mod prod {
 
     /// No-op in release builds without thread-local environment overrides.
     pub fn apply_to_command(_command: &mut Command) {}
+
+    /// Zero-sized snapshot of thread-local overrides in release builds.
+    #[derive(Debug, Clone, Default)]
+    pub struct EnvSnapshot;
+
+    /// Captures the calling thread's environment overrides (no-op in release builds).
+    pub fn snapshot_overrides() -> EnvSnapshot {
+        EnvSnapshot
+    }
+
+    impl EnvSnapshot {
+        /// Runs `f` with the captured overrides active on the current thread.
+        pub fn apply_scoped<R>(&self, f: impl FnOnce() -> R) -> R {
+            f()
+        }
+    }
 }
 
 #[cfg(not(any(test, debug_assertions)))]
-pub use prod::{apply_to_command, var, var_os};
+pub use prod::{apply_to_command, snapshot_overrides, var, var_os, EnvSnapshot};
 
 #[cfg(any(test, debug_assertions))]
 mod overlay {
@@ -77,6 +93,48 @@ mod overlay {
                 }
             }
         });
+    }
+
+    /// Snapshot of the calling thread's environment overrides for propagation
+    /// into scoped worker threads.
+    #[derive(Debug, Clone, Default)]
+    pub struct EnvSnapshot {
+        overrides: BTreeMap<String, Option<OsString>>,
+    }
+
+    /// Captures the calling thread's active environment overrides.
+    pub fn snapshot_overrides() -> EnvSnapshot {
+        EnvSnapshot {
+            overrides: OVERRIDES.with(|cell| cell.borrow().clone()),
+        }
+    }
+
+    impl EnvSnapshot {
+        /// Runs `f` with the captured overrides active on the current thread,
+        /// restoring the previous overrides when `f` returns or unwinds.
+        pub fn apply_scoped<R>(&self, f: impl FnOnce() -> R) -> R {
+            if self.overrides.is_empty() {
+                return f();
+            }
+            struct Restore(BTreeMap<String, Option<OsString>>);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    OVERRIDES.with(|cell| {
+                        *cell.borrow_mut() = std::mem::take(&mut self.0);
+                    });
+                }
+            }
+            let previous = OVERRIDES.with(|cell| {
+                let mut map = cell.borrow_mut();
+                let prev = map.clone();
+                for (name, value) in &self.overrides {
+                    map.insert(name.clone(), value.clone());
+                }
+                prev
+            });
+            let _restore = Restore(previous);
+            f()
+        }
     }
 
     /// Restores thread-local environment overrides when dropped.
@@ -142,7 +200,7 @@ mod overlay {
 }
 
 #[cfg(any(test, debug_assertions))]
-pub use overlay::{apply_to_command, var, var_os, EnvGuard};
+pub use overlay::{apply_to_command, snapshot_overrides, var, var_os, EnvGuard, EnvSnapshot};
 
 #[cfg(test)]
 mod tests {
