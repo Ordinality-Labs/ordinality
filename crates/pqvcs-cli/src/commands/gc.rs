@@ -71,9 +71,6 @@ pub struct GcArgs {
     /// unsaved working-copy files before pruning).
     #[arg(long)]
     pub force: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Summary of what `ord gc` did (or would do under `--dry-run`).
@@ -135,7 +132,7 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let repo = ctx.open_repo(lock_mode)?;
     let summary = gc_repo_with_key_store(&repo, args, SystemClock.now(), ctx.key_store_dir())?;
-    if args.json {
+    if ctx.is_json() {
         json::print_success_stream(ctx, "gc", |w| write_summary_json(w, &summary))?;
     } else {
         ctx.print_human(&render(&summary))?;

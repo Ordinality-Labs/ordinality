@@ -41,9 +41,6 @@ pub struct ProofCreateArgs {
     /// The description of the saved change.
     #[arg(short = 'm', long = "message")]
     pub message: Option<String>,
-    /// Emit the stable JSON result or refusal.
-    #[arg(long)]
-    pub json: bool,
     /// Use an existing signed agent change warrant.
     #[arg(long, value_name = "PATH")]
     pub warrant: Option<PathBuf>,
@@ -64,9 +61,6 @@ pub struct ProofWarrantArgs {
     /// Write the signed `.acw` warrant to this path.
     #[arg(short = 'o', long, value_name = "PATH")]
     pub output: PathBuf,
-    /// Emit JSON output.
-    #[arg(long)]
-    pub json: bool,
 }
 const POLICY_BYTES: &[u8] = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
 
@@ -256,7 +250,7 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
     let output_path = ctx.resolve_external(&args.output);
     let stored_warrant = StoredRecord::from_signed(&signed_warrant).encode()?;
     write_atomic(&output_path, &stored_warrant, false)?;
-    if args.json {
+    if ctx.is_json() {
         let path_str = args.output.to_string_lossy();
         ctx.print_stdout(&proof_output::format_warrant_created(
             &warrant_id,
@@ -511,15 +505,15 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
                 &agent_key.key_id(),
                 repo.config().profile,
             ) {
-                if args.json {
+                if ctx.is_json() {
                     return Err(proof_output::create_refused(
-                        ctx,
                         proof_output::format_create_refusal_styled(
                             &error,
                             &warrant.fields.paths,
-                            args.json,
+                            ctx.is_json(),
                             ctx.presentation().style(),
                         ),
+                        ctx.is_json(),
                     ));
                 }
                 return Err(CliError::Proof(error.to_string()));
@@ -567,15 +561,15 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         }
         Some((signed_warrant, warrant, delegation_record)) => {
             let emit_refusal = |refusal: PccRefusal| {
-                if refusal.code == RefusalCode::AcwScope || args.json {
+                if refusal.code == RefusalCode::AcwScope || ctx.is_json() {
                     proof_output::create_refused(
-                        ctx,
                         proof_output::format_create_refusal_styled(
                             &refusal,
                             &warrant.fields.paths,
-                            args.json,
+                            ctx.is_json(),
                             ctx.presentation().style(),
                         ),
+                        ctx.is_json(),
                     )
                 } else {
                     CliError::Proof(refusal.to_string())
@@ -1055,7 +1049,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             || default_relative_proof_path.clone(),
             |path| path.display().to_string(),
         );
-        if args.json {
+        if ctx.is_json() {
             Ok(proof_output::format_create_accepted(
                 &proof_output::CreateAcceptedSummary {
                     human,
@@ -1081,7 +1075,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         }
     })()
     .and_then(|rendered| {
-        if args.json {
+        if ctx.is_json() {
             ctx.print_stdout(&rendered)
         } else {
             ctx.print_human(&rendered)

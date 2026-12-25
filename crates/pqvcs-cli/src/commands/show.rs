@@ -74,9 +74,6 @@ pub struct ShowArgs {
         value_parser = clap::value_parser!(u8).range(0..=100)
     )]
     pub find_copies: Option<u8>,
-    /// Write the JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
     /// Limit diff output to these file or directory paths.
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -93,7 +90,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let simulated_view = if rev_expr.contains('@') && idx.current_view().is_some() {
         let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-        if !args.json {
+        if !ctx.is_json() {
             print_snapshot_warnings(ctx, &scan.report);
         }
         scan.changed.map(|(view, _)| view)
@@ -168,7 +165,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let rev_full = to_id.render();
     let description_escaped = escape(&to_change.description);
 
-    if args.json {
+    if ctx.is_json() {
         return json::print_success_stream(ctx, "show", |w| {
             w.object(|obj| {
                 obj.field_str("change_id", &change_id_full);

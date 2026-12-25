@@ -110,18 +110,33 @@ pub struct Presentation {
     pub pager: bool,
     /// How timestamps are formatted in human-readable output.
     pub time: TimeFormat,
+    /// Whether machine-readable JSON output (`--json`) is active.
+    pub json: bool,
     /// Diagnostic verbosity level (`quiet`, `normal`, or `verbose`).
     pub verbosity: Verbosity,
 }
 
 impl Presentation {
-    /// Plain, uncolored, unpaged UTC presentation suitable for pipes, JSON, and unit tests.
+    /// Plain, uncolored, unpaged UTC presentation suitable for pipes and unit tests.
     pub const fn plain() -> Self {
         Self {
             color: false,
             stderr_color: false,
             pager: false,
             time: TimeFormat::Utc,
+            json: false,
+            verbosity: Verbosity::Normal,
+        }
+    }
+
+    /// Plain, uncolored, unpaged UTC presentation with JSON output enabled.
+    pub const fn json() -> Self {
+        Self {
+            color: false,
+            stderr_color: false,
+            pager: false,
+            time: TimeFormat::Utc,
+            json: true,
             verbosity: Verbosity::Normal,
         }
     }
@@ -288,7 +303,7 @@ impl Presentation {
         if is_json {
             return Self {
                 verbosity,
-                ..Self::plain()
+                ..Self::json()
             };
         }
         let mut stdout_probe = Some(probe_stdout_tty);
@@ -328,6 +343,7 @@ impl Presentation {
             stderr_color: stderr_color_enabled,
             pager: pager_enabled,
             time: time_format,
+            json: false,
             verbosity,
         }
     }

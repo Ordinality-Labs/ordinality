@@ -21,9 +21,10 @@ Flags:
 - `-m <message>` / `--message <message>`: description for the saved change.
 - `--warrant <path>`: path to an existing signed `.acw` agent change warrant (required when running inside an agent run).
 - `--output <path>`: write the `.ocp` proof bundle to `<path>` instead of the default digest-named path.
-- `--json`: emit a proof-domain JSON object on standard output:
-  - `pqvcs/proof-create-result/v1` on success (exit status `0`);
-  - `pqvcs/proof-refusal/v1` on pre-mutation refusal (exit status `1`).
+- `--json`: emit a minified `ordinality.cli.v1` JSON envelope:
+  - on success (exit status `0`), written to standard output with `ok: true` and the proof-create result under `data`;
+  - on pre-mutation refusal (exit status `1`), written to standard error with `ok: false`, `error.kind = "proof_refused"`, and structured refusal fields under `error`.
+  - set `ORD_LEGACY_PROOF_JSON=1` to opt into the legacy `pqvcs/proof-create-result/v1` and `pqvcs/proof-refusal/v1` stdout schemas.
 
 #### `ord proof warrant --run <run-id> --output <path> [--json]`
 
@@ -46,17 +47,20 @@ Arguments and flags:
 - `--object-root <path>`: explicit read-only content-addressed object root (may be repeated).
 - `--witness-trust-anchors <path>`: pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
 - `--evaluation-time <ms>`: logical evaluation time in milliseconds for warrant predicates.
-- `--json`: emit a dedicated proof-domain JSON object on standard output:
-  - `pqvcs/proof-verify-result/v1` when accepted (exit status `0`);
-  - `pqvcs/proof-refusal/v1` when refused or malformed (exit status `1`);
-  - `pqvcs/proof-incomplete/v1` when required dependency objects or capsule sections are missing (exit status `2`).
+- `--json`: emit a minified `ordinality.cli.v1` JSON envelope:
+  - when accepted (exit status `0`), written to standard output with `ok: true` and the verify result under `data`;
+  - when refused or malformed (exit status `1`), written to standard error with `ok: false` and `error.kind = "proof_refused"`;
+  - when required dependency objects or capsule sections are missing (exit status `3`), written to standard error with `ok: false` and `error.kind = "proof_incomplete"`;
+  - on I/O errors (exit status `1`), written to standard error with `ok: false` and `error.kind = "io"`.
+  - set `ORD_LEGACY_PROOF_JSON=1` to opt into the legacy `pqvcs/proof-verify-result/v1`, `pqvcs/proof-refusal/v1`, and `pqvcs/proof-incomplete/v1` stdout schemas.
 
 Exit codes for `ord proof verify`:
 
 - `0`: proof accepted.
-- `1`: proof refused or malformed.
-- `2`: usage error from argument parsing, or `IncompleteProof` (missing dependency objects or capsule sections).
-- `74` (`EX_IOERR`): I/O error while reading the bundle or supporting input files.
+- `1`: proof refused or malformed, or I/O error in `--json` mode.
+- `2`: usage error from argument parsing.
+- `3`: `IncompleteProof` (missing dependency objects or capsule sections).
+- `74` (`EX_IOERR`): I/O error while reading the bundle or supporting input files in human (non-`--json`) mode.
 
 #### `ord proof protect <proof> --descriptor <path> --reconciliation <path> --evaluation-time <ms> --output <path> [options]`
 

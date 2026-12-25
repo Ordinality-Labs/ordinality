@@ -159,8 +159,8 @@ def replay_one(binary: Path, export: dict[str, Any], work: Path) -> dict[str, An
         missing = verify(binary, missing_stage, True, export["evaluationTimeMs"])
         rows.append({"variant": "missing-dependency", "removed": victim, **missing})
         require_unchanged(missing, "$.runs.missing")
-        if missing["exitCode"] != 2:
-            fail("ERR_M8_REPLAY_RUN", "missing dependency did not exit 2", "$.runs.missing")
+        if missing["exitCode"] != 3:
+            fail("ERR_M8_REPLAY_RUN", "missing dependency did not exit 3", "$.runs.missing")
 
         altered_stage = work / (source.name + "-altered")
         copy_export(source, altered_stage)
