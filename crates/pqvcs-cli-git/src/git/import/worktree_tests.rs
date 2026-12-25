@@ -13,20 +13,35 @@ use super::fast_files::{fast_files_state_with_mapping, FastFilesRead};
 use super::tests::{git, start_repo};
 use super::{has_pending_import, import, import_with_summary};
 use crate::git::binary::find_on_path;
-use crate::git::binary::test_support::{fake_git, isolate_git_env, shell_quote, EnvGuard, TestDir};
+#[cfg(not(windows))]
+use crate::git::binary::test_support::shell_quote;
+use crate::git::binary::test_support::{fake_git, isolate_git_env, EnvGuard, TestDir};
 use crate::git::colocate;
+
+#[cfg(windows)]
+fn batch_path(path: &Path) -> String {
+    let text = path.to_string_lossy().into_owned();
+    text.strip_prefix(r"\\?\")
+        .map_or_else(|| text.clone(), str::to_owned)
+}
 
 fn logging_git_wrapper(bin_dir: &Path, log_path: &Path) -> PathBuf {
     let real_git = find_on_path().unwrap();
+    #[cfg(not(windows))]
     let unix = format!(
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
         shell_quote(log_path),
         shell_quote(&real_git),
     );
+    #[cfg(not(windows))]
+    let windows = String::new();
+    #[cfg(windows)]
+    let unix = String::new();
+    #[cfg(windows)]
     let windows = format!(
-        "@echo off\r\necho %* >> \"{}\"\r\n\"{}\" %*\r\n",
-        log_path.display(),
-        real_git.display(),
+        "@echo off\r\necho %* >> \"{}\"\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
+        batch_path(log_path),
+        batch_path(&real_git),
     );
     fake_git(bin_dir, "git-wrap", &unix, &windows)
 }

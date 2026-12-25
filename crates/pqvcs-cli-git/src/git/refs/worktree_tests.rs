@@ -12,7 +12,9 @@ use super::{
     files_state_scan_count, read_head_and_commit, read_state_fallback,
     read_state_with_known_commits, reset_files_state_scan_count,
 };
-use crate::git::binary::test_support::{fake_git, shell_quote, EnvGuard, TestDir};
+#[cfg(not(windows))]
+use crate::git::binary::test_support::shell_quote;
+use crate::git::binary::test_support::{fake_git, EnvGuard, TestDir};
 use crate::git::binary::{find_on_path, Git};
 use crate::git::config::RefStorage;
 
@@ -25,17 +27,30 @@ fn run_git_in(scratch: &Scratch, dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
+#[cfg(windows)]
+fn batch_path(path: &Path) -> String {
+    let text = path.to_string_lossy().into_owned();
+    text.strip_prefix(r"\\?\")
+        .map_or_else(|| text.clone(), str::to_owned)
+}
+
 fn logging_git_wrapper(bin_dir: &Path, log_path: &Path) -> std::path::PathBuf {
     let real_git = find_on_path().unwrap();
+    #[cfg(not(windows))]
     let unix = format!(
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
         shell_quote(log_path),
         shell_quote(&real_git),
     );
+    #[cfg(not(windows))]
+    let windows = String::new();
+    #[cfg(windows)]
+    let unix = String::new();
+    #[cfg(windows)]
     let windows = format!(
-        "@echo off\r\necho %* >> \"{}\"\r\n\"{}\" %*\r\n",
-        log_path.display(),
-        real_git.display(),
+        "@echo off\r\necho %* >> \"{}\"\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
+        batch_path(log_path),
+        batch_path(&real_git),
     );
     fake_git(bin_dir, "git-wrap", &unix, &windows)
 }
