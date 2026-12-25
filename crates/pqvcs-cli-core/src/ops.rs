@@ -613,7 +613,7 @@ fn record_batch_inner(
     idx: &mut OpIndex,
     signer: &Signer,
     ops: &[PendingOp<'_>],
-    mut pre_sync: Option<&mut dyn FnMut() -> Result<(), CliError>>,
+    pre_sync: Option<&mut dyn FnMut() -> Result<(), CliError>>,
     force_syncfs: bool,
 ) -> Result<Vec<ObjectId>, CliError> {
     if ops.is_empty() {
@@ -835,6 +835,7 @@ fn record_batch_inner(
 
     #[cfg(target_os = "linux")]
     {
+        let mut pre_sync = pre_sync;
         let use_coalesced_syncfs = any_view_change || pre_sync.is_some() || force_syncfs;
         if use_coalesced_syncfs {
             let mut pre_sync_err: Option<CliError> = None;
@@ -883,7 +884,7 @@ fn record_batch_inner(
         if any_view_change {
             crate::ops_rebase::sync_workspace_wc_rev(repo, store, final_view_id.as_ref());
         }
-        if let Some(hook) = pre_sync.as_deref_mut() {
+        if let Some(hook) = pre_sync {
             hook()?;
         }
     }
