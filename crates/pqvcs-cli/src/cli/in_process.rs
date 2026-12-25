@@ -34,6 +34,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    crate::ensure_dead_run_closer_registered();
     let stdout_buf = OutputBuffer::new();
     let stderr_buf = OutputBuffer::new();
     let _stderr_guard = pqvcs_cli_core::stderr::bind(stderr_buf.shared_buffer());

@@ -661,9 +661,17 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         text = action_path.read_text(encoding="utf-8")
         for crate_dir in (
             "crates/pqvcs-cli",
+            "crates/pqvcs-cli-agent",
             "crates/pqvcs-cli-core",
-            "crates/pqvcs-cli-wc",
+            "crates/pqvcs-cli-engine",
             "crates/pqvcs-cli-git",
+            "crates/pqvcs-cli-hosted",
+            "crates/pqvcs-cli-inspect",
+            "crates/pqvcs-cli-mutate",
+            "crates/pqvcs-cli-proof",
+            "crates/pqvcs-cli-rehearse",
+            "crates/pqvcs-cli-runtime",
+            "crates/pqvcs-cli-wc",
             "crates/pqvcs-kernel",
             "crates/pqvcs-keystore",
             "crates/pqvcs-path-guard",
