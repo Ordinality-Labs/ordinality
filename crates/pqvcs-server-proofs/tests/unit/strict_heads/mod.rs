@@ -21,7 +21,10 @@ use pqvcs_server_identity::verify::{FreshnessStatus, TimeTier, WitnessQuorumStat
 use pqvcs_server_proofs::note_time::{
     ParsedPublicationNote, PublicationNoteRole, VerifiedPublicationNote,
 };
-use pqvcs_server_proofs::strict_heads::*;
+use pqvcs_server_proofs::strict_heads::{
+    verify_strict_heads, StrictHeadError, StrictHeadErrorKind, StrictHeadNeed, StrictHeadsInput,
+    StrictWitnessSignatureVerifier, VerifiedStrictHeads, STRICT_HEAD_SECTION,
+};
 use pqvcs_wire::capsule::{Manifest, Section, SubjectKind};
 use pqvcs_wire::sha384 as sha384_array;
 use pqvcs_wire::signer_roster::{Operator, Roster};

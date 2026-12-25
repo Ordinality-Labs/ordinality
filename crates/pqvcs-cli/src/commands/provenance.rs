@@ -146,7 +146,7 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
         if is_json {
             warnings.push(warning);
         } else {
-            ctx.write_stderr_line(&format!("ord: warning: {warning}"));
+            ctx.write_warning(&warning);
         }
     }
     let idx = if is_json {

@@ -41,23 +41,40 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
+try:
+    from scripts.guard_git import (
+        collect_deleted_paths,
+        collect_diff_targets,
+        git_run,
+        list_staged_files,
+        list_tracked_files,
+        normalize_rel_path,
+        read_commit_blob,
+        read_commit_blobs_batch,
+        read_staged_blob,
+        resolve_range_tip,
+        resolve_repo_root,
+    )
+except ModuleNotFoundError:
+    import importlib.util as _importlib_util
 
-from guard_git import (  # noqa: E402
-    collect_deleted_paths,
-    collect_diff_targets,
-    git_run,
-    list_staged_files,
-    list_tracked_files,
-    normalize_rel_path,
-    read_commit_blob,
-    read_commit_blobs_batch,
-    read_staged_blob,
-    resolve_range_tip,
-    resolve_repo_root,
-)
+    _guard_git_spec = _importlib_util.spec_from_file_location(
+        "guard_git", Path(__file__).resolve().parent / "guard_git.py"
+    )
+    assert _guard_git_spec is not None and _guard_git_spec.loader is not None
+    _guard_git = _importlib_util.module_from_spec(_guard_git_spec)
+    _guard_git_spec.loader.exec_module(_guard_git)
+    collect_deleted_paths = _guard_git.collect_deleted_paths
+    collect_diff_targets = _guard_git.collect_diff_targets
+    git_run = _guard_git.git_run
+    list_staged_files = _guard_git.list_staged_files
+    list_tracked_files = _guard_git.list_tracked_files
+    normalize_rel_path = _guard_git.normalize_rel_path
+    read_commit_blob = _guard_git.read_commit_blob
+    read_commit_blobs_batch = _guard_git.read_commit_blobs_batch
+    read_staged_blob = _guard_git.read_staged_blob
+    resolve_range_tip = _guard_git.resolve_range_tip
+    resolve_repo_root = _guard_git.resolve_repo_root
 
 DEFAULT_BASELINE_REL_PATH = "scripts/naming-guard-baseline.json"
 SELF_PATHS = frozenset(
