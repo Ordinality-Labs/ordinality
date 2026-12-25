@@ -49,7 +49,7 @@
     "crates/pqvcs-server-admission/src/real_process_recorder.rs": 2661,
     "crates/pqvcs-server-admission/src/sealed_install.rs": 1254,
     "crates/pqvcs-server-admission/src/trace_oracle.rs": 1184,
-    "crates/pqvcs-server-concealment/src/concealment_acl.rs": 1094,
+    "crates/pqvcs-server-concealment/src/concealment_acl.rs": 1087,
     "crates/pqvcs-server-governance/src/client_freshness.rs": 1632,
     "crates/pqvcs-server-governance/src/conflict_resolution.rs": 1931,
     "crates/pqvcs-server-governance/src/detector_engine.rs": 1457,
