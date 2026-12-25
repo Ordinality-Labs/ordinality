@@ -17,7 +17,7 @@ use pqvcs_kernel::crypto::keys::Profile;
 
 use crate::commands::{editor, mergetool, RunContext};
 use crate::error::CliError;
-use crate::json::{self, JsonObject};
+use crate::json::{self, JsonObject, JsonSink};
 use crate::prefs::{
     global_preferences_path, local_preferences_path, read_preferences_if_exists,
     tokenize_alias_value, validate_agent_pref_value, write_preferences, LayeredPreferences,
@@ -337,35 +337,37 @@ impl ConfigKey {
         }
     }
 
-    fn write_json_field(self, obj: &mut JsonObject<'_>, field: &str, config: &Config) {
+    fn write_json_field<S: JsonSink>(
+        self,
+        obj: &mut JsonObject<'_, S>,
+        name: &str,
+        config: &Config,
+    ) {
         match self {
-            Self::Format => obj.field_u64(field, config.format),
-            Self::Repository => obj.field_str(field, &hex::encode(config.repository)),
-            Self::Hash => obj.field_str(field, config.hash.name()),
-            Self::Profile => obj.field_str(field, profile_name(config.profile)),
-            Self::CaseInsensitive => obj.field_bool(field, config.case_insensitive),
-            Self::Normalization => obj.field_str(field, config.normalization.as_str()),
-            Self::MaxNewFileSize => obj.field_u64(field, config.max_new_file_size),
-            Self::GitProvenanceTrailers => obj.field_bool(field, config.git_provenance_trailers),
-            Self::Mergetool => obj.field_opt_str(field, config.mergetool.as_deref()),
-            Self::PreSaveHook => obj.field_opt_str(field, config.pre_save_hook.as_deref()),
-            Self::CommitMsgHook => obj.field_opt_str(field, config.commit_msg_hook.as_deref()),
-            Self::PostSaveHook => obj.field_opt_str(field, config.post_save_hook.as_deref()),
-            Self::PrePushHook => obj.field_opt_str(field, config.pre_push_hook.as_deref()),
+            Self::Format => obj.field_u64(name, config.format),
+            Self::Repository => obj.field_str(name, &hex::encode(config.repository)),
+            Self::Hash => obj.field_str(name, config.hash.name()),
+            Self::Profile => obj.field_str(name, profile_name(config.profile)),
+            Self::CaseInsensitive => obj.field_bool(name, config.case_insensitive),
+            Self::Normalization => obj.field_str(name, config.normalization.as_str()),
+            Self::MaxNewFileSize => obj.field_u64(name, config.max_new_file_size),
+            Self::GitProvenanceTrailers => obj.field_bool(name, config.git_provenance_trailers),
+            Self::Mergetool => obj.field_opt_str(name, config.mergetool.as_deref()),
+            Self::PreSaveHook => obj.field_opt_str(name, config.pre_save_hook.as_deref()),
+            Self::CommitMsgHook => obj.field_opt_str(name, config.commit_msg_hook.as_deref()),
+            Self::PostSaveHook => obj.field_opt_str(name, config.post_save_hook.as_deref()),
+            Self::PrePushHook => obj.field_opt_str(name, config.pre_push_hook.as_deref()),
             Self::AllowTrackedPreSaveHook => {
-                obj.field_bool(field, config.allow_tracked_pre_save_hook);
+                obj.field_bool(name, config.allow_tracked_pre_save_hook);
             }
-            Self::AllowTrackedHooks => obj.field_bool(field, config.allow_tracked_hooks),
-            Self::GitPreCommitHook => obj.field_bool(field, config.git_pre_commit_hook),
-            Self::GitHooks => obj.field_bool(field, config.git_hooks),
-            Self::GitPrePushHook => obj.field_bool(field, config.git_pre_push_hook),
-            Self::HookTimeoutSeconds => obj.field_u64(field, config.hook_timeout_seconds),
-            Self::LockTimeoutMs => match config.lock_timeout_ms {
-                Some(ms) => obj.field_u64(field, ms),
-                None => obj.field_null(field),
-            },
-            Self::AutoPackLooseObjects => obj.field_u64(field, config.auto_pack_loose_objects),
-            Self::AutoPackLooseBytes => obj.field_u64(field, config.auto_pack_loose_bytes),
+            Self::AllowTrackedHooks => obj.field_bool(name, config.allow_tracked_hooks),
+            Self::GitPreCommitHook => obj.field_bool(name, config.git_pre_commit_hook),
+            Self::GitHooks => obj.field_bool(name, config.git_hooks),
+            Self::GitPrePushHook => obj.field_bool(name, config.git_pre_push_hook),
+            Self::HookTimeoutSeconds => obj.field_u64(name, config.hook_timeout_seconds),
+            Self::LockTimeoutMs => obj.field_opt_u64(name, config.lock_timeout_ms),
+            Self::AutoPackLooseObjects => obj.field_u64(name, config.auto_pack_loose_objects),
+            Self::AutoPackLooseBytes => obj.field_u64(name, config.auto_pack_loose_bytes),
         }
     }
 }
@@ -388,24 +390,30 @@ pub(crate) fn config(command: &ConfigCommand, ctx: &RunContext) -> Result<(), Cl
     }
 }
 
-fn write_storage_config_fields(obj: &mut JsonObject<'_>, cfg: &Config) {
-    for key in ALL_STORAGE_KEYS {
-        key.write_json_field(obj, key.as_str(), cfg);
-    }
-}
-
-fn write_storage_entry_object(obj: &mut JsonObject<'_>, key: ConfigKey, cfg: &Config) {
+fn write_storage_entry<S: JsonSink>(obj: &mut JsonObject<'_, S>, key: ConfigKey, config: &Config) {
     obj.field_str("key", key.as_str());
-    key.write_json_field(obj, "value", cfg);
+    key.write_json_field(obj, "value", config);
     obj.field_bool("mutable", key.is_mutable());
     obj.field_str("scope", PrefScope::Repo.as_str());
 }
 
-fn write_pref_entry_object(obj: &mut JsonObject<'_>, key: &str, value: &str, scope: PrefScope) {
+fn write_text_entry<S: JsonSink>(
+    obj: &mut JsonObject<'_, S>,
+    key: &str,
+    value: &str,
+    mutable: bool,
+    scope: PrefScope,
+) {
     obj.field_str("key", key);
     obj.field_str("value", value);
-    obj.field_bool("mutable", true);
+    obj.field_bool("mutable", mutable);
     obj.field_str("scope", scope.as_str());
+}
+
+fn write_storage_fields<S: JsonSink>(obj: &mut JsonObject<'_, S>, cfg: &Config) {
+    for key in ALL_STORAGE_KEYS {
+        key.write_json_field(obj, key.as_str(), cfg);
+    }
 }
 
 fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -415,25 +423,24 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             let global_path = global_preferences_path()?;
             let prefs = read_preferences_if_exists(&global_path)?;
             if args.json {
-                let capacity = 256usize.saturating_add(prefs.iter().count().saturating_mul(96));
-                let body = json::success_stream("config list", capacity, |w| {
-                    w.object(|data| {
-                        data.field_array("entries", |arr| {
+                json::print_success_stream(ctx, "config list", |w| {
+                    w.object(|obj| {
+                        obj.field_array("entries", |arr| {
                             for (k, v) in prefs.iter() {
                                 arr.object(|entry| {
-                                    write_pref_entry_object(
+                                    write_text_entry(
                                         entry,
                                         &k.as_key_string(),
                                         v,
+                                        true,
                                         PrefScope::Global,
                                     );
                                 });
                             }
                         });
-                        data.field_str("scope", PrefScope::Global.as_str());
+                        obj.field_str("scope", PrefScope::Global.as_str());
                     });
-                });
-                super::log::print(&body, ctx)
+                })
             } else {
                 super::log::print(&prefs.render(), ctx)
             }
@@ -443,30 +450,28 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             let cfg = repo.config();
             let local_prefs = read_preferences_if_exists(&local_preferences_path(repo.dir()))?;
             if args.json {
-                let capacity =
-                    1536usize.saturating_add(local_prefs.iter().count().saturating_mul(96));
-                let body = json::success_stream("config list", capacity, |w| {
-                    w.object(|data| {
-                        write_storage_config_fields(data, cfg);
-                        data.field_array("entries", |arr| {
+                json::print_success_stream(ctx, "config list", |w| {
+                    w.object(|obj| {
+                        write_storage_fields(obj, cfg);
+                        obj.field_array("entries", |arr| {
                             for key in ALL_STORAGE_KEYS {
-                                arr.object(|entry| write_storage_entry_object(entry, key, cfg));
+                                arr.object(|entry| write_storage_entry(entry, key, cfg));
                             }
                             for (key, value) in local_prefs.iter() {
                                 arr.object(|entry| {
-                                    write_pref_entry_object(
+                                    write_text_entry(
                                         entry,
                                         &key.as_key_string(),
                                         value,
+                                        true,
                                         PrefScope::Local,
                                     );
                                 });
                             }
                         });
-                        data.field_str("scope", PrefScope::Local.as_str());
+                        obj.field_str("scope", PrefScope::Local.as_str());
                     });
-                });
-                super::log::print(&body, ctx)
+                })
             } else {
                 let mut out = cfg.render();
                 out.push_str(&local_prefs.render());
@@ -479,24 +484,22 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             let layered = LayeredPreferences::load(Some(repo.dir()))?;
             let pref_entries = layered.effective_entries();
             if args.json {
-                let capacity = 1536usize.saturating_add(pref_entries.len().saturating_mul(96));
-                let body = json::success_stream("config list", capacity, |w| {
-                    w.object(|data| {
-                        write_storage_config_fields(data, cfg);
-                        data.field_array("entries", |arr| {
+                json::print_success_stream(ctx, "config list", |w| {
+                    w.object(|obj| {
+                        write_storage_fields(obj, cfg);
+                        obj.field_array("entries", |arr| {
                             for key in ALL_STORAGE_KEYS {
-                                arr.object(|entry| write_storage_entry_object(entry, key, cfg));
+                                arr.object(|entry| write_storage_entry(entry, key, cfg));
                             }
                             for (key, value, src_scope) in &pref_entries {
                                 arr.object(|entry| {
-                                    write_pref_entry_object(entry, key, value, *src_scope);
+                                    write_text_entry(entry, key, value, true, *src_scope);
                                 });
                             }
                         });
-                        data.field_str("scope", "merged");
+                        obj.field_str("scope", "merged");
                     });
-                });
-                super::log::print(&body, ctx)
+                })
             } else {
                 let mut out = cfg.render();
                 for (key, value, _) in pref_entries {
@@ -523,17 +526,16 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
         let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
         let cfg = repo.config();
         if args.json {
-            let body = json::success_stream("config get", 256, |w| {
-                w.object(|data| {
-                    data.field_str("key", key.as_str());
-                    key.write_json_field(data, "value", cfg);
-                    data.field_bool("mutable", key.is_mutable());
+            return json::print_success_stream(ctx, "config get", |w| {
+                w.object(|obj| {
+                    obj.field_str("key", key.as_str());
+                    key.write_json_field(obj, "value", cfg);
+                    obj.field_bool("mutable", key.is_mutable());
                     if scope == ConfigScope::Local {
-                        data.field_str("scope", PrefScope::Repo.as_str());
+                        obj.field_str("scope", PrefScope::Repo.as_str());
                     }
                 });
             });
-            return super::log::print(&body, ctx);
         }
         let line = format!("{}\n", key.format_value(cfg));
         return super::log::print(&line, ctx);
@@ -569,16 +571,11 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if args.json {
-        let key_str = pref_key.as_key_string();
-        let capacity = 256usize
-            .saturating_add(key_str.len())
-            .saturating_add(value.len());
-        let body = json::success_stream("config get", capacity, |w| {
-            w.object(|data| {
-                write_pref_entry_object(data, &key_str, &value, active_scope);
+        json::print_success_stream(ctx, "config get", |w| {
+            w.object(|obj| {
+                write_text_entry(obj, &pref_key.as_key_string(), &value, true, active_scope);
             });
-        });
-        super::log::print(&body, ctx)
+        })
     } else {
         let line = format!("{value}\n");
         super::log::print(&line, ctx)
@@ -751,16 +748,14 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         repo.write_config(updated)?;
 
         if args.json {
-            let cfg = repo.config();
-            let body = json::success_stream("config set", 256, |w| {
-                w.object(|data| {
-                    data.field_str("key", key.as_str());
-                    key.write_json_field(data, "value", cfg);
-                    data.field_bool("mutable", true);
-                    data.field_str("scope", PrefScope::Repo.as_str());
+            return json::print_success_stream(ctx, "config set", |w| {
+                w.object(|obj| {
+                    obj.field_str("key", key.as_str());
+                    key.write_json_field(obj, "value", repo.config());
+                    obj.field_bool("mutable", true);
+                    obj.field_str("scope", PrefScope::Repo.as_str());
                 });
             });
-            return super::log::print(&body, ctx);
         }
         let line = format!("{} = {}\n", key.as_str(), key.format_value(repo.config()));
         return super::log::print(&line, ctx);
@@ -803,16 +798,17 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if args.json {
-        let key_str = pref_key.as_key_string();
-        let capacity = 256usize
-            .saturating_add(key_str.len())
-            .saturating_add(saved_value.len());
-        let body = json::success_stream("config set", capacity, |w| {
-            w.object(|data| {
-                write_pref_entry_object(data, &key_str, &saved_value, target_scope);
+        json::print_success_stream(ctx, "config set", |w| {
+            w.object(|obj| {
+                write_text_entry(
+                    obj,
+                    &pref_key.as_key_string(),
+                    &saved_value,
+                    true,
+                    target_scope,
+                );
             });
-        });
-        super::log::print(&body, ctx)
+        })
     } else {
         let line = format!("{} = {}\n", pref_key.as_key_string(), saved_value);
         super::log::print(&line, ctx)
@@ -867,16 +863,14 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
         repo.write_config(updated)?;
 
         if args.json {
-            let cfg = repo.config();
-            let body = json::success_stream("config unset", 256, |w| {
-                w.object(|data| {
-                    data.field_str("key", key.as_str());
-                    key.write_json_field(data, "value", cfg);
-                    data.field_bool("mutable", true);
-                    data.field_str("scope", PrefScope::Repo.as_str());
+            return json::print_success_stream(ctx, "config unset", |w| {
+                w.object(|obj| {
+                    obj.field_str("key", key.as_str());
+                    key.write_json_field(obj, "value", repo.config());
+                    obj.field_bool("mutable", true);
+                    obj.field_str("scope", PrefScope::Repo.as_str());
                 });
             });
-            return super::log::print(&body, ctx);
         }
         let line = format!("{} = {}\n", key.as_str(), key.format_value(repo.config()));
         return super::log::print(&line, ctx);
@@ -904,17 +898,14 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if args.json {
-        let key_str = pref_key.as_key_string();
-        let capacity = 256usize.saturating_add(key_str.len());
-        let body = json::success_stream("config unset", capacity, |w| {
-            w.object(|data| {
-                data.field_str("key", &key_str);
-                data.field_null("value");
-                data.field_bool("mutable", true);
-                data.field_str("scope", target_scope.as_str());
+        json::print_success_stream(ctx, "config unset", |w| {
+            w.object(|obj| {
+                obj.field_str("key", &pref_key.as_key_string());
+                obj.field_null("value");
+                obj.field_bool("mutable", true);
+                obj.field_str("scope", target_scope.as_str());
             });
-        });
-        super::log::print(&body, ctx)
+        })
     } else {
         let line = format!("unset {}\n", pref_key.as_key_string());
         super::log::print(&line, ctx)
@@ -936,14 +927,12 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let display = target_path.display().to_string();
     if args.json {
-        let capacity = 256usize.saturating_add(display.len());
-        let body = json::success_stream("config path", capacity, |w| {
-            w.object(|data| {
-                data.field_str("path", &display);
-                data.field_str("scope", active_scope.as_str());
+        json::print_success_stream(ctx, "config path", |w| {
+            w.object(|obj| {
+                obj.field_str("path", &display);
+                obj.field_str("scope", active_scope.as_str());
             });
-        });
-        super::log::print(&body, ctx)
+        })
     } else {
         let line = format!("{display}\n");
         super::log::print(&line, ctx)
