@@ -29,7 +29,6 @@ use pqvcs_wire_proofs::change_proof::{
 use super::proof_output;
 use super::RunContext;
 use crate::error::CliError;
-use crate::json::Json;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::proof::{self, AuthorityScope, CaptureInput};
@@ -70,16 +69,6 @@ pub struct ProofWarrantArgs {
     pub json: bool,
 }
 const POLICY_BYTES: &[u8] = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
-
-fn digest_text(bytes: &[u8]) -> String {
-    format!("sha384:{}", hex::encode(bytes))
-}
-
-fn evidence(status: &str, extra: Vec<(&'static str, Json)>) -> Json {
-    let mut fields = vec![("status", Json::text(status))];
-    fields.extend(extra);
-    Json::Object(fields)
-}
 
 fn id48(digest: &[u8]) -> Result<ObjectId, CliError> {
     Ok(ObjectId::from_digest(HashAlgorithm::Sha384, digest)?)
@@ -268,16 +257,11 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
     let stored_warrant = StoredRecord::from_signed(&signed_warrant).encode()?;
     write_atomic(&output_path, &stored_warrant, false)?;
     if args.json {
-        let output = Json::Object(vec![
-            ("warrant_id", Json::text(hex::encode(&warrant_id))),
-            (
-                "warrant_path",
-                Json::text(args.output.to_string_lossy().into_owned()),
-            ),
-        ])
-        .render()
-            + "\n";
-        ctx.print_stdout(&output)?;
+        let path_str = args.output.to_string_lossy();
+        ctx.print_stdout(&proof_output::format_warrant_created(
+            &warrant_id,
+            &path_str,
+        ))?;
     } else {
         ctx.print_human(&format!("warrant {}\n", args.output.display()))?;
     }
@@ -396,10 +380,10 @@ fn validate_output_target(path: &Path) -> Result<(), CliError> {
 
 fn write_atomic(path: &Path, bytes: &[u8], allow_identical: bool) -> Result<(), CliError> {
     if allow_identical && fs::symlink_metadata(path).is_ok() {
-        if let Ok(existing) = fs::read(path) {
-            if existing == bytes {
-                return Ok(());
-            }
+        if let Ok(existing) = fs::read(path)
+            && existing == bytes
+        {
+            return Ok(());
         }
         return Err(CliError::Proof(format!(
             "proof artifact already exists at {}",
@@ -431,12 +415,11 @@ fn write_atomic(path: &Path, bytes: &[u8], allow_identical: bool) -> Result<(), 
     }
     if fs::symlink_metadata(path).is_ok() {
         let _ = fs::remove_file(&temp);
-        if allow_identical {
-            if let Ok(existing) = fs::read(path) {
-                if existing == bytes {
-                    return Ok(());
-                }
-            }
+        if allow_identical
+            && let Ok(existing) = fs::read(path)
+            && existing == bytes
+        {
+            return Ok(());
         }
         return Err(CliError::Proof(format!(
             "proof artifact already exists at {}",
@@ -464,20 +447,20 @@ fn capture_working_copy_for_proof<'a>(
     let overlay = proof::ScanOverlayStore::new(backing, repo.config().hash);
     let mut scan =
         crate::wc::scan::scan_revision_with_store_at(repo, idx, &[], &overlay, change_time)?;
-    if let Some(message) = message.filter(|message| !message.is_empty()) {
-        if let Some((scan_view, scan_revision)) = scan.changed.take() {
-            let mut change =
-                Change::decode(&overlay.get(&scan_revision)?).map_err(KernelError::from)?;
-            change.description = message.as_bytes().to_vec();
-            let described_revision = overlay.put(&change.encode()?)?;
-            let described_view = View::new_with_tags(
-                described_revision.clone(),
-                scan_view.branches().to_vec(),
-                scan_view.tags().to_vec(),
-            )?;
-            overlay.put(&described_view.encode()?)?;
-            scan.changed = Some((described_view, described_revision));
-        }
+    if let Some(message) = message.filter(|message| !message.is_empty())
+        && let Some((scan_view, scan_revision)) = scan.changed.take()
+    {
+        let mut change =
+            Change::decode(&overlay.get(&scan_revision)?).map_err(KernelError::from)?;
+        change.description = message.as_bytes().to_vec();
+        let described_revision = overlay.put(&change.encode()?)?;
+        let described_view = View::new_with_tags(
+            described_revision.clone(),
+            scan_view.branches().to_vec(),
+            scan_view.tags().to_vec(),
+        )?;
+        overlay.put(&described_view.encode()?)?;
+        scan.changed = Some((described_view, described_revision));
     }
     let snapshot = proof::capture_scan_with_store(repo, idx, &scan, input, &overlay)?;
     Ok((proof::CapturedSnapshot { scan, snapshot }, overlay))
@@ -759,7 +742,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         .map(|op| op.position as u64)
         .unwrap_or(0);
 
-    let post_record = (|| -> Result<String, CliError> {
+    (|| -> Result<String, CliError> {
         let mut bridge = super::BridgeContext::default();
         captured.scan.state.save(&repo)?;
         bridge.set_wc_state(captured.scan.state);
@@ -1046,10 +1029,9 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             .records
             .iter_mut()
             .find(|record| record.kind == RecordKind::Result)
+            && let Some(field) = result.fields.iter_mut().find(|field| field.id == 6)
         {
-            if let Some(field) = result.fields.iter_mut().find(|field| field.id == 6) {
-                field.value = change_proof::PccValue::Bytes(proof_digest.to_vec());
-            }
+            field.value = change_proof::PccValue::Bytes(proof_digest.to_vec());
         }
         let envelope_bytes =
             change_proof::encode(&envelope).map_err(|error| CliError::Proof(error.to_string()))?;
@@ -1069,123 +1051,25 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             let stored_warrant = StoredRecord::from_signed(signed_warrant).encode()?;
             write_atomic(warrant_path, &stored_warrant, true)?;
         }
-
         let reported_proof_path = args.output.as_ref().map_or_else(
             || default_relative_proof_path.clone(),
             |path| path.display().to_string(),
         );
-        let output = Json::Object(vec![
-            ("schema", Json::text(proof_output::CREATE_SCHEMA)),
-            ("accepted", Json::Bool(true)),
-            ("code", Json::text("OK")),
-            (
-                "warrant_id",
-                if human {
-                    Json::Null
-                } else {
-                    Json::text(hex::encode(warrant.fields.warrant_id.clone()))
-                },
-            ),
-            (
-                "warrant_path",
-                warrant_object.as_ref().map_or(Json::Null, |object| {
-                    Json::text(format!(
-                        ".ord/proofs/warrants/{}.acw",
-                        hex::encode(object.digest())
-                    ))
-                }),
-            ),
-            ("proof_path", Json::text(reported_proof_path)),
-            ("proof_digest", Json::text(digest_text(&proof_digest))),
-            (
-                "capsule_digest",
-                Json::text(digest_text(&capsule_digest_value)),
-            ),
-            (
-                "durable_receipt",
-                Json::Object(vec![
-                    ("operation_id", Json::text(hex::encode(operation_digest))),
-                    ("position", Json::Number(save_position)),
-                ]),
-            ),
-            (
-                "git_mapping",
-                Json::Object(vec![
-                    ("present", Json::Bool(snapshot.repository.git.present)),
-                    (
-                        "branch",
-                        Json::text(
-                            String::from_utf8_lossy(&snapshot.repository.git.branch).into_owned(),
-                        ),
-                    ),
-                ]),
-            ),
-            (
-                "evidence",
-                Json::Object(vec![
-                    (
-                        "repository",
-                        evidence(
-                            "verified",
-                            vec![
-                                (
-                                    "repository_id",
-                                    Json::text(hex::encode(snapshot.repository.repository_id)),
-                                ),
-                                (
-                                    "authoritative_revision",
-                                    Json::text(digest_text(&snapshot.repository.previous_revision)),
-                                ),
-                                (
-                                    "authoritative_tree",
-                                    Json::text(digest_text(&snapshot.repository.previous_tree)),
-                                ),
-                            ],
-                        ),
-                    ),
-                    ("proposal", evidence("verified", Vec::new())),
-                    (
-                        "policy",
-                        evidence(
-                            "verified",
-                            vec![
-                                (
-                                    "policy_id",
-                                    Json::text(hex::encode(policy.fields.policy_id.clone())),
-                                ),
-                                ("policy_epoch", Json::Number(policy.fields.epoch)),
-                                (
-                                    "policy_digest",
-                                    Json::text(digest_text(&policy.fields.policy_digest)),
-                                ),
-                            ],
-                        ),
-                    ),
-                    (
-                        "warrant",
-                        evidence(
-                            "verified",
-                            if human {
-                                vec![
-                                    ("present", Json::Bool(false)),
-                                    ("absence", Json::text("explicit_human_device")),
-                                ]
-                            } else {
-                                Vec::new()
-                            },
-                        ),
-                    ),
-                    ("authorization", evidence("verified", Vec::new())),
-                    ("integration", evidence("verified", Vec::new())),
-                    ("durability", evidence("verified", Vec::new())),
-                    ("publication", evidence("verified", Vec::new())),
-                ]),
-            ),
-        ])
-        .render()
-            + "\n";
         if args.json {
-            Ok(output)
+            Ok(proof_output::format_create_accepted(
+                &proof_output::CreateAcceptedSummary {
+                    human,
+                    warrant_id: &warrant.fields.warrant_id,
+                    warrant_digest: warrant_object.as_ref().map(ObjectId::digest),
+                    reported_proof_path: &reported_proof_path,
+                    proof_digest: &proof_digest,
+                    capsule_digest: &capsule_digest_value,
+                    operation_digest: &operation_digest,
+                    save_position,
+                    repository: &snapshot.repository,
+                    policy: &policy,
+                },
+            ))
         } else {
             let style = ctx.presentation().style();
             let escaped_path = crate::display::escape(proof_path.as_os_str().as_encoded_bytes());
@@ -1206,9 +1090,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
     .map_err(|source| CliError::RecordedThenFailed {
         op: super::save::id_prefix(&save_op),
         source: Box::new(source),
-    });
-
-    post_record
+    })
 }
 
 #[cfg(test)]

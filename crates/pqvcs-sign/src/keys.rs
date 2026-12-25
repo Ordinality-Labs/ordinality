@@ -36,7 +36,7 @@ use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
 use crate::oidc::{self, AttestOidcArgs};
-use crate::output::{self, OutputMode};
+use crate::output::OutputMode;
 use crate::revocation::{self, KeyRevokeArgs, KeyRotateArgs};
 use crate::version::interim_key_note;
 
@@ -195,13 +195,13 @@ pub fn select_key_with_env_and_mode(
             mode,
         )?
     };
-    if let Some(asked) = profile {
-        if selected.pair.profile() != asked {
-            return Err(ToolError::ProfileFixed {
-                key: selected.pair.profile(),
-                asked,
-            });
-        }
+    if let Some(asked) = profile
+        && selected.pair.profile() != asked
+    {
+        return Err(ToolError::ProfileFixed {
+            key: selected.pair.profile(),
+            asked,
+        });
     }
     Ok(selected)
 }
@@ -246,20 +246,18 @@ pub fn key_with_mode(args: &KeyArgs, mode: OutputMode) -> Result<(), ToolError> 
                     ("laptop_key", Some(path.display().to_string()), *created)
                 }
             };
-            let key_id_hex = hex::encode(selected.pair.key_id().as_bytes());
-            let algorithm = escape(selected.pair.alg().id());
-            let capacity = 384usize.saturating_add(source_path.as_ref().map_or(0, String::len));
-            let rendered = json::success_stream("key", capacity, |w| {
-                w.object(|data| {
-                    data.field_str("key_id", &key_id_hex);
-                    data.field_str("profile", profile_name(selected.pair.profile()));
-                    data.field_str("algorithm", &algorithm);
-                    data.field_str("source_kind", source_kind);
-                    data.field_opt_str("source_path", source_path.as_deref());
-                    data.field_bool("created", created);
+            let key_id = hex::encode(selected.pair.key_id().as_bytes());
+            let alg = escape(selected.pair.alg().id());
+            json::write_success_stream("key", |w| {
+                w.object(|obj| {
+                    obj.field_str("key_id", &key_id);
+                    obj.field_str("profile", profile_name(selected.pair.profile()));
+                    obj.field_str("algorithm", &alg);
+                    obj.field_str("source_kind", source_kind);
+                    obj.field_opt_str("source_path", source_path.as_deref());
+                    obj.field_bool("created", created);
                 });
-            });
-            output::write_raw_out(&rendered)
+            })
         }
     }
 }

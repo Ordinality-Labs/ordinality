@@ -1,9 +1,8 @@
 //! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to
 //! 11.3).
 
-use std::io::{self, IsTerminal};
+use std::io::{self, BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use clap::Args;
 use pqvcs_cli_wc::wc::overlay::{DetachedOverlay, ScanOverlayStore};
@@ -19,6 +18,7 @@ use pqvcs_keystore::KeyStore;
 mod agent_proof;
 
 use super::editor;
+use super::file_diff::hunk_select::materialize_selected_tree;
 use super::integrate::load_change;
 use super::RunContext;
 use crate::error::CliError;
@@ -29,9 +29,9 @@ use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::scan::{RevisionScan, SnapshotReport};
-use crate::wc::tree::{EmptyDirs, TreeCache};
 
 mod format;
+mod patch;
 mod paths;
 mod template;
 
@@ -40,8 +40,10 @@ use format::format_save_confirmation;
 use format::format_save_confirmation_with_verb;
 use paths::build_scoped_tree;
 pub(crate) use paths::paths_for_repo;
+#[cfg(test)]
+use template::TreeDiffSummary;
 use template::{
-    build_verbose_diff, save_editor_template, DraftRecoveryGuard, ParentDisplay,
+    build_verbose_diff, diff_trees, save_editor_template, DraftRecoveryGuard, ParentDisplay,
     SaveTemplateContext, TargetBranchDisplay,
 };
 
@@ -72,6 +74,14 @@ pub struct SaveArgs {
     /// (populated from the global `-v`/`--verbose` flag on the CLI or set directly in tests).
     #[arg(skip)]
     pub verbose: bool,
+    /// Interactively select hunks to save (alias: `-i`/`--interactive`).
+    #[arg(
+        short = 'p',
+        long = "patch",
+        short_alias = 'i',
+        visible_alias = "interactive"
+    )]
+    pub patch: bool,
     /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
     #[arg(long)]
     pub json: bool,
@@ -83,7 +93,9 @@ pub struct SaveArgs {
 /// Describes the working-copy change and starts a new one.
 pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = ctx.key_store()?;
-    save_with_terminal(args, ctx, &key_store, io::stdin().is_terminal())
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    save_with_terminal_and_input(args, ctx, &key_store, stdin.is_terminal(), &mut input)
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
@@ -95,7 +107,21 @@ pub fn save_with_terminal_for_test(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    save_with_terminal(args, ctx, key_store, is_terminal)
+    let mut empty: &[u8] = &[];
+    save_with_terminal_and_input(args, ctx, key_store, is_terminal, &mut empty)
+}
+
+/// Test-only entrypoint allowing integration tests to drive interactive `-p`
+/// hunk selection deterministically with scripted input.
+#[cfg(any(test, debug_assertions))]
+pub fn save_with_terminal_and_input_for_test<R: BufRead>(
+    args: &SaveArgs,
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    is_terminal: bool,
+    input: &mut R,
+) -> Result<(), CliError> {
+    save_with_terminal_and_input(args, ctx, key_store, is_terminal, input)
 }
 
 struct PreEditorScan {
@@ -112,215 +138,245 @@ fn file_stamp(path: &Path) -> Option<(u64, u64)> {
     Some((meta.len(), crate::wc::state::mtime_ns(&meta)))
 }
 
-fn save_with_terminal(
+fn save_with_terminal_and_input(
     args: &SaveArgs,
     ctx: &RunContext,
     key_store: &KeyStore,
     is_terminal: bool,
+    input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
+    if args.patch && args.json {
+        return Err(CliError::Editor(
+            "ord save -p/--patch cannot be combined with --json".to_owned(),
+        ));
+    }
+    if args.patch && !is_terminal {
+        return Err(CliError::Editor(
+            "ord save -p/--patch requires an interactive terminal".to_owned(),
+        ));
+    }
     if args.json && args.message.is_none() && !args.amend {
         return Err(CliError::Editor(
             "ord save --json requires -m/--message (cannot launch interactive editor)".to_owned(),
         ));
     }
-    let (message, repo, draft_guard, signer_kind, pre_editor_scan, verified_key_store) =
-        if args.message.is_none() && !args.amend && is_terminal {
-            let (
+    let (hunk_selection, patch_pre_scan, patch_pre_tree, patch_verified_key_store) = if args.patch {
+        let (sel, pre_scan, pre_tree, verified) =
+            patch::prompt_save_hunk_selection(args, ctx, key_store, input)?;
+        (Some(sel), Some(pre_scan), Some(pre_tree), Some(verified))
+    } else {
+        (None, None, None, None)
+    };
+
+    let (message, repo, draft_guard, signer_kind, pre_editor_scan, verified_key_store) = if args
+        .message
+        .is_none()
+        && !args.amend
+        && is_terminal
+    {
+        let (
+            editor_spec,
+            template,
+            repo_dir,
+            repo_root,
+            config,
+            colocated,
+            signer_kind,
+            pre_scan,
+            verified_key_store,
+        ) = {
+            let repo = ctx.open_repo(LockMode::Read)?;
+            super::bisect::refuse_bisect_in_progress(&repo)?;
+            let (signer_kind, verified_key_store) =
+                resolve_signer_kind_with_cached(ctx, &repo, key_store, patch_verified_key_store)?;
+            if args.no_verify && signer_kind == crate::hooks::SignerKind::Agent {
+                return Err(CliError::AgentNoVerify);
+            }
+
+            let idx = super::open_index_read_only(&repo)?;
+            let view_id = idx.current_view().cloned();
+            let ops_len = idx.ops().len();
+            let wc_state_stamp = file_stamp(&crate::wc::state::path(&repo));
+            let wc_journal_stamp = file_stamp(&crate::wc::state::journal_path(&repo));
+            let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
+            let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
+            let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+            let scan = crate::wc::scan::scan_revision_with_store(&repo, &idx, &include, &overlay)?;
+
+            let (view, current) = match &scan.changed {
+                Some((snap_view, snap_rev)) => {
+                    (snap_view.clone(), load_change(&overlay, snap_rev)?)
+                }
+                None => {
+                    let view_id = view_id.clone().ok_or(KernelError::InvalidParams(
+                        "save needs the init operation first",
+                    ))?;
+                    let view = load_view(&overlay, &view_id)?;
+                    let current = load_change(&overlay, repo.workspace_working_copy(&view)?)?;
+                    (view, current)
+                }
+            };
+            let parent_change = match current.parents.first() {
+                Some(parent) => Some(load_change(&overlay, parent)?),
+                None => None,
+            };
+            let parent_tree = parent_change.as_ref().map(|parent| parent.tree.clone());
+            let empty_tree = empty_tree_id(&repo)?;
+            let base_tree = parent_tree.as_ref().unwrap_or(&empty_tree);
+            let saved_tree = if let Some(ref sel) = hunk_selection {
+                materialize_selected_tree(&overlay, repo.config().hash, base_tree, sel)?
+            } else {
+                build_scoped_tree(&repo, &overlay, base_tree, &current.tree, &save_paths)?
+            };
+            if saved_tree == *base_tree && !args.allow_empty {
+                return Err(CliError::NothingToSave);
+            }
+            let diff = diff_trees(&overlay, Some(base_tree), &saved_tree, &empty_tree)?;
+            let attached = attached_sync_point_branch(&repo, &idx)?;
+            let moved_branch = branch_to_move(&view, current.parents.first(), &attached);
+            let target_branch = match (&moved_branch, &attached) {
+                (Some(name), _) => TargetBranchDisplay::Branch(name.as_slice()),
+                (None, SyncPointBranch::Detached) => TargetBranchDisplay::Detached,
+                (None, _) => TargetBranchDisplay::None,
+            };
+            let verbose_diff = if args.verbose || ctx.presentation().verbosity.is_verbose() {
+                Some(build_verbose_diff(
+                    &overlay,
+                    Some(base_tree),
+                    &saved_tree,
+                    &empty_tree,
+                )?)
+            } else {
+                None
+            };
+            let template = save_editor_template(&SaveTemplateContext {
+                diff: &diff,
+                existing_description: &current.description,
+                target_branch,
+                parent: parent_change.as_ref().map(ParentDisplay::from_change),
+                verbose_diff: verbose_diff.as_deref(),
+            });
+            let editor_spec = editor::resolve_editor_for_repo(&repo)?;
+            let colocated = crate::git::colocate::is_colocated(&repo);
+            let pre_scan = PreEditorScan {
+                overlay: overlay.into_detached(),
+                scan,
+                view_id,
+                ops_len,
+                wc_state_stamp,
+                wc_journal_stamp,
+            };
+            (
                 editor_spec,
                 template,
-                repo_dir,
-                repo_root,
-                config,
+                repo.dir().to_path_buf(),
+                repo.root().to_path_buf(),
+                repo.config().clone(),
                 colocated,
                 signer_kind,
                 pre_scan,
                 verified_key_store,
-            ) = {
-                let repo = ctx.open_repo(LockMode::Read)?;
-                super::bisect::refuse_bisect_in_progress(&repo)?;
-                let (signer_kind, verified_key_store) = resolve_signer_kind(ctx, &repo, key_store)?;
-                if args.no_verify && signer_kind == crate::hooks::SignerKind::Agent {
-                    return Err(CliError::AgentNoVerify);
-                }
-
-                let idx = super::open_index_read_only(&repo)?;
-                let view_id = idx.current_view().cloned();
-                let ops_len = idx.ops().len();
-                let wc_state_stamp = file_stamp(&crate::wc::state::path(&repo));
-                let wc_journal_stamp = file_stamp(&crate::wc::state::journal_path(&repo));
-                let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
-                let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
-                let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-                let scan =
-                    crate::wc::scan::scan_revision_with_store(&repo, &idx, &include, &overlay)?;
-
-                let (view, current) = match &scan.changed {
-                    Some((snap_view, snap_rev)) => {
-                        (snap_view.clone(), load_change(&overlay, snap_rev)?)
-                    }
-                    None => {
-                        let view_id = view_id.clone().ok_or(KernelError::InvalidParams(
-                            "save needs the init operation first",
-                        ))?;
-                        let view = load_view(&overlay, &view_id)?;
-                        let current = load_change(&overlay, repo.workspace_working_copy(&view)?)?;
-                        (view, current)
-                    }
-                };
-                let parent_change = match current.parents.first() {
-                    Some(parent) => Some(load_change(&overlay, parent)?),
-                    None => None,
-                };
-                let parent_tree = parent_change.as_ref().map(|parent| parent.tree.clone());
-                let empty_tree = empty_tree_id(&repo)?;
-                let base_tree = parent_tree.as_ref().unwrap_or(&empty_tree);
-                let saved_tree =
-                    build_scoped_tree(&repo, &overlay, base_tree, &current.tree, &save_paths)?;
-                if saved_tree == *base_tree && !args.allow_empty {
-                    return Err(CliError::NothingToSave);
-                }
-                let diff = diff_trees(&overlay, Some(base_tree), &saved_tree, &empty_tree)?;
-                let attached = attached_sync_point_branch(&repo, &idx)?;
-                let moved_branch = branch_to_move(&view, current.parents.first(), &attached);
-                let target_branch = match (&moved_branch, &attached) {
-                    (Some(name), _) => TargetBranchDisplay::Branch(name.as_slice()),
-                    (None, SyncPointBranch::Detached) => TargetBranchDisplay::Detached,
-                    (None, _) => TargetBranchDisplay::None,
-                };
-                let verbose_diff = if args.verbose || ctx.presentation().verbosity.is_verbose() {
-                    Some(build_verbose_diff(
-                        &overlay,
-                        Some(base_tree),
-                        &saved_tree,
-                        &empty_tree,
-                    )?)
-                } else {
-                    None
-                };
-                let template = save_editor_template(&SaveTemplateContext {
-                    diff: &diff,
-                    existing_description: &current.description,
-                    target_branch,
-                    parent: parent_change.as_ref().map(ParentDisplay::from_change),
-                    verbose_diff: verbose_diff.as_deref(),
-                });
-                let editor_spec = editor::resolve_editor_for_repo(&repo)?;
-                let colocated = crate::git::colocate::is_colocated(&repo);
-                let pre_scan = PreEditorScan {
-                    overlay: overlay.into_detached(),
-                    scan,
-                    view_id,
-                    ops_len,
-                    wc_state_stamp,
-                    wc_journal_stamp,
-                };
-                (
-                    editor_spec,
-                    template,
-                    repo.dir().to_path_buf(),
-                    repo.root().to_path_buf(),
-                    repo.config().clone(),
-                    colocated,
-                    signer_kind,
-                    pre_scan,
-                    verified_key_store,
-                )
-            };
-            // `repo` and its read lock are dropped before spawning the editor or any hook.
-            let (final_message, draft_guard, hooks_ran) = if args.no_verify {
-                ctx.write_warning("skipping pre-save hooks (--no-verify)");
-                let prompted = editor::prompt_message_with(&editor_spec, &template)?;
-                let draft_path = editor::write_draft_message(&repo_dir, &prompted)?;
-                (prompted, DraftRecoveryGuard::new(draft_path), false)
-            } else {
-                let prepared_template = crate::hooks::run_prepare_commit_msg(
-                    &repo_root,
-                    &config,
-                    colocated,
-                    signer_kind,
-                    &template,
-                    None,
-                )?;
-                let prompted = editor::prompt_message_with(&editor_spec, &prepared_template)?;
-                let draft_path = editor::write_draft_message(&repo_dir, &prompted)?;
-                let draft_guard = DraftRecoveryGuard::new(draft_path);
-                let hooks_ran = crate::hooks::has_pre_save_hooks(&repo_root, &config, colocated)?;
-                if hooks_ran {
-                    crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
-                }
-                let final_message = crate::hooks::run_commit_msg(
-                    &repo_root,
-                    &config,
-                    colocated,
-                    signer_kind,
-                    &prompted,
-                )?;
-                if final_message != prompted && !final_message.is_empty() {
-                    editor::write_draft_message(&repo_dir, &final_message)?;
-                }
-                (final_message, draft_guard, hooks_ran)
-            };
-            let pre_editor_scan = (!hooks_ran).then_some(pre_scan);
-            let repo = ctx.open_repo(LockMode::Write)?;
-            (
-                Some(final_message),
-                repo,
-                Some(draft_guard),
-                signer_kind,
-                pre_editor_scan,
-                verified_key_store,
-            )
-        } else {
-            let mut repo = ctx.open_repo(LockMode::Write)?;
-            super::bisect::refuse_bisect_in_progress(&repo)?;
-            let (signer_kind, verified_key_store) = resolve_signer_kind(ctx, &repo, key_store)?;
-            let mut resolved_message = args.message.clone();
-            if args.no_verify {
-                if signer_kind == crate::hooks::SignerKind::Agent {
-                    return Err(CliError::AgentNoVerify);
-                }
-                ctx.write_warning("skipping pre-save hooks (--no-verify)");
-            } else {
-                let colocated = crate::git::colocate::is_colocated(&repo);
-                if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
-                    let repo_root = repo.root().to_path_buf();
-                    let config = repo.config().clone();
-                    // Drop `repo` and its write lock before running any hook subprocess.
-                    drop(repo);
-                    crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
-                    let initial = resolved_message.as_deref().unwrap_or("");
-                    let source = resolved_message.as_deref().map(|_| "message");
-                    let prepared = crate::hooks::run_prepare_commit_msg(
-                        &repo_root,
-                        &config,
-                        colocated,
-                        signer_kind,
-                        initial,
-                        source,
-                    )?;
-                    let final_msg = crate::hooks::run_commit_msg(
-                        &repo_root,
-                        &config,
-                        colocated,
-                        signer_kind,
-                        &prepared,
-                    )?;
-                    if !final_msg.is_empty() || resolved_message.is_some() {
-                        resolved_message = Some(final_msg);
-                    }
-                    repo = ctx.open_repo(LockMode::Write)?;
-                }
-            }
-            (
-                resolved_message,
-                repo,
-                None,
-                signer_kind,
-                None,
-                verified_key_store,
             )
         };
+        // `repo` and its read lock are dropped before spawning the editor or any hook.
+        let (final_message, draft_guard, hooks_ran) = if args.no_verify {
+            ctx.write_warning("skipping pre-save hooks (--no-verify)");
+            let prompted = editor::prompt_message_with(&editor_spec, &template)?;
+            let draft_path = editor::write_draft_message(&repo_dir, &prompted)?;
+            (prompted, DraftRecoveryGuard::new(draft_path), false)
+        } else {
+            let prepared_template = crate::hooks::run_prepare_commit_msg(
+                &repo_root,
+                &config,
+                colocated,
+                signer_kind,
+                &template,
+                None,
+            )?;
+            let prompted = editor::prompt_message_with(&editor_spec, &prepared_template)?;
+            let draft_path = editor::write_draft_message(&repo_dir, &prompted)?;
+            let draft_guard = DraftRecoveryGuard::new(draft_path);
+            let hooks_ran = crate::hooks::has_pre_save_hooks(&repo_root, &config, colocated)?;
+            if hooks_ran {
+                crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+            }
+            let final_message = crate::hooks::run_commit_msg(
+                &repo_root,
+                &config,
+                colocated,
+                signer_kind,
+                &prompted,
+            )?;
+            if final_message != prompted && !final_message.is_empty() {
+                editor::write_draft_message(&repo_dir, &final_message)?;
+            }
+            (final_message, draft_guard, hooks_ran)
+        };
+        let pre_editor_scan = (!hooks_ran).then_some(pre_scan);
+        let repo = ctx.open_repo(LockMode::Write)?;
+        (
+            Some(final_message),
+            repo,
+            Some(draft_guard),
+            signer_kind,
+            pre_editor_scan,
+            verified_key_store,
+        )
+    } else {
+        let mut repo = ctx.open_repo(LockMode::Write)?;
+        super::bisect::refuse_bisect_in_progress(&repo)?;
+        let (signer_kind, verified_key_store) =
+            resolve_signer_kind_with_cached(ctx, &repo, key_store, patch_verified_key_store)?;
+        let mut resolved_message = args.message.clone();
+        let mut hooks_ran = false;
+        if args.no_verify {
+            if signer_kind == crate::hooks::SignerKind::Agent {
+                return Err(CliError::AgentNoVerify);
+            }
+            ctx.write_warning("skipping pre-save hooks (--no-verify)");
+        } else {
+            let colocated = crate::git::colocate::is_colocated(&repo);
+            if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
+                let repo_root = repo.root().to_path_buf();
+                let config = repo.config().clone();
+                // Drop `repo` and its write lock before running any hook subprocess.
+                drop(repo);
+                crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+                hooks_ran = true;
+                let initial = resolved_message.as_deref().unwrap_or("");
+                let source = resolved_message.as_deref().map(|_| "message");
+                let prepared = crate::hooks::run_prepare_commit_msg(
+                    &repo_root,
+                    &config,
+                    colocated,
+                    signer_kind,
+                    initial,
+                    source,
+                )?;
+                let final_msg = crate::hooks::run_commit_msg(
+                    &repo_root,
+                    &config,
+                    colocated,
+                    signer_kind,
+                    &prepared,
+                )?;
+                if !final_msg.is_empty() || resolved_message.is_some() {
+                    resolved_message = Some(final_msg);
+                }
+                repo = ctx.open_repo(LockMode::Write)?;
+            }
+        }
+        let pre_editor_scan = (!hooks_ran).then_some(patch_pre_scan).flatten();
+        (
+            resolved_message,
+            repo,
+            None,
+            signer_kind,
+            pre_editor_scan,
+            verified_key_store,
+        )
+    };
 
     let mut idx = super::open_index_write(&repo)?;
     let signer = ctx.lazy_signer_from_verified(&repo, verified_key_store, SystemClock.now())?;
@@ -344,6 +400,16 @@ fn save_with_terminal(
         if can_reuse {
             pre.overlay.persist_into(&batch)?;
             pre.scan
+        } else if args.patch {
+            patch::verify_and_rescan_patch_tree(
+                &repo,
+                &idx,
+                &include,
+                &batch,
+                &mut bridge,
+                pre,
+                patch_pre_tree.as_ref(),
+            )?
         } else {
             drop(pre);
             crate::wc::scan::scan_revision_with_store_and_context(
@@ -396,8 +462,11 @@ fn save_with_terminal(
                 "cannot amend: no parent revision (@-) to amend",
             ))?;
         let prev_change = load_change(&batch, &prev_rev)?;
-        let amended_tree =
-            build_scoped_tree(&repo, &batch, &prev_change.tree, &current.tree, &save_paths)?;
+        let amended_tree = if let Some(ref sel) = hunk_selection {
+            materialize_selected_tree(&batch, repo.config().hash, &prev_change.tree, sel)?
+        } else {
+            build_scoped_tree(&repo, &batch, &prev_change.tree, &current.tree, &save_paths)?
+        };
         let description = match &message {
             Some(msg) => msg.as_bytes().to_vec(),
             None => prev_change.description.clone(),
@@ -455,7 +524,11 @@ fn save_with_terminal(
             .map(|p| Ok::<_, CliError>(load_change(&batch, p)?.tree))
             .transpose()?;
         let base_tree = parent_tree.as_ref().unwrap_or(&empty_tree);
-        let saved_tree = build_scoped_tree(&repo, &batch, base_tree, &current.tree, &save_paths)?;
+        let saved_tree = if let Some(ref sel) = hunk_selection {
+            materialize_selected_tree(&batch, repo.config().hash, base_tree, sel)?
+        } else {
+            build_scoped_tree(&repo, &batch, base_tree, &current.tree, &save_paths)?
+        };
         if saved_tree == *base_tree && !args.allow_empty {
             drop(batch);
             return Err(CliError::NothingToSave);
@@ -655,8 +728,23 @@ fn resolve_signer_kind<'a>(
     repo: &Repo,
     key_store: &'a KeyStore,
 ) -> Result<(crate::hooks::SignerKind, VerifiedKeyStore<'a>), CliError> {
+    resolve_signer_kind_with_cached(ctx, repo, key_store, None)
+}
+
+fn resolve_signer_kind_with_cached<'a>(
+    ctx: &RunContext,
+    repo: &Repo,
+    key_store: &'a KeyStore,
+    cached: Option<VerifiedKeyStore<'a>>,
+) -> Result<(crate::hooks::SignerKind, VerifiedKeyStore<'a>), CliError> {
     use crate::hooks::SignerKind;
-    let verified = ensure_key_store_outside_repo(repo.root(), key_store)?;
+    let verified = match cached {
+        Some(verified) => {
+            verified.ensure_for_repo(repo.root())?;
+            verified
+        }
+        None => ensure_key_store_outside_repo(repo.root(), key_store)?,
+    };
     let signer = ctx.lazy_signer_from_verified(repo, verified.clone(), SystemClock.now())?;
     let kind = if signer.is_agent() {
         SignerKind::Agent
@@ -664,45 +752,6 @@ fn resolve_signer_kind<'a>(
         SignerKind::Device
     };
     Ok((kind, verified))
-}
-
-pub(super) struct TreeDiffSummary {
-    pub(super) added: Vec<Vec<u8>>,
-    pub(super) modified: Vec<Vec<u8>>,
-    pub(super) deleted: Vec<Vec<u8>>,
-}
-
-fn diff_trees(
-    store: &dyn ObjectStore,
-    parent_tree_id: Option<&ObjectId>,
-    current_tree_id: &ObjectId,
-    empty_tree_id: &ObjectId,
-) -> Result<TreeDiffSummary, CliError> {
-    let mut cache = TreeCache::new(store);
-    let old_root = match parent_tree_id {
-        Some(id) => id,
-        None => {
-            cache.insert(empty_tree_id.clone(), Rc::new(Tree::empty()));
-            empty_tree_id
-        }
-    };
-    let diff = cache.diff_trees_with(old_root, current_tree_id, EmptyDirs::Omit)?;
-    let mut added = Vec::new();
-    let mut modified = Vec::new();
-    let mut deleted = Vec::new();
-    for (path, entry) in diff {
-        match (entry.old, entry.new) {
-            (None, Some(_)) => added.push(path),
-            (Some(_), Some(_)) => modified.push(path),
-            (Some(_), None) => deleted.push(path),
-            (None, None) => {}
-        }
-    }
-    Ok(TreeDiffSummary {
-        added,
-        modified,
-        deleted,
-    })
 }
 
 /// Result of recording a save commit shared by `ord save` and `ord proof create`.

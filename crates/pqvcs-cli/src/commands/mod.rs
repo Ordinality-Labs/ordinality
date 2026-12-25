@@ -7,6 +7,7 @@ pub mod apply;
 pub(crate) mod auto_pack;
 pub(crate) mod bisect;
 pub(crate) mod branch;
+mod bridge_finish;
 pub(crate) mod bugreport;
 pub(crate) mod completions;
 pub(crate) mod config;
@@ -94,14 +95,13 @@ pub(crate) use crate::ops::{open_index_read_only, open_index_write};
 use crate::repo::{LockMode, Repo};
 use crate::term::Presentation;
 
-use lifecycle::has_colocated_git;
+pub use self::bridge_finish::finish;
+use self::bridge_finish::has_colocated_git;
 #[cfg(test)]
-use lifecycle::load_object;
-pub use lifecycle::{finish, prepare, prepare_before_snapshot};
-pub(crate) use lifecycle::{
-    finish_sync_with_context, finish_with_context, prepare_for_recovery, prepare_for_status,
-    prepare_sync,
-};
+use self::bridge_finish::load_object;
+pub(crate) use self::bridge_finish::{finish_sync_with_context, finish_with_context};
+pub use lifecycle::{prepare, prepare_before_snapshot};
+pub(crate) use lifecycle::{prepare_for_recovery, prepare_for_status, prepare_sync};
 
 /// Shared in-memory byte buffer used by [`RunContext`] to capture stdout or
 /// stderr during in-process execution.

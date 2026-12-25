@@ -62,10 +62,10 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.json {
         let out = match &args.path {
             None => {
-                if crate::git::colocate::is_colocated(&repo) {
-                    if let Ok(idx) = super::open_index_read_only(&repo) {
-                        crate::git::import::warn_if_git_stale(&repo, &idx);
-                    }
+                if crate::git::colocate::is_colocated(&repo)
+                    && let Ok(idx) = super::open_index_read_only(&repo)
+                {
+                    crate::git::import::warn_if_git_stale(&repo, &idx);
                 }
                 key_report_json(&repo)?
             }
@@ -76,10 +76,10 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let presentation = ctx.presentation();
     let text = match &args.path {
         None => {
-            if crate::git::colocate::is_colocated(&repo) {
-                if let Ok(idx) = super::open_index_read_only(&repo) {
-                    crate::git::import::warn_if_git_stale(&repo, &idx);
-                }
+            if crate::git::colocate::is_colocated(&repo)
+                && let Ok(idx) = super::open_index_read_only(&repo)
+            {
+                crate::git::import::warn_if_git_stale(&repo, &idx);
             }
             key_report(&repo, presentation.style())?
         }
@@ -167,35 +167,35 @@ fn path_report_json(
         Some(expr) => Some(revset::resolve(repo, &idx, expr)?),
         None => listing.view()?.map(|view| view.working_copy),
     };
-    if limit > 0 {
-        if let Some(mut id) = start_id {
-            let mut change = listing.change(&id)?;
-            let mut here = tree_path::lookup(repo, &change.tree, &names)?;
-            loop {
-                let parent = match change.parents.first() {
-                    Some(parent_id) => {
-                        let parent = listing.change(parent_id)?;
-                        let entry = tree_path::lookup(repo, &parent.tree, &names)?;
-                        Some((parent_id.clone(), parent, entry))
-                    }
-                    None => None,
-                };
-                let before = parent.as_ref().and_then(|(_, _, entry)| entry.clone());
-                if here != before {
-                    let action = change_action_name(&here, &before);
-                    matched.push((action, id.clone(), change.clone()));
-                    if matched.len() >= limit {
-                        break;
-                    }
+    if limit > 0
+        && let Some(mut id) = start_id
+    {
+        let mut change = listing.change(&id)?;
+        let mut here = tree_path::lookup(repo, &change.tree, &names)?;
+        loop {
+            let parent = match change.parents.first() {
+                Some(parent_id) => {
+                    let parent = listing.change(parent_id)?;
+                    let entry = tree_path::lookup(repo, &parent.tree, &names)?;
+                    Some((parent_id.clone(), parent, entry))
                 }
-                match parent {
-                    Some((parent_id, parent_change, entry)) => {
-                        id = parent_id;
-                        change = parent_change;
-                        here = entry;
-                    }
-                    None => break,
+                None => None,
+            };
+            let before = parent.as_ref().and_then(|(_, _, entry)| entry.clone());
+            if here != before {
+                let action = change_action_name(&here, &before);
+                matched.push((action, id.clone(), change.clone()));
+                if matched.len() >= limit {
+                    break;
                 }
+            }
+            match parent {
+                Some((parent_id, parent_change, entry)) => {
+                    id = parent_id;
+                    change = parent_change;
+                    here = entry;
+                }
+                None => break,
             }
         }
     }

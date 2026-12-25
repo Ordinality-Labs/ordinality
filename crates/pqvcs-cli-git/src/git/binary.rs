@@ -183,10 +183,10 @@ impl Git {
         let exe = selected_executable().ok_or(Unavailable("git not found"))?;
         let cached_version = cached_process_version(&exe)
             .or_else(|| crate::git::config::cached_version(&root, &exe));
-        if let Some(version) = cached_version {
-            if let Some(git) = Self::from_cached_version(root.clone(), exe.clone(), version) {
-                return Ok(git);
-            }
+        if let Some(version) = cached_version
+            && let Some(git) = Self::from_cached_version(root.clone(), exe.clone(), version)
+        {
+            return Ok(git);
         }
         Self::find_without_config_cache(root, exe)
     }
@@ -224,16 +224,16 @@ impl Git {
     ) -> Result<Git, Unavailable> {
         let root = strip_windows_verbatim_prefix(&root).into_owned();
         let (git_dir, common_dir) = resolve_git_and_common_dir(&root);
-        if let Some(version) = cached_process_version(&exe) {
-            if version >= MINIMUM_VERSION {
-                return Ok(Git {
-                    exe,
-                    version,
-                    git_dir,
-                    common_dir,
-                    work_tree: root,
-                });
-            }
+        if let Some(version) = cached_process_version(&exe)
+            && version >= MINIMUM_VERSION
+        {
+            return Ok(Git {
+                exe,
+                version,
+                git_dir,
+                common_dir,
+                work_tree: root,
+            });
         }
         let git = Git {
             exe,
@@ -357,6 +357,24 @@ impl Git {
             return Err(git_error(&name, status.code(), "see Git output above"));
         }
         Ok(())
+    }
+
+    /// Runs `git clone` with captured stdio from `cwd` without `--git-dir` or
+    /// `--work-tree`, keeping [`REMOVED_ENVIRONMENT`] scrubbing and
+    /// [`HOOKS_OVERRIDE`] active (used when `--json` is requested).
+    pub fn run_clone(&self, cwd: &Path, args: &[&OsStr]) -> Result<Vec<u8>, CliError> {
+        let mut command = Command::new(&self.exe);
+        command
+            .args(["-c", HOOKS_OVERRIDE])
+            .args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        pqvcs_cli_core::env::apply_to_command(&mut command);
+        scrub_environment_interactive(&mut command, false);
+        let name = command_name(args);
+        execute(command, &name, b"")
     }
 
     /// Runs one Git command, writing `stdin` and returning its standard output.

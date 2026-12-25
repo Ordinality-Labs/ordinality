@@ -361,10 +361,10 @@ impl History {
             if current == ancestor {
                 return true;
             }
-            if seen.insert(current) {
-                if let Some(parents) = self.parents.get(current) {
-                    stack.extend(parents.iter());
-                }
+            if seen.insert(current)
+                && let Some(parents) = self.parents.get(current)
+            {
+                stack.extend(parents.iter());
             }
         }
         false
@@ -1128,8 +1128,7 @@ fn validate_import(
                 "a fresh Change_ID collided with an existing Change"
             );
         }
-        let predecessor = latest.get(&change.id).cloned();
-        let expected_predecessors = predecessor.into_iter().collect::<Vec<_>>();
+        let expected_predecessors: Vec<_> = latest.get(&change.id).cloned().into_iter().collect();
         prop_assert_eq!(
             change.predecessors.as_slice(),
             expected_predecessors.as_slice()
@@ -1161,6 +1160,7 @@ fn run_case(seed: u64, template: &RepoTemplate, base: &str) -> Result<(), TestCa
                     amend: false,
                     no_verify: false,
                     verbose: false,
+                    patch: false,
                     json: false,
                     paths: Vec::new(),
                 },

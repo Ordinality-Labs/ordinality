@@ -296,10 +296,10 @@ impl<'a> Scan<'a> {
     }
 
     fn mark_seen(&mut self, path: &[u8]) {
-        if !self.watch_seen.is_empty() {
-            if let Some(&watched) = self.watch_seen.get(path) {
-                self.seen.insert(watched);
-            }
+        if !self.watch_seen.is_empty()
+            && let Some(&watched) = self.watch_seen.get(path)
+        {
+            self.seen.insert(watched);
         }
     }
 
@@ -325,28 +325,28 @@ impl<'a> Scan<'a> {
             if let Some(slot) = self.visited_records.get_mut(idx) {
                 *slot = true;
             }
-            if let Some((_, old_rec)) = self.old_state.records.as_slice().get(idx) {
-                if *old_rec == new_rec {
-                    self.upserts.remove(path);
-                    if !self.gains_freshness
-                        && !self.old_state.is_fresh(
-                            old_rec,
-                            old_rec.size,
-                            old_rec.mtime_ns,
-                            old_rec.fingerprint,
-                        )
-                        && WcState::is_fresh_at(
-                            self.started,
-                            old_rec,
-                            old_rec.size,
-                            old_rec.mtime_ns,
-                            old_rec.fingerprint,
-                        )
-                    {
-                        self.gains_freshness = true;
-                    }
-                    return;
+            if let Some((_, old_rec)) = self.old_state.records.as_slice().get(idx)
+                && *old_rec == new_rec
+            {
+                self.upserts.remove(path);
+                if !self.gains_freshness
+                    && !self.old_state.is_fresh(
+                        old_rec,
+                        old_rec.size,
+                        old_rec.mtime_ns,
+                        old_rec.fingerprint,
+                    )
+                    && WcState::is_fresh_at(
+                        self.started,
+                        old_rec,
+                        old_rec.size,
+                        old_rec.mtime_ns,
+                        old_rec.fingerprint,
+                    )
+                {
+                    self.gains_freshness = true;
                 }
+                return;
             }
         }
         self.upserts.insert(path.to_vec(), new_rec);
@@ -355,10 +355,10 @@ impl<'a> Scan<'a> {
     /// Removes `path` from the tracked state delta.
     fn remove_state_record(&mut self, path: &[u8]) {
         self.upserts.remove(path);
-        if let Some(idx) = self.old_state.records.index_of(path) {
-            if let Some(slot) = self.visited_records.get_mut(idx) {
-                *slot = false;
-            }
+        if let Some(idx) = self.old_state.records.index_of(path)
+            && let Some(slot) = self.visited_records.get_mut(idx)
+        {
+            *slot = false;
         }
     }
 

@@ -440,10 +440,10 @@ impl KeyStateModel {
                 for id in added_components.into_iter().flatten() {
                     self.components.remove(&id);
                 }
-                if let Some((retired_id, prev_expired)) = retired {
-                    if let Some(old) = self.keys.get_mut(&retired_id) {
-                        old.expired = prev_expired;
-                    }
+                if let Some((retired_id, prev_expired)) = retired
+                    && let Some(old) = self.keys.get_mut(&retired_id)
+                {
+                    old.expired = prev_expired;
                 }
             }
             KeyStateUndoKind::Expiry {
@@ -618,10 +618,11 @@ pub fn path_matches(pattern: &[u8], path: &[u8]) -> bool {
             }
         } else {
             for (j, seg) in segs.iter().enumerate() {
-                if ok.get(j).copied().unwrap_or(false) && segment_matches(p, seg) {
-                    if let Some(n) = next.get_mut(j.saturating_add(1)) {
-                        *n = true;
-                    }
+                if ok.get(j).copied().unwrap_or(false)
+                    && segment_matches(p, seg)
+                    && let Some(n) = next.get_mut(j.saturating_add(1))
+                {
+                    *n = true;
                 }
             }
         }

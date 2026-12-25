@@ -19,7 +19,7 @@ use super::{current_view, resolve_run};
 use crate::commands::{self, BridgeContext, RunContext};
 use crate::error::CliError;
 use crate::helpers::corrupt;
-use crate::json::{self, Json};
+use crate::json;
 #[cfg(test)]
 use crate::keys::existing_device_signer;
 use crate::keys::{device_signer, Signer, SignerProvider};
@@ -335,30 +335,22 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
     }
 
     if args.json {
-        let items = closed
-            .iter()
-            .map(|entry| {
-                Json::Object(vec![
-                    ("run_id", Json::text(entry.run_id.clone())),
-                    ("op_id", Json::text(entry.op_id.render())),
-                    ("snapshot", Json::Bool(entry.revision.is_some())),
-                    (
-                        "revision",
-                        entry
-                            .revision
-                            .as_ref()
-                            .map_or(Json::Null, |id| Json::text(id.render())),
-                    ),
-                ])
-            })
-            .collect();
-        return crate::commands::log::print(
-            &json::success(
-                "agent close",
-                Json::Object(vec![("closed", Json::Array(items))]),
-            ),
-            ctx,
-        );
+        return json::print_success_stream(ctx, "agent close", |w| {
+            w.object(|obj| {
+                obj.field_array("closed", |arr| {
+                    for entry in &closed {
+                        let op_id = entry.op_id.render();
+                        let rev = entry.revision.as_ref().map(|id| id.render());
+                        arr.object(|item| {
+                            item.field_str("run_id", &entry.run_id);
+                            item.field_str("op_id", &op_id);
+                            item.field_bool("snapshot", entry.revision.is_some());
+                            item.field_opt_str("revision", rev.as_deref());
+                        });
+                    }
+                });
+            });
+        });
     }
 
     let mut out = String::new();
@@ -481,14 +473,13 @@ pub(super) fn end_run(
         Err(error) => return Err(error),
     };
 
-    if child_failed {
-        if let (Some(reported), Some(CliError::AgentScopeViolation { paths, .. })) =
+    if child_failed
+        && let (Some(reported), Some(CliError::AgentScopeViolation { paths, .. })) =
             (&reported_scope_paths, &scope_violation)
-        {
-            let current_rejected: BTreeSet<String> = paths.iter().cloned().collect();
-            if *reported == current_rejected {
-                scope_violation = None;
-            }
+    {
+        let current_rejected: BTreeSet<String> = paths.iter().cloned().collect();
+        if *reported == current_rejected {
+            scope_violation = None;
         }
     }
 

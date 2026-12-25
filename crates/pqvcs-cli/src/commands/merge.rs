@@ -400,20 +400,18 @@ fn prepare_merge_prompt(
 
     let (parents, single_arg_mode) = resolve_merge_parents(store, view, &wc_change, resolved)?;
 
-    if single_arg_mode {
-        if let (Some(ours), Some(theirs)) = (parents.first(), parents.get(1)) {
-            if ours == theirs {
+    if single_arg_mode && let (Some(ours), Some(theirs)) = (parents.first(), parents.get(1)) {
+        if ours == theirs {
+            return Ok(None);
+        }
+        if !args.no_ff {
+            let ours_ancestors = revset::ancestors_of_with(store, [ours.clone()])?;
+            if ours_ancestors.contains(theirs) {
                 return Ok(None);
             }
-            if !args.no_ff {
-                let ours_ancestors = revset::ancestors_of_with(store, [ours.clone()])?;
-                if ours_ancestors.contains(theirs) {
-                    return Ok(None);
-                }
-                let theirs_ancestors = revset::ancestors_of_with(store, [theirs.clone()])?;
-                if theirs_ancestors.contains(ours) {
-                    return Ok(None);
-                }
+            let theirs_ancestors = revset::ancestors_of_with(store, [theirs.clone()])?;
+            if theirs_ancestors.contains(ours) {
+                return Ok(None);
             }
         }
     }
@@ -558,65 +556,60 @@ fn compute_merge(
     let (parents, single_arg_mode) = resolve_merge_parents(store, view, &wc_change, resolved)?;
 
     // Fast-forward / up-to-date checks for 2-parent single-arg merges.
-    if single_arg_mode {
-        if let (Some(ours), Some(theirs)) = (parents.first(), parents.get(1)) {
-            if ours == theirs {
+    if single_arg_mode && let (Some(ours), Some(theirs)) = (parents.first(), parents.get(1)) {
+        if ours == theirs {
+            return Ok(MergeOutcomePlan::UpToDate);
+        }
+        if !args.no_ff {
+            let ours_ancestors = revset::ancestors_of_with(store, [ours.clone()])?;
+            if ours_ancestors.contains(theirs) {
                 return Ok(MergeOutcomePlan::UpToDate);
             }
-            if !args.no_ff {
-                let ours_ancestors = revset::ancestors_of_with(store, [ours.clone()])?;
-                if ours_ancestors.contains(theirs) {
-                    return Ok(MergeOutcomePlan::UpToDate);
+            let theirs_ancestors = revset::ancestors_of_with(store, [theirs.clone()])?;
+            if theirs_ancestors.contains(ours) {
+                let theirs_change = load_change(store, theirs)?;
+                ensure_no_existing_conflicts(
+                    &mut cache,
+                    &mut clean_trees,
+                    theirs,
+                    &theirs_change,
+                    &view.working_copy,
+                    "merge",
+                )?;
+                let next_wc_change = Change {
+                    id: ChangeId::random()?,
+                    parents: vec![theirs.clone()],
+                    predecessors: Vec::new(),
+                    tree: theirs_change.tree.clone(),
+                    description: Vec::new(),
+                    time: now,
+                };
+                let next_wc_id = store.put(&next_wc_change.encode()?)?;
+                let mut branches = view.branches().to_vec();
+                if let Some(branch) = branch_to_move(view, Some(ours), &attached) {
+                    branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
+                    branches.push((branch, theirs.clone()));
                 }
-                let theirs_ancestors = revset::ancestors_of_with(store, [theirs.clone()])?;
-                if theirs_ancestors.contains(ours) {
-                    let theirs_change = load_change(store, theirs)?;
-                    ensure_no_existing_conflicts(
-                        &mut cache,
-                        &mut clean_trees,
-                        theirs,
-                        &theirs_change,
-                        &view.working_copy,
-                        "merge",
-                    )?;
-                    let next_wc_change = Change {
-                        id: ChangeId::random()?,
-                        parents: vec![theirs.clone()],
-                        predecessors: Vec::new(),
-                        tree: theirs_change.tree.clone(),
-                        description: Vec::new(),
-                        time: now,
-                    };
-                    let next_wc_id = store.put(&next_wc_change.encode()?)?;
-                    let mut branches = view.branches().to_vec();
-                    if let Some(branch) = branch_to_move(view, Some(ours), &attached) {
-                        branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
-                        branches.push((branch, theirs.clone()));
-                    }
-                    let next_view = View::new_with_workspaces(
-                        view.working_copy.clone(),
-                        branches,
-                        view.tags().to_vec(),
-                        view.workspaces().to_vec(),
-                    )?
-                    .with_workspace_revision(
-                        repo.workspace_name().as_bytes(),
-                        next_wc_id.clone(),
-                    )?;
-                    let summary = if dry_run {
-                        format!("would fast-forward to {}\n", rev_prefix(theirs))
-                    } else {
-                        format!("fast-forwarded to {}\n", rev_prefix(theirs))
-                    };
-                    return Ok(MergeOutcomePlan::Apply {
-                        old_wc_tree: wc_change.tree,
-                        new_wc_tree: theirs_change.tree,
-                        next_view: Box::new(next_view),
-                        created: vec![next_wc_id],
-                        summary,
-                        conflicted_revs: Vec::new(),
-                    });
-                }
+                let next_view = View::new_with_workspaces(
+                    view.working_copy.clone(),
+                    branches,
+                    view.tags().to_vec(),
+                    view.workspaces().to_vec(),
+                )?
+                .with_workspace_revision(repo.workspace_name().as_bytes(), next_wc_id.clone())?;
+                let summary = if dry_run {
+                    format!("would fast-forward to {}\n", rev_prefix(theirs))
+                } else {
+                    format!("fast-forwarded to {}\n", rev_prefix(theirs))
+                };
+                return Ok(MergeOutcomePlan::Apply {
+                    old_wc_tree: wc_change.tree,
+                    new_wc_tree: theirs_change.tree,
+                    next_view: Box::new(next_view),
+                    created: vec![next_wc_id],
+                    summary,
+                    conflicted_revs: Vec::new(),
+                });
             }
         }
     }

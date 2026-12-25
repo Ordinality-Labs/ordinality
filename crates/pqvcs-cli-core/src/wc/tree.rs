@@ -239,26 +239,25 @@ fn flatten_at(
     budget.enter(tree, prefix)?;
     for entry in tree.entries() {
         let path = join(prefix, &entry.name);
-        if entry.kind == EntryKind::Directory {
-            if let Ok(sub) = Tree::decode(&store.get(&entry.target)?) {
-                if !matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty() {
-                    flatten_at(
-                        store,
-                        &sub,
-                        &path,
-                        out.as_deref_mut(),
-                        opaque.as_deref_mut(),
-                        empty_dirs,
-                        budget,
-                    )?;
-                    continue;
-                }
-            }
+        if entry.kind == EntryKind::Directory
+            && let Ok(sub) = Tree::decode(&store.get(&entry.target)?)
+            && (!matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty())
+        {
+            flatten_at(
+                store,
+                &sub,
+                &path,
+                out.as_deref_mut(),
+                opaque.as_deref_mut(),
+                empty_dirs,
+                budget,
+            )?;
+            continue;
         }
-        if matches!(entry.kind, EntryKind::Directory | EntryKind::Submodule) {
-            if let Some(opaque) = opaque.as_deref_mut() {
-                opaque.push(path.clone());
-            }
+        if matches!(entry.kind, EntryKind::Directory | EntryKind::Submodule)
+            && let Some(opaque) = opaque.as_deref_mut()
+        {
+            opaque.push(path.clone());
         }
         if let Some(out) = out.as_deref_mut() {
             out.insert(
@@ -670,16 +669,15 @@ impl<'a> TreeCache<'a> {
             let est_len = bytes.len().saturating_sub(header_len);
             if est_len <= self.max_blob_bytes
                 && self.blob_bytes.saturating_add(est_len) <= self.blob_budget
+                && let Ok(blob) = Blob::decode(&bytes)
             {
-                if let Ok(blob) = Blob::decode(&bytes) {
-                    let len = blob.content.len();
-                    if len <= self.max_blob_bytes
-                        && self.blob_bytes.saturating_add(len) <= self.blob_budget
-                    {
-                        self.blob_bytes = self.blob_bytes.saturating_add(len);
-                        self.peak_blob_bytes = self.peak_blob_bytes.max(self.blob_bytes);
-                        self.blobs.insert(id.clone(), Rc::from(blob.content));
-                    }
+                let len = blob.content.len();
+                if len <= self.max_blob_bytes
+                    && self.blob_bytes.saturating_add(len) <= self.blob_budget
+                {
+                    self.blob_bytes = self.blob_bytes.saturating_add(len);
+                    self.peak_blob_bytes = self.peak_blob_bytes.max(self.blob_bytes);
+                    self.blobs.insert(id.clone(), Rc::from(blob.content));
                 }
             }
         }
@@ -701,10 +699,10 @@ impl<'a> TreeCache<'a> {
         if entry.kind != EntryKind::Directory {
             return Ok(EntryClass::Leaf);
         }
-        if let Some(sub) = self.try_load(&entry.target)? {
-            if !matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty() {
-                return Ok(EntryClass::ExpandedDir(sub));
-            }
+        if let Some(sub) = self.try_load(&entry.target)?
+            && (!matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty())
+        {
+            return Ok(EntryClass::ExpandedDir(sub));
         }
         Ok(EntryClass::Leaf)
     }
@@ -1099,12 +1097,11 @@ impl<'a> TreeCache<'a> {
         let Some(entry) = self.entry_at(root, path)? else {
             return Ok(None);
         };
-        if entry.kind == EntryKind::Directory {
-            if let Some(sub) = self.try_load(&entry.target)? {
-                if !matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty() {
-                    return Ok(None);
-                }
-            }
+        if entry.kind == EntryKind::Directory
+            && let Some(sub) = self.try_load(&entry.target)?
+            && (!matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty())
+        {
+            return Ok(None);
         }
         Ok(Some(entry))
     }
@@ -1386,31 +1383,30 @@ impl<'a> TreeCache<'a> {
                     }
                     let empty_stats = TreeStats::default();
                     self.stats.insert(entry.target.clone(), Some(empty_stats));
-                    if let Some(parent_stats) = stats.as_mut() {
-                        if parent_stats
+                    if let Some(parent_stats) = stats.as_mut()
+                        && parent_stats
                             .add_entry(entry.name.len(), Some(empty_stats))
                             .is_err()
-                        {
-                            stats = None;
-                        }
+                    {
+                        stats = None;
                     }
                 } else {
                     self.stats.insert(entry.target.clone(), None);
-                    if let Some(parent_stats) = stats.as_mut() {
-                        if parent_stats.add_entry(entry.name.len(), None).is_err() {
-                            stats = None;
-                        }
+                    if let Some(parent_stats) = stats.as_mut()
+                        && parent_stats.add_entry(entry.name.len(), None).is_err()
+                    {
+                        stats = None;
                     }
                 }
-            } else if let Some(parent_stats) = stats.as_mut() {
-                if parent_stats.add_entry(entry.name.len(), None).is_err() {
-                    stats = None;
-                }
+            } else if let Some(parent_stats) = stats.as_mut()
+                && parent_stats.add_entry(entry.name.len(), None).is_err()
+            {
+                stats = None;
             }
-            if matches!(entry.kind, EntryKind::Directory | EntryKind::Submodule) {
-                if let Some(opaque) = opaque.as_deref_mut() {
-                    opaque.push(path.clone());
-                }
+            if matches!(entry.kind, EntryKind::Directory | EntryKind::Submodule)
+                && let Some(opaque) = opaque.as_deref_mut()
+            {
+                opaque.push(path.clone());
             }
             out.insert(path, tree_entry_to_entry(entry));
         }
@@ -1607,26 +1603,25 @@ impl<'a> TreeCache<'a> {
         let Some(entry) = self.entry_at(root, path)? else {
             return Ok(());
         };
-        if entry.kind == EntryKind::Directory {
-            if let Some(sub) = self.try_load(&entry.target)? {
-                if !matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty() {
-                    let depth = path.split(|&b| b == b'/').count();
-                    let mut budget = TreeBudget::default();
-                    return self.collect_tree_leaves(
-                        &sub,
-                        path,
-                        depth,
-                        true,
-                        empty_dirs,
-                        &mut budget,
-                        &mut |p, diff| {
-                            if let Some(e) = diff.new {
-                                out.insert(p, e);
-                            }
-                        },
-                    );
-                }
-            }
+        if entry.kind == EntryKind::Directory
+            && let Some(sub) = self.try_load(&entry.target)?
+            && (!matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty())
+        {
+            let depth = path.split(|&b| b == b'/').count();
+            let mut budget = TreeBudget::default();
+            return self.collect_tree_leaves(
+                &sub,
+                path,
+                depth,
+                true,
+                empty_dirs,
+                &mut budget,
+                &mut |p, diff| {
+                    if let Some(e) = diff.new {
+                        out.insert(p, e);
+                    }
+                },
+            );
         }
         out.insert(path.to_vec(), entry);
         Ok(())
@@ -1985,12 +1980,11 @@ fn path_at_or_below(prefixes: &BTreeSet<Vec<u8>>, path: &[u8]) -> bool {
         return true;
     }
     for (i, &b) in path.iter().enumerate() {
-        if b == b'/' {
-            if let Some(anc) = path.get(..i) {
-                if prefixes.contains(anc) {
-                    return true;
-                }
-            }
+        if b == b'/'
+            && let Some(anc) = path.get(..i)
+            && prefixes.contains(anc)
+        {
+            return true;
         }
     }
     false

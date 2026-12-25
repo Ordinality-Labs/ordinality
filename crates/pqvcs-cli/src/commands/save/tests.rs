@@ -4,6 +4,7 @@ use super::template::draft_recovery_hint;
 use super::*;
 use crate::helpers::strip_repo_prefix;
 use crate::term::Style;
+use crate::wc::tree::EmptyDirs;
 
 #[test]
 fn strip_repo_prefix_verifies_root_identity() {

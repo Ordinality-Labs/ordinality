@@ -547,14 +547,14 @@ pub fn evaluate_inner_impl_with_witness(
         )
         .into());
     }
-    if let Some(capsule) = decoded_capsule.as_ref() {
-        if capsule.manifest.result.1 != integrated_tree {
-            return Err(refusal(
-                RefusalCode::PccIntegrationMismatch,
-                "integration.integratedTree",
-            )
-            .into());
-        }
+    if let Some(capsule) = decoded_capsule.as_ref()
+        && capsule.manifest.result.1 != integrated_tree
+    {
+        return Err(refusal(
+            RefusalCode::PccIntegrationMismatch,
+            "integration.integratedTree",
+        )
+        .into());
     }
     let integration_digest = check_evidence_digest(
         envelope,

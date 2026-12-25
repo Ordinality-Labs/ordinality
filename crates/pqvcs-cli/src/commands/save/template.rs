@@ -7,7 +7,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, Tree};
 use pqvcs_kernel::store::ObjectStore;
 
-use super::{TreeDiffSummary, CHANGE_PREFIX_CHARS};
+use super::CHANGE_PREFIX_CHARS;
 use crate::commands::diff::{diff_path_entries, render_patches_styled};
 use crate::commands::editor;
 use crate::commands::file_diff::DEFAULT_CONTEXT_LINES;
@@ -15,6 +15,45 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::term::Style;
 use crate::wc::tree::{EmptyDirs, TreeCache};
+
+pub(super) struct TreeDiffSummary {
+    pub(super) added: Vec<Vec<u8>>,
+    pub(super) modified: Vec<Vec<u8>>,
+    pub(super) deleted: Vec<Vec<u8>>,
+}
+
+pub(super) fn diff_trees(
+    store: &dyn ObjectStore,
+    parent_tree_id: Option<&ObjectId>,
+    current_tree_id: &ObjectId,
+    empty_tree_id: &ObjectId,
+) -> Result<TreeDiffSummary, CliError> {
+    let mut cache = TreeCache::new(store);
+    let old_root = match parent_tree_id {
+        Some(id) => id,
+        None => {
+            cache.insert(empty_tree_id.clone(), Rc::new(Tree::empty()));
+            empty_tree_id
+        }
+    };
+    let diff = cache.diff_trees_with(old_root, current_tree_id, EmptyDirs::Omit)?;
+    let mut added = Vec::new();
+    let mut modified = Vec::new();
+    let mut deleted = Vec::new();
+    for (path, entry) in diff {
+        match (entry.old, entry.new) {
+            (None, Some(_)) => added.push(path),
+            (Some(_), Some(_)) => modified.push(path),
+            (Some(_), None) => deleted.push(path),
+            (None, None) => {}
+        }
+    }
+    Ok(TreeDiffSummary {
+        added,
+        modified,
+        deleted,
+    })
+}
 
 /// Resolved target branch display state for the interactive save template.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,16 +162,16 @@ pub(super) fn save_editor_template(ctx: &SaveTemplateContext<'_>) -> String {
         }
     }
 
-    if let Some(patches) = ctx.verbose_diff {
-        if !patches.is_empty() {
-            out.push_str(editor::SCISSOR_LINE);
-            out.push('\n');
-            out.push_str(
-                "# Do not modify or remove the line above.\n\
-                 # Everything below it will be ignored.\n",
-            );
-            out.push_str(patches);
-        }
+    if let Some(patches) = ctx.verbose_diff
+        && !patches.is_empty()
+    {
+        out.push_str(editor::SCISSOR_LINE);
+        out.push('\n');
+        out.push_str(
+            "# Do not modify or remove the line above.\n\
+             # Everything below it will be ignored.\n",
+        );
+        out.push_str(patches);
     }
 
     out
