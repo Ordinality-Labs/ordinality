@@ -549,19 +549,19 @@ impl From<KernelError> for AttemptError {
 
 fn commit_tree_with(
     git: &Git,
+    cfg: &GitConfig,
     reader: &mut Option<CatFile>,
     id: &GitId,
 ) -> Result<Option<GitId>, CliError> {
     let reader = match reader {
         Some(reader) => reader,
-        slot => slot.insert(CatFile::start(git)?),
+        slot => slot.insert(CatFile::start_with_config(git, cfg)?),
     };
-    let Some((kind, body)) = reader.read(id)? else {
-        return Ok(None);
+    let body = match reader.read(id)? {
+        Some((GitObjectType::Commit, body)) => body,
+        Some(_) => return Err(CliError::GitData("Git ref does not name a commit")),
+        None => return Ok(None),
     };
-    if kind != GitObjectType::Commit {
-        return Err(CliError::GitData("Git ref does not name a commit"));
-    }
     let parsed = parse_commit_body(id.format(), &body).map_err(KernelError::from)?;
     Ok(Some(parsed.tree))
 }
@@ -588,7 +588,7 @@ fn resolve_commit_tree(
     {
         return Ok(Some(tree));
     }
-    commit_tree_with(git, reader, commit)
+    commit_tree_with(git, cfg, reader, commit)
 }
 
 #[allow(clippy::too_many_arguments)]
