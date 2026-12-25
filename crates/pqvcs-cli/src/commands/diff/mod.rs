@@ -29,7 +29,7 @@ use super::save::{paths_for_repo, print_snapshot_warnings};
 use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::merge::is_utf8_text;
@@ -42,9 +42,9 @@ use self::plan::{plan_tree_diffs, PlannedDiffEntry};
 #[cfg(test)]
 pub(crate) use self::render::render_patches;
 pub(crate) use self::render::{
-    collect_matching_paths, diff_files_json, diff_summary_json, render_patches_styled,
-    render_patches_styled_with_options, render_stat_entries_styled, render_stat_summary_styled,
-    resolve_changed_filter,
+    collect_matching_paths, render_patches_styled, render_patches_styled_with_options,
+    render_stat_entries_styled, render_stat_summary_styled, resolve_changed_filter,
+    write_diff_files, write_diff_summary,
 };
 use self::render::{render_name_only, render_name_status_styled};
 
@@ -272,20 +272,14 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
 
     if args.json {
-        return ctx.print_stdout(&json::success(
-            "diff",
-            Json::Object(vec![
-                (
-                    "from",
-                    from_id
-                        .as_ref()
-                        .map_or(Json::Null, |id| Json::text(id.render())),
-                ),
-                ("to", Json::text(to_id.render())),
-                ("files", diff_files_json(&diffs, include_patch)),
-                ("summary", diff_summary_json(&diffs)),
-            ]),
-        ));
+        return json::print_success_stream(ctx, "diff", |w| {
+            w.object(|obj| {
+                obj.field_opt_str("from", from_id.as_ref().map(ObjectId::render).as_deref());
+                obj.field_str("to", &to_id.render());
+                obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
+                obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
+            });
+        });
     }
 
     let style = ctx.presentation().style();

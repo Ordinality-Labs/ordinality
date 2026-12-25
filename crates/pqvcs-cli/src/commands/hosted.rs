@@ -36,7 +36,7 @@ pub(crate) use super::hosted_bundle::{OptionalEnrollmentArgs, OptionalPreviewEnr
 pub(crate) use super::hosted_online::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use super::RunContext;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json::{self, JsonObject, JsonSink};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::temp_name;
 
@@ -311,10 +311,9 @@ fn preview(repo: &Repo, args: &PreviewArgs, ctx: &RunContext) -> Result<(), CliE
         write_atomic(&out_path, &bytes)?;
     }
     if args.json {
-        ctx.print_stdout(&json::success(
-            "hosted preview",
-            preview_json(&preview, digest),
-        ))?;
+        json::print_success_stream(ctx, "hosted preview", |w| {
+            w.object(|obj| write_preview_json(obj, &preview, digest));
+        })?;
     } else {
         ctx.print_human(&preview_text(&preview, digest))?;
     }
@@ -432,14 +431,18 @@ fn status(repo: &Repo, args: &StatusArgs, ctx: &RunContext) -> Result<(), CliErr
     match read_pin_optional(repo)? {
         Some(pin) => {
             if args.json {
-                ctx.print_stdout(&json::success("hosted status", status_json(&pin)))?;
+                json::print_success_stream(ctx, "hosted status", |w| {
+                    w.object(|obj| write_status_json(obj, &pin));
+                })?;
             } else {
                 ctx.print_human(&status_text(&pin))?;
             }
         }
         None => {
             if args.json {
-                ctx.print_stdout(&json::success("hosted status", status_unenrolled_json()))?;
+                json::print_success_stream(ctx, "hosted status", |w| {
+                    w.object(write_status_unenrolled_json);
+                })?;
             } else {
                 ctx.print_human(&status_unenrolled_text())?;
             }
@@ -620,10 +623,11 @@ pub(crate) fn verify_and_activate_policy_bytes(
     );
     if dry_run {
         if json_output {
-            ctx.print_stdout(&json::success(
-                command_label,
-                policy_import_json(candidate_policy, false, true, &rule_delta),
-            ))?;
+            json::print_success_stream(ctx, command_label, |w| {
+                w.object(|obj| {
+                    write_policy_import_json(obj, candidate_policy, false, true, &rule_delta);
+                });
+            })?;
         } else {
             let status_line = if matches!(decision, PolicyActivationDecision::AlreadyActive(_)) {
                 format!(
@@ -656,10 +660,9 @@ pub(crate) fn verify_and_activate_policy_bytes(
         }
     };
     if json_output {
-        ctx.print_stdout(&json::success(
-            command_label,
-            policy_import_json(policy, activated, false, &rule_delta),
-        ))?;
+        json::print_success_stream(ctx, command_label, |w| {
+            w.object(|obj| write_policy_import_json(obj, policy, activated, false, &rule_delta));
+        })?;
     } else {
         let status_line = if activated {
             format!(
@@ -742,21 +745,20 @@ fn stage_policy_release(repo: &Repo, digest: [u8; 48], bytes: &[u8]) -> Result<P
     Ok(path)
 }
 
-fn policy_import_json(
+fn write_policy_import_json<S: JsonSink>(
+    w: &mut JsonObject<'_, S>,
     policy: pqvcs_wire::hosted_enrollment::HostedPolicyPin,
     activated: bool,
     dry_run: bool,
     rule_preview: &str,
-) -> Json {
-    Json::Object(vec![
-        ("schema", Json::text("ordinality.hosted-policy-import.v1")),
-        ("activated", Json::Bool(activated)),
-        ("dry_run", Json::Bool(dry_run)),
-        ("policy_id", Json::text(hex::encode(policy.policy_id))),
-        ("epoch", Json::Number(policy.epoch)),
-        ("digest", Json::text(hex::encode(policy.digest))),
-        ("rule_preview", Json::text(rule_preview)),
-    ])
+) {
+    w.field_str("schema", "ordinality.hosted-policy-import.v1");
+    w.field_bool("activated", activated);
+    w.field_bool("dry_run", dry_run);
+    w.field_str("policy_id", &hex::encode(policy.policy_id));
+    w.field_u64("epoch", policy.epoch);
+    w.field_str("digest", &hex::encode(policy.digest));
+    w.field_str("rule_preview", rule_preview);
 }
 
 fn expected_repository_identity(repo: &Repo) -> Result<HostedRepositoryIdentity, CliError> {
@@ -859,97 +861,63 @@ fn names<T: Copy>(items: impl IntoIterator<Item = T>, name: impl Fn(T) -> &'stat
     items.into_iter().map(name).collect::<Vec<_>>().join(",")
 }
 
-fn preview_json(preview: &EnrollmentPreview, digest: [u8; 48]) -> Json {
-    Json::Object(vec![
-        (
-            "schema",
-            Json::text("ordinality.hosted-enrollment-preview.v1"),
-        ),
-        ("preview_digest", Json::text(hex::encode(digest))),
-        ("team", Json::text(hex::encode(preview.scope.team_id))),
-        (
-            "repository",
-            Json::text(hex::encode(preview.scope.repository.repository_id)),
-        ),
-        (
-            "repository_format",
-            Json::Number(preview.scope.repository.format),
-        ),
-        (
-            "hash_algorithm",
-            Json::text(String::from_utf8_lossy(
-                &preview.scope.repository.hash_algorithm,
-            )),
-        ),
-        (
-            "signature_profile",
-            Json::text(String::from_utf8_lossy(
-                &preview.scope.repository.signature_profile,
-            )),
-        ),
-        (
-            "authority_journal",
-            Json::text(hex::encode(preview.scope.authority_journal_id)),
-        ),
-        (
-            "target_log",
-            Json::text(hex::encode(preview.scope.target_log_id)),
-        ),
-        (
-            "target",
-            Json::text(String::from_utf8_lossy(&preview.scope.target)),
-        ),
-        (
-            "trusted_policy_publisher",
-            Json::text(hex::encode(preview.trusted_policy_publisher)),
-        ),
-        (
-            "requested_grants",
-            Json::Array(
-                preview
-                    .requested_grants
-                    .iter()
-                    .map(|grant| Json::text(grant.name()))
-                    .collect(),
-            ),
-        ),
-        (
-            "transfer_choices",
-            Json::Array(
-                transfer_names(preview)
-                    .into_iter()
-                    .map(Json::text)
-                    .collect(),
-            ),
-        ),
-        (
-            "evidence_classes",
-            Json::Array(
-                preview
-                    .selected_evidence
-                    .iter()
-                    .map(|class| Json::text(class.name()))
-                    .collect(),
-            ),
-        ),
-        (
-            "retention",
-            Json::Object(vec![
-                (
-                    "retention_ms",
-                    Json::Number(preview.retention_terms.retention_ms),
-                ),
-                (
-                    "cancellation_export_ms",
-                    Json::Number(preview.retention_terms.cancellation_export_ms),
-                ),
-            ]),
-        ),
-        (
-            "witness_roster_digest",
-            Json::text(hex::encode(preview.witness_roster_digest)),
-        ),
-    ])
+fn write_preview_json<S: JsonSink>(
+    w: &mut JsonObject<'_, S>,
+    preview: &EnrollmentPreview,
+    digest: [u8; 48],
+) {
+    w.field_str("schema", "ordinality.hosted-enrollment-preview.v1");
+    w.field_str("preview_digest", &hex::encode(digest));
+    w.field_str("team", &hex::encode(preview.scope.team_id));
+    w.field_str(
+        "repository",
+        &hex::encode(preview.scope.repository.repository_id),
+    );
+    w.field_u64("repository_format", preview.scope.repository.format);
+    w.field_str(
+        "hash_algorithm",
+        &String::from_utf8_lossy(&preview.scope.repository.hash_algorithm),
+    );
+    w.field_str(
+        "signature_profile",
+        &String::from_utf8_lossy(&preview.scope.repository.signature_profile),
+    );
+    w.field_str(
+        "authority_journal",
+        &hex::encode(preview.scope.authority_journal_id),
+    );
+    w.field_str("target_log", &hex::encode(preview.scope.target_log_id));
+    w.field_str("target", &String::from_utf8_lossy(&preview.scope.target));
+    w.field_str(
+        "trusted_policy_publisher",
+        &hex::encode(preview.trusted_policy_publisher),
+    );
+    w.field_array("requested_grants", |arr| {
+        for grant in &preview.requested_grants {
+            arr.str(grant.name());
+        }
+    });
+    w.field_array("transfer_choices", |arr| {
+        for name in transfer_names(preview) {
+            arr.str(name);
+        }
+    });
+    w.field_array("evidence_classes", |arr| {
+        for class in &preview.selected_evidence {
+            arr.str(class.name());
+        }
+    });
+    w.field_object("retention", |obj| {
+        obj.field_u64("retention_ms", preview.retention_terms.retention_ms);
+        obj.field_u64(
+            "cancellation_export_ms",
+            preview.retention_terms.cancellation_export_ms,
+        );
+    });
+    w.field_str(
+        "witness_roster_digest",
+        &hex::encode(preview.witness_roster_digest),
+    );
 }
 
 fn preview_text(preview: &EnrollmentPreview, digest: [u8; 48]) -> String {
@@ -974,31 +942,25 @@ fn preview_text(preview: &EnrollmentPreview, digest: [u8; 48]) -> String {
     )
 }
 
-fn status_json(pin: &LocalEnrollmentPin) -> Json {
-    Json::Object(vec![
-        ("enrolled", Json::Bool(true)),
-        (
-            "preview_digest",
-            Json::text(hex::encode(pin.preview_digest)),
-        ),
-        ("team", Json::text(hex::encode(pin.preview.scope.team_id))),
-        (
-            "repository",
-            Json::text(hex::encode(pin.preview.scope.repository.repository_id)),
-        ),
-        ("sync_enabled", Json::Bool(pin.sync_enabled)),
-        (
-            "active_policy",
-            pin.active_policy.map_or(Json::Null, |policy| {
-                Json::Object(vec![
-                    ("policy_id", Json::text(hex::encode(policy.policy_id))),
-                    ("epoch", Json::Number(policy.epoch)),
-                    ("digest", Json::text(hex::encode(policy.digest))),
-                ])
-            }),
-        ),
-        ("last_sync", Json::text(pin.last_sync.name())),
-    ])
+fn write_status_json<S: JsonSink>(w: &mut JsonObject<'_, S>, pin: &LocalEnrollmentPin) {
+    w.field_bool("enrolled", true);
+    w.field_str("preview_digest", &hex::encode(pin.preview_digest));
+    w.field_str("team", &hex::encode(pin.preview.scope.team_id));
+    w.field_str(
+        "repository",
+        &hex::encode(pin.preview.scope.repository.repository_id),
+    );
+    w.field_bool("sync_enabled", pin.sync_enabled);
+    if let Some(policy) = pin.active_policy {
+        w.field_object("active_policy", |obj| {
+            obj.field_str("policy_id", &hex::encode(policy.policy_id));
+            obj.field_u64("epoch", policy.epoch);
+            obj.field_str("digest", &hex::encode(policy.digest));
+        });
+    } else {
+        w.field_null("active_policy");
+    }
+    w.field_str("last_sync", pin.last_sync.name());
 }
 
 fn status_text(pin: &LocalEnrollmentPin) -> String {
@@ -1021,16 +983,12 @@ fn status_text(pin: &LocalEnrollmentPin) -> String {
     )
 }
 
-fn status_unenrolled_json() -> Json {
-    Json::Object(vec![
-        ("enrolled", Json::Bool(false)),
-        (
-            "next_step",
-            Json::text(
-                "run `ord hosted preview --out <file> ...` to inspect enrollment terms before enrolling",
-            ),
-        ),
-    ])
+fn write_status_unenrolled_json<S: JsonSink>(w: &mut JsonObject<'_, S>) {
+    w.field_bool("enrolled", false);
+    w.field_str(
+        "next_step",
+        "run `ord hosted preview --out <file> ...` to inspect enrollment terms before enrolling",
+    );
 }
 
 fn status_unenrolled_text() -> String {
