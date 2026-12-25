@@ -201,8 +201,9 @@ fn loose_annotated_tag_to_packed_commit_uses_mapping_or_falls_back() {
     .unwrap();
 
     // Without Mapping, the unmapped packed commit target must fall back cleanly.
+    let git_dir = scratch.git_dir();
     let without_mapping =
-        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None, None)
+        read_files_state_with_mapping(&git_dir, &git_dir, ObjectFormat::Sha1, false, None, None)
             .unwrap();
     assert!(
         matches!(without_mapping, FastRead::Fallback),
@@ -226,7 +227,8 @@ fn loose_annotated_tag_to_packed_commit_uses_mapping_or_falls_back() {
     mapping.add_commit(&record_id, &commit_rec);
 
     let with_mapping = read_files_state_with_mapping(
-        &scratch.git_dir(),
+        &git_dir,
+        &git_dir,
         ObjectFormat::Sha1,
         false,
         Some(&mapping),
@@ -246,7 +248,8 @@ fn loose_annotated_tag_to_packed_commit_uses_mapping_or_falls_back() {
     git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
     assert!(scratch.git_dir().join("refs/tags/v1.0").is_file());
     let packed_tag_obj = read_files_state_with_mapping(
-        &scratch.git_dir(),
+        &git_dir,
+        &git_dir,
         ObjectFormat::Sha1,
         false,
         Some(&mapping),

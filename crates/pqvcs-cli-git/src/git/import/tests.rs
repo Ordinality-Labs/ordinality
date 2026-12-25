@@ -2892,8 +2892,8 @@ fn import_reuses_sibling_directories_when_subdir_has_delegated_rules() {
 }
 
 fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
-    let dot_git = crate::git::colocate::validate_dot_git(repo.root()).ok()?;
-    match fast_files_state_with_mapping(repo, &dot_git, format, None, None) {
+    let dirs = crate::git::colocate::resolve_git_dirs(repo.root()).ok()?;
+    match fast_files_state_with_mapping(repo, &dirs.git_dir, &dirs.common_dir, format, None, None) {
         FastFilesRead::State(state) => Some(state),
         FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
     }

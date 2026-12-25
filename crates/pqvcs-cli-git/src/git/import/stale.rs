@@ -41,7 +41,7 @@ fn has_pending_import_inner(
     if !colocate::is_colocated(repo) {
         return Ok(false);
     }
-    let dot_git = colocate::validate_dot_git(repo.root())?;
+    let git_dirs = colocate::resolve_git_dirs(repo.root())?;
     let mut loaded_mapping: Option<Mapping> = None;
     let mut cached_sync: Option<GitSyncRecord> = None;
     if existing_mapping.is_none() && !idx.git_sync_entries().is_empty() {
@@ -58,7 +58,8 @@ fn has_pending_import_inner(
     if let Some(bridge) = colocate::read_config(repo)? {
         match fast_files_state_with_mapping(
             repo,
-            &dot_git,
+            &git_dirs.git_dir,
+            &git_dirs.common_dir,
             bridge.object_format,
             mapping_ref,
             effective_sync,
@@ -66,8 +67,12 @@ fn has_pending_import_inner(
             FastFilesRead::State(state) => {
                 return Ok(state_is_stale(&state, effective_sync));
             }
-            FastFilesRead::Fallback { git_dir, format } => {
-                fast_fallback = Some((git_dir, format));
+            FastFilesRead::Fallback {
+                git_dir,
+                common_dir,
+                format,
+            } => {
+                fast_fallback = Some((git_dir, common_dir, format));
             }
             FastFilesRead::Skipped => {}
         }

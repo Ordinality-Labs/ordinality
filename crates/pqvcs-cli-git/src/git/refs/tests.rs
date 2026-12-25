@@ -1201,20 +1201,30 @@ fn oversized_packed_refs_falls_back_cleanly() {
     assert!(packed_len > 16);
 
     let mut budget = LooseRefBudget::default();
-    let res = read_files_state_with_limits(
-        &scratch.git_dir(),
-        ObjectFormat::Sha1,
-        false,
-        packed_len - 1,
-        None,
-        None,
-        &mut budget,
-    )
-    .unwrap();
+    let res = read_files_limits_same_dir(&scratch, packed_len - 1, &mut budget);
     assert!(
         matches!(res, FastRead::Fallback),
         "oversized packed-refs must fall back cleanly, got {res:?}"
     );
+}
+
+fn read_files_limits_same_dir(
+    scratch: &Scratch,
+    max_packed: u64,
+    budget: &mut LooseRefBudget,
+) -> FastRead {
+    let dir = scratch.git_dir();
+    read_files_state_with_limits(
+        &dir,
+        &dir,
+        ObjectFormat::Sha1,
+        false,
+        max_packed,
+        None,
+        None,
+        budget,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -1248,16 +1258,7 @@ fn loose_ref_entry_budget_exhaustion_falls_back() {
         max_depth: MAX_LOOSE_REF_DEPTH,
         remaining_entries: 3,
     };
-    let res = read_files_state_with_limits(
-        &scratch.git_dir(),
-        ObjectFormat::Sha1,
-        false,
-        MAX_PACKED_REFS_BYTES,
-        None,
-        None,
-        &mut tight_budget,
-    )
-    .unwrap();
+    let res = read_files_limits_same_dir(&scratch, MAX_PACKED_REFS_BYTES, &mut tight_budget);
     assert!(
         matches!(res, FastRead::Fallback),
         "exhausted loose ref entry budget must fall back, got {res:?}"
@@ -1346,8 +1347,9 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
     git_ok(&scratch, &["tag", "v1.0", &first_hex]);
 
     // Without Mapping, an unmapped packed commit falls back cleanly.
+    let git_dir = scratch.git_dir();
     let without_mapping =
-        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None, None)
+        read_files_state_with_mapping(&git_dir, &git_dir, ObjectFormat::Sha1, false, None, None)
             .unwrap();
     assert!(
         matches!(without_mapping, FastRead::Fallback),
@@ -1371,7 +1373,8 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
     mapping.add_commit(&record_id, &commit_rec);
 
     let with_mapping = read_files_state_with_mapping(
-        &scratch.git_dir(),
+        &git_dir,
+        &git_dir,
         ObjectFormat::Sha1,
         false,
         Some(&mapping),
@@ -1637,8 +1640,9 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
 
     // Repack all objects so `first` is no longer loose and not referenced by any branch.
     git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
+    let git_dir = scratch.git_dir();
     let without_mapping =
-        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None, None)
+        read_files_state_with_mapping(&git_dir, &git_dir, ObjectFormat::Sha1, false, None, None)
             .unwrap();
     assert!(
         matches!(without_mapping, FastRead::Fallback),
@@ -1662,7 +1666,8 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
     mapping.add_commit(&record_id, &commit_rec);
 
     let with_mapping = read_files_state_with_mapping(
-        &scratch.git_dir(),
+        &git_dir,
+        &git_dir,
         ObjectFormat::Sha1,
         false,
         Some(&mapping),
@@ -1745,16 +1750,7 @@ fn loose_tag_depth_and_budget_exhaustion_fall_back() {
             max_depth: MAX_LOOSE_REF_DEPTH,
             remaining_entries: 3,
         };
-        let res = read_files_state_with_limits(
-            &scratch.git_dir(),
-            ObjectFormat::Sha1,
-            false,
-            MAX_PACKED_REFS_BYTES,
-            None,
-            None,
-            &mut tight_budget,
-        )
-        .unwrap();
+        let res = read_files_limits_same_dir(&scratch, MAX_PACKED_REFS_BYTES, &mut tight_budget);
         assert!(
             matches!(res, FastRead::Fallback),
             "exhausted loose tag entry budget must fall back, got {res:?}"

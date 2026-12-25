@@ -757,11 +757,12 @@ fn read_files_state(
     format: ObjectFormat,
     ignorecase: bool,
 ) -> Result<FastRead, CliError> {
-    read_files_state_with_mapping(git_dir, format, ignorecase, None, None)
+    read_files_state_with_mapping(git_dir, git_dir, format, ignorecase, None, None)
 }
 
 fn read_files_state_with_mapping(
     git_dir: &Path,
+    common_dir: &Path,
     format: ObjectFormat,
     ignorecase: bool,
     mapping: Option<&Mapping>,
@@ -769,6 +770,7 @@ fn read_files_state_with_mapping(
 ) -> Result<FastRead, CliError> {
     read_files_state_with_limits(
         git_dir,
+        common_dir,
         format,
         ignorecase,
         MAX_PACKED_REFS_BYTES,
@@ -778,8 +780,10 @@ fn read_files_state_with_mapping(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_files_state_with_limits(
     git_dir: &Path,
+    common_dir: &Path,
     format: ObjectFormat,
     ignorecase: bool,
     max_packed_refs_bytes: u64,
@@ -790,7 +794,7 @@ fn read_files_state_with_limits(
     #[cfg(test)]
     FILES_STATE_SCANS.with(|count| count.set(count.get().saturating_add(1)));
 
-    let packed_path = git_dir.join("packed-refs");
+    let packed_path = common_dir.join("packed-refs");
     let (mut refs, mut raw_tag_oids) = match read_bounded(&packed_path, max_packed_refs_bytes) {
         Ok(BoundedFile::Bytes(data)) => match packed_refs(&data, format) {
             Ok(maps) => maps,
@@ -813,7 +817,7 @@ fn read_files_state_with_limits(
         None
     };
     if scan_loose_refs(
-        git_dir,
+        common_dir,
         format,
         &mut refs,
         folded_keys.as_mut(),
@@ -910,20 +914,6 @@ fn parse_for_each_ref(data: &[u8], format: ObjectFormat) -> Result<RefMaps, CliE
     Ok((refs, raw_tag_oids))
 }
 
-fn parse_symbolic_ref(data: &[u8]) -> Result<Vec<u8>, CliError> {
-    let lines = byte_lines(data);
-    if lines.len() != 1 {
-        return Err(CliError::GitData("malformed Git symbolic-ref output"));
-    }
-    let name = lines
-        .first()
-        .ok_or(CliError::GitData("malformed Git symbolic-ref output"))?;
-    if !valid_head_ref_name(name) {
-        return Err(CliError::GitData("invalid Git HEAD ref name"));
-    }
-    Ok(name.to_vec())
-}
-
 fn cli_git_status(error: &CliError) -> Option<i32> {
     if let CliError::Git { status, .. } = error {
         *status
@@ -1016,11 +1006,12 @@ fn read_folded_packed_ref(
 
 fn read_files_managed_ref(
     git_dir: &Path,
+    common_dir: &Path,
     cfg: &GitConfig,
     git: &Git,
     name: &[u8],
 ) -> Result<Option<(Vec<u8>, GitId)>, CliError> {
-    let path = loose_ref_path(git_dir, name)?;
+    let path = loose_ref_path(common_dir, name)?;
     match read_bounded(&path, MAX_REF_FILE_BYTES) {
         Ok(BoundedFile::Bytes(data)) => {
             if !data.starts_with(b"ref:") {
@@ -1034,7 +1025,7 @@ fn read_files_managed_ref(
             Ok(read_single_ref(git, cfg.object_format, name)?.map(|id| (name.to_vec(), id)))
         }
         Ok(BoundedFile::NotFound) => {
-            let packed_path = git_dir.join("packed-refs");
+            let packed_path = common_dir.join("packed-refs");
             if !files_ignorecase(cfg) {
                 if !packed_path.exists() {
                     return Ok(None);
@@ -1073,7 +1064,7 @@ pub(crate) fn read_head_and_commit(
             HeadLink::Detached(id) => Ok((HeadState::Detached(id.clone()), Some(id))),
             HeadLink::Symbolic(target) => {
                 if is_managed_ref_name(&target) {
-                    match read_files_managed_ref(git_dir, cfg, git, &target)? {
+                    match read_files_managed_ref(git_dir, git.common_dir(), cfg, git, &target)? {
                         Some((canonical, id)) => Ok((HeadState::Attached(canonical), Some(id))),
                         None => Ok((HeadState::Unborn(target), None)),
                     }
@@ -1125,7 +1116,7 @@ pub(crate) fn read_head_and_commit(
 
 mod head;
 #[cfg(test)]
-use head::parse_head_file;
+use head::{parse_head_file, parse_symbolic_ref};
 use head::{read_files_head_link, read_head_fallback, read_head_link, rev_parse_head};
 
 pub(crate) fn read_state_fallback(
@@ -1167,13 +1158,16 @@ pub(crate) fn read_state_fallback(
 /// None means the files backend cannot represent the state unambiguously.
 pub(crate) fn read_files_state_fast(
     git_dir: &Path,
+    common_dir: &Path,
     format: ObjectFormat,
     ignorecase: bool,
     mapping: Option<&Mapping>,
     sync_point: Option<&GitSyncRecord>,
 ) -> Result<Option<GitState>, CliError> {
     Ok(
-        match read_files_state_with_mapping(git_dir, format, ignorecase, mapping, sync_point)? {
+        match read_files_state_with_mapping(
+            git_dir, common_dir, format, ignorecase, mapping, sync_point,
+        )? {
             FastRead::State(state) => Some(state),
             FastRead::Fallback => None,
         },
@@ -1209,14 +1203,12 @@ pub(crate) fn read_state_with_known_commits(
     #[cfg(test)]
     READ_STATE_CALLS.with(|count| count.set(count.get().saturating_add(1)));
 
-    if git_dir != git.common_dir() {
-        return read_state_fallback(git_dir, cfg, git);
-    }
     match &cfg.ref_storage {
         RefStorage::Reftable => read_state_fallback(git_dir, cfg, git),
         RefStorage::Files => {
             match read_files_state_with_mapping(
                 git_dir,
+                git.common_dir(),
                 cfg.object_format,
                 cfg.ignorecase,
                 mapping,
@@ -1477,3 +1469,5 @@ pub(crate) fn transaction_reporting_atomic(
 mod loose_tag_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod worktree_tests;

@@ -6,12 +6,26 @@ use pqvcs_kernel::git::{GitId, HeadState, ObjectFormat};
 
 use super::{
     byte_lines, cli_git_status, files_ignorecase, find_folded_ref, head_ref_exists,
-    is_managed_ref_name, parse_git_id, parse_git_id_any, parse_symbolic_ref, read_bounded,
-    valid_head_ref_name, BoundedFile, HeadLink, MAX_REF_FILE_BYTES,
+    is_managed_ref_name, parse_git_id, parse_git_id_any, read_bounded, valid_head_ref_name,
+    BoundedFile, HeadLink, MAX_REF_FILE_BYTES,
 };
 use crate::git::binary::Git;
 use crate::git::config::{GitConfig, RefStorage};
 use pqvcs_cli_core::error::CliError;
+
+pub(super) fn parse_symbolic_ref(data: &[u8]) -> Result<Vec<u8>, CliError> {
+    let lines = byte_lines(data);
+    if lines.len() != 1 {
+        return Err(CliError::GitData("malformed Git symbolic-ref output"));
+    }
+    let name = lines
+        .first()
+        .ok_or(CliError::GitData("malformed Git symbolic-ref output"))?;
+    if !valid_head_ref_name(name) {
+        return Err(CliError::GitData("invalid Git HEAD ref name"));
+    }
+    Ok(name.to_vec())
+}
 
 pub(super) fn rev_parse_head(git: &Git) -> Result<GitId, CliError> {
     let rev_parse = OsStr::new("rev-parse");

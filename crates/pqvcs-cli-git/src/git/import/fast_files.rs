@@ -4,6 +4,7 @@ pub(super) enum FastFilesRead {
     State(GitState),
     Fallback {
         git_dir: std::path::PathBuf,
+        common_dir: std::path::PathBuf,
         format: ObjectFormat,
     },
     Skipped,
@@ -12,12 +13,13 @@ pub(super) enum FastFilesRead {
 pub(super) fn fast_files_state_with_mapping(
     repo: &Repo,
     git_dir: &std::path::Path,
+    common_dir: &std::path::Path,
     format: pqvcs_kernel::git::ObjectFormat,
     mapping: Option<&Mapping>,
     sync_point: Option<&GitSyncRecord>,
 ) -> FastFilesRead {
     let Ok(BoundedFile::Bytes(config)) =
-        read_bounded(&git_dir.join("config"), MAX_GIT_CONFIG_BYTES)
+        read_bounded(&common_dir.join("config"), MAX_GIT_CONFIG_BYTES)
     else {
         return FastFilesRead::Skipped;
     };
@@ -31,6 +33,7 @@ pub(super) fn fast_files_state_with_mapping(
     }
     match refs::read_files_state_fast(
         git_dir,
+        common_dir,
         format,
         repo.config().case_insensitive,
         mapping,
@@ -39,6 +42,7 @@ pub(super) fn fast_files_state_with_mapping(
         Ok(Some(state)) => FastFilesRead::State(state),
         Ok(None) => FastFilesRead::Fallback {
             git_dir: git_dir.to_path_buf(),
+            common_dir: common_dir.to_path_buf(),
             format,
         },
         Err(_) => FastFilesRead::Skipped,
@@ -58,21 +62,31 @@ pub(super) fn resolve_fast_state(
     cfg: &GitConfig,
     mapping: Option<&Mapping>,
     sync_point: Option<&GitSyncRecord>,
-    fast_state: Option<(std::path::PathBuf, ObjectFormat, GitState)>,
-    fast_fallback: Option<(std::path::PathBuf, ObjectFormat)>,
+    fast_state: Option<(
+        std::path::PathBuf,
+        std::path::PathBuf,
+        ObjectFormat,
+        GitState,
+    )>,
+    fast_fallback: Option<(std::path::PathBuf, std::path::PathBuf, ObjectFormat)>,
 ) -> Result<GitState, CliError> {
     match fast_state {
-        Some((git_dir, format, state))
+        Some((git_dir, common_dir, format, state))
             if matches!(cfg.ref_storage, RefStorage::Files)
                 && format == cfg.object_format
-                && same_git_dir(git.git_dir(), &git_dir) =>
+                && same_git_dir(git.git_dir(), &git_dir)
+                && same_git_dir(git.common_dir(), &common_dir) =>
         {
             Ok(state)
         }
         _ if matches!(cfg.ref_storage, RefStorage::Files)
-            && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
-                cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
-            }) =>
+            && fast_fallback
+                .as_ref()
+                .is_some_and(|(git_dir, common_dir, format)| {
+                    cfg.object_format == *format
+                        && same_git_dir(git.git_dir(), git_dir)
+                        && same_git_dir(git.common_dir(), common_dir)
+                }) =>
         {
             refs::read_state_fallback(git.git_dir(), cfg, git)
         }
@@ -85,6 +99,15 @@ pub(super) fn state_is_stale(state: &GitState, sync: Option<&GitSyncRecord>) -> 
         !same_state(state, sync)
     } else {
         !(state.refs.is_empty() && matches!(state.head, HeadState::Unborn(_)))
+    }
+}
+
+pub(super) fn copy_state(state: &GitState) -> GitState {
+    GitState {
+        head: state.head.clone(),
+        head_commit: state.head_commit.clone(),
+        refs: state.refs.clone(),
+        raw_tag_oids: state.raw_tag_oids.clone(),
     }
 }
 

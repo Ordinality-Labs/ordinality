@@ -13,7 +13,7 @@ use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::hash::ObjectId;
 
 use crate::git::binary::Git;
-use crate::git::colocate::{self, BridgeConfig};
+use crate::git::colocate::{self, BridgeConfig, ResolvedGitDirs};
 use crate::git::config::{self, GitConfig};
 use crate::git::index;
 use crate::git::mapping::Mapping;
@@ -25,7 +25,7 @@ use crate::git::sync;
 struct ColocatedProbes {
     colocated: Option<bool>,
     bridge_config: Option<Option<BridgeConfig>>,
-    dot_git: Option<PathBuf>,
+    git_dirs: Option<ResolvedGitDirs>,
     sparse_checkout: Option<bool>,
     export_pending: Option<bool>,
 }
@@ -92,15 +92,22 @@ impl BridgeContext {
         Ok(cfg)
     }
 
+    /// Validates `<root>/.git` once and caches its resolved `git_dir` and
+    /// `common_dir` for this invocation. Always fails closed on invalid `.git`
+    /// directories.
+    pub fn resolved_git_dirs(&mut self, repo: &Repo) -> Result<ResolvedGitDirs, CliError> {
+        if let Some(git_dirs) = &self.probes.git_dirs {
+            return Ok(git_dirs.clone());
+        }
+        let git_dirs = colocate::resolve_git_dirs(repo.root())?;
+        self.probes.git_dirs = Some(git_dirs.clone());
+        Ok(git_dirs)
+    }
+
     /// Validates `<root>/.git` once and caches its path for this invocation.
     /// Always fails closed on invalid `.git` directories.
     pub fn validated_dot_git(&mut self, repo: &Repo) -> Result<PathBuf, CliError> {
-        if let Some(dot_git) = &self.probes.dot_git {
-            return Ok(dot_git.clone());
-        }
-        let dot_git = colocate::validate_dot_git(repo.root())?;
-        self.probes.dot_git = Some(dot_git.clone());
-        Ok(dot_git)
+        self.resolved_git_dirs(repo).map(|dirs| dirs.git_dir)
     }
 
     /// Whether `<dot_git>/info/sparse-checkout` exists, cached for this
