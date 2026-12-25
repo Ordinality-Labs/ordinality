@@ -64,7 +64,8 @@ pub(crate) fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cli
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
 
-    let (report, mut bridge) = crate::commands::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) =
+        crate::commands::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 

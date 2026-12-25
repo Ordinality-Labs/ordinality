@@ -18,6 +18,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::git::refs::valid_ref_name;
 use crate::json;
+use crate::keys::LazySigner;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -157,10 +158,10 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
-    let mut notice = ctx.stderr_writer();
     let signer =
-        crate::keys::current_signer_with_notice(&repo, &key_store, SystemClock.now(), &mut notice)?;
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+    let (report, mut bridge) =
+        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
@@ -209,7 +210,7 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_type::TAG,
         &next_view,
         &[],
@@ -235,11 +236,10 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
-    let mut notice = ctx.stderr_writer();
     let signer =
-        crate::keys::current_signer_with_notice(&repo, &key_store, SystemClock.now(), &mut notice)?;
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     let (report, mut bridge) =
-        super::prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
+        super::prepare_for_recovery(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
@@ -270,7 +270,7 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_type::TAG,
         &next_view,
         &[],

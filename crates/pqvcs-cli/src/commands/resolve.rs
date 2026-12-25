@@ -18,12 +18,11 @@ use pqvcs_kernel::history::{
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
-use crate::keys::LazySigner;
+use crate::keys::{ensure_key_store_outside_repo, LazySigner, VerifiedKeyStore};
 use crate::ops::{record, OpIndex};
 use crate::prefs::{LayeredPreferences, PrefKey};
 use crate::repo::{LockMode, Repo};
@@ -641,9 +640,9 @@ fn apply_resolution(
         paths_for_repo(&repo, ctx.work_dir(), raw_paths)?
     };
 
-    // Run recovery, dead-run cleanup, and Git import before inspecting
-    // conflicts, without snapshotting targeted conflict paths yet.
-    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+    // Run recovery, dead-run cleanup, and Git import before inspecting conflicts.
+    let mut bridge =
+        super::prepare_before_snapshot(&repo, &mut idx, &signer, signer.verified_key_store())?;
 
     let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
     if !pre_target.is_wc && matches!(mode, ResolutionMode::MarkResolved { .. }) {
@@ -909,26 +908,27 @@ fn apply_tool_workflow(
         ));
     }
 
-    // Resolve and validate tool selection and $ORD_MERGETOOL / merge.tool_cmd
-    // before opening for writing or snapshotting the repository so mistyped or
-    // missing tools fail fast with zero history mutations.
+    // Resolve and validate tool selection and $ORD_MERGETOOL / merge.tool_cmd before
+    // opening for writing or snapshotting so mistyped/missing tools fail fast cleanly.
     let (tool, configured_cmd) = resolve_configured_tool(ctx, explicit_tool)?;
     mergetool::validate_tool(&tool, configured_cmd.as_deref())?;
 
     let key_store = crate::keys::device_key_store()?;
+    let verified;
     let (mut current_target_rev, is_wc, resolved_paths, snapshot_op) = {
         let repo = ctx.open_repo(LockMode::Write)?;
         super::undo::refuse_git_in_progress(&repo, force)?;
         let mut idx = super::open_index_write(&repo)?;
-        let signer =
-            LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+        verified = ensure_key_store_outside_repo(repo.root(), &key_store)?;
+        let signer = LazySigner::from_verified(&repo, verified.clone(), SystemClock.now())?
+            .with_notice(ctx.stderr_writer());
         let paths = if all {
             Vec::new()
         } else {
             paths_for_repo(&repo, ctx.work_dir(), raw_paths)?
         };
 
-        let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+        let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &verified)?;
 
         let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
         let pre_conflicts = conflict_entries(&pre_target.flat);
@@ -1013,7 +1013,7 @@ fn apply_tool_workflow(
             let (new_target_rev, checkout_report) = commit_tool_resolution(
                 ctx,
                 force,
-                &key_store,
+                &verified,
                 &current_target_rev,
                 is_wc,
                 path,
@@ -1124,7 +1124,7 @@ fn load_tool_initial_output(
 fn commit_tool_resolution(
     ctx: &RunContext,
     force: bool,
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
     target_rev: &ObjectId,
     is_wc: bool,
     path: &[u8],
@@ -1135,8 +1135,8 @@ fn commit_tool_resolution(
     let repo = ctx.open_repo(LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer =
-        LazySigner::new(&repo, key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+    let signer = LazySigner::from_verified(&repo, key_store.clone(), SystemClock.now())?
+        .with_notice(ctx.stderr_writer());
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
 
     let target = if is_wc {

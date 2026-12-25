@@ -301,7 +301,15 @@ fn proof_legacy_env_switch_restores_legacy_schemas() {
     let end = create_text[start..].find('"').unwrap() + start;
     let proof_path = &create_text[start..end];
 
-    let mut verify_cmd = ord.command(["proof", "verify", proof_path, "--json"]);
+    let signers = ord.work().join(".ord").join("signers");
+    let mut verify_cmd = ord.command([
+        "proof",
+        "verify",
+        proof_path,
+        "--trust-anchors",
+        signers.to_str().unwrap(),
+        "--json",
+    ]);
     verify_cmd.env("ORD_LEGACY_PROOF_JSON", "1");
     let verify = verify_cmd.output().unwrap();
     assert_eq!(verify.status.code(), Some(0), "{}", stderr(&verify));

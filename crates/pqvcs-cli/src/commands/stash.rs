@@ -192,7 +192,8 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let signer =
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) =
+        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
@@ -357,7 +358,8 @@ fn pop(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
     let signer =
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) =
+        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
@@ -558,7 +560,7 @@ fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), CliError> {
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let (report, mut bridge) =
-        super::prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
+        super::prepare_for_recovery(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 

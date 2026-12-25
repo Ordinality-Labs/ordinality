@@ -38,7 +38,7 @@ use crate::display::{escape, escape_cow};
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json::{self, JsonObject, JsonSink};
-use crate::keys::LazySigner;
+use crate::keys::{ensure_key_store_outside_repo, LazySigner};
 use crate::ops::record;
 use crate::repo::LockMode;
 use crate::wc::checkout;
@@ -140,7 +140,8 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
     refuse_git_in_progress(&repo, args.force)?;
 
     let now = SystemClock.now();
-    let signer_preview = LazySigner::new(&repo, &key_store, now)?;
+    let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
+    let signer_preview = LazySigner::from_verified(&repo, verified_key_store.clone(), now)?;
     if signer_preview.is_agent() {
         enforce_agent_scope(&repo, signer_preview.resolve()?, &target_paths, now)?;
     }
@@ -192,13 +193,14 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let mut idx = super::open_index_write(&repo)?;
-    let signer =
-        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+    let signer = LazySigner::from_verified(&repo, verified_key_store, SystemClock.now())?
+        .with_notice(ctx.stderr_writer());
     if signer.is_agent() {
         enforce_agent_scope(&repo, signer.resolve()?, &target_paths, SystemClock.now())?;
     }
 
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) =
+        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 

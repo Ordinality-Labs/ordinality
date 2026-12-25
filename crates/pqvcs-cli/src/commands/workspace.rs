@@ -106,10 +106,9 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
-    let mut notice = ctx.stderr_writer();
-    let signer =
-        crate::keys::current_signer_with_notice(&repo, &key_store, SystemClock.now(), &mut notice)?;
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
+    let (report, mut bridge) =
+        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
@@ -235,7 +234,7 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_type::WORKSPACE,
         &next_view,
         std::slice::from_ref(&new_rev),
@@ -342,11 +341,9 @@ fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> 
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
-    let mut notice = ctx.stderr_writer();
-    let signer =
-        crate::keys::current_signer_with_notice(&repo, &key_store, SystemClock.now(), &mut notice)?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let (report, mut bridge) =
-        super::prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
+        super::prepare_for_recovery(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
@@ -366,7 +363,7 @@ fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> 
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_type::WORKSPACE,
         &next_view,
         &[],

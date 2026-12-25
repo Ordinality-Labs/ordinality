@@ -45,6 +45,7 @@ pub(crate) mod proof_create;
 pub(crate) mod proof_output;
 pub(crate) mod proof_protect;
 pub(crate) mod proof_show;
+pub(crate) mod proof_trust;
 pub(crate) mod proof_verify;
 pub(crate) mod proof_verify_decode;
 pub mod provenance;
@@ -90,13 +91,15 @@ use pqvcs_keystore::KeyStore;
 
 pub use self::bridge_finish::finish;
 use self::bridge_finish::has_colocated_git;
+#[cfg(test)]
+use self::bridge_finish::load_object;
 pub(crate) use self::bridge_finish::{finish_sync_with_context, finish_with_context};
 pub use self::lifecycle::{prepare, prepare_before_snapshot};
 pub(crate) use self::lifecycle::{prepare_for_recovery, prepare_for_status, prepare_sync};
 pub use crate::bridge_context::BridgeContext;
 use crate::error::CliError;
+use crate::keys::VerifiedKeyStore;
 pub(crate) use crate::ops::{open_index_read_only, open_index_write};
-
 use crate::repo::{LockMode, Repo};
 use crate::term::Presentation;
 
@@ -616,6 +619,23 @@ impl RunContext {
             LazySigner::with_credentials(repo, key_store, now, self.agent_credentials.as_ref())?
                 .with_notice(self.stderr_writer()),
         )
+    }
+
+    /// Builds a [`LazySigner`] from an already-verified key store token using
+    /// this run context's explicit agent credentials when configured.
+    pub fn lazy_signer_from_verified<'a>(
+        &self,
+        repo: &'a Repo,
+        key_store: VerifiedKeyStore<'a>,
+        now: u64,
+    ) -> Result<LazySigner<'a>, CliError> {
+        Ok(LazySigner::from_verified_with_credentials(
+            repo,
+            key_store,
+            now,
+            self.agent_credentials.as_ref(),
+        )?
+        .with_notice(self.stderr_writer()))
     }
 
     /// Resolves a [`Signer`] using this run context's explicit agent

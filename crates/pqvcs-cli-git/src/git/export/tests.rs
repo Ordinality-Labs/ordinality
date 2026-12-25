@@ -7,17 +7,18 @@ pub(in crate::git::export) mod export {
 
     use super::super::{
         commit_body, config, export, export_with_config, git_hex, load, loose_object_exists,
-        op_type, parse_commit_body, parse_tree, plan_refs, ref_for_branch, rehydrate_commits,
-        store, take_export_git_tree_reads, tree_body, AttributeScratch, AttributesLoader, BTreeMap,
+        parse_commit_body, parse_tree, plan_refs, ref_for_branch, rehydrate_commits, store,
+        take_export_git_tree_reads, tree_body, AttributeScratch, AttributesLoader, BTreeMap,
         BTreeSet, BuildError, CatFile, Change, CliError, EntryKind, ExportReport, ExportedCommit,
-        Exporter, ForeignEntry, Git, GitCommitRecord, GitId, GitObjectType, GitState, GitTreeEntry,
-        HashMap, KernelError, LooseWriter, NewCommit, ObjectId, Objects, Origin, RefStorage, Repo,
-        Tree, TreeBuilder, TreeEntry, View, MAIN_REF,
+        Exporter, FilterReusePolicy, FilterState, ForeignEntry, Git, GitCommitRecord, GitId,
+        GitObjectType, GitState, GitTreeEntry, HashMap, KernelError, LooseWriter, NewCommit,
+        ObjectId, Objects, Origin, RefStorage, Repo, Tree, TreeBuilder, TreeEntry, View, MAIN_REF,
     };
     use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
-    use crate::git::mapping;
+    use crate::git::{convert, mapping};
     use pqvcs_cli_core::ops::record;
     use pqvcs_cli_core::ops::test_support::{fixture, init, Fixture};
+    use pqvcs_kernel::record::op_type;
     use pqvcs_kernel::store::ObjectStore;
 
     pub(in crate::git::export) const FORMAT: ObjectFormat = ObjectFormat::Sha1;
@@ -248,31 +249,11 @@ pub(in crate::git::export) mod export {
             );
         }
 
-        let cfg = config::read(&scratch.git, repo).unwrap();
-        let empty = tree(repo, vec![]);
-        let mut attrs_loader = AttributesLoader::new(repo, &cfg);
-        let attrs = attrs_loader.load(repo, &empty).unwrap();
-        let mut scratch_attr = AttributeScratch::new(repo, &cfg);
-        let mut objects = Objects {
-            repo,
-            store: repo.store(),
-            git: &scratch.git,
-            cfg: &cfg,
-            writer: scratch.writer(),
-            reader: None,
-            checker: None,
-        };
-        let mut builder = TreeBuilder::new(
-            &mut objects,
-            &mut attrs_loader,
-            &attrs,
-            None,
-            &mut scratch_attr,
-            &[],
-        );
-        let direct_err = builder
-            .directory(b"", Some(&subtree), None, &[])
-            .unwrap_err();
+        let direct_err = with_tree_builder(&scratch, |builder, _| {
+            builder
+                .directory(b"", Some(&subtree), None, &[])
+                .unwrap_err()
+        });
         assert!(
             matches!(
                 direct_err,
@@ -304,16 +285,11 @@ pub(in crate::git::export) mod export {
         );
     }
 
-    #[test]
-    fn rejects_300_level_nested_ord_and_foreign_trees_during_export() {
-        let scratch = Scratch::new();
+    fn with_tree_builder<R>(
+        scratch: &Scratch,
+        f: impl FnOnce(&mut TreeBuilder<'_, '_>, &ObjectId) -> R,
+    ) -> R {
         let repo = &scratch.fixture.repo;
-        let file = blob(repo, b"deep\n");
-        let mut subtree = tree(repo, vec![entry(b"f.txt", EntryKind::File, file)]);
-        for _ in 0..300 {
-            subtree = tree(repo, vec![entry(b"d", EntryKind::Directory, subtree)]);
-        }
-
         let cfg = config::read(&scratch.git, repo).unwrap();
         let empty = tree(repo, vec![]);
         let mut attrs_loader = AttributesLoader::new(repo, &cfg);
@@ -328,17 +304,55 @@ pub(in crate::git::export) mod export {
             reader: None,
             checker: None,
         };
+        let driver_fingerprints = convert::compute_driver_fingerprints(repo.root(), &cfg);
+        let current_snapshot = convert::snapshot_for_attrs(&attrs, &driver_fingerprints);
+        let filter_policy = FilterReusePolicy::new(&cfg, &current_snapshot, None);
         let mut builder = TreeBuilder::new(
             &mut objects,
             &mut attrs_loader,
             &attrs,
             None,
+            &filter_policy,
             &mut scratch_attr,
             &[],
         );
-        let direct_err = builder
-            .directory(b"", Some(&subtree), None, &[])
-            .unwrap_err();
+        f(&mut builder, &empty)
+    }
+
+    #[test]
+    fn rejects_300_level_nested_ord_and_foreign_trees_during_export() {
+        let scratch = Scratch::new();
+        let repo = &scratch.fixture.repo;
+        let file = blob(repo, b"deep\n");
+        let mut subtree = tree(repo, vec![entry(b"f.txt", EntryKind::File, file)]);
+        for _ in 0..300 {
+            subtree = tree(repo, vec![entry(b"d", EntryKind::Directory, subtree)]);
+        }
+
+        let (direct_err, foreign_err) = with_tree_builder(&scratch, |builder, empty| {
+            let direct_err = builder
+                .directory(b"", Some(&subtree), None, &[])
+                .unwrap_err();
+            let foreign_blob = builder
+                .objects
+                .writer
+                .write(GitObjectType::Blob, b"foreign\n")
+                .unwrap();
+            let mut deep_path = Vec::new();
+            for _ in 0..300 {
+                deep_path.extend_from_slice(b"d/");
+            }
+            deep_path.extend_from_slice(b".ord");
+            let foreign = [ForeignEntry {
+                path: deep_path,
+                mode: 0o100644,
+                id: foreign_blob,
+            }];
+            let foreign_err = builder
+                .directory(b"", Some(empty), None, &foreign)
+                .unwrap_err();
+            (direct_err, foreign_err)
+        });
         assert!(
             matches!(
                 direct_err,
@@ -350,25 +364,6 @@ pub(in crate::git::export) mod export {
             ),
             "unexpected error: {direct_err:?}"
         );
-
-        let foreign_blob = builder
-            .objects
-            .writer
-            .write(GitObjectType::Blob, b"foreign\n")
-            .unwrap();
-        let mut deep_path = Vec::new();
-        for _ in 0..300 {
-            deep_path.extend_from_slice(b"d/");
-        }
-        deep_path.extend_from_slice(b".ord");
-        let foreign = [ForeignEntry {
-            path: deep_path,
-            mode: 0o100644,
-            id: foreign_blob,
-        }];
-        let foreign_err = builder
-            .directory(b"", Some(&empty), None, &foreign)
-            .unwrap_err();
         assert!(
             matches!(
                 foreign_err,
@@ -758,6 +753,11 @@ pub(in crate::git::export) mod export {
                 },
                 attrs_loader: AttributesLoader::new(&scratch.fixture.repo, &cfg),
                 scratch: AttributeScratch::new(&scratch.fixture.repo, &cfg),
+                filter_state: FilterState::load(&scratch.fixture.repo),
+                driver_fingerprints: convert::compute_driver_fingerprints(
+                    scratch.fixture.repo.root(),
+                    &cfg,
+                ),
                 idx: &scratch.fixture.idx,
                 signer: &scratch.fixture.device,
                 mapping: &mapping,

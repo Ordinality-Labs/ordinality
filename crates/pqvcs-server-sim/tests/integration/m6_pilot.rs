@@ -148,41 +148,23 @@ fn json_field<'a>(value: &'a Value, field: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("missing JSON field {field}"))
 }
 
-fn copy_tree(source: &Path, target: &Path) {
-    fs::create_dir_all(target).unwrap();
-    for entry in fs::read_dir(source).unwrap() {
-        let entry = entry.unwrap();
-        let destination = target.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &destination);
-        } else {
-            fs::copy(entry.path(), &destination).unwrap();
-            let mut permissions = fs::metadata(&destination).unwrap().permissions();
-            #[cfg(not(unix))]
-            #[allow(clippy::permissions_set_readonly_false)]
-            permissions.set_readonly(false);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                permissions.set_mode(0o644);
-            }
-            fs::set_permissions(destination, permissions).unwrap();
-        }
-    }
-}
+use crate::m6_cache::{
+    alter_first_object_root_file, copy_tree, remove_first_object_root_file, warrant_eval_time,
+};
 
 fn negative_replay_variant(
     source: &Path,
     name: &str,
     mutate: fn(&Path),
     object_root: bool,
+    signers: &Path,
 ) -> Value {
     let variant = TestDir::new(name);
     copy_tree(source, variant.path());
     mutate(variant.path());
     make_read_only(variant.path());
     let before = snapshot(variant.path());
-    let (output, isolation, command) = verify_in_isolated(variant.path(), object_root);
+    let (output, isolation, command) = verify_in_isolated(variant.path(), object_root, signers);
     assert_ne!(
         output.status.code(),
         Some(0),
@@ -203,28 +185,6 @@ fn negative_replay_variant(
         "zero_writes": true,
         "command": command,
     })
-}
-
-fn remove_first_object_root_file(directory: &Path) {
-    let object = fs::read_dir(directory.join("objects"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    fs::remove_file(object).unwrap();
-}
-
-fn alter_first_object_root_file(directory: &Path) {
-    let object = fs::read_dir(directory.join("objects"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let mut bytes = fs::read(&object).unwrap();
-    bytes[0] ^= 1;
-    fs::write(object, bytes).unwrap();
 }
 
 fn json_string(value: &Value, field: &str) -> String {
@@ -370,11 +330,22 @@ fn produce_agent_pilot_proof() -> PilotProduction {
     let verify_dir = dir.path().join("verify-fresh");
     fs::create_dir_all(&verify_dir).unwrap();
     let proof_input = proof_path.to_string_lossy().into_owned();
+    let signers_input = repo.join(".ord/signers").to_string_lossy().into_owned();
+    let eval_time = warrant_eval_time(&proof_bytes).unwrap_or_else(|| "0".to_owned());
     let original_verify = ord_in(
         &verify_dir,
         &keys,
         &sign_keys,
-        &["proof", "verify", &proof_input, "--json"],
+        &[
+            "proof",
+            "verify",
+            &proof_input,
+            "--trust-anchors",
+            &signers_input,
+            "--evaluation-time",
+            &eval_time,
+            "--json",
+        ],
     );
     assert!(
         original_verify.status.success(),
@@ -385,6 +356,7 @@ fn produce_agent_pilot_proof() -> PilotProduction {
     let verify_exit_code = original_verify.status.code().unwrap_or(1);
     let objects = archive_objects_for_proof(&repo, &proof_bytes);
     let trust_anchors = load_repo_trust_anchors(&repo, true);
+    let signer_files = super::m6_export::collect_signer_files(&repo);
 
     let mut stderr_bytes = init.stderr;
     stderr_bytes.extend_from_slice(&agent.stderr);
@@ -394,6 +366,7 @@ fn produce_agent_pilot_proof() -> PilotProduction {
             proof_bytes,
             objects,
             trust_anchors,
+            signer_files,
             original_verify_stdout: original_verify.stdout,
             create_stdout,
             stderr_bytes,
@@ -414,8 +387,12 @@ struct IsolatedVerification {
     command: String,
 }
 
-fn disconnected_verify_in(directory: &Path, object_root: bool) -> IsolatedVerification {
-    let (output, isolation, command) = verify_in_isolated(directory, object_root);
+fn disconnected_verify_in(
+    directory: &Path,
+    object_root: bool,
+    signers: &Path,
+) -> IsolatedVerification {
+    let (output, isolation, command) = verify_in_isolated(directory, object_root, signers);
     IsolatedVerification {
         output,
         isolation,
@@ -817,6 +794,8 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     }));
 
     let replay = TestDir::new("pilot-disconnected-replay");
+    let signers = TestDir::new("pilot-disconnected-signers");
+    super::m6_export::write_signer_files(&pilot.produced.signer_files, signers.path());
     materialize_export(&export_artifact, replay.path());
     let mismatches = inventory_mismatches(&export_artifact, replay.path());
     assert!(
@@ -826,16 +805,20 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     make_read_only(replay.path());
     let before = snapshot(replay.path());
     let replay_path = replay.path();
+    let signers_path = signers.path();
     let (self_contained, with_objects, missing_proof, missing_object, altered_object) =
         std::thread::scope(|scope| {
-            let self_contained_handle = scope.spawn(|| disconnected_verify_in(replay_path, false));
-            let with_objects_handle = scope.spawn(|| disconnected_verify_in(replay_path, true));
+            let self_contained_handle =
+                scope.spawn(|| disconnected_verify_in(replay_path, false, signers_path));
+            let with_objects_handle =
+                scope.spawn(|| disconnected_verify_in(replay_path, true, signers_path));
             let missing_proof_handle = scope.spawn(|| {
                 negative_replay_variant(
                     replay_path,
                     "pilot-replay-missing-proof",
                     |directory| fs::remove_file(directory.join("change.ocp")).unwrap(),
                     false,
+                    signers_path,
                 )
             });
             let missing_object_handle = scope.spawn(|| {
@@ -844,6 +827,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
                     "pilot-replay-missing-object",
                     remove_first_object_root_file,
                     true,
+                    signers_path,
                 )
             });
             let altered_object_handle = scope.spawn(|| {
@@ -852,6 +836,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
                     "pilot-replay-altered-object",
                     alter_first_object_root_file,
                     true,
+                    signers_path,
                 )
             });
             (
