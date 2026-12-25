@@ -479,10 +479,15 @@ fn wait_with_timeout(
                 let now = Instant::now();
                 if deadline.is_some_and(|d| now >= d) {
                     terminate_timed_out_child(child);
+                    let limit_text = if limit.subsec_nanos() == 0 {
+                        format!("{}s", limit.as_secs())
+                    } else {
+                        format!("{}ms", limit.as_millis())
+                    };
                     return Err(hook_failed(
                         stage,
                         label,
-                        format!("timed out after {}s", limit.as_secs()),
+                        format!("timed out after {limit_text}"),
                     ));
                 }
                 let sleep_for = deadline
