@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -750,6 +751,12 @@ fn run_case(case: u64, device: &Signer) {
 
 const CHECKOUT_SAFETY_SHARDS: usize = 8;
 
+static SHARED_SIGNER: OnceLock<Signer> = OnceLock::new();
+
+fn shared_signer() -> &'static Signer {
+    SHARED_SIGNER.get_or_init(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()))
+}
+
 fn checkout_never_loses_bytes_that_arent_stored_shard(shard: usize) {
     let cases = common::shard_indices_with_offset(
         common::cases(100),
@@ -760,12 +767,12 @@ fn checkout_never_loses_bytes_that_arent_stored_shard(shard: usize) {
     if cases.is_empty() {
         return;
     }
-    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let device = shared_signer();
     common::run_parallel(
         &cases,
         |case| format!("checkout safety case seed {case} failed"),
         |&case| {
-            run_case(case, &device);
+            run_case(case, device);
             Ok(())
         },
     )

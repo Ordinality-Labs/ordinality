@@ -1025,18 +1025,14 @@ pub(crate) mod tests {
         request.signed_header.key_ids = vec![KEY, second];
         let policy = base_policy();
         let first = key_facts();
-        let roster = move |key: &[u8; 48]| {
-            if *key == KEY {
-                Some(first)
-            } else if *key == second {
-                Some(ReplayedKey {
-                    account: OTHER_ACCOUNT,
-                    key: second,
-                    ..first
-                })
-            } else {
-                None
-            }
+        let roster = move |key: &[u8; 48]| match *key {
+            k if k == KEY => Some(first),
+            k if k == second => Some(ReplayedKey {
+                account: OTHER_ACCOUNT,
+                key: second,
+                ..first
+            }),
+            _ => None,
         };
         let error = evaluate_concealment_acl(input(&request, &roster, &policy))
             .expect_err("split accounts must refuse");
@@ -1045,11 +1041,9 @@ pub(crate) mod tests {
 
     #[test]
     fn replay_permit_enforces_replayed_prestate_purposes_and_keys() {
-        use pqvcs_server_identity::governance_test_fixtures as fixtures;
-
-        let prestate = fixtures::prestate();
-        let voter_account = fixtures::account(fixtures::VOTER1);
-        let voter_key = fixtures::key(fixtures::VOTER1);
+        use pqvcs_server_identity::governance_test_fixtures as gtf;
+        let prestate = gtf::prestate();
+        let (voter_account, voter_key) = (gtf::account(gtf::VOTER1), gtf::key(gtf::VOTER1));
         let header = SignedHeader {
             profile: Profile::Strict,
             algorithm: SignatureAlgorithm::MlDsa87,
