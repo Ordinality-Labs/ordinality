@@ -821,11 +821,11 @@ pub(crate) fn prepare_sync(
     Ok((snapshot, import_summary, ctx))
 }
 
-pub use bridge_finish::finish;
-use bridge_finish::has_colocated_git;
+pub use self::bridge_finish::finish;
+use self::bridge_finish::has_colocated_git;
 #[cfg(test)]
-use bridge_finish::load_object;
-pub(crate) use bridge_finish::{finish_sync_with_context, finish_with_context};
+use self::bridge_finish::load_object;
+pub(crate) use self::bridge_finish::{finish_sync_with_context, finish_with_context};
 
 #[cfg(test)]
 mod tests;
