@@ -456,6 +456,14 @@ def main(argv: list[str] | None = None) -> int:
     start_dir = args.start_directory.resolve()
     start_dir_str = str(start_dir)
 
+    # Prevent temporary test Git repositories from spawning detached
+    # fsmonitor--daemon background processes when a developer enables
+    # core.fsmonitor globally (e.g. on Windows).
+    if "GIT_CONFIG_COUNT" not in os.environ:
+        os.environ["GIT_CONFIG_COUNT"] = "1"
+        os.environ["GIT_CONFIG_KEY_0"] = "core.fsmonitor"
+        os.environ["GIT_CONFIG_VALUE_0"] = "false"
+
     workers = max(1, args.jobs)
     t0 = time.monotonic()
 
