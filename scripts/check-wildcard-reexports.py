@@ -76,14 +76,21 @@ def has_wildcard_candidate(source: str, *, in_test: bool) -> bool:
     return False
 
 
-def is_test_source(path: Path) -> bool:
+def _rel_to_root(path: Path) -> Path:
+    try:
+        return path.relative_to(ROOT)
+    except ValueError:
+        try:
+            return path.resolve().relative_to(ROOT)
+        except ValueError:
+            return path
+
+
+def is_test_source(path: Path, rel: Path | None = None) -> bool:
     """Return True if the path is a dedicated Rust test file or under tests/."""
     if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
         return True
-    try:
-        rel_parts = path.resolve().relative_to(ROOT).parts
-    except ValueError:
-        rel_parts = path.parts
+    rel_parts = (rel if rel is not None else _rel_to_root(path)).parts
     return "tests" in rel_parts
 
 
@@ -106,12 +113,23 @@ def iter_rust_files(targets: list[Path]) -> list[Path]:
     return files
 
 
-def tokenize_rust(source: str) -> list[tuple[str, str, int]]:
-    """Tokenize Rust source while skipping comments and string/char literals.
+_FAST_TOKEN_RE = re.compile(
+    r"(?P<ws>[ \t\r\n]+)"
+    r"|(?P<lcomment>//[^\n]*)"
+    r"|(?P<bcomment>/\*[\s\S]*?\*/)"
+    r'|(?P<rawstr>[bc]?r(?P<hashes>#*)"[\s\S]*?"(?P=hashes))'
+    r'|(?P<str>[bc]?"(?:\\[\s\S]|[^"\\])*")'
+    r"|(?P<char>b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|[^\n])|[^\\\n'])')"
+    r"|(?P<attr>#\[[^\[\]]*\])"
+    r"|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|(?P<dcolon>::)"
+    r"|(?P<fallback>#\[)"
+    r"|(?P<punct>.)"
+)
 
-    Returns a list of `(kind, value, lineno)` tuples where `kind` is one of:
-    `IDENT`, `PUNCT`, or `ATTR` (for outer `#[...]` attributes).
-    """
+
+def _tokenize_rust_fallback(source: str) -> list[tuple[str, str, int]]:
+    """Exact character-by-character fallback for nested comments or bracketed attributes."""
     tokens: list[tuple[str, str, int]] = []
     n = len(source)
     i = 0
@@ -253,6 +271,49 @@ def tokenize_rust(source: str) -> list[tuple[str, str, int]]:
     return tokens
 
 
+def tokenize_rust(source: str) -> list[tuple[str, str, int]]:
+    """Tokenize Rust source while skipping comments and string/char literals.
+
+    Returns a list of `(kind, value, lineno)` tuples where `kind` is one of:
+    `IDENT`, `PUNCT`, or `ATTR` (for outer `#[...]` attributes).
+    """
+    tokens: list[tuple[str, str, int]] = []
+    append = tokens.append
+    line = 1
+    for match in _FAST_TOKEN_RE.finditer(source):
+        kind = match.lastgroup
+        if kind == "ident":
+            append(("IDENT", match.group(0), line))
+        elif kind == "punct":
+            append(("PUNCT", match.group(0), line))
+        elif kind == "dcolon":
+            append(("PUNCT", "::", line))
+        elif kind == "ws":
+            text = match.group(0)
+            if "\n" in text:
+                line += text.count("\n")
+        elif kind == "attr":
+            text = match.group(0)
+            append(("ATTR", text[2:-1].strip(), line))
+            if "\n" in text:
+                line += text.count("\n")
+        elif kind == "bcomment":
+            text = match.group(0)
+            if "/*" in text[2:]:
+                return _tokenize_rust_fallback(source)
+            if "\n" in text:
+                line += text.count("\n")
+        elif kind == "fallback":
+            return _tokenize_rust_fallback(source)
+        elif kind == "lcomment" or kind == "char":
+            continue
+        else:
+            text = match.group(0)
+            if "\n" in text:
+                line += text.count("\n")
+    return tokens
+
+
 def skip_balanced(tokens: list[tuple[str, str, int]], idx: int, open_ch: str, close_ch: str) -> int:
     """Advance past a balanced delimiter pair starting at `idx`."""
     depth = 1
@@ -367,13 +428,10 @@ def _scan_tokens(
 
 def check_file(path: Path) -> list[str]:
     """Return a list of error strings for disallowed wildcard imports in `path`."""
-    try:
-        rel = path.resolve().relative_to(ROOT)
-    except ValueError:
-        rel = path
+    rel = _rel_to_root(path)
 
     source = path.read_text(encoding="utf-8")
-    in_test = is_test_source(path)
+    in_test = is_test_source(path, rel)
     if not has_wildcard_candidate(source, in_test=in_test):
         return []
     tokens = tokenize_rust(source)
