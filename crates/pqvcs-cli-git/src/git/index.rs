@@ -731,19 +731,48 @@ pub(crate) fn replacement_refs_may_apply(git: &Git, cfg: &GitConfig) -> bool {
     if !matches!(cfg.ref_storage, RefStorage::Files) {
         return true;
     }
+    loose_replacement_refs_may_apply(git)
+}
+
+/// Conservative check for whether Git replacement refs might apply when
+/// [`GitConfig`] is unavailable. Treats reftable repositories (or unreadable
+/// metadata) as potentially having replacement refs.
+pub(crate) fn replacement_refs_may_apply_without_config(git: &Git) -> bool {
+    let common = resolve_common_dir_for_replace(git);
+    let Some(common) = common else {
+        return true;
+    };
+    match common.join("reftable").try_exists() {
+        Ok(false) => {}
+        _ => return true,
+    }
+    loose_replacement_refs_may_apply_in(&common)
+}
+
+fn resolve_common_dir_for_replace(git: &Git) -> Option<PathBuf> {
     let git_dir = git.git_dir();
-    let common = match fs::read_to_string(git_dir.join("commondir")) {
+    match fs::read_to_string(git_dir.join("commondir")) {
         Ok(text) => {
             let dir = PathBuf::from(text.trim_end_matches(['\r', '\n']));
-            if dir.is_absolute() {
+            Some(if dir.is_absolute() {
                 dir
             } else {
                 git_dir.join(dir)
-            }
+            })
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => git_dir.to_path_buf(),
-        Err(_) => return true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(git_dir.to_path_buf()),
+        Err(_) => None,
+    }
+}
+
+fn loose_replacement_refs_may_apply(git: &Git) -> bool {
+    let Some(common) = resolve_common_dir_for_replace(git) else {
+        return true;
     };
+    loose_replacement_refs_may_apply_in(&common)
+}
+
+fn loose_replacement_refs_may_apply_in(common: &Path) -> bool {
     match fs::read_dir(common.join("refs").join("replace")) {
         Ok(mut entries) => {
             if entries.next().is_some() {

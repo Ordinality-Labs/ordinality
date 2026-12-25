@@ -549,21 +549,22 @@ impl From<KernelError> for AttemptError {
 
 fn commit_tree_with(
     git: &Git,
+    cfg: &GitConfig,
     reader: &mut Option<CatFile>,
     id: &GitId,
 ) -> Result<Option<GitId>, CliError> {
     let reader = match reader {
         Some(reader) => reader,
-        slot => slot.insert(CatFile::start(git)?),
+        slot => slot.insert(CatFile::start_with_config(git, cfg)?),
     };
-    let Some((kind, body)) = reader.read(id)? else {
-        return Ok(None);
-    };
-    if kind != GitObjectType::Commit {
-        return Err(CliError::GitData("Git ref does not name a commit"));
+    match reader.read(id)? {
+        None => Ok(None),
+        Some((GitObjectType::Commit, body)) => {
+            let parsed = parse_commit_body(id.format(), &body).map_err(KernelError::from)?;
+            Ok(Some(parsed.tree))
+        }
+        Some(_) => Err(CliError::GitData("Git ref does not name a commit")),
     }
-    let parsed = parse_commit_body(id.format(), &body).map_err(KernelError::from)?;
-    Ok(Some(parsed.tree))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -578,17 +579,12 @@ fn resolve_commit_tree(
     commit: &GitId,
 ) -> Result<Option<GitId>, CliError> {
     if allow_recorded {
-        if let Some(tree) = recorded_target_tree(
-            repo,
-            mapping,
-            cfg,
-            planned,
-            &ResetTarget::Commit(commit.clone()),
-        )? {
+        let target = ResetTarget::Commit(commit.clone());
+        if let Some(tree) = recorded_target_tree(repo, mapping, cfg, planned, &target)? {
             return Ok(Some(tree));
         }
     }
-    commit_tree_with(git, reader, commit)
+    commit_tree_with(git, cfg, reader, commit)
 }
 
 #[allow(clippy::too_many_arguments)]
