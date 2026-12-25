@@ -449,15 +449,14 @@ pub(crate) fn validate_precomputed_list_against_archive(
         if let (Some(expected_pkg_id), Some(archive_pkg_id)) = (
             suite_meta.package_id.as_deref(),
             archive_bin.get("package-id").and_then(Value::as_str),
-        ) {
-            if expected_pkg_id != archive_pkg_id {
-                return Err(evidence_error(
+        ) && expected_pkg_id != archive_pkg_id
+        {
+            return Err(evidence_error(
                     "test-list",
                     format!(
                         "precomputed suite {binary_id} package-id {expected_pkg_id:?} differs from archive package-id {archive_pkg_id:?}"
                     ),
                 ));
-            }
         }
     }
     Ok(())

@@ -287,10 +287,10 @@ impl Pattern {
                         return false;
                     }
                 }
-                if let Some(Seg::Matcher(last_m)) = segs.last() {
-                    if !last_m.matches(basename, ignore_case) {
-                        return false;
-                    }
+                if let Some(Seg::Matcher(last_m)) = segs.last()
+                    && !last_m.matches(basename, ignore_case)
+                {
+                    return false;
                 }
                 let path_segs = segs_buf.get_or_insert_with(SegsBuf::new).get_or_init(rel);
                 star_match(
@@ -428,15 +428,16 @@ fn parse_line(line: &[u8]) -> Option<Pattern> {
 }
 
 fn classify_segs(mut segs: Vec<Seg>) -> PatternKind {
-    if segs.len() == 2 && matches!(segs.first(), Some(Seg::AnyDepth)) {
-        if let Some(Seg::Matcher(m)) = segs.pop() {
-            return PatternKind::Basename(m);
-        }
+    if segs.len() == 2
+        && matches!(segs.first(), Some(Seg::AnyDepth))
+        && let Some(Seg::Matcher(m)) = segs.pop()
+    {
+        return PatternKind::Basename(m);
     }
-    if segs.len() == 1 {
-        if let Some(Seg::Matcher(m)) = segs.pop() {
-            return PatternKind::RootSingle(m);
-        }
+    if segs.len() == 1
+        && let Some(Seg::Matcher(m)) = segs.pop()
+    {
+        return PatternKind::RootSingle(m);
     }
     if !segs.iter().any(|s| matches!(s, Seg::AnyDepth)) {
         let matchers = segs
@@ -531,16 +532,16 @@ fn parse_class(mut rest: &[u8]) -> Option<(Tok, &[u8])> {
             c
         };
         let mut hi = lo;
-        if let Some((b'-', after_dash)) = rest.split_first() {
-            if let Some((&h, tail)) = after_dash.split_first() {
-                if h == b'\\' {
-                    let (&escaped, tail) = tail.split_first()?;
-                    hi = escaped;
-                    rest = tail;
-                } else if h != b']' {
-                    hi = h;
-                    rest = tail;
-                }
+        if let Some((b'-', after_dash)) = rest.split_first()
+            && let Some((&h, tail)) = after_dash.split_first()
+        {
+            if h == b'\\' {
+                let (&escaped, tail) = tail.split_first()?;
+                hi = escaped;
+                rest = tail;
+            } else if h != b']' {
+                hi = h;
+                rest = tail;
             }
         }
         ranges.push((lo, hi));

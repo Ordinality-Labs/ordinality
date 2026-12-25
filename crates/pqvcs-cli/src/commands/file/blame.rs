@@ -172,16 +172,16 @@ pub(super) fn blame_dag(
                     let mut forwarded = false;
 
                     for (parent_line_idx, child_line_idx) in matched {
-                        if let Some(targets) = pending.remove(&child_line_idx) {
-                            if !parent_is_cycle {
-                                active
-                                    .entry(parent_id.clone())
-                                    .or_default()
-                                    .entry(parent_line_idx)
-                                    .or_default()
-                                    .extend(targets);
-                                forwarded = true;
-                            }
+                        if let Some(targets) = pending.remove(&child_line_idx)
+                            && !parent_is_cycle
+                        {
+                            active
+                                .entry(parent_id.clone())
+                                .or_default()
+                                .entry(parent_line_idx)
+                                .or_default()
+                                .extend(targets);
+                            forwarded = true;
                         }
                     }
 

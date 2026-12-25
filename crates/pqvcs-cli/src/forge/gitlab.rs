@@ -195,11 +195,10 @@ impl ForgeAdapter for GitLabAdapter {
         if matches!(
             request.action,
             ReviewAction::Approve | ReviewAction::RequestChanges
-        ) {
-            if let Some(body) = request.body.as_deref().filter(|b| !b.is_empty()) {
-                let note_args = build_note_args(target, request.number, body);
-                let _ = self.run(&note_args)?;
-            }
+        ) && let Some(body) = request.body.as_deref().filter(|b| !b.is_empty())
+        {
+            let note_args = build_note_args(target, request.number, body);
+            let _ = self.run(&note_args)?;
         }
         Ok(())
     }

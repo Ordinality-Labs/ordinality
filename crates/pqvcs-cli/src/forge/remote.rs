@@ -171,26 +171,26 @@ pub(crate) fn parse_repo_spec(kind: ForgeKind, spec: &str) -> Result<ForgeTarget
     // Check if the first segment looks like a hostname (contains a dot) and
     // there are at least 3 segments (HOST/OWNER/REPO).
     let segments: Vec<&str> = trimmed.split('/').collect();
-    if segments.len() >= 3 {
-        if let Some(first) = segments.first().copied() {
-            if first.contains('.') && !first.starts_with('-') {
-                let rest = segments
-                    .get(1..)
-                    .map(|slice| slice.join("/"))
-                    .unwrap_or_default();
-                if validate_host(first).is_ok() && validate_repo_path(kind, &rest).is_ok() {
-                    let host = if is_default_host(kind, first) {
-                        None
-                    } else {
-                        Some(first.to_ascii_lowercase())
-                    };
-                    return Ok(ForgeTarget {
-                        kind,
-                        host,
-                        repo: rest,
-                    });
-                }
-            }
+    if segments.len() >= 3
+        && let Some(first) = segments.first().copied()
+        && first.contains('.')
+        && !first.starts_with('-')
+    {
+        let rest = segments
+            .get(1..)
+            .map(|slice| slice.join("/"))
+            .unwrap_or_default();
+        if validate_host(first).is_ok() && validate_repo_path(kind, &rest).is_ok() {
+            let host = if is_default_host(kind, first) {
+                None
+            } else {
+                Some(first.to_ascii_lowercase())
+            };
+            return Ok(ForgeTarget {
+                kind,
+                host,
+                repo: rest,
+            });
         }
     }
     validate_repo_path(kind, trimmed)?;

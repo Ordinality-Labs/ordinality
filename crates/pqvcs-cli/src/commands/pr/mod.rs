@@ -360,13 +360,13 @@ fn view(args: &PrViewArgs, ctx: &RunContext) -> Result<(), CliError> {
             let _ = writeln!(out);
             let _ = writeln!(out, "{}", item.body.trim_end());
         }
-        if let Some(ref patch) = diff {
-            if !patch.is_empty() {
-                let _ = writeln!(out);
-                out.push_str(patch);
-                if !patch.ends_with('\n') {
-                    out.push('\n');
-                }
+        if let Some(ref patch) = diff
+            && !patch.is_empty()
+        {
+            let _ = writeln!(out);
+            out.push_str(patch);
+            if !patch.ends_with('\n') {
+                out.push('\n');
             }
         }
         ctx.print_human(&out)

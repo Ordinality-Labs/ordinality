@@ -473,14 +473,14 @@ class CheckFmtUnitTests(unittest.TestCase):
             self.assertNotEqual(rc_missing, 0)
             self.assertIn("path not found", stderr_buf.getvalue())
 
-    def test_repo_single_file_scoped_check_passes_with_edition_2021(self) -> None:
+    def test_repo_single_file_scoped_check_passes_with_edition_2024(self) -> None:
         target = "crates/pqvcs-server-ops/src/lib.rs"
         env_metadata_path = _env_path(ENV_CARGO_METADATA_PATH)
         _, files_by_edition = check_fmt.discover_workspace_rust_files(
             REPO_ROOT, paths=[target], metadata_path=env_metadata_path
         )
-        self.assertEqual(list(files_by_edition.keys()), ["2021"])
-        self.assertEqual([p for p, _ in files_by_edition["2021"]], [target])
+        self.assertEqual(list(files_by_edition.keys()), ["2024"])
+        self.assertEqual([p for p, _ in files_by_edition["2024"]], [target])
 
         cmd = [sys.executable, str(SCRIPTS_DIR / "check_fmt.py")]
         if env_metadata_path is not None:

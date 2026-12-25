@@ -263,17 +263,17 @@ pub fn render_styled(summary: &Summary, style: Style) -> String {
             style.dim(&suffix)
         ));
         for agent in &summary.signers {
-            if let SignerKind::Agent { run } = &agent.kind {
-                if agent.delegator == Some(s.key_id) {
-                    let agent_id = hex::encode(agent.key_id.as_bytes());
-                    let agent_suffix = format_signer_trust_suffix(agent);
-                    out.push_str(&format!(
-                        "    {} {}{}\n",
-                        style.revision_id_unique(&agent_id),
-                        style.signer_agent(&format!("agent run {}", hex::encode(run))),
-                        style.dim(&agent_suffix)
-                    ));
-                }
+            if let SignerKind::Agent { run } = &agent.kind
+                && agent.delegator == Some(s.key_id)
+            {
+                let agent_id = hex::encode(agent.key_id.as_bytes());
+                let agent_suffix = format_signer_trust_suffix(agent);
+                out.push_str(&format!(
+                    "    {} {}{}\n",
+                    style.revision_id_unique(&agent_id),
+                    style.signer_agent(&format!("agent run {}", hex::encode(run))),
+                    style.dim(&agent_suffix)
+                ));
             }
         }
     }

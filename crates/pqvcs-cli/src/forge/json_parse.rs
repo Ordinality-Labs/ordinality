@@ -173,10 +173,11 @@ impl Parser<'_> {
             .get(start..self.pos)
             .ok_or_else(|| self.err("invalid number range"))?;
         let text = std::str::from_utf8(slice).map_err(|_| self.err("invalid UTF-8 in number"))?;
-        if !negative && !is_float {
-            if let Ok(n) = text.parse::<u64>() {
-                return Ok(Value::Uint(n));
-            }
+        if !negative
+            && !is_float
+            && let Ok(n) = text.parse::<u64>()
+        {
+            return Ok(Value::Uint(n));
         }
         Ok(Value::Number(text.to_owned()))
     }
