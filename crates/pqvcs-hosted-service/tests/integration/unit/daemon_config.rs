@@ -2,9 +2,12 @@ use pqvcs_hosted_net::HostedScope;
 #[cfg(unix)]
 use std::fs;
 
+#[cfg(unix)]
 use pqvcs_hosted_service::daemon_config::{
-    create_private_dir_all, hex_array, hex_encode, parse_peer_scope, write_immutable,
-    write_private, write_private_atomic, DaemonIndependence, TextConfig, DAEMON_CONFIG_SCHEMA,
+    create_private_dir_all, write_immutable, write_private, write_private_atomic,
+};
+use pqvcs_hosted_service::daemon_config::{
+    hex_array, hex_encode, parse_peer_scope, DaemonIndependence, TextConfig, DAEMON_CONFIG_SCHEMA,
 };
 
 #[test]

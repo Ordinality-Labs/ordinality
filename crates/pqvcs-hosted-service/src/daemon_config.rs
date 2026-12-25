@@ -729,13 +729,13 @@ pub fn write_immutable(path: &Path, bytes: &[u8], private: bool) -> Result<bool,
     let file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            if let Ok(metadata) = fs::symlink_metadata(path) {
-                if metadata.file_type().is_symlink() {
-                    return Err(DaemonError::new(
-                        "ERR_M8_DAEMON_IO",
-                        format!("{}: refuses symlink", path.display()),
-                    ));
-                }
+            if let Ok(metadata) = fs::symlink_metadata(path)
+                && metadata.file_type().is_symlink()
+            {
+                return Err(DaemonError::new(
+                    "ERR_M8_DAEMON_IO",
+                    format!("{}: refuses symlink", path.display()),
+                ));
             }
             return Ok(false);
         }

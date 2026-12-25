@@ -426,36 +426,35 @@ impl Parser {
             } else {
                 ClassItem::Single(c)
             };
-            if let ClassItem::Single(start) = item {
-                if self.peek() == Some('-')
-                    && self.chars.get(self.pos.saturating_add(1)) != Some(&']')
-                {
-                    self.next(); // consume '-'
-                    let Some(end_raw) = self.next() else {
-                        return Err(CliError::InvalidPattern(
-                            "unclosed character class '['".to_owned(),
-                        ));
-                    };
-                    let end = if end_raw == '\\' {
-                        match self.parse_class_escape()? {
-                            ClassItem::Single(ec) => ec,
-                            _ => {
-                                return Err(CliError::InvalidPattern(
-                                    "invalid character range in class".to_owned(),
-                                ));
-                            }
+            if let ClassItem::Single(start) = item
+                && self.peek() == Some('-')
+                && self.chars.get(self.pos.saturating_add(1)) != Some(&']')
+            {
+                self.next(); // consume '-'
+                let Some(end_raw) = self.next() else {
+                    return Err(CliError::InvalidPattern(
+                        "unclosed character class '['".to_owned(),
+                    ));
+                };
+                let end = if end_raw == '\\' {
+                    match self.parse_class_escape()? {
+                        ClassItem::Single(ec) => ec,
+                        _ => {
+                            return Err(CliError::InvalidPattern(
+                                "invalid character range in class".to_owned(),
+                            ));
                         }
-                    } else {
-                        end_raw
-                    };
-                    if start > end {
-                        return Err(CliError::InvalidPattern(format!(
-                            "invalid character range '{start}-{end}'"
-                        )));
                     }
-                    items.push(ClassItem::Range(start, end));
-                    continue;
+                } else {
+                    end_raw
+                };
+                if start > end {
+                    return Err(CliError::InvalidPattern(format!(
+                        "invalid character range '{start}-{end}'"
+                    )));
                 }
+                items.push(ClassItem::Range(start, end));
+                continue;
             }
             items.push(item);
         }
@@ -694,7 +693,7 @@ impl Nfa {
         let mut current = Vec::new();
         let mut next = Vec::new();
         let mut seen = vec![0u64; state_count];
-        let mut gen = 1u64;
+        let mut generation = 1u64;
 
         // Unanchored search: a match may start at any character position `0..=chars.len()`.
         for pos in 0..=chars.len() {
@@ -708,10 +707,10 @@ impl Nfa {
                 at_end: pos == chars.len(),
                 at_word_boundary: prev_is_word != curr_is_word,
             };
-            gen = gen.wrapping_add(1);
-            if gen == 0 {
+            generation = generation.wrapping_add(1);
+            if generation == 0 {
                 seen.fill(0);
-                gen = 1;
+                generation = 1;
             }
             // Carry over active states from previous step, plus start a new thread at `self.start`.
             let mut seeds = Vec::with_capacity(current.len().saturating_add(1));
@@ -719,7 +718,7 @@ impl Nfa {
             seeds.push(self.start);
             current.clear();
 
-            if self.epsilon_closure(&seeds, pos_ctx, &mut current, &mut seen, gen) {
+            if self.epsilon_closure(&seeds, pos_ctx, &mut current, &mut seen, generation) {
                 return true;
             }
 
@@ -729,10 +728,10 @@ impl Nfa {
 
             next.clear();
             for &state in &current {
-                if let Some(Inst::Char { pred, next: target }) = self.insts.get(state) {
-                    if pred.matches(ch) {
-                        next.push(*target);
-                    }
+                if let Some(Inst::Char { pred, next: target }) = self.insts.get(state)
+                    && pred.matches(ch)
+                {
+                    next.push(*target);
                 }
             }
             std::mem::swap(&mut current, &mut next);
@@ -747,17 +746,17 @@ impl Nfa {
         pos: PosContext,
         out: &mut Vec<usize>,
         seen: &mut [u64],
-        gen: u64,
+        generation: u64,
     ) -> bool {
         let mut stack: Vec<usize> = seeds.to_vec();
         while let Some(state) = stack.pop() {
             let Some(mark) = seen.get_mut(state) else {
                 continue;
             };
-            if *mark == gen {
+            if *mark == generation {
                 continue;
             }
-            *mark = gen;
+            *mark = generation;
             match self.insts.get(state) {
                 Some(Inst::Match) => return true,
                 Some(Inst::Split { a, b }) => {

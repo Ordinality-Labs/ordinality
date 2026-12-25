@@ -400,10 +400,10 @@ pub fn redacted_argv(argv: &[OsString]) -> Vec<String> {
                     && is_sensitive_flag(&text);
                 return REDACTED.to_owned();
             }
-            if let Some((name, _value)) = text.split_once('=') {
-                if is_sensitive_flag(name) {
-                    return format!("{name}={REDACTED}");
-                }
+            if let Some((name, _value)) = text.split_once('=')
+                && is_sensitive_flag(name)
+            {
+                return format!("{name}={REDACTED}");
             }
             if has_option_flag_syntax(&text) && is_sensitive_flag(&text) {
                 redact_next = true;

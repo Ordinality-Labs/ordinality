@@ -270,15 +270,15 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         )
     };
     let _ = writeln!(out, "{} {signer_line}", style.header("Signer:"));
-    if let Some(op) = creator {
-        if let Some(run) = &op.run {
-            let _ = writeln!(
-                out,
-                "{} {}",
-                style.header("Agent run:"),
-                hex_prefix(run, RUN_PREFIX)
-            );
-        }
+    if let Some(op) = creator
+        && let Some(run) = &op.run
+    {
+        let _ = writeln!(
+            out,
+            "{} {}",
+            style.header("Agent run:"),
+            hex_prefix(run, RUN_PREFIX)
+        );
     }
     let _ = writeln!(out);
     if description_escaped.is_empty() {

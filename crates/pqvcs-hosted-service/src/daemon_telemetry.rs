@@ -459,12 +459,11 @@ impl TelemetryDaemon {
         let Ok(action) = reader.u64() else {
             return Ok(());
         };
-        if matches!(action, ACTION_APPEND_AUDIT | ACTION_CHECKPOINT_AUDIT) {
-            if let Ok(scope) = reader.k() {
-                if scope != *expected_scope {
-                    return Err(TransportError::ScopeDenied);
-                }
-            }
+        if matches!(action, ACTION_APPEND_AUDIT | ACTION_CHECKPOINT_AUDIT)
+            && let Ok(scope) = reader.k()
+            && scope != *expected_scope
+        {
+            return Err(TransportError::ScopeDenied);
         }
         Ok(())
     }

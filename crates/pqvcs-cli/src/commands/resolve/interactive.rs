@@ -748,13 +748,12 @@ pub(super) fn style_preview(plain: &str, style: Style) -> String {
 }
 
 fn split_line_number_gutter(line: &str) -> (Option<&str>, &str) {
-    if let Some((num_part, rest)) = line.split_once(" | ") {
-        if !num_part.is_empty()
-            && num_part.bytes().all(|b| b == b' ' || b.is_ascii_digit())
-            && num_part.bytes().any(|b| b.is_ascii_digit())
-        {
-            return (Some(num_part), rest);
-        }
+    if let Some((num_part, rest)) = line.split_once(" | ")
+        && !num_part.is_empty()
+        && num_part.bytes().all(|b| b == b' ' || b.is_ascii_digit())
+        && num_part.bytes().any(|b| b.is_ascii_digit())
+    {
+        return (Some(num_part), rest);
     }
     (None, line)
 }

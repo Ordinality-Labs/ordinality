@@ -245,10 +245,10 @@ where
         &self,
         store: &mut S,
     ) -> Result<Arc<HostedArchiveService>, LifecycleError> {
-        if let Ok(guard) = self.published_service.read() {
-            if let Some((_, service)) = guard.as_ref() {
-                return Ok(Arc::clone(service));
-            }
+        if let Ok(guard) = self.published_service.read()
+            && let Some((_, service)) = guard.as_ref()
+        {
+            return Ok(Arc::clone(service));
         }
         let hydrated = hydrate_service_from_store(store, &self.subject)?;
         let revision = hydrated.revision;
@@ -423,14 +423,14 @@ fn advance_trusted_time_shared<S: HostedStateStore>(
     time_commit_lock: &Mutex<()>,
     interval: pqvcs_server_foundation::time::TimeIntervalMs,
 ) -> Result<CachedTimeHighWater, LifecycleError> {
-    if let Ok(guard) = published_time.read() {
-        if let Some(cached) = *guard {
-            if interval.end_ms() < cached.high_water_ms {
-                return Err(LifecycleError::TimeRegressed);
-            }
-            if interval.end_ms() == cached.high_water_ms {
-                return Ok(cached);
-            }
+    if let Ok(guard) = published_time.read()
+        && let Some(cached) = *guard
+    {
+        if interval.end_ms() < cached.high_water_ms {
+            return Err(LifecycleError::TimeRegressed);
+        }
+        if interval.end_ms() == cached.high_water_ms {
+            return Ok(cached);
         }
     }
     let _commit_guard = time_commit_lock
@@ -760,15 +760,14 @@ where
             {
                 self.cached_service = None;
             }
-            if let Some(reservation_fence) = pending_fence {
-                if let Err(failure) = self
+            if let Some(reservation_fence) = pending_fence
+                && let Err(failure) = self
                     .transaction_executor
                     .as_mut()
                     .expect("transactional executor checked")
                     .abort_pending_operation(operation, request_id.as_bytes(), reservation_fence)
-                {
-                    return Self::map_tx_outcome(failure);
-                }
+            {
+                return Self::map_tx_outcome(failure);
             }
             return Ok(outcome);
         }

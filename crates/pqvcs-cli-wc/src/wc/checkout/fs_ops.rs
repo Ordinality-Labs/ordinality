@@ -119,57 +119,56 @@ impl<'a> Ctx<'a> {
             Disk::Dir(stat)
         } else if ft.is_file() {
             #[cfg(windows)]
-            if with_content {
-                if let Ok(Some((mut file, info))) =
+            if with_content
+                && let Ok(Some((mut file, info))) =
                     pqvcs_cli_core::windows_file_info::open_regular_file_read_nofollow(&abs)
-                {
-                    let stat = Stat {
-                        kind: 1,
-                        len: info.size,
-                        mtime: info.mtime_ns,
-                        readonly: info.is_readonly(),
-                    };
-                    let fp = FileFingerprint::from_windows_info(&info);
-                    let cap = usize::try_from(info.size)
-                        .unwrap_or(0)
-                        .min(MAX_PREALLOC_FILE_BYTES);
-                    let mut buf = Vec::with_capacity(cap);
-                    note_file_read();
-                    let content = match file.read_to_end(&mut buf) {
-                        Ok(_) => Some(store_file(
-                            store,
-                            self.repo.config().hash,
-                            &buf,
-                            &self.params,
-                        )?),
-                        Err(_) => {
-                            Self::recorded_content_in(&self.old, path, stat.len, stat.mtime, false)
-                        }
-                    };
-                    let disk = Disk::File {
-                        stat,
-                        content,
-                        exec: false,
-                    };
-                    if matches!(
-                        disk,
-                        Disk::File {
-                            content: Some(_),
-                            ..
-                        }
-                    ) {
-                        let observed_ns = self.observed_ns;
-                        self.prepass_files.insert(
-                            path.to_vec(),
-                            PrepassFile {
-                                fingerprint: fp,
-                                observed_ns,
-                                disk: disk.clone(),
-                            },
-                        );
+            {
+                let stat = Stat {
+                    kind: 1,
+                    len: info.size,
+                    mtime: info.mtime_ns,
+                    readonly: info.is_readonly(),
+                };
+                let fp = FileFingerprint::from_windows_info(&info);
+                let cap = usize::try_from(info.size)
+                    .unwrap_or(0)
+                    .min(MAX_PREALLOC_FILE_BYTES);
+                let mut buf = Vec::with_capacity(cap);
+                note_file_read();
+                let content = match file.read_to_end(&mut buf) {
+                    Ok(_) => Some(store_file(
+                        store,
+                        self.repo.config().hash,
+                        &buf,
+                        &self.params,
+                    )?),
+                    Err(_) => {
+                        Self::recorded_content_in(&self.old, path, stat.len, stat.mtime, false)
                     }
-                    return Ok(disk);
+                };
+                let disk = Disk::File {
+                    stat,
+                    content,
+                    exec: false,
+                };
+                if matches!(
+                    disk,
+                    Disk::File {
+                        content: Some(_),
+                        ..
+                    }
+                ) {
+                    let observed_ns = self.observed_ns;
+                    self.prepass_files.insert(
+                        path.to_vec(),
+                        PrepassFile {
+                            fingerprint: fp,
+                            observed_ns,
+                            disk: disk.clone(),
+                        },
+                    );
                 }
+                return Ok(disk);
             }
             Disk::File {
                 stat,
@@ -305,8 +304,8 @@ impl<'a> Ctx<'a> {
                 };
             }
 
-            if allow_settled {
-                if let Some(disk) = Self::try_settled_prepass(
+            if allow_settled
+                && let Some(disk) = Self::try_settled_prepass(
                     repo,
                     &self.old,
                     self.observed_ns,
@@ -314,9 +313,9 @@ impl<'a> Ctx<'a> {
                     parent_fd,
                     name_os,
                     path,
-                )? {
-                    return Ok(disk);
-                }
+                )?
+            {
+                return Ok(disk);
             }
 
             // Open regular files once via `openat(O_RDONLY | O_NOFOLLOW | O_CLOEXEC)`
@@ -638,13 +637,13 @@ impl<'a> Ctx<'a> {
                     return Ok(());
                 }
                 Err(e) if is_busy(&e) => {
-                    if self.retry {
-                        if let Some(&ms) = waits.next() {
-                            fault::hit(Point::RetryWait(path.to_vec()))?;
-                            wait_for_retry(ms);
-                            retrying = true;
-                            continue;
-                        }
+                    if self.retry
+                        && let Some(&ms) = waits.next()
+                    {
+                        fault::hit(Point::RetryWait(path.to_vec()))?;
+                        wait_for_retry(ms);
+                        retrying = true;
+                        continue;
                     }
                     self.pending(path, None, state::reason::IN_USE);
                     return Ok(());
@@ -701,13 +700,13 @@ impl<'a> Ctx<'a> {
                     return Ok(true);
                 }
                 Err(e) if is_busy(&e) => {
-                    if self.retry {
-                        if let Some(&ms) = waits.next() {
-                            fault::hit(Point::RetryWait(path.to_vec()))?;
-                            wait_for_retry(ms);
-                            retrying = true;
-                            continue;
-                        }
+                    if self.retry
+                        && let Some(&ms) = waits.next()
+                    {
+                        fault::hit(Point::RetryWait(path.to_vec()))?;
+                        wait_for_retry(ms);
+                        retrying = true;
+                        continue;
                     }
                     return Ok(false);
                 }

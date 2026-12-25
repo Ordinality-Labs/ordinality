@@ -218,13 +218,13 @@ pub fn logical_sync_state(
         let value = source.and_then(|state| state.refs.get(name));
         set_logical_ref(&mut logical, name, value);
     }
-    if interference.head {
-        if let Some(source) = source {
-            logical.head = source.head.clone();
-            logical.head_commit = source.head_commit.clone();
-            if let HeadState::Attached(name) = &source.head {
-                set_logical_ref(&mut logical, name, source.refs.get(name));
-            }
+    if interference.head
+        && let Some(source) = source
+    {
+        logical.head = source.head.clone();
+        logical.head_commit = source.head_commit.clone();
+        if let HeadState::Attached(name) = &source.head {
+            set_logical_ref(&mut logical, name, source.refs.get(name));
         }
     }
     logical

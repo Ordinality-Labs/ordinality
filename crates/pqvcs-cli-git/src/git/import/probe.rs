@@ -182,15 +182,13 @@ fn enter_probe_frame(
                     Some(tree_cache.get_or_parse(reader, format, parent_git_id)?)
                 }
             };
-            if track_attr_changes {
-                if let Some(parent_entries) = parent_git_entries.as_ref() {
-                    let parent_attr = parent_entries
-                        .iter()
-                        .find(|entry| is_gitattributes_entry(entry))
-                        .map(|entry| (entry.mode, &entry.id));
-                    let cur_attr = current_attr.as_ref().map(|(mode, id, _, _)| (*mode, id));
-                    dir_attr_changed = cur_attr != parent_attr;
-                }
+            if track_attr_changes && let Some(parent_entries) = parent_git_entries.as_ref() {
+                let parent_attr = parent_entries
+                    .iter()
+                    .find(|entry| is_gitattributes_entry(entry))
+                    .map(|entry| (entry.mode, &entry.id));
+                let cur_attr = current_attr.as_ref().map(|(mode, id, _, _)| (*mode, id));
+                dir_attr_changed = cur_attr != parent_attr;
             }
             #[cfg(debug_assertions)]
             if allow_missing_parent {
@@ -272,32 +270,32 @@ fn enter_probe_frame(
                 let child_prefix = join(&prefix, &entry.name);
                 let mut child_parent_git = None;
                 let mut child_parent_ord = None;
-                if !child_ancestor_attr_changed {
-                    if let Some((_, parent_ord_tree)) = parent_context.as_ref() {
-                        let parent_ord_dir = parent_ord_tree
-                            .get(&entry.name)
-                            .filter(|ord_entry| ord_entry.kind == EntryKind::Directory)
-                            .map(|ord_entry| &ord_entry.target);
-                        let parent_git_entry = match parent_git_by_name.as_ref() {
-                            Some(by_name) => by_name.get(entry.name.as_slice()).copied(),
-                            None => Some((entry.mode, &entry.id)),
-                        };
-                        let must_enter = must_enter_dir.is_some_and(|pred| pred(&child_prefix));
-                        if !must_enter
-                            && parent_git_entry
-                                .is_some_and(|(mode, id)| mode == 0o040000 && *id == entry.id)
-                            && parent_ord_dir.is_some()
-                        {
-                            pruned = true;
-                            pruned_dirs.push(child_prefix);
-                            stats.add_entry(entry.name.len(), None)?;
-                            continue;
-                        }
-                        child_parent_git = parent_git_entry
-                            .filter(|(mode, _)| *mode == 0o040000)
-                            .map(|(_, id)| id.clone());
-                        child_parent_ord = parent_ord_dir.cloned();
+                if !child_ancestor_attr_changed
+                    && let Some((_, parent_ord_tree)) = parent_context.as_ref()
+                {
+                    let parent_ord_dir = parent_ord_tree
+                        .get(&entry.name)
+                        .filter(|ord_entry| ord_entry.kind == EntryKind::Directory)
+                        .map(|ord_entry| &ord_entry.target);
+                    let parent_git_entry = match parent_git_by_name.as_ref() {
+                        Some(by_name) => by_name.get(entry.name.as_slice()).copied(),
+                        None => Some((entry.mode, &entry.id)),
+                    };
+                    let must_enter = must_enter_dir.is_some_and(|pred| pred(&child_prefix));
+                    if !must_enter
+                        && parent_git_entry
+                            .is_some_and(|(mode, id)| mode == 0o040000 && *id == entry.id)
+                        && parent_ord_dir.is_some()
+                    {
+                        pruned = true;
+                        pruned_dirs.push(child_prefix);
+                        stats.add_entry(entry.name.len(), None)?;
+                        continue;
                     }
+                    child_parent_git = parent_git_entry
+                        .filter(|(mode, _)| *mode == 0o040000)
+                        .map(|(_, id)| id.clone());
+                    child_parent_ord = parent_ord_dir.cloned();
                 }
                 pending_dirs.push(PendingProbeDir {
                     name: entry.name.clone(),

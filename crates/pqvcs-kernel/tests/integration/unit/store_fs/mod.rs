@@ -24,9 +24,10 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::store::fs::{
     batch_get_hook, create_temp, create_temp_with, is_existing_regular_file,
     publish_immutable_object_with, read_object_from, record_missing_parents, run_bounded_parallel,
-    sync_data_hook, synced, syncfs_hook, write_atomically, FsStore, LINUX_SYNCFS_THRESHOLD,
-    MAX_OBJECT_LEN, TEMP_PREFIX,
+    synced, write_atomically, FsStore, MAX_OBJECT_LEN, TEMP_PREFIX,
 };
+#[cfg(target_os = "linux")]
+use pqvcs_kernel::store::fs::{sync_data_hook, syncfs_hook, LINUX_SYNCFS_THRESHOLD};
 
 use crate::unit::test_dir::TestDir;
 

@@ -184,11 +184,11 @@ fn resume_export_with_policy(
     let _mapping = super::super::mapping::load(repo, idx)?;
     let recorded_sync = export_recorded_sync(idx, &marker);
     let recorded = recorded_sync.is_some();
-    if marker.exported.is_none() {
-        if let Some(sync) = recorded_sync {
-            marker.exported = Some(sync);
-            write_marker(repo, &marker)?;
-        }
+    if marker.exported.is_none()
+        && let Some(sync) = recorded_sync
+    {
+        marker.exported = Some(sync);
+        write_marker(repo, &marker)?;
     }
     let interference_previous =
         recovery_interference_baseline(repo, idx, &marker, previous.as_ref(), &planned)?;
@@ -343,13 +343,13 @@ fn recovery_interference_baseline(
     planned: &GitSyncRecord,
 ) -> Result<RecoveryBaseline, CliError> {
     if let Some(exported) = &marker.exported {
-        if let Some(latest) = idx.git_syncs().last() {
-            if latest != exported {
-                return load(repo, latest).map(|sync| RecoveryBaseline {
-                    sync: Some(sync),
-                    reconciled: true,
-                });
-            }
+        if let Some(latest) = idx.git_syncs().last()
+            && latest != exported
+        {
+            return load(repo, latest).map(|sync| RecoveryBaseline {
+                sync: Some(sync),
+                reconciled: true,
+            });
         }
         let exported_sync: GitSyncRecord = load(repo, exported)?;
         if same_git_state(&state_from_sync(&exported_sync), &state_from_sync(planned)) {

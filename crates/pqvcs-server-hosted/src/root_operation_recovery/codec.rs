@@ -194,17 +194,15 @@ pub fn decode_head(
                 let digest_bytes = reader.b_exact(48).map_err(|_| bad())?;
                 let mut digest48 = [0u8; 48];
                 digest48.copy_from_slice(digest_bytes.bytes);
-                if leaf_state == LeafState::Burned {
-                    if let Some(last) = spans.last_mut() {
-                        if last.state == LeafState::Burned
-                            && last.purpose == purpose
-                            && last.request_id == request_id
-                            && last.digest48 == digest48
-                        {
-                            last.end_q = q;
-                            continue;
-                        }
-                    }
+                if leaf_state == LeafState::Burned
+                    && let Some(last) = spans.last_mut()
+                    && last.state == LeafState::Burned
+                    && last.purpose == purpose
+                    && last.request_id == request_id
+                    && last.digest48 == digest48
+                {
+                    last.end_q = q;
+                    continue;
                 }
                 spans.push(LeafSpan {
                     start_q: q,

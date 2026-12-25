@@ -812,17 +812,17 @@ fn probe_repo_dir_skips_open_dir_handle_for_missing_file_and_reparse_point() {
         .arg(&junction)
         .arg(&missing)
         .output();
-    if let Ok(output) = status {
-        if output.status.success() {
-            let mut junction_opens = 0usize;
-            let res = probe_repo_dir_with(&junction, |path| {
-                junction_opens += 1;
-                open_dir_handle(path)
-            });
-            let _ = fs::remove_dir(&junction);
-            assert!(res.is_none());
-            assert_eq!(junction_opens, 0);
-        }
+    if let Ok(output) = status
+        && output.status.success()
+    {
+        let mut junction_opens = 0usize;
+        let res = probe_repo_dir_with(&junction, |path| {
+            junction_opens += 1;
+            open_dir_handle(path)
+        });
+        let _ = fs::remove_dir(&junction);
+        assert!(res.is_none());
+        assert_eq!(junction_opens, 0);
     }
 }
 

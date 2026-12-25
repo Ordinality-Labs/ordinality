@@ -387,10 +387,10 @@ fn resolve_trust_target(
     ctx: &RunContext,
 ) -> Result<(KeyId, Option<PublicKey>), CliError> {
     let candidate_path = ctx.resolve_external(Path::new(target));
-    if let Ok(id) = parse_key_id(target) {
-        if !candidate_path.is_file() {
-            return Ok((id, None));
-        }
+    if let Ok(id) = parse_key_id(target)
+        && !candidate_path.is_file()
+    {
+        return Ok((id, None));
     }
     let bytes = match read_bounded(&candidate_path, MAX_PUBLIC_KEY_FILE_LEN) {
         Ok(bytes) => bytes,

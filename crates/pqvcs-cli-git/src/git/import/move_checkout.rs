@@ -361,12 +361,11 @@ impl MoveCheckout<'_> {
                     match (item.old_git, item.new_git) {
                         // Case 1: local-only entry in old_working_tree.
                         (None, None) => {
-                            if let Some(wc_e) = item.old_wc {
-                                if wc_e.kind != EntryKind::Directory
-                                    || wc_e.target != *self.empty_tree
-                                {
-                                    frame.out_entries.push(wc_e);
-                                }
+                            if let Some(wc_e) = item.old_wc
+                                && (wc_e.kind != EntryKind::Directory
+                                    || wc_e.target != *self.empty_tree)
+                            {
+                                frame.out_entries.push(wc_e);
                             }
                         }
 
@@ -417,12 +416,11 @@ impl MoveCheckout<'_> {
                         // Case 4: Git leaf deleted.
                         (Some(_), None) if !old_is_dir => {
                             // Keep a local directory that replaced the deleted Git file.
-                            if let Some(wc_e) = item.old_wc {
-                                if wc_e.kind == EntryKind::Directory
-                                    && wc_e.target != *self.empty_tree
-                                {
-                                    frame.out_entries.push(wc_e);
-                                }
+                            if let Some(wc_e) = item.old_wc
+                                && wc_e.kind == EntryKind::Directory
+                                && wc_e.target != *self.empty_tree
+                            {
+                                frame.out_entries.push(wc_e);
                             }
                         }
 
@@ -430,12 +428,11 @@ impl MoveCheckout<'_> {
                         (Some(old_e), Some(new_e)) if !old_is_dir && !new_is_dir => {
                             if old_e.mode == new_e.mode && old_e.id == new_e.id {
                                 // Unchanged leaf: preserve old_working_tree entry as-is.
-                                if let Some(wc_e) = item.old_wc {
-                                    if wc_e.kind != EntryKind::Directory
-                                        || wc_e.target != *self.empty_tree
-                                    {
-                                        frame.out_entries.push(wc_e);
-                                    }
+                                if let Some(wc_e) = item.old_wc
+                                    && (wc_e.kind != EntryKind::Directory
+                                        || wc_e.target != *self.empty_tree)
+                                {
+                                    frame.out_entries.push(wc_e);
                                 }
                             } else {
                                 // Changed leaf: replace any old_working_tree entry.

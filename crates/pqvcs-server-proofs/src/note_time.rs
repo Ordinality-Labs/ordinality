@@ -1884,10 +1884,10 @@ pub fn verify_note_time(input: &NoteTimeInput<'_>) -> Result<VerifiedNoteTime, N
             )
         })
         .transpose()?;
-    if let (Some(want), Some(note)) = (input.prior_publication, prior_note.as_ref()) {
-        if note.note.digest32 != want {
-            return Err(NoteTimeError::PriorPublicationMismatch);
-        }
+    if let (Some(want), Some(note)) = (input.prior_publication, prior_note.as_ref())
+        && note.note.digest32 != want
+    {
+        return Err(NoteTimeError::PriorPublicationMismatch);
     }
     if let Some(prior) = prior_note.as_ref() {
         if covering_note.note.tree_size < prior.note.tree_size {
@@ -1925,10 +1925,10 @@ pub fn verify_note_time(input: &NoteTimeInput<'_>) -> Result<VerifiedNoteTime, N
             continue;
         };
         let interval = check_time_material(binding_index, binding, material, &binding.time_ref)?;
-        if let Some((previous_ref, previous_close)) = last_ordered {
-            if previous_ref != binding.time_ref.as_slice() && material.prev_ms < previous_close {
-                return Err(NoteTimeError::BoundTime(BoundTimeError::Rollback));
-            }
+        if last_ordered.is_some_and(|(prev_ref, prev_close)| {
+            prev_ref != binding.time_ref.as_slice() && material.prev_ms < prev_close
+        }) {
+            return Err(NoteTimeError::BoundTime(BoundTimeError::Rollback));
         }
         last_ordered = Some((&binding.time_ref, material.close_ms));
         used.entry(binding.time_ref.clone())

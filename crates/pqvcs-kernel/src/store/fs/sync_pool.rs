@@ -96,10 +96,10 @@ impl FsSyncBatch {
             self.aborted.store(true, Ordering::Release);
         }
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(err) = result {
-            if state.first_err.is_none() {
-                state.first_err = Some(err);
-            }
+        if let Err(err) = result
+            && state.first_err.is_none()
+        {
+            state.first_err = Some(err);
         }
         state.remaining = state.remaining.saturating_sub(1);
         if state.remaining == 0 {

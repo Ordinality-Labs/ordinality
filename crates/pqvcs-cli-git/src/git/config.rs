@@ -184,11 +184,12 @@ fn read_with_discovery(
     super::colocate::validate_git_dir(git.git_dir())?;
     let cache_path = repo.dir().join("git").join("config-cache");
     let binary = stat_key(git.exe()).map_err(|e| CliError::io(git.exe(), e))?;
-    if let Some(cache) = read_cache(&cache_path) {
-        if cache.version == git.version() && cache_key_matches(&cache, &binary) {
-            super::colocate::validate_supported_layout(&cache.config)?;
-            return Ok(cache.config);
-        }
+    if let Some(cache) = read_cache(&cache_path)
+        && cache.version == git.version()
+        && cache_key_matches(&cache, &binary)
+    {
+        super::colocate::validate_supported_layout(&cache.config)?;
+        return Ok(cache.config);
     }
     read_fresh(git, repo, &cache_path, binary, check_discovery)
 }
@@ -856,10 +857,10 @@ fn optional_config_path(entry: &ConfigEntry) -> Result<Option<PathBuf>, CliError
 
 /// Expands a leading `~/` in a configured path and converts it to a host path.
 fn expand_tilde_path(bytes: &[u8]) -> Result<PathBuf, CliError> {
-    if bytes == b"~" {
-        if let Some(home) = home_dir() {
-            return Ok(home);
-        }
+    if bytes == b"~"
+        && let Some(home) = home_dir()
+    {
+        return Ok(home);
     }
     let rest = bytes
         .strip_prefix(b"~/")

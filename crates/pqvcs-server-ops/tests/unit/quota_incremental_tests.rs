@@ -237,7 +237,7 @@ fn incremental_totals_match_full_scan_across_lifecycle_and_recovery() {
     // Commit every 3rd reservation, abort every 3rd + 1, leave every 3rd + 2 active.
     for idx in 1..=15u64 {
         let id = ReservationId::from_u64(idx);
-        let (scope, gen, charge) = charges.get(&id).expect("stored charge").clone();
+        let (scope, generation, charge) = charges.get(&id).expect("stored charge").clone();
         match idx % 3 {
             0 => {
                 let committed = ledger.commit(id, 500 + idx).expect("commit");
@@ -259,7 +259,7 @@ fn incremental_totals_match_full_scan_across_lifecycle_and_recovery() {
                     Err(QuotaError::ReservationConflict(id))
                 );
                 assert_eq!(
-                    ledger.reserve(id, scope, gen, charge),
+                    ledger.reserve(id, scope, generation, charge),
                     Err(QuotaError::TerminalReservation(id))
                 );
                 assert_matches_oracle(&ledger, &scopes);
@@ -284,7 +284,7 @@ fn incremental_totals_match_full_scan_across_lifecycle_and_recovery() {
                     Err(QuotaError::ReservationConflict(id))
                 );
                 assert_eq!(
-                    ledger.reserve(id, scope, gen, charge),
+                    ledger.reserve(id, scope, generation, charge),
                     Err(QuotaError::TerminalReservation(id))
                 );
                 assert_matches_oracle(&ledger, &scopes);

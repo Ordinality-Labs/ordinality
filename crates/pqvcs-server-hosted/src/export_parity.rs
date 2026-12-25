@@ -263,11 +263,11 @@ impl OfflineBundleChunkSink for ItemAnalysisSink {
         if let Some(preimage) = &mut self.preimage_bytes {
             preimage.extend_from_slice(bytes);
         }
-        if let Some(parser) = &mut self.object_parser {
-            if let Err(error) = parser.feed(bytes) {
-                self.parse_error = Some(error);
-                return Err(pqvcs_server_error::error::StorageFailure::Corrupted);
-            }
+        if let Some(parser) = &mut self.object_parser
+            && let Err(error) = parser.feed(bytes)
+        {
+            self.parse_error = Some(error);
+            return Err(pqvcs_server_error::error::StorageFailure::Corrupted);
         }
         Ok(())
     }

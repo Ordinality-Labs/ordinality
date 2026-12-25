@@ -357,12 +357,10 @@ impl BackupCustodyDaemon {
                 | ACTION_PUT_FLOORS
                 | ACTION_READ_FLOORS
                 | ACTION_RESTORE_VERIFY
-        ) {
-            if let Ok(scope) = reader.k() {
-                if scope != *expected_scope {
-                    return Err(TransportError::ScopeDenied);
-                }
-            }
+        ) && let Ok(scope) = reader.k()
+            && scope != *expected_scope
+        {
+            return Err(TransportError::ScopeDenied);
         }
         Ok(())
     }
@@ -676,14 +674,8 @@ impl BackupCustodyDaemon {
             .map(Self::is_read_only_action)
             .unwrap_or(false);
         let retry_key = Self::retry_key(identity, &expected_scope, &request.request_id);
-        if !read_only {
-            if let Some(response) = self.read_retry(&retry_key, &request.payload)? {
-                return HostedResponse::new(
-                    request.request_id.clone(),
-                    "host-inert-retry",
-                    response,
-                );
-            }
+        if !read_only && let Some(response) = self.read_retry(&retry_key, &request.payload)? {
+            return HostedResponse::new(request.request_id.clone(), "host-inert-retry", response);
         }
         let response = self.dispatch(&request.payload, &expected_scope)?;
         if !read_only {

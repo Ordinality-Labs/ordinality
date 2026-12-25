@@ -572,15 +572,14 @@ fn load_staged_entry(
     allow_binary: bool,
 ) -> Result<StagedFile, CliError> {
     if let Some(existing) = staged.get(path) {
-        if !allow_binary {
-            if let StagedFile::Present { bytes, .. } = existing {
-                if looks_binary(bytes) {
-                    return Err(CliError::Apply(format!(
-                        "cannot apply text patch to binary file: {}",
-                        escape(path)
-                    )));
-                }
-            }
+        if !allow_binary
+            && let StagedFile::Present { bytes, .. } = existing
+            && looks_binary(bytes)
+        {
+            return Err(CliError::Apply(format!(
+                "cannot apply text patch to binary file: {}",
+                escape(path)
+            )));
         }
         return Ok(existing.clone());
     }

@@ -135,6 +135,13 @@ fn reset_restores_prior_index_mtime_for_read_tree_and_falls_back_when_missing() 
         return;
     };
 
+    // Disable `core.trustctime` so this test isolates mtime-based racy-git
+    // detection: if the wall clock ticks across a whole-second boundary between
+    // `update-index --refresh` and the second `fs::write`, a changed `ctime`
+    // would already mark the entry stat-dirty and cause `git read-tree --reset`
+    // to skip smudging `size` to `0`.
+    git_ok(&scratch, &["config", "core.trustctime", "false"]);
+
     // Set up an unsmudged entry (`size: 5`) whose mtime equals `.git/index`'s mtime,
     // then overwrite the file with same-length content at that same mtime.
     let file = scratch.work.join("a.txt");

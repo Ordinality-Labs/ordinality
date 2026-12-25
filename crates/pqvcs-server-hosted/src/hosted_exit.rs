@@ -63,10 +63,10 @@ pub fn evaluate_exit_access(
     let TrustedServiceTime::Known(interval) = time else {
         return ExitAccess::TimeUnavailable;
     };
-    if let Some(cutoff) = cancellation_cutoff_ms {
-        if interval.end_ms() > cutoff {
-            return ExitAccess::DenyScope;
-        }
+    if let Some(cutoff) = cancellation_cutoff_ms
+        && interval.end_ms() > cutoff
+    {
+        return ExitAccess::DenyScope;
     }
     if interval.end_ms() > expires_at_ms {
         return ExitAccess::RetentionExpired;
