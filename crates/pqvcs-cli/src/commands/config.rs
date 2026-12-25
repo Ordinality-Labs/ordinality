@@ -424,7 +424,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
         ConfigScope::Local => {
-            let repo = ctx.open_repo(LockMode::Read)?;
+            let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
             let cfg = repo.config();
             let local_prefs = read_preferences_if_exists(&local_preferences_path(repo.dir()))?;
             if ctx.is_json() {
@@ -459,7 +459,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
         ConfigScope::Auto => {
-            let repo = ctx.open_repo(LockMode::Read)?;
+            let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
             let cfg = repo.config();
             let layered = LayeredPreferences::load(Some(repo.dir()))?;
             let pref_entries = layered.effective_entries();
@@ -505,7 +505,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "repository storage config keys are not available in --global scope",
             ));
         }
-        let repo = ctx.open_repo(LockMode::Read)?;
+        let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
         let cfg = repo.config();
         if ctx.is_json() {
             let body = json::success_stream("config get", 256, |w| {
@@ -709,7 +709,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         };
 
-        let mut repo = ctx.open_repo(LockMode::Write)?;
+        let mut repo = ctx.open_repo_without_oplog_check(LockMode::Write)?;
         let mut updated = repo.config().clone();
         match update {
             ParsedUpdate::MaxNewFileSize(size) => updated.max_new_file_size = size,
@@ -763,7 +763,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             (PrefScope::Global, args.value.clone())
         }
         ConfigScope::Local | ConfigScope::Auto => {
-            let repo = ctx.open_repo(LockMode::Write)?;
+            let repo = ctx.open_repo_without_oplog_check(LockMode::Write)?;
             let path = local_preferences_path(repo.dir());
             let mut prefs = read_preferences_if_exists(&path)?;
             let existing_cmd = if pref_key == PrefKey::MergeTool {
@@ -820,7 +820,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         }
 
-        let mut repo = ctx.open_repo(LockMode::Write)?;
+        let mut repo = ctx.open_repo_without_oplog_check(LockMode::Write)?;
         let mut updated = repo.config().clone();
         match key {
             ConfigKey::MaxNewFileSize => updated.max_new_file_size = DEFAULT_MAX_NEW_FILE_SIZE,
@@ -878,7 +878,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             PrefScope::Global
         }
         ConfigScope::Local | ConfigScope::Auto => {
-            let repo = ctx.open_repo(LockMode::Write)?;
+            let repo = ctx.open_repo_without_oplog_check(LockMode::Write)?;
             let path = local_preferences_path(repo.dir());
             let mut prefs = read_preferences_if_exists(&path)?;
             if prefs.unset(&pref_key).is_some() {

@@ -5,7 +5,7 @@
     "crates/pqvcs-build-firewall/src/firewall.rs": 1501,
     "crates/pqvcs-build-firewall/src/qualification.rs": 1175,
     "crates/pqvcs-cli-core/src/ops.rs": 1134,
-    "crates/pqvcs-cli-core/src/repo.rs": 1168,
+    "crates/pqvcs-cli-core/src/repo.rs": 1143,
     "crates/pqvcs-cli-core/src/wc/tree.rs": 2016,
     "crates/pqvcs-cli-git/src/git/export.rs": 1388,
     "crates/pqvcs-cli-git/src/git/import.rs": 2037,
