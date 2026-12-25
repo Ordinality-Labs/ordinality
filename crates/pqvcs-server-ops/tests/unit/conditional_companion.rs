@@ -1,7 +1,13 @@
 use pqvcs_server_error::error::ErrorClass;
 use std::collections::BTreeSet;
 
-use pqvcs_server_ops::conditional_companion::*;
+use pqvcs_server_ops::conditional_companion::{
+    evaluate_conditional_companion_checkpoint, ActivationFacts, CapabilityDecision,
+    CapabilityEntry, CapabilityEvidence, CompanionCapability, ConditionalCompanionError,
+    ConditionalCompanionIncomplete, ConditionalCompanionVerification, PositiveArtifact,
+    RefusalEvidence, RefusalEvidenceKind, RefusalObservation, SignedFd00eManifest,
+    CONDITIONAL_COMPANION_SCHEMA_VERSION, FD00E_MANIFEST_SCHEMA_VERSION,
+};
 
 const REVIEW_REQS: &[&str] = &["10.5"];
 const CI_REQS: &[&str] = &["11.4"];

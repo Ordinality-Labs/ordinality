@@ -20,11 +20,10 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
-_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
-if _AUTOMATION_DIR not in sys.path:
-    sys.path.insert(0, _AUTOMATION_DIR)
-
-from harness_helpers import write_stub_binary as _write_stub_binary  # noqa: E402
+try:
+    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+except ModuleNotFoundError:
+    from harness_helpers import write_stub_binary as _write_stub_binary
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "generate-firewall-graph.py"

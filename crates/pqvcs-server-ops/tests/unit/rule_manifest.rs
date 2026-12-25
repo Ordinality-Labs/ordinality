@@ -1,6 +1,8 @@
 use pqvcs_server_foundation::rec_codec::{RecordError, RecordErrorKind};
 
-use pqvcs_server_ops::rule_manifest::*;
+use pqvcs_server_ops::rule_manifest::{
+    RuleManifest, RuleTier, MAX_ID_BYTES, MAX_OVERLAP_BYTES, TAG,
+};
 use pqvcs_wire_test_support::rec_codec::{self as e, Parts};
 
 // Feature: m4-server-core, Property AT-13/AT-C11: rulemanifest/v1 positive and single-field negatives

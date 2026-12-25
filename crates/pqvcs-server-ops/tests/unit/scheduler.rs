@@ -1,6 +1,8 @@
 use pqvcs_server_error::error::{DomainError, RefusalReason};
 
-use pqvcs_server_ops::scheduler::*;
+use pqvcs_server_ops::scheduler::{
+    ScheduledTaskKind, Scheduler, SchedulerLimits, SchedulerSeed, SeededScheduler,
+};
 
 #[test]
 fn equal_seeds_reproduce_tie_order() {
