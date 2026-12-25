@@ -114,28 +114,31 @@ pub(super) struct PairsSession {
 
 /// Rehearses every available candidate alone, then every pair. Writes nothing.
 pub(crate) fn rehearse(repo: &Repo, request: &PairsRequest) -> Result<Rehearsal, CliError> {
+    let idx = open_index_read_only(repo)?;
+    let git = GitAccess::open(repo);
     let backing = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let store = CappedStore::new(&backing, request.cap_bytes);
-    let session = run_pairs_in_session(repo, &store, request)?;
+    let session = run_pairs_in_session(repo, &idx, &git, &store, request)?;
     Ok(session.rehearsal)
 }
 
 /// Runs candidate integration and pairwise rehearsal inside a caller-owned
-/// `CappedStore` so later stages (`groups`, wave verification) can reuse the
-/// exact same in-memory overlay and already-integrated candidate trees.
+/// `CappedStore` and shared read-only `OpIndex`/`GitAccess` so later stages
+/// (`groups`, wave verification, `package`) reuse the exact same overlay and
+/// Git session.
 pub(super) fn run_pairs_in_session(
     repo: &Repo,
+    idx: &OpIndex,
+    git: &GitAccess,
     store: &CappedStore<'_>,
     request: &PairsRequest,
 ) -> Result<PairsSession, CliError> {
-    let listing = inventory::collect(repo, &request.candidates)?;
-    let idx = open_index_read_only(repo)?;
-    let git = GitAccess::open(repo);
+    let listing = inventory::collect_with(repo, idx, git, &request.candidates)?;
     let base_head = match &request.base {
-        Some(spec) => resolve_base(repo, &idx, &git, spec)?,
+        Some(spec) => resolve_base(repo, idx, git, spec)?,
         None => declared_base(&listing)?,
     };
-    let mut loader = Loader::new(repo, store, &git, &base_head)?;
+    let mut loader = Loader::new(repo, store, git, &base_head)?;
     let base_tree = loader.base_tree().clone();
 
     let mut rows = Vec::with_capacity(listing.candidates.len());

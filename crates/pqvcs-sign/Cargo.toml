@@ -34,7 +34,6 @@ zeroize.workspace = true
 
 [dev-dependencies]
 aws-lc-rs.workspace = true
-pqvcs-dev-feature-unify.workspace = true
 pqvcs-sign-test-support.workspace = true
 proptest.workspace = true
 rcgen.workspace = true
