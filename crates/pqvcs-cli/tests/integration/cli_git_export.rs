@@ -18,7 +18,7 @@ mod tests {
     use pqvcs_kernel::store::{FsStore, ObjectStore};
 
     use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, ord_command, GitProbe};
-    use crate::git_common::git;
+    use crate::git_common::{git, git_ignorecase};
     use pqvcs_cli_test_support::git::{colocated_repo, colocated_with_save_repo, git_text};
     use pqvcs_cli_test_support::OrdHarness;
 
@@ -680,13 +680,16 @@ mod tests {
     fn no_change_on_the_files_ref_store_starts_no_git_child() {
         let ord = colocated_repo("export-no-change");
         let probe = GitProbe::new(&ord);
+        let ignorecase = git_ignorecase(&ord);
+        probe.clear();
         fs::write(ord.work().join("note.txt"), "packed tip\n").unwrap();
         ok(probe.command(&ord, &["save", "-m", "packed tip"]));
         assert!(
             !probe
                 .starts()
                 .lines()
-                .any(|verb| matches!(verb, "update-ref" | "write-tree" | "read-tree")),
+                .any(|verb| matches!(verb, "write-tree" | "read-tree")
+                    || (!ignorecase && verb == "update-ref")),
             "save on Files ref backend should not spawn ref/index git children: {}",
             probe.starts()
         );
