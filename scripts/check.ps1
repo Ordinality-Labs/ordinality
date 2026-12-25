@@ -84,7 +84,7 @@ param(
 
 $isArchiveCapableLane = ($CiLane -eq "FaultTests" -or $CiLane -eq "NoDefaultTests")
 $isLaneArchiveBuild = ($CiBuild -and $isArchiveCapableLane)
-$isShardedLane = ($isArchiveCapableLane -and $CiShard -ne 0)
+$isShardedLane = (($isArchiveCapableLane -or $CiPrCore) -and $CiShard -ne 0)
 if ($CiBuild -and $CiShard -ne 0) {
     throw "-CiBuild cannot be combined with -CiShard."
 }
@@ -2419,7 +2419,13 @@ try {
             "-p", "pqvcs-cli",
             "-p", "pqvcs-proof-verifier"
         )
-        Step-TestRun "cargo nextest run (Windows PR core crates)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @prCorePackages @featureArgs -E "not test(/prop_/)" }
+        $prCorePartitionArgs = @()
+        $prCoreShardSuffix = ""
+        if ($CiShard -ne 0) {
+            $prCorePartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
+            $prCoreShardSuffix = " (shard ${CiShard}/${CiShardCount})"
+        }
+        Step-TestRun "cargo nextest run (Windows PR core crates)$prCoreShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @prCorePartitionArgs @prCorePackages @featureArgs -E "not test(/prop_/)" }
         if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
             Record-CargoJsonUnits "record active Cargo units (Windows PR core crates)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @prCorePackages @featureArgs }
         }

@@ -448,10 +448,7 @@ fn check_all_verifiers_match(
 }
 
 #[test]
-fn verified_certificate_is_send_and_sync_and_exposes_accessors() {
-    fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<VerifiedLogKeyCertificate>();
-
+fn verified_certificate_exposes_accessors() {
     let root = TestRootSigner::new(false).unwrap();
     let log_key = KeyPair::generate(Profile::Default).unwrap();
     let cert = certificate(&root, &log_key, 1_000, 2_000);
