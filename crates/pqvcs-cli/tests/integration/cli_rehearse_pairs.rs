@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use crate::cli_git_colocate::{git_ok, ord_command};
 use crate::m9_support::{digest_diff, tree_digest};
 use pqvcs_cli_test_support::git::{init_git, RepoTemplate};
+use pqvcs_cli_test_support::git_in_process::{init_default_in_process, save_message_in_process};
 use pqvcs_cli_test_support::{shared_keys, OrdHarness};
 
 fn stdout(out: &Output) -> String {
@@ -34,6 +35,7 @@ fn lines(edits: &[(usize, &str)]) -> Vec<u8> {
 }
 
 static BASE_REPO: OnceLock<(RepoTemplate, String)> = OnceLock::new();
+static FOUR_BRANCHES_REPO: OnceLock<(RepoTemplate, String)> = OnceLock::new();
 
 /// A colocated repository whose first commit holds `a.txt` (ten lines) and
 /// `b.txt`. Returns the harness and the commit's Git id.
@@ -42,11 +44,29 @@ fn base_repo(name: &str) -> (OrdHarness, String) {
         let mut base = String::new();
         let template = RepoTemplate::sharing_keys("m9-pairs-template", shared_keys(), |ord| {
             init_git(ord, "false");
-            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
+            init_default_in_process(ord);
             fs::write(ord.work().join("a.txt"), lines(&[])).unwrap();
             fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
-            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["save", "-m", "base"]);
+            save_message_in_process(ord, "base", false);
             base = git_text(ord, &["rev-parse", "HEAD"]);
+        });
+        (template, base)
+    });
+    (template.instantiate(name), base.clone())
+}
+
+/// A colocated repository pre-populated with `four_branches` (`f1`..`f4`).
+fn four_branches_repo(name: &str) -> (OrdHarness, String) {
+    let (template, base) = FOUR_BRANCHES_REPO.get_or_init(|| {
+        let mut base = String::new();
+        let template = RepoTemplate::sharing_keys("m9-pairs-four-template", shared_keys(), |ord| {
+            init_git(ord, "false");
+            init_default_in_process(ord);
+            fs::write(ord.work().join("a.txt"), lines(&[])).unwrap();
+            fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
+            save_message_in_process(ord, "base", false);
+            base = git_text(ord, &["rev-parse", "HEAD"]);
+            four_branches(ord, &base);
         });
         (template, base)
     });
@@ -160,8 +180,7 @@ fn four_branches(ord: &OrdHarness, base: &str) {
 
 #[test]
 fn m9_rehearse_pairs_separates_file_overlap_from_true_conflict() {
-    let (ord, base) = base_repo("m9-pairs-classes");
-    four_branches(&ord, &base);
+    let (ord, base) = four_branches_repo("m9-pairs-classes");
     let out = pairs(&ord, &base, &[]);
     assert!(out.status.success(), "{out:?}");
     let json = stdout(&out);
@@ -210,8 +229,7 @@ fn m9_rehearse_pairs_separates_file_overlap_from_true_conflict() {
 
 #[test]
 fn m9_rehearse_pairs_output_is_byte_identical_and_symmetric() {
-    let (ord, base) = base_repo("m9-pairs-determinism");
-    four_branches(&ord, &base);
+    let (ord, base) = four_branches_repo("m9-pairs-determinism");
     let first = pairs(&ord, &base, &[]);
     let second = pairs(&ord, &base, &[]);
     assert_eq!(first.stdout, second.stdout);
@@ -297,8 +315,7 @@ fn m9_rehearse_pairs_a_candidate_that_conflicts_with_the_base_joins_no_pair() {
 
 #[test]
 fn m9_rehearse_pairs_lists_an_unreadable_candidate_without_failing() {
-    let (ord, base) = base_repo("m9-pairs-unavailable");
-    four_branches(&ord, &base);
+    let (ord, base) = four_branches_repo("m9-pairs-unavailable");
     let ghost = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let json = stdout(&pairs(&ord, &base, &["--candidate", ghost]));
     let ghost_row = items(&json, "candidates")
@@ -316,8 +333,7 @@ fn m9_rehearse_pairs_lists_an_unreadable_candidate_without_failing() {
 
 #[test]
 fn m9_rehearse_pairs_without_a_base_uses_the_one_all_candidates_declare() {
-    let (ord, _base) = base_repo("m9-pairs-declared-base");
-    four_branches(&ord, &git_text(&ord, &["rev-parse", "HEAD"]));
+    let (ord, _base) = four_branches_repo("m9-pairs-declared-base");
     let out = ord_command(&ord, &["rehearse", "pairs", "--json"])
         .output()
         .unwrap();
@@ -340,8 +356,7 @@ fn m9_rehearse_pairs_refuses_an_unknown_base() {
 
 #[test]
 fn m9_rehearse_pairs_changes_nothing_outside_memory() {
-    let (ord, base) = base_repo("m9-pairs-readonly");
-    four_branches(&ord, &base);
+    let (ord, base) = four_branches_repo("m9-pairs-readonly");
     let before = tree_digest(&ord.work());
     let refs_before = git_ok(&ord, &["for-each-ref"]);
     let ok_run = pairs(&ord, &base, &[]);
@@ -422,8 +437,7 @@ fn strip_ansi(s: &str) -> String {
 
 #[test]
 fn m9_rehearse_pairs_format_matrix_renders_symmetric_grid_legend_key_and_details() {
-    let (ord, base) = base_repo("m9-pairs-matrix");
-    four_branches(&ord, &base);
+    let (ord, base) = four_branches_repo("m9-pairs-matrix");
 
     let plain_out = ord_command(
         &ord,
@@ -492,8 +506,7 @@ fn m9_rehearse_pairs_format_matrix_renders_symmetric_grid_legend_key_and_details
 
 #[test]
 fn m9_rehearse_pairs_format_dot_and_mermaid_emit_valid_graphs_without_ansi_or_pager() {
-    let (ord, base) = base_repo("m9-pairs-graphs");
-    four_branches(&ord, &base);
+    let (ord, base) = four_branches_repo("m9-pairs-graphs");
 
     for format in ["dot", "mermaid"] {
         let plain_out = ord_command(
@@ -572,8 +585,7 @@ fn m9_rehearse_pairs_format_conflicts_with_json() {
 
 #[test]
 fn m9_rehearse_pairs_text_styling_color_always_and_never() {
-    let (ord, base) = base_repo("m9-pairs-color");
-    four_branches(&ord, &base);
+    let (ord, base) = four_branches_repo("m9-pairs-color");
 
     let piped = ord_command(&ord, &["rehearse", "pairs", "--base", &base])
         .output()

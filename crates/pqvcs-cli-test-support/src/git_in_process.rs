@@ -61,7 +61,7 @@ pub fn isolate_git_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
 }
 
 /// Runs `ord init` in-process with isolated Git environment overrides.
-fn init_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::init::InitArgs) {
+pub fn init_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::init::InitArgs) {
     let _env = isolate_git_env(ord);
     let ctx = super::run_context(ord);
     pqvcs_cli::commands::init::init(args, &ctx)

@@ -9,6 +9,9 @@ use std::sync::OnceLock;
 use crate::cli_git_colocate::{git_ok, ord_command};
 use crate::m9_support::{digest_diff, tree_digest};
 use pqvcs_cli_test_support::git::{git_stdin, git_text, init_git, RepoTemplate};
+use pqvcs_cli_test_support::git_in_process::{
+    init_default_in_process, init_in_process, save_message_in_process,
+};
 use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness, TestDir};
 
 const OID_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -23,9 +26,9 @@ fn colocated(name: &str) -> OrdHarness {
         .get_or_init(|| {
             RepoTemplate::sharing_keys("m9-inv-colocated-template", shared_keys(), |ord| {
                 init_git(ord, "false");
-                pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
+                init_default_in_process(ord);
                 fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
-                pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["save", "-m", "one"]);
+                save_message_in_process(ord, "one", false);
                 git_ok(ord, &["branch", "feature"]);
                 git_ok(ord, &["switch", "--quiet", "feature"]);
                 fs::write(ord.work().join("feature.txt"), b"f\n").unwrap();
@@ -384,9 +387,19 @@ fn standalone(name: &str) -> OrdHarness {
     STANDALONE
         .get_or_init(|| {
             RepoTemplate::sharing_keys("m9-inv-standalone-template", shared_keys(), |ord| {
-                pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init", "--no-git"]);
+                init_in_process(
+                    ord,
+                    &pqvcs_cli::commands::init::InitArgs {
+                        git: false,
+                        no_git: true,
+                        strict: false,
+                        sha512: false,
+                        json: false,
+                        directory: None,
+                    },
+                );
                 fs::write(ord.work().join("a.txt"), b"a\n").unwrap();
-                pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["save", "-m", "a"]);
+                save_message_in_process(ord, "a", false);
             })
         })
         .instantiate(name)
