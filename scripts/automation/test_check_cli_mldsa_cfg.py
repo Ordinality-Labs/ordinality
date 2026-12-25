@@ -6,7 +6,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 GUARD_SCRIPT = ROOT / "scripts" / "check-cli-mldsa-cfg.py"
-CLI_CRATES = ("pqvcs-cli-core", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli")
+CLI_CRATES = (
+    "pqvcs-cli-core",
+    "pqvcs-cli-runtime",
+    "pqvcs-cli-hosted",
+    "pqvcs-cli-wc",
+    "pqvcs-cli-git",
+    "pqvcs-cli-engine",
+    "pqvcs-cli-proof",
+    "pqvcs-cli-rehearse",
+    "pqvcs-cli-agent",
+    "pqvcs-cli-inspect",
+    "pqvcs-cli-mutate",
+    "pqvcs-cli",
+)
 
 
 class CheckCliMldsaCfgTest(unittest.TestCase):

@@ -33,6 +33,7 @@ pub mod provenance;
 mod qualification;
 pub mod regular_file;
 mod repro;
+mod scan_targets;
 mod toml_input;
 
 pub use error::FirewallError;
