@@ -302,8 +302,11 @@ cat "{caches_file.as_posix()}"
             ws = Path(tmp) / "lane_hash_ws"
             (ws / "crates").mkdir(parents=True)
             members = [
-                "pqvcs-kernel", "pqvcs-sign", "pqvcs-cli-core", "pqvcs-cli-wc", "pqvcs-cli-git",
-                "pqvcs-cli", "pqvcs-keystore", "pqvcs-e5-test-adapter", "pqvcs-server-admission",
+                "pqvcs-kernel", "pqvcs-sign", "pqvcs-cli-core", "pqvcs-cli-runtime",
+                "pqvcs-cli-hosted", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli-engine",
+                "pqvcs-cli-proof", "pqvcs-cli-rehearse", "pqvcs-cli-agent",
+                "pqvcs-cli-inspect", "pqvcs-cli-mutate", "pqvcs-cli", "pqvcs-keystore",
+                "pqvcs-e5-test-adapter", "pqvcs-server-admission",
                 "pqvcs-server-concealment", "pqvcs-server-foundation", "pqvcs-server-governance",
                 "pqvcs-server-hosted", "pqvcs-server-identity", "pqvcs-server-ops",
                 "pqvcs-server-proofs", "pqvcs-server-qualification", "pqvcs-unrelated",

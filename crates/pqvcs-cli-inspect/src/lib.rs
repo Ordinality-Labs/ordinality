@@ -1,0 +1,43 @@
+//! `pqvcs-cli-inspect`: read-only inspection, diff, log, status, verify,
+//! provenance, config, git, tag, key, gc, bugreport, and version commands.
+
+// No panics on input data (Requirements 1.2, 18.2). Tests may unwrap and index.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+#![deny(unsafe_code)]
+#![warn(missing_docs, missing_debug_implementations)]
+
+pub mod commands;
+
+pub(crate) use pqvcs_cli_core::display;
+pub(crate) use pqvcs_cli_core::env;
+pub(crate) use pqvcs_cli_core::error;
+pub(crate) use pqvcs_cli_core::helpers;
+pub(crate) use pqvcs_cli_core::keys;
+pub(crate) use pqvcs_cli_core::ops;
+pub(crate) use pqvcs_cli_core::prefs;
+pub(crate) use pqvcs_cli_core::repo;
+pub(crate) use pqvcs_cli_core::tree_path;
+pub(crate) use pqvcs_cli_engine::diff_search;
+pub(crate) use pqvcs_cli_engine::revset;
+pub(crate) use pqvcs_cli_engine::wc;
+pub(crate) use pqvcs_cli_git::git;
+pub(crate) use pqvcs_cli_runtime::json;
+pub(crate) use pqvcs_cli_runtime::op_resolve;
+pub(crate) use pqvcs_cli_runtime::term;
+pub(crate) use pqvcs_cli_runtime::trust;
+
+#[cfg(all(test, unix))]
+pub(crate) use pqvcs_cli_core::mkfifo_for_test;
+#[cfg(test)]
+pub(crate) use pqvcs_cli_core::test_tmp;
