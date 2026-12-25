@@ -17,16 +17,16 @@ use super::{
 };
 
 #[derive(Debug, Clone)]
-pub(super) struct PlannedDiffEntry {
-    pub(super) path: Vec<u8>,
-    pub(super) old_path: Option<Vec<u8>>,
-    pub(super) similarity: Option<u8>,
-    pub(super) change: DiffChangeKind,
-    pub(super) before: Option<Entry>,
-    pub(super) after: Option<Entry>,
+pub(crate) struct PlannedDiffEntry {
+    pub(crate) path: Vec<u8>,
+    pub(crate) old_path: Option<Vec<u8>>,
+    pub(crate) similarity: Option<u8>,
+    pub(crate) change: DiffChangeKind,
+    pub(crate) before: Option<Entry>,
+    pub(crate) after: Option<Entry>,
 }
 
-pub(super) fn plan_tree_diffs(
+pub(crate) fn plan_tree_diffs(
     store: &dyn ObjectStore,
     from_tree: Option<&ObjectId>,
     to_tree: &ObjectId,
