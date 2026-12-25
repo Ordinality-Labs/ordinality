@@ -1,34 +1,51 @@
 //! Read-only Git probes for the candidate inventory.
 //!
 //! Every call here is a Git command that only reads: `for-each-ref`,
-//! `rev-parse`, `cat-file -t`, `merge-base`, `rev-list` and `diff-tree`.
+//! `rev-parse`, `cat-file --batch-check`, `cat-file --batch`, `merge-base`,
+//! and `rev-list`.
 //! The Git configuration is read with `read_uncached`, which unlike
 //! `config::read` writes no cache file under `.ord`.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 
-use pqvcs_kernel::git::{GitId, GitObjectType, ObjectFormat};
+use pqvcs_kernel::git::{parse_commit_body, GitId, GitObjectType, ObjectFormat};
 
 use super::types::{Probe, State};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
+use crate::git::config::{self, GitConfig};
 use crate::git::objects::{parse_tree, CatFile, CatFileCheck};
-use crate::git::{colocate, config, import};
+use crate::git::{colocate, import};
 use crate::repo::Repo;
 
 /// Tree entry modes `git/import.rs` accepts.
 const IMPORTABLE_MODES: [u64; 6] = [
     0o040_000, 0o100_644, 0o100_664, 0o100_755, 0o120_000, 0o160_000,
 ];
+
+/// Maximum annotated-tag hops followed when peeling a tag object to a commit.
+const MAX_TAG_PEEL_DEPTH: usize = 16;
+
 /// The Git side of a colocated repository, ready to answer probes.
 #[derive(Debug)]
 pub(crate) struct GitCtx {
     pub(super) git: Git,
+    pub(super) config: GitConfig,
     pub(super) format: ObjectFormat,
     head: Option<String>,
     shallow: HashSet<GitId>,
+    merge_bases: RefCell<HashMap<(String, String), Option<String>>>,
+    check: RefCell<Option<CatFileCheck>>,
+    cat: RefCell<Option<CatFile>>,
+}
+
+enum PeelResult {
+    Commit(GitId),
+    Missing,
+    NotCommit,
 }
 
 /// Whether Git can be asked at all.
@@ -107,9 +124,8 @@ impl GitAccess {
 impl GitCtx {
     fn open(repo: &Repo) -> Result<Self, String> {
         let git = Git::find(repo.root()).map_err(|unavailable| unavailable.0.to_owned())?;
-        let format = config::read_uncached(&git)
-            .map_err(|error| error.to_string())?
-            .object_format;
+        let config = config::read_uncached(&git).map_err(|error| error.to_string())?;
+        let format = config.object_format;
         let shallow = import::shallow_commits(&git, format).map_err(|error| error.to_string())?;
         let head = match run(&git, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) {
             Ok(out) => Some(text(&out)),
@@ -118,10 +134,140 @@ impl GitCtx {
         };
         Ok(Self {
             git,
+            config,
             format,
             head,
             shallow,
+            merge_bases: RefCell::new(HashMap::new()),
+            check: RefCell::new(None),
+            cat: RefCell::new(None),
         })
+    }
+
+    pub(super) fn parse_git_id(&self, hex_id: &str) -> Option<GitId> {
+        hex::decode(hex_id)
+            .ok()
+            .and_then(|bytes| GitId::new(self.format, &bytes).ok())
+    }
+
+    /// Queries an object's type using the lazy persistent `cat-file --batch-check`
+    /// handle. Drops the handle on any I/O or protocol error so subsequent calls
+    /// respawn cleanly.
+    pub(super) fn check_object(&self, id: &GitId) -> Result<Option<GitObjectType>, CliError> {
+        let mut slot = self.check.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(CatFileCheck::start(&self.git)?);
+        }
+        let Some(checker) = slot.as_mut() else {
+            return Err(CliError::GitData("cat-file check reader unavailable"));
+        };
+        let result = checker.check(id);
+        if result.is_err() {
+            *slot = None;
+        }
+        result
+    }
+
+    /// Runs `f` with the lazy persistent `cat-file --batch` handle. Drops the
+    /// handle on any error so subsequent calls respawn cleanly.
+    pub(super) fn with_cat_file<T>(
+        &self,
+        f: impl FnOnce(&mut CatFile) -> Result<T, CliError>,
+    ) -> Result<T, CliError> {
+        let mut slot = self.cat.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(CatFile::start(&self.git)?);
+        }
+        let Some(reader) = slot.as_mut() else {
+            return Err(CliError::GitData("cat-file reader unavailable"));
+        };
+        let result = f(reader);
+        if result.is_err() {
+            *slot = None;
+        }
+        result
+    }
+
+    /// Reads an object's type and body via the shared persistent `CatFile`.
+    pub(super) fn read_object(
+        &self,
+        id: &GitId,
+    ) -> Result<Option<(GitObjectType, Vec<u8>)>, CliError> {
+        self.with_cat_file(|cat| cat.read(id))
+    }
+
+    /// Returns the merge base of two commits, using the per-command cache.
+    pub(super) fn merge_base(&self, a: &str, b: &str) -> Result<Option<String>, CliError> {
+        if a == b {
+            return Ok(Some(a.to_owned()));
+        }
+        let key = if a <= b {
+            (a.to_owned(), b.to_owned())
+        } else {
+            (b.to_owned(), a.to_owned())
+        };
+        if let Some(cached) = self.merge_bases.borrow().get(&key) {
+            return Ok(cached.clone());
+        }
+        let computed = match run(&self.git, &["merge-base", a, b]) {
+            Ok(out) => Some(text(&out)),
+            Err(error) if exit_status(&error) == Some(1) => None,
+            Err(error) => return Err(error),
+        };
+        self.merge_bases.borrow_mut().insert(key, computed.clone());
+        Ok(computed)
+    }
+
+    /// Peels `id` through any annotated tags to a commit using the shared batch
+    /// handles.
+    fn peel_to_commit(&self, id: &GitId) -> Result<PeelResult, CliError> {
+        let mut current = id.clone();
+        for _ in 0..MAX_TAG_PEEL_DEPTH {
+            match self.check_object(&current)? {
+                None => return Ok(PeelResult::Missing),
+                Some(GitObjectType::Commit) => return Ok(PeelResult::Commit(current)),
+                Some(GitObjectType::Tree | GitObjectType::Blob) => {
+                    return Ok(PeelResult::NotCommit);
+                }
+                Some(GitObjectType::Tag) => {
+                    let Some((GitObjectType::Tag, body)) = self.read_object(&current)? else {
+                        return Ok(PeelResult::Missing);
+                    };
+                    let Some(next) = parse_tag_target(self.format, &body) else {
+                        return Ok(PeelResult::NotCommit);
+                    };
+                    current = next;
+                }
+            }
+        }
+        Ok(PeelResult::NotCommit)
+    }
+
+    /// Reads the root tree ID of a Git commit (peeling annotated tags if needed)
+    /// via the shared `CatFile` reader.
+    pub(super) fn commit_tree(&self, id: &GitId) -> Result<GitId, CliError> {
+        let commit_id = match self.peel_to_commit(id)? {
+            PeelResult::Commit(commit_id) => commit_id,
+            PeelResult::Missing => return Err(CliError::GitData("Git commit is missing")),
+            PeelResult::NotCommit => return Err(CliError::GitData("Git object is not a commit")),
+        };
+        let Some((GitObjectType::Commit, body)) = self.read_object(&commit_id)? else {
+            return Err(CliError::GitData("Git commit is missing"));
+        };
+        let parsed = parse_commit_body(self.format, &body)
+            .map_err(|_| CliError::GitData("malformed Git commit"))?;
+        Ok(parsed.tree)
+    }
+
+    /// Reads the raw body bytes of a Git commit via the shared `CatFile` reader.
+    pub(super) fn read_commit_body(&self, hex_id: &str) -> Result<Vec<u8>, CliError> {
+        let id = self
+            .parse_git_id(hex_id)
+            .ok_or(CliError::GitData("malformed Git object id"))?;
+        let Some((GitObjectType::Commit, body)) = self.read_object(&id)? else {
+            return Err(CliError::GitData("Git commit is missing or not a commit"));
+        };
+        Ok(body)
     }
 
     /// Local and remote-tracking branches as `(escaped ref name, object id)`.
@@ -193,9 +339,17 @@ impl GitCtx {
         let unreadable = |error: &CliError| {
             Probe::refused(State::Unreadable, head.clone(), error.to_string(), None)
         };
-        match run(&self.git, &["cat-file", "-t", oid]) {
-            Ok(_) => {}
-            Err(error) if matches!(exit_status(&error), Some(1 | 128)) => {
+        let Some(git_id) = self.parse_git_id(oid) else {
+            return Probe::refused(
+                State::MissingObjects,
+                head,
+                format!("commit {} is not in the local object store", short(oid)),
+                Some(fetch.to_owned()),
+            );
+        };
+        let commit = match self.peel_to_commit(&git_id) {
+            Ok(PeelResult::Commit(commit_id)) => hex::encode(commit_id.bytes()),
+            Ok(PeelResult::Missing) => {
                 return Probe::refused(
                     State::MissingObjects,
                     head,
@@ -203,12 +357,7 @@ impl GitCtx {
                     Some(fetch.to_owned()),
                 );
             }
-            Err(error) => return unreadable(&error),
-        }
-        let peeled = format!("{oid}^{{commit}}");
-        let commit = match run(&self.git, &["rev-parse", "--verify", "--quiet", &peeled]) {
-            Ok(out) => text(&out),
-            Err(error) if exit_status(&error) == Some(1) => {
+            Ok(PeelResult::NotCommit) => {
                 return Probe::refused(
                     State::Unsupported,
                     head,
@@ -254,24 +403,27 @@ impl GitCtx {
     /// The merge base with Git's `HEAD`, or the first parent when `HEAD` is
     /// unborn. `None` for a root commit or unrelated history.
     fn base_of(&self, commit: &str) -> Result<Option<String>, CliError> {
-        let result = match &self.head {
-            Some(head) => run(&self.git, &["merge-base", head, commit]),
-            None => run(
-                &self.git,
-                &["rev-parse", "--verify", "--quiet", &format!("{commit}^1")],
-            ),
-        };
-        match result {
-            Ok(out) => Ok(Some(text(&out))),
-            Err(error) if exit_status(&error) == Some(1) => Ok(None),
-            Err(error) => Err(error),
+        match &self.head {
+            Some(head) => self.merge_base(head, commit),
+            None => {
+                let Some(id) = self.parse_git_id(commit) else {
+                    return Ok(None);
+                };
+                let Some((GitObjectType::Commit, body)) = self.read_object(&id)? else {
+                    return Ok(None);
+                };
+                let parsed = parse_commit_body(self.format, &body)
+                    .map_err(|_| CliError::GitData("malformed Git commit"))?;
+                Ok(parsed
+                    .parents
+                    .first()
+                    .map(|parent| hex::encode(parent.bytes())))
+            }
         }
     }
 
     fn in_shallow(&self, id: &str) -> bool {
-        hex::decode(id)
-            .ok()
-            .and_then(|bytes| GitId::new(self.format, &bytes).ok())
+        self.parse_git_id(id)
             .is_some_and(|id| self.shallow.contains(&id))
     }
 
@@ -308,6 +460,9 @@ impl GitCtx {
         commit: &str,
         base: Option<&str>,
     ) -> Result<(Vec<String>, Vec<String>), CliError> {
+        if base == Some(commit) {
+            return Ok((Vec::new(), Vec::new()));
+        }
         let exclude = base.map(|base| format!("^{base}"));
         let mut args = vec![
             "rev-list",
@@ -334,19 +489,14 @@ impl GitCtx {
     /// The first new tree with an entry import refuses. Git's own diff
     /// output canonicalizes modes, so the raw tree bodies are read.
     fn refused_mode(&self, present: &[String]) -> Result<Option<String>, CliError> {
-        let mut check = CatFileCheck::start(&self.git)?;
-        let mut cat = CatFile::start(&self.git)?;
         for id in present {
-            let Some(git_id) = hex::decode(id)
-                .ok()
-                .and_then(|bytes| GitId::new(self.format, &bytes).ok())
-            else {
+            let Some(git_id) = self.parse_git_id(id) else {
                 continue;
             };
-            if check.check(&git_id)? != Some(GitObjectType::Tree) {
+            if self.check_object(&git_id)? != Some(GitObjectType::Tree) {
                 continue;
             }
-            let Some((_, body)) = cat.read(&git_id)? else {
+            let Some((_, body)) = self.read_object(&git_id)? else {
                 continue;
             };
             let Ok(entries) = parse_tree(self.format, &body) else {
@@ -368,5 +518,40 @@ impl GitCtx {
             }
         }
         Ok(None)
+    }
+}
+
+/// Extracts the target `GitId` from the `object <hex>\n` header of an annotated
+/// tag body.
+fn parse_tag_target(format: ObjectFormat, body: &[u8]) -> Option<GitId> {
+    let first_line = body.split(|&b| b == b'\n').next()?;
+    let hex_bytes = first_line.strip_prefix(b"object ")?;
+    if hex_bytes.len() != hex_len(format) {
+        return None;
+    }
+    let hex_str = std::str::from_utf8(hex_bytes).ok()?;
+    let decoded = hex::decode(hex_str).ok()?;
+    GitId::new(format, &decoded).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_tag_target_extracts_valid_sha1_and_sha256_targets() {
+        let sha1_hex = "a".repeat(40);
+        let tag_body = format!("object {sha1_hex}\ntype commit\ntag v1\n\nmsg\n");
+        let parsed = parse_tag_target(ObjectFormat::Sha1, tag_body.as_bytes()).unwrap();
+        assert_eq!(hex::encode(parsed.bytes()), sha1_hex);
+        assert!(parse_tag_target(ObjectFormat::Sha256, tag_body.as_bytes()).is_none());
+
+        let sha256_hex = "b".repeat(64);
+        let tag_body_256 = format!("object {sha256_hex}\ntype commit\ntag v2\n\nmsg\n");
+        let parsed_256 = parse_tag_target(ObjectFormat::Sha256, tag_body_256.as_bytes()).unwrap();
+        assert_eq!(hex::encode(parsed_256.bytes()), sha256_hex);
+
+        assert!(parse_tag_target(ObjectFormat::Sha1, b"tree aaaa\n").is_none());
+        assert!(parse_tag_target(ObjectFormat::Sha1, b"object not-hex\n").is_none());
     }
 }
