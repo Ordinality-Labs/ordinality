@@ -169,8 +169,24 @@ def discover_workspace_crates(root: Path) -> list[CrateInfo]:
     return crates
 
 
-def tokenize_rust(source: str) -> list[tuple[str, str, int]]:
-    """Tokenize Rust source while skipping comments and string/char literals."""
+_FAST_TOKEN_RE = re.compile(
+    r"(?P<ws>[ \t\r\n]+)"
+    r"|(?P<lcomment>//[^\n]*)"
+    r"|(?P<bcomment>/\*[\s\S]*?\*/)"
+    r'|(?P<rawstr>[bc]?r(?P<hashes>#*)"[\s\S]*?"(?P=hashes))'
+    r'|(?P<str>[bc]?"(?:\\[\s\S]|[^"\\])*")'
+    r"|(?P<char>b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|[^\n])|[^\\\n'])')"
+    r"|(?P<iattr>#!\[[^\[\]]*\])"
+    r"|(?P<attr>#\[[^\[\]]*\])"
+    r"|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|(?P<dcolon>::)"
+    r"|(?P<fallback>#!?\[)"
+    r"|(?P<punct>.)"
+)
+
+
+def _tokenize_rust_fallback(source: str) -> list[tuple[str, str, int]]:
+    """Exact character-by-character fallback for nested comments or bracketed attributes."""
     tokens: list[tuple[str, str, int]] = []
     n = len(source)
     i = 0
@@ -316,14 +332,56 @@ def tokenize_rust(source: str) -> list[tuple[str, str, int]]:
     return tokens
 
 
+def tokenize_rust(source: str) -> list[tuple[str, str, int]]:
+    """Tokenize Rust source while skipping comments and string/char literals."""
+    tokens: list[tuple[str, str, int]] = []
+    append = tokens.append
+    line = 1
+    for match in _FAST_TOKEN_RE.finditer(source):
+        kind = match.lastgroup
+        if kind == "ident":
+            append(("IDENT", match.group(0), line))
+        elif kind == "punct":
+            append(("PUNCT", match.group(0), line))
+        elif kind == "dcolon":
+            append(("PUNCT", "::", line))
+        elif kind == "ws":
+            text = match.group(0)
+            if "\n" in text:
+                line += text.count("\n")
+        elif kind == "attr":
+            text = match.group(0)
+            append(("ATTR", text[2:-1].strip(), line))
+            if "\n" in text:
+                line += text.count("\n")
+        elif kind == "bcomment":
+            text = match.group(0)
+            if "/*" in text[2:]:
+                return _tokenize_rust_fallback(source)
+            if "\n" in text:
+                line += text.count("\n")
+        elif kind == "fallback":
+            return _tokenize_rust_fallback(source)
+        elif kind == "lcomment" or kind == "char":
+            continue
+        else:
+            text = match.group(0)
+            if "\n" in text:
+                line += text.count("\n")
+    return tokens
+
+
 def _skip_balanced(tokens: list[tuple[str, str, int]], idx: int, open_ch: str, close_ch: str) -> int:
     depth = 1
     idx += 1
-    while idx < len(tokens) and depth > 0:
-        if tokens[idx][0] == "PUNCT":
-            if tokens[idx][1] == open_ch:
+    n = len(tokens)
+    while idx < n and depth > 0:
+        tok = tokens[idx]
+        if tok[0] == "PUNCT":
+            v = tok[1]
+            if v == open_ch:
                 depth += 1
-            elif tokens[idx][1] == close_ch:
+            elif v == close_ch:
                 depth -= 1
         idx += 1
     return idx
@@ -400,10 +458,10 @@ def _resolve_child_mod(current_file: Path, mod_name: str, is_root_mod: bool) -> 
         base_dir = current_file.parent / current_file.stem
     direct = base_dir / f"{mod_name}.rs"
     if direct.is_file():
-        return direct.resolve()
+        return direct
     nested = base_dir / mod_name / "mod.rs"
     if nested.is_file():
-        return nested.resolve()
+        return nested
     return None
 
 
@@ -421,6 +479,7 @@ def _collect_pub_items_from_tokens(
     items: list[PubItem],
     visited_files: set[Path],
     root: Path,
+    file_texts: dict[Path, str] | None = None,
 ) -> None:
     """Collect module-level unrestricted `pub` items from a token range."""
     i = start
@@ -481,7 +540,16 @@ def _collect_pub_items_from_tokens(
                             child = _resolve_child_mod(current_file, item_name, is_root_mod)
                             if child is not None and child not in visited_files and not _is_test_filename(child):
                                 visited_files.add(child)
-                                child_tokens = tokenize_rust(child.read_text(encoding="utf-8"))
+                                child_text = (
+                                    file_texts.get(child)
+                                    if file_texts is not None
+                                    else None
+                                )
+                                if child_text is None:
+                                    child_text = child.read_text(encoding="utf-8")
+                                if "pub" not in child_text:
+                                    continue
+                                child_tokens = tokenize_rust(child_text)
                                 try:
                                     child_rel = child.relative_to(root).as_posix()
                                 except ValueError:
@@ -496,6 +564,7 @@ def _collect_pub_items_from_tokens(
                                     items,
                                     visited_files,
                                     root,
+                                    file_texts,
                                 )
                             i = after + 1
                             continue
@@ -521,13 +590,22 @@ def _collect_pub_items_from_tokens(
         i += 1
 
 
-def collect_crate_pub_items(root: Path, crate: CrateInfo) -> list[PubItem]:
+def collect_crate_pub_items(
+    root: Path,
+    crate: CrateInfo,
+    file_texts: dict[Path, str] | None = None,
+) -> list[PubItem]:
     """Collect all module-level unrestricted `pub` items reachable from `crate.lib_rs`."""
     if crate.lib_rs is None or not crate.lib_rs.is_file():
         return []
     visited: set[Path] = {crate.lib_rs}
     items: list[PubItem] = []
-    tokens = tokenize_rust(crate.lib_rs.read_text(encoding="utf-8"))
+    lib_text = file_texts.get(crate.lib_rs) if file_texts is not None else None
+    if lib_text is None:
+        lib_text = crate.lib_rs.read_text(encoding="utf-8")
+    if "pub" not in lib_text:
+        return []
+    tokens = tokenize_rust(lib_text)
     try:
         rel = crate.lib_rs.relative_to(root).as_posix()
     except ValueError:
@@ -542,19 +620,20 @@ def collect_crate_pub_items(root: Path, crate: CrateInfo) -> list[PubItem]:
         items,
         visited,
         root,
+        file_texts,
     )
     return items
 
 
 def extract_identifiers(source: str) -> set[str]:
     """Extract identifier tokens from Rust source while ignoring comments and literals."""
-    return {m.group("ident") for m in _IDENT_STRIP_RE.finditer(source) if m.group("ident")}
+    return {ident for _, ident in _IDENT_STRIP_RE.findall(source) if ident}
 
 
 def _collect_rs_files(directory: Path) -> list[Path]:
     if not directory.is_dir():
         return []
-    return sorted(p.resolve() for p in directory.rglob("*.rs") if p.is_file())
+    return sorted(p for p in directory.rglob("*.rs") if p.is_file())
 
 
 def audit_workspace(root: Path) -> dict[str, CrateAudit]:
@@ -566,15 +645,20 @@ def audit_workspace(root: Path) -> dict[str, CrateAudit]:
     crate_lib_idents: dict[str, list[set[str]]] = {}
     crate_own_test_idents: dict[str, list[set[str]]] = {}
     crate_own_bin_idents: dict[str, list[set[str]]] = {}
+    file_texts: dict[Path, str] = {}
 
     for crate in crates:
         bin_set = crate.bin_paths
         lib_list: list[set[str]] = []
         test_list: list[set[str]] = []
         bin_list: list[set[str]] = []
+        cache_src = crate.unpublished and crate.lib_rs is not None
 
         for rs_file in _collect_rs_files(crate.root_dir / "src"):
-            idents = extract_identifiers(rs_file.read_text(encoding="utf-8", errors="ignore"))
+            text = rs_file.read_text(encoding="utf-8", errors="ignore")
+            if cache_src:
+                file_texts[rs_file] = text
+            idents = extract_identifiers(text)
             if rs_file in bin_set:
                 bin_list.append(idents)
             else:
@@ -602,7 +686,7 @@ def audit_workspace(root: Path) -> dict[str, CrateAudit]:
         if not crate.unpublished or crate.lib_rs is None:
             continue
 
-        pub_items = collect_crate_pub_items(resolved_root, crate)
+        pub_items = collect_crate_pub_items(resolved_root, crate, file_texts)
 
         ext_idents: set[str] = set()
         for other in crates:
