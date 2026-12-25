@@ -263,12 +263,12 @@ cat "{caches_file.as_posix()}"
 
     def test_check_workflow_enables_gha_sccache_and_single_pass_nextest_archive(self) -> None:
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(text.count("uses: ./actions/export-gha-cache-env"), 8)
-        self.assertEqual(text.count("SCCACHE_GHA_ENABLED:"), 8)
-        self.assertEqual(text.count("SCCACHE_GHA_CACHE_FROM:"), 8)
-        self.assertEqual(text.count("SCCACHE_GHA_CACHE_TO:"), 8)
+        self.assertEqual(text.count("uses: ./actions/export-gha-cache-env"), 9)
+        self.assertEqual(text.count("SCCACHE_GHA_ENABLED:"), 9)
+        self.assertEqual(text.count("SCCACHE_GHA_CACHE_FROM:"), 9)
+        self.assertEqual(text.count("SCCACHE_GHA_CACHE_TO:"), 9)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
-        self.assertEqual(text.count("run: sccache --show-stats"), 8)
+        self.assertEqual(text.count("run: sccache --show-stats"), 9)
         self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 1)
         self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 2)
         self.assertEqual(text.count("steps.lane_cache_key.outputs.source_hash"), 2)
@@ -302,8 +302,11 @@ cat "{caches_file.as_posix()}"
             ws = Path(tmp) / "lane_hash_ws"
             (ws / "crates").mkdir(parents=True)
             members = [
-                "pqvcs-kernel", "pqvcs-sign", "pqvcs-cli-core", "pqvcs-cli-wc", "pqvcs-cli-git",
-                "pqvcs-cli", "pqvcs-keystore", "pqvcs-e5-test-adapter", "pqvcs-server-admission",
+                "pqvcs-kernel", "pqvcs-sign", "pqvcs-cli-core", "pqvcs-cli-runtime",
+                "pqvcs-cli-hosted", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli-engine",
+                "pqvcs-cli-proof", "pqvcs-cli-rehearse", "pqvcs-cli-agent",
+                "pqvcs-cli-inspect", "pqvcs-cli-mutate", "pqvcs-cli", "pqvcs-keystore",
+                "pqvcs-e5-test-adapter", "pqvcs-server-admission",
                 "pqvcs-server-concealment", "pqvcs-server-foundation", "pqvcs-server-governance",
                 "pqvcs-server-hosted", "pqvcs-server-identity", "pqvcs-server-ops",
                 "pqvcs-server-proofs", "pqvcs-server-qualification", "pqvcs-unrelated",

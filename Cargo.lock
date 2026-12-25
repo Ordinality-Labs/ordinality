@@ -833,15 +833,20 @@ dependencies = [
  "aws-lc-rs",
  "clap",
  "clap_complete",
- "getrandom 0.4.3",
  "hex",
  "libc",
+ "pqvcs-cli-agent",
  "pqvcs-cli-core",
+ "pqvcs-cli-engine",
  "pqvcs-cli-git",
+ "pqvcs-cli-hosted",
+ "pqvcs-cli-inspect",
+ "pqvcs-cli-mutate",
+ "pqvcs-cli-proof",
+ "pqvcs-cli-rehearse",
+ "pqvcs-cli-runtime",
  "pqvcs-cli-test-support",
  "pqvcs-cli-wc",
- "pqvcs-hosted-client",
- "pqvcs-hosted-net",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-proof-verifier",
@@ -850,6 +855,24 @@ dependencies = [
  "proptest",
  "rustix",
  "thiserror",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "pqvcs-cli-agent"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "getrandom 0.4.3",
+ "hex",
+ "libc",
+ "pqvcs-cli-core",
+ "pqvcs-cli-engine",
+ "pqvcs-cli-git",
+ "pqvcs-cli-runtime",
+ "pqvcs-cli-wc",
+ "pqvcs-kernel",
+ "pqvcs-keystore",
  "windows-sys 0.101.0",
 ]
 
@@ -873,6 +896,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "pqvcs-cli-engine"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "clap",
+ "getrandom 0.4.3",
+ "hex",
+ "pqvcs-cli-core",
+ "pqvcs-cli-git",
+ "pqvcs-cli-runtime",
+ "pqvcs-cli-wc",
+ "pqvcs-kernel",
+ "pqvcs-keystore",
+ "pqvcs-wire-proofs",
+ "rustix",
+ "thiserror",
+]
+
+[[package]]
 name = "pqvcs-cli-git"
 version = "0.1.0"
 dependencies = [
@@ -881,6 +923,97 @@ dependencies = [
  "pqvcs-kernel",
  "rand",
  "rustix",
+]
+
+[[package]]
+name = "pqvcs-cli-hosted"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "getrandom 0.4.3",
+ "hex",
+ "pqvcs-cli-core",
+ "pqvcs-cli-runtime",
+ "pqvcs-hosted-client",
+ "pqvcs-hosted-net",
+ "pqvcs-kernel",
+ "pqvcs-wire",
+ "pqvcs-wire-proofs",
+]
+
+[[package]]
+name = "pqvcs-cli-inspect"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hex",
+ "pqvcs-cli-core",
+ "pqvcs-cli-engine",
+ "pqvcs-cli-git",
+ "pqvcs-cli-runtime",
+ "pqvcs-cli-wc",
+ "pqvcs-kernel",
+ "pqvcs-keystore",
+]
+
+[[package]]
+name = "pqvcs-cli-mutate"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hex",
+ "pqvcs-cli-core",
+ "pqvcs-cli-engine",
+ "pqvcs-cli-git",
+ "pqvcs-cli-runtime",
+ "pqvcs-cli-wc",
+ "pqvcs-kernel",
+ "pqvcs-keystore",
+ "rustix",
+]
+
+[[package]]
+name = "pqvcs-cli-proof"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hex",
+ "pqvcs-cli-core",
+ "pqvcs-cli-engine",
+ "pqvcs-cli-git",
+ "pqvcs-cli-runtime",
+ "pqvcs-cli-wc",
+ "pqvcs-kernel",
+ "pqvcs-keystore",
+ "pqvcs-proof-verifier",
+ "pqvcs-wire",
+ "pqvcs-wire-proofs",
+]
+
+[[package]]
+name = "pqvcs-cli-rehearse"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hex",
+ "pqvcs-cli-core",
+ "pqvcs-cli-engine",
+ "pqvcs-cli-git",
+ "pqvcs-cli-runtime",
+ "pqvcs-cli-wc",
+ "pqvcs-kernel",
+]
+
+[[package]]
+name = "pqvcs-cli-runtime"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hex",
+ "pqvcs-cli-core",
+ "pqvcs-kernel",
+ "pqvcs-keystore",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

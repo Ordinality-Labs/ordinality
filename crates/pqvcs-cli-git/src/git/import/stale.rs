@@ -101,7 +101,7 @@ const STALE_GIT_WARNING: &str =
 
 /// Returns a warning message when colocated `.git` `HEAD` or managed refs
 /// moved past the last recorded `GitSyncRecord`, without mutating the repo.
-pub fn stale_git_warning(repo: &Repo, idx: &OpIndex) -> Option<&'static str> {
+pub(crate) fn stale_git_warning(repo: &Repo, idx: &OpIndex) -> Option<&'static str> {
     matches!(has_pending_import(repo, idx), Ok(true)).then_some(STALE_GIT_WARNING)
 }
 
