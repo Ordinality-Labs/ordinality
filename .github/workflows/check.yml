@@ -883,7 +883,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     env:
       CARGO_INCREMENTAL: 0
       PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
