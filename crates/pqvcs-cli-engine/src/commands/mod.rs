@@ -29,7 +29,7 @@ pub mod diff_core;
 pub mod difftool;
 pub mod dry_run;
 pub mod editor;
-pub mod ext_tool;
+pub(crate) mod ext_tool;
 pub mod file_diff;
 pub mod file_search;
 pub mod git_notices;
@@ -43,11 +43,9 @@ pub mod shelve_store;
 pub mod undo;
 pub mod undo_engine;
 pub mod undo_revision;
-pub mod undo_selective;
+pub(crate) mod undo_selective;
 
 use std::sync::OnceLock;
-
-use pqvcs_keystore::KeyStore;
 
 pub use self::bridge_finish::{
     finish, finish_sync_with_context, finish_with_context, has_colocated_git,
@@ -56,19 +54,19 @@ pub use crate::bridge_context::BridgeContext;
 use crate::error::CliError;
 use crate::git::import::ImportSummary;
 use crate::git::GitUnavailablePolicy;
-use crate::keys::SignerProvider;
+use crate::keys::{SignerProvider, VerifiedKeyStore};
 use crate::ops::OpIndex;
 pub use crate::ops::{open_index_read_only, open_index_write};
 use crate::repo::Repo;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
-pub use pqvcs_cli_runtime::{OutputBuffer, RunContext};
+pub use pqvcs_cli_runtime::RunContext;
 
 /// Callback hook for closing dead agent runs during pre-snapshot recovery,
 /// injected by the CLI facade from `pqvcs-cli-agent` so `pqvcs-cli-engine`
 /// does not depend on `pqvcs-cli-agent`.
 pub type DeadRunCloser =
-    fn(&Repo, &mut OpIndex, &KeyStore, &dyn SignerProvider) -> Result<(), CliError>;
+    fn(&Repo, &mut OpIndex, &VerifiedKeyStore<'_>, &dyn SignerProvider) -> Result<(), CliError>;
 
 static DEAD_RUN_CLOSER: OnceLock<DeadRunCloser> = OnceLock::new();
 
@@ -81,7 +79,7 @@ pub fn register_dead_run_closer(closer: DeadRunCloser) {
 fn close_dead_runs_via_hook(
     repo: &Repo,
     idx: &mut OpIndex,
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
     signer: &(impl SignerProvider + ?Sized),
 ) -> Result<(), CliError> {
     if let Some(closer) = DEAD_RUN_CLOSER.get() {
@@ -97,7 +95,7 @@ impl<S: SignerProvider + ?Sized> SignerProvider for DynSignerAdapter<'_, S> {
         self.0.resolve()
     }
 
-    fn verified_key_store(&self) -> Option<pqvcs_cli_core::keys::VerifiedKeyStore<'_>> {
+    fn verified_key_store(&self) -> Option<&VerifiedKeyStore<'_>> {
         self.0.verified_key_store()
     }
 }
@@ -117,7 +115,7 @@ pub fn prepare_before_snapshot(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
 ) -> Result<BridgeContext, CliError> {
     prepare_before_snapshot_with_policy(
         repo,
@@ -135,19 +133,16 @@ fn prepare_before_snapshot_with_policy<S, F>(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &S,
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
     resume_policy: ExportResumePolicy,
     unavailable_policy: GitUnavailablePolicy,
     close_dead_runs: F,
 ) -> Result<(ImportSummary, BridgeContext), CliError>
 where
     S: SignerProvider + ?Sized,
-    F: FnOnce(&Repo, &mut OpIndex, &KeyStore, &S) -> Result<(), CliError>,
+    F: FnOnce(&Repo, &mut OpIndex, &VerifiedKeyStore<'_>, &S) -> Result<(), CliError>,
 {
-    let verified: Option<pqvcs_cli_core::keys::VerifiedKeyStore<'_>> = signer.verified_key_store();
-    if !verified.is_some_and(|verified| verified.matches(repo.root(), key_store)) {
-        crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
-    }
+    key_store.ensure_for_repo(repo.root())?;
     let (_, mut cached_state) = wc::checkout::retry_pending_with_state(repo, idx, signer)?;
     if wc::checkout::resume_report(repo, idx, signer)?.is_some() {
         cached_state = None;
@@ -213,7 +208,7 @@ pub fn prepare(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
     include: &[Vec<u8>],
 ) -> Result<(SnapshotReport, BridgeContext), CliError> {
     let mut ctx = prepare_before_snapshot(repo, idx, signer, key_store)?;
@@ -229,7 +224,7 @@ pub fn prepare_for_status(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
 ) -> Result<(SnapshotReport, BridgeContext), CliError> {
     let mut ctx = prepare_before_snapshot(repo, idx, signer, key_store)?;
     let report = wc::scan::snapshot_with_context_options(repo, idx, signer, &[], &mut ctx, false)?;
@@ -244,7 +239,7 @@ pub fn prepare_for_recovery(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
     include: &[Vec<u8>],
 ) -> Result<(SnapshotReport, BridgeContext), CliError> {
     let (_, mut ctx) = prepare_before_snapshot_with_policy(
@@ -266,7 +261,7 @@ pub fn prepare_sync(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
     unavailable_policy: GitUnavailablePolicy,
 ) -> Result<(SnapshotReport, ImportSummary, BridgeContext), CliError> {
     let (import_summary, mut ctx) = prepare_before_snapshot_with_policy(

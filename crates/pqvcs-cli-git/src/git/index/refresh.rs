@@ -2,18 +2,19 @@
 //!
 //! After `git read-tree --reset`, entries unchanged since the previous index
 //! already carry valid stat metadata, while newly added or modified entries
-//! have zeroed stat fields. When the index uses DIRC v2/v3 without split-index
-//! and no delegated Git filters (`filter`, `ident`, `working-tree-encoding`)
-//! apply to the zeroed paths, we can verify CRLF/text conversions and refresh
-//! only the zeroed entries in process, recomputing the trailing index checksum
-//! instead of spawning a full-tree `git update-index -q --refresh`.
+//! have zeroed stat fields. When the index uses DIRC v2/v3 without split-index,
+//! we verify plain/CRLF/text zeroed entries in process and verify only zeroed
+//! delegated entries (`filter`, `ident`, `working-tree-encoding`) with targeted
+//! `git hash-object` calls, recomputing the trailing index checksum instead of
+//! spawning a full-tree `git update-index -q --refresh`.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
-use pqvcs_kernel::git::{git_index_checksum, git_object_id, GitObjectType};
+use pqvcs_kernel::git::{git_index_checksum, git_object_id, GitObjectType, ObjectFormat};
 
 use crate::git::attributes::Attributes;
 use crate::git::binary::Git;
@@ -109,17 +110,13 @@ pub(super) fn refresh_zeroed_entries(
         return TargetedRefresh::FallbackToGit;
     };
 
-    // Resolve attributes for every zeroed regular file before mutating `buf`,
-    // falling back to Git if any zeroed path activates a delegated conversion.
+    // Resolve attributes for every zeroed regular file before mutating `buf`.
     let mut regular_attrs = Vec::with_capacity(zeroed.len());
     for entry in &zeroed {
         if matches!(entry.mode, 0o100644 | 0o100755) {
             let Ok(path_attrs) = attrs.for_path(&entry.path) else {
                 return TargetedRefresh::FallbackToGit;
             };
-            if convert::asks_git(&path_attrs) {
-                return TargetedRefresh::FallbackToGit;
-            }
             regular_attrs.push(Some(path_attrs));
         } else {
             regular_attrs.push(None);
@@ -128,6 +125,7 @@ pub(super) fn refresh_zeroed_entries(
 
     let root = git.work_tree();
     let mut updated = false;
+    let mut delegated_candidates: Vec<(&ZeroedEntry, PathBuf, fs::Metadata)> = Vec::new();
     for (entry, path_attrs) in zeroed.iter().zip(regular_attrs.iter()) {
         let Some(rel) = relative_index_path(&entry.path) else {
             continue;
@@ -152,12 +150,20 @@ pub(super) fn refresh_zeroed_entries(
                         continue;
                     }
                 }
+                if convert::asks_git(path_attrs) {
+                    delegated_candidates.push((entry, wt_path, meta));
+                    continue;
+                }
                 let Ok(contents) = fs::read(&wt_path) else {
                     continue;
                 };
                 let cleaned = match convert::clean(path_attrs, cfg, &contents, None) {
                     Ok(Cleaned::Bytes(bytes)) => bytes,
-                    Ok(Cleaned::AskGit) | Err(_) => return TargetedRefresh::FallbackToGit,
+                    Ok(Cleaned::AskGit) => {
+                        delegated_candidates.push((entry, wt_path, meta));
+                        continue;
+                    }
+                    Err(_) => return TargetedRefresh::FallbackToGit,
                 };
                 let actual = git_object_id(cfg.object_format, GitObjectType::Blob, &cleaned);
                 let mut matches_index = actual.bytes() == entry.oid.as_slice();
@@ -206,6 +212,24 @@ pub(super) fn refresh_zeroed_entries(
                 }
             }
             _ => {}
+        }
+    }
+
+    if !delegated_candidates.is_empty() {
+        let Some(matched_indices) =
+            verify_delegated_entries(git, cfg.object_format, &delegated_candidates)
+        else {
+            return TargetedRefresh::FallbackToGit;
+        };
+        for idx in matched_indices {
+            if let Some((entry, _, meta)) = delegated_candidates.get(idx)
+                && let Some(mut stat) = StatFields::from_metadata(meta)
+            {
+                stat.smudge_if_racy(index_write_sec);
+                if stat.write_into(buf, entry.offset).is_some() {
+                    updated = true;
+                }
+            }
         }
     }
 
@@ -262,6 +286,114 @@ fn relative_index_path(bytes: &[u8]) -> Option<PathBuf> {
         }
     }
     Some(path.to_path_buf())
+}
+
+fn is_safe_stdin_path(path: &[u8]) -> bool {
+    !path.is_empty()
+        && !path.starts_with(b"-")
+        && !path
+            .iter()
+            .any(|&b| matches!(b, 0 | b'\r' | b'\n' | b'\\' | b'"'))
+}
+
+fn parse_hex_oid(format: ObjectFormat, line: &[u8]) -> Option<Vec<u8>> {
+    let trimmed = line.strip_suffix(b"\r").unwrap_or(line);
+    let expected_len = match format {
+        ObjectFormat::Sha1 => 20,
+        ObjectFormat::Sha256 => 32,
+    };
+    let decoded = hex::decode(trimmed).ok()?;
+    (decoded.len() == expected_len).then_some(decoded)
+}
+
+fn os_str_from_bytes(bytes: &[u8]) -> Option<&OsStr> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(bytes).ok().map(OsStr::new)
+    }
+}
+
+/// Verifies zeroed delegated entries (`filter`, `ident`, `working-tree-encoding`)
+/// against their working-tree files using read-only `git hash-object` calls on
+/// only those zeroed paths. Returns the indices into `candidates` whose hashed
+/// blob OID matches the index entry, or `None` if Git fails and the caller
+/// should fall back to `git update-index -q --refresh`.
+fn verify_delegated_entries(
+    git: &Git,
+    format: ObjectFormat,
+    candidates: &[(&ZeroedEntry, PathBuf, fs::Metadata)],
+) -> Option<Vec<usize>> {
+    let mut batch_indices = Vec::new();
+    let mut single_indices = Vec::new();
+    for (idx, (entry, _, _)) in candidates.iter().enumerate() {
+        if is_safe_stdin_path(&entry.path) {
+            batch_indices.push(idx);
+        } else {
+            single_indices.push(idx);
+        }
+    }
+
+    let mut matched = Vec::new();
+
+    if !batch_indices.is_empty() {
+        let mut stdin = Vec::new();
+        for &idx in &batch_indices {
+            let (entry, _, _) = candidates.get(idx)?;
+            stdin.extend_from_slice(&entry.path);
+            stdin.push(b'\n');
+        }
+        let stdout = git
+            .run(
+                &[OsStr::new("hash-object"), OsStr::new("--stdin-paths")],
+                &stdin,
+            )
+            .ok()?;
+        let lines: Vec<&[u8]> = stdout
+            .split(|&b| b == b'\n')
+            .filter(|line| !line.is_empty())
+            .collect();
+        if lines.len() != batch_indices.len() {
+            return None;
+        }
+        for (&idx, line) in batch_indices.iter().zip(lines.iter()) {
+            let oid = parse_hex_oid(format, line)?;
+            let (entry, _, _) = candidates.get(idx)?;
+            if oid.as_slice() == entry.oid.as_slice() {
+                matched.push(idx);
+            }
+        }
+    }
+
+    for idx in single_indices {
+        let (entry, wt_path, _) = candidates.get(idx)?;
+        let Ok(contents) = fs::read(wt_path) else {
+            continue;
+        };
+        let path_arg = os_str_from_bytes(&entry.path)?;
+        let stdout = git
+            .run(
+                &[
+                    OsStr::new("hash-object"),
+                    OsStr::new("--stdin"),
+                    OsStr::new("--path"),
+                    path_arg,
+                ],
+                &contents,
+            )
+            .ok()?;
+        let trimmed = stdout.strip_suffix(b"\n").unwrap_or(&stdout);
+        let oid = parse_hex_oid(format, trimmed)?;
+        if oid.as_slice() == entry.oid.as_slice() {
+            matched.push(idx);
+        }
+    }
+
+    Some(matched)
 }
 
 #[cfg(test)]

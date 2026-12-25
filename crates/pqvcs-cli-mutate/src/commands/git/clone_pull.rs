@@ -261,12 +261,13 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
 
     let (repo, mut idx, key_store) = open_write(ctx)?;
     refuse_git_in_progress(&repo, args.force)?;
-    let signer =
-        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+    let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
+    let signer = LazySigner::from_verified(&repo, verified_key_store.clone(), SystemClock.now())?
+        .with_notice(ctx.stderr_writer());
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
-    super::super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+    super::super::prepare_before_snapshot(&repo, &mut idx, &signer, signer.verified_key_store())?;
     let git = find_checked_git(&repo, "pull")?;
     let current_branch = current_attached_branch(&git).ok_or_else(|| CliError::Git {
         command: "pull".to_owned(),
@@ -293,8 +294,8 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::super::open_index_write(&repo)?;
-    let signer =
-        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+    let signer = LazySigner::from_verified(&repo, verified_key_store, SystemClock.now())?
+        .with_notice(ctx.stderr_writer());
     let mut bridge = super::super::BridgeContext::default();
     let _imported = crate::git::sync::import_before_snapshot_with_context(
         &repo,

@@ -126,6 +126,8 @@ fn make_cfg(autocrlf: AutoCrlf) -> GitConfig {
         worktree: None,
         bare: false,
         filters: std::collections::BTreeMap::new(),
+        filter_required: std::collections::BTreeSet::new(),
+        non_deterministic_filters: std::collections::BTreeSet::new(),
         lfs_storage: None,
         hooks_path: None,
     }
@@ -329,11 +331,14 @@ fn fallback_guardrails_delegated_expansion_oversized_and_missing_tracked_attrs()
     commit_bytes(&scratch, "a.txt", b"two\n");
     let second = head_hex(&scratch);
 
-    // 1. Delegated attributes: filter, ident, working-tree-encoding.
+    // 1. Delegated attributes:
+    //    - `filter` and `ident` verify only the zeroed path via targeted
+    //      `git hash-object` and update stat fields in place.
+    //    - invalid `working-tree-encoding=UTF-16` on UTF-8 content fails
+    //      `git hash-object` and falls back to Git.
     for rule in [
         b"*.txt filter=custom\n".as_slice(),
         b"*.txt ident\n".as_slice(),
-        b"*.txt working-tree-encoding=UTF-16\n".as_slice(),
     ] {
         fs::write(scratch.work.join(".gitattributes"), rule).unwrap();
         let mut buf = prepare_zeroed_index(&scratch, &first, &second);
@@ -345,11 +350,47 @@ fn fallback_guardrails_delegated_expansion_oversized_and_missing_tracked_attrs()
         );
         assert_eq!(
             outcome,
-            TargetedRefresh::FallbackToGit,
-            "rule {:?} must fall back",
+            TargetedRefresh::Updated,
+            "rule {:?} should refresh zeroed entry via targeted hash-object",
+            String::from_utf8_lossy(rule)
+        );
+        let status = write_index_and_status(&scratch, &buf);
+        assert!(
+            status.trim().is_empty(),
+            "expected clean status after targeted refresh for {:?}, got: {status}",
             String::from_utf8_lossy(rule)
         );
     }
+    // A failing required filter must fall back to Git.
+    let status = Command::new("git")
+        .args(["config", "filter.broken.clean", "exit 1"])
+        .current_dir(&scratch.work)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let status = Command::new("git")
+        .args(["config", "filter.broken.required", "true"])
+        .current_dir(&scratch.work)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    fs::write(
+        scratch.work.join(".gitattributes"),
+        b"*.txt filter=broken\n",
+    )
+    .unwrap();
+    let mut buf = prepare_zeroed_index(&scratch, &first, &second);
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &make_cfg(AutoCrlf::False),
+        &mut buf,
+        SystemTime::now(),
+    );
+    assert_eq!(
+        outcome,
+        TargetedRefresh::FallbackToGit,
+        "failing required filter must fall back"
+    );
     fs::remove_file(scratch.work.join(".gitattributes")).unwrap();
 
     // 2. core.attributesFile with `~` or `%(prefix)/` expansion.
@@ -604,4 +645,77 @@ fn non_unix_stat_fields_match_mingw_lstat_ctime_and_smudge_racy() {
 
     let pre_epoch = UNIX_EPOCH - Duration::from_secs(1);
     assert!(stat_fields_from_mtime(pre_epoch, 42).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn targeted_refresh_hashes_only_zeroed_filtered_entries_and_detects_dirty() {
+    let Some((scratch, git)) = init_scratch("targeted-refresh-filtered") else {
+        return;
+    };
+    let count_log = scratch.work.join(".git/refresh-clean-count.log");
+    fs::create_dir_all(scratch.work.join("tools")).unwrap();
+    fs::write(
+        scratch.work.join("tools/clean.sh"),
+        format!(
+            "printf '1\\n' >> {}\ntr a-z A-Z\n",
+            crate::git::binary::test_support::shell_quote(&count_log)
+        ),
+    )
+    .unwrap();
+    git_ok(
+        &scratch,
+        &["config", "filter.up.clean", "sh tools/clean.sh"],
+    );
+    git_ok(&scratch, &["config", "filter.up.required", "true"]);
+    fs::write(scratch.work.join(".gitattributes"), b"*.up filter=up\n").unwrap();
+    for i in 0..10 {
+        fs::write(
+            scratch.work.join(format!("f_{i:02}.up")),
+            format!("initial {i}\n"),
+        )
+        .unwrap();
+    }
+    git_ok(&scratch, &["add", "."]);
+    git_ok(&scratch, &["commit", "-q", "-m", "initial"]);
+    let first = head_hex(&scratch);
+
+    // Edit only f_00.up in commit 2.
+    fs::write(scratch.work.join("f_00.up"), b"updated zero\n").unwrap();
+    git_ok(&scratch, &["add", "f_00.up"]);
+    git_ok(&scratch, &["commit", "-q", "-m", "edit one"]);
+    let second = head_hex(&scratch);
+
+    // Refresh zeroed index: only the 1 zeroed path (f_00.up) may invoke the clean filter.
+    let mut buf = prepare_zeroed_index(&scratch, &first, &second);
+    fs::write(&count_log, b"").unwrap();
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &make_cfg(AutoCrlf::False),
+        &mut buf,
+        SystemTime::now() + Duration::from_secs(5),
+    );
+    assert_eq!(outcome, TargetedRefresh::Updated);
+    let invocations = fs::read_to_string(&count_log).unwrap().lines().count();
+    assert_eq!(
+        invocations, 1,
+        "targeted refresh must invoke filter only for the 1 zeroed path, got {invocations}"
+    );
+    assert!(write_index_and_status(&scratch, &buf).is_empty());
+
+    // Now dirty f_00.up in the working tree: targeted refresh must NOT stamp clean stats.
+    let mut buf_dirty = prepare_zeroed_index(&scratch, &first, &second);
+    fs::write(scratch.work.join("f_00.up"), b"dirty working tree\n").unwrap();
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &make_cfg(AutoCrlf::False),
+        &mut buf_dirty,
+        SystemTime::now() + Duration::from_secs(5),
+    );
+    assert_eq!(outcome, TargetedRefresh::Unchanged);
+    let status = write_index_and_status(&scratch, &buf_dirty);
+    assert!(
+        status.contains(" M f_00.up"),
+        "dirty filtered entry must remain modified in git status: {status}"
+    );
 }

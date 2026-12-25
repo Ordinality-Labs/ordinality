@@ -30,6 +30,7 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+#[cfg(test)]
 use pqvcs_keystore::KeyStore;
 
 mod args;
@@ -43,7 +44,7 @@ use close::{
     agent_close, delegation_expired, end_unlaunched_run, finalize_after_child_exit,
     resolve_child_exit_after_end,
 };
-pub(crate) use close::{close_dead_runs, AgentCloseArgs};
+pub(crate) use close::{close_dead_runs_verified, AgentCloseArgs};
 use metadata::{
     exit_code_for_metadata, format_list_summary, format_run_status_label, read_run_metadata,
     write_metadata_json, write_metadata_lines, write_run_metadata, RunMetadata,
@@ -62,7 +63,10 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{corrupt, write_warning};
 use crate::json::{self, JsonObject, JsonSink};
-use crate::keys::{device_signer, publish_delegation, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
+use crate::keys::{
+    device_signer_verified, ensure_key_store_outside_repo, publish_delegation, Signer,
+    VerifiedKeyStore, AGENT_KEY_VAR, AGENT_RUN_VAR,
+};
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::prefs::LayeredPreferences;
 use crate::repo::{flush_dir, LockMode, Repo};
@@ -225,8 +229,9 @@ fn run_agent(
         .map_err(|e| CliError::io(Path::new(program), e))?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
+    let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
     let mut stderr = ctx.stderr_writer();
-    let device = device_signer(&repo, &key_store, &mut stderr)?;
+    let device = device_signer_verified(&repo, &verified_key_store, &mut stderr)?;
     let Signer::Device(device_key) = &device else {
         return Err(KernelError::InvalidParams("device_signer returned an agent").into());
     };
@@ -234,7 +239,7 @@ fn run_agent(
     // Step 1 of the design: the automatic Device_Key Snapshot. Recovery work
     // is invoked whenever its state is present; when there is none, skipping
     // those two no-op calls keeps the required order and result.
-    prepare_start(&repo, &mut idx, &device, &key_store)?;
+    prepare_start(&repo, &mut idx, &device, &verified_key_store)?;
 
     // Step 2: the Agent_Key exists in memory only. `secret` is exportable so
     // it can be passed to the child; both it and the text are zeroizing types.
@@ -386,12 +391,12 @@ fn prepare_start(
     repo: &Repo,
     idx: &mut OpIndex,
     device: &Signer,
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
 ) -> Result<(), CliError> {
     if super::has_colocated_git(repo) || recovery_needed(repo)? {
         super::prepare(repo, idx, device, key_store, &[])?;
     } else {
-        close_dead_runs(repo, idx, key_store, device)?;
+        close_dead_runs_verified(repo, idx, key_store, device)?;
         wc::scan::snapshot(repo, idx, device)?;
     }
     Ok(())
@@ -1492,14 +1497,22 @@ fn compute_line_diffstat(
         None => None,
     };
 
-    if old_bytes.as_deref().is_some_and(is_binary_or_non_utf8)
-        || new_bytes.as_deref().is_some_and(is_binary_or_non_utf8)
+    if old_bytes
+        .as_deref()
+        .is_some_and(diff::is_binary_or_non_utf8)
+        || new_bytes
+            .as_deref()
+            .is_some_and(diff::is_binary_or_non_utf8)
     {
         return Ok(DiffStat::Binary);
     }
 
-    let old_lines = old_bytes.as_deref().map_or_else(Vec::new, split_lines);
-    let new_lines = new_bytes.as_deref().map_or_else(Vec::new, split_lines);
+    let old_lines = old_bytes
+        .as_deref()
+        .map_or_else(Vec::new, diff::split_lines);
+    let new_lines = new_bytes
+        .as_deref()
+        .map_or_else(Vec::new, diff::split_lines);
     let matched = if old_lines.is_empty() || new_lines.is_empty() {
         0
     } else {
@@ -1533,21 +1546,6 @@ fn read_blob_for_diffstat(
         }
         _ => Ok(None),
     }
-}
-
-fn is_binary_or_non_utf8(bytes: &[u8]) -> bool {
-    super::file_search::is_binary_content(bytes) || std::str::from_utf8(bytes).is_err()
-}
-
-fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
-    if bytes.is_empty() {
-        return Vec::new();
-    }
-    let trimmed = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-    trimmed
-        .split(|&b| b == b'\n')
-        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-        .collect()
 }
 
 /// Collects chronological operations belonging to an agent run for `ord agent show`.

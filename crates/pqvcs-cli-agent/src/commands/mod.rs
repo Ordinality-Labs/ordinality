@@ -15,8 +15,8 @@ pub(crate) use pqvcs_cli_engine::commands::{
 pub fn close_dead_runs_hook(
     repo: &crate::repo::Repo,
     idx: &mut crate::ops::OpIndex,
-    key_store: &pqvcs_keystore::KeyStore,
+    key_store: &crate::keys::VerifiedKeyStore<'_>,
     signer: &dyn crate::keys::SignerProvider,
 ) -> Result<(), crate::error::CliError> {
-    agent::close_dead_runs(repo, idx, key_store, signer)
+    agent::close_dead_runs_verified(repo, idx, key_store, signer)
 }

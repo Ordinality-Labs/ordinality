@@ -9,7 +9,7 @@ use std::time::Duration;
 use pqvcs_cli_core::executable::{override_git_executable, GitExecutableGuard};
 use pqvcs_cli_core::keys::{
     device_key_store, signer_with_credentials_and_notice, AgentCredentials, LazySigner, Signer,
-    AGENT_KEY_VAR, AGENT_RUN_VAR,
+    VerifiedKeyStore, AGENT_KEY_VAR, AGENT_RUN_VAR,
 };
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_kernel::KernelError;
@@ -514,6 +514,23 @@ impl RunContext {
             LazySigner::with_credentials(repo, key_store, now, self.agent_credentials.as_ref())?
                 .with_notice(self.stderr_writer()),
         )
+    }
+
+    /// Builds a [`LazySigner`] from an already-verified key store token using
+    /// this run context's explicit agent credentials when configured.
+    pub fn lazy_signer_from_verified<'a>(
+        &self,
+        repo: &'a Repo,
+        key_store: VerifiedKeyStore<'a>,
+        now: u64,
+    ) -> Result<LazySigner<'a>, CliError> {
+        Ok(LazySigner::from_verified_with_credentials(
+            repo,
+            key_store,
+            now,
+            self.agent_credentials.as_ref(),
+        )?
+        .with_notice(self.stderr_writer()))
     }
 
     /// Resolves a [`Signer`] using this run context's explicit agent

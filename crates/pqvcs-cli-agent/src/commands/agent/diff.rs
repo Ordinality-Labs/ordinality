@@ -150,6 +150,21 @@ pub(crate) fn filter_changed_paths(
     Ok(selected)
 }
 
+pub(super) fn is_binary_or_non_utf8(bytes: &[u8]) -> bool {
+    crate::commands::file_search::is_binary_content(bytes) || std::str::from_utf8(bytes).is_err()
+}
+
+pub(super) fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let trimmed = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    trimmed
+        .split(|&b| b == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,10 +5,15 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
+autotests = false
 
 [lib]
 test = false
 doctest = false
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
 
 [[bin]]
 name = "real_os_sim_helper"

@@ -102,8 +102,8 @@
     "path": "crates/pqvcs-cli/Cargo.toml",
     "role": "workspace-member-manifest",
     "required": true,
-    "bytes": 5351,
-    "sha384": "sha384:4b31cdff89fb740668d46cdd1cf217e03b5c6d1e5fb4bdbc23b0ab9186e4c9e5295c229b550549d701d3f143e5804919",
+    "bytes": 4973,
+    "sha384": "sha384:4137da12c7de146087d5f73394ac562340ca4e686777b1a59fa151400519f03f73b85168b058add88702352e18e4ed3b",
     "notes": "integrator-owned manifest for pqvcs-cli"
    },
    {
@@ -147,8 +147,8 @@
     "path": "crates/pqvcs-server-sim/Cargo.toml",
     "role": "workspace-member-manifest",
     "required": true,
-    "bytes": 1189,
-    "sha384": "sha384:d22f9a60356d4f9d61d3fdb9a6e947370b711e98496806cf6516e5734b6f5d1fb32dadbdd67d200663afad0022757f7f",
+    "bytes": 1273,
+    "sha384": "sha384:31370013309e5739a4b9aaff6495b0a9b47670321f15a68510d3beb48c6dab346219f85060395c38015991daf0818c94",
     "notes": "integrator-owned manifest for pqvcs-server-sim"
    },
    {
