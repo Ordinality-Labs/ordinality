@@ -345,3 +345,4 @@ mod loose_tag_tests;
 mod part_1;
 mod part_2;
 mod part_3;
+mod worktree_tests;
