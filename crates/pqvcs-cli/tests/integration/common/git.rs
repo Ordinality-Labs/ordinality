@@ -665,10 +665,10 @@ pub fn parse_cat_file_batch(
         }
     }
 
-    if let Some(mut expected) = expected_iter {
-        if let Some(missing) = expected.next() {
-            return Err(format!("missing cat-file response for {missing}"));
-        }
+    if let Some(mut expected) = expected_iter
+        && let Some(missing) = expected.next()
+    {
+        return Err(format!("missing cat-file response for {missing}"));
     }
 
     Ok(out)
@@ -814,12 +814,11 @@ fn workspace_root() -> PathBuf {
 
 fn target_profile_dir() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
-    if let Some(deps_dir) = exe.parent() {
-        if deps_dir.file_name().is_some_and(|name| name == "deps") {
-            if let Some(profile_dir) = deps_dir.parent() {
-                return profile_dir.to_path_buf();
-            }
-        }
+    if let Some(deps_dir) = exe.parent()
+        && deps_dir.file_name().is_some_and(|name| name == "deps")
+        && let Some(profile_dir) = deps_dir.parent()
+    {
+        return profile_dir.to_path_buf();
     }
     for ancestor in exe.ancestors().skip(1) {
         if ancestor.file_name().is_some_and(|name| name == "debug") {

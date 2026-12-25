@@ -165,10 +165,10 @@ impl<W: io::Write> IoSink<W> {
 impl<W: io::Write> JsonSink for IoSink<W> {
     #[inline]
     fn push_str(&mut self, text: &str) {
-        if self.error.is_none() {
-            if let Err(err) = self.writer.write_all(text.as_bytes()) {
-                self.error = Some(err);
-            }
+        if self.error.is_none()
+            && let Err(err) = self.writer.write_all(text.as_bytes())
+        {
+            self.error = Some(err);
         }
     }
 
@@ -530,10 +530,10 @@ fn write_json_u64_to<S: JsonSink>(mut value: u64, out: &mut S) {
         }
         value /= 10;
     }
-    if let Some(slice) = buf.get(pos..) {
-        if let Ok(text) = std::str::from_utf8(slice) {
-            out.push_str(text);
-        }
+    if let Some(slice) = buf.get(pos..)
+        && let Ok(text) = std::str::from_utf8(slice)
+    {
+        out.push_str(text);
     }
 }
 
@@ -579,10 +579,10 @@ fn write_json_string_to<S: JsonSink>(value: &str, out: &mut S) {
             0x00..=0x1f => None,
             _ => continue,
         };
-        if let Some(clean) = value.get(start..idx) {
-            if !clean.is_empty() {
-                out.push_str(clean);
-            }
+        if let Some(clean) = value.get(start..idx)
+            && !clean.is_empty()
+        {
+            out.push_str(clean);
         }
         if let Some(seq) = escaped {
             out.push_str(seq);
@@ -591,10 +591,10 @@ fn write_json_string_to<S: JsonSink>(value: &str, out: &mut S) {
         }
         start = idx.saturating_add(1);
     }
-    if let Some(tail) = value.get(start..) {
-        if !tail.is_empty() {
-            out.push_str(tail);
-        }
+    if let Some(tail) = value.get(start..)
+        && !tail.is_empty()
+    {
+        out.push_str(tail);
     }
     out.push_char('"');
 }

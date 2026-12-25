@@ -98,11 +98,11 @@ pub(crate) fn diff_text_lines(before: &[u8], after: &[u8], context: usize) -> Te
         let change_end = idx;
         let win_start = change_start.saturating_sub(context);
         let win_end = change_end.saturating_add(context).min(ops.len());
-        if let Some(last) = windows.last_mut() {
-            if win_start <= last.1 {
-                last.1 = last.1.max(win_end);
-                continue;
-            }
+        if let Some(last) = windows.last_mut()
+            && win_start <= last.1
+        {
+            last.1 = last.1.max(win_end);
+            continue;
         }
         windows.push((win_start, win_end));
     }
@@ -256,11 +256,11 @@ pub(crate) fn diff_text_words(before: &[u8], after: &[u8], context: usize) -> Te
         let change_end = idx;
         let win_start = change_start.saturating_sub(context);
         let win_end = change_end.saturating_add(context).min(ops.len());
-        if let Some(last) = windows.last_mut() {
-            if win_start <= last.1 {
-                last.1 = last.1.max(win_end);
-                continue;
-            }
+        if let Some(last) = windows.last_mut()
+            && win_start <= last.1
+        {
+            last.1 = last.1.max(win_end);
+            continue;
         }
         windows.push((win_start, win_end));
     }
@@ -552,12 +552,12 @@ fn is_hunk_context_line(raw: &[u8]) -> bool {
     // Markdown ATX heading at column 0: 1..=6 `#` followed by space and non-empty text.
     if no_nl.starts_with('#') {
         let hashes = no_nl.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) {
-            if let Some(rest) = no_nl.get(hashes..) {
-                if rest.starts_with(' ') && !rest.trim().is_empty() {
-                    return true;
-                }
-            }
+        if (1..=6).contains(&hashes)
+            && let Some(rest) = no_nl.get(hashes..)
+            && rest.starts_with(' ')
+            && !rest.trim().is_empty()
+        {
+            return true;
         }
         return false;
     }
@@ -575,15 +575,15 @@ fn is_hunk_context_line(raw: &[u8]) -> bool {
     // Strip up to 4 visibility / qualifier prefixes (e.g. `pub(crate) async unsafe`).
     let mut rest = trimmed;
     for _ in 0..4 {
-        if let Some(after_pub) = rest.strip_prefix("pub(") {
-            if let Some(close) = after_pub.find(')') {
-                let next_idx = close.saturating_add(1);
-                if let Some(tail) = after_pub.get(next_idx..) {
-                    let tail = tail.trim_start();
-                    if !tail.is_empty() {
-                        rest = tail;
-                        continue;
-                    }
+        if let Some(after_pub) = rest.strip_prefix("pub(")
+            && let Some(close) = after_pub.find(')')
+        {
+            let next_idx = close.saturating_add(1);
+            if let Some(tail) = after_pub.get(next_idx..) {
+                let tail = tail.trim_start();
+                if !tail.is_empty() {
+                    rest = tail;
+                    continue;
                 }
             }
         }
@@ -775,6 +775,28 @@ mod tests {
         let big_new_refs: Vec<&[u8]> = big_new.iter().map(String::as_bytes).collect();
         assert_eq!(
             match_lines(&big_old_refs, &big_new_refs),
+            vec![(0, 0), (4_201, 4_201)]
+        );
+    }
+
+    #[test]
+    fn max_edit_distance_fallback_triggers_with_shared_interleaved_lines() {
+        // Every middle line appears on both sides (so non-shared line filtering
+        // retains all 4,200 lines) while exceeding MAX_EDIT_DISTANCE (4,096)
+        // in find_middle_snake; prefix and suffix still match.
+        let mut old_lines: Vec<String> = vec!["head\n".to_owned()];
+        let mut new_lines: Vec<String> = vec!["head\n".to_owned()];
+        for i in 0..4_200 {
+            old_lines.push(format!("shared-{i}\n"));
+            new_lines.push(format!("shared-{}\n", 4_199 - i));
+        }
+        old_lines.push("tail\n".to_owned());
+        new_lines.push("tail\n".to_owned());
+
+        let old_refs: Vec<&[u8]> = old_lines.iter().map(String::as_bytes).collect();
+        let new_refs: Vec<&[u8]> = new_lines.iter().map(String::as_bytes).collect();
+        assert_eq!(
+            match_lines(&old_refs, &new_refs),
             vec![(0, 0), (4_201, 4_201)]
         );
     }

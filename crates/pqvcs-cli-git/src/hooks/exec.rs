@@ -158,14 +158,14 @@ pub(super) fn verify_no_symlink_components(
             cursor.push(component);
             last_meta = Some(check_entry(&cursor)?);
         }
-        if let Some(meta) = last_meta {
-            if !meta.is_file() {
-                return Err(hook_failed(
-                    stage,
-                    label,
-                    format!("refusing non-regular file at {}", hook_path.display()),
-                ));
-            }
+        if let Some(meta) = last_meta
+            && !meta.is_file()
+        {
+            return Err(hook_failed(
+                stage,
+                label,
+                format!("refusing non-regular file at {}", hook_path.display()),
+            ));
         }
     } else {
         if let Some(parent) = hook_path.parent() {
@@ -503,10 +503,10 @@ fn wait_with_timeout(
 fn terminate_timed_out_child(child: &mut Child) {
     #[cfg(unix)]
     {
-        if let Ok(raw_pid) = i32::try_from(child.id()) {
-            if let Some(pid) = rustix::process::Pid::from_raw(raw_pid) {
-                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-            }
+        if let Ok(raw_pid) = i32::try_from(child.id())
+            && let Some(pid) = rustix::process::Pid::from_raw(raw_pid)
+        {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
         }
         let _ = child.kill();
         let _ = child.wait();

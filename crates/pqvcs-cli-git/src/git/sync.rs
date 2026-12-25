@@ -557,14 +557,13 @@ fn commit_tree_with(
         Some(reader) => reader,
         slot => slot.insert(CatFile::start_with_config(git, cfg)?),
     };
-    match reader.read(id)? {
-        None => Ok(None),
-        Some((GitObjectType::Commit, body)) => {
-            let parsed = parse_commit_body(id.format(), &body).map_err(KernelError::from)?;
-            Ok(Some(parsed.tree))
-        }
-        Some(_) => Err(CliError::GitData("Git ref does not name a commit")),
-    }
+    let body = match reader.read(id)? {
+        Some((GitObjectType::Commit, body)) => body,
+        Some(_) => return Err(CliError::GitData("Git ref does not name a commit")),
+        None => return Ok(None),
+    };
+    let parsed = parse_commit_body(id.format(), &body).map_err(KernelError::from)?;
+    Ok(Some(parsed.tree))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -578,11 +577,16 @@ fn resolve_commit_tree(
     allow_recorded: bool,
     commit: &GitId,
 ) -> Result<Option<GitId>, CliError> {
-    if allow_recorded {
-        let target = ResetTarget::Commit(commit.clone());
-        if let Some(tree) = recorded_target_tree(repo, mapping, cfg, planned, &target)? {
-            return Ok(Some(tree));
-        }
+    if allow_recorded
+        && let Some(tree) = recorded_target_tree(
+            repo,
+            mapping,
+            cfg,
+            planned,
+            &ResetTarget::Commit(commit.clone()),
+        )?
+    {
+        return Ok(Some(tree));
     }
     commit_tree_with(git, cfg, reader, commit)
 }
@@ -1955,15 +1959,15 @@ fn finish_interrupted_refs(
                 continue;
             }
             if now == *before {
-                if let Some(target_id) = &target {
-                    if !commit_exists(git, &mut checker, target_id)? {
-                        print_warning(&format!(
+                if let Some(target_id) = &target
+                    && !commit_exists(git, &mut checker, target_id)?
+                {
+                    print_warning(&format!(
                             "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
                             escape(name),
                             hex::encode(target_id.bytes())
                         ));
-                        continue;
-                    }
+                    continue;
                 }
                 updates.push(RefUpdate {
                     name: name.clone(),
@@ -1993,15 +1997,15 @@ fn finish_interrupted_refs(
                 continue;
             }
             if previous.is_none() || now == before || now == target {
-                if let Some(target_id) = &target {
-                    if !commit_exists(git, &mut checker, target_id)? {
-                        print_warning(&format!(
-                            "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
-                            escape(&name),
-                            hex::encode(target_id.bytes())
-                        ));
-                        continue;
-                    }
+                if let Some(target_id) = &target
+                    && !commit_exists(git, &mut checker, target_id)?
+                {
+                    print_warning(&format!(
+                        "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
+                        escape(&name),
+                        hex::encode(target_id.bytes())
+                    ));
+                    continue;
                 }
                 updates.push(RefUpdate {
                     old: current.raw_ref_oid(&name).cloned(),

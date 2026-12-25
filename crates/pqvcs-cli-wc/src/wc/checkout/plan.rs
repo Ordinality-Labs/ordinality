@@ -89,18 +89,18 @@ fn collect_from_entry_leaves(
 ) -> Result<(), CliError> {
     let path = join(prefix, &entry.name);
     let entry_in_sub = in_submodule || entry.kind == EntryKind::Submodule;
-    if entry.kind == EntryKind::Directory {
-        if let Some(sub) = cache.try_load(&entry.target)? {
-            return collect_from_tree_leaves(
-                cache,
-                &sub,
-                &path,
-                depth.saturating_add(1),
-                entry_in_sub,
-                record_diff,
-                plan,
-            );
-        }
+    if entry.kind == EntryKind::Directory
+        && let Some(sub) = cache.try_load(&entry.target)?
+    {
+        return collect_from_tree_leaves(
+            cache,
+            &sub,
+            &path,
+            depth.saturating_add(1),
+            entry_in_sub,
+            record_diff,
+            plan,
+        );
     }
     if record_diff {
         plan.diff.insert(

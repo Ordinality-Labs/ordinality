@@ -136,10 +136,10 @@ pub fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
             start = end;
         }
     }
-    if start < bytes.len() {
-        if let Some(slice) = bytes.get(start..) {
-            lines.push(slice);
-        }
+    if start < bytes.len()
+        && let Some(slice) = bytes.get(start..)
+    {
+        lines.push(slice);
     }
     lines
 }
@@ -228,44 +228,43 @@ pub fn merge_text_with_markers(
 
         // Seed the cluster with whichever hunk starts at `next_start` (preferring
         // an empty insertion if one starts here, or whichever starts first).
-        if let Some(c) = current_hunks.get(ci) {
-            if c.base.start == next_start {
-                cluster_base = c.base.clone();
-                cluster_has_c = true;
-                seeded = true;
-                ci = ci.saturating_add(1);
-            }
+        if let Some(c) = current_hunks.get(ci)
+            && c.base.start == next_start
+        {
+            cluster_base = c.base.clone();
+            cluster_has_c = true;
+            seeded = true;
+            ci = ci.saturating_add(1);
         }
-        if !seeded {
-            if let Some(o) = other_hunks.get(oi) {
-                if o.base.start == next_start {
-                    cluster_base = o.base.clone();
-                    cluster_has_o = true;
-                    oi = oi.saturating_add(1);
-                }
-            }
+        if !seeded
+            && let Some(o) = other_hunks.get(oi)
+            && o.base.start == next_start
+        {
+            cluster_base = o.base.clone();
+            cluster_has_o = true;
+            oi = oi.saturating_add(1);
         }
 
         // Expand cluster while the next hunk on either side overlaps `cluster_base`.
         loop {
             let mut extended = false;
-            if let Some(c) = current_hunks.get(ci) {
-                if ranges_overlap(&cluster_base, &c.base) {
-                    cluster_base.start = cluster_base.start.min(c.base.start);
-                    cluster_base.end = cluster_base.end.max(c.base.end);
-                    cluster_has_c = true;
-                    ci = ci.saturating_add(1);
-                    extended = true;
-                }
+            if let Some(c) = current_hunks.get(ci)
+                && ranges_overlap(&cluster_base, &c.base)
+            {
+                cluster_base.start = cluster_base.start.min(c.base.start);
+                cluster_base.end = cluster_base.end.max(c.base.end);
+                cluster_has_c = true;
+                ci = ci.saturating_add(1);
+                extended = true;
             }
-            if let Some(o) = other_hunks.get(oi) {
-                if ranges_overlap(&cluster_base, &o.base) {
-                    cluster_base.start = cluster_base.start.min(o.base.start);
-                    cluster_base.end = cluster_base.end.max(o.base.end);
-                    cluster_has_o = true;
-                    oi = oi.saturating_add(1);
-                    extended = true;
-                }
+            if let Some(o) = other_hunks.get(oi)
+                && ranges_overlap(&cluster_base, &o.base)
+            {
+                cluster_base.start = cluster_base.start.min(o.base.start);
+                cluster_base.end = cluster_base.end.max(o.base.end);
+                cluster_has_o = true;
+                oi = oi.saturating_add(1);
+                extended = true;
             }
             if !extended {
                 break;
@@ -324,13 +323,12 @@ fn side_end_for_base(
     side_pos: usize,
     cluster_base_end: usize,
 ) -> usize {
-    if consumed_count > 0 {
-        if let Some(last) = hunks.get(consumed_count.saturating_sub(1)) {
-            if last.base.end >= b_pos {
-                let trailing_unchanged = cluster_base_end.saturating_sub(last.base.end);
-                return last.side.end.saturating_add(trailing_unchanged);
-            }
-        }
+    if consumed_count > 0
+        && let Some(last) = hunks.get(consumed_count.saturating_sub(1))
+        && last.base.end >= b_pos
+    {
+        let trailing_unchanged = cluster_base_end.saturating_sub(last.base.end);
+        return last.side.end.saturating_add(trailing_unchanged);
     }
     let unchanged = cluster_base_end.saturating_sub(b_pos);
     side_pos.saturating_add(unchanged)
@@ -370,10 +368,11 @@ fn emit_conflict_hunk(
     ] {
         out.extend_from_slice(marker);
         append_lines(out, lines);
-        if let Some(last) = lines.last() {
-            if !last.is_empty() && !last.ends_with(b"\n") {
-                out.push(b'\n');
-            }
+        if let Some(last) = lines.last()
+            && !last.is_empty()
+            && !last.ends_with(b"\n")
+        {
+            out.push(b'\n');
         }
     }
     out.extend_from_slice(markers.end);

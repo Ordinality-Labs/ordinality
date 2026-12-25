@@ -539,10 +539,10 @@ mod tests {
             let mut seen = BTreeSet::new();
             for &d in digests {
                 let digest = decode_digest(d)?;
-                if seen.insert(digest) {
-                    if let Some(body) = self.chunks.get(&(*scope_key, digest)) {
-                        rows.push((digest, body.len()));
-                    }
+                if seen.insert(digest)
+                    && let Some(body) = self.chunks.get(&(*scope_key, digest))
+                {
+                    rows.push((digest, body.len()));
                 }
             }
             Ok(rows)
@@ -588,10 +588,10 @@ mod tests {
             self.stats.select_parts_calls += 1;
             let mut rows = Vec::new();
             for p in paths {
-                if let Some(obj) = self.objects.get(&(*scope_key, p.clone())) {
-                    if let Some(body) = self.chunks.get(&(*scope_key, obj.digest)) {
-                        rows.push((p.clone(), obj.digest.to_vec(), body.clone()));
-                    }
+                if let Some(obj) = self.objects.get(&(*scope_key, p.clone()))
+                    && let Some(body) = self.chunks.get(&(*scope_key, obj.digest))
+                {
+                    rows.push((p.clone(), obj.digest.to_vec(), body.clone()));
                 }
             }
             if self.reverse_read_rows {

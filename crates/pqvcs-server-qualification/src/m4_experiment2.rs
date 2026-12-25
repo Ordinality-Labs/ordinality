@@ -760,10 +760,10 @@ fn validate_retry_and_token_facts(row: &Experiment2Row) -> Result<(), Experiment
         let exact_key = (scope, attempt.payload_digest);
         if let Some(previous) = exact_fact.get_mut(&exact_key) {
             if let Some(current) = final_fact {
-                if let Some(existing) = *previous {
-                    if existing != current {
-                        return Err(Experiment2Error::RetryDivergence);
-                    }
+                if let Some(existing) = *previous
+                    && existing != current
+                {
+                    return Err(Experiment2Error::RetryDivergence);
                 }
                 *previous = Some(current);
             }

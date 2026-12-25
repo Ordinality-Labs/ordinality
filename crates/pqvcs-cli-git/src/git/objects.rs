@@ -150,14 +150,14 @@ impl CatFile {
     /// Drop this reader after an error, since the batch stream may not be aligned.
     pub fn read(&mut self, id: &GitId) -> Result<Option<(GitObjectType, Vec<u8>)>, CliError> {
         let hex = hex::encode(id.bytes());
-        if self.allow_loose {
-            if let Some((shard, name)) = hex.split_at_checked(2) {
-                let path = self.git.common_dir().join("objects").join(shard).join(name);
-                if let Ok((kind, body)) = zlib::read_loose_zlib(&path) {
-                    #[cfg(test)]
-                    record_cat_file_read(kind);
-                    return Ok(Some((kind, body)));
-                }
+        if self.allow_loose
+            && let Some((shard, name)) = hex.split_at_checked(2)
+        {
+            let path = self.git.common_dir().join("objects").join(shard).join(name);
+            if let Ok((kind, body)) = zlib::read_loose_zlib(&path) {
+                #[cfg(test)]
+                record_cat_file_read(kind);
+                return Ok(Some((kind, body)));
             }
         }
         let batch = self.ensure_batch()?;

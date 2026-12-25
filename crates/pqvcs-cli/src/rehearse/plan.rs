@@ -68,10 +68,8 @@ pub(super) fn rehearse_with(
         already_stopped: pairs_stopped,
     })?;
 
-    if !pairs_stopped {
-        if let Some(reason) = group_outcome.incomplete_reason {
-            rehearsal.completion = Completion::Incomplete(reason);
-        }
+    if !pairs_stopped && let Some(reason) = group_outcome.incomplete_reason {
+        rehearsal.completion = Completion::Incomplete(reason);
     }
 
     let conflict_graph = graph::build(
@@ -81,8 +79,8 @@ pub(super) fn rehearse_with(
     );
     let mut wave_plan = waves::assign(&rehearsal.candidates, &rehearsal.pairs, &conflict_graph);
 
-    if !store.cap_reached() {
-        if let Some(cap_reason) = verify_and_split_waves(
+    if !store.cap_reached()
+        && let Some(cap_reason) = verify_and_split_waves(
             &store,
             hash,
             &session.base_tree,
@@ -90,11 +88,10 @@ pub(super) fn rehearse_with(
             &session.ready,
             &mut wave_plan,
             request.pairs.cap_bytes,
-        )? {
-            if matches!(rehearsal.completion, Completion::Complete) {
-                rehearsal.completion = Completion::Incomplete(cap_reason);
-            }
-        }
+        )?
+        && matches!(rehearsal.completion, Completion::Complete)
+    {
+        rehearsal.completion = Completion::Incomplete(cap_reason);
     }
 
     rehearsal.groups = Some(group_outcome.report);
