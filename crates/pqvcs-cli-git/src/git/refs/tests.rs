@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use pqvcs_kernel::git::ObjectFormat;
 
@@ -17,10 +17,7 @@ pub(super) struct Scratch {
 
 impl Scratch {
     pub(super) fn new(name: &str) -> Scratch {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let stamp = UNIX_EPOCH.elapsed().unwrap().as_nanos();
         let root = pqvcs_cli_core::test_tmp::temp_root()
             .join(format!("ord-refs-{name}-{}-{stamp}", std::process::id()));
         let home = root.join("home");
