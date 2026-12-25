@@ -187,6 +187,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/__init__.py": (*CI_SCOPE_MODULES, "test_required_checks", "test_stitch_snapshot"),
     "scripts/automation/ci_scope_test_support.py": CI_SCOPE_MODULES,
     "scripts/automation/pr_brief.py": ("test_preflight",),
+    "scripts/automation/pr_status.py": ("test_pr_status",),
     "scripts/automation/review_check.py": ("test_preflight",),
     "scripts/automation/repair_worker.py": ("test_repair_worker",),
     "scripts/automation/installed_tool.py": ("test_repair_worker",),
