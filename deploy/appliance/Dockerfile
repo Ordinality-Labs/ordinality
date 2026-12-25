@@ -1,0 +1,52 @@
+# syntax=docker/dockerfile:1.7
+# Single-tenant self-hosted Ordinality governance appliance image.
+# Builds the production service, consolidated daemon runner, and appliance CLI
+# with PostgreSQL support enabled.
+
+ARG RUST_IMAGE=rust:1.86-bookworm
+ARG RUNTIME_IMAGE=debian:bookworm-slim
+
+FROM ${RUST_IMAGE} AS builder
+
+WORKDIR /src
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    cmake \
+    clang \
+    pkg-config \
+    libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY . .
+
+ENV LC_ALL=C
+RUN cargo build --release --locked \
+    -p pqvcs-m8-production-service --features postgres --bin pqvcs-m8-production-service \
+    -p pqvcs-hosted-service --features postgres \
+    --bin pqvcs-hosted-service \
+    --bin pqvcs-appliance
+
+FROM ${RUNTIME_IMAGE} AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 1001 ordinality \
+    && useradd --system --uid 1001 --gid 1001 --home-dir /var/lib/ordinality --create-home ordinality
+
+COPY --from=builder /src/target/release/pqvcs-m8-production-service /usr/local/bin/pqvcs-m8-production-service
+COPY --from=builder /src/target/release/pqvcs-hosted-service /usr/local/bin/pqvcs-hosted-service
+COPY --from=builder /src/target/release/pqvcs-appliance /usr/local/bin/pqvcs-appliance
+
+RUN chmod 0755 \
+    /usr/local/bin/pqvcs-m8-production-service \
+    /usr/local/bin/pqvcs-hosted-service \
+    /usr/local/bin/pqvcs-appliance \
+    && mkdir -p /var/lib/ordinality \
+    && chown -R ordinality:ordinality /var/lib/ordinality
+
+USER ordinality:ordinality
+WORKDIR /var/lib/ordinality
+
+EXPOSE 8443 8444 8445 8446 8447
+ENTRYPOINT ["/usr/local/bin/pqvcs-m8-production-service"]
+CMD ["--config", "/var/lib/ordinality/service-config.json"]
