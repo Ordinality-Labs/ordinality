@@ -51,10 +51,14 @@ def render_formula(
     version = match.group(1)
 
     required = {
+        "__ORD_MACOS_X64_SHA256__": f"ord-{tag}-x86_64-apple-darwin.tar.gz",
+        "__SIGN_MACOS_X64_SHA256__": f"pqvcs-sign-{tag}-x86_64-apple-darwin.tar.gz",
         "__ORD_MACOS_ARM64_SHA256__": f"ord-{tag}-aarch64-apple-darwin.tar.gz",
         "__SIGN_MACOS_ARM64_SHA256__": f"pqvcs-sign-{tag}-aarch64-apple-darwin.tar.gz",
         "__ORD_LINUX_X64_SHA256__": f"ord-{tag}-x86_64-unknown-linux-gnu.tar.gz",
         "__SIGN_LINUX_X64_SHA256__": f"pqvcs-sign-{tag}-x86_64-unknown-linux-gnu.tar.gz",
+        "__ORD_LINUX_ARM64_SHA256__": f"ord-{tag}-aarch64-unknown-linux-gnu.tar.gz",
+        "__SIGN_LINUX_ARM64_SHA256__": f"pqvcs-sign-{tag}-aarch64-unknown-linux-gnu.tar.gz",
     }
 
     replacements = {
