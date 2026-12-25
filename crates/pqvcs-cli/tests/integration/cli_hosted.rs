@@ -10,7 +10,7 @@ use pqvcs_wire::policy::{Policy, Rule, Voter};
 use pqvcs_wire::rec_codec::put_b;
 use pqvcs_wire_proofs::change_proof::canonical_policy_digest;
 
-use crate::common::{text, OrdHarness};
+use pqvcs_cli_test_support::{text, OrdHarness};
 
 fn hex16(byte: u8) -> String {
     hex::encode([byte; 16])

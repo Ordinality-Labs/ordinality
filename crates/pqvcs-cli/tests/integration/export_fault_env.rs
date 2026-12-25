@@ -17,8 +17,9 @@ use pqvcs_cli::keys::ensure_key_store_outside_repo;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
 
-use crate::common::git::{git, git_ok, git_text, init_git, ok, ord_command, RepoTemplate};
-use crate::common::{self, shared_keys, OrdHarness};
+use pqvcs_cli_test_support as common;
+use pqvcs_cli_test_support::git::{git, git_ok, git_text, init_git, ok, ord_command, RepoTemplate};
+use pqvcs_cli_test_support::{shared_keys, OrdHarness};
 
 const FAULT_EXIT: i32 = 86;
 const MARKER: &str = ".ord/git/export-pending";

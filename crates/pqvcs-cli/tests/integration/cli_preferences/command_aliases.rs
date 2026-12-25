@@ -1,7 +1,7 @@
 //! Integration tests for command alias expansion with leading global flags
 //! and rejection of aliases that shadow built-in commands.
 
-use crate::common::{stderr, OrdHarness, TestDir};
+use pqvcs_cli_test_support::{stderr, OrdHarness, TestDir};
 
 #[test]
 fn command_aliases_expand_after_global_flags_and_reject_new_builtins() {

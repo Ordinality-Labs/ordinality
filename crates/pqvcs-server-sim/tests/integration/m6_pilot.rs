@@ -157,14 +157,14 @@ fn negative_replay_variant(
     name: &str,
     mutate: fn(&Path),
     object_root: bool,
-    signers: &Path,
 ) -> Value {
     let variant = TestDir::new(name);
     copy_tree(source, variant.path());
     mutate(variant.path());
     make_read_only(variant.path());
     let before = snapshot(variant.path());
-    let (output, isolation, command) = verify_in_isolated(variant.path(), object_root, signers);
+    let signers = variant.path().join("signers");
+    let (output, isolation, command) = verify_in_isolated(variant.path(), object_root, &signers);
     assert_ne!(
         output.status.code(),
         Some(0),
@@ -794,18 +794,18 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     }));
 
     let replay = TestDir::new("pilot-disconnected-replay");
-    let signers = TestDir::new("pilot-disconnected-signers");
-    super::m6_export::write_signer_files(&pilot.produced.signer_files, signers.path());
     materialize_export(&export_artifact, replay.path());
     let mismatches = inventory_mismatches(&export_artifact, replay.path());
     assert!(
         mismatches.is_empty(),
         "inventory mismatches: {mismatches:?}"
     );
+    let signers = replay.path().join("signers");
+    super::m6_export::write_signer_files(&pilot.produced.signer_files, &signers);
     make_read_only(replay.path());
     let before = snapshot(replay.path());
     let replay_path = replay.path();
-    let signers_path = signers.path();
+    let signers_path = signers.as_path();
     let (self_contained, with_objects, missing_proof, missing_object, altered_object) =
         std::thread::scope(|scope| {
             let self_contained_handle =
@@ -818,7 +818,6 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
                     "pilot-replay-missing-proof",
                     |directory| fs::remove_file(directory.join("change.ocp")).unwrap(),
                     false,
-                    signers_path,
                 )
             });
             let missing_object_handle = scope.spawn(|| {
@@ -827,7 +826,6 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
                     "pilot-replay-missing-object",
                     remove_first_object_root_file,
                     true,
-                    signers_path,
                 )
             });
             let altered_object_handle = scope.spawn(|| {
@@ -836,7 +834,6 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
                     "pilot-replay-altered-object",
                     alter_first_object_root_file,
                     true,
-                    signers_path,
                 )
             });
             (

@@ -4,7 +4,7 @@ use std::fs;
 
 use pqvcs_wire_proofs::change_proof::{self, RecordKind};
 
-use crate::common::{binary, TestDir};
+use pqvcs_cli_test_support::{binary, TestDir};
 
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
 
@@ -155,7 +155,7 @@ fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
     assert!(!scope_text.contains("\"path\":null"), "{scope_text}");
 
     // 5. Incomplete verification -> exit 3, specific code/field/next_action/cause.
-    let ord = crate::common::OrdHarness::shared("proof-verify-m5-incomplete");
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-verify-m5-incomplete");
     assert!(ord.run(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("incomplete.txt"), b"incomplete contract\n").unwrap();
     let create = ord.run(["proof", "create", "--json"]);
@@ -211,7 +211,7 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
     use pqvcs_kernel::record::{sign_warrant, AgentChangeWarrant, StoredRecord};
     use pqvcs_keystore::KeyStore;
 
-    let ord = crate::common::OrdHarness::new("proof-create-warrant-refusals");
+    let ord = pqvcs_cli_test_support::OrdHarness::new("proof-create-warrant-refusals");
     assert!(ord.run(["init", "--no-git"]).status.success());
 
     // Start an agent run that prints its env and leaves an active delegation.

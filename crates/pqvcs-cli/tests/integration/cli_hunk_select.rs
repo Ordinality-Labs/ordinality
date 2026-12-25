@@ -11,7 +11,7 @@ use pqvcs_cli::commands::squash::{squash_with_terminal_and_input_for_test, Squas
 use pqvcs_cli::commands::RunContext;
 use pqvcs_keystore::KeyStore;
 
-use crate::common::{
+use pqvcs_cli_test_support::{
     init_repo_with_snapshot as init_repo, ok_output as ok, stderr, stdout, write_work as write,
     OrdHarness,
 };

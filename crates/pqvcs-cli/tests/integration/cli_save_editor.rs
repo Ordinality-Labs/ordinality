@@ -10,8 +10,8 @@ use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_keystore::KeyStore;
 
 use super::cli_save::saved_description_and_child;
-use crate::common::{
-    init_repo_with_snapshot as init_repo, ok_output as ok, write_work as write, OrdHarness,
+use pqvcs_cli_test_support::{
+    init_repo_with_snapshot as init_repo, ok_output as ok, write_work as write, OrdHarness, TestDir,
 };
 
 #[test]
@@ -20,7 +20,7 @@ fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
     init_repo(&ord);
     write(&ord, "work.txt", b"hello\n");
 
-    let helper_dir = crate::common::TestDir::new("save-draft-helpers");
+    let helper_dir = TestDir::new("save-draft-helpers");
     let ok_editor = helper_dir.path().join("ok-editor.sh");
     fs::write(
         &ok_editor,
@@ -111,7 +111,7 @@ fn save_tty_verbose_template_includes_headers_and_strips_scissor_diff() {
     write(&ord, "note.txt", b"line 1\nline 2\n");
     write(&ord, "bin.dat", &[0x00, 0x01, 0x02, 0xff]);
 
-    let helper_dir = crate::common::TestDir::new("save-verbose-helpers");
+    let helper_dir = TestDir::new("save-verbose-helpers");
     let template_dump = helper_dir.path().join("template.txt");
     let prepend_editor = helper_dir.path().join("prepend-editor.sh");
     fs::write(

@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
 
-use crate::common::{binary, OrdHarness, TestDir};
 use crate::m8_evidence::{self, BuildOptions, SubstituteOptions};
 use aws_lc_rs::digest;
+use pqvcs_cli_test_support::{binary, OrdHarness, TestDir};
 use pqvcs_wire_proofs::change_proof::{self, PccValue, RecordKind};
 
 fn workspace_root() -> PathBuf {

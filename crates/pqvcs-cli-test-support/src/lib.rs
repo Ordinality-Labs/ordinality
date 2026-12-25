@@ -1,12 +1,20 @@
-//! Helpers shared by the CLI test files. Each test file includes this with
-//! `mod common;`.
+//! `pqvcs-cli-test-support`: dev-only shared helpers for `pqvcs-cli`
+//! integration tests.
 //!
 //! - [`TestDir`]: a temporary directory made by hand, as in
 //!   `crates/pqvcs-kernel/tests/test_dir.rs` (no `tempfile` crate is pinned).
 //! - [`OrdHarness`]: runs the `ord` binary with an isolated environment, so no test
 //!   reads or writes the real user's keys (design.md, "Testing Strategy").
 
+#![forbid(unsafe_code)]
+
+#[cfg(not(debug_assertions))]
+compile_error!(
+    "pqvcs-cli-test-support is dev-only and must never be compiled into a release build"
+);
+
 pub mod fixture;
+mod fixture_built;
 pub mod git;
 pub mod git_in_process;
 pub mod lib_fixture;
@@ -102,7 +110,7 @@ pub fn binary() -> PathBuf {
     std::env::var_os("NEXTEST_BIN_EXE_ord")
         .or_else(|| std::env::var_os("CARGO_BIN_EXE_ord"))
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_ord")))
+        .expect("NEXTEST_BIN_EXE_ord or CARGO_BIN_EXE_ord must be set by Cargo or nextest")
 }
 
 /// Runs `ord` in an isolated environment inside one [`TestDir`], on every
@@ -865,7 +873,7 @@ where
 /// `ORD_TEST_SEEDS` (comma-separated) replays chosen seeds instead, such as
 /// the one a failure reported. Each shard of a property passes a different
 /// fixed seed, so the shards are reproducible and cover distinct case streams.
-pub fn fixed_seeds(count: u32, rng_seed: u64) -> Vec<u64> {
+fn fixed_seeds(count: u32, rng_seed: u64) -> Vec<u64> {
     use proptest::arbitrary::any;
     use proptest::strategy::Strategy;
     use proptest::test_runner::{Config, RngSeed, TestRunner};
@@ -897,7 +905,7 @@ pub fn fixed_seeds(count: u32, rng_seed: u64) -> Vec<u64> {
 }
 
 /// The one case `strategy` generates from `seed`.
-pub fn case_from_seed<S: proptest::strategy::Strategy>(strategy: &S, seed: u64) -> S::Value {
+fn case_from_seed<S: proptest::strategy::Strategy>(strategy: &S, seed: u64) -> S::Value {
     use proptest::test_runner::{Config, RngSeed, TestRunner};
 
     let mut config = Config::with_cases(1);
@@ -945,7 +953,7 @@ where
 /// Installs thread-local environment isolation for non-Git in-process `ord`
 /// commands so host user config and global ignore files cannot leak into tests.
 #[allow(dead_code)]
-pub fn isolate_ord_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
+pub(crate) fn isolate_ord_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
     let mut env = pqvcs_cli::test_env::EnvGuard::new();
     env.set("HOME", ord.dir());
     env.set("USERPROFILE", ord.dir());
@@ -959,7 +967,7 @@ pub fn isolate_ord_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
 /// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` pointing
 /// at `ord.work()` and `ord.key_dir()` with device-only signing.
 #[allow(dead_code)]
-pub fn run_context(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
+pub(crate) fn run_context(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
     pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
         .unwrap()
         .with_key_store_dir(ord.key_dir())
@@ -969,7 +977,7 @@ pub fn run_context(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
 /// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` whose
 /// `child_dir()` is `Some(ord.work())`, matching `ord -C <work>` for `ord agent`.
 #[allow(dead_code)]
-pub fn run_context_with_child_dir(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
+pub(crate) fn run_context_with_child_dir(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
     pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[PathBuf::from(".")], None)
         .unwrap()
         .with_key_store_dir(ord.key_dir())
@@ -979,7 +987,7 @@ pub fn run_context_with_child_dir(ord: &OrdHarness) -> pqvcs_cli::commands::RunC
 /// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` with
 /// explicit agent credentials (`run` hex and `Secret_Key_Text`).
 #[allow(dead_code)]
-pub fn run_context_with_agent(
+pub(crate) fn run_context_with_agent(
     ord: &OrdHarness,
     run: &str,
     key: &str,

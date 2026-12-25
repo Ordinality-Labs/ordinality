@@ -10,8 +10,8 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::record::{op_type, PublicKeyFile, StoredRecord};
 
-use crate::common::fixture::{frames, write_frames, Hist, Item};
-use crate::common::TestDir;
+use pqvcs_cli_test_support::fixture::{frames, write_frames, Hist, Item};
+use pqvcs_cli_test_support::TestDir;
 
 fn failure(r: Result<Summary, CliError>) -> (u64, String) {
     match r {
