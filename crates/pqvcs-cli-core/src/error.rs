@@ -372,16 +372,28 @@ pub enum CliError {
     /// A proof creation refusal that carries its process exit status.
     #[error("proof creation failed")]
     ProofCreate {
+        /// Formatted refusal output (human text or `ordinality.cli.v1` JSON error envelope).
+        output: String,
         /// Proof-create exit status.
         exit_code: u8,
+        /// Whether to write `output` to standard error (true in JSON mode).
+        to_stderr: bool,
     },
-    /// A proof verifier verdict that carries its stable JSON projection.
+    /// A proof verifier verdict that carries its formatted projection.
     #[error("proof verification failed")]
     ProofVerify {
         /// Stable verifier output to print.
         output: String,
-        /// Verifier contract exit status.
+        /// Verifier contract exit status (1 refused, 3 incomplete).
         exit_code: u8,
+        /// Whether to write `output` to standard error (true in JSON mode).
+        to_stderr: bool,
+    },
+    /// Global `--json` was passed to a command that does not support JSON output.
+    #[error("command '{command}' does not support --json output")]
+    JsonUnsupported {
+        /// Canonical command name that rejected `--json`.
+        command: &'static str,
     },
     /// A rehearsal run that already printed its report and exits with a
     /// non-zero contract status (for example, 2 for incomplete or 1 for error).
@@ -483,9 +495,10 @@ impl CliError {
             Self::NotColocatable(_) => "not_colocatable",
             Self::NotColocated => "not_colocated",
             Self::HostedEnrollment(_) => "hosted_enrollment_failed",
-            Self::Io { .. } => "io_error",
+            Self::Io { .. } => "io",
             Self::ProofCreate { .. } => "proof_creation_failed",
             Self::ProofVerify { .. } => "proof_verification_failed",
+            Self::JsonUnsupported { .. } => "json_unsupported",
             Self::RehearseExit { .. } => "rehearse_exit",
         }
     }
@@ -693,7 +706,7 @@ mod tests {
         let shown = from_str.to_string();
         assert!(shown.starts_with("repo\\x1b[31m\\x0a: "), "{shown}");
         assert!(!shown.contains(['\x1b', '\n']));
-        assert_eq!(from_str.stable_kind(), "io_error");
+        assert_eq!(from_str.stable_kind(), "io");
 
         let from_path = CliError::io(
             Path::new("dir/file"),
@@ -702,7 +715,7 @@ mod tests {
         assert!(
             matches!(from_path, CliError::Io { ref path, .. } if path == Path::new("dir/file"))
         );
-        assert_eq!(from_path.stable_kind(), "io_error");
+        assert_eq!(from_path.stable_kind(), "io");
 
         let from_path_buf = CliError::io(
             PathBuf::from("owned/path"),
@@ -711,7 +724,7 @@ mod tests {
         assert!(
             matches!(from_path_buf, CliError::Io { ref path, .. } if path == Path::new("owned/path"))
         );
-        assert_eq!(from_path_buf.stable_kind(), "io_error");
+        assert_eq!(from_path_buf.stable_kind(), "io");
     }
 
     #[test]

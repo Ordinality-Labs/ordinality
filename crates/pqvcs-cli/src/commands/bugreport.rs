@@ -33,9 +33,6 @@ pub(crate) struct BugreportArgs {
     /// Write the diagnostic bundle to `<PATH>` instead of standard output.
     #[arg(short = 'o', long, value_name = "PATH")]
     pub output: Option<PathBuf>,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of Markdown.
-    #[arg(long)]
-    pub json: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -129,7 +126,7 @@ pub(crate) fn bugreport(args: &BugreportArgs, ctx: &RunContext) -> Result<(), Cl
     };
 
     let key_dir_env_set = std::env::var_os("PQVCS_KEY_DIR").is_some();
-    let output_text = if args.json {
+    let output_text = if ctx.is_json() {
         render_json(repo_diag.as_ref(), key_dir_env_set)
     } else {
         render_markdown(repo_diag.as_ref(), key_dir_env_set)
@@ -144,7 +141,7 @@ fn emit_open_error_report(
     error_reason: &str,
 ) -> Result<(), CliError> {
     let key_dir_env_set = std::env::var_os("PQVCS_KEY_DIR").is_some();
-    let text = if args.json {
+    let text = if ctx.is_json() {
         json::success(
             "bugreport",
             Json::Object(vec![

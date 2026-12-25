@@ -100,8 +100,8 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("config key '{key}' cannot be changed after repository initialization: {reason}"),
             "create a new repository with 'ord init' if you need a different setting",
         ),
-        CliError::Locked { .. } => CliDiagnostic::with_hint(
-            error.to_string(),
+        err @ CliError::Locked { .. } => CliDiagnostic::with_hint(
+            err.to_string(),
             "wait for the other 'ord' command to finish and retry; if no 'ord' process is running, check for a stale '.ord/lock'",
         ),
         CliError::Kernel(err) => format_kernel_diagnostic(err),
@@ -420,6 +420,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         ),
         CliError::ProofCreate { .. } => CliDiagnostic::summary_only("proof creation failed"),
         CliError::ProofVerify { .. } => CliDiagnostic::summary_only("proof verification failed"),
+        CliError::JsonUnsupported { command } => CliDiagnostic::with_hint(
+            format!("command '{command}' does not support --json output"),
+            "re-run without '--json' for human-readable or raw output",
+        ),
         CliError::RehearseExit { exit_code } => {
             CliDiagnostic::summary_only(format!("rehearsal exited with status {exit_code}"))
         }

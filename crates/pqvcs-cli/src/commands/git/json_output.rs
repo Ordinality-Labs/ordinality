@@ -23,6 +23,7 @@ pub(crate) const GIT_PUSH_JSON_SCHEMA: &str = "pqvcs/git-push/v1";
 pub(super) fn print_mapping_json(
     ctx: &super::RunContext,
     entries: &[(String, String)],
+    warnings: &[&str],
 ) -> Result<(), CliError> {
     json::print_success_stream(ctx, "git mapping", |w| {
         w.object(|obj| {
@@ -34,6 +35,13 @@ pub(super) fn print_mapping_json(
                     });
                 }
             });
+            if !warnings.is_empty() {
+                obj.field_array("warnings", |arr| {
+                    for warning in warnings {
+                        arr.str(warning);
+                    }
+                });
+            }
         });
     })
 }

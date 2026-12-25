@@ -1140,7 +1140,7 @@ fn subcommand_help_groups_global_flags_under_global_options_heading() {
     let before = &help[..heading_pos];
     let after = &help[heading_pos..];
     assert!(
-        before.contains("--json"),
+        before.contains("--no-snapshot"),
         "subcommand option missing before heading:\n{help}"
     );
     for flag in [
@@ -1149,6 +1149,8 @@ fn subcommand_help_groups_global_flags_under_global_options_heading() {
         "--color",
         "--no-pager",
         "--time",
+        "--json",
+        "--quiet",
     ] {
         assert!(
             after.contains(flag),

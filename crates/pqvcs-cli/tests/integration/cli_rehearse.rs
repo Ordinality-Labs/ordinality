@@ -396,7 +396,6 @@ fn standalone(name: &str) -> OrdHarness {
                         no_git: true,
                         strict: false,
                         sha512: false,
-                        json: false,
                         directory: None,
                     },
                 );

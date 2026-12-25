@@ -39,9 +39,6 @@ use crate::wc::tree::{TreeCache, TreeDiffEntry};
 /// Arguments of `ord status`.
 #[derive(Debug, Default, Args)]
 pub struct StatusArgs {
-    /// Write the JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
     /// Inspect the working copy read-only without taking a snapshot or acquiring a write lock.
     #[arg(long)]
     pub no_snapshot: bool,
@@ -50,7 +47,7 @@ pub struct StatusArgs {
 /// Snapshots the working copy and shows what changed.
 pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
     status_with_output(args, ctx, |report| {
-        status_render::print_status(report, args.json, ctx)
+        status_render::print_status(report, ctx.is_json(), ctx)
     })
 }
 
@@ -62,7 +59,7 @@ pub fn status_to_writer(
     out: &mut impl Write,
 ) -> Result<(), CliError> {
     status_with_output(args, ctx, |report| {
-        status_render::write_status(report, args.json, ctx, out)
+        status_render::write_status(report, ctx.is_json(), ctx, out)
     })
 }
 
@@ -73,8 +70,9 @@ fn status_with_output(
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
     if args.no_snapshot {
-        return status_read_only(args, ctx, emit);
+        return status_read_only(ctx, emit);
     }
+    let is_json = ctx.is_json();
     let repo = ctx.open_repo(LockMode::Write)?;
     let (mut idx, open_report) = OpIndex::open(&repo)?;
     let mut warnings = Vec::new();
@@ -83,7 +81,7 @@ fn status_with_output(
             "discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
             open_report.discarded_tail_bytes
         );
-        if args.json {
+        if is_json {
             warnings.push(warning);
         } else {
             ctx.presentation().warn(&warning);
@@ -111,7 +109,7 @@ fn status_with_output(
         }
     };
     let result = (|| {
-        emit_scan_warnings(&report, args.json, ctx, &mut warnings);
+        emit_scan_warnings(&report, is_json, ctx, &mut warnings);
         if bridge.wc_state().is_none() {
             bridge.set_wc_state(WcState::load(&repo)?);
         }
@@ -133,16 +131,16 @@ fn status_with_output(
 
 /// Inspects the working copy read-only without recording a snapshot, touching keys, or writing `.ord/`/`.git/`.
 fn status_read_only(
-    args: &StatusArgs,
     ctx: &RunContext,
     mut emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
+    let is_json = ctx.is_json();
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let scan = scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?;
     let mut warnings = Vec::new();
-    emit_scan_warnings(&scan.report, args.json, ctx, &mut warnings);
+    emit_scan_warnings(&scan.report, is_json, ctx, &mut warnings);
     let mut bridge = BridgeContext::default();
     bridge.set_wc_state(scan.state);
     let status_report = collect_status_with_store_and_view(

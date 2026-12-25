@@ -431,10 +431,20 @@ fn proof_scope_child(work: &Path) {
         .unwrap();
     let _ = fs::remove_file(demo.join("out-of-scope.txt"));
     let _ = fs::remove_file(demo.join("zz-scope.txt"));
-    assert!(!negative.status.success(), "out-of-scope succeeded");
-    let refusal = String::from_utf8(negative.stdout).unwrap();
+    assert!(
+        !negative.status.success(),
+        "out-of-scope proof create unexpectedly succeeded"
+    );
+    assert!(
+        negative.stdout.is_empty(),
+        "expected empty stdout for JSON refusal, got: {}",
+        String::from_utf8_lossy(&negative.stdout)
+    );
+    let refusal = String::from_utf8(negative.stderr).unwrap();
     for needle in [
-        "\"schema\":\"pqvcs/proof-refusal/v1\"",
+        "\"schema\":\"ordinality.cli.v1\"",
+        "\"ok\":false",
+        "\"kind\":\"proof_refused\"",
         "\"accepted\":false",
         "\"code\":\"ERR_ACW_SCOPE\"",
         "\"field\":\"warrant.paths\"",
@@ -600,12 +610,18 @@ fn proof_wrong_delegator_child(work: &Path) {
         "warrant signed by substitute delegator unexpectedly succeeded"
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stdout.contains("\"schema\":\"pqvcs/proof-refusal/v1\"")
-            && (stdout.contains("\"code\":\"ERR_ACW_KEY_MISMATCH\"")
-                || stdout.contains("delegatorKeyId")),
-        "expected key mismatch refusal JSON on stdout, got stdout={stdout} stderr={}",
-        String::from_utf8_lossy(&out.stderr)
+        stdout.is_empty(),
+        "expected empty stdout on JSON refusal, got stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("\"schema\":\"ordinality.cli.v1\"")
+            && stderr.contains("\"ok\":false")
+            && stderr.contains("\"kind\":\"proof_refused\"")
+            && (stderr.contains("\"code\":\"ERR_ACW_KEY_MISMATCH\"")
+                || stderr.contains("delegatorKeyId")),
+        "expected key mismatch refusal envelope on stderr, got stdout={stdout} stderr={stderr}"
     );
     assert!(!work.join(".ord/proofs").exists());
     assert_eq!(mutation_oracle(work), before);
@@ -661,12 +677,18 @@ fn proof_tampered_signature_child(work: &Path) {
         "warrant with tampered signature unexpectedly succeeded"
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stdout.contains("\"schema\":\"pqvcs/proof-refusal/v1\"")
-            && (stdout.contains("\"code\":\"ERR_ACW_SIGNATURE_INVALID\"")
-                || stdout.contains("warrant.signature")),
-        "expected signature invalid refusal JSON on stdout, got stdout={stdout} stderr={}",
-        String::from_utf8_lossy(&out.stderr)
+        stdout.is_empty(),
+        "expected empty stdout on JSON refusal, got stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("\"schema\":\"ordinality.cli.v1\"")
+            && stderr.contains("\"ok\":false")
+            && stderr.contains("\"kind\":\"proof_refused\"")
+            && (stderr.contains("\"code\":\"ERR_ACW_SIGNATURE_INVALID\"")
+                || stderr.contains("warrant.signature")),
+        "expected signature invalid refusal envelope on stderr, got stdout={stdout} stderr={stderr}"
     );
     assert!(!work.join(".ord/proofs").exists());
     assert_eq!(mutation_oracle(work), before);

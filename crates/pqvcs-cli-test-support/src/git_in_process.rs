@@ -77,7 +77,6 @@ pub fn init_default_in_process(ord: &OrdHarness) {
             no_git: false,
             strict: false,
             sha512: false,
-            json: false,
             directory: None,
         },
     );
@@ -103,7 +102,6 @@ pub fn save_message_in_process(ord: &OrdHarness, message: &str, allow_empty: boo
             no_verify: false,
             verbose: false,
             patch: false,
-            json: false,
             paths: Vec::new(),
         },
     );

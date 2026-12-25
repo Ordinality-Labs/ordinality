@@ -77,9 +77,6 @@ pub(crate) struct ShelvePushArgs {
     /// Preview what would be shelved without writing a shelf or modifying the working copy.
     #[arg(short = 'n', long)]
     pub(crate) dry_run: bool,
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub(crate) json: bool,
     /// Optional paths to shelve (default: all modified paths).
     #[arg(value_name = "PATH")]
     pub(crate) paths: Vec<PathBuf>,
@@ -87,11 +84,7 @@ pub(crate) struct ShelvePushArgs {
 
 /// Arguments of `ord shelve list`.
 #[derive(Debug, Args)]
-pub(crate) struct ShelveListArgs {
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub(crate) json: bool,
-}
+pub(crate) struct ShelveListArgs {}
 
 /// Arguments of `ord shelve show`.
 #[derive(Debug, Args)]
@@ -109,9 +102,6 @@ pub(crate) struct ShelveShowArgs {
         default_value_t = DEFAULT_CONTEXT_LINES
     )]
     pub(crate) context: usize,
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub(crate) json: bool,
 }
 
 /// Arguments of `ord shelve apply`.
@@ -125,9 +115,6 @@ pub(crate) struct ShelveApplyArgs {
     /// Preview the 3-way merge without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub(crate) dry_run: bool,
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub(crate) json: bool,
 }
 
 /// Arguments of `ord shelve pop`.
@@ -141,9 +128,6 @@ pub(crate) struct ShelvePopArgs {
     /// Preview the 3-way merge without modifying the repository, working copy, or shelf.
     #[arg(short = 'n', long)]
     pub(crate) dry_run: bool,
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub(crate) json: bool,
 }
 
 /// Arguments of `ord shelve drop`.
@@ -157,9 +141,6 @@ pub(crate) struct ShelveDropArgs {
     /// Preview dropping the shelf without deleting the manifest.
     #[arg(short = 'n', long)]
     pub(crate) dry_run: bool,
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub(crate) json: bool,
 }
 
 /// Dispatches an `ord shelve` subcommand.
@@ -168,12 +149,22 @@ pub(crate) fn shelve(command: &ShelveCommand, ctx: &RunContext) -> Result<(), Cl
         ShelveCommand::Push(args) => push(args, ctx),
         ShelveCommand::List(args) => list(args, ctx),
         ShelveCommand::Show(args) => show(args, ctx),
-        ShelveCommand::Apply(args) => {
-            apply_or_pop(&args.name, args.force, args.dry_run, args.json, false, ctx)
-        }
-        ShelveCommand::Pop(args) => {
-            apply_or_pop(&args.name, args.force, args.dry_run, args.json, true, ctx)
-        }
+        ShelveCommand::Apply(args) => apply_or_pop(
+            &args.name,
+            args.force,
+            args.dry_run,
+            ctx.is_json(),
+            false,
+            ctx,
+        ),
+        ShelveCommand::Pop(args) => apply_or_pop(
+            &args.name,
+            args.force,
+            args.dry_run,
+            ctx.is_json(),
+            true,
+            ctx,
+        ),
         ShelveCommand::Drop(args) => drop_shelf(args, ctx),
     }
 }
@@ -338,7 +329,7 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     bridge.set_wc_state(wc_state);
 
-    let print_res = if args.json {
+    let print_res = if ctx.is_json() {
         json::print_success_stream(ctx, "shelve push", |w| {
             w.object(|obj| {
                 obj.field_bool("dry_run", false);
@@ -376,7 +367,7 @@ fn push_dry_run(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError>
         let paths = paths_for_repo(state.repo, ctx.work_dir(), &args.paths)?;
         let view = state.effective_view()?;
         let plan = plan_push(state.repo, state.overlay, &view, &paths)?;
-        if args.json {
+        if ctx.is_json() {
             let created_at = SystemClock.now();
             return json::print_success_stream(ctx, "shelve push", |w| {
                 w.object(|obj| {
@@ -416,11 +407,11 @@ fn push_dry_run(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError>
     })
 }
 
-fn list(args: &ShelveListArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn list(_args: &ShelveListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let shelves = load_all_shelves(&repo)?;
 
-    if args.json {
+    if ctx.is_json() {
         return json::print_success_stream(ctx, "shelve list", |w| {
             w.object(|obj| {
                 obj.field_array("shelves", |arr| {
@@ -471,7 +462,7 @@ fn show(args: &ShelveShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         options,
     )?;
 
-    if args.json {
+    if ctx.is_json() {
         return json::print_success_stream(ctx, "shelve show", |w| {
             w.object(|obj| {
                 obj.field_object("shelf", |shelf_obj| shelf.write_json(shelf_obj));
@@ -754,7 +745,7 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
         let repo = ctx.open_repo(LockMode::Read)?;
         refuse_git_in_progress(&repo, args.force)?;
         let shelf = load_shelf(&repo, &args.name)?;
-        if args.json {
+        if ctx.is_json() {
             return json::print_success_stream(ctx, "shelve drop", |w| {
                 w.object(|obj| {
                     obj.field_bool("dry_run", true);
@@ -775,7 +766,7 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
     let _ = load_shelf(&repo, &args.name)?;
     delete_shelf(&repo, &args.name)?;
 
-    if args.json {
+    if ctx.is_json() {
         return json::print_success_stream(ctx, "shelve drop", |w| {
             w.object(|obj| {
                 obj.field_bool("dry_run", false);

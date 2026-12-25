@@ -245,7 +245,8 @@ pub(crate) fn activate(
 
 pub(crate) fn evidence_projection(output: &[u8]) -> Value {
     let value: Value = serde_json::from_slice(output).expect("ord JSON output");
-    let evidence = value
+    let payload = value.get("data").unwrap_or(&value);
+    let evidence = payload
         .get("evidence")
         .and_then(Value::as_object)
         .expect("evidence object");
@@ -262,8 +263,8 @@ pub(crate) fn evidence_projection(output: &[u8]) -> Value {
     }
     json!({
         "schema": value.get("schema"),
-        "accepted": value.get("accepted"),
-        "code": value.get("code"),
+        "accepted": payload.get("accepted"),
+        "code": payload.get("code"),
         "evidence": categories,
     })
 }

@@ -102,7 +102,6 @@ fn policy_import_refuses_undecodable_policy_bytes_before_staging_or_activation()
         &PolicyImportArgs {
             release: release_path,
             dry_run: false,
-            json: false,
         },
         &RunContext::current().unwrap(),
     );

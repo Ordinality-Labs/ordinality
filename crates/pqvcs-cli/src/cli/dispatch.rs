@@ -411,7 +411,10 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
         if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
             return None;
         }
-        if matches!(text, "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose") {
+        if matches!(
+            text,
+            "--no-pager" | "--json" | "-q" | "--quiet" | "-v" | "--verbose"
+        ) {
             idx = idx.saturating_add(1);
             continue;
         }
