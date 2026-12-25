@@ -37,9 +37,15 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
 
     // Repack all objects so `first` is no longer loose and not referenced by any branch.
     git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
-    let without_mapping =
-        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None, None)
-            .unwrap();
+    let without_mapping = read_files_state_with_mapping(
+        &scratch.git_dir(),
+        &scratch.git_dir(),
+        ObjectFormat::Sha1,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
     assert!(
         matches!(without_mapping, FastRead::Fallback),
         "packed tag to unmapped packed commit must fall back, got {without_mapping:?}"
@@ -62,6 +68,7 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
     mapping.add_commit(&record_id, &commit_rec);
 
     let with_mapping = read_files_state_with_mapping(
+        &scratch.git_dir(),
         &scratch.git_dir(),
         ObjectFormat::Sha1,
         false,
@@ -146,6 +153,7 @@ fn loose_tag_depth_and_budget_exhaustion_fall_back() {
             remaining_entries: 3,
         };
         let res = read_files_state_with_limits(
+            &scratch.git_dir(),
             &scratch.git_dir(),
             ObjectFormat::Sha1,
             false,
