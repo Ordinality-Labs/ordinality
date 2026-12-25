@@ -11,7 +11,12 @@ use crate::m6_export::{
     LINUX_READ_ONLY_BOOTSTRAP,
 };
 use pqvcs_server_hosted::hosted_archive::{ArchiveObjectInput, ArchiveObjectKind};
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_proofs::change_proof::{
+    decode as decode_change_proof, object_closure_roots, sha384, RecordKind, W_NOT_BEFORE,
+};
+use pqvcs_server_proofs::offline_bundle::{
+    read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
+};
 use pqvcs_wire::hosted_enrollment::EvidenceClass;
 
 static CACHE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -19,7 +24,7 @@ static CACHE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub(crate) type SignerKeyPairs = Vec<(Vec<u8>, Vec<u8>)>;
 pub(crate) type LinuxUnshareCandidate = Option<(Vec<String>, &'static str)>;
 
-const PRODUCED_PROOF_CACHE_VERSION: u32 = 1;
+const PRODUCED_PROOF_CACHE_VERSION: u32 = 2;
 const LINUX_UNSHARE_CACHE_VERSION: u32 = 1;
 
 fn unhex_bytes(text: &str) -> Option<Vec<u8>> {
@@ -38,6 +43,163 @@ fn unhex_bytes(text: &str) -> Option<Vec<u8>> {
 
 fn unhex_digest(text: &str) -> Option<[u8; 48]> {
     unhex_bytes(text)?.try_into().ok()
+}
+
+pub(crate) fn warrant_eval_time(proof_bytes: &[u8]) -> Option<String> {
+    let envelope = decode_change_proof(proof_bytes).ok()?;
+    let warrant = envelope.record(RecordKind::Warrant)?;
+    (warrant.bool(1) == Some(true)).then(|| warrant.uint(W_NOT_BEFORE))??;
+    warrant.uint(W_NOT_BEFORE).map(|ms| ms.to_string())
+}
+
+fn evidence_object(
+    name: &str,
+    kind: ArchiveObjectKind,
+    class: EvidenceClass,
+    bytes: &[u8],
+    in_declared_closure: bool,
+) -> ArchiveObjectInput {
+    ArchiveObjectInput {
+        name: name.to_owned(),
+        kind,
+        class,
+        object_id: sha384(bytes),
+        bytes: bytes.to_vec(),
+        in_declared_closure,
+    }
+}
+
+pub(crate) fn archive_objects_for_proof(
+    work: &Path,
+    proof_bytes: &[u8],
+) -> Vec<ArchiveObjectInput> {
+    let mut source = SliceBundleBytes::new(proof_bytes);
+    let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).unwrap();
+    let roots = object_closure_roots(&bundle.envelope);
+    assert!(
+        !roots.is_empty(),
+        "generated proof must declare external object closure roots"
+    );
+
+    let mut objects = Vec::new();
+    for object_id in &roots {
+        let hex = hex_bytes(object_id);
+        let store_path = work
+            .join(".ord/objects/sha384")
+            .join(&hex[..2])
+            .join(&hex[2..]);
+        let bytes = fs::read(&store_path).unwrap_or_else(|error| {
+            panic!("read closure object {}: {error}", store_path.display())
+        });
+        assert_eq!(sha384(&bytes), *object_id, "store object digest mismatch");
+        objects.push(evidence_object(
+            &format!("objects/{hex}"),
+            ArchiveObjectKind::Dependency,
+            EvidenceClass::DependencyObjects,
+            &bytes,
+            true,
+        ));
+    }
+
+    if let Some(policy) = bundle
+        .envelope
+        .record(RecordKind::Policy)
+        .and_then(|record| record.bytes(4))
+        .filter(|bytes| !bytes.is_empty())
+    {
+        objects.push(evidence_object(
+            "evidence/canonical-policy.bin",
+            ArchiveObjectKind::Policy,
+            EvidenceClass::PolicyReleases,
+            policy,
+            false,
+        ));
+    }
+    if let Some(receipt) = bundle
+        .envelope
+        .record(RecordKind::Publication)
+        .and_then(|record| record.bytes(8))
+        .filter(|bytes| !bytes.is_empty())
+    {
+        objects.push(evidence_object(
+            "evidence/publication-receipt.bin",
+            ArchiveObjectKind::WitnessEvidence,
+            EvidenceClass::WitnessEvidence,
+            receipt,
+            false,
+        ));
+    }
+    objects.sort_by(|left, right| left.name.cmp(&right.name));
+    objects
+}
+
+pub(crate) fn copy_tree(source: &Path, target: &Path) {
+    fs::create_dir_all(target).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let destination = target.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &destination);
+        } else {
+            fs::copy(entry.path(), &destination).unwrap();
+            let mut permissions = fs::metadata(&destination).unwrap().permissions();
+            #[cfg(not(unix))]
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                permissions.set_mode(0o644);
+            }
+            fs::set_permissions(destination, permissions).unwrap();
+        }
+    }
+}
+
+pub(crate) fn remove_first_object_root_file(directory: &Path) {
+    let object = fs::read_dir(directory.join("objects"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_file(object).unwrap();
+}
+
+pub(crate) fn alter_first_object_root_file(directory: &Path) {
+    let object = fs::read_dir(directory.join("objects"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut bytes = fs::read(&object).unwrap();
+    bytes[0] ^= 1;
+    fs::write(object, bytes).unwrap();
+}
+
+pub(crate) fn collect_signer_files(repo: &Path) -> Vec<(String, Vec<u8>)> {
+    let signers_dir = repo.join(".ord/signers");
+    let mut files = Vec::new();
+    for entry in fs::read_dir(&signers_dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_file() {
+            files.push((
+                entry.file_name().to_string_lossy().into_owned(),
+                fs::read(&path).unwrap(),
+            ));
+        }
+    }
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    files
+}
+
+pub(crate) fn write_signer_files(files: &[(String, Vec<u8>)], directory: &Path) {
+    fs::create_dir_all(directory).unwrap();
+    for (name, bytes) in files {
+        fs::write(directory.join(name), bytes).unwrap();
+    }
 }
 
 pub(crate) fn target_dir() -> PathBuf {
@@ -117,12 +279,23 @@ fn serialize_produced_proof_cache(
             })
         })
         .collect::<Vec<_>>();
+    let signer_files = produced
+        .signer_files
+        .iter()
+        .map(|(name, bytes)| {
+            serde_json::json!({
+                "name": name,
+                "bytes": hex_bytes(bytes),
+            })
+        })
+        .collect::<Vec<_>>();
     serde_json::to_vec(&serde_json::json!({
         "version": PRODUCED_PROOF_CACHE_VERSION,
         "ord_sha384": ord_sha384_hex,
         "proof_bytes": hex_bytes(&produced.proof_bytes),
         "objects": objects,
         "signer_keys": keys,
+        "signer_files": signer_files,
         "original_verify_stdout": hex_bytes(&produced.original_verify_stdout),
         "create_stdout": hex_bytes(&produced.create_stdout),
         "stderr_bytes": hex_bytes(&produced.stderr_bytes),
@@ -173,6 +346,13 @@ fn deserialize_produced_proof_cache(
         signer_keys.push((alg, public_key));
     }
     let trust_anchors = trust_anchors_from_signer_keys(&signer_keys, true)?;
+    let raw_signer_files = value.get("signer_files")?.as_array()?;
+    let mut signer_files = Vec::with_capacity(raw_signer_files.len());
+    for entry in raw_signer_files {
+        let name = entry.get("name")?.as_str()?.to_owned();
+        let bytes = unhex_bytes(entry.get("bytes")?.as_str()?)?;
+        signer_files.push((name, bytes));
+    }
     let original_verify_stdout = unhex_bytes(value.get("original_verify_stdout")?.as_str()?)?;
     let create_stdout = unhex_bytes(value.get("create_stdout")?.as_str()?)?;
     let stderr_bytes = unhex_bytes(value.get("stderr_bytes")?.as_str()?)?;
@@ -181,6 +361,7 @@ fn deserialize_produced_proof_cache(
         proof_bytes,
         objects,
         trust_anchors,
+        signer_files,
         original_verify_stdout,
         create_stdout,
         stderr_bytes,

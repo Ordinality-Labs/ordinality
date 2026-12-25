@@ -13,7 +13,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::cli_resolve::create_two_text_conflicts;
-use crate::common::{init_repo, text, with_write_repo, OrdHarness};
+use pqvcs_cli_test_support::{init_repo, text, with_write_repo, OrdHarness};
 
 fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

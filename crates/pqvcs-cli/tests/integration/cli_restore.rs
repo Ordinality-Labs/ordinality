@@ -12,8 +12,8 @@ use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::record::op_type;
 use pqvcs_keystore::KeyStore;
 
-use crate::common::fixture::{Hist, Item};
-use crate::common::{
+use pqvcs_cli_test_support::fixture::{Hist, Item};
+use pqvcs_cli_test_support::{
     init_repo_with_snapshot as init_repo, inspect, load as get, ok_output as ok, read_work as read,
     set_case_insensitive, stdout, write_work as write, OrdHarness,
 };

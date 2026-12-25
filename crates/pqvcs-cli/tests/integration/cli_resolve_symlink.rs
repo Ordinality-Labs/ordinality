@@ -11,7 +11,7 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::{init_repo, inspect, text, with_write_repo, write_work, OrdHarness};
+use pqvcs_cli_test_support::{init_repo, inspect, text, with_write_repo, write_work, OrdHarness};
 
 fn current_tree(repo: &Repo, idx: &OpIndex) -> Tree {
     let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();

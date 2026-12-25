@@ -7,8 +7,8 @@ use std::path::Path;
 use pqvcs_kernel::history::{Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind};
 use pqvcs_kernel::record::op_type;
 
-use crate::common::fixture::{Built, By};
-use crate::common::{stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::fixture::{Built, By};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 /// Snapshots all file paths and contents under `dir` so read-only tests can
 /// assert zero mutations.

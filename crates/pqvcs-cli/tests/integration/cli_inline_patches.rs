@@ -9,7 +9,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::OrdHarness;
+use pqvcs_cli_test_support::OrdHarness;
 
 fn stdout(out: &std::process::Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()

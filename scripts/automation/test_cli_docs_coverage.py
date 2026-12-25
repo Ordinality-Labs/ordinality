@@ -55,7 +55,9 @@ class CliDocsCoverageTests(unittest.TestCase):
         self.assertEqual(errors, [], f"unexpected coverage errors: {errors}")
         self.assertEqual(len(cli_commands), 48)
         self.assertIn("bisect", cli_commands)
+        self.assertIn("clone", cli_commands)
         self.assertIn("pr", cli_commands)
+        self.assertIn("pull", cli_commands)
         self.assertIn("tag", cli_commands)
         self.assertIn("workspace", cli_commands)
         for cmd in cli_commands:

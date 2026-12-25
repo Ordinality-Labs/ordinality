@@ -1,8 +1,8 @@
 //! CLI integration tests for `ord undo --run` styled previews, `--stat`/`--patch`
 //! inspection, interactive `s`/`d` confirmation loops, and post-undo conflict hints.
 
-use crate::common::{init_repo, OrdHarness};
 use crate::undo_run::{run_hex_prefix, standard_run, undo_yes};
+use pqvcs_cli_test_support::{init_repo, OrdHarness};
 
 #[test]
 fn undo_run_dry_run_stat_patch_and_color_preview() {
@@ -129,7 +129,7 @@ fn terminal_question_inspects_stat_and_diff_before_declining() {
     let command_text = format!(
         "cd {} && {} undo --run {}",
         shell_quote(&ord.work().to_string_lossy()),
-        shell_quote(&crate::common::binary().to_string_lossy()),
+        shell_quote(&pqvcs_cli_test_support::binary().to_string_lossy()),
         shell_quote(&run_hex_prefix(&info)),
     );
     let spawned = Command::new("script")

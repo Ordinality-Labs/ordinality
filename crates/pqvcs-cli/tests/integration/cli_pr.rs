@@ -8,8 +8,8 @@ mod unix_pr_tests {
     use std::path::{Path, PathBuf};
 
     use crate::cli_git_colocate::{git_ok, ord_command};
-    use crate::common::git::{git_text, init_git, ok_ord_in_process};
-    use crate::common::{shared_keys, stdout, OrdHarness, TestDir};
+    use pqvcs_cli_test_support::git::{git_text, init_git, ok_ord_in_process};
+    use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness, TestDir};
 
     fn make_colocated_with_remote(name: &str, remote_url: &str) -> OrdHarness {
         let ord = OrdHarness::sharing_keys(name, shared_keys());
