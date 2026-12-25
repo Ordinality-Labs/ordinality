@@ -23,7 +23,6 @@ use super::log::{prefix, print};
 use super::{open_index_read_only, BridgeContext, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::git::attributes::Attributes;
 use crate::git::binary::Git;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::refs::{self, GitState};
@@ -474,61 +473,10 @@ fn collect_status_with_store_and_view(
     })
 }
 
-/// Lazily loads Git attributes from already-flattened working-copy entries
-/// without walking directory [`Tree`](pqvcs_kernel::history::Tree) objects.
-struct LazyStatusAttributes<'a> {
-    repo: &'a Repo,
-    entries: &'a BTreeMap<Vec<u8>, Entry>,
-    config: &'a GitConfig,
-    loaded: Option<Option<Attributes>>,
-}
-
-impl<'a> LazyStatusAttributes<'a> {
-    fn new(repo: &'a Repo, entries: &'a BTreeMap<Vec<u8>, Entry>, config: &'a GitConfig) -> Self {
-        Self {
-            repo,
-            entries,
-            config,
-            loaded: None,
-        }
-    }
-
-    fn get(
-        &mut self,
-        store: &dyn ObjectStore,
-    ) -> Result<Option<(&Attributes, &GitConfig)>, CliError> {
-        if self.loaded.is_none() {
-            self.loaded = Some(status_attributes(
-                self.repo,
-                store,
-                self.entries,
-                self.config,
-            )?);
-        }
-        Ok(self
-            .loaded
-            .as_ref()
-            .and_then(|opt| opt.as_ref())
-            .map(|attrs| (attrs, self.config)))
-    }
-}
-
-/// Git attributes for the line-ending annotation, or `None` when an attribute
-/// file cannot be read (for example `core.attributesFile` naming a
-/// directory, which Git itself ignores). Status then keeps the plain
-/// line-endings label instead of failing.
-fn status_attributes(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    entries: &BTreeMap<Vec<u8>, Entry>,
-    config: &GitConfig,
-) -> Result<Option<Attributes>, CliError> {
-    match Attributes::from_entries_in(repo, store, entries, config) {
-        Ok(attrs) => Ok(Some(attrs)),
-        Err(CliError::Io { .. }) => Ok(None),
-        Err(other) => Err(other),
-    }
-}
+mod attributes;
+#[cfg(test)]
+use self::attributes::status_attributes;
+use self::attributes::LazyStatusAttributes;
 
 /// Upstream tracking status for the attached Git branch.
 struct UpstreamStatus {

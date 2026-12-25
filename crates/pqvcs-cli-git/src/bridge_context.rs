@@ -157,6 +157,21 @@ impl BridgeContext {
         self.sync_point = Some((syncs.len(), syncs.last().cloned(), sync_point));
     }
 
+    /// Stores `mapping` when present, otherwise stores the header-only
+    /// `sync_point` when present.
+    pub(crate) fn set_mapping_or_sync_point(
+        &mut self,
+        idx: &OpIndex,
+        mapping: Option<Mapping>,
+        sync_point: Option<GitSyncRecord>,
+    ) {
+        if let Some(mapping) = mapping {
+            self.set_mapping(idx, mapping);
+        } else if let Some(sync) = sync_point {
+            self.set_sync_point(idx, sync);
+        }
+    }
+
     /// Returns the cached [`GitSyncRecord`] if `idx.git_syncs()` has not
     /// changed since it was cached, consulting any fresh [`Mapping`] first.
     pub fn sync_point(&self, idx: &OpIndex) -> Option<&GitSyncRecord> {
