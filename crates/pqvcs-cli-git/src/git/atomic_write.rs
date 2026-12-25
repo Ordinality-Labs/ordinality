@@ -31,6 +31,7 @@ impl WriteDurability {
     };
 
     /// Sync the temporary file before renaming, without flushing the parent directory.
+    #[cfg(test)]
     pub(crate) const SYNC_FILE: Self = Self {
         sync_file: true,
         flush_parent_dir: false,
@@ -112,6 +113,28 @@ impl Drop for TestRenameHookGuard {
     }
 }
 
+/// Thread-local file-sync recorder for test verification, paired with
+/// [`pqvcs_cli_core::repo::dir_flush_log`].
+#[cfg(test)]
+pub(crate) mod file_sync_log {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    thread_local! {
+        static SYNCED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Records that `path` had a file `sync_all` barrier invoked.
+    pub(crate) fn record(path: &Path) {
+        SYNCED.with(|paths| paths.borrow_mut().push(path.to_path_buf()));
+    }
+
+    /// Returns and clears all target paths recorded on the current thread.
+    pub(crate) fn take() -> Vec<PathBuf> {
+        SYNCED.with(|paths| std::mem::take(&mut *paths.borrow_mut()))
+    }
+}
+
 fn atomic_write_with_retry_with_rename<R>(
     path: &Path,
     bytes: &[u8],
@@ -152,6 +175,8 @@ where
 
     let write_res = file.write_all(bytes).and_then(|()| {
         if durability.sync_file {
+            #[cfg(test)]
+            file_sync_log::record(path);
             file.sync_all()
         } else {
             Ok(())
@@ -222,18 +247,22 @@ mod tests {
     }
 
     #[test]
-    fn durability_controls_parent_dir_flush() {
+    fn durability_controls_file_sync_and_parent_dir_flush() {
         let dir = TestDir::new();
         let target = dir.0.join("cache");
 
+        file_sync_log::take();
         pqvcs_cli_core::repo::dir_flush_log::take();
         atomic_write_with_retry(&target, b"v1", WriteDurability::NONE).unwrap();
+        assert!(file_sync_log::take().is_empty());
         assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
 
         atomic_write_with_retry(&target, b"v2", WriteDurability::SYNC_FILE).unwrap();
+        assert_eq!(file_sync_log::take(), vec![target.clone()]);
         assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
 
         atomic_write_with_retry(&target, b"v3", WriteDurability::FULL).unwrap();
+        assert_eq!(file_sync_log::take(), vec![target.clone()]);
         let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
         assert_eq!(flushed, vec![dir.0.clone()]);
         assert_eq!(fs::read(&target).unwrap(), b"v3");
