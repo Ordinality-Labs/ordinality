@@ -153,8 +153,8 @@ pub fn warn_dry_run_preflight(
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     if checkout::marker_path(repo).exists() {
-        ctx.write_stderr_line(&format!(
-            "ord: warning: an interrupted checkout is pending; real '{command}' will recover it before snapshotting"
+        ctx.write_warning(&format!(
+            "an interrupted checkout is pending; real '{command}' will recover it before snapshotting"
         ));
     }
     if crate::git::colocate::is_colocated(repo) {
@@ -164,13 +164,13 @@ pub fn warn_dry_run_preflight(
             .join(crate::git::sync::MARKER)
             .exists()
         {
-            ctx.write_stderr_line(&format!(
-                "ord: warning: an interrupted Git export is pending; real '{command}' will recover it before snapshotting"
+            ctx.write_warning(&format!(
+                "an interrupted Git export is pending; real '{command}' will recover it before snapshotting"
             ));
         }
         if crate::git::import::has_pending_import(repo, idx)? {
-            ctx.write_stderr_line(&format!(
-                "ord: warning: colocated Git refs have changed since the last sync; real '{command}' will import them before snapshotting"
+            ctx.write_warning(&format!(
+                "colocated Git refs have changed since the last sync; real '{command}' will import them before snapshotting"
             ));
         }
     }
@@ -230,7 +230,7 @@ pub fn apply_undo_operation(
         UndoTargetKind::Redo => prepare(&repo, &mut idx, &signer, &key_store, &[])?,
     };
     for warning in &report.warnings {
-        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
+        ctx.write_warning(&warning.to_string());
     }
 
     // `prepare` may have appended a Snapshot; a failure before the undo/redo

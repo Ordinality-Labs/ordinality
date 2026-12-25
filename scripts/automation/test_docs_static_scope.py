@@ -229,12 +229,10 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
 )
 class DocsStaticPrePushHookTest(unittest.TestCase):
     def test_pre_push_runs_docs_guardrails_and_blocks_on_violation_without_rust(self) -> None:
-        import sys
-
-        automation_dir = str(Path(__file__).resolve().parent)
-        if automation_dir not in sys.path:
-            sys.path.insert(0, automation_dir)
-        import test_githooks
+        try:
+            from scripts.automation import test_githooks
+        except ModuleNotFoundError:
+            import test_githooks
 
         test_githooks.GitHooksTest.setUpClass()
         self.addCleanup(test_githooks.GitHooksTest.tearDownClass)

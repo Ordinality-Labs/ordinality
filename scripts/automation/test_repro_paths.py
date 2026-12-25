@@ -335,9 +335,10 @@ on:
 
     def test_run_tests_maps_repro_workflow_and_manifests_to_this_module(self) -> None:
         automation_dir = ROOT / "scripts" / "automation"
-        if str(automation_dir) not in sys.path:
-            sys.path.insert(0, str(automation_dir))
-        import run_tests  # noqa: E402
+        try:
+            from scripts.automation import run_tests
+        except ModuleNotFoundError:
+            import run_tests
 
         discovered = run_tests.discover_test_modules(automation_dir)
         for path in (

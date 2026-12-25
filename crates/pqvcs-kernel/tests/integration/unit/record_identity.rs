@@ -1,7 +1,9 @@
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::{DomainTag, Encoder};
 use pqvcs_kernel::error::DecodeError;
-use pqvcs_kernel::record::identity::*;
+use pqvcs_kernel::record::identity::{
+    ApprovalRecord, ApproverRole, IdentityChange, IdentityRecord,
+};
 use pqvcs_kernel::record::SignedHeader;
 
 use pqvcs_kernel::crypto::{Profile, SigAlgorithm};

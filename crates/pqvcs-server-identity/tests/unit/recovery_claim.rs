@@ -6,7 +6,9 @@ use pqvcs_server_identity::identity_v2::{RecoverySuffix, Replacement};
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::wire::{WireError, WireErrorKind};
 use pqvcs_server_identity::identity_v2::{decode, Clear, IdentityPin, RecoveryRow, TAG};
-use pqvcs_server_identity::recovery_claim::*;
+use pqvcs_server_identity::recovery_claim::{
+    encode_suffix, plan_redeem, ClaimEdge, ClaimError, InstalledState, LineageInfo, RedeemPlan,
+};
 use pqvcs_wire_test_support::wire as e;
 use std::collections::{BTreeMap, BTreeSet};
 

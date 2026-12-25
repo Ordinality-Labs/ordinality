@@ -34,30 +34,51 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
-if str(PROTOTYPE_DIR) not in sys.path:
-    sys.path.insert(0, str(PROTOTYPE_DIR))
 
-from prototype_audit_a11y import (  # noqa: E402
-    StructuralA11yParser,
-    _IconAndWordmarkA11yParser,
-    audit_core_suite_structure,
-    audit_html_icon_and_wordmark_a11y,
-    audit_prototype_html_a11y,
-)
-from prototype_content_audit import (  # noqa: E402
-    CLI_COMMANDS_DIR,
-    CLI_COMMAND_DIRS,
-    CLI_RS,
-    FIREWALL_RS,
-    HOME_STAGING_PATTERNS,
-    audit_cli_commands,
-    audit_forbidden_crypto,
-    collect_prototype_files,
-    extract_ord_commands_from_text,
-    load_forbidden_crypto_tokens,
-    load_ord_cli_schema,
-    validate_ord_command,
-)
+try:
+    from docs.prototypes.prototype_audit_a11y import (
+        StructuralA11yParser,
+        _IconAndWordmarkA11yParser,
+        audit_core_suite_structure,
+        audit_html_icon_and_wordmark_a11y,
+        audit_prototype_html_a11y,
+    )
+    from docs.prototypes.prototype_content_audit import (
+        CLI_COMMAND_DIRS,
+        CLI_COMMANDS_DIR,
+        CLI_RS,
+        FIREWALL_RS,
+        HOME_STAGING_PATTERNS,
+        audit_cli_commands,
+        audit_forbidden_crypto,
+        collect_prototype_files,
+        extract_ord_commands_from_text,
+        load_forbidden_crypto_tokens,
+        load_ord_cli_schema,
+        validate_ord_command,
+    )
+except ModuleNotFoundError:
+    from prototype_audit_a11y import (  # type: ignore[import-not-found,no-redef]
+        StructuralA11yParser,
+        _IconAndWordmarkA11yParser,
+        audit_core_suite_structure,
+        audit_html_icon_and_wordmark_a11y,
+        audit_prototype_html_a11y,
+    )
+    from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
+        CLI_COMMAND_DIRS,
+        CLI_COMMANDS_DIR,
+        CLI_RS,
+        FIREWALL_RS,
+        HOME_STAGING_PATTERNS,
+        audit_cli_commands,
+        audit_forbidden_crypto,
+        collect_prototype_files,
+        extract_ord_commands_from_text,
+        load_forbidden_crypto_tokens,
+        load_ord_cli_schema,
+        validate_ord_command,
+    )
 
 ASSET_FILES = (
     "index.html",

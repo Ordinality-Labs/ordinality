@@ -118,7 +118,7 @@ pub(crate) fn close_dead_runs(
     for run in open {
         let scan = wc::scan::scan_revision(repo, idx, &[])?;
         for warning in &scan.report.warnings {
-            pqvcs_cli_core::stderr::write_line(&format!("ord: warning: {warning}"));
+            crate::helpers::write_warning(&warning.to_string());
         }
         let (view, created) = match scan.changed {
             Some((view, rev)) => (view, vec![rev]),
@@ -251,7 +251,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
                 Some(&mut bridge),
             )?;
             for warning in &scan.report.warnings {
-                ctx.write_stderr_line(&format!("ord: warning: {warning}"));
+                ctx.write_warning(&warning.to_string());
             }
             let (view, created) = match scan.changed.take() {
                 Some((view, rev)) => (view, vec![rev]),
@@ -437,7 +437,7 @@ pub(super) fn end_run(
                     Ok((report, state)) => {
                         bridge.set_wc_state(state);
                         for warning in &report.warnings {
-                            eprintln!("ord: warning: {warning}");
+                            crate::helpers::write_warning(&warning.to_string());
                         }
                         None
                     }
@@ -470,10 +470,10 @@ pub(super) fn end_run(
                 if let Err(source) =
                     commands::finish_with_context(repo, idx, agent, Some(&mut bridge))
                 {
-                    eprintln!(
-                        "ord: warning: recorded run end {}; post-command sync failed: {source}",
+                    crate::helpers::write_warning(&format!(
+                        "recorded run end {}; post-command sync failed: {source}",
                         commands::save::id_prefix(&op)
-                    );
+                    ));
                 }
                 Err(scope_err)
             } else {
@@ -495,7 +495,9 @@ pub(super) fn end_run(
         }
         Err(error) => {
             if let Some(scope_err) = scope_violation {
-                eprintln!("ord: warning: could not record run end after scope violation: {error}");
+                crate::helpers::write_warning(&format!(
+                    "could not record run end after scope violation: {error}"
+                ));
                 Err(scope_err)
             } else {
                 Err(error)

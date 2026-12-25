@@ -1,7 +1,7 @@
 use pqvcs_server_foundation::rec_codec::{RecordError, RecordErrorKind};
 use pqvcs_wire::policy::Policy;
 
-use pqvcs_server_identity::epoch_zero_policy::*;
+use pqvcs_server_identity::epoch_zero_policy::{EpochZeroPolicy, Mode};
 use pqvcs_wire::policy::{Rule, Voter};
 use pqvcs_wire_test_support::rec_codec as e;
 
