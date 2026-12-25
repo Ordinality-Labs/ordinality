@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-WithDebugInfo] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-ScopeFault <true|false>] [-ScopeNoDefault <true|false>] [-CiDoctests] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-WithDebugInfo] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-ScopeFault <true|false>] [-ScopeNoDefault <true|false>] [-CiDoctests] [-CiPrCore] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -27,6 +27,10 @@
 #                 values).
 #   -CiDoctests   run workspace doctests (cargo test --doc) for doctest-enabled
 #                 crates.
+#   -CiPrCore     build and run core Windows runtime tests for standard pull
+#                 requests (pqvcs-kernel, pqvcs-keystore, pqvcs-sign,
+#                 pqvcs-cli-core, pqvcs-cli-wc, pqvcs-cli-git, pqvcs-cli, and
+#                 pqvcs-proof-verifier) with PROPTEST_CASES=32 by default.
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
 #                 NoDefaultTests, or E5). FaultTests and NoDefaultTests may also
 #                 be combined with -CiBuild and -ArchiveFile to build a shared
@@ -60,6 +64,7 @@ param(
     [switch]$CiBuild,
     [switch]$CiStatic,
     [switch]$CiDoctests,
+    [switch]$CiPrCore,
     [string]$ScopeFault = "true",
     [string]$ScopeNoDefault = "true",
     [ValidateSet("", "FaultTests", "NoDefaultTests", "E5")]
@@ -87,18 +92,19 @@ $ciModeCount = 0
 if ($CiBuild) { $ciModeCount++ }
 if ($CiStatic) { $ciModeCount++ }
 if ($CiDoctests) { $ciModeCount++ }
+if ($CiPrCore) { $ciModeCount++ }
 if ($CiLane -ne "" -and -not $isLaneArchiveBuild) { $ciModeCount++ }
 if ($CiShard -ne 0 -and -not $isShardedLane) { $ciModeCount++ }
 if ($ciModeCount -gt 1) {
-    throw "-CiBuild, -CiStatic, -CiDoctests, -CiLane, and -CiShard cannot be combined (except -CiLane FaultTests or NoDefaultTests with -CiBuild or -CiShard)."
+    throw "-CiBuild, -CiStatic, -CiDoctests, -CiPrCore, -CiLane, and -CiShard cannot be combined (except -CiLane FaultTests or NoDefaultTests with -CiBuild or -CiShard)."
 }
 if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
     throw "-CiShard ($CiShard) cannot exceed -CiShardCount ($CiShardCount)."
 }
-if ($Quick -and ($CiBuild -or $CiStatic -or $CiDoctests -or $CiLane -ne "")) {
-    throw "-Quick cannot be used with -CiBuild, -CiStatic, -CiDoctests, or -CiLane."
+if ($Quick -and ($CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "")) {
+    throw "-Quick cannot be used with -CiBuild, -CiStatic, -CiDoctests, -CiPrCore, or -CiLane."
 }
-if ($Worker -and ($Quick -or $CiBuild -or $CiStatic -or $CiDoctests -or $CiLane -ne "" -or $CiShard -ne 0)) {
+if ($Worker -and ($Quick -or $CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "" -or $CiShard -ne 0)) {
     throw "-Worker cannot be combined with other mode flags."
 }
 if (($PSBoundParameters.ContainsKey("ScopeFault") -or $PSBoundParameters.ContainsKey("ScopeNoDefault")) -and -not $CiStatic) {
@@ -363,6 +369,7 @@ function Test-SccacheLive([string]$ExePath) {
 
 try {
     if (($Quick -or $Worker) -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "16" }
+    if ($CiPrCore -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "32" }
     if ($env:CI -and $null -eq $originalIncremental) { $env:CARGO_INCREMENTAL = "0" }
     if ($WithDebugInfo) {
         $env:CARGO_PROFILE_DEV_DEBUG = "line-tables-only"
@@ -614,7 +621,7 @@ try {
         E5 = "lane:E5"
         EvidenceGate = 1
     }
-    $isCiMode = $CiBuild -or $CiStatic -or $CiDoctests -or $CiLane -ne "" -or $CiShard -ne 0
+    $isCiMode = $CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if ($Worker) {
             return ($name -in @("Format", "NoPathAttrs", "CliMldsaCfg", "FileSizeRatchet", "VisibilityRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
@@ -629,7 +636,7 @@ try {
             throw "No Windows CI owner assignment for check step '$name'."
         }
         $owner = $ciStepOwner[$name]
-        if ($CiBuild) { return $false }
+        if ($CiBuild -or $CiPrCore) { return $false }
         if ($CiStatic) { return ($owner -eq "static") }
         if ($CiDoctests) { return ($owner -eq "doctests") }
         if ($CiLane -ne "") { return ($owner -eq "lane:$CiLane") }
@@ -2253,8 +2260,8 @@ try {
     # tests/integration/main.rs). Both runners match `backend_` anywhere in the
     # test's path.
     $hasNextest = [bool](Get-Command cargo-nextest -ErrorAction SilentlyContinue)
-    if (($CiShard -ne 0 -or $CiBuild -or $CiLane -ne "") -and -not $hasNextest) {
-        throw "cargo-nextest is required for Windows CI build, lane, and shard execution."
+    if (($CiShard -ne 0 -or $CiBuild -or $CiPrCore -or $CiLane -ne "") -and -not $hasNextest) {
+        throw "cargo-nextest is required for Windows CI build, PR core, lane, and shard execution."
     }
     if ($CiBuild) {
         $archiveParent = Split-Path -Parent $ArchiveFile
@@ -2400,6 +2407,21 @@ try {
     } elseif ($CiDoctests) {
         if (Test-StepEnabled "DocTests") {
             Step "cargo test --doc" { Invoke-DocTests }
+        }
+    } elseif ($CiPrCore) {
+        $prCorePackages = @(
+            "-p", "pqvcs-kernel",
+            "-p", "pqvcs-keystore",
+            "-p", "pqvcs-sign",
+            "-p", "pqvcs-cli-core",
+            "-p", "pqvcs-cli-wc",
+            "-p", "pqvcs-cli-git",
+            "-p", "pqvcs-cli",
+            "-p", "pqvcs-proof-verifier"
+        )
+        Step-TestRun "cargo nextest run (Windows PR core crates)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @prCorePackages @featureArgs -E "not test(/prop_/)" }
+        if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+            Record-CargoJsonUnits "record active Cargo units (Windows PR core crates)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @prCorePackages @featureArgs }
         }
     } elseif ($CiLane -ne "") {
         if (Test-StepEnabled "E5") {
@@ -2738,6 +2760,8 @@ try {
         Write-Host "Windows CI static checks passed." -ForegroundColor Green
     } elseif ($CiDoctests) {
         Write-Host "Windows CI doctests passed." -ForegroundColor Green
+    } elseif ($CiPrCore) {
+        Write-Host "Windows CI PR core checks passed." -ForegroundColor Green
     } elseif ($CiLane -ne "") {
         Write-Host "Windows CI lane $CiLane$nextestShardSuffix checks passed." -ForegroundColor Green
     } elseif ($CiShard -eq 0) {

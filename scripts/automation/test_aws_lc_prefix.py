@@ -349,6 +349,7 @@ class AwsLcPrefixTest(unittest.TestCase):
             "linux_secondary",
             "windows_build",
             "windows_static",
+            "windows_pr_core",
             "windows_secondary_build",
         )
         save_jobs = {"linux_build", "windows_static"}
