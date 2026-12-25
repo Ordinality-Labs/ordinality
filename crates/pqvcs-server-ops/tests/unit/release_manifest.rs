@@ -2,7 +2,9 @@ use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::{RecordError, RecordErrorKind, TypedId};
 
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_ops::release_manifest::*;
+use pqvcs_server_ops::release_manifest::{
+    ReleaseEvidence, ReleaseManifest, RootSignatureFacts, RELEASE_ROOT_PURPOSE, TAG,
+};
 use pqvcs_wire_test_support::rec_codec::{self as e, Parts};
 
 // Feature: m4-server-core, Property AT-13/AT-C11: release-manifest/v1 positive and single-field negatives

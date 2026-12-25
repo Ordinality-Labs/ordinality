@@ -1,7 +1,9 @@
 use pqvcs_server_foundation::wire::WireErrorKind;
 
 // Feature: m4-server-core, Property AT-13/AT-C11: envelope/v2 strict grammar
-use pqvcs_server_ops::envelope_v2::*;
+use pqvcs_server_ops::envelope_v2::{
+    check_receipt, decode, NativeHash, MAX_ENVELOPE_BYTES, MERGE_RECORD_TAG, TAG,
+};
 use pqvcs_wire_test_support::wire as e;
 
 #[derive(Clone)]

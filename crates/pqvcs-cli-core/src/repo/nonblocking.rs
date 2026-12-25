@@ -3,6 +3,7 @@
 use std::fs::{self, TryLockError};
 use std::io;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 use pqvcs_kernel::store::FsStore;
 
@@ -51,7 +52,7 @@ impl Repo {
         #[cfg(unix)]
         let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
         #[cfg(windows)]
-        let mut checker = WindowsOwnerChecker::current_process();
+        let checker = WindowsOwnerChecker::current_process();
         #[cfg(windows)]
         let check_owner = |path: &Path, file: &std::fs::File| checker.check_handle(path, file);
         #[cfg(not(any(unix, windows)))]
@@ -112,6 +113,7 @@ impl Repo {
                 config,
                 mode: LockMode::Read,
                 _lock: lock,
+                oplog_owner_checked: AtomicBool::new(true),
             };
             return Ok((repo, probe_status));
         }

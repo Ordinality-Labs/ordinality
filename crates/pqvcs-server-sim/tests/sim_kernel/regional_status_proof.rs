@@ -15,7 +15,11 @@ use pqvcs_server_proofs::marker_verifier::{
 };
 use pqvcs_server_proofs::object_role_closure::MarkerSignatureVerifier;
 use pqvcs_server_proofs::proof_preimage::NativeHasher;
-use pqvcs_server_proofs::regional_status_proof::*;
+use pqvcs_server_proofs::regional_status_proof::{
+    verify_regional_status_proof, RegionalProofExternalFacts, RegionalStatusAtCut,
+    RegionalStatusEvent, RegionalStatusProofError, RegionalStatusProofInput,
+    VerifiedRegionalStatusProof,
+};
 use pqvcs_wire_test_support::rec_codec as e;
 
 const DOMAIN: [u8; 16] = [0x11; 16];

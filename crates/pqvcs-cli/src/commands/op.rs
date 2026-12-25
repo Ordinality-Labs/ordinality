@@ -488,7 +488,7 @@ fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let (report, _) = prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
     for warning in &report.warnings {
-        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
+        ctx.write_warning(&warning.to_string());
     }
 
     let (target, view, from, to) = (|| -> Result<_, CliError> {

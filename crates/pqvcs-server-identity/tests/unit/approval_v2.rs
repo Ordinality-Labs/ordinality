@@ -3,7 +3,9 @@ use pqvcs_server_foundation::wire::{WireError, WireErrorKind};
 
 // Feature: m4-server-core, Property AT-13/AT-C11: approval/v2 strict grammar
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_identity::approval_v2::*;
+use pqvcs_server_identity::approval_v2::{
+    decode, ApprovalCarrier, ApprovalPin, ApprovalRole, ApprovalV2, Decision, TAG,
+};
 use pqvcs_wire_test_support::wire as e;
 
 #[derive(Clone)]

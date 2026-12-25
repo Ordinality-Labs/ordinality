@@ -10,11 +10,10 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
-if _AUTOMATION_DIR not in sys.path:
-    sys.path.insert(0, _AUTOMATION_DIR)
-
-from harness_helpers import git, write_text  # noqa: E402
+try:
+    from scripts.automation.harness_helpers import git, write_text
+except ModuleNotFoundError:
+    from harness_helpers import git, write_text
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "privacy-guard.py"

@@ -9,15 +9,18 @@ import sys
 import tempfile
 from pathlib import Path
 
-_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
-if _AUTOMATION_DIR not in sys.path:
-    sys.path.insert(0, _AUTOMATION_DIR)
-
-from harness_helpers import (  # noqa: E402
-    git,
-    write_executable as _write_executable,
-    write_text,
-)
+try:
+    from scripts.automation.harness_helpers import (
+        git,
+        write_executable as _write_executable,
+        write_text,
+    )
+except ModuleNotFoundError:
+    from harness_helpers import (
+        git,
+        write_executable as _write_executable,
+        write_text,
+    )
 
 ROOT = Path(__file__).resolve().parents[2]
 _TEMPLATE_CACHE: tuple[tempfile.TemporaryDirectory[str], Path, str, Path, str] | None = None
