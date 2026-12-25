@@ -30,17 +30,17 @@ use crate::error::KeyStoreError;
 use crate::file::read_private_key_file;
 
 /// Environment variable for a local OS-keychain vault directory (headless/CI/testing).
-pub const KEYCHAIN_STORE_DIR_VAR: &str = "PQVCS_KEYCHAIN_STORE_DIR";
+const KEYCHAIN_STORE_DIR_VAR: &str = "PQVCS_KEYCHAIN_STORE_DIR";
 /// Environment variable for an external OS-keychain signing helper executable.
-pub const KEYCHAIN_HELPER_VAR: &str = "PQVCS_KEYCHAIN_HELPER";
+const KEYCHAIN_HELPER_VAR: &str = "PQVCS_KEYCHAIN_HELPER";
 /// Environment variable for an external PKCS#11 signing helper executable.
-pub const PKCS11_HELPER_VAR: &str = "PQVCS_PKCS11_HELPER";
+const PKCS11_HELPER_VAR: &str = "PQVCS_PKCS11_HELPER";
 /// Environment variable for a local PKCS#11 token store directory (testing/mock HSM).
-pub const PKCS11_TOKEN_DIR_VAR: &str = "PQVCS_PKCS11_TOKEN_DIR";
+const PKCS11_TOKEN_DIR_VAR: &str = "PQVCS_PKCS11_TOKEN_DIR";
 /// Environment variable for an external cloud KMS signing helper executable.
-pub const KMS_HELPER_VAR: &str = "PQVCS_KMS_HELPER";
+const KMS_HELPER_VAR: &str = "PQVCS_KMS_HELPER";
 /// Environment variable for a local mock cloud KMS directory (testing).
-pub const KMS_MOCK_DIR_VAR: &str = "PQVCS_KMS_MOCK_DIR";
+const KMS_MOCK_DIR_VAR: &str = "PQVCS_KMS_MOCK_DIR";
 
 /// Maximum helper stdout size in bytes (64 KiB).
 const MAX_HELPER_OUTPUT_LEN: usize = 64 * 1024;

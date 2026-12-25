@@ -27,11 +27,11 @@ use crate::regular_file::open_regular_file;
 use crate::verify::parse_key_id;
 
 /// Schema identifier for transparency log proof sidecar files.
-pub const TLOG_PROOF_SCHEMA: &str = "ordinality.tlog-proof.v1";
+pub(crate) const TLOG_PROOF_SCHEMA: &str = "ordinality.tlog-proof.v1";
 /// Environment variable specifying an HTTPS transparency log URL for `sign`.
-pub const TLOG_URL_VAR: &str = "PQVCS_TLOG_URL";
+pub(crate) const TLOG_URL_VAR: &str = "PQVCS_TLOG_URL";
 /// Sidecar suffix for per-signature transparency log proof files.
-pub const TLOG_PROOF_SUFFIX: &str = ".tlog.json";
+pub(crate) const TLOG_PROOF_SUFFIX: &str = ".tlog.json";
 /// Domain tag for transparency log leaf commitments.
 const TLOG_LEAF_DOMAIN_TAG: &[u8] = b"pqvcs/tlog-leaf/v1\0";
 /// Domain tag for signed transparency log checkpoints.
@@ -42,7 +42,7 @@ const TLOG_PROOF_READ_CAP: u64 = 131_073;
 
 /// Verified transparency log inclusion proof and signed checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedTlogProof {
+pub(crate) struct VerifiedTlogProof {
     /// Log origin identifier.
     pub origin: String,
     /// Zero-based leaf index in the transparency log.
@@ -104,7 +104,7 @@ fn push_len_bytes(out: &mut Vec<u8>, data: &[u8]) {
 /// Resolves the transparency log proof path for `sig_path`:
 /// returns `Some(path)` if `--tlog-proof` was passed or if `<sig_path>.tlog.json`
 /// exists on disk.
-pub fn resolve_tlog_proof_path(sig_path: &Path, explicit: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn resolve_tlog_proof_path(sig_path: &Path, explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return Some(p.to_path_buf());
     }
@@ -119,7 +119,7 @@ pub fn resolve_tlog_proof_path(sig_path: &Path, explicit: Option<&Path>) -> Opti
 }
 
 /// Returns the default sidecar path `<sig_path>.tlog.json`.
-pub fn default_tlog_proof_path(sig_path: &Path) -> PathBuf {
+pub(crate) fn default_tlog_proof_path(sig_path: &Path) -> PathBuf {
     let mut sidecar = sig_path.as_os_str().to_os_string();
     sidecar.push(TLOG_PROOF_SUFFIX);
     PathBuf::from(sidecar)
@@ -129,7 +129,7 @@ pub fn default_tlog_proof_path(sig_path: &Path) -> PathBuf {
 /// (`POST <tlog_url>/v1/entries`), verifies the returned inclusion proof and
 /// checkpoint signature immediately, and returns the raw proof JSON and verified
 /// metadata.
-pub fn submit_statement_to_tlog(
+pub(crate) fn submit_statement_to_tlog(
     tlog_url: &str,
     sig_bytes: &[u8],
     ca_bundle: Option<&Path>,
@@ -153,7 +153,7 @@ pub fn submit_statement_to_tlog(
 }
 
 /// Atomically writes a transparency log proof JSON document to `out_path`.
-pub fn write_tlog_proof_atomic(out_path: &Path, json_text: &str) -> Result<(), ToolError> {
+pub(crate) fn write_tlog_proof_atomic(out_path: &Path, json_text: &str) -> Result<(), ToolError> {
     let dir = out_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -202,7 +202,7 @@ pub fn write_tlog_proof_atomic(out_path: &Path, json_text: &str) -> Result<(), T
 
 /// Reads and verifies a transparency log proof file offline against `sig_bytes`
 /// and optional pinned log key / checkpoint root hash.
-pub fn verify_tlog_proof_file(
+pub(crate) fn verify_tlog_proof_file(
     path: &Path,
     sig_bytes: &[u8],
     pinned_log_key: Option<&KeyId>,
@@ -244,7 +244,7 @@ pub fn verify_tlog_proof_file(
 }
 
 /// Verifies a `ordinality.tlog-proof.v1` JSON document offline against `sig_bytes`.
-pub fn verify_tlog_proof_json(
+pub(crate) fn verify_tlog_proof_json(
     text: &str,
     sig_bytes: &[u8],
     pinned_log_key: Option<&KeyId>,

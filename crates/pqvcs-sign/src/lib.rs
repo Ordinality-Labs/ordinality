@@ -31,13 +31,16 @@ pub mod json;
 pub(crate) mod json_parse;
 pub mod keys;
 pub(crate) mod oidc;
+pub(crate) mod oidc_jwks;
 mod regular_file;
 pub(crate) mod revocation;
-pub mod rfc3161;
+pub(crate) mod rfc3161;
 pub mod setup_ci;
 pub mod sign;
+pub(crate) mod sign_plan;
 pub mod tlog;
 pub mod verify;
+pub(crate) mod verify_output;
 pub mod version;
 
 pub use error::ToolError;

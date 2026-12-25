@@ -50,19 +50,15 @@ use crate::version::interim_key_note;
 
 pub use pqvcs_keystore::file::MAX_KEY_FILE_LEN;
 pub(crate) use pqvcs_keystore::file::{create_private, create_temp, sync_dir, write_key};
-pub use pqvcs_keystore::{
-    KeyUri as SignerKeyUri, SignerBackend as KeystoreSignerBackend,
-    SignerBackendKind as BackendKind,
-};
 
 /// The environment variable that carries a CI_Key's Secret_Key_Text.
 pub const SIGNING_KEY_VAR: &str = "PQVCS_SIGNING_KEY";
 /// The environment variable that carries a pluggable signer key URI (`keychain://`, `pkcs11:`, `kms://`).
-pub const SIGNING_KEY_URI_VAR: &str = "PQVCS_SIGNING_KEY_URI";
+pub(crate) const SIGNING_KEY_URI_VAR: &str = "PQVCS_SIGNING_KEY_URI";
 /// The environment variable that carries an HTTPS cloud KMS endpoint URL.
-pub const KMS_ENDPOINT_VAR: &str = "PQVCS_KMS_ENDPOINT";
+pub(crate) const KMS_ENDPOINT_VAR: &str = "PQVCS_KMS_ENDPOINT";
 /// Optional bearer token for authenticating to `PQVCS_KMS_ENDPOINT`.
-pub const KMS_BEARER_TOKEN_VAR: &str = "PQVCS_KMS_BEARER_TOKEN";
+pub(crate) const KMS_BEARER_TOKEN_VAR: &str = "PQVCS_KMS_BEARER_TOKEN";
 /// The environment variable that overrides the Key_Store directory.
 pub const KEY_DIR_VAR: &str = "PQVCS_SIGN_KEY_DIR";
 /// The Key_Store directory's name under the per-user data directory.
@@ -228,7 +224,7 @@ pub struct SelectedKey {
 /// A pluggable signer selected by a signing command without requiring raw
 /// `KeyPair` bytes in memory.
 #[derive(Debug)]
-pub struct SelectedSigner {
+pub(crate) struct SelectedSigner {
     /// The active signer backend.
     pub signer: Box<dyn SignerBackend>,
     /// Where the key handle came from.
@@ -355,7 +351,7 @@ impl SignerBackend for HttpsKmsSigner {
 /// Chooses a pluggable [`SelectedSigner`] using `--signer-backend`, `--key-uri`
 /// (or `PQVCS_SIGNING_KEY_URI`), `--key-file`, `PQVCS_SIGNING_KEY`, or the
 /// Laptop_Key.
-pub fn select_signer_with_env_and_mode(
+pub(crate) fn select_signer_with_env_and_mode(
     signer_backend: Option<SignerBackendArg>,
     key_uri: Option<&str>,
     key_file: Option<&Path>,
