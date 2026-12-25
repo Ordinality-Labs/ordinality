@@ -171,27 +171,25 @@ pub(super) fn render_range_diff_text(
             "{left_slot} {styled_sym} {right_slot} {cid_badge} {desc}"
         );
 
-        if show_stat {
-            if let Some(rev) = primary {
-                render_stat_entries_styled(&mut out, &rev.diffs, "    ", style);
-            }
+        if show_stat && let Some(rev) = primary {
+            render_stat_entries_styled(&mut out, &rev.diffs, "    ", style);
         }
 
         if include_patch && entry.status == PairStatus::Modified {
-            if let (Some(old), Some(new)) = (old_rev, new_rev) {
-                if old.change.description != new.change.description {
-                    let _ = writeln!(out, "    {}", style.branch_badge("@@ description @@"));
-                    let _ = writeln!(
-                        out,
-                        "    {}",
-                        style.deleted(&format!("-{}", old.description_escaped))
-                    );
-                    let _ = writeln!(
-                        out,
-                        "    {}",
-                        style.added(&format!("+{}", new.description_escaped))
-                    );
-                }
+            if let (Some(old), Some(new)) = (old_rev, new_rev)
+                && old.change.description != new.change.description
+            {
+                let _ = writeln!(out, "    {}", style.branch_badge("@@ description @@"));
+                let _ = writeln!(
+                    out,
+                    "    {}",
+                    style.deleted(&format!("-{}", old.description_escaped))
+                );
+                let _ = writeln!(
+                    out,
+                    "    {}",
+                    style.added(&format!("+{}", new.description_escaped))
+                );
             }
             if let Some(hunks) = &entry.interdiff {
                 render_interdiff_styled(&mut out, hunks, style);

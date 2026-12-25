@@ -212,10 +212,10 @@ impl OfflineJwks {
             let key_kid = match key {
                 JwkKey::Rsa { kid, .. } | JwkKey::Ec { kid, .. } => kid.as_deref(),
             };
-            if let (Some(want), Some(have)) = (jwt.kid.as_deref(), key_kid) {
-                if want != have {
-                    continue;
-                }
+            if let (Some(want), Some(have)) = (jwt.kid.as_deref(), key_kid)
+                && want != have
+            {
+                continue;
             }
             let ok = match (jwt.alg.as_str(), key) {
                 ("RS256", JwkKey::Rsa { n, e, .. }) => {
@@ -743,12 +743,12 @@ pub fn verify_oidc_attestation(
         }
     }
     let not_before = jwt.nbf.or(jwt.iat);
-    if let (Some(nbf), Some(exp)) = (not_before, jwt.exp) {
-        if exp < nbf {
-            return Err(ToolError::OidcVerification(
-                "OIDC token has exp earlier than nbf/iat".to_owned(),
-            ));
-        }
+    if let (Some(nbf), Some(exp)) = (not_before, jwt.exp)
+        && exp < nbf
+    {
+        return Err(ToolError::OidcVerification(
+            "OIDC token has exp earlier than nbf/iat".to_owned(),
+        ));
     }
 
     Ok(VerifiedOidcAttestation {
@@ -772,19 +772,19 @@ pub fn check_signing_time_within_oidc_window(
     attested: &VerifiedOidcAttestation,
 ) -> Result<(), ToolError> {
     let signing_secs = signing_time_ms / 1000;
-    if let Some(nbf) = attested.not_before_secs {
-        if signing_secs < nbf.saturating_sub(JWT_TIME_SKEW_SECS) {
-            return Err(ToolError::OidcVerification(
-                "artifact signing_time precedes OIDC token validity window".to_owned(),
-            ));
-        }
+    if let Some(nbf) = attested.not_before_secs
+        && signing_secs < nbf.saturating_sub(JWT_TIME_SKEW_SECS)
+    {
+        return Err(ToolError::OidcVerification(
+            "artifact signing_time precedes OIDC token validity window".to_owned(),
+        ));
     }
-    if let Some(exp) = attested.expires_at_secs {
-        if signing_secs > exp.saturating_add(JWT_TIME_SKEW_SECS) {
-            return Err(ToolError::OidcVerification(
-                "artifact signing_time is after OIDC token expiration".to_owned(),
-            ));
-        }
+    if let Some(exp) = attested.expires_at_secs
+        && signing_secs > exp.saturating_add(JWT_TIME_SKEW_SECS)
+    {
+        return Err(ToolError::OidcVerification(
+            "artifact signing_time is after OIDC token expiration".to_owned(),
+        ));
     }
     Ok(())
 }

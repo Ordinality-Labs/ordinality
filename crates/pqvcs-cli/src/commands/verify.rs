@@ -722,10 +722,10 @@ impl<'a> Verify<'a> {
         let batch_results = verifier.verify_local_ops_batches_decoded(&op_batches);
 
         for (chain, result) in surviving_chains.iter().zip(batch_results) {
-            if let Err((position, err)) = result {
-                if let Some(group) = groups.get(&chain.signer) {
-                    self.report_chain_failure(ops, group, &chain.key, position, err);
-                }
+            if let Err((position, err)) = result
+                && let Some(group) = groups.get(&chain.signer)
+            {
+                self.report_chain_failure(ops, group, &chain.key, position, err);
             }
         }
 
@@ -872,14 +872,14 @@ impl<'a> Verify<'a> {
                 );
                 return;
             }
-            if let Some(prev) = previous {
-                if rec.inputs.first() != prev.rec.outputs.first() {
-                    self.fail(
-                        k,
-                        "the operation's input view is not the previous operation's view",
-                    );
-                    return;
-                }
+            if let Some(prev) = previous
+                && rec.inputs.first() != prev.rec.outputs.first()
+            {
+                self.fail(
+                    k,
+                    "the operation's input view is not the previous operation's view",
+                );
+                return;
             }
             let second = rec.inputs.get(1);
             let target = second
@@ -998,61 +998,58 @@ impl<'a> Verify<'a> {
             if matches!(
                 op.rec.operation_type,
                 op_type::GIT_IMPORT | op_type::GIT_EXPORT
-            ) {
-                if let Some(sync_id) = op.rec.outputs.get(1) {
-                    let Some(sync) = walk.git_syncs.get(sync_id) else {
-                        self.fail(k, format!("missing object {}", sync_id.render()));
+            ) && let Some(sync_id) = op.rec.outputs.get(1)
+            {
+                let Some(sync) = walk.git_syncs.get(sync_id) else {
+                    self.fail(k, format!("missing object {}", sync_id.render()));
+                    return Ok(());
+                };
+                if let Err(violation) = validate::check_object_format(
+                    &mut expected_format,
+                    sync.format,
+                    format!("git sync record {}", sync_id.render()),
+                ) {
+                    self.fail(k, violation.to_string());
+                    return Ok(());
+                }
+                let mut sync_git_ids = HashSet::with_capacity(sync.commits.len());
+                let mut decoded_commits = Vec::with_capacity(sync.commits.len());
+                for commit_id in &sync.commits {
+                    let Some(commit) = walk.git_commit_records.get(commit_id) else {
+                        self.fail(k, format!("missing object {}", commit_id.render()));
                         return Ok(());
                     };
-                    if let Err(violation) = validate::check_object_format(
+                    sync_git_ids.insert(commit.id.clone());
+                    in_sync.insert(commit_id);
+                    decoded_commits.push(commit.clone());
+                }
+                if let Err(violation) =
+                    validate::validate_sync_revisions(op.rec.operation_type, sync, &decoded_commits)
+                {
+                    self.fail(k, violation.to_string());
+                    return Ok(());
+                }
+                let expected_origin = validate::expected_origin(op.rec.operation_type);
+                for (commit_id, commit) in sync.commits.iter().zip(&decoded_commits) {
+                    let Some(change) = walk.changes.get(&commit.revision) else {
+                        self.fail(k, format!("missing object {}", commit.revision.render()));
+                        return Ok(());
+                    };
+                    if let Err(violation) = validate::validate_commit_record(
+                        commit_id,
+                        commit,
                         &mut expected_format,
-                        sync.format,
-                        format!("git sync record {}", sync_id.render()),
+                        expected_origin,
+                        change,
+                        &mapping,
+                        Some(&claims),
+                        Some(&sync_git_ids),
                     ) {
                         self.fail(k, violation.to_string());
                         return Ok(());
                     }
-                    let mut sync_git_ids = HashSet::with_capacity(sync.commits.len());
-                    let mut decoded_commits = Vec::with_capacity(sync.commits.len());
-                    for commit_id in &sync.commits {
-                        let Some(commit) = walk.git_commit_records.get(commit_id) else {
-                            self.fail(k, format!("missing object {}", commit_id.render()));
-                            return Ok(());
-                        };
-                        sync_git_ids.insert(commit.id.clone());
-                        in_sync.insert(commit_id);
-                        decoded_commits.push(commit.clone());
-                    }
-                    if let Err(violation) = validate::validate_sync_revisions(
-                        op.rec.operation_type,
-                        sync,
-                        &decoded_commits,
-                    ) {
-                        self.fail(k, violation.to_string());
-                        return Ok(());
-                    }
-                    let expected_origin = validate::expected_origin(op.rec.operation_type);
-                    for (commit_id, commit) in sync.commits.iter().zip(&decoded_commits) {
-                        let Some(change) = walk.changes.get(&commit.revision) else {
-                            self.fail(k, format!("missing object {}", commit.revision.render()));
-                            return Ok(());
-                        };
-                        if let Err(violation) = validate::validate_commit_record(
-                            commit_id,
-                            commit,
-                            &mut expected_format,
-                            expected_origin,
-                            change,
-                            &mapping,
-                            Some(&claims),
-                            Some(&sync_git_ids),
-                        ) {
-                            self.fail(k, violation.to_string());
-                            return Ok(());
-                        }
-                        claims.insert(commit.id.clone(), commit.revision.clone());
-                        mapping.add_commit(commit_id, commit);
-                    }
+                    claims.insert(commit.id.clone(), commit.revision.clone());
+                    mapping.add_commit(commit_id, commit);
                 }
             }
             if let Some(extra) = reachable_commits.get(&k) {

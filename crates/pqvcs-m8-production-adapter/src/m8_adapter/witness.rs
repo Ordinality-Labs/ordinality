@@ -1553,10 +1553,10 @@ fn execute_wit_004(
     // Repeat SVC-HOSTED-01 read to verify idempotent reread.
     let hosted_binding = find_primary_binding(runtime, "SVC-HOSTED-01")?;
     let hosted_retry = perform_channel_probe(runtime, request, &case_id, hosted_binding)?;
-    if let Some(first) = channels.iter().find(|c| c.logical_id == "SVC-HOSTED-01") {
-        if hosted_retry.response_digest != first.response_digest {
-            return error("ERR_M8_ADAPTER_CASE", "SVC-HOSTED-01 reread diverged");
-        }
+    if let Some(first) = channels.iter().find(|c| c.logical_id == "SVC-HOSTED-01")
+        && hosted_retry.response_digest != first.response_digest
+    {
+        return error("ERR_M8_ADAPTER_CASE", "SVC-HOSTED-01 reread diverged");
     }
 
     let run_tag = &hex_lower(&sha384(

@@ -274,10 +274,10 @@ fn exact_utf16_units(bytes: &[u8]) -> usize {
             }
             Err(error) => {
                 let valid_len = error.valid_up_to();
-                if let Some(valid) = rest.get(..valid_len) {
-                    if let Ok(valid) = std::str::from_utf8(valid) {
-                        units = units.saturating_add(valid.encode_utf16().count());
-                    }
+                if let Some(valid) = rest.get(..valid_len)
+                    && let Ok(valid) = std::str::from_utf8(valid)
+                {
+                    units = units.saturating_add(valid.encode_utf16().count());
                 }
                 let invalid_len = error
                     .error_len()
@@ -789,10 +789,10 @@ pub fn portability_warnings_for_added<'a, V>(
     for &path in &added {
         for (parent, name, _) in components(path) {
             touched_parents.insert(parent);
-            if checked_names.insert(name) {
-                if let Some(problem) = windows_name_problem(name) {
-                    bad_names.insert(name, problem);
-                }
+            if checked_names.insert(name)
+                && let Some(problem) = windows_name_problem(name)
+            {
+                bad_names.insert(name, problem);
             }
         }
     }

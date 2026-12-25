@@ -105,10 +105,10 @@ impl<S: HostedStateStore> Plane<S> {
                         chain_hash = next_journal_chain_hash(&chain_hash, &entry.payload);
                         events.push(entry.payload);
                     }
-                    if let Some(expected_hash) = head_hash {
-                        if chain_hash != expected_hash {
-                            return Err(bad());
-                        }
+                    if let Some(expected_hash) = head_hash
+                        && chain_hash != expected_hash
+                    {
+                        return Err(bad());
                     }
                     Ok(LoadedJournal {
                         revision,
@@ -330,10 +330,10 @@ impl<S: HostedStateStore> Plane<S> {
                 let eval_time = evaluation_time_ms.ok_or_else(bad)?;
                 let input = ProofIngest::new(attempt_id, proof_bytes, service, eval_time)
                     .map_err(|_| bad())?;
-                if let Some(active) = self.scopes.active_policy_release(&scope) {
-                    if !proof_matches_active_release(&input.proof_bytes, active) {
-                        return Ok(Applied::new("host-conflict", Vec::new(), false));
-                    }
+                if let Some(active) = self.scopes.active_policy_release(&scope)
+                    && !proof_matches_active_release(&input.proof_bytes, active)
+                {
+                    return Ok(Applied::new("host-conflict", Vec::new(), false));
                 }
                 let ingested = match self.queue.ingest_proof(&scope, &input) {
                     Ok(x) => x,

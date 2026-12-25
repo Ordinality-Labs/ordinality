@@ -428,11 +428,11 @@ fn list(_args: &ShelveListArgs, ctx: &RunContext) -> Result<(), CliError> {
     for shelf in &shelves {
         let ts = format_timestamp(shelf.created_at, time_mode, now_ms);
         let _ = write!(out, "{}  {ts}", escape(shelf.name.as_bytes()));
-        if let Some(msg) = &shelf.message {
-            if !msg.is_empty() {
-                out.push_str("  ");
-                out.push_str(&escape(msg.as_bytes()));
-            }
+        if let Some(msg) = &shelf.message
+            && !msg.is_empty()
+        {
+            out.push_str("  ");
+            out.push_str(&escape(msg.as_bytes()));
         }
         out.push('\n');
     }

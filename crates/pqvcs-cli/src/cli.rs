@@ -40,7 +40,7 @@ use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
 use crate::commands::gc::{self, GcArgs};
-use crate::commands::git::{self, GitCommand};
+use crate::commands::git::{self, CloneArgs, GitCommand, PullArgs};
 use crate::commands::hosted::{self, HostedCommand};
 use crate::commands::init::{self, InitArgs};
 use crate::commands::key::{self, KeyCommand};
@@ -212,6 +212,10 @@ struct Cli {
 enum Command {
     /// Create a repository in the current or target directory.
     Init(InitArgs),
+    /// Clone a Git repository and initialize Ordinality colocation in one step.
+    Clone(CloneArgs),
+    /// Fetch from a Git remote and integrate upstream commits into the active branch.
+    Pull(PullArgs),
     /// Show what changed in the working copy.
     Status(StatusArgs),
     /// Show line-level changes in the working copy or between revisions.
@@ -451,6 +455,8 @@ fn is_json_mode(cli: &Cli) -> bool {
 fn command_name(command: &Command) -> &'static str {
     match command {
         Command::Init(_) => "init",
+        Command::Clone(_) => "clone",
+        Command::Pull(_) => "pull",
         Command::Status(_) => "status",
         Command::Diff(_) => "diff",
         Command::Show(_) => "show",
@@ -606,12 +612,7 @@ fn supports_json(command: &Command) -> bool {
         Command::File(FileCommand::Show(_)) | Command::Completions(_) => false,
         Command::Agent(args) if args.subcommand.is_none() => false,
         Command::Op(OpCommand::Restore(_)) => false,
-        Command::Git(
-            GitCommand::Clone(_)
-            | GitCommand::Pull(_)
-            | GitCommand::Lfs(_)
-            | GitCommand::Submodule(_),
-        ) => false,
+        Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
         Command::Stash(args) => matches!(args.subcommand, None | Some(StashCommand::List(_))),
         Command::Proof(ProofCommand::Protect(_)) => false,
         Command::Hosted(cmd) => match &**cmd {
@@ -707,6 +708,8 @@ fn run_with_sinks(
     ));
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
+        Command::Clone(a) => git::clone_top(a, &ctx),
+        Command::Pull(a) => git::pull_top(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
         Command::Diff(a) => diff::diff(a, &ctx),
         Command::Show(a) => show::show(a, &ctx),
@@ -759,6 +762,8 @@ fn run_with_sinks(
 fn command_label(command: &Command) -> &'static str {
     match command {
         Command::Init(_) => "init",
+        Command::Clone(_) => "clone",
+        Command::Pull(_) => "pull",
         Command::Status(_) => "status",
         Command::Diff(_) => "diff",
         Command::Show(_) => "show",

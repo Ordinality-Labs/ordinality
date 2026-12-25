@@ -754,15 +754,11 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             selected = kept;
         }
 
-        if let Some(diff_filter) = query.diff_filter {
-            if !selected.is_empty() {
-                selected = diff_filter.filter_revisions(
-                    self.store,
-                    &selected,
-                    &mut changes,
-                    query.paths,
-                )?;
-            }
+        if let Some(diff_filter) = query.diff_filter
+            && !selected.is_empty()
+        {
+            selected =
+                diff_filter.filter_revisions(self.store, &selected, &mut changes, query.paths)?;
         }
 
         if selected.is_empty() {
@@ -866,23 +862,17 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         .contains(needle)
                 });
             }
-            if keep {
-                if let Some(needle) = &author_needle {
-                    let fields = self.author_fields(&id)?;
-                    keep = fields
-                        .iter()
-                        .any(|field| field.to_lowercase().contains(needle));
-                }
+            if keep && let Some(needle) = &author_needle {
+                let fields = self.author_fields(&id)?;
+                keep = fields
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(needle));
             }
-            if keep {
-                if let Some(since) = query.since_ms {
-                    keep = changes.get(&id).is_some_and(|change| change.time >= since);
-                }
+            if keep && let Some(since) = query.since_ms {
+                keep = changes.get(&id).is_some_and(|change| change.time >= since);
             }
-            if keep {
-                if let Some(until) = query.until_ms {
-                    keep = changes.get(&id).is_some_and(|change| change.time <= until);
-                }
+            if keep && let Some(until) = query.until_ms {
+                keep = changes.get(&id).is_some_and(|change| change.time <= until);
             }
             if keep && !query.paths.is_empty() {
                 keep = matches_paths(
@@ -894,16 +884,14 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     &mut path_cache,
                 )?;
             }
-            if keep {
-                if let Some(diff_filter) = query.diff_filter {
-                    keep = diff_filter.matches_revision_id(
-                        self.store,
-                        &id,
-                        &mut changes,
-                        &mut tree_cache,
-                        query.paths,
-                    )?;
-                }
+            if keep && let Some(diff_filter) = query.diff_filter {
+                keep = diff_filter.matches_revision_id(
+                    self.store,
+                    &id,
+                    &mut changes,
+                    &mut tree_cache,
+                    query.paths,
+                )?;
             }
             if keep {
                 matched.push(id.clone());
@@ -1214,21 +1202,21 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 break;
             }
             let op_type_label = type_name(op.op_type);
-            if let Some(ref want) = want_op_type {
-                if normalize_op_type(&op_type_label) != *want {
-                    continue;
-                }
+            if let Some(ref want) = want_op_type
+                && normalize_op_type(&op_type_label) != *want
+            {
+                continue;
             }
             let time = self.time(op);
-            if let Some(since) = query.since_ms {
-                if time < since {
-                    continue;
-                }
+            if let Some(since) = query.since_ms
+                && time < since
+            {
+                continue;
             }
-            if let Some(until) = query.until_ms {
-                if time > until {
-                    continue;
-                }
+            if let Some(until) = query.until_ms
+                && time > until
+            {
+                continue;
             }
             let signer = self.signer(op);
             if let Some(ref needle) = author_needle {

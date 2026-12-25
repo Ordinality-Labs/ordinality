@@ -216,17 +216,17 @@ fn collect_recent_ops(repo: &Repo) -> (Vec<RecentOpSummary>, Option<u64>) {
     let mut recent = Vec::new();
     for (offset, stored) in scan.records().iter().skip(start).enumerate() {
         let position = u64::try_from(start.saturating_add(offset)).unwrap_or(u64::MAX);
-        if let Ok(signed) = stored.to_signed::<LocalOperationRecord>() {
-            if let Ok(rec) = signed.decode_record() {
-                let id = op_id(&signed, alg);
-                recent.push(RecentOpSummary {
-                    position,
-                    op_id: id_prefix(&id),
-                    op_type: type_name(rec.operation_type),
-                    time_ms: rec.client_time,
-                    is_agent: rec.delegation.is_some() || rec.agent_run.is_some(),
-                });
-            }
+        if let Ok(signed) = stored.to_signed::<LocalOperationRecord>()
+            && let Ok(rec) = signed.decode_record()
+        {
+            let id = op_id(&signed, alg);
+            recent.push(RecentOpSummary {
+                position,
+                op_id: id_prefix(&id),
+                op_type: type_name(rec.operation_type),
+                time_ms: rec.client_time,
+                is_agent: rec.delegation.is_some() || rec.agent_run.is_some(),
+            });
         }
     }
     recent.reverse();
@@ -499,15 +499,16 @@ pub(crate) fn redact_text(input: &str, extra_paths: &[PathBuf]) -> String {
 
     // 2. Redact current environment home directories.
     for var in ["HOME", "USERPROFILE"] {
-        if let Ok(home) = std::env::var(var) {
-            if !home.is_empty() && home != "/" {
-                let trimmed = home.trim_end_matches(['/', '\\']);
-                if !trimmed.is_empty() {
-                    out = out.replace(trimmed, "<HOME>");
-                    let forward = trimmed.replace('\\', "/");
-                    if forward != trimmed {
-                        out = out.replace(&forward, "<HOME>");
-                    }
+        if let Ok(home) = std::env::var(var)
+            && !home.is_empty()
+            && home != "/"
+        {
+            let trimmed = home.trim_end_matches(['/', '\\']);
+            if !trimmed.is_empty() {
+                out = out.replace(trimmed, "<HOME>");
+                let forward = trimmed.replace('\\', "/");
+                if forward != trimmed {
+                    out = out.replace(&forward, "<HOME>");
                 }
             }
         }

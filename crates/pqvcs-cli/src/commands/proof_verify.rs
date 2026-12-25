@@ -418,22 +418,22 @@ fn resolve_objects_from_roots_with_budget(
                 pending.push(child);
             } else if metadata.is_file() {
                 increment_files_seen(&mut files_seen, budget.max_files, &child)?;
-                if let Some(object_id) = candidate_object_id(&child) {
-                    if remaining.contains(&object_id) {
-                        let object_bytes = read_object_root_file(
-                            &child,
-                            budget.max_file_bytes,
-                            total_bytes,
-                            budget.max_total_bytes,
-                        )?;
-                        total_bytes = total_bytes
-                            .saturating_add(u64::try_from(object_bytes.len()).unwrap_or(u64::MAX));
-                        if sha384(&object_bytes) == object_id {
-                            objects.insert(object_id.to_vec(), object_bytes);
-                            remaining.remove(&object_id);
-                            if remaining.is_empty() {
-                                return Ok(objects);
-                            }
+                if let Some(object_id) = candidate_object_id(&child)
+                    && remaining.contains(&object_id)
+                {
+                    let object_bytes = read_object_root_file(
+                        &child,
+                        budget.max_file_bytes,
+                        total_bytes,
+                        budget.max_total_bytes,
+                    )?;
+                    total_bytes = total_bytes
+                        .saturating_add(u64::try_from(object_bytes.len()).unwrap_or(u64::MAX));
+                    if sha384(&object_bytes) == object_id {
+                        objects.insert(object_id.to_vec(), object_bytes);
+                        remaining.remove(&object_id);
+                        if remaining.is_empty() {
+                            return Ok(objects);
                         }
                     }
                 }
@@ -521,21 +521,22 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
     }
     let style = ctx.presentation().style();
     let bundle_path = ctx.resolve_external(&args.path);
-    if let Ok(metadata) = fs::metadata(&bundle_path) {
-        if metadata.is_file() && metadata.len() > PCC_MAX_BYTES as u64 {
-            return Err(map_bundle_decode_error(
-                OfflineBundleError::ResourceLimit {
-                    resource: "change-proof bytes",
-                    limit: PCC_MAX_BYTES as u64,
-                    actual: metadata.len(),
-                },
-                &[],
-                args.evaluation_time,
-                ProofVersion::V1,
-                ctx.is_json(),
-                style,
-            ));
-        }
+    if let Ok(metadata) = fs::metadata(&bundle_path)
+        && metadata.is_file()
+        && metadata.len() > PCC_MAX_BYTES as u64
+    {
+        return Err(map_bundle_decode_error(
+            OfflineBundleError::ResourceLimit {
+                resource: "change-proof bytes",
+                limit: PCC_MAX_BYTES as u64,
+                actual: metadata.len(),
+            },
+            &[],
+            args.evaluation_time,
+            ProofVersion::V1,
+            ctx.is_json(),
+            style,
+        ));
     }
     let bytes = fs::read(&bundle_path).map_err(|source| CliError::Io {
         path: bundle_path,
@@ -557,32 +558,30 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
     let version = bundle.envelope.version;
     let mut effective_roots = object_roots;
     if let Some(repo) = &resolved_repo {
-        if let Some(config) = read_repo_config(repo)? {
-            if let Some(bundle_repo_id) = bundle
+        if let Some(config) = read_repo_config(repo)?
+            && let Some(bundle_repo_id) = bundle
                 .envelope
                 .record(RecordKind::Repository)
                 .and_then(|record| record.bytes(2))
-            {
-                if bundle_repo_id != config.repository.as_slice() {
-                    let refusal = PccRefusal::new(
-                        RefusalCode::PccRepositoryMismatch,
-                        "repository.repositoryId",
-                    );
-                    return Err(proof_output::verify_error(
-                        proof_output::format_verify_refusal_styled(
-                            &refusal,
-                            None,
-                            None,
-                            args.evaluation_time,
-                            version,
-                            ctx.is_json(),
-                            style,
-                        ),
-                        1,
-                        ctx.is_json(),
-                    ));
-                }
-            }
+            && bundle_repo_id != config.repository.as_slice()
+        {
+            let refusal = PccRefusal::new(
+                RefusalCode::PccRepositoryMismatch,
+                "repository.repositoryId",
+            );
+            return Err(proof_output::verify_error(
+                proof_output::format_verify_refusal_styled(
+                    &refusal,
+                    None,
+                    None,
+                    args.evaluation_time,
+                    version,
+                    ctx.is_json(),
+                    style,
+                ),
+                1,
+                ctx.is_json(),
+            ));
         }
         let objects_dir = repo.join(".ord").join("objects");
         match fs::metadata(&objects_dir) {

@@ -338,10 +338,9 @@ fn reconcile_head_after_undo(
         wc_parent,
         candidate.as_ref(),
         from_history,
-    ) {
-        if current.as_ref() != Some(&desired) {
-            crate::head::write_transition(repo, undo_op, current, &desired)?;
-        }
+    ) && current.as_ref() != Some(&desired)
+    {
+        crate::head::write_transition(repo, undo_op, current, &desired)?;
     }
     Ok(())
 }

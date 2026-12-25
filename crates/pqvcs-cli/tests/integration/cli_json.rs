@@ -813,19 +813,19 @@ fn git_bridge_commands_emit_json_envelopes() {
     let mut git_init_bare = std::process::Command::new("git");
     crate::common::git::isolate_git(&mut git_init_bare, &ord);
     assert!(git_init_bare
-        .args(["init", "--bare", bare.to_str().unwrap()])
+        .args([
+            "init",
+            "--quiet",
+            "--template=",
+            "--bare",
+            bare.to_str().unwrap()
+        ])
         .status()
         .unwrap()
         .success());
+    crate::common::git::disable_git_maintenance_at(&bare);
 
-    let mut git_init = std::process::Command::new("git");
-    crate::common::git::isolate_git(&mut git_init, &ord);
-    assert!(git_init
-        .current_dir(ord.work())
-        .args(["init", "-b", "main"])
-        .status()
-        .unwrap()
-        .success());
+    crate::common::git::init_git_on_branch(&ord, "main");
 
     std::fs::write(ord.work().join("README.md"), b"hello\n").unwrap();
     for args in [

@@ -163,18 +163,18 @@ pub(crate) fn effective_active_branch(
             LocalHead::Attached(_) | LocalHead::Detached => None,
         });
     }
-    if crate::git::colocate::is_colocated(repo) {
-        if let Some(sync_id) = idx.git_syncs().last() {
-            let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
-            if let HeadState::Attached(ref_name) = sync.head {
-                if let Some(branch) = ref_name.strip_prefix(b"refs/heads/") {
-                    if !branch.is_empty() && view.branch(branch).is_some() {
-                        return Ok(Some(branch.to_vec()));
-                    }
-                }
-            }
-            return Ok(None);
+    if crate::git::colocate::is_colocated(repo)
+        && let Some(sync_id) = idx.git_syncs().last()
+    {
+        let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
+        if let HeadState::Attached(ref_name) = sync.head
+            && let Some(branch) = ref_name.strip_prefix(b"refs/heads/")
+            && !branch.is_empty()
+            && view.branch(branch).is_some()
+        {
+            return Ok(Some(branch.to_vec()));
         }
+        return Ok(None);
     }
     let wc = load_change(store, repo.workspace_working_copy(view)?)?;
     if !wc.parents.is_empty() && view.branch(b"main") == wc.parents.first() {

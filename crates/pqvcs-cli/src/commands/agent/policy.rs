@@ -29,27 +29,27 @@ pub struct AgentPolicyArgs {
 /// Checks `ord agent`'s arguments before touching the repository
 /// (Requirement 13.3; design.md, "CLI: agent runs").
 pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
-    if let Some(hours) = args.hours {
-        if !(1..=168).contains(&hours) {
-            return Err(CliError::BadAgentArgs("--hours must be from 1 to 168"));
-        }
+    if let Some(hours) = args.hours
+        && !(1..=168).contains(&hours)
+    {
+        return Err(CliError::BadAgentArgs("--hours must be from 1 to 168"));
     }
-    if let Some(name) = args.name.as_deref() {
-        if name.is_empty() || name.len() > 64 || !name.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
-            return Err(CliError::BadAgentArgs(
-                "--name must be 1 to 64 printable ASCII bytes",
-            ));
-        }
+    if let Some(name) = args.name.as_deref()
+        && (name.is_empty() || name.len() > 64 || !name.bytes().all(|b| (0x20..=0x7e).contains(&b)))
+    {
+        return Err(CliError::BadAgentArgs(
+            "--name must be 1 to 64 printable ASCII bytes",
+        ));
     }
     if let Some(profile) = args.profile.as_deref() {
         validate_agent_profile_name(profile)?;
     }
-    if let Some(message) = args.message.as_deref() {
-        if message.is_empty() || message.len() > MAX_RUN_MESSAGE_BYTES {
-            return Err(CliError::BadAgentArgs(
-                "--message must be 1 to 4096 UTF-8 bytes",
-            ));
-        }
+    if let Some(message) = args.message.as_deref()
+        && (message.is_empty() || message.len() > MAX_RUN_MESSAGE_BYTES)
+    {
+        return Err(CliError::BadAgentArgs(
+            "--message must be 1 to 4096 UTF-8 bytes",
+        ));
     }
     if args.command.is_empty() {
         return Err(CliError::BadAgentArgs("the command is empty"));

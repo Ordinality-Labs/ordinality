@@ -1357,14 +1357,14 @@ fn retry_rescues_edits_saved_while_file_was_held_open() {
         .unwrap();
     let held = RefCell::new(Some(handle));
     fault::set(move |p| {
-        if matches!(p, Point::RetryWait(path) if path == b"a.txt") {
-            if let Some(mut file) = held.borrow_mut().take() {
-                file.seek(SeekFrom::Start(0)).unwrap();
-                file.set_len(0).unwrap();
-                file.write_all(b"draft 2").unwrap();
-                file.sync_all().unwrap();
-                // Handle drops here, releasing the lock before the next retry attempt.
-            }
+        if matches!(p, Point::RetryWait(path) if path == b"a.txt")
+            && let Some(mut file) = held.borrow_mut().take()
+        {
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.set_len(0).unwrap();
+            file.write_all(b"draft 2").unwrap();
+            file.sync_all().unwrap();
+            // Handle drops here, releasing the lock before the next retry attempt.
         }
         false
     });
@@ -1403,13 +1403,13 @@ fn retry_remove_rescues_edits_saved_while_file_was_held_open() {
         .unwrap();
     let held = RefCell::new(Some(handle));
     fault::set(move |p| {
-        if matches!(p, Point::RetryWait(path) if path == b"a.txt") {
-            if let Some(mut file) = held.borrow_mut().take() {
-                file.seek(SeekFrom::Start(0)).unwrap();
-                file.set_len(0).unwrap();
-                file.write_all(b"draft 2").unwrap();
-                file.sync_all().unwrap();
-            }
+        if matches!(p, Point::RetryWait(path) if path == b"a.txt")
+            && let Some(mut file) = held.borrow_mut().take()
+        {
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.set_len(0).unwrap();
+            file.write_all(b"draft 2").unwrap();
+            file.sync_all().unwrap();
         }
         false
     });

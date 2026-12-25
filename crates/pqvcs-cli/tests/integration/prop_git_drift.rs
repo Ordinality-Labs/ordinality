@@ -529,6 +529,7 @@ fn run_race(
         amend: false,
         no_verify: false,
         verbose: false,
+        patch: false,
         paths: Vec::new(),
     };
     let race_env = RaceEnv {

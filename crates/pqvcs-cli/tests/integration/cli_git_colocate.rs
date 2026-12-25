@@ -952,6 +952,7 @@ mod tests {
             no_verify: false,
             amend: false,
             verbose: false,
+            patch: false,
             paths: Vec::new(),
         };
         let run_save = || {

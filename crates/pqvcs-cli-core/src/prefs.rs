@@ -61,6 +61,8 @@ const MAX_ALIAS_NAME_LEN: usize = 64;
 /// Built-in top-level `ord` subcommands that command aliases may not shadow.
 pub const BUILTIN_COMMANDS: &[&str] = &[
     "init",
+    "clone",
+    "pull",
     "status",
     "diff",
     "show",
@@ -240,14 +242,14 @@ impl PrefKey {
             "agent.deny_paths" => Ok(Self::AgentDenyPaths),
             _ => {
                 if let Some(rest) = key.strip_prefix("agent.profile.") {
-                    if let Some((name, raw_field)) = rest.rsplit_once('.') {
-                        if let Some(field) = AgentProfileField::parse(raw_field) {
-                            validate_agent_profile_name(name)?;
-                            return Ok(Self::AgentProfile {
-                                name: name.to_owned(),
-                                field,
-                            });
-                        }
+                    if let Some((name, raw_field)) = rest.rsplit_once('.')
+                        && let Some(field) = AgentProfileField::parse(raw_field)
+                    {
+                        validate_agent_profile_name(name)?;
+                        return Ok(Self::AgentProfile {
+                            name: name.to_owned(),
+                            field,
+                        });
                     }
                     return Err(CliError::ConfigUnknownKey(key.to_owned()));
                 }
@@ -553,12 +555,12 @@ impl LayeredPreferences {
         }
         for (key, value) in self.local.iter() {
             let key_str = key.as_key_string();
-            if key.is_additive_deny() {
-                if let Some((global_val, _)) = merged.get(&key_str) {
-                    let combined = merge_additive_deny(key, global_val, value);
-                    merged.insert(key_str, (combined, PrefScope::Merged));
-                    continue;
-                }
+            if key.is_additive_deny()
+                && let Some((global_val, _)) = merged.get(&key_str)
+            {
+                let combined = merge_additive_deny(key, global_val, value);
+                merged.insert(key_str, (combined, PrefScope::Merged));
+                continue;
             }
             merged.insert(key_str, (value.to_owned(), PrefScope::Local));
         }

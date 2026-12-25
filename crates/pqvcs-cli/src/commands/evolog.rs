@@ -106,24 +106,22 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
     let want_diffs = args.stat || args.patch;
     let mut tree_cache = (want_diffs || !ctx.is_json()).then(|| TreeCache::new(repo.store()));
     let mut diffs_by_rev: HashMap<ObjectId, Vec<FileDiff>> = HashMap::new();
-    if want_diffs {
-        if let Some(cache) = tree_cache.as_mut() {
-            for id in &ordered {
-                let Some(change) = changes.get(id) else {
-                    continue;
-                };
-                let step_diffs = if let Some(pred_id) = change.predecessors.first() {
-                    let pred_tree = if let Some(pred) = changes.get(pred_id) {
-                        pred.tree.clone()
-                    } else {
-                        listing.change(pred_id)?.tree
-                    };
-                    diff_tree_file_diffs(repo.store(), cache, &pred_tree, &change.tree, args.patch)?
+    if want_diffs && let Some(cache) = tree_cache.as_mut() {
+        for id in &ordered {
+            let Some(change) = changes.get(id) else {
+                continue;
+            };
+            let step_diffs = if let Some(pred_id) = change.predecessors.first() {
+                let pred_tree = if let Some(pred) = changes.get(pred_id) {
+                    pred.tree.clone()
                 } else {
-                    Vec::new()
+                    listing.change(pred_id)?.tree
                 };
-                diffs_by_rev.insert(id.clone(), step_diffs);
-            }
+                diff_tree_file_diffs(repo.store(), cache, &pred_tree, &change.tree, args.patch)?
+            } else {
+                Vec::new()
+            };
+            diffs_by_rev.insert(id.clone(), step_diffs);
         }
     }
 
@@ -329,22 +327,22 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
             };
             let row = format_evolog_row(&mut listing, &idx, id, change, prefixes);
             let _ = writeln!(out, "{marker} {row}");
-            if let Some(diffs) = diffs_by_rev.get(id) {
-                if !diffs.is_empty() {
-                    if args.stat {
-                        render_stat_entries_styled(&mut out, diffs, "    ", style);
-                        let mut summary = String::new();
-                        render_stat_summary_styled(&mut summary, diffs, style);
-                        for line in summary.lines() {
-                            let _ = writeln!(out, "    {line}");
-                        }
+            if let Some(diffs) = diffs_by_rev.get(id)
+                && !diffs.is_empty()
+            {
+                if args.stat {
+                    render_stat_entries_styled(&mut out, diffs, "    ", style);
+                    let mut summary = String::new();
+                    render_stat_summary_styled(&mut summary, diffs, style);
+                    for line in summary.lines() {
+                        let _ = writeln!(out, "    {line}");
                     }
-                    if args.patch {
-                        let mut patch_buf = String::new();
-                        render_patches_styled(&mut patch_buf, diffs, style);
-                        for line in patch_buf.lines() {
-                            let _ = writeln!(out, "    {line}");
-                        }
+                }
+                if args.patch {
+                    let mut patch_buf = String::new();
+                    render_patches_styled(&mut patch_buf, diffs, style);
+                    for line in patch_buf.lines() {
+                        let _ = writeln!(out, "    {line}");
                     }
                 }
             }
@@ -391,26 +389,26 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
             .cloned()
             .collect();
         let mut details = Vec::new();
-        if let Some(diffs) = diffs_by_rev.get(id) {
-            if !diffs.is_empty() {
-                if args.stat {
-                    let mut stat_buf = String::new();
-                    render_stat_entries_styled(&mut stat_buf, diffs, "  ", style);
-                    for line in stat_buf.lines() {
-                        details.push(line.to_owned());
-                    }
-                    let mut summary = String::new();
-                    render_stat_summary_styled(&mut summary, diffs, style);
-                    for line in summary.lines() {
-                        details.push(format!("  {line}"));
-                    }
+        if let Some(diffs) = diffs_by_rev.get(id)
+            && !diffs.is_empty()
+        {
+            if args.stat {
+                let mut stat_buf = String::new();
+                render_stat_entries_styled(&mut stat_buf, diffs, "  ", style);
+                for line in stat_buf.lines() {
+                    details.push(line.to_owned());
                 }
-                if args.patch {
-                    let mut patch_buf = String::new();
-                    render_patches_styled(&mut patch_buf, diffs, style);
-                    for line in patch_buf.lines() {
-                        details.push(format!("  {line}"));
-                    }
+                let mut summary = String::new();
+                render_stat_summary_styled(&mut summary, diffs, style);
+                for line in summary.lines() {
+                    details.push(format!("  {line}"));
+                }
+            }
+            if args.patch {
+                let mut patch_buf = String::new();
+                render_patches_styled(&mut patch_buf, diffs, style);
+                for line in patch_buf.lines() {
+                    details.push(format!("  {line}"));
                 }
             }
         }
