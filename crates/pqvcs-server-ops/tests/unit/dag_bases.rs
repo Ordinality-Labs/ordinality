@@ -236,11 +236,11 @@ fn reference_ancestors(graph: &TestDag, start: &[u8]) -> BTreeSet<Vec<u8>> {
     let mut out = BTreeSet::new();
     let mut stack = vec![start.to_vec()];
     while let Some(node) = stack.pop() {
-        if out.insert(node.clone()) {
-            if let Some(parents) = graph.get(&node) {
-                for parent in parents {
-                    stack.push(parent.clone());
-                }
+        if out.insert(node.clone())
+            && let Some(parents) = graph.get(&node)
+        {
+            for parent in parents {
+                stack.push(parent.clone());
             }
         }
     }

@@ -334,12 +334,12 @@ fn parse_signer_info(signer_info: &[u8], tst_info_der: &[u8]) -> Result<ParsedSi
 
     // Optional signedAttrs [0] IMPLICIT Attributes
     let mut signed_attrs_set_der = None;
-    if let Ok((tlv, next)) = read_tlv(rest) {
-        if tlv.tag == 0xa0 {
-            verify_signed_attrs_message_digest(tlv.value, signer_digest_alg, tst_info_der)?;
-            signed_attrs_set_der = Some(encode_der_tlv(0x31, tlv.value));
-            rest = next;
-        }
+    if let Ok((tlv, next)) = read_tlv(rest)
+        && tlv.tag == 0xa0
+    {
+        verify_signed_attrs_message_digest(tlv.value, signer_digest_alg, tst_info_der)?;
+        signed_attrs_set_der = Some(encode_der_tlv(0x31, tlv.value));
+        rest = next;
     }
 
     // signatureAlgorithm AlgorithmIdentifier
@@ -484,10 +484,10 @@ fn extract_spki_from_x509_cert(cert_der: &[u8]) -> Result<TsaPublicKey, String> 
     let (tbs, _) = read_expected_tlv(cert_body, 0x30)?;
     let mut cur = tbs;
     // Optional [0] EXPLICIT version
-    if let Ok((tlv, next)) = read_tlv(cur) {
-        if tlv.tag == 0xa0 {
-            cur = next;
-        }
+    if let Ok((tlv, next)) = read_tlv(cur)
+        && tlv.tag == 0xa0
+    {
+        cur = next;
     }
     // serialNumber INTEGER
     let (_, cur) = read_expected_tlv(cur, 0x02)?;

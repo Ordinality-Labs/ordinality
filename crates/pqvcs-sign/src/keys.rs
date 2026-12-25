@@ -381,13 +381,13 @@ pub(crate) fn select_signer_with_env_and_mode(
         }
         let parsed =
             KeyUri::parse(&uri_str).map_err(|e| ToolError::SignerBackend(e.to_string()))?;
-        if let Some(want) = requested_kind {
-            if parsed.backend_kind() != want {
-                return Err(ToolError::SignerBackend(format!(
-                    "--signer-backend {want} does not match key URI '{uri_str}' (implies {})",
-                    parsed.backend_kind()
-                )));
-            }
+        if let Some(want) = requested_kind
+            && parsed.backend_kind() != want
+        {
+            return Err(ToolError::SignerBackend(format!(
+                "--signer-backend {want} does not match key URI '{uri_str}' (implies {})",
+                parsed.backend_kind()
+            )));
         }
         match parsed {
             KeyUri::File(path) => {
@@ -449,12 +449,12 @@ pub(crate) fn select_signer_with_env_and_mode(
             }
         }
     } else {
-        if let Some(want) = requested_kind {
-            if want != SignerBackendKind::Software {
-                return Err(ToolError::SignerBackend(format!(
-                    "--signer-backend {want} requires --key-uri <URI> (or {SIGNING_KEY_URI_VAR})"
-                )));
-            }
+        if let Some(want) = requested_kind
+            && want != SignerBackendKind::Software
+        {
+            return Err(ToolError::SignerBackend(format!(
+                "--signer-backend {want} requires --key-uri <URI> (or {SIGNING_KEY_URI_VAR})"
+            )));
         }
         let sw = select_key_with_env_and_mode(key_file, profile, env, mode)?;
         let desc = sw.source.describe();
@@ -464,13 +464,13 @@ pub(crate) fn select_signer_with_env_and_mode(
         }
     };
 
-    if let Some(asked) = profile {
-        if selected.signer.profile() != asked {
-            return Err(ToolError::ProfileFixed {
-                key: selected.signer.profile(),
-                asked,
-            });
-        }
+    if let Some(asked) = profile
+        && selected.signer.profile() != asked
+    {
+        return Err(ToolError::ProfileFixed {
+            key: selected.signer.profile(),
+            asked,
+        });
     }
     Ok(selected)
 }
@@ -522,13 +522,13 @@ pub fn select_key_with_env_and_mode(
             mode,
         )?
     };
-    if let Some(asked) = profile {
-        if selected.pair.profile() != asked {
-            return Err(ToolError::ProfileFixed {
-                key: selected.pair.profile(),
-                asked,
-            });
-        }
+    if let Some(asked) = profile
+        && selected.pair.profile() != asked
+    {
+        return Err(ToolError::ProfileFixed {
+            key: selected.pair.profile(),
+            asked,
+        });
     }
     Ok(selected)
 }

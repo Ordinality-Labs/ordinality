@@ -165,28 +165,25 @@ impl LocalHttpsServer {
                                     Ok(0) => break,
                                     Ok(n) => {
                                         buf.extend_from_slice(&chunk[..n]);
-                                        if header_end.is_none() {
-                                            if let Some(pos) =
+                                        if header_end.is_none()
+                                            && let Some(pos) =
                                                 buf.windows(4).position(|w| w == b"\r\n\r\n")
-                                            {
-                                                header_end = Some(pos);
-                                                let hdrs = String::from_utf8_lossy(&buf[..pos]);
-                                                for line in hdrs.lines() {
-                                                    if let Some((k, v)) = line.split_once(':') {
-                                                        if k.trim()
-                                                            .eq_ignore_ascii_case("content-length")
-                                                        {
-                                                            content_len =
-                                                                v.trim().parse().unwrap_or(0);
-                                                        }
-                                                    }
+                                        {
+                                            header_end = Some(pos);
+                                            let hdrs = String::from_utf8_lossy(&buf[..pos]);
+                                            for line in hdrs.lines() {
+                                                if let Some((k, v)) = line.split_once(':')
+                                                    && k.trim()
+                                                        .eq_ignore_ascii_case("content-length")
+                                                {
+                                                    content_len = v.trim().parse().unwrap_or(0);
                                                 }
                                             }
                                         }
-                                        if let Some(pos) = header_end {
-                                            if buf.len() >= pos + 4 + content_len {
-                                                break;
-                                            }
+                                        if let Some(pos) = header_end
+                                            && buf.len() >= pos + 4 + content_len
+                                        {
+                                            break;
                                         }
                                     }
                                     Err(_) => break,
@@ -449,10 +446,8 @@ pub(crate) fn build_rfc3161_timestamp_resp(
     ]);
 
     let mut sig = tsa_key.sign_asn1(&tst_info);
-    if corrupt_sig {
-        if let Some(last) = sig.last_mut() {
-            *last ^= 0xff;
-        }
+    if corrupt_sig && let Some(last) = sig.last_mut() {
+        *last ^= 0xff;
     }
 
     // SignerInfo (direct signature over TSTInfo, no signedAttrs).

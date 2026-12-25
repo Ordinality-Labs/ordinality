@@ -391,21 +391,21 @@ pub(crate) fn verify_tlog_proof_json(
             "checkpoint log_key_id does not match log_public_key".to_owned(),
         ));
     }
-    if let Some(want_key) = pinned_log_key {
-        if *want_key != log_key_id {
-            return Err(ToolError::TlogVerification(format!(
-                "checkpoint log_key_id {} does not match pinned --tlog-key {}",
-                hex::encode(log_key_id.as_bytes()),
-                hex::encode(want_key.as_bytes())
-            )));
-        }
+    if let Some(want_key) = pinned_log_key
+        && *want_key != log_key_id
+    {
+        return Err(ToolError::TlogVerification(format!(
+            "checkpoint log_key_id {} does not match pinned --tlog-key {}",
+            hex::encode(log_key_id.as_bytes()),
+            hex::encode(want_key.as_bytes())
+        )));
     }
-    if let Some(want_root) = pinned_root_hex {
-        if !root_hash_hex.eq_ignore_ascii_case(want_root.trim()) {
-            return Err(ToolError::TlogVerification(
-                "checkpoint root_hash does not match pinned --tlog-root".to_owned(),
-            ));
-        }
+    if let Some(want_root) = pinned_root_hex
+        && !root_hash_hex.eq_ignore_ascii_case(want_root.trim())
+    {
+        return Err(ToolError::TlogVerification(
+            "checkpoint root_hash does not match pinned --tlog-root".to_owned(),
+        ));
     }
     let cp_sig_hex = cp
         .get("checkpoint_signature")

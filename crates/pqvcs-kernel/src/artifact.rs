@@ -443,12 +443,12 @@ fn decode_signature_file_for_verify<'a>(
     };
     let (digest, length, claims) = decode_statement_body(&mut pd)?;
     pd.finish()?;
-    if let DecodedSigner::Decoded(ref pk) = signer {
-        if SignedHeader::for_key(pk) != header {
-            return Err(DecodeError::InvalidValue {
-                field: "signer public key",
-            });
-        }
+    if let DecodedSigner::Decoded(ref pk) = signer
+        && SignedHeader::for_key(pk) != header
+    {
+        return Err(DecodeError::InvalidValue {
+            field: "signer public key",
+        });
     }
     if header.alg != alg {
         return Err(bad_alg);
@@ -913,25 +913,25 @@ fn verify_artifact_core(
     if claims.name.as_deref() != Some(opts.expected_name) {
         return Err(ArtifactError::NameMismatch);
     }
-    if let Some(repo) = opts.expected_repo {
-        if claims.source_repository.as_deref() != Some(repo) {
-            return Err(ArtifactError::RepoMismatch);
-        }
+    if let Some(repo) = opts.expected_repo
+        && claims.source_repository.as_deref() != Some(repo)
+    {
+        return Err(ArtifactError::RepoMismatch);
     }
-    if let Some(revision) = opts.expected_revision {
-        if claims.source_revision.as_deref() != Some(revision) {
-            return Err(ArtifactError::RevisionMismatch);
-        }
+    if let Some(revision) = opts.expected_revision
+        && claims.source_revision.as_deref() != Some(revision)
+    {
+        return Err(ArtifactError::RevisionMismatch);
     }
-    if let Some(tag) = opts.expected_tag {
-        if claims.release_tag.as_deref() != Some(tag) {
-            return Err(ArtifactError::TagMismatch);
-        }
+    if let Some(tag) = opts.expected_tag
+        && claims.release_tag.as_deref() != Some(tag)
+    {
+        return Err(ArtifactError::TagMismatch);
     }
-    if let Some(run) = opts.expected_run {
-        if claims.ci_run.as_deref() != Some(run) {
-            return Err(ArtifactError::RunMismatch);
-        }
+    if let Some(run) = opts.expected_run
+        && claims.ci_run.as_deref() != Some(run)
+    {
+        return Err(ArtifactError::RunMismatch);
     }
     // 9.
     if let Some(pin) = opts.digest_pin {

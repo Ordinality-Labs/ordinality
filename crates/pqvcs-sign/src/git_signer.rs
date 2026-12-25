@@ -290,10 +290,10 @@ fn run_sign(args: &GitSignerArgs, status: &mut StatusSink) -> Result<(), ToolErr
         )?;
     let now_ms = SystemClock.now();
     let mut claims = Claims::new(now_ms).with_name(GIT_OBJECT_CLAIM_NAME);
-    if let Some(user) = &args.local_user {
-        if !user.is_empty() {
-            claims = claims.with_source_repository(user.as_bytes());
-        }
+    if let Some(user) = &args.local_user
+        && !user.is_empty()
+    {
+        claims = claims.with_source_repository(user.as_bytes());
     }
     let sig_bytes = SignatureFile::sign_with(
         selected.signer.public_key(),
@@ -464,11 +464,11 @@ fn run_verify(args: &GitSignerArgs, status: &mut StatusSink) -> Result<(), ToolE
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("pqvcs-sign key {short_id}"));
 
-    if let Some(ref manifest) = revocations {
-        if let Err(e) = manifest.check_not_revoked(&verified.key_id) {
-            status.write_line(&format!("[GNUPG:] BADSIG {short_id} {signer_label}"));
-            return Err(e);
-        }
+    if let Some(ref manifest) = revocations
+        && let Err(e) = manifest.check_not_revoked(&verified.key_id)
+    {
+        status.write_line(&format!("[GNUPG:] BADSIG {short_id} {signer_label}"));
+        return Err(e);
     }
 
     let utc = utc_time(verified.claims.signing_time);

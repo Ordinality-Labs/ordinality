@@ -241,10 +241,10 @@ impl OfflineJwks {
             let key_kid = match key {
                 JwkKey::Rsa { kid, .. } | JwkKey::Ec { kid, .. } => kid.as_deref(),
             };
-            if let (Some(want), Some(have)) = (jwt.kid.as_deref(), key_kid) {
-                if want != have {
-                    continue;
-                }
+            if let (Some(want), Some(have)) = (jwt.kid.as_deref(), key_kid)
+                && want != have
+            {
+                continue;
             }
             let ok = match (jwt.alg.as_str(), key) {
                 ("RS256", JwkKey::Rsa { n, e, .. }) => {
@@ -749,12 +749,12 @@ pub fn verify_oidc_attestation_with_resolver(
         }
     }
     let not_before = jwt.nbf.or(jwt.iat);
-    if let (Some(nbf), Some(exp)) = (not_before, jwt.exp) {
-        if exp < nbf {
-            return Err(ToolError::OidcVerification(
-                "OIDC token has exp earlier than nbf/iat".to_owned(),
-            ));
-        }
+    if let (Some(nbf), Some(exp)) = (not_before, jwt.exp)
+        && exp < nbf
+    {
+        return Err(ToolError::OidcVerification(
+            "OIDC token has exp earlier than nbf/iat".to_owned(),
+        ));
     }
 
     Ok(VerifiedOidcAttestation {
@@ -790,19 +790,19 @@ pub fn check_witnessed_time_within_oidc_window(
     label: &str,
 ) -> Result<(), ToolError> {
     let witnessed_secs = witnessed_time_ms / 1000;
-    if let Some(nbf) = attested.not_before_secs {
-        if witnessed_secs < nbf.saturating_sub(JWT_TIME_SKEW_SECS) {
-            return Err(ToolError::OidcVerification(format!(
-                "{label} precedes OIDC token validity window"
-            )));
-        }
+    if let Some(nbf) = attested.not_before_secs
+        && witnessed_secs < nbf.saturating_sub(JWT_TIME_SKEW_SECS)
+    {
+        return Err(ToolError::OidcVerification(format!(
+            "{label} precedes OIDC token validity window"
+        )));
     }
-    if let Some(exp) = attested.expires_at_secs {
-        if witnessed_secs > exp.saturating_add(JWT_TIME_SKEW_SECS) {
-            return Err(ToolError::OidcVerification(format!(
-                "{label} is after OIDC token expiration"
-            )));
-        }
+    if let Some(exp) = attested.expires_at_secs
+        && witnessed_secs > exp.saturating_add(JWT_TIME_SKEW_SECS)
+    {
+        return Err(ToolError::OidcVerification(format!(
+            "{label} is after OIDC token expiration"
+        )));
     }
     Ok(())
 }

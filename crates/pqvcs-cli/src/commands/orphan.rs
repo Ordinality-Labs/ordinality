@@ -281,11 +281,11 @@ fn collect_exported_reachable(
             if !locs.contains(&loc) {
                 locs.push(loc.clone());
             }
-            if let Ok(bytes) = repo.store().get(&rev) {
-                if let Ok(change) = Change::decode(&bytes) {
-                    for parent in change.parents {
-                        stack.push(parent);
-                    }
+            if let Ok(bytes) = repo.store().get(&rev)
+                && let Ok(change) = Change::decode(&bytes)
+            {
+                for parent in change.parents {
+                    stack.push(parent);
                 }
             }
         }
@@ -442,24 +442,24 @@ fn scan_unpublished_revisions(
     let view_reachable = collect_view_reachable(repo, &view);
 
     // 1. Non-empty working-copy revision (snapshotted changes not yet saved/published).
-    if let Ok(wc_bytes) = repo.store().get(&view.working_copy) {
-        if let Ok(wc_change) = Change::decode(&wc_bytes) {
-            let wc_has_changes = change_differs_from_parent(repo, &wc_change, &empty_tree_id);
-            let is_exported = exported.is_some_and(|m| m.contains_key(&view.working_copy));
-            if wc_has_changes && !is_exported && reported.insert(view.working_copy.clone()) {
-                let prefix = short_obj_id(&view.working_copy);
-                items.push(OrphanItem {
-                    class: OrphanClass::UnpublishedRevision,
-                    id: prefix.clone(),
-                    summary: format!(
-                        "working-copy revision {prefix} has unpublished changes not saved or exported"
-                    ),
-                    reachable_elsewhere: false,
-                    reachability_locations: Vec::new(),
-                    recovery_command: "ord save -m \"save working copy\"".to_owned(),
-                    blocks_gc: true,
-                });
-            }
+    if let Ok(wc_bytes) = repo.store().get(&view.working_copy)
+        && let Ok(wc_change) = Change::decode(&wc_bytes)
+    {
+        let wc_has_changes = change_differs_from_parent(repo, &wc_change, &empty_tree_id);
+        let is_exported = exported.is_some_and(|m| m.contains_key(&view.working_copy));
+        if wc_has_changes && !is_exported && reported.insert(view.working_copy.clone()) {
+            let prefix = short_obj_id(&view.working_copy);
+            items.push(OrphanItem {
+                class: OrphanClass::UnpublishedRevision,
+                id: prefix.clone(),
+                summary: format!(
+                    "working-copy revision {prefix} has unpublished changes not saved or exported"
+                ),
+                reachable_elsewhere: false,
+                reachability_locations: Vec::new(),
+                recovery_command: "ord save -m \"save working copy\"".to_owned(),
+                blocks_gc: true,
+            });
         }
     }
 
@@ -564,11 +564,11 @@ fn collect_view_reachable(repo: &Repo, view: &View) -> HashSet<ObjectId> {
         if !seen.insert(rev.clone()) {
             continue;
         }
-        if let Ok(bytes) = repo.store().get(&rev) {
-            if let Ok(change) = Change::decode(&bytes) {
-                for parent in change.parents {
-                    stack.push(parent);
-                }
+        if let Ok(bytes) = repo.store().get(&rev)
+            && let Ok(change) = Change::decode(&bytes)
+        {
+            for parent in change.parents {
+                stack.push(parent);
             }
         }
     }
@@ -668,39 +668,39 @@ fn scan_parked_git_commits(
     }
 
     // 2. Live Git refs under `refs/ord/parked/` not already represented in the View.
-    if let Some(ctx) = git_ctx {
-        if let Some(state) = &ctx.live_state {
-            for (ref_name, git_id) in &state.refs {
-                if !ref_name.starts_with(b"refs/ord/parked/") {
-                    continue;
-                }
-                if let Some(view_branch) = drift::branch_for_ref(ref_name) {
-                    if seen_parked_branches.contains(&view_branch) {
-                        continue;
-                    }
-                }
-                let locations = ctx
-                    .mapping
-                    .revision_for_git(git_id)
-                    .and_then(|rev| ctx.exported_reachable.get(rev))
-                    .cloned()
-                    .unwrap_or_default();
-                let reachable_elsewhere = !locations.is_empty();
-                let ref_label = escape(ref_name);
-                let git_hex = hex::encode(git_id.bytes());
-                let git_short = short_hex(&git_hex);
-                items.push(OrphanItem {
-                    class: OrphanClass::ParkedGitCommit,
-                    id: ref_label.clone(),
-                    summary: format!(
-                        "parked Git ref '{ref_label}' (commit {git_short}) has not been integrated"
-                    ),
-                    reachable_elsewhere,
-                    reachability_locations: locations,
-                    recovery_command: "ord git sync".to_owned(),
-                    blocks_gc: !reachable_elsewhere,
-                });
+    if let Some(ctx) = git_ctx
+        && let Some(state) = &ctx.live_state
+    {
+        for (ref_name, git_id) in &state.refs {
+            if !ref_name.starts_with(b"refs/ord/parked/") {
+                continue;
             }
+            if let Some(view_branch) = drift::branch_for_ref(ref_name)
+                && seen_parked_branches.contains(&view_branch)
+            {
+                continue;
+            }
+            let locations = ctx
+                .mapping
+                .revision_for_git(git_id)
+                .and_then(|rev| ctx.exported_reachable.get(rev))
+                .cloned()
+                .unwrap_or_default();
+            let reachable_elsewhere = !locations.is_empty();
+            let ref_label = escape(ref_name);
+            let git_hex = hex::encode(git_id.bytes());
+            let git_short = short_hex(&git_hex);
+            items.push(OrphanItem {
+                class: OrphanClass::ParkedGitCommit,
+                id: ref_label.clone(),
+                summary: format!(
+                    "parked Git ref '{ref_label}' (commit {git_short}) has not been integrated"
+                ),
+                reachable_elsewhere,
+                reachability_locations: locations,
+                recovery_command: "ord git sync".to_owned(),
+                blocks_gc: !reachable_elsewhere,
+            });
         }
     }
 
@@ -757,11 +757,11 @@ fn scan_stale_locks_and_roots(
                 continue;
             }
             let active_path = entry.path().join("active");
-            if let Ok(file) = File::open(&active_path) {
-                if let Ok(()) = file.try_lock_shared() {
-                    drop(file);
-                    stale_runs.insert(run_hex.to_owned(), active_path);
-                }
+            if let Ok(file) = File::open(&active_path)
+                && let Ok(()) = file.try_lock_shared()
+            {
+                drop(file);
+                stale_runs.insert(run_hex.to_owned(), active_path);
             }
         }
         for (run_hex, _) in stale_runs {
@@ -781,12 +781,11 @@ fn scan_stale_locks_and_roots(
     }
 
     // 3. Stale Git lock files when colocated.
-    if colocated {
-        if let Ok(dot_git) = colocate::validate_dot_git(repo.root()) {
-            for lock_name in ["index.lock", "HEAD.lock", "packed-refs.lock"] {
-                let lock_path = dot_git.join(lock_name);
-                if lock_path.exists() {
-                    items.push(OrphanItem {
+    if colocated && let Ok(dot_git) = colocate::validate_dot_git(repo.root()) {
+        for lock_name in ["index.lock", "HEAD.lock", "packed-refs.lock"] {
+            let lock_path = dot_git.join(lock_name);
+            if lock_path.exists() {
+                items.push(OrphanItem {
                         class: OrphanClass::StaleLockOrRoot,
                         id: format!(".git/{lock_name}"),
                         summary: format!(
@@ -797,7 +796,6 @@ fn scan_stale_locks_and_roots(
                         recovery_command: format!("rm .git/{lock_name}"),
                         blocks_gc: true,
                     });
-                }
             }
         }
     }

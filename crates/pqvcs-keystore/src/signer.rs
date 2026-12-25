@@ -314,10 +314,11 @@ fn parse_pkcs11_uri(body: &str, raw: &str) -> Result<KeyUri, KeyStoreError> {
     }
     if let Some(query) = query_part {
         for pair in query.split('&').filter(|s| !s.is_empty()) {
-            if let Some((k, v)) = pair.split_once('=') {
-                if k.trim() == "module-path" && !v.trim().is_empty() {
-                    module_path = Some(v.trim().to_owned());
-                }
+            if let Some((k, v)) = pair.split_once('=')
+                && k.trim() == "module-path"
+                && !v.trim().is_empty()
+            {
+                module_path = Some(v.trim().to_owned());
             }
         }
     }
