@@ -3,112 +3,108 @@
 use std::fmt::Write as _;
 
 use super::{PairStatus, RangeDiffEntry, RevisionData};
-use crate::commands::diff::{diff_files_json, diff_summary_json, render_stat_entries_styled};
+use crate::commands::diff::{render_stat_entries_styled, write_diff_files, write_diff_summary};
 use crate::commands::log::{format_time, hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use crate::display::escape;
-use crate::json::Json;
+use crate::json::{JsonObject, JsonSink};
 use crate::term::Style;
 
-fn revision_json(rev: &RevisionData, include_stat: bool) -> Json {
-    let mut fields = vec![
-        ("change_id", Json::text(rev.change.id.render())),
-        ("revision", Json::text(rev.id.render())),
-        (
-            "parents",
-            Json::Array(
-                rev.change
-                    .parents
-                    .iter()
-                    .map(|p| Json::text(p.render()))
-                    .collect(),
-            ),
-        ),
-        ("time", Json::Number(rev.change.time)),
-        ("timestamp", Json::text(format_time(rev.change.time))),
-        ("signer", Json::text(rev.signer.clone())),
-        ("has_conflict", Json::Bool(rev.has_conflict)),
-        ("description", Json::text(rev.description_escaped.clone())),
-    ];
+fn write_revision_json<S: JsonSink>(
+    obj: &mut JsonObject<'_, S>,
+    rev: &RevisionData,
+    include_stat: bool,
+) {
+    let change_id = rev.change.id.render();
+    let rev_id = rev.id.render();
+    let timestamp = format_time(rev.change.time);
+    obj.field_str("change_id", &change_id);
+    obj.field_str("revision", &rev_id);
+    obj.field_array("parents", |arr| {
+        for p in &rev.change.parents {
+            let p_str = p.render();
+            arr.str(&p_str);
+        }
+    });
+    obj.field_u64("time", rev.change.time);
+    obj.field_str("timestamp", &timestamp);
+    obj.field_str("signer", &rev.signer);
+    obj.field_bool("has_conflict", rev.has_conflict);
+    obj.field_str("description", &rev.description_escaped);
     if include_stat {
-        fields.push(("files", diff_files_json(&rev.diffs, false)));
-        fields.push(("summary", diff_summary_json(&rev.diffs)));
+        obj.field_array("files", |arr| write_diff_files(arr, &rev.diffs, false));
+        obj.field_object("summary", |s| write_diff_summary(s, &rev.diffs));
     }
-    Json::Object(fields)
 }
 
-pub(super) fn range_diff_json(
+pub(super) fn write_range_diff_json<S: JsonSink>(
+    root: &mut JsonObject<'_, S>,
     left: &[RevisionData],
     right: &[RevisionData],
     entries: &[RangeDiffEntry],
     include_stat: bool,
-) -> Json {
+) {
     let mut equal_count = 0u64;
     let mut modified_count = 0u64;
     let mut removed_count = 0u64;
     let mut added_count = 0u64;
 
-    let mut items = Vec::with_capacity(entries.len());
-    for entry in entries {
-        match entry.status {
-            PairStatus::Equal => equal_count = equal_count.saturating_add(1),
-            PairStatus::Modified => modified_count = modified_count.saturating_add(1),
-            PairStatus::Removed => removed_count = removed_count.saturating_add(1),
-            PairStatus::Added => added_count = added_count.saturating_add(1),
+    root.field_array("entries", |arr| {
+        for entry in entries {
+            match entry.status {
+                PairStatus::Equal => equal_count = equal_count.saturating_add(1),
+                PairStatus::Modified => modified_count = modified_count.saturating_add(1),
+                PairStatus::Removed => removed_count = removed_count.saturating_add(1),
+                PairStatus::Added => added_count = added_count.saturating_add(1),
+            }
+            let symbol = entry.status.symbol().to_string();
+            arr.object(|item| {
+                item.field_str("status", entry.status.as_str());
+                item.field_str("symbol", &symbol);
+                item.field_opt_str("matched_by", entry.matched_by.map(|m| m.as_str()));
+                item.field_opt_u64(
+                    "old_index",
+                    entry
+                        .old_idx
+                        .map(|i| u64::try_from(i.saturating_add(1)).unwrap_or(u64::MAX)),
+                );
+                item.field_opt_u64(
+                    "new_index",
+                    entry
+                        .new_idx
+                        .map(|i| u64::try_from(i.saturating_add(1)).unwrap_or(u64::MAX)),
+                );
+                match entry.old_idx.and_then(|i| left.get(i)) {
+                    Some(r) => {
+                        item.field_object("old", |o| write_revision_json(o, r, include_stat))
+                    }
+                    None => item.field_null("old"),
+                }
+                match entry.new_idx.and_then(|i| right.get(i)) {
+                    Some(r) => {
+                        item.field_object("new", |o| write_revision_json(o, r, include_stat))
+                    }
+                    None => item.field_null("new"),
+                }
+                match entry.metadata_delta.as_ref() {
+                    Some(delta) => item.field_object("metadata_delta", |d| {
+                        d.field_bool("change_id_changed", delta.change_id_changed);
+                        d.field_bool("description_changed", delta.description_changed);
+                        d.field_bool("parents_changed", delta.parents_changed);
+                        d.field_bool("signer_changed", delta.signer_changed);
+                    }),
+                    None => item.field_null("metadata_delta"),
+                }
+                item.field_opt_str("interdiff", entry.interdiff.as_deref());
+            });
         }
-        let old_json = entry
-            .old_idx
-            .and_then(|i| left.get(i))
-            .map_or(Json::Null, |r| revision_json(r, include_stat));
-        let new_json = entry
-            .new_idx
-            .and_then(|i| right.get(i))
-            .map_or(Json::Null, |r| revision_json(r, include_stat));
-        let delta_json = entry.metadata_delta.as_ref().map_or(Json::Null, |delta| {
-            Json::Object(vec![
-                ("change_id_changed", Json::Bool(delta.change_id_changed)),
-                ("description_changed", Json::Bool(delta.description_changed)),
-                ("parents_changed", Json::Bool(delta.parents_changed)),
-                ("signer_changed", Json::Bool(delta.signer_changed)),
-            ])
-        });
-        items.push(Json::Object(vec![
-            ("status", Json::text(entry.status.as_str())),
-            ("symbol", Json::text(entry.status.symbol().to_string())),
-            (
-                "matched_by",
-                Json::opt_text(entry.matched_by.map(|m| m.as_str().to_owned())),
-            ),
-            (
-                "old_index",
-                entry.old_idx.map_or(Json::Null, |i| {
-                    Json::Number(u64::try_from(i.saturating_add(1)).unwrap_or(u64::MAX))
-                }),
-            ),
-            (
-                "new_index",
-                entry.new_idx.map_or(Json::Null, |i| {
-                    Json::Number(u64::try_from(i.saturating_add(1)).unwrap_or(u64::MAX))
-                }),
-            ),
-            ("old", old_json),
-            ("new", new_json),
-            ("metadata_delta", delta_json),
-            ("interdiff", Json::opt_text(entry.interdiff.clone())),
-        ]));
-    }
+    });
 
-    Json::Object(vec![
-        ("entries", Json::Array(items)),
-        (
-            "summary",
-            Json::Object(vec![
-                ("equal", Json::Number(equal_count)),
-                ("modified", Json::Number(modified_count)),
-                ("removed", Json::Number(removed_count)),
-                ("added", Json::Number(added_count)),
-            ]),
-        ),
-    ])
+    root.field_object("summary", |s| {
+        s.field_u64("equal", equal_count);
+        s.field_u64("modified", modified_count);
+        s.field_u64("removed", removed_count);
+        s.field_u64("added", added_count);
+    });
 }
 
 pub(super) fn render_range_diff_text(

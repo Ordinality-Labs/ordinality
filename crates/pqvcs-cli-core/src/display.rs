@@ -92,6 +92,25 @@ pub fn pad_right_display_width(text: &str, target_width: usize) -> String {
     out
 }
 
+/// Borrowing fast path for [`escape`]: returns [`Cow::Borrowed`] when `bytes`
+/// is valid UTF-8 containing no backslashes or unsafe display characters,
+/// avoiding per-path `String` allocations during JSON streaming.
+pub fn escape_cow(bytes: &[u8]) -> Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        let clean = if text.is_ascii() {
+            text.bytes().all(|b| matches!(b, 0x20..=0x7e) && b != b'\\')
+        } else {
+            !text
+                .chars()
+                .any(|ch| ch == '\\' || is_unsafe_display_char(ch))
+        };
+        if clean {
+            return Cow::Borrowed(text);
+        }
+    }
+    Cow::Owned(escape(bytes))
+}
+
 /// Escapes unsafe terminal control characters in `text` (ASCII C0/DEL, C1,
 /// Unicode bidirectional controls, and line/paragraph separators) as lowercase
 /// `\xHH` bytes while preserving printable characters and existing backslashes.
@@ -218,6 +237,34 @@ mod tests {
         assert_eq!(pad_right_display_width("日本語", 8), "日本語  ");
         // Target narrower than text width uses saturating subtraction (no panic, no truncation).
         assert_eq!(pad_right_display_width("日本語", 4), "日本語");
+    }
+
+    #[test]
+    fn escape_cow_borrows_clean_paths_and_matches_escape() {
+        assert!(matches!(
+            escape_cow(b"crates/pqvcs-cli/src/main.rs"),
+            Cow::Borrowed("crates/pqvcs-cli/src/main.rs")
+        ));
+        assert!(matches!(escape_cow(b""), Cow::Borrowed("")));
+        assert!(matches!(
+            escape_cow("café 日本語 😀".as_bytes()),
+            Cow::Borrowed("café 日本語 😀")
+        ));
+
+        for sample in [
+            b"a\\b".as_slice(),
+            b"\x1b[31m\n\x7f\xff ",
+            b"\\x41",
+            "\u{0080}\u{009f}".as_bytes(),
+            "\u{061c}".as_bytes(),
+            "\u{200e}\u{200f}".as_bytes(),
+            "\u{2028}\u{2029}\u{202a}\u{202e}".as_bytes(),
+            "\u{2066}\u{2069}".as_bytes(),
+        ] {
+            let cow = escape_cow(sample);
+            assert!(matches!(cow, Cow::Owned(_)));
+            assert_eq!(cow.as_ref(), escape(sample));
+        }
     }
 
     #[test]

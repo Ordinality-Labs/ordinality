@@ -1041,11 +1041,9 @@ pub(crate) mod tests {
 
     #[test]
     fn replay_permit_enforces_replayed_prestate_purposes_and_keys() {
-        use pqvcs_server_identity::governance_test_fixtures as fixtures;
-
-        let prestate = fixtures::prestate();
-        let voter_account = fixtures::account(fixtures::VOTER1);
-        let voter_key = fixtures::key(fixtures::VOTER1);
+        use pqvcs_server_identity::governance_test_fixtures as gtf;
+        let prestate = gtf::prestate();
+        let (voter_account, voter_key) = (gtf::account(gtf::VOTER1), gtf::key(gtf::VOTER1));
         let header = SignedHeader {
             profile: Profile::Strict,
             algorithm: SignatureAlgorithm::MlDsa87,
