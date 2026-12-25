@@ -135,9 +135,20 @@ sha256_file() {
     fi
 }
 
-download_prebuilt_ord() {
-    local os arch target archive_ext exe_ext repo tag base_url archive_name
-    local sums_path archive_path expected_sha actual_sha extract_dir
+release_target=""
+release_archive_ext=""
+release_exe_ext=""
+release_tag=""
+release_base_url=""
+release_sums_path=""
+downloaded_tool_bin=""
+
+init_release_download_context() {
+    local os arch repo effective_url
+
+    if [ -n "$release_sums_path" ]; then
+        return 0
+    fi
 
     os="$(uname -s 2>/dev/null || true)"
     arch="$(uname -m 2>/dev/null || true)"
@@ -145,9 +156,14 @@ download_prebuilt_ord() {
         Linux)
             case "$arch" in
                 x86_64 | amd64)
-                    target="x86_64-unknown-linux-gnu"
-                    archive_ext="tar.gz"
-                    exe_ext=""
+                    release_target="x86_64-unknown-linux-gnu"
+                    release_archive_ext="tar.gz"
+                    release_exe_ext=""
+                    ;;
+                aarch64 | arm64)
+                    release_target="aarch64-unknown-linux-gnu"
+                    release_archive_ext="tar.gz"
+                    release_exe_ext=""
                     ;;
                 *)
                     fail "no prebuilt release for Linux/$arch; rerun with --from-source or --bin PATH"
@@ -156,22 +172,32 @@ download_prebuilt_ord() {
             ;;
         Darwin)
             case "$arch" in
+                x86_64 | amd64)
+                    release_target="x86_64-apple-darwin"
+                    release_archive_ext="tar.gz"
+                    release_exe_ext=""
+                    ;;
                 arm64 | aarch64)
-                    target="aarch64-apple-darwin"
-                    archive_ext="tar.gz"
-                    exe_ext=""
+                    release_target="aarch64-apple-darwin"
+                    release_archive_ext="tar.gz"
+                    release_exe_ext=""
                     ;;
                 *)
-                    fail "no prebuilt release for macOS/$arch (only Apple Silicon arm64 is published); rerun with --from-source or --bin PATH"
+                    fail "no prebuilt release for macOS/$arch; rerun with --from-source or --bin PATH"
                     ;;
             esac
             ;;
         MINGW* | MSYS* | CYGWIN*)
             case "$arch" in
                 x86_64 | amd64)
-                    target="x86_64-pc-windows-msvc"
-                    archive_ext="zip"
-                    exe_ext=".exe"
+                    release_target="x86_64-pc-windows-msvc"
+                    release_archive_ext="zip"
+                    release_exe_ext=".exe"
+                    ;;
+                aarch64 | arm64)
+                    release_target="aarch64-pc-windows-msvc"
+                    release_archive_ext="zip"
+                    release_exe_ext=".exe"
                     ;;
                 *)
                     fail "no prebuilt release for Windows/$arch; rerun with --from-source or --bin PATH"
@@ -190,32 +216,39 @@ download_prebuilt_ord() {
         if [ -z "$release_version" ] || [ "$release_version" = "latest" ]; then
             fail "ORD_RELEASE_BASE_URL requires an explicit --version TAG"
         fi
-        tag="$release_version"
-        base_url="${ORD_RELEASE_BASE_URL%/}"
+        release_tag="$release_version"
+        release_base_url="${ORD_RELEASE_BASE_URL%/}"
     else
         if [ -z "$release_version" ] || [ "$release_version" = "latest" ]; then
-            local effective_url
             effective_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")" \
                 || fail "could not resolve latest GitHub Release for ${repo}; rerun with --from-source or --bin PATH"
-            tag="${effective_url##*/}"
-            if [ -z "$tag" ] || [ "$tag" = "releases" ] || [ "$tag" = "latest" ]; then
+            release_tag="${effective_url##*/}"
+            if [ -z "$release_tag" ] || [ "$release_tag" = "releases" ] || [ "$release_tag" = "latest" ]; then
                 fail "no published GitHub Release found for ${repo}; rerun with --from-source or --bin PATH"
             fi
         else
-            tag="$release_version"
+            release_tag="$release_version"
         fi
-        base_url="https://github.com/${repo}/releases/download/${tag}"
+        release_base_url="https://github.com/${repo}/releases/download/${release_tag}"
     fi
 
-    archive_name="ord-${tag}-${target}.${archive_ext}"
     download_stage="$(mktemp -d "${TMPDIR:-/tmp}/install-ord.XXXXXX")"
-    sums_path="$download_stage/SHA256SUMS"
+    release_sums_path="$download_stage/SHA256SUMS"
+    curl -fsSL "${release_base_url}/SHA256SUMS" -o "$release_sums_path" \
+        || fail "failed to download SHA256SUMS from ${release_base_url}/SHA256SUMS"
+}
+
+download_prebuilt_tool() {
+    local tool="$1"
+    local archive_name archive_path expected_sha actual_sha extract_dir bin_path
+
+    init_release_download_context
+
+    archive_name="${tool}-${release_tag}-${release_target}.${release_archive_ext}"
     archive_path="$download_stage/$archive_name"
 
-    curl -fsSL "${base_url}/SHA256SUMS" -o "$sums_path" \
-        || fail "failed to download SHA256SUMS from ${base_url}/SHA256SUMS"
-    curl -fsSL "${base_url}/${archive_name}" -o "$archive_path" \
-        || fail "failed to download ${archive_name} from ${base_url}/${archive_name}"
+    curl -fsSL "${release_base_url}/${archive_name}" -o "$archive_path" \
+        || fail "failed to download ${archive_name} from ${release_base_url}/${archive_name}"
 
     expected_sha="$(awk -v name="$archive_name" '{
         f = $2
@@ -224,7 +257,7 @@ download_prebuilt_ord() {
             print tolower($1)
             exit
         }
-    }' "$sums_path")"
+    }' "$release_sums_path")"
     if [[ ! "$expected_sha" =~ ^[0-9a-f]{64}$ ]]; then
         fail "SHA256SUMS does not contain a valid SHA-256 digest for ${archive_name}"
     fi
@@ -234,18 +267,19 @@ download_prebuilt_ord() {
         fail "SHA-256 checksum mismatch for ${archive_name}: expected ${expected_sha}, got ${actual_sha}"
     fi
 
-    extract_dir="$download_stage/extract"
+    extract_dir="$download_stage/extract-${tool}"
     mkdir -p "$extract_dir"
-    if [ "$archive_ext" = "tar.gz" ]; then
+    if [ "$release_archive_ext" = "tar.gz" ]; then
         tar -xzf "$archive_path" -C "$extract_dir"
     else
         command -v unzip >/dev/null 2>&1 || fail "unzip is required to extract ${archive_name}"
         unzip -q "$archive_path" -d "$extract_dir"
     fi
 
-    source_bin="$extract_dir/ord${exe_ext}"
-    [ -f "$source_bin" ] || fail "archive ${archive_name} did not contain ord${exe_ext}"
-    chmod 755 "$source_bin"
+    bin_path="$extract_dir/${tool}${release_exe_ext}"
+    [ -f "$bin_path" ] || fail "archive ${archive_name} did not contain ${tool}${release_exe_ext}"
+    chmod 755 "$bin_path"
+    downloaded_tool_bin="$bin_path"
 }
 
 build_release_dist() {
@@ -279,7 +313,12 @@ if [ "$from_source" -eq 1 ]; then
         fi
     fi
 elif [ -z "$source_bin" ]; then
-    download_prebuilt_ord
+    download_prebuilt_tool "ord"
+    source_bin="$downloaded_tool_bin"
+    if [ "$with_sign" -eq 1 ] && [ -z "$source_sign_bin" ]; then
+        download_prebuilt_tool "pqvcs-sign"
+        source_sign_bin="$downloaded_tool_bin"
+    fi
 fi
 [ -x "$source_bin" ] || fail "ord binary is not executable: $source_bin"
 source_bin="$(resolve_file "$source_bin")" || fail "could not resolve ord binary: $source_bin"
@@ -291,11 +330,8 @@ if [ "$with_sign" -eq 1 ] && [ -z "$source_sign_bin" ]; then
     elif [ -x "$sibling_dir/pqvcs-sign.exe" ]; then
         source_sign_bin="$sibling_dir/pqvcs-sign.exe"
     else
-        build_release_dist -p pqvcs-sign
-        source_sign_bin="$root/target/release-dist/pqvcs-sign"
-        if [ ! -x "$source_sign_bin" ] && [ -x "$source_sign_bin.exe" ]; then
-            source_sign_bin="$source_sign_bin.exe"
-        fi
+        download_prebuilt_tool "pqvcs-sign"
+        source_sign_bin="$downloaded_tool_bin"
     fi
 fi
 if [ "$with_sign" -eq 1 ]; then
