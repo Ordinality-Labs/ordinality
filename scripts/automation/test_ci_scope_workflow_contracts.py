@@ -490,6 +490,9 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
             "scripts/naming-guard.py", "scripts/naming-guard-baseline.json",
             "scripts/check-no-path-attrs.py",
             "scripts/check-wildcard-reexports.py",
+            "scripts/test_check_wildcard_reexports.py",
+            "scripts/check-python-imports.py",
+            "scripts/test_check_python_imports.py",
             "scripts/check-cli-mldsa-cfg.py",
             "scripts/check-file-size-ratchet.py",
             "scripts/file-size-ratchet-baseline.json",
@@ -779,12 +782,17 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
 
     def test_cargo_registry_cache_action_and_consumer_contract(self) -> None:
         self.assertTrue((ROOT / "actions" / "cargo-registry-cache" / "action.yml").is_file())
-        import test_workflow_cache_keys  # noqa: E402
+        try:
+            from scripts.automation import test_workflow_cache_keys
+        except ModuleNotFoundError:
+            import test_workflow_cache_keys
         test_workflow_cache_keys.assert_cargo_registry_cache_contract(self)
 
     def test_ignore_and_spannercgignore_route_to_navigation_hygiene_without_rust(self) -> None:
-        sys.path.insert(0, str(ROOT / "scripts" / "automation"))
-        import run_tests
+        try:
+            from scripts.automation import run_tests
+        except ModuleNotFoundError:
+            import run_tests
 
         for path in (".ignore", ".spannercgignore"):
             with self.subTest(path=path):

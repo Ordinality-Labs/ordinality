@@ -1,4 +1,6 @@
-use pqvcs_server_identity::lineage_stop::*;
+use pqvcs_server_identity::lineage_stop::{
+    LineageStatus, LineageStops, StopError, StopLineage, StopRequest,
+};
 
 const ACCOUNT: [u8; 16] = [0xac; 16];
 const A: [u8; 16] = [0x0a; 16];

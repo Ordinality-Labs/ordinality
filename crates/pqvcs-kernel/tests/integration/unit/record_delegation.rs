@@ -1,7 +1,7 @@
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::{DomainTag, Encoder};
 use pqvcs_kernel::error::DecodeError;
-use pqvcs_kernel::record::delegation::*;
+use pqvcs_kernel::record::delegation::{DelegationRecord, DelegationScope};
 use pqvcs_kernel::record::ActionType;
 use pqvcs_kernel::record::SignedHeader;
 

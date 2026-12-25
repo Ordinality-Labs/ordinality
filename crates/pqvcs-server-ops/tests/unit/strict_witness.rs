@@ -2,7 +2,7 @@ use pqvcs_server_foundation::config::{Profile, ProfileSet};
 use pqvcs_server_foundation::wire::WireErrorKind;
 
 // Feature: m4-server-core, Property AT-13/AT-C11: strict-witness/v1 strict grammar
-use pqvcs_server_ops::strict_witness::*;
+use pqvcs_server_ops::strict_witness::{decode, WitnessPin, TAG};
 use pqvcs_wire_test_support::wire as e;
 
 #[derive(Clone)]
