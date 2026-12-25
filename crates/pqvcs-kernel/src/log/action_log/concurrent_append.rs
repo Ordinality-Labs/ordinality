@@ -261,13 +261,13 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                         let added_pk = record.change.public_key().cloned();
                         return self.with_exclusive_log(|| {
                             let res = self.append_exclusive(payload, sig, keys, identity_position);
-                            if res.is_ok() {
-                                if let Some(pk) = added_pk {
-                                    self.write_identity_signers()?.insert(
-                                        SignedHeader::for_key(&pk),
-                                        Arc::new(ParsedVerifyKey::from_public_key(&pk)),
-                                    );
-                                }
+                            if res.is_ok()
+                                && let Some(pk) = added_pk
+                            {
+                                self.write_identity_signers()?.insert(
+                                    SignedHeader::for_key(&pk),
+                                    Arc::new(ParsedVerifyKey::from_public_key(&pk)),
+                                );
                             }
                             res
                         });

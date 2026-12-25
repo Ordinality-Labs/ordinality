@@ -11,6 +11,7 @@
 - `crates/pqvcs-cli-wc/` - working-copy checkout, overlay, scanner, and 3-way tree merge.
 - `crates/pqvcs-cli-git/` - colocated Git bridge, hooks, and `BridgeContext`.
 - `crates/pqvcs-cli/` - `ord` binary, CLI command orchestration, proof/rehearse orchestration, compatibility re-exports, and integration tests.
+- `crates/pqvcs-cli-test-support/` - dev-only shared integration test harness for `pqvcs-cli`.
 - `crates/pqvcs-hosted-client/` - standalone hosted mTLS client transport (`pqvcs-hosted-net` + `pqvcs-wire`) kept out of `pqvcs-cli`.
 - `crates/pqvcs-wire/` - sans-I/O portable wire, policy, and enrollment codecs.
 - `crates/pqvcs-wire-proofs/` - sans-I/O portable proof-carrying change, protected proof, offline bundle, and witness intake reconciliation codecs and verifiers.
@@ -38,7 +39,6 @@
 - `crates/pqvcs-feature-qualification-adapter/` - feature qualification executable adapter.
 - `crates/pqvcs-e5-test-adapter/` - E5 test lane adapter.
 - `crates/pqvcs-build-firewall/` - dependency, trust-boundary, and release checks.
-- `crates/pqvcs-dev-feature-unify/` - dev-only workspace feature unification crate keeping host `syn` features aligned across workspace and interim builds.
 - `crates/pqvcs-test-git-shim/` - dev-only Git shim binaries used by `pqvcs-cli` property tests.
 - `crates/pqvcs-bench/` - benchmarks.
 

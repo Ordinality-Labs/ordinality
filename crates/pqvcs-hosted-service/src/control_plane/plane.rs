@@ -26,14 +26,19 @@ use crate::control_plane::{
 };
 use crate::control_plane_audit::ControlPlaneAuditState;
 
-pub(crate) struct Plane<S> {
+#[doc(hidden)]
+pub struct Plane<S> {
     pub(super) store: S,
     pub(super) clock: ServerClock,
-    pub(crate) scopes: HostedScopeService,
-    pub(crate) queue: SharedExceptionQueue,
-    pub(crate) core_scopes: BTreeMap<Vec<u8>, CoreScope>,
+    #[doc(hidden)]
+    pub scopes: HostedScopeService,
+    #[doc(hidden)]
+    pub queue: SharedExceptionQueue,
+    #[doc(hidden)]
+    pub core_scopes: BTreeMap<Vec<u8>, CoreScope>,
     pub(super) request_index: HashMap<(u64, Vec<u8>), IndexedEvent>,
-    pub(crate) event_count: usize,
+    #[doc(hidden)]
+    pub event_count: usize,
     pub(crate) journal_chain_hash: [u8; 48],
     pub(crate) legacy_snapshot: bool,
     pub(super) state_dirty: bool,
@@ -105,10 +110,10 @@ impl<S: HostedStateStore> Plane<S> {
                         chain_hash = next_journal_chain_hash(&chain_hash, &entry.payload);
                         events.push(entry.payload);
                     }
-                    if let Some(expected_hash) = head_hash {
-                        if chain_hash != expected_hash {
-                            return Err(bad());
-                        }
+                    if let Some(expected_hash) = head_hash
+                        && chain_hash != expected_hash
+                    {
+                        return Err(bad());
                     }
                     Ok(LoadedJournal {
                         revision,
@@ -122,7 +127,8 @@ impl<S: HostedStateStore> Plane<S> {
         }
     }
 
-    pub(crate) fn open(store: S) -> Result<Self, TransportError> {
+    #[doc(hidden)]
+    pub fn open(store: S) -> Result<Self, TransportError> {
         Self::open_with_clock(store, Arc::new(system_now_ms))
     }
 
@@ -330,10 +336,10 @@ impl<S: HostedStateStore> Plane<S> {
                 let eval_time = evaluation_time_ms.ok_or_else(bad)?;
                 let input = ProofIngest::new(attempt_id, proof_bytes, service, eval_time)
                     .map_err(|_| bad())?;
-                if let Some(active) = self.scopes.active_policy_release(&scope) {
-                    if !proof_matches_active_release(&input.proof_bytes, active) {
-                        return Ok(Applied::new("host-conflict", Vec::new(), false));
-                    }
+                if let Some(active) = self.scopes.active_policy_release(&scope)
+                    && !proof_matches_active_release(&input.proof_bytes, active)
+                {
+                    return Ok(Applied::new("host-conflict", Vec::new(), false));
                 }
                 let ingested = match self.queue.ingest_proof(&scope, &input) {
                     Ok(x) => x,
@@ -480,7 +486,8 @@ impl<S: HostedStateStore> Plane<S> {
         }
     }
 
-    pub(crate) fn cached(&self, kind: u64, request: &HostedRequest) -> Option<(String, Vec<u8>)> {
+    #[doc(hidden)]
+    pub fn cached(&self, kind: u64, request: &HostedRequest) -> Option<(String, Vec<u8>)> {
         let entry = self
             .request_index
             .get(&(kind, request.request_id.clone()))?;

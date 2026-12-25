@@ -14,7 +14,7 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::store::ObjectStore;
 
 use super::candidate_tree::Loader;
-use super::git_probe::{run, GitAccess, Resolved};
+use super::git_probe::{GitAccess, Resolved};
 use super::graph;
 use super::inventory::render_id;
 use super::json_parse::{self, Value};
@@ -55,6 +55,7 @@ pub(crate) struct PackageRequest {
 
 /// Builds a verified, digest-bound `RepairPackage` for one conflicted candidate.
 pub(crate) fn build(repo: &Repo, request: &PackageRequest) -> Result<RepairPackage, CliError> {
+    let mut shared_ctx = None;
     let (rehearsal, rehearsal_sha384) = match &request.from_rehearsal {
         Some(path) => {
             let meta = fs::metadata(path).map_err(|source| CliError::Io {
@@ -87,7 +88,10 @@ pub(crate) fn build(repo: &Repo, request: &PackageRequest) -> Result<RepairPacka
             (parsed, Some(digest))
         }
         None => {
-            let result = plan::rehearse(repo, &request.plan)?;
+            let idx = open_index_read_only(repo)?;
+            let git = GitAccess::open(repo);
+            let result = plan::rehearse_with(repo, &idx, &git, &request.plan)?;
+            shared_ctx = Some((idx, git));
             (result, None)
         }
     };
@@ -177,8 +181,10 @@ pub(crate) fn build(repo: &Repo, request: &PackageRequest) -> Result<RepairPacka
         .split_once(':')
         .map_or_else(|| hash_alg.name().to_owned(), |(alg, _)| alg.to_owned());
 
-    let idx = open_index_read_only(repo)?;
-    let git = GitAccess::open(repo);
+    let (idx, git) = match shared_ctx {
+        Some(pair) => pair,
+        None => (open_index_read_only(repo)?, GitAccess::open(repo)),
+    };
     let overlay = ScanOverlayStore::new(repo.store(), hash_alg);
     let loader = Loader::new(repo, &overlay, &git, &rehearsal.base.head).map_err(|err| {
         CliError::Rehearse(format!(
@@ -445,7 +451,7 @@ fn verify_and_digest_head(
             }
         }
     }
-    let raw = run(&ctx.git, &["cat-file", "commit", head]).map_err(|_| {
+    let raw = ctx.read_commit_body(head).map_err(|_| {
         CliError::Rehearse(format!(
             "refusing repair package: {role} Git commit '{head}' is missing or unreadable in the local repository"
         ))
@@ -557,6 +563,7 @@ fn parse_source(label: &str) -> Result<Source, CliError> {
         "ord-branch" => Ok(Source::OrdBranch),
         "git-ref" => Ok(Source::GitRef),
         "github-pr" => Ok(Source::GithubPr),
+        "gitlab-mr" => Ok(Source::GitlabMr),
         other => Err(CliError::Rehearse(format!(
             "invalid rehearsal JSON: unknown candidate source '{other}'"
         ))),

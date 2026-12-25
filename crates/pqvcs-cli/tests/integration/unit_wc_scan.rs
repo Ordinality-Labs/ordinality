@@ -9,7 +9,9 @@ use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::build_tree;
 use pqvcs_cli::wc::portable::Problem;
-use pqvcs_cli::wc::scan::*;
+use pqvcs_cli::wc::scan::{
+    scan_revision, snapshot_preserving_conflicts, snapshot_with, SnapshotReport, Warning,
+};
 use pqvcs_cli::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::crypto::Profile;
@@ -24,7 +26,7 @@ use pqvcs_kernel::store::ObjectStore;
 #[cfg(unix)]
 use pqvcs_kernel::KernelError;
 
-use crate::common::lib_fixture::{
+use pqvcs_cli_test_support::lib_fixture::{
     blob, init, isolate_git_env, root, setup, shared_device_signer, snap_report as snap, write,
     EnvGuard, Fixture, GitTestDir, OpsTestDir as TestDir,
 };
@@ -43,7 +45,7 @@ fn flatten(
     _empty_dirs: Option<&mut Vec<Vec<u8>>>,
     _mode: EmptyDirs,
 ) -> Result<(), CliError> {
-    crate::common::lib_fixture::flatten_tree(store, tree, b"", out);
+    pqvcs_cli_test_support::lib_fixture::flatten_tree(store, tree, b"", out);
     Ok(())
 }
 
@@ -77,11 +79,11 @@ fn setup_long_root() -> Fixture {
 fn visible_file_supported(path: &str) -> bool {
     let dir = TestDir::new();
     let p = dir.0.join(path);
-    if let Some(parent) = p.parent() {
-        if fs::create_dir_all(parent).is_err() {
-            eprintln!("skipping {path}: this OS does not create directory entries for reserved device names");
-            return false;
-        }
+    if p.parent().is_some_and(|d| fs::create_dir_all(d).is_err()) {
+        eprintln!(
+            "skipping {path}: this OS does not create directory entries for reserved device names"
+        );
+        return false;
     }
     let visible = fs::write(&p, b"x").is_ok()
         && p.parent().is_some_and(|parent| {

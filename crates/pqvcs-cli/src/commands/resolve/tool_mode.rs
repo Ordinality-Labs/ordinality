@@ -15,21 +15,20 @@ use crate::repo::Repo;
 use super::disk_path;
 
 fn merge_three_way_file_mode(conflict: &MultiConflict) -> Option<EntryKind> {
-    if let ([base], [ours, theirs]) = (conflict.bases.as_slice(), conflict.adds.as_slice()) {
-        if let (
+    if let ([base], [ours, theirs]) = (conflict.bases.as_slice(), conflict.adds.as_slice())
+        && let (
             Some(b @ (EntryKind::File | EntryKind::Executable)),
             Some(o @ (EntryKind::File | EntryKind::Executable)),
             Some(t @ (EntryKind::File | EntryKind::Executable)),
         ) = (base.kind, ours.kind, theirs.kind)
-        {
-            return if o == t || t == b {
-                Some(o)
-            } else if o == b {
-                Some(t)
-            } else {
-                None
-            };
-        }
+    {
+        return if o == t || t == b {
+            Some(o)
+        } else if o == b {
+            Some(t)
+        } else {
+            None
+        };
     }
     let mut present = conflict
         .adds

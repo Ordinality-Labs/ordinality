@@ -4,13 +4,13 @@ use std::fs;
 
 use pqvcs_wire_proofs::change_proof::{self, RecordKind};
 
-use crate::common::{binary, TestDir};
+use pqvcs_cli_test_support::{binary, TestDir};
 
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
 
 #[test]
 fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
-    let dir = TestDir::new_on_disk("proof-verify-m5-contract");
+    let dir = TestDir::new("proof-verify-m5-contract");
 
     // 1. JSON projection -> exit 1, ERR_PCC_SCHEMA_UNSUPPORTED with offset and cause.
     let json_projection = dir.path().join("projection.json");
@@ -23,9 +23,13 @@ fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
         .output()
         .unwrap();
     assert_eq!(json_out.status.code(), Some(1));
-    let json_text = String::from_utf8(json_out.stdout).unwrap();
+    assert!(json_out.stdout.is_empty());
+    let json_text = String::from_utf8(json_out.stderr).unwrap();
     for needle in [
-        "\"schema\":\"pqvcs/proof-refusal/v1\"",
+        "\"schema\":\"ordinality.cli.v1\"",
+        "\"command\":\"proof verify\"",
+        "\"ok\":false",
+        "\"kind\":\"proof_refused\"",
         "\"status\":\"refused\"",
         "\"accepted\":false",
         "\"code\":\"ERR_PCC_SCHEMA_UNSUPPORTED\"",
@@ -50,9 +54,11 @@ fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
         .output()
         .unwrap();
     assert_eq!(tag_out.status.code(), Some(1));
-    let tag_text = String::from_utf8(tag_out.stdout).unwrap();
+    assert!(tag_out.stdout.is_empty());
+    let tag_text = String::from_utf8(tag_out.stderr).unwrap();
     for needle in [
-        "\"schema\":\"pqvcs/proof-refusal/v1\"",
+        "\"schema\":\"ordinality.cli.v1\"",
+        "\"kind\":\"proof_refused\"",
         "\"code\":\"ERR_PCC_SCHEMA_UNSUPPORTED\"",
         "\"offset\":0",
         "\"cause\":{",
@@ -61,31 +67,37 @@ fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
     }
 
     // 3. Over-budget v2 bundle (> PCC_V2_MAX_BYTES) -> exit 1, ERR_PCC_RESOURCE_LIMIT with cause and v2 input metadata.
-    let over_budget = dir.path().join("over-budget-v2.ocp");
-    let mut oversized = Vec::with_capacity(change_proof::PCC_V2_MAX_BYTES + 1);
-    oversized.extend_from_slice(change_proof::CHANGE_PROOF_TAG_V2);
-    oversized.resize(change_proof::PCC_V2_MAX_BYTES + 1, 0u8);
-    fs::write(&over_budget, &oversized).unwrap();
-    let budget_out = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(&over_budget)
-        .arg("--json")
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
-    assert_eq!(budget_out.status.code(), Some(1));
-    let budget_text = String::from_utf8(budget_out.stdout).unwrap();
-    for needle in [
-        "\"schema\":\"pqvcs/proof-refusal/v1\"",
-        "\"code\":\"ERR_PCC_RESOURCE_LIMIT\"",
-        "\"format\":\"pqvcs/change-proof/v2\"",
-        "\"cause\":{",
-        "\"category\":\"resource_limit\"",
-    ] {
-        assert!(
-            budget_text.contains(needle),
-            "missing {needle}: {budget_text}"
-        );
+    // Place only this 16 MiB fixture in a scoped disk temp dir so small `/dev/shm` mounts never hit ENOSPC.
+    {
+        let over_budget_dir = TestDir::new_on_disk("proof-verify-m5-over-budget");
+        let over_budget = over_budget_dir.path().join("over-budget-v2.ocp");
+        let mut oversized = Vec::with_capacity(change_proof::PCC_V2_MAX_BYTES + 1);
+        oversized.extend_from_slice(change_proof::CHANGE_PROOF_TAG_V2);
+        oversized.resize(change_proof::PCC_V2_MAX_BYTES + 1, 0u8);
+        fs::write(&over_budget, &oversized).unwrap();
+        let budget_out = std::process::Command::new(binary())
+            .args(["proof", "verify"])
+            .arg(&over_budget)
+            .arg("--json")
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(budget_out.status.code(), Some(1));
+        assert!(budget_out.stdout.is_empty());
+        let budget_text = String::from_utf8(budget_out.stderr).unwrap();
+        for needle in [
+            "\"schema\":\"ordinality.cli.v1\"",
+            "\"kind\":\"proof_refused\"",
+            "\"code\":\"ERR_PCC_RESOURCE_LIMIT\"",
+            "\"format\":\"pqvcs/change-proof/v2\"",
+            "\"cause\":{",
+            "\"category\":\"resource_limit\"",
+        ] {
+            assert!(
+                budget_text.contains(needle),
+                "missing {needle}: {budget_text}"
+            );
+        }
     }
 
     // 4. ERR_ACW_SCOPE verification refusal -> rule, expected_scope, path, cause, exact next_action token.
@@ -123,9 +135,11 @@ fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
         .output()
         .unwrap();
     assert_eq!(scope_out.status.code(), Some(1));
-    let scope_text = String::from_utf8(scope_out.stdout).unwrap();
+    assert!(scope_out.stdout.is_empty());
+    let scope_text = String::from_utf8(scope_out.stderr).unwrap();
     for needle in [
-        "\"schema\":\"pqvcs/proof-refusal/v1\"",
+        "\"schema\":\"ordinality.cli.v1\"",
+        "\"kind\":\"proof_refused\"",
         "\"code\":\"ERR_ACW_SCOPE\"",
         "\"field\":\"warrant.paths\"",
         "\"rule\":\"canonical-path-coverage\"",
@@ -140,24 +154,44 @@ fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
     }
     assert!(!scope_text.contains("\"path\":null"), "{scope_text}");
 
-    // 5. Incomplete verification -> exit 2, specific code/field/next_action/cause.
+    // 5. Incomplete verification -> exit 3, specific code/field/next_action/cause.
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-verify-m5-incomplete");
+    assert!(ord.run(["init", "--no-git"]).status.success());
+    fs::write(ord.work().join("incomplete.txt"), b"incomplete contract\n").unwrap();
+    let create = ord.run(["proof", "create", "--json"]);
+    assert!(
+        create.status.success(),
+        "proof create failed: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let create_stdout = String::from_utf8(create.stdout).unwrap();
+    let needle = "\"proof_path\":\"";
+    let start = create_stdout.find(needle).unwrap() + needle.len();
+    let rest = &create_stdout[start..];
+    let end = rest.find('"').unwrap();
+    let positive = ord.work().join(&rest[..end]);
+    let signers_dir = ord.work().join(".ord").join("signers");
     let empty_root = dir.path().join("empty-root");
     fs::create_dir(&empty_root).unwrap();
-    let positive = dir.path().join("positive.ocp");
-    fs::write(&positive, POSITIVE_BUNDLE).unwrap();
     let inc_out = std::process::Command::new(binary())
         .args(["proof", "verify"])
         .arg(&positive)
+        .arg("--trust-anchors")
+        .arg(&signers_dir)
         .arg("--object-root")
         .arg(&empty_root)
         .arg("--json")
         .current_dir(dir.path())
         .output()
         .unwrap();
-    assert_eq!(inc_out.status.code(), Some(2));
-    let inc_text = String::from_utf8(inc_out.stdout).unwrap();
+    assert_eq!(inc_out.status.code(), Some(3));
+    assert!(inc_out.stdout.is_empty());
+    let inc_text = String::from_utf8(inc_out.stderr).unwrap();
     for needle in [
-        "\"schema\":\"pqvcs/proof-incomplete/v1\"",
+        "\"schema\":\"ordinality.cli.v1\"",
+        "\"command\":\"proof verify\"",
+        "\"ok\":false",
+        "\"kind\":\"proof_incomplete\"",
         "\"status\":\"incomplete\"",
         "\"code\":\"ERR_PCC_MISSING_OBJECT\"",
         "\"next_action\":\"supply-evidence-object\"",
@@ -177,7 +211,7 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
     use pqvcs_kernel::record::{sign_warrant, AgentChangeWarrant, StoredRecord};
     use pqvcs_keystore::KeyStore;
 
-    let ord = crate::common::OrdHarness::new("proof-create-warrant-refusals");
+    let ord = pqvcs_cli_test_support::OrdHarness::new("proof-create-warrant-refusals");
     assert!(ord.run(["init", "--no-git"]).status.success());
 
     // Start an agent run that prints its env and leaves an active delegation.
@@ -262,9 +296,13 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
     std::thread::sleep(std::time::Duration::from_millis(10));
     let expired_out = run_create(&expired, "expired");
     assert_eq!(expired_out.status.code(), Some(1));
-    let expired_json = String::from_utf8(expired_out.stdout).unwrap();
+    assert!(expired_out.stdout.is_empty());
+    let expired_json = String::from_utf8(expired_out.stderr).unwrap();
     for needle in [
-        "\"schema\":\"pqvcs/proof-refusal/v1\"",
+        "\"schema\":\"ordinality.cli.v1\"",
+        "\"command\":\"proof create\"",
+        "\"ok\":false",
+        "\"kind\":\"proof_refused\"",
         "\"accepted\":false",
         "\"status\":\"refused\"",
         "\"code\":\"ERR_ACW_EXPIRED\"",
@@ -284,9 +322,11 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
     exceeds_delegation.maximum_one_use_window = 100_000_000;
     let deleg_out = run_create(&exceeds_delegation, "delegation-rejected");
     assert_eq!(deleg_out.status.code(), Some(1));
-    let deleg_json = String::from_utf8(deleg_out.stdout).unwrap();
+    assert!(deleg_out.stdout.is_empty());
+    let deleg_json = String::from_utf8(deleg_out.stderr).unwrap();
     for needle in [
-        "\"schema\":\"pqvcs/proof-refusal/v1\"",
+        "\"schema\":\"ordinality.cli.v1\"",
+        "\"kind\":\"proof_refused\"",
         "\"accepted\":false",
         "\"status\":\"refused\"",
         "\"code\":\"ERR_ACW_DELEGATION_REJECTED\"",
@@ -306,9 +346,11 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
     wrong_result.expiry = wrong_result.not_before.saturating_add(60_000);
     let result_out = run_create(&wrong_result, "wrong-result");
     assert_eq!(result_out.status.code(), Some(1));
-    let result_json = String::from_utf8(result_out.stdout).unwrap();
+    assert!(result_out.stdout.is_empty());
+    let result_json = String::from_utf8(result_out.stderr).unwrap();
     for needle in [
-        "\"schema\":\"pqvcs/proof-refusal/v1\"",
+        "\"schema\":\"ordinality.cli.v1\"",
+        "\"kind\":\"proof_refused\"",
         "\"accepted\":false",
         "\"status\":\"refused\"",
         "\"code\":\"ERR_ACW_RESULT_MISMATCH\"",

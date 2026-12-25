@@ -476,6 +476,3 @@ impl<S: FloorStorageFs, B: CkmHssBackend> RootSignerV2 for ConditionalStrictAdap
         Ok(package)
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -50,11 +50,7 @@ pub enum BranchCommand {
 
 /// Arguments of `ord branch list`.
 #[derive(Debug, Args)]
-pub struct BranchListArgs {
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
-}
+pub struct BranchListArgs {}
 
 /// Arguments of `ord branch create`.
 #[derive(Debug, Args)]
@@ -64,9 +60,6 @@ pub struct BranchCreateArgs {
     /// Target revision (defaults to `@-`).
     #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord branch set`.
@@ -80,9 +73,6 @@ pub struct BranchSetArgs {
     /// Move an existing branch with the same name.
     #[arg(short = 'f', long)]
     pub force: bool,
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord branch delete`.
@@ -93,21 +83,17 @@ pub struct BranchDeleteArgs {
     /// Allow deleting the currently active branch (detaches local HEAD).
     #[arg(short = 'f', long)]
     pub force: bool,
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Dispatches an `ord branch` invocation.
 pub fn branch(args: &BranchArgs, ctx: &RunContext) -> Result<(), CliError> {
     match &args.subcommand {
-        None => list(&BranchListArgs { json: false }, ctx),
+        None => list(&BranchListArgs {}, ctx),
         Some(BranchCommand::List(list_args)) => list(list_args, ctx),
         Some(BranchCommand::Create(create_args)) => set_branch(
             &create_args.name,
             create_args.revision.as_deref(),
             false,
-            create_args.json,
             "branch create",
             ctx,
         ),
@@ -115,7 +101,6 @@ pub fn branch(args: &BranchArgs, ctx: &RunContext) -> Result<(), CliError> {
             &set_args.name,
             set_args.revision.as_deref(),
             set_args.force,
-            set_args.json,
             "branch set",
             ctx,
         ),
@@ -178,18 +163,18 @@ pub(crate) fn effective_active_branch(
             LocalHead::Attached(_) | LocalHead::Detached => None,
         });
     }
-    if crate::git::colocate::is_colocated(repo) {
-        if let Some(sync_id) = idx.git_syncs().last() {
-            let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
-            if let HeadState::Attached(ref_name) = sync.head {
-                if let Some(branch) = ref_name.strip_prefix(b"refs/heads/") {
-                    if !branch.is_empty() && view.branch(branch).is_some() {
-                        return Ok(Some(branch.to_vec()));
-                    }
-                }
-            }
-            return Ok(None);
+    if crate::git::colocate::is_colocated(repo)
+        && let Some(sync_id) = idx.git_syncs().last()
+    {
+        let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
+        if let HeadState::Attached(ref_name) = sync.head
+            && let Some(branch) = ref_name.strip_prefix(b"refs/heads/")
+            && !branch.is_empty()
+            && view.branch(branch).is_some()
+        {
+            return Ok(Some(branch.to_vec()));
         }
+        return Ok(None);
     }
     let wc = load_change(store, repo.workspace_working_copy(view)?)?;
     if !wc.parents.is_empty() && view.branch(b"main") == wc.parents.first() {
@@ -198,7 +183,7 @@ pub(crate) fn effective_active_branch(
     Ok(None)
 }
 
-fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn list(_args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let view = match idx.current_view() {
@@ -210,7 +195,7 @@ fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
         None => None,
     };
 
-    if args.json {
+    if ctx.is_json() {
         let mut items = Vec::new();
         if let Some(view) = &view {
             for (name, rev) in view.branches() {
@@ -272,7 +257,6 @@ fn set_branch(
     name: &str,
     revision: Option<&str>,
     force: bool,
-    as_json: bool,
     json_cmd: &'static str,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
@@ -282,7 +266,8 @@ fn set_branch(
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) =
+        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
 
     let (target, target_change, previous, next_view) = (|| -> Result<_, CliError> {
@@ -346,7 +331,7 @@ fn set_branch(
 
     let name_bytes = name.as_bytes();
     let created = previous.is_none();
-    let output = if as_json {
+    let output = if ctx.is_json() {
         json::success(
             json_cmd,
             Json::Object(vec![
@@ -387,7 +372,7 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let (report, mut bridge) =
-        super::prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
+        super::prepare_for_recovery(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
 
     let (previous, was_active, before_head, next_view) = (|| -> Result<_, CliError> {
@@ -446,7 +431,7 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
             Some(LocalHead::Attached(current)) if current.as_slice() == name_bytes
         );
 
-    let output = if args.json {
+    let output = if ctx.is_json() {
         json::success(
             "branch delete",
             Json::Object(vec![

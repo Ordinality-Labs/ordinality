@@ -35,6 +35,31 @@ To keep Git out of a new repository, run:
 ord init --no-git
 ```
 
+### `ord clone [--branch <branch>] [--depth <n>] [--recursive] [--json] <url> [<directory>]`
+
+Clones a Git repository and initializes Ordinality colocation in one step (equivalent to `ord git clone`):
+
+```console
+ord clone https://example.com/org/repo.git
+ord clone --branch main --depth 1 --recursive <url> <directory>
+ord clone --json <url> <directory>
+```
+
+Pass `--recursive` to initialize and clone submodules, or `--json` to emit the `ordinality.cli.v1` JSON envelope (`pqvcs/clone/v1`). If colocated initialization fails after `git clone`, `ord clone` removes the newly created directory before returning the error.
+
+### `ord pull [--rebase | --merge | --ff-only] [-n | --dry-run] [--json] [<remote>] [<branch>]`
+
+Fetches from a Git remote and integrates upstream changes into the current branch (equivalent to `ord git pull`; exclusive write lock):
+
+```console
+ord pull
+ord pull --rebase origin main
+ord pull --merge origin main
+ord pull --dry-run --json
+```
+
+By default `ord pull` uses fast-forward-only integration (`--ff-only`) and suggests `ord pull --rebase` or `ord pull --merge` if the local branch has diverged. Pass `--rebase` to replay local changes on top of the fetched tip, `--merge` to create a native Ordinality merge revision, `-n` / `--dry-run` to preview without modifying history, or `--json` to emit the `ordinality.cli.v1` JSON envelope (`pqvcs/pull/v1`).
+
 ### `ord git <colocate | sync | fetch | push | lfs | submodule | mapping>`
 
 The `ord git` subcommands manage and inspect the colocated Git bridge:
@@ -70,7 +95,7 @@ The `ord git` subcommands manage and inspect the colocated Git bridge:
 - `ord git lfs <pull | fetch | push | checkout | status> [<args>...]`: delegates Git LFS operations to `git lfs` and keeps Ordinality synchronized after working-tree updates.
 - `ord git submodule <init | update | sync | status | add> [<args>...]`: delegates Git submodule operations to `git submodule` and keeps Ordinality synchronized afterward.
 
-- `ord git mapping [--json]`: lists every Git commit recorded in the replayed bridge mapping with its corresponding `ord` revision, sorted as `<Git_ID> <Revision>` lines (including commits from older and undone exports and imports). It opens the repository under a shared read lock (`LockMode::Read`), takes no snapshot, and never reads `.git`. Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `data.entries` (`[{"git":"<hex>","revision":"<revision>"}]`):
+- `ord git mapping [--json]`: lists every Git commit recorded in the replayed bridge mapping with its corresponding `ord` revision, sorted as `<Git_ID> <Revision>` lines (including commits from older and undone exports and imports). It opens the repository under a shared read lock, takes no snapshot, and never reads `.git`. Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `data.entries` (`[{"git":"<hex>","revision":"<revision>"}]`):
 
   ```console
   ord git mapping
@@ -84,6 +109,24 @@ For ordinary `ord` commands, if Git is missing or older than 2.34, the bridge tu
 Colocation refuses a `.git` file, a bare repository, or a repository with `core.worktree` set; it names the reason and does not change `.git`. Use the main non-bare working repository instead. For a linked worktree, use its main repository for `ord`.
 
 If Git refuses the repository because of ownership, run `git status` and follow Git's `safe.directory` instructions for that exact path, then run `ord git sync` again.
+
+### `ord pr <list | view | create | review | merge>`
+
+The `ord pr` subcommands manage GitHub pull requests and GitLab merge requests from a colocated repository by delegating network transport and authentication to the external `gh` (`ORD_GH`) or `glab` (`ORD_GLAB`) CLI. Ordinality automatically detects the forge and repository from your Git remote URL (or accepts `--forge <github|gitlab>`, `--remote <REMOTE>`, and `--repo <REPO>` for self-hosted instances) and always releases `.ord` repository locks before invoking external forge CLIs.
+
+- `ord pr list [--state <open|closed|merged|all>] [--limit <N>] [--json]`: lists pull or merge requests on the detected forge.
+- `ord pr view <NUMBER> [--no-diff] [--json]`: displays metadata and diff for a pull or merge request.
+- `ord pr create [--base <BRANCH>] [--head <BRANCH>] [--title <TITLE>] [--body <TEXT>] [--draft] [--push] [--stack] [--attach-proof] [--proof <PATH>] [--dry-run] [--json]`: creates a pull or merge request for the current branch, or creates and retargets a full bottom-to-top stack of requests with `--stack`. Pass `--attach-proof` (or `--proof <PATH>`) to verify a local `.ocp` change proof bundle offline and embed its verified receipt in the request body; pass `--dry-run` to inspect planned forge commands without invoking `gh` or `glab`.
+- `ord pr review <NUMBER> <--approve | --request-changes | --comment> [--body <TEXT>] [--dry-run] [--json]`: submits a review on a pull or merge request.
+- `ord pr merge <NUMBER> [--merge | --squash | --rebase] [--delete-branch] [--auto] [--dry-run] [--json]`: merges a pull or merge request.
+
+```console
+ord pr list
+ord pr create --push --draft
+ord pr create --stack --attach-proof --dry-run
+ord pr review 42 --approve
+ord pr merge 42 --squash --delete-branch
+```
 
 ## What Export does
 

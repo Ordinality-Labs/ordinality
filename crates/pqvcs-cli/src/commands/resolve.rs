@@ -18,12 +18,11 @@ use pqvcs_kernel::history::{
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
-use crate::keys::LazySigner;
+use crate::keys::{ensure_key_store_outside_repo, LazySigner, VerifiedKeyStore};
 use crate::ops::{record, OpIndex};
 use crate::prefs::{LayeredPreferences, PrefKey};
 use crate::repo::{LockMode, Repo};
@@ -73,21 +72,21 @@ impl FromStr for ConflictSideArg {
                     .strip_prefix("side-")
                     .or_else(|| lower.strip_prefix("add-"))
                 {
-                    if let Ok(n) = rest.parse::<usize>() {
-                        if let Some(idx) = n.checked_sub(1) {
-                            return Ok(Self::AddIndex(idx));
-                        }
-                    }
-                } else if let Some(rest) = lower.strip_prefix("base-") {
-                    if let Ok(n) = rest.parse::<usize>() {
-                        if let Some(idx) = n.checked_sub(1) {
-                            return Ok(Self::BaseIndex(idx));
-                        }
-                    }
-                } else if let Ok(n) = lower.parse::<usize>() {
-                    if let Some(idx) = n.checked_sub(1) {
+                    if let Ok(n) = rest.parse::<usize>()
+                        && let Some(idx) = n.checked_sub(1)
+                    {
                         return Ok(Self::AddIndex(idx));
                     }
+                } else if let Some(rest) = lower.strip_prefix("base-") {
+                    if let Ok(n) = rest.parse::<usize>()
+                        && let Some(idx) = n.checked_sub(1)
+                    {
+                        return Ok(Self::BaseIndex(idx));
+                    }
+                } else if let Ok(n) = lower.parse::<usize>()
+                    && let Some(idx) = n.checked_sub(1)
+                {
+                    return Ok(Self::AddIndex(idx));
                 }
                 Err(format!(
                     "invalid conflict side '{s}': expected current/ours, after/base, before/theirs, side-<N>, or base-<N>"
@@ -168,7 +167,7 @@ pub struct ResolveArgs {
         value_name = "TOOL",
         num_args = 0..=1,
         default_missing_value = "",
-        conflicts_with_all = ["list", "show", "extract", "side", "take", "mark_resolved"]
+        conflicts_with_all = ["list", "show", "extract", "side", "take", "mark_resolved", "json"]
     )]
     pub tool: Option<String>,
 
@@ -180,10 +179,6 @@ pub struct ResolveArgs {
     #[arg(short = 'f', long)]
     pub force: bool,
 
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long, conflicts_with = "tool")]
-    pub json: bool,
-
     /// Conflicted paths to inspect or resolve.
     pub paths: Vec<PathBuf>,
 }
@@ -192,13 +187,13 @@ pub struct ResolveArgs {
 pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let rev_expr = args.revision.as_deref();
     if args.list {
-        return list_conflicts(ctx, rev_expr, args.json);
+        return list_conflicts(ctx, rev_expr, ctx.is_json());
     }
     if args.show {
-        return show_conflicts(ctx, rev_expr, args.all, &args.paths, args.json);
+        return show_conflicts(ctx, rev_expr, args.all, &args.paths, ctx.is_json());
     }
     if let (Some(dest), Some(side)) = (&args.extract, args.side) {
-        return extract_side(ctx, rev_expr, dest, side, &args.paths, args.json);
+        return extract_side(ctx, rev_expr, dest, side, &args.paths, ctx.is_json());
     }
     if let Some(side) = args.take {
         return apply_resolution(
@@ -208,7 +203,7 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             args.all,
             &args.paths,
             ResolutionMode::Take(side),
-            args.json,
+            ctx.is_json(),
         );
     }
     if args.mark_resolved {
@@ -221,10 +216,10 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             ResolutionMode::MarkResolved {
                 allow_markers: args.allow_markers,
             },
-            args.json,
+            ctx.is_json(),
         );
     }
-    if args.json {
+    if ctx.is_json() {
         return Err(CliError::Resolve(
             "--json requires an explicit non-interactive mode (--list, --show, --extract, --take, or --mark-resolved)".to_owned(),
         ));
@@ -476,32 +471,32 @@ fn is_conflict_modified_on_disk(
         Err(source) => return Err(CliError::Io { path: abs, source }),
     };
 
-    if let Some(rec) = wc_state.records.get(path) {
-        if let PathState::ConflictWritten { written, .. } = &rec.state {
-            return match (written, meta) {
-                (None, None) => Ok(false),
-                (None, Some(_)) | (Some(_), None) => Ok(true),
-                (Some(written_id), Some(meta)) => {
-                    if !meta.file_type().is_file() {
-                        return Ok(true);
-                    }
-                    if wc_state.is_fresh(
-                        rec,
-                        meta.len(),
-                        mtime_ns(&meta),
-                        crate::wc::state::fingerprint_of_metadata(&meta),
-                    ) {
-                        return Ok(false);
-                    }
-                    let disk_bytes = fs::read(&abs).map_err(|source| CliError::Io {
-                        path: abs.clone(),
-                        source,
-                    })?;
-                    let expected_bytes = read_file(repo.store(), written_id)?;
-                    Ok(disk_bytes != expected_bytes)
+    if let Some(rec) = wc_state.records.get(path)
+        && let PathState::ConflictWritten { written, .. } = &rec.state
+    {
+        return match (written, meta) {
+            (None, None) => Ok(false),
+            (None, Some(_)) | (Some(_), None) => Ok(true),
+            (Some(written_id), Some(meta)) => {
+                if !meta.file_type().is_file() {
+                    return Ok(true);
                 }
-            };
-        }
+                if wc_state.is_fresh(
+                    rec,
+                    meta.len(),
+                    mtime_ns(&meta),
+                    crate::wc::state::fingerprint_of_metadata(&meta),
+                ) {
+                    return Ok(false);
+                }
+                let disk_bytes = fs::read(&abs).map_err(|source| CliError::Io {
+                    path: abs.clone(),
+                    source,
+                })?;
+                let expected_bytes = read_file(repo.store(), written_id)?;
+                Ok(disk_bytes != expected_bytes)
+            }
+        };
     }
 
     let expected = conflict::render_multi(repo.store(), conflict)?;
@@ -645,9 +640,9 @@ fn apply_resolution(
         paths_for_repo(&repo, ctx.work_dir(), raw_paths)?
     };
 
-    // Run recovery, dead-run cleanup, and Git import before inspecting
-    // conflicts, without snapshotting targeted conflict paths yet.
-    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+    // Run recovery, dead-run cleanup, and Git import before inspecting conflicts.
+    let mut bridge =
+        super::prepare_before_snapshot(&repo, &mut idx, &signer, signer.verified_key_store())?;
 
     let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
     if !pre_target.is_wc && matches!(mode, ResolutionMode::MarkResolved { .. }) {
@@ -913,26 +908,27 @@ fn apply_tool_workflow(
         ));
     }
 
-    // Resolve and validate tool selection and $ORD_MERGETOOL / merge.tool_cmd
-    // before opening for writing or snapshotting the repository so mistyped or
-    // missing tools fail fast with zero history mutations.
+    // Resolve and validate tool selection and $ORD_MERGETOOL / merge.tool_cmd before
+    // opening for writing or snapshotting so mistyped/missing tools fail fast cleanly.
     let (tool, configured_cmd) = resolve_configured_tool(ctx, explicit_tool)?;
     mergetool::validate_tool(&tool, configured_cmd.as_deref())?;
 
     let key_store = crate::keys::device_key_store()?;
+    let verified;
     let (mut current_target_rev, is_wc, resolved_paths, snapshot_op) = {
         let repo = ctx.open_repo(LockMode::Write)?;
         super::undo::refuse_git_in_progress(&repo, force)?;
         let mut idx = super::open_index_write(&repo)?;
-        let signer =
-            LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+        verified = ensure_key_store_outside_repo(repo.root(), &key_store)?;
+        let signer = LazySigner::from_verified(&repo, verified.clone(), SystemClock.now())?
+            .with_notice(ctx.stderr_writer());
         let paths = if all {
             Vec::new()
         } else {
             paths_for_repo(&repo, ctx.work_dir(), raw_paths)?
         };
 
-        let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+        let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &verified)?;
 
         let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
         let pre_conflicts = conflict_entries(&pre_target.flat);
@@ -1017,7 +1013,7 @@ fn apply_tool_workflow(
             let (new_target_rev, checkout_report) = commit_tool_resolution(
                 ctx,
                 force,
-                &key_store,
+                &verified,
                 &current_target_rev,
                 is_wc,
                 path,
@@ -1128,7 +1124,7 @@ fn load_tool_initial_output(
 fn commit_tool_resolution(
     ctx: &RunContext,
     force: bool,
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
     target_rev: &ObjectId,
     is_wc: bool,
     path: &[u8],
@@ -1139,8 +1135,8 @@ fn commit_tool_resolution(
     let repo = ctx.open_repo(LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer =
-        LazySigner::new(&repo, key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+    let signer = LazySigner::from_verified(&repo, key_store.clone(), SystemClock.now())?
+        .with_notice(ctx.stderr_writer());
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
 
     let target = if is_wc {
@@ -1855,10 +1851,10 @@ fn write_extracted_file(
     executable: bool,
     trusted_anchor: Option<&Path>,
 ) -> Result<(), CliError> {
-    if let Some(parent) = dest.parent() {
-        if !parent.as_os_str().is_empty() {
-            ensure_dir_no_symlinks(parent, trusted_anchor)?;
-        }
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_dir_no_symlinks(parent, trusted_anchor)?;
     }
     reject_symlink_leaf(dest)?;
     let mut file = open_extracted_file_nofollow(dest)?;
@@ -1885,21 +1881,21 @@ fn write_extracted_symlink(
     target_bytes: &[u8],
     trusted_anchor: Option<&Path>,
 ) -> Result<(), CliError> {
-    if let Some(parent) = dest.parent() {
-        if !parent.as_os_str().is_empty() {
-            ensure_dir_no_symlinks(parent, trusted_anchor)?;
-        }
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_dir_no_symlinks(parent, trusted_anchor)?;
     }
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
-        if let Ok(meta) = fs::symlink_metadata(dest) {
-            if !meta.file_type().is_dir() {
-                fs::remove_file(dest).map_err(|source| CliError::Io {
-                    path: dest.to_path_buf(),
-                    source,
-                })?;
-            }
+        if let Ok(meta) = fs::symlink_metadata(dest)
+            && !meta.file_type().is_dir()
+        {
+            fs::remove_file(dest).map_err(|source| CliError::Io {
+                path: dest.to_path_buf(),
+                source,
+            })?;
         }
         let target = OsStr::from_bytes(target_bytes);
         std::os::unix::fs::symlink(target, dest).map_err(|source| CliError::Io {
@@ -1993,10 +1989,10 @@ fn rewrite_macos_os_prefix(path: &Path) -> PathBuf {
         ("/tmp", "/private/tmp"),
         ("/etc", "/private/etc"),
     ] {
-        if let Ok(rest) = path.strip_prefix(alias) {
-            if !rest.as_os_str().is_empty() {
-                return Path::new(real).join(rest);
-            }
+        if let Ok(rest) = path.strip_prefix(alias)
+            && !rest.as_os_str().is_empty()
+        {
+            return Path::new(real).join(rest);
         }
     }
     path.to_path_buf()

@@ -1,6 +1,6 @@
 //! Serialization and parsing for `.ord/git/config-cache`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::display::escape_ascii;
@@ -14,7 +14,8 @@ use super::{
     GitConfig, RefStorage, MAX_GIT_CONFIG_BYTES,
 };
 
-pub(super) fn read_cache(path: &Path) -> Option<Cache> {
+#[doc(hidden)]
+pub fn read_cache(path: &Path) -> Option<Cache> {
     let BoundedFile::Bytes(bytes) = read_bounded(path, MAX_GIT_CONFIG_BYTES).ok()? else {
         return None;
     };
@@ -22,19 +23,21 @@ pub(super) fn read_cache(path: &Path) -> Option<Cache> {
 }
 
 /// Writes the cache deterministically as `key = value` lines.
-pub(super) fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
-    atomic_write_with_retry(
-        path,
-        render_cache(cache).as_bytes(),
-        WriteDurability::SYNC_FILE,
-    )
+#[doc(hidden)]
+pub fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
+    // The cache is rebuildable from Git, so it does not pay for file and
+    // directory fsyncs. The rename is still atomic to concurrent readers;
+    // after a power loss a missing, zero-filled, or tail-truncated file fails
+    // the trailing end marker check and falls back to `read_fresh`.
+    atomic_write_with_retry(path, render_cache(cache).as_bytes(), WriteDurability::NONE)
 }
 
 /// Renders the cache. Arbitrary bytes use `display::escape_ascii`, so the text
 /// is printable ASCII even when a path or identity is not.
-pub(super) fn render_cache(cache: &Cache) -> String {
+#[doc(hidden)]
+pub fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "4");
+    line(&mut out, "format", "6");
     line(
         &mut out,
         "version",
@@ -125,6 +128,12 @@ pub(super) fn render_cache(cache: &Cache) -> String {
             &format!("{}={}", escape_ascii(key), escape_ascii(command)),
         );
     }
+    for driver in &cache.config.filter_required {
+        line(&mut out, "filter_required", &escape_ascii(driver));
+    }
+    for driver in &cache.config.non_deterministic_filters {
+        line(&mut out, "non_deterministic_filter", &escape_ascii(driver));
+    }
     line(&mut out, "home", &render_option_bytes(&cache.home));
     line(
         &mut out,
@@ -151,6 +160,7 @@ pub(super) fn render_cache(cache: &Cache) -> String {
     for candidate in &cache.candidates {
         line(&mut out, "candidate", &render_candidate(candidate));
     }
+    line(&mut out, "end", "1");
     out
 }
 
@@ -210,7 +220,8 @@ fn render_candidate(candidate: &CandidateFile) -> String {
 }
 
 /// Parses a cache file. Anything unexpected makes the whole cache invalid.
-pub(super) fn parse_cache(bytes: &[u8]) -> Option<Cache> {
+#[doc(hidden)]
+pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let text = std::str::from_utf8(bytes).ok()?;
     let body = text.strip_suffix('\n')?;
     let mut format = None;
@@ -243,11 +254,17 @@ pub(super) fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut files = Vec::new();
     let mut candidates = Vec::new();
     let mut filters = BTreeMap::new();
+    let mut filter_required = BTreeSet::new();
+    let mut non_deterministic_filters = BTreeSet::new();
+    let mut saw_end = false;
 
     for text_line in body.split('\n') {
+        if saw_end {
+            return None;
+        }
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "4")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "6")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "autocrlf" => set_once(&mut autocrlf, parse_cache_autocrlf(value)?)?,
@@ -282,10 +299,30 @@ pub(super) fn parse_cache(bytes: &[u8]) -> Option<Cache> {
                 let (filter_key, filter_cmd) = parse_filter_entry(value)?;
                 filters.insert(filter_key, filter_cmd);
             }
+            "filter_required" => {
+                let driver = unescape(value.as_bytes())?;
+                if driver.is_empty() {
+                    return None;
+                }
+                filter_required.insert(driver);
+            }
+            "non_deterministic_filter" => {
+                let driver = unescape(value.as_bytes())?;
+                if driver.is_empty() {
+                    return None;
+                }
+                non_deterministic_filters.insert(driver);
+            }
+            "end" => {
+                if value != "1" {
+                    return None;
+                }
+                saw_end = true;
+            }
             _ => return None,
         }
     }
-    if format != Some(1) {
+    if format != Some(1) || !saw_end {
         return None;
     }
     Some(Cache {
@@ -317,6 +354,8 @@ pub(super) fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             worktree: worktree?,
             bare: bare?,
             filters,
+            filter_required,
+            non_deterministic_filters,
             lfs_storage: lfs_storage?,
             hooks_path: hooks_path?,
         },

@@ -15,12 +15,12 @@ use pqvcs_kernel::record::op_type;
 use proptest::prelude::*;
 
 #[cfg(feature = "fault-injection")]
-use crate::common::checked;
-use crate::common::git::{git_ok, ord_ok};
-use crate::common::{self, inspect_read_only_clean, load, OrdHarness};
-#[cfg(feature = "fault-injection")]
 use crate::git_common::isolate_git;
 use crate::git_common::{git, init_git, RepoTemplate};
+#[cfg(feature = "fault-injection")]
+use pqvcs_cli_test_support::checked;
+use pqvcs_cli_test_support::git::{git_ok, ord_ok};
+use pqvcs_cli_test_support::{self as common, inspect_read_only_clean, load, OrdHarness};
 
 const EDIT: &str = "edit.txt";
 const REMOVE: &str = "remove.txt";
@@ -557,7 +557,7 @@ fn rescue_order_child() {
             no_verify: false,
             amend: false,
             verbose: false,
-            json: false,
+            patch: false,
             paths: Vec::new(),
         },
         &ctx,

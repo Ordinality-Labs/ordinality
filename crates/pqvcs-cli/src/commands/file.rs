@@ -74,9 +74,6 @@ pub struct FileAnnotateArgs {
     /// Restrict output to an inclusive 1-based line range `START,END`.
     #[arg(short = 'L', value_name = "START,END")]
     pub lines: Option<String>,
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
     /// Path to the file to annotate.
     pub path: PathBuf,
 }
@@ -97,9 +94,6 @@ pub struct FileListArgs {
     /// Revision to list (default `@`).
     #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
     /// Optional path prefixes to filter listed files.
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -117,9 +111,6 @@ pub struct FileSearchArgs {
     /// Perform case-insensitive matching.
     #[arg(short = 'i', long = "ignore-case")]
     pub ignore_case: bool,
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
     /// Regular expression (or literal string with `-F`) to search for.
     pub pattern: String,
     /// Optional path prefixes to restrict the search.
@@ -165,9 +156,9 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         &names,
         args.revision.as_deref(),
         range,
-        args.json,
+        ctx.is_json(),
     )?;
-    if args.json {
+    if ctx.is_json() {
         print(&out, ctx)
     } else {
         print_paged(&out, ctx)
@@ -437,7 +428,7 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map(|(path, entry)| (path.as_slice(), entry))
         .collect();
 
-    if args.json {
+    if ctx.is_json() {
         let rev_hex = hex::encode(rev_id.digest());
         let paths_bytes: usize = matched_entries.iter().fold(0usize, |acc, (p, _)| {
             acc.saturating_add(p.len()).saturating_add(3)
@@ -493,7 +484,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let entries = flatten_revision_tree(&repo, &change.tree)?;
     validate_path_filters(&entries, &filters)?;
 
-    if args.json {
+    if ctx.is_json() {
         let rev_hex = hex::encode(rev_id.digest());
         let capacity = 4096usize.saturating_add(args.pattern.len());
         let mut skipped_conflicted: Vec<&[u8]> = Vec::new();
@@ -543,8 +534,8 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         for path in &skipped_conflicted {
             let escaped = escape(path);
             let quoted = shell_quote(&escaped);
-            ctx.write_stderr_line(&format!(
-                "ord: warning: skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
+            ctx.write_warning(&format!(
+                "skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
             ));
         }
         return ctx.print_stdout(&out);
@@ -579,8 +570,8 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     for path in &skipped_conflicted {
         let escaped = escape(path);
         let quoted = shell_quote(&escaped);
-        ctx.write_stderr_line(&format!(
-            "ord: warning: skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
+        ctx.write_warning(&format!(
+            "skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
         ));
     }
     print_paged(&out, ctx)

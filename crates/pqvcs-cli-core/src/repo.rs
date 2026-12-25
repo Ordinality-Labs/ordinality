@@ -14,6 +14,7 @@ use std::fs::OpenOptions;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use pqvcs_kernel::atomic_rename::rename_with_retry;
@@ -24,7 +25,6 @@ use pqvcs_kernel::store::{FsStore, FsStoreBatch};
 
 use crate::error::CliError;
 use crate::temp_name;
-use crate::wc::portable::Normalization;
 
 mod config;
 pub(crate) use self::config::FORMAT;
@@ -32,7 +32,7 @@ pub use self::config::{
     bad, is_valid_tool_selector, parse_bool_setting, parse_hook_command, parse_size, Config,
     DEFAULT_AUTO_PACK_LOOSE_BYTES, DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
     DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
-    MERGETOOL_PRESET_NAMES,
+    HOOK_TIMEOUT_ENV, MERGETOOL_PRESET_NAMES,
 };
 
 /// The repository directory's name (`Repo_Dir`).
@@ -54,7 +54,6 @@ pub(crate) use self::lock::{lock_open_file, resolve_lock_wait, write_lock_info, 
 mod nonblocking;
 pub use nonblocking::{LockMode, LockProbeStatus};
 
-use crate::repo_workspace::OPLOG_LOCK_FILE;
 pub(crate) use crate::repo_workspace::{FileAccess, OpenedRepoFiles, OwnerCheckSubject};
 
 /// An opened repository: its workspace root, shared store directory, local
@@ -71,6 +70,18 @@ pub struct Repo {
     /// Holds the per-workspace working-copy lock until `Repo` is dropped
     /// (`None` only for non-blocking read probes).
     pub(crate) _lock: Option<File>,
+    /// Whether `.ord/oplog` has already passed reparse-point and owner checks.
+    pub(crate) oplog_owner_checked: AtomicBool,
+}
+
+/// Whether opening a repository verifies `.ord/oplog` ownership eagerly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OplogCheck {
+    /// Verify `.ord/oplog` reparse-point safety and ownership during open.
+    Verify,
+    /// Defer `.ord/oplog` verification until a log reader or writer calls
+    /// [`Repo::verify_oplog_owner`].
+    Defer,
 }
 
 impl Drop for Repo {
@@ -144,7 +155,7 @@ impl Repo {
         #[cfg(unix)]
         let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
         #[cfg(windows)]
-        let mut checker = WindowsOwnerChecker::current_process();
+        let checker = WindowsOwnerChecker::current_process();
         #[cfg(windows)]
         let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
         #[cfg(not(any(unix, windows)))]
@@ -203,7 +214,6 @@ impl Repo {
                 check_owner(&dir, &dir_subject)?;
                 check_owner(&config_path, &config_subject)?;
                 check_entry_owner(&dir.join("lock"), false, &mut check_owner)?;
-                check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
                 return Ok(Some(dir));
             }
         }
@@ -226,17 +236,48 @@ impl Repo {
         lock_timeout: Option<Duration>,
         command: Option<&str>,
     ) -> Result<Self, CliError> {
+        Self::open_with_options_and_oplog_check(
+            cwd,
+            mode,
+            lock_timeout,
+            command,
+            OplogCheck::Verify,
+        )
+    }
+
+    /// Same as [`Repo::open_with_options`], but defers `.ord/oplog` ownership
+    /// and reparse-point verification until [`Repo::verify_oplog_owner`] is
+    /// called (for example by `OpIndex::open` or `OpIndex::open_read_only`).
+    ///
+    /// Intended for commands that only inspect or update configuration and
+    /// preferences and never touch `.ord/oplog`.
+    pub fn open_without_oplog_check_with_options(
+        cwd: &Path,
+        mode: LockMode,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
+    ) -> Result<Self, CliError> {
+        Self::open_with_options_and_oplog_check(cwd, mode, lock_timeout, command, OplogCheck::Defer)
+    }
+
+    fn open_with_options_and_oplog_check(
+        cwd: &Path,
+        mode: LockMode,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
+        oplog_check: OplogCheck,
+    ) -> Result<Self, CliError> {
         #[cfg(unix)]
         let uid = rustix::process::geteuid().as_raw();
         #[cfg(unix)]
         let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
         #[cfg(windows)]
-        let mut checker = WindowsOwnerChecker::current_process();
+        let checker = WindowsOwnerChecker::current_process();
         #[cfg(windows)]
         let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
         #[cfg(not(any(unix, windows)))]
         let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
-        Self::open_checked(cwd, mode, lock_timeout, command, check_owner)
+        Self::open_checked_with(cwd, mode, lock_timeout, command, oplog_check, check_owner)
     }
 
     #[cfg(test)]
@@ -244,11 +285,30 @@ impl Repo {
         Self::open_with_options(cwd, mode, Some(wait), None)
     }
 
+    #[cfg(test)]
     fn open_checked(
         cwd: &Path,
         mode: LockMode,
         lock_timeout: Option<Duration>,
         command: Option<&str>,
+        check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+    ) -> Result<Self, CliError> {
+        Self::open_checked_with(
+            cwd,
+            mode,
+            lock_timeout,
+            command,
+            OplogCheck::Verify,
+            check_owner,
+        )
+    }
+
+    fn open_checked_with(
+        cwd: &Path,
+        mode: LockMode,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
+        oplog_check: OplogCheck,
         mut check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
     ) -> Result<Self, CliError> {
         let cwd = normalize_cwd(cwd)?;
@@ -272,6 +332,7 @@ impl Repo {
                 mode,
                 lock_timeout,
                 command,
+                oplog_check,
                 &mut check_owner,
             ) {
                 return res;
@@ -300,7 +361,9 @@ impl Repo {
                 .map_err(|e| CliError::io(lock_path.as_path(), e))?;
             check_file_owner(&lock_path, &lock_file, &lock_meta, &mut check_owner)?;
 
-            check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
+            if oplog_check == OplogCheck::Verify {
+                check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
+            }
 
             return Self::finish_open(
                 root,
@@ -316,6 +379,7 @@ impl Repo {
                 mode,
                 lock_timeout,
                 command,
+                oplog_check == OplogCheck::Verify,
             );
         }
         Err(CliError::NoRepository)
@@ -352,7 +416,38 @@ impl Repo {
             mode,
             lock_timeout,
             command,
+            true,
         )
+    }
+
+    /// Verifies reparse-point safety and ownership of `.ord/oplog` if it was
+    /// deferred when this repository handle was opened (for example via
+    /// [`Repo::open_without_oplog_check_with_options`]).
+    pub fn verify_oplog_owner(&self) -> Result<(), CliError> {
+        if self.oplog_owner_checked.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let oplog_path = self.dir.join("oplog");
+        #[cfg(unix)]
+        {
+            let uid = rustix::process::geteuid().as_raw();
+            let mut check_owner =
+                |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
+            check_oplog_owner(&oplog_path, &mut check_owner)?;
+        }
+        #[cfg(windows)]
+        {
+            let checker = WindowsOwnerChecker::current_process();
+            let mut check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
+            check_oplog_owner(&oplog_path, &mut check_owner)?;
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let mut check_owner = |_: &Path, _: &fs::Metadata| Ok(());
+            check_oplog_owner(&oplog_path, &mut check_owner)?;
+        }
+        self.oplog_owner_checked.store(true, Ordering::Release);
+        Ok(())
     }
 
     /// The directory that holds `.ord`: this workspace's Working_Copy root.
@@ -450,19 +545,24 @@ fn make_config_temp(repo_dir: &Path) -> Result<(PathBuf, File), CliError> {
         .map_err(|(path, source)| CliError::io(path, source))
 }
 
-/// Normalizes `cwd` to an absolute path, skipping `std::path::absolute` when
-/// `cwd` is already absolute and contains no `.` or `..` path segments.
-fn normalize_cwd(cwd: &Path) -> Result<Cow<'_, Path>, CliError> {
-    if cwd.is_absolute()
-        && !cwd
+/// Returns `true` when `path` is already absolute and contains no `.` or `..`
+/// path segments, so `std::path::absolute` can be skipped safely.
+pub fn is_clean_absolute_path(path: &Path) -> bool {
+    path.is_absolute()
+        && !path
             .components()
             .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
-        && !cwd
+        && !path
             .as_os_str()
             .as_encoded_bytes()
             .split(|&b| b == b'/' || (cfg!(windows) && b == b'\\'))
             .any(|segment| segment == b".")
-    {
+}
+
+/// Normalizes `cwd` to an absolute path, skipping `std::path::absolute` when
+/// `cwd` is already absolute and contains no `.` or `..` path segments.
+fn normalize_cwd(cwd: &Path) -> Result<Cow<'_, Path>, CliError> {
+    if is_clean_absolute_path(cwd) {
         return Ok(Cow::Borrowed(cwd));
     }
     std::path::absolute(cwd)
@@ -505,6 +605,18 @@ pub(crate) fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
 }
 
 #[cfg(windows)]
+fn probe_repo_dir_with_precheck<T>(
+    dir: &Path,
+    precheck: impl FnOnce(&Path) -> crate::windows_owner::DirPrecheck,
+    open: impl FnOnce(&Path) -> Option<T>,
+) -> Option<T> {
+    if precheck(dir) == crate::windows_owner::DirPrecheck::NotRealDir {
+        return None;
+    }
+    open(dir)
+}
+
+#[cfg(windows)]
 pub(crate) fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
     probe_repo_dir_with(dir, open_dir_handle)
 }
@@ -514,12 +626,10 @@ fn probe_repo_dir_with<T>(
     dir: &Path,
     open_dir: impl FnOnce(&Path) -> io::Result<(T, fs::Metadata)>,
 ) -> Option<T> {
-    let probe = fs::symlink_metadata(dir).ok()?;
-    if !is_real_dir(&probe) {
-        return None;
-    }
-    let (handle, metadata) = open_dir(dir).ok()?;
-    is_real_dir(&metadata).then_some(handle)
+    probe_repo_dir_with_precheck(dir, crate::windows_owner::precheck_repo_dir, |path| {
+        let (handle, metadata) = open_dir(path).ok()?;
+        is_real_dir(&metadata).then_some(handle)
+    })
 }
 
 #[cfg(windows)]
@@ -708,7 +818,7 @@ fn is_real_dir(metadata: &fs::Metadata) -> bool {
 
 /// Checks the ownership trust rule for the metadata a repository open relies on.
 #[cfg(unix)]
-pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
+pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
     let metadata = fs::symlink_metadata(dir).map_err(|e| CliError::io(dir, e))?;
     if !metadata.is_dir() {
         return Err(not_repo_dir_error(dir));
@@ -731,12 +841,12 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
 
 /// Checks the ownership trust rule for the metadata a repository open relies on.
 #[cfg(windows)]
-pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
+pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
     let (dir_handle, dir_meta) = open_dir_handle(dir).map_err(|e| CliError::io(dir, e))?;
     if !is_real_dir(&dir_meta) {
         return Err(not_repo_dir_error(dir));
     }
-    let mut checker = WindowsOwnerChecker::current_process();
+    let checker = WindowsOwnerChecker::current_process();
     checker.check_handle(dir, &dir_handle)?;
     for name in ["config", "lock", "oplog"] {
         let path = dir.join(name);
@@ -753,7 +863,7 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
 
 /// Checks the ownership trust rule for the metadata a repository open relies on.
 #[cfg(not(any(unix, windows)))]
-pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
+pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
     let metadata = fs::symlink_metadata(dir).map_err(|e| CliError::io(dir, e))?;
     if !metadata.is_dir() {
         return Err(not_repo_dir_error(dir));
@@ -838,7 +948,6 @@ fn owner_is_trusted(
 fn builtin_administrators_sid() -> io::Result<&'static crate::windows_owner::Sid> {
     crate::windows_owner::builtin_administrators_sid()
 }
-
 #[cfg(windows)]
 enum ExpectedUserSid {
     CurrentProcess,
@@ -881,7 +990,7 @@ impl WindowsOwnerChecker {
         }
     }
 
-    fn check_handle(&mut self, path: &Path, file: &File) -> Result<(), CliError> {
+    fn check_handle(&self, path: &Path, file: &File) -> Result<(), CliError> {
         let Some(owner) =
             crate::windows_owner::file_owner_sid(file).map_err(|e| CliError::io(path, e))?
         else {
@@ -984,144 +1093,10 @@ pub fn flush_dir(dir: &Path) -> Result<(), CliError> {
 #[cfg(any(test, debug_assertions))]
 pub mod dir_flush_log;
 
-/// Finds out whether names under `dir` are case-insensitive: creates
-/// `case-probe-<lowercase letters>` there, looks up its uppercase form,
-/// and removes it (Requirement 6.4).
-pub fn case_probe(dir: &Path) -> Result<bool, CliError> {
-    let (path, file, letters) =
-        temp_name::create_temp_file_alpha(dir, |letters| format!("case-probe-{letters}"))
-            .map_err(|(err_path, source)| CliError::io(err_path, source))?;
-    drop(file);
-    let upper = dir.join(format!("case-probe-{letters}").to_uppercase());
-    let found = match fs::symlink_metadata(&upper) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(CliError::io(upper.as_path(), e)),
-    };
-    fs::remove_file(&path).map_err(|e| CliError::io(path.as_path(), e))?;
-    found
-}
-
-/// Finds out how names under `dir` treat canonical equivalents. A composed
-/// Latin NFC name looked up by its decomposed spelling detects whether any
-/// normalization folding exists. If it does, U+F900 looked up as U+8C48
-/// separates APFS-style full canonical equivalence from HFS+, whose TN1150
-/// decomposition table excludes the CJK compatibility ideographs. Both probe
-/// files are removed (Requirement 6.4).
-pub fn normalization_probe(dir: &Path) -> Result<Normalization, CliError> {
-    let (path, file, letters) =
-        temp_name::create_temp_file_alpha(dir, |letters| format!("norm-probe-{letters}-\u{e9}"))
-            .map_err(|(err_path, source)| CliError::io(err_path, source))?;
-    drop(file);
-    let decomposed = dir.join(format!("norm-probe-{letters}-e\u{301}"));
-    let latin = match fs::symlink_metadata(&decomposed) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(CliError::io(decomposed.as_path(), e)),
-    };
-    fs::remove_file(&path).map_err(|e| CliError::io(path.as_path(), e))?;
-    if !latin? {
-        return Ok(Normalization::None);
-    }
-
-    let (path, file, letters) =
-        temp_name::create_temp_file_alpha(dir, |letters| format!("norm-probe-{letters}-\u{f900}"))
-            .map_err(|(err_path, source)| CliError::io(err_path, source))?;
-    drop(file);
-    let unified = dir.join(format!("norm-probe-{letters}-\u{8c48}"));
-    let cjk = match fs::symlink_metadata(&unified) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(CliError::io(unified.as_path(), e)),
-    };
-    fs::remove_file(&path).map_err(|e| CliError::io(path.as_path(), e))?;
-    Ok(if cjk? {
-        Normalization::Canonical
-    } else {
-        Normalization::Hfs
-    })
-}
-
-/// Takes the name `.ord` just before the rename (Requirement 6.5, issue #31).
-///
-/// `rename` replaces an empty directory on Unix, and on Windows too (std's
-/// rename uses POSIX semantics there; the Windows run showed it), so a
-/// rival's empty `.ord` would be silently replaced. Creating `.ord` with
-/// `create_dir` fails if anything is there; the rename then replaces only
-/// this empty claim.
-// shortcut: on NTFS (checked on Windows 11) std's rename uses POSIX semantics
-// and replaces the empty claim. On a Windows volume without POSIX rename (FAT,
-// exFAT), std falls back to a rename that can't replace a directory, so init
-// there reports an I/O error and removes its claim; a retry without the claim
-// could replace a rival's `.ord` on NTFS, so there is none. Upgrade if std
-// gains a no-replace rename.
-pub(crate) fn claim(target: &Path) -> Result<(), CliError> {
-    match fs::create_dir(target) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            Err(CliError::RepositoryExists(target.to_path_buf()))
-        }
-        Err(e) => Err(CliError::io(target, e)),
-    }
-}
-
-/// Removes the claim after a failed rename. `remove_dir` removes only an
-/// empty directory, so nothing put in it since is lost.
-pub(crate) fn unclaim(target: &Path) {
-    let _ = fs::remove_dir(target);
-}
-
-/// Creates a new `.ord-init-<suffix>` directory in `root`, never reusing one.
-pub(crate) fn make_init_dir(root: &Path) -> Result<PathBuf, CliError> {
-    temp_name::create_prefixed_temp_dir(root, temp_name::INIT_DIR_PREFIX)
-        .map_err(|(path, source)| CliError::io(path, source))
-}
-
-/// Builds and flushes the empty layout inside `temp`.
-fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<(), CliError> {
-    let config = Config {
-        format: FORMAT,
-        repository: random16()?,
-        hash,
-        profile,
-        case_insensitive: case_probe(temp)?,
-        normalization: normalization_probe(temp)?,
-        max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
-        git_provenance_trailers: DEFAULT_GIT_PROVENANCE_TRAILERS,
-        mergetool: None,
-        pre_save_hook: None,
-        commit_msg_hook: None,
-        post_save_hook: None,
-        pre_push_hook: None,
-        allow_tracked_pre_save_hook: false,
-        allow_tracked_hooks: false,
-        git_pre_commit_hook: false,
-        git_hooks: false,
-        git_pre_push_hook: false,
-        hook_timeout_seconds: DEFAULT_HOOK_TIMEOUT_SECONDS,
-        lock_timeout_ms: None,
-        auto_pack_loose_objects: DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
-        auto_pack_loose_bytes: DEFAULT_AUTO_PACK_LOOSE_BYTES,
-    };
-    create_flushed(&temp.join("config"), config.render().as_bytes())?;
-    // An empty file is an empty Operation_Log.
-    create_flushed(&temp.join("oplog"), b"")?;
-    create_flushed(&temp.join("lock"), b"")?;
-    create_flushed(&temp.join(OPLOG_LOCK_FILE), b"")?;
-    for name in ["objects", "signers", "runs"] {
-        let path = temp.join(name);
-        fs::create_dir(&path).map_err(|e| CliError::io(path.as_path(), e))?;
-    }
-    flush_dir(temp)
-}
-
-/// Creates `path` (it must not exist), writes `bytes` and flushes the file.
-pub(crate) fn create_flushed(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    let mut file = File::create_new(path).map_err(|e| CliError::io(path, e))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|e| CliError::io(path, e))
-}
+mod init_layout;
+use init_layout::build_layout;
+pub use init_layout::{case_probe, normalization_probe};
+pub(crate) use init_layout::{claim, create_flushed, make_init_dir, unclaim};
 
 /// Reads and parses an already-opened config file, refusing one over
 /// [`MAX_CONFIG_LEN`].

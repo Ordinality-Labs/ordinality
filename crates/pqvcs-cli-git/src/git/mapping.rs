@@ -22,42 +22,54 @@ use pqvcs_cli_core::CliError;
 /// This file is a purely derived cache with no format stability guarantee.
 const CACHE_MAGIC: &[u8; 8] = b"ORDMAP\x00\x02";
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 std::thread_local! {
     static FULL_CACHE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static HEADER_CACHE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LAST_HEADER_READ_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
-pub(crate) fn reset_cache_read_counts() {
+/// Resets thread-local mapping-cache read counters for tests.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn reset_cache_read_counts() {
     FULL_CACHE_READS.with(|c| c.set(0));
     HEADER_CACHE_READS.with(|c| c.set(0));
     LAST_HEADER_READ_BYTES.with(|c| c.set(0));
 }
 
-#[cfg(test)]
-pub(crate) fn full_cache_read_count() -> usize {
+/// Returns the number of full `.ord/git/mapping-cache` reads on the current thread.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn full_cache_read_count() -> usize {
     FULL_CACHE_READS.with(std::cell::Cell::get)
 }
 
-#[cfg(test)]
-pub(crate) fn header_cache_read_count() -> usize {
+/// Returns the number of header-only `.ord/git/mapping-cache` reads on the current thread.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn header_cache_read_count() -> usize {
     HEADER_CACHE_READS.with(std::cell::Cell::get)
 }
 
-#[cfg(test)]
-pub(crate) fn last_header_read_bytes() -> usize {
+/// Returns the byte count of the last header-only `.ord/git/mapping-cache` read.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn last_header_read_bytes() -> usize {
     LAST_HEADER_READ_BYTES.with(std::cell::Cell::get)
 }
 
 /// The mapping and most recent sync point, replayed from the operation log.
 #[derive(Debug)]
 pub struct Mapping {
-    by_git: HashMap<GitId, ObjectId>,
-    by_rev: HashMap<ObjectId, GitId>,
-    records: HashMap<GitId, ObjectId>,
-    sync_point: Option<GitSyncRecord>,
+    #[doc(hidden)]
+    pub by_git: HashMap<GitId, ObjectId>,
+    #[doc(hidden)]
+    pub by_rev: HashMap<ObjectId, GitId>,
+    #[doc(hidden)]
+    pub records: HashMap<GitId, ObjectId>,
+    #[doc(hidden)]
+    pub sync_point: Option<GitSyncRecord>,
 }
 
 impl Mapping {
@@ -113,10 +125,10 @@ impl Mapping {
         };
         let mut out = BTreeMap::new();
         for (name, git_id) in sync.refs() {
-            if let Some(short) = super::drift::remote_branch_for_ref(name) {
-                if let Some(revision) = self.revision_for_git(git_id) {
-                    out.insert(short, revision.clone());
-                }
+            if let Some(short) = super::drift::remote_branch_for_ref(name)
+                && let Some(revision) = self.revision_for_git(git_id)
+            {
+                out.insert(short, revision.clone());
             }
         }
         out
@@ -155,12 +167,18 @@ pub fn load_read_only_with_store<S: ObjectStore>(
 
 /// Like [`load`], reusing a pre-read `.ord/git/config` [`ObjectFormat`] when
 /// the caller already loaded [`BridgeConfig`](colocate::BridgeConfig).
-pub(crate) fn load_with_format(
+pub fn load_with_format(
     repo: &Repo,
     idx: &OpIndex,
     config_format: Option<ObjectFormat>,
 ) -> Result<Mapping, CliError> {
-    load_inner(repo, repo.store(), idx, true, Some(config_format))
+    load_inner(
+        repo,
+        repo.store(),
+        idx,
+        repo.lock_mode() == LockMode::Write,
+        Some(config_format),
+    )
 }
 
 /// Reads only the checksummed sync-point header prefix from
@@ -174,7 +192,8 @@ pub(crate) fn load_with_format(
 /// or when the cache is missing, outdated, uses an older format version, or
 /// fails header validation (in which case callers should fall back to full
 /// mapping loading).
-pub(crate) fn load_cached_sync_point(
+#[doc(hidden)]
+pub fn load_cached_sync_point(
     repo: &Repo,
     idx: &OpIndex,
 ) -> Result<Option<GitSyncRecord>, CliError> {
@@ -243,7 +262,8 @@ pub fn load_prefix(repo: &Repo, idx: &OpIndex, count: usize) -> Result<Mapping, 
 /// commit record and `on_sync` for each sync record (with the previous sync
 /// record, if any). Strictly read-only: never writes to `.ord/git/`.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn load_single_pass<FSync, FCommit>(
+#[doc(hidden)]
+pub fn load_single_pass<FSync, FCommit>(
     repo: &Repo,
     idx: &OpIndex,
     on_sync: FSync,
@@ -308,35 +328,31 @@ fn load_inner<S: ObjectStore>(
                 .sync_point()
                 .is_some_and(|sync| sync.format == fmt)
         });
-        if format_matches_config {
-            if let Ok(cached_count) = usize::try_from(cached.sync_count) {
-                if cached_count == entries.len() && last_sync_id == &cached.last_sync_id {
-                    return Ok(cached.mapping);
+        if format_matches_config && let Ok(cached_count) = usize::try_from(cached.sync_count) {
+            if cached_count == entries.len() && last_sync_id == &cached.last_sync_id {
+                return Ok(cached.mapping);
+            }
+            if let Some(prev_idx) = cached_count.checked_sub(1)
+                && let Some(tail) = entries.get(cached_count..)
+                && !tail.is_empty()
+                && entries.get(prev_idx).map(|(_, id)| id) == Some(&cached.last_sync_id)
+            {
+                let mut mapping = cached.mapping;
+                let mut expected_format =
+                    config_format.or_else(|| mapping.sync_point().map(|sync| sync.format));
+                replay_entries(
+                    store,
+                    &mut mapping,
+                    &mut expected_format,
+                    tail,
+                    cached_count,
+                    |_, _, _| Ok(()),
+                    |_, _, _| Ok(()),
+                )?;
+                if can_write {
+                    write_cache(repo, entries.len() as u64, last_sync_id, &mapping)?;
                 }
-                if let Some(prev_idx) = cached_count.checked_sub(1) {
-                    if let Some(tail) = entries.get(cached_count..) {
-                        if !tail.is_empty()
-                            && entries.get(prev_idx).map(|(_, id)| id) == Some(&cached.last_sync_id)
-                        {
-                            let mut mapping = cached.mapping;
-                            let mut expected_format = config_format
-                                .or_else(|| mapping.sync_point().map(|sync| sync.format));
-                            replay_entries(
-                                store,
-                                &mut mapping,
-                                &mut expected_format,
-                                tail,
-                                cached_count,
-                                |_, _, _| Ok(()),
-                                |_, _, _| Ok(()),
-                            )?;
-                            if can_write {
-                                write_cache(repo, entries.len() as u64, last_sync_id, &mapping)?;
-                            }
-                            return Ok(mapping);
-                        }
-                    }
-                }
+                return Ok(mapping);
             }
         }
     }
@@ -425,13 +441,17 @@ struct CachedSyncPointHeader {
     sync_point: GitSyncRecord,
 }
 
-struct CachedMappingFile {
-    sync_count: u64,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct CachedMappingFile {
+    #[doc(hidden)]
+    pub sync_count: u64,
     last_sync_id: ObjectId,
     mapping: Mapping,
 }
 
-fn cache_path(repo: &Repo) -> PathBuf {
+#[doc(hidden)]
+pub fn cache_path(repo: &Repo) -> PathBuf {
     repo.dir().join("git").join("mapping-cache")
 }
 
@@ -490,7 +510,7 @@ fn read_cache_header(repo: &Repo) -> Option<CachedSyncPointHeader> {
     header_buf.resize(total_header_len, 0);
     file.read_exact(header_buf.get_mut(prefix_len..)?).ok()?;
 
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     {
         HEADER_CACHE_READS.with(|c| c.set(c.get().saturating_add(1)));
         LAST_HEADER_READ_BYTES.with(|c| c.set(total_header_len));
@@ -509,17 +529,19 @@ fn read_cache_header(repo: &Repo) -> Option<CachedSyncPointHeader> {
     })
 }
 
-fn read_cache(repo: &Repo) -> Option<CachedMappingFile> {
+#[doc(hidden)]
+pub fn read_cache(repo: &Repo) -> Option<CachedMappingFile> {
     let path = cache_path(repo);
     let BoundedFile::Bytes(bytes) = read_bounded(&path, MAX_MAPPING_CACHE_BYTES).ok()? else {
         return None;
     };
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     FULL_CACHE_READS.with(|c| c.set(c.get().saturating_add(1)));
     parse_cache(repo, &bytes)
 }
 
-fn write_cache(
+#[doc(hidden)]
+pub fn write_cache(
     repo: &Repo,
     sync_count: u64,
     last_sync_id: &ObjectId,
@@ -529,10 +551,15 @@ fn write_cache(
     if (encoded.len() as u64) > MAX_MAPPING_CACHE_BYTES {
         return Ok(());
     }
-    atomic_write_with_retry(&cache_path(repo), &encoded, WriteDurability::FULL)
+    // The cache is purely derived and digest-verified, so it does not pay for
+    // file and directory fsyncs. The rename is still atomic to concurrent
+    // readers; after a power loss a missing or malformed file rebuilds from
+    // the operation log.
+    atomic_write_with_retry(&cache_path(repo), &encoded, WriteDurability::NONE)
 }
 
-fn encode_cache(
+#[doc(hidden)]
+pub fn encode_cache(
     repo: &Repo,
     sync_count: u64,
     last_sync_id: &ObjectId,
@@ -731,8 +758,8 @@ fn take_u64(cursor: &mut &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(bytes))
 }
 
-#[cfg(test)]
-pub(crate) fn write_cache_for_test(
+#[doc(hidden)]
+pub fn write_cache_for_test(
     repo: &Repo,
     sync_count: u64,
     last_sync_id: &ObjectId,
@@ -740,6 +767,3 @@ pub(crate) fn write_cache_for_test(
 ) -> Result<(), CliError> {
     write_cache(repo, sync_count, last_sync_id, mapping)
 }
-
-#[cfg(test)]
-mod tests;

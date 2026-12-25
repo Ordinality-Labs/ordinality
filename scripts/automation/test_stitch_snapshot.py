@@ -12,10 +12,11 @@ from pathlib import Path
 from unittest import mock
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
-if str(AUTOMATION_DIR) not in sys.path:
-    sys.path.insert(0, str(AUTOMATION_DIR))
 
-import stitch_snapshot  # noqa: E402
+try:
+    from scripts.automation import stitch_snapshot
+except ModuleNotFoundError:
+    import stitch_snapshot
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -113,6 +114,7 @@ class StitchSnapshotTest(unittest.TestCase):
         self.assertIn("pqvcs-cli-core", crates)
         self.assertIn("pqvcs-cli-wc", crates)
         self.assertIn("pqvcs-cli-git", crates)
+        self.assertIn("pqvcs-cli-test-support", crates)
         self.assertIn("pqvcs-hosted-client", crates)
         self.assertIn("pqvcs-proof-verifier", crates)
         self.assertIn("pqvcs-m8-production-adapter", crates)
@@ -122,7 +124,6 @@ class StitchSnapshotTest(unittest.TestCase):
         self.assertIn("pqvcs-wire-test-support", crates)
         self.assertIn("pqvcs-sign-test-support", crates)
         self.assertIn("pqvcs-server-sim-test-support", crates)
-        self.assertIn("pqvcs-dev-feature-unify", crates)
         self.assertIn("pqvcs-test-git-shim", crates)
         self.assertIn("pqvcs-nextest-adapter-common", crates)
         self.assertIn("pqvcs-server-proofs", crates)

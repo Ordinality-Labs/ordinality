@@ -30,6 +30,7 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+#[cfg(test)]
 use pqvcs_keystore::KeyStore;
 
 mod args;
@@ -44,15 +45,15 @@ use close::{
     agent_close, delegation_expired, end_unlaunched_run, finalize_after_child_exit,
     resolve_child_exit_after_end,
 };
-pub(crate) use close::{close_dead_runs, AgentCloseArgs};
+pub(crate) use close::{close_dead_runs_verified, AgentCloseArgs};
 use metadata::{
-    append_metadata_json, exit_code_for_metadata, format_list_summary, format_run_status_label,
-    read_run_metadata, write_metadata_lines, write_run_metadata, RunMetadata,
+    exit_code_for_metadata, format_list_summary, format_run_status_label, read_run_metadata,
+    write_metadata_json, write_metadata_lines, write_run_metadata, RunMetadata,
 };
 pub(crate) use policy::AgentPolicyArgs;
 use policy::{agent_policy, check_args, resolve_agent_policy};
 use scope::{
-    append_scope_json, build_delegation_patterns, delegation_scope_patterns, write_scope_lines,
+    build_delegation_patterns, delegation_scope_patterns, write_scope_json, write_scope_lines,
 };
 pub(crate) use scope::{enforce_agent_scope, uncovered_paths};
 
@@ -61,9 +62,12 @@ use super::save::paths_for_repo;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::helpers::corrupt;
-use crate::json::{self, Json};
-use crate::keys::{device_signer, publish_delegation, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
+use crate::helpers::{corrupt, write_warning};
+use crate::json::{self, JsonObject, JsonSink};
+use crate::keys::{
+    device_signer_verified, ensure_key_store_outside_repo, publish_delegation, Signer,
+    VerifiedKeyStore, AGENT_KEY_VAR, AGENT_RUN_VAR,
+};
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::prefs::LayeredPreferences;
 use crate::repo::{flush_dir, LockMode, Repo};
@@ -123,9 +127,6 @@ pub(crate) struct AgentListArgs {
     /// Show only runs that exited with a non-zero exit code.
     #[arg(long)]
     pub failed: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord agent show`.
@@ -140,9 +141,6 @@ pub(crate) struct AgentShowArgs {
     /// Include unified patch diffs for changed files.
     #[arg(long)]
     pub patch: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord agent diff`.
@@ -154,9 +152,6 @@ pub(crate) struct AgentDiffArgs {
     /// Show per-file change kinds and line counts instead of unified hunks.
     #[arg(long)]
     pub stat: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
     /// Limit diff output to these file or directory paths.
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -226,8 +221,9 @@ fn run_agent(
         .map_err(|e| CliError::io(Path::new(program), e))?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
+    let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
     let mut stderr = ctx.stderr_writer();
-    let device = device_signer(&repo, &key_store, &mut stderr)?;
+    let device = device_signer_verified(&repo, &verified_key_store, &mut stderr)?;
     let Signer::Device(device_key) = &device else {
         return Err(KernelError::InvalidParams("device_signer returned an agent").into());
     };
@@ -235,7 +231,7 @@ fn run_agent(
     // Step 1 of the design: the automatic Device_Key Snapshot. Recovery work
     // is invoked whenever its state is present; when there is none, skipping
     // those two no-op calls keeps the required order and result.
-    prepare_start(&repo, &mut idx, &device, &key_store)?;
+    prepare_start(&repo, &mut idx, &device, &verified_key_store)?;
 
     // Step 2: the Agent_Key exists in memory only. `secret` is exportable so
     // it can be passed to the child; both it and the text are zeroizing types.
@@ -317,7 +313,7 @@ fn run_agent(
                 match end_unlaunched_run(&repo, &mut idx, &agent) {
                     Ok(()) => {}
                     Err(CliError::AgentWindow) => delegation_expired(None),
-                    Err(e) => eprintln!("ord: warning: could not end the agent run: {e}"),
+                    Err(e) => write_warning(&format!("could not end the agent run: {e}")),
                 }
             } else {
                 delegation_expired(None);
@@ -333,7 +329,7 @@ fn run_agent(
         match crate::signal::SignalGuard::install(child.id()) {
             Ok(guard) => Some(guard),
             Err(err) => {
-                eprintln!("ord: warning: could not install signal handler: {err}");
+                write_warning(&format!("could not install signal handler: {err}"));
                 None
             }
         }
@@ -387,12 +383,12 @@ fn prepare_start(
     repo: &Repo,
     idx: &mut OpIndex,
     device: &Signer,
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
 ) -> Result<(), CliError> {
     if super::has_colocated_git(repo) || recovery_needed(repo)? {
         super::prepare(repo, idx, device, key_store, &[])?;
     } else {
-        close_dead_runs(repo, idx, key_store, device)?;
+        close_dead_runs_verified(repo, idx, key_store, device)?;
         wc::scan::snapshot(repo, idx, device)?;
     }
     Ok(())
@@ -643,10 +639,9 @@ impl<'a> RunListIndex<'a> {
                         if let Some(entry) = run_index_by_run
                             .get(run)
                             .and_then(|&entry_idx| entries.get_mut(entry_idx))
+                            && entry.closing_end.is_none()
                         {
-                            if entry.closing_end.is_none() {
-                                entry.closing_end = Some(op);
-                            }
+                            entry.closing_end = Some(op);
                         }
                     }
                 }
@@ -799,13 +794,16 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
         runs.push(summary);
     }
 
-    if args.json {
-        let items = runs
-            .iter()
-            .map(|summary| Json::Object(run_summary_fields(summary)))
-            .collect();
-        let data = Json::Object(vec![("runs", Json::Array(items))]);
-        return super::log::print(&json::success("agent list", data), ctx);
+    if ctx.is_json() {
+        return json::print_success_stream(ctx, "agent list", |w| {
+            w.object(|obj| {
+                obj.field_array("runs", |arr| {
+                    for summary in &runs {
+                        arr.object(|item| write_run_summary_fields(item, summary));
+                    }
+                });
+            });
+        });
     }
 
     let presentation = ctx.presentation();
@@ -945,66 +943,57 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         .and_then(|(run, named)| super::log::read_delegation_record(&repo, run, named))
         .map(|record| delegation_scope_patterns(&record, &repo.config().repository));
 
-    if args.json {
-        let mut members = run_summary_fields(&summary);
-        append_scope_json(&mut members, scope_patterns.as_ref());
-        let paths = changes
-            .iter()
-            .map(|change| Json::text(escape(&change.path)))
-            .collect();
-        members.push(("changed_paths", Json::Array(paths)));
-        let change_items = changes
-            .iter()
-            .map(|change| {
-                let (added_lines, removed_lines, binary) = match change.stat {
-                    DiffStat::Lines { added, removed } => (
-                        Json::Number(added),
-                        Json::Number(removed),
-                        Json::Bool(false),
-                    ),
-                    DiffStat::Binary => (Json::Null, Json::Null, Json::Bool(true)),
-                    DiffStat::Unavailable => (Json::Null, Json::Null, Json::Bool(false)),
-                };
-                Json::Object(vec![
-                    ("path", Json::text(escape(&change.path))),
-                    ("action", Json::text(change.action.as_str())),
-                    ("added_lines", added_lines),
-                    ("removed_lines", removed_lines),
-                    ("binary", binary),
-                ])
-            })
-            .collect();
-        members.push(("changes", Json::Array(change_items)));
-        let timeline_items = timeline
-            .iter()
-            .map(|entry| {
-                Json::Object(vec![
-                    ("op_id", Json::text(entry.op_id.render())),
-                    ("op_type", Json::text(super::log::type_name(entry.op_type))),
-                    ("time", Json::text(super::log::format_time(entry.time))),
-                    (
-                        "revision",
-                        entry
-                            .revision
-                            .as_ref()
-                            .map_or(Json::Null, |id| Json::text(id.render())),
-                    ),
-                    (
-                        "description",
-                        entry
-                            .description
-                            .as_deref()
-                            .map_or(Json::Null, |d| Json::text(escape(d))),
-                    ),
-                ])
-            })
-            .collect();
-        members.push(("timeline", Json::Array(timeline_items)));
-        if let Some(diffs) = &diffs {
-            members.push(("files", diff_files_json(diffs, args.patch)));
-            members.push(("summary", diff_summary_json(diffs)));
-        }
-        return super::log::print(&json::success("agent show", Json::Object(members)), ctx);
+    if ctx.is_json() {
+        return json::print_success_stream(ctx, "agent show", |w| {
+            w.object(|obj| {
+                write_run_summary_fields(obj, &summary);
+                write_scope_json(obj, scope_patterns.as_ref());
+                obj.field_array("changed_paths", |arr| {
+                    for change in &changes {
+                        let path = crate::display::escape_cow(&change.path);
+                        arr.str(&path);
+                    }
+                });
+                obj.field_array("changes", |arr| {
+                    for change in &changes {
+                        let path = crate::display::escape_cow(&change.path);
+                        let (added_lines, removed_lines, binary) = match change.stat {
+                            DiffStat::Lines { added, removed } => {
+                                (Some(added), Some(removed), false)
+                            }
+                            DiffStat::Binary => (None, None, true),
+                            DiffStat::Unavailable => (None, None, false),
+                        };
+                        arr.object(|item| {
+                            item.field_str("path", &path);
+                            item.field_str("action", change.action.as_str());
+                            item.field_opt_u64("added_lines", added_lines);
+                            item.field_opt_u64("removed_lines", removed_lines);
+                            item.field_bool("binary", binary);
+                        });
+                    }
+                });
+                obj.field_array("timeline", |arr| {
+                    for entry in &timeline {
+                        let op_id = entry.op_id.render();
+                        let time = super::log::format_time(entry.time);
+                        let rev = entry.revision.as_ref().map(|id| id.render());
+                        let desc = entry.description.as_deref().map(crate::display::escape_cow);
+                        arr.object(|item| {
+                            item.field_str("op_id", &op_id);
+                            item.field_str("op_type", &super::log::type_name(entry.op_type));
+                            item.field_str("time", &time);
+                            item.field_opt_str("revision", rev.as_deref());
+                            item.field_opt_str("description", desc.as_deref());
+                        });
+                    }
+                });
+                if let Some(diffs) = &diffs {
+                    obj.field_array("files", |arr| write_diff_files(arr, diffs, args.patch));
+                    obj.field_object("summary", |s| write_diff_summary(s, diffs));
+                }
+            });
+        });
     }
 
     let presentation = ctx.presentation();
@@ -1131,13 +1120,12 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
     }
-    if args.patch {
-        if let Some(diffs) = &diffs {
-            if !diffs.is_empty() {
-                out.push('\n');
-                render_patches_styled(&mut out, diffs, style);
-            }
-        }
+    if args.patch
+        && let Some(diffs) = &diffs
+        && !diffs.is_empty()
+    {
+        out.push('\n');
+        render_patches_styled(&mut out, diffs, style);
     }
     let _ = writeln!(
         out,
@@ -1185,8 +1173,8 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 mod diff;
 pub(crate) use diff::filter_changed_paths;
 use diff::{
-    agent_diff, compute_run_diffs, diff_files_json, diff_summary_json, render_patches_styled,
-    render_stat_entries_styled, render_stat_summary_styled,
+    agent_diff, compute_run_diffs, render_patches_styled, render_stat_entries_styled,
+    render_stat_summary_styled, write_diff_files, write_diff_summary,
 };
 
 fn style_file_action(action: FileAction, style: crate::term::Style) -> String {
@@ -1197,49 +1185,26 @@ fn style_file_action(action: FileAction, style: crate::term::Style) -> String {
     }
 }
 
-fn run_summary_fields(summary: &RunSummary) -> Vec<(&'static str, Json)> {
-    let mut members = vec![
-        ("run_id", Json::text(summary.run_id.clone())),
-        (
-            "workload",
-            summary
-                .workload
-                .as_deref()
-                .map_or(Json::Null, |w| Json::text(escape(w))),
-        ),
-        ("status", Json::text(summary.status.as_str())),
-        (
-            "started_at",
-            Json::text(super::log::format_time(summary.started_at)),
-        ),
-        (
-            "ended_at",
-            summary
-                .ended_at
-                .map_or(Json::Null, |t| Json::text(super::log::format_time(t))),
-        ),
-        ("start_op", Json::text(summary.start_op.render())),
-        (
-            "end_op",
-            summary
-                .end_op
-                .as_ref()
-                .map_or(Json::Null, |id| Json::text(id.render())),
-        ),
-        ("operations", Json::Number(summary.operations)),
-        ("undone", Json::Bool(summary.undone)),
-        (
-            "duration_secs",
-            summary.duration_secs.map_or(Json::Null, Json::Number),
-        ),
-    ];
-    append_metadata_json(
-        &mut members,
+fn write_run_summary_fields<S: JsonSink>(obj: &mut JsonObject<'_, S>, summary: &RunSummary) {
+    let workload = summary.workload.as_deref().map(crate::display::escape_cow);
+    let ended_at = summary.ended_at.map(super::log::format_time);
+    let end_op = summary.end_op.as_ref().map(ObjectId::render);
+    obj.field_str("run_id", &summary.run_id);
+    obj.field_opt_str("workload", workload.as_deref());
+    obj.field_str("status", summary.status.as_str());
+    obj.field_str("started_at", &super::log::format_time(summary.started_at));
+    obj.field_opt_str("ended_at", ended_at.as_deref());
+    obj.field_str("start_op", &summary.start_op.render());
+    obj.field_opt_str("end_op", end_op.as_deref());
+    obj.field_u64("operations", summary.operations);
+    obj.field_bool("undone", summary.undone);
+    obj.field_opt_u64("duration_secs", summary.duration_secs);
+    write_metadata_json(
+        obj,
         summary.description.as_deref(),
         summary.command.as_deref(),
         summary.exit_code,
     );
-    members
 }
 
 fn run_is_undone(idx: &OpIndex, start_op: &ObjectId) -> bool {
@@ -1524,14 +1489,22 @@ fn compute_line_diffstat(
         None => None,
     };
 
-    if old_bytes.as_deref().is_some_and(is_binary_or_non_utf8)
-        || new_bytes.as_deref().is_some_and(is_binary_or_non_utf8)
+    if old_bytes
+        .as_deref()
+        .is_some_and(diff::is_binary_or_non_utf8)
+        || new_bytes
+            .as_deref()
+            .is_some_and(diff::is_binary_or_non_utf8)
     {
         return Ok(DiffStat::Binary);
     }
 
-    let old_lines = old_bytes.as_deref().map_or_else(Vec::new, split_lines);
-    let new_lines = new_bytes.as_deref().map_or_else(Vec::new, split_lines);
+    let old_lines = old_bytes
+        .as_deref()
+        .map_or_else(Vec::new, diff::split_lines);
+    let new_lines = new_bytes
+        .as_deref()
+        .map_or_else(Vec::new, diff::split_lines);
     let matched = if old_lines.is_empty() || new_lines.is_empty() {
         0
     } else {
@@ -1565,21 +1538,6 @@ fn read_blob_for_diffstat(
         }
         _ => Ok(None),
     }
-}
-
-fn is_binary_or_non_utf8(bytes: &[u8]) -> bool {
-    super::file_search::is_binary_content(bytes) || std::str::from_utf8(bytes).is_err()
-}
-
-fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
-    if bytes.is_empty() {
-        return Vec::new();
-    }
-    let trimmed = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-    trimmed
-        .split(|&b| b == b'\n')
-        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-        .collect()
 }
 
 /// Collects chronological operations belonging to an agent run for `ord agent show`.

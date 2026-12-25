@@ -6,9 +6,11 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 
 use clap::Args;
+use pqvcs_cli_core::keys::{existing_device_signer_verified, VerifiedKeyStore};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::KernelError;
+#[cfg(test)]
 use pqvcs_keystore::KeyStore;
 
 use super::metadata::{write_run_metadata, RunMetadata};
@@ -17,8 +19,10 @@ use super::{current_view, resolve_run};
 use crate::commands::{self, BridgeContext, RunContext};
 use crate::error::CliError;
 use crate::helpers::corrupt;
-use crate::json::{self, Json};
-use crate::keys::{device_signer, existing_device_signer, Signer, SignerProvider};
+use crate::json;
+#[cfg(test)]
+use crate::keys::existing_device_signer;
+use crate::keys::{device_signer, Signer, SignerProvider};
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc;
@@ -39,9 +43,6 @@ pub struct AgentCloseArgs {
     /// Snapshot the current working copy into `RUN_CLOSED` instead of recording a zero-revision close.
     #[arg(long)]
     pub snapshot: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Records a run closed Operation, signed by the Device_Key from
@@ -54,11 +55,36 @@ pub struct AgentCloseArgs {
 /// exists in the key store, but otherwise leave recovery to a device-mode
 /// command: an agent-accessible key-store location must not mint or plant a
 /// substitute device identity.
-pub fn close_dead_runs(
+#[cfg(test)]
+pub(crate) fn close_dead_runs(
     repo: &Repo,
     idx: &mut OpIndex,
     key_store: &KeyStore,
     current_signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
+    close_dead_runs_with(repo, idx, current_signer, || {
+        existing_device_signer(repo, key_store)
+    })
+}
+
+/// Like [`close_dead_runs`], reusing a [`VerifiedKeyStore`] proof without
+/// repeating key-store canonicalization.
+pub(crate) fn close_dead_runs_verified(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    key_store: &VerifiedKeyStore<'_>,
+    current_signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
+    close_dead_runs_with(repo, idx, current_signer, || {
+        existing_device_signer_verified(repo, key_store)
+    })
+}
+
+fn close_dead_runs_with(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    current_signer: &(impl SignerProvider + ?Sized),
+    load_existing_device: impl FnOnce() -> Result<Option<Signer>, CliError>,
 ) -> Result<(), CliError> {
     struct OpenRun {
         start: ObjectId,
@@ -105,7 +131,7 @@ pub fn close_dead_runs(
                 .decode_record()
                 .map_err(KernelError::from)?
                 .delegator;
-            let Some(signer) = existing_device_signer(repo, key_store)? else {
+            let Some(signer) = load_existing_device()? else {
                 return Err(CliError::DeadRunRecovery);
             };
             if signer.key().key_id() != delegator {
@@ -118,7 +144,7 @@ pub fn close_dead_runs(
     for run in open {
         let scan = wc::scan::scan_revision(repo, idx, &[])?;
         for warning in &scan.report.warnings {
-            pqvcs_cli_core::stderr::write_line(&format!("ord: warning: {warning}"));
+            crate::helpers::write_warning(&warning.to_string());
         }
         let (view, created) = match scan.changed {
             Some((view, rev)) => (view, vec![rev]),
@@ -251,7 +277,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
                 Some(&mut bridge),
             )?;
             for warning in &scan.report.warnings {
-                ctx.write_stderr_line(&format!("ord: warning: {warning}"));
+                ctx.write_warning(&warning.to_string());
             }
             let (view, created) = match scan.changed.take() {
                 Some((view, rev)) => (view, vec![rev]),
@@ -305,31 +331,23 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
         )?;
     }
 
-    if args.json {
-        let items = closed
-            .iter()
-            .map(|entry| {
-                Json::Object(vec![
-                    ("run_id", Json::text(entry.run_id.clone())),
-                    ("op_id", Json::text(entry.op_id.render())),
-                    ("snapshot", Json::Bool(entry.revision.is_some())),
-                    (
-                        "revision",
-                        entry
-                            .revision
-                            .as_ref()
-                            .map_or(Json::Null, |id| Json::text(id.render())),
-                    ),
-                ])
-            })
-            .collect();
-        return crate::commands::log::print(
-            &json::success(
-                "agent close",
-                Json::Object(vec![("closed", Json::Array(items))]),
-            ),
-            ctx,
-        );
+    if ctx.is_json() {
+        return json::print_success_stream(ctx, "agent close", |w| {
+            w.object(|obj| {
+                obj.field_array("closed", |arr| {
+                    for entry in &closed {
+                        let op_id = entry.op_id.render();
+                        let rev = entry.revision.as_ref().map(|id| id.render());
+                        arr.object(|item| {
+                            item.field_str("run_id", &entry.run_id);
+                            item.field_str("op_id", &op_id);
+                            item.field_bool("snapshot", entry.revision.is_some());
+                            item.field_opt_str("revision", rev.as_deref());
+                        });
+                    }
+                });
+            });
+        });
     }
 
     let mut out = String::new();
@@ -437,7 +455,7 @@ pub(super) fn end_run(
                     Ok((report, state)) => {
                         bridge.set_wc_state(state);
                         for warning in &report.warnings {
-                            eprintln!("ord: warning: {warning}");
+                            crate::helpers::write_warning(&warning.to_string());
                         }
                         None
                     }
@@ -452,14 +470,13 @@ pub(super) fn end_run(
         Err(error) => return Err(error),
     };
 
-    if child_failed {
-        if let (Some(reported), Some(CliError::AgentScopeViolation { paths, .. })) =
+    if child_failed
+        && let (Some(reported), Some(CliError::AgentScopeViolation { paths, .. })) =
             (&reported_scope_paths, &scope_violation)
-        {
-            let current_rejected: BTreeSet<String> = paths.iter().cloned().collect();
-            if *reported == current_rejected {
-                scope_violation = None;
-            }
+    {
+        let current_rejected: BTreeSet<String> = paths.iter().cloned().collect();
+        if *reported == current_rejected {
+            scope_violation = None;
         }
     }
 
@@ -470,10 +487,10 @@ pub(super) fn end_run(
                 if let Err(source) =
                     commands::finish_with_context(repo, idx, agent, Some(&mut bridge))
                 {
-                    eprintln!(
-                        "ord: warning: recorded run end {}; post-command sync failed: {source}",
+                    crate::helpers::write_warning(&format!(
+                        "recorded run end {}; post-command sync failed: {source}",
                         commands::save::id_prefix(&op)
-                    );
+                    ));
                 }
                 Err(scope_err)
             } else {
@@ -495,7 +512,9 @@ pub(super) fn end_run(
         }
         Err(error) => {
             if let Some(scope_err) = scope_violation {
-                eprintln!("ord: warning: could not record run end after scope violation: {error}");
+                crate::helpers::write_warning(&format!(
+                    "could not record run end after scope violation: {error}"
+                ));
                 Err(scope_err)
             } else {
                 Err(error)

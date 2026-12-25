@@ -34,7 +34,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use crate::common::{OrdHarness, Rng};
+use pqvcs_cli_test_support::{OrdHarness, Rng};
 
 const HASH: HashAlgorithm = HashAlgorithm::Sha384;
 const PROFILE: Profile = Profile::Default;
@@ -459,8 +459,13 @@ impl Command {
 }
 
 fn command_for(target: Target, seed: u64) -> Command {
-    use Command::*;
-    use Target::*;
+    use Command::{
+        Log, LogOps, RestoreBig, RestoreConflict, RestoreFile, Save, Status, Verify, WhoFile,
+    };
+    use Target::{
+        Active, CheckoutPending, Config, Delegation, Lock, ObjectBlob, ObjectChange, ObjectChunk,
+        ObjectConflict, ObjectManifest, ObjectTree, ObjectView, Oplog, Signer, WcState,
+    };
     let round = (seed as usize / TARGETS.len()) % 5;
     let choices = match target {
         Config | Lock => [Status, LogOps, Verify, WhoFile, Save],
@@ -539,7 +544,10 @@ fn input_for(seed: u64, valid: &[u8]) -> Vec<u8> {
 fn instantiate(t: &Template, seed: u64, input: &[u8], target: Target) -> OrdHarness {
     let ord = OrdHarness::sharing_keys("no-panic-case", &t.ord);
     let ord_root = ord.work().join(".ord");
-    crate::common::fixture::copy_dir_linking_objects(&t.ord.work().join(".ord"), &ord_root);
+    pqvcs_cli_test_support::fixture::copy_dir_linking_objects(
+        &t.ord.work().join(".ord"),
+        &ord_root,
+    );
     let path = ord_root.join(target.rel(&t.paths));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     match fs::remove_file(&path) {
@@ -594,7 +602,7 @@ fn no_decoder_panic(seed: u64, decoder: &'static str, input: &[u8], f: impl FnOn
     if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
         panic!(
             "seed {seed}: decoder {decoder} panicked: {}; input hex {}",
-            crate::common::panic_text(payload.as_ref()),
+            pqvcs_cli_test_support::panic_text(payload.as_ref()),
             hex::encode(input)
         );
     }
@@ -682,18 +690,18 @@ fn run_no_panic_shard(shard: usize) {
     // Contiguous balanced ranges keep every `seed % 8` mutation mode present
     // in every shard while partitioning all 100 deterministic cases with zero
     // overlap, respecting `ORD_TEST_WORKERS` and `NEXTEST` concurrency.
-    let range = crate::common::shard_range_with_offset(
+    let range = pqvcs_cli_test_support::shard_range_with_offset(
         cases(),
         shard,
         NO_PANIC_SHARDS,
-        crate::common::shard_offset("backend_prop_no_panic"),
+        pqvcs_cli_test_support::shard_offset("backend_prop_no_panic"),
     );
     if range.is_empty() {
         return;
     }
     let template = build_template();
     let seeds: Vec<u64> = range.collect();
-    let worker_count = crate::common::workers().min(seeds.len()).max(1);
+    let worker_count = pqvcs_cli_test_support::workers().min(seeds.len()).max(1);
     std::thread::scope(|scope| {
         let mut workers = Vec::new();
         for worker in 0..worker_count {
@@ -774,5 +782,5 @@ fn arbitrary_bytes_do_not_panic_in_m2_decoders_or_commands_shard_7() {
 
 /// 100 cases, or fewer under `PROPTEST_CASES` (see `common::cases`).
 fn cases() -> u32 {
-    crate::common::cases(100)
+    pqvcs_cli_test_support::cases(100)
 }

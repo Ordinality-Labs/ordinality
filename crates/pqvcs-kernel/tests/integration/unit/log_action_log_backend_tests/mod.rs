@@ -1,35 +1,29 @@
-use pqvcs_kernel::clock::Clock;
+use pqvcs_kernel::clock::{Clock, FixedClock};
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, Signature};
-use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::error::{DelegationError, KernelError};
+use pqvcs_kernel::encoding::{Canonical, DomainTag};
+use pqvcs_kernel::error::{DecodeError, DelegationError, KernelError, SigError};
 use pqvcs_kernel::hash::HashAlgorithm;
-use pqvcs_kernel::identity::{KeyState, KeyStateModel, RecoveryPolicy};
-use pqvcs_kernel::log::*;
-use pqvcs_kernel::log::{LogStorage, ServerEnvelope, StoredEntry};
+use pqvcs_kernel::identity::{KeyState, KeyStateModel, RecoveryPolicy, MAX_DELEGATION_MS};
+use pqvcs_kernel::log::authorize::DelegationCache;
+use pqvcs_kernel::log::{
+    ActionLog, ConcurrentActionLog, FileLogStorage, KeyResolver, LogConfig, LogKind, LogStorage,
+    MemoryLogStorage, ServerEnvelope, StoredEntry,
+};
 use pqvcs_kernel::merkle::MerkleTree;
 use pqvcs_kernel::record::SignedRecord;
 use std::io;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
-mod part1;
-mod part2;
-mod part3;
-
-use std::sync::mpsc;
-
-use crate::test_dir::TestDir;
-use pqvcs_kernel::clock::FixedClock;
-use pqvcs_kernel::encoding::DomainTag;
-use pqvcs_kernel::error::{DecodeError, SigError};
-use pqvcs_kernel::identity::MAX_DELEGATION_MS;
-use pqvcs_kernel::log::{FileLogStorage, MemoryLogStorage};
+use crate::unit::test_dir::TestDir;
 use pqvcs_kernel::record::{
     ActionRecord, ActionScope, ActionType, ApproverRole, DelegationRecord, DelegationScope,
     IdentityChange, IdentityRecord, Signable,
 };
 
 const P: Profile = Profile::Default;
+
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
+
 const T0: u64 = 1_000_000;
 
 fn config(kind: LogKind) -> LogConfig {
@@ -186,6 +180,14 @@ struct BatchBlock {
     release: mpsc::Receiver<()>,
 }
 
+struct ReleaseOnDrop(mpsc::Sender<()>);
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
 /// A counting storage spy that slows `append_batch` briefly so concurrent
 /// writers coalesce into shared batches, and counts batch/single/get calls.
 struct CountingStorage {
@@ -237,11 +239,11 @@ impl LogStorage for CountingStorage {
             + 1;
         self.max_batch_seen
             .fetch_max(entries.len(), std::sync::atomic::Ordering::SeqCst);
-        if let Some(block) = &self.block_batch {
-            if block.batch == call_num {
-                let _ = block.started.send(());
-                let _ = block.release.recv();
-            }
+        if let Some(block) = &self.block_batch
+            && block.batch == call_num
+        {
+            let _ = block.started.send(());
+            let _ = block.release.recv();
         }
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);
@@ -272,3 +274,9 @@ impl LogStorage for CountingStorage {
         self.inner.iter()
     }
 }
+
+mod backend_group_commit_tests;
+mod concurrency_tests;
+mod part_1;
+mod part_2;
+mod part_3;

@@ -23,12 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-_DOCS_DIR = str(Path(__file__).resolve().parents[1])
-if _DOCS_DIR not in sys.path:
-    sys.path.insert(0, _DOCS_DIR)
-
-import harness_common  # noqa: E402
-from harness_common import (  # noqa: E402
+from docs import harness_common
+from docs.harness_common import (
     CommandResult,
     HarnessFailure,
     canonical_json,
@@ -688,18 +684,14 @@ class ProductionDriver:
         validate_refusal(value)
         return value
 
-    def verify_proof(self, proof: Path, cwd: Path, offline: bool) -> dict[str, Any]:
+    def verify_proof(
+        self, proof: Path, cwd: Path, offline: bool, *, trust_anchors: Path | None = None, evaluation_time: int | None = None
+    ) -> dict[str, Any]:
         return harness_common.verify_proof_command(
-            self.ord_bin,
-            proof,
-            cwd,
-            self.env,
-            offline,
-            offline_command=self.offline_command,
-            run=run_process,
-            require_ok=require_success,
-            parse_json=parse_json_document,
-            validate=validate_verify_result,
+            self.ord_bin, proof, cwd, self.env, offline,
+            offline_command=self.offline_command, run=run_process, require_ok=require_success,
+            parse_json=parse_json_document, validate=validate_verify_result,
+            trust_anchors=trust_anchors, evaluation_time=evaluation_time,
         )
 
     def offline_command(self, command: list[str]) -> list[str]:
@@ -880,10 +872,16 @@ class SelfTestDriver:
         validate_refusal(value)
         return value
 
-    def verify_proof(self, proof: Path, cwd: Path, offline: bool) -> dict[str, Any]:
+    def verify_proof(
+        self, proof: Path, cwd: Path, offline: bool, *, trust_anchors: Path | None = None, evaluation_time: int | None = None
+    ) -> dict[str, Any]:
         cwd.mkdir(parents=True, exist_ok=True)
         command = [sys.executable, str(Path(__file__).resolve()), "--self-test-verify-bundle", str(proof)]
-        result = run_process(command, cwd, self.env)
+        env = dict(self.env)
+        repo_root = str(Path(__file__).resolve().parents[2])
+        existing_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_pp}" if existing_pp else repo_root
+        result = run_process(command, cwd, env)
         require_success(result, "proof.verify.self_test")
         value = parse_json_document(result.stdout, "proof.verify.self_test")
         validate_verify_result(value, "proof.verify.self_test")
@@ -1048,7 +1046,10 @@ def run_contract_detailed(mode: str, ord_bin: str, offline_runner: str) -> Contr
             events.append({"step": 2, "name": "positive in-scope agent change", "status": "passed"})
             events.append({"step": 3, "name": "proof-producing save/sync flow", "status": "passed"})
 
-            online_verify = driver.verify_proof(proof, root / "verify-fresh", offline=False)
+            eval_time = int(time.time() * 1000)
+            repo_signers = driver.repo / ".ord" / "signers"
+            online_signers = repo_signers if repo_signers.is_dir() else None
+            online_verify = driver.verify_proof(proof, root / "verify-fresh", offline=False, trust_anchors=online_signers, evaluation_time=eval_time)
             events.append({"step": 4, "name": "fresh-process proof verification", "status": "passed"})
 
             before = driver.probe()
@@ -1061,13 +1062,10 @@ def run_contract_detailed(mode: str, ord_bin: str, offline_runner: str) -> Contr
             verifier_only.mkdir(parents=True)
             copied = verifier_only / "copied-proof.ocp"
             shutil.copyfile(proof, copied)
-            offline_verify = driver.verify_proof(copied, verifier_only, offline=True)
+            copied_signers = shutil.copytree(online_signers, verifier_only / "signers", dirs_exist_ok=True) if online_signers is not None else None
+            offline_verify = driver.verify_proof(copied, verifier_only, offline=True, trust_anchors=copied_signers, evaluation_time=eval_time)
             if online_verify != offline_verify:
-                fail(
-                    "ERR_M5_OFFLINE_RESULT_DIFFERS",
-                    "offline.verify",
-                    "copied-bundle offline verification differed from the first verification",
-                )
+                fail("ERR_M5_OFFLINE_RESULT_DIFFERS", "offline.verify", "copied-bundle offline verification differed from the first verification")
             events.append({"step": 6, "name": "copied-bundle verification with network unavailable", "status": "passed"})
 
         finally:

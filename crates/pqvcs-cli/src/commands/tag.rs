@@ -18,6 +18,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::git::refs::valid_ref_name;
 use crate::json;
+use crate::keys::LazySigner;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -35,12 +36,8 @@ pub(crate) enum TagCommand {
 }
 
 /// Arguments of `ord tag list`.
-#[derive(Debug, Args)]
-pub(crate) struct TagListArgs {
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
-}
+#[derive(Debug, Default, Args)]
+pub(crate) struct TagListArgs {}
 
 /// Arguments of `ord tag set`.
 #[derive(Debug, Args)]
@@ -100,7 +97,7 @@ fn validate_tag_name(name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn list(_args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let view = match idx.current_view() {
@@ -108,19 +105,22 @@ fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
         None => None,
     };
 
-    if args.json {
+    if ctx.is_json() {
         let tag_count = view.as_ref().map_or(0, |v| v.tags().len());
         let capacity = 128usize.saturating_add(tag_count.saturating_mul(224));
         let body = json::try_success_stream("tag list", capacity, |w| {
-            w.object(|data| -> Result<(), CliError> {
-                data.field_array("tags", |arr| -> Result<(), CliError> {
+            w.object(|obj| -> Result<(), CliError> {
+                obj.field_array("tags", |arr| -> Result<(), CliError> {
                     if let Some(view) = &view {
                         for (name, rev) in view.tags() {
                             let change = load_change(&repo, rev)?;
+                            let name_esc = crate::display::escape_cow(name);
+                            let rev_str = format_object_id(rev);
+                            let change_id = change.id.render();
                             arr.object(|item| {
-                                item.field_str("name", &escape(name));
-                                item.field_str("revision", &format_object_id(rev));
-                                item.field_str("change_id", &change.id.render());
+                                item.field_str("name", &name_esc);
+                                item.field_str("revision", &rev_str);
+                                item.field_str("change_id", &change_id);
                             });
                         }
                     }
@@ -158,10 +158,10 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
-    let mut notice = ctx.stderr_writer();
     let signer =
-        crate::keys::current_signer_with_notice(&repo, &key_store, SystemClock.now(), &mut notice)?;
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+    let (report, mut bridge) =
+        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
@@ -210,7 +210,7 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_type::TAG,
         &next_view,
         &[],
@@ -236,11 +236,10 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
-    let mut notice = ctx.stderr_writer();
     let signer =
-        crate::keys::current_signer_with_notice(&repo, &key_store, SystemClock.now(), &mut notice)?;
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     let (report, mut bridge) =
-        super::prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
+        super::prepare_for_recovery(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
@@ -271,7 +270,7 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_type::TAG,
         &next_view,
         &[],
@@ -301,6 +300,6 @@ fn format_object_id(id: &ObjectId) -> String {
 
 fn print_snapshot_warnings(ctx: &RunContext, report: &SnapshotReport) {
     for warning in &report.warnings {
-        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
+        ctx.write_warning(&warning.to_string());
     }
 }

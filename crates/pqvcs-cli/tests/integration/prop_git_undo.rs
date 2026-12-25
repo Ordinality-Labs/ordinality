@@ -25,13 +25,15 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 
-use crate::common::fixture::{copy_dir_linking_objects, disk_files as read_disk_files, DiskSkip};
-use crate::common::git::{
-    git_ok, init_default_in_process, ord_ok, save_message_in_process, undo_in_process,
-};
-use crate::common::{inspect_read_only_clean, join, load, write_work, OrdHarness, Rng};
 use crate::git_common::{git, init_git};
 use crate::reference::undo_model::{FileState, OpKind, UndoModel};
+use pqvcs_cli_test_support::fixture::{
+    copy_dir_linking_objects, disk_files as read_disk_files, DiskSkip,
+};
+use pqvcs_cli_test_support::git::{
+    git_ok, init_default_in_process, ord_ok, save_message_in_process, undo_in_process,
+};
+use pqvcs_cli_test_support::{inspect_read_only_clean, join, load, write_work, OrdHarness, Rng};
 
 const A: &str = "a.txt";
 const B: &str = "dir/b.txt";
@@ -596,7 +598,6 @@ fn do_undo(ord: &OrdHarness, state: &mut CaseState, step: StepContext) -> bool {
             yes: false,
             force: false,
             dry_run: false,
-            json: false,
             patch: false,
             stat: false,
             paths: Vec::new(),
@@ -675,18 +676,18 @@ fn run_case(seed: u64, template: &Template) -> bool {
 }
 
 fn undo_reaches_across_the_bridge_shard(shard: usize) {
-    let cases = crate::common::shard_indices_with_offset(
+    let cases = pqvcs_cli_test_support::shard_indices_with_offset(
         cases(),
         shard,
         8,
-        crate::common::shard_offset("prop_git_undo"),
+        pqvcs_cli_test_support::shard_offset("prop_git_undo"),
     );
     if cases.is_empty() {
         return;
     }
     let template = build_template();
     let import_undo_cases = AtomicUsize::new(0);
-    let worker_count = crate::common::workers().min(cases.len());
+    let worker_count = pqvcs_cli_test_support::workers().min(cases.len());
     thread::scope(|scope| {
         let mut workers = Vec::new();
         for worker in 0..worker_count {
@@ -783,5 +784,5 @@ fn cli_colocated_save_and_undo_subprocess_smoke() {
 
 /// 100 cases, or fewer under `PROPTEST_CASES` (see `common::cases`).
 fn cases() -> u32 {
-    crate::common::cases(100)
+    pqvcs_cli_test_support::cases(100)
 }

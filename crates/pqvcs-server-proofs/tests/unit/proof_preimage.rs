@@ -2,12 +2,17 @@ use pqvcs_server_foundation::id::Digest48;
 use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_identity::endorsement::{Package, Role};
 use pqvcs_server_ops::redacted::{CapsuleItem, CapsuleVariant};
-use pqvcs_wire::capsule::{Capsule, Id as CapsuleId, Manifest};
+use pqvcs_wire::capsule::{Capsule, Id as CapsuleId};
 
 // Feature: m4-server-core, Property AT-13/AT-C18: proof preimage dictionary
 // positive vectors, single-field negatives, empty-vs-unset encoding and census.
-use pqvcs_server_proofs::proof_preimage::*;
-use pqvcs_wire::capsule::{Section, SubjectKind};
+use pqvcs_server_proofs::proof_preimage::{
+    decode_dictionary, decode_section12_body, decode_section6_body, encode_section12_body,
+    encode_section6_body, encoded_typed_id, item_sort_key, verify_capsule, verify_dictionary,
+    ClosurePayload, DependencyCensus, InputRef, PreimageError, PreimageErrorKind, PreimageForm,
+    PreimageItem, ProofPreimageDictionary,
+};
+use pqvcs_wire::capsule::{Manifest, Section, SubjectKind};
 use pqvcs_wire_test_support::rec_codec as e;
 
 fn fake_hash(alg: HashAlg, bytes: &[u8]) -> Option<Vec<u8>> {
@@ -530,8 +535,4 @@ fn duplicate_preimage_keys_are_invalid() {
         encode_section6_body(&items).unwrap_err().kind,
         PreimageErrorKind::InvalidValue
     );
-}
-
-fn item_sort_key(item: &PreimageItem) -> Result<(u64, u64, Vec<u8>), PreimageError> {
-    Ok((item.seq, item.form.code(), encoded_typed_id(&item.subject)?))
 }

@@ -1,7 +1,7 @@
 //! Exit statuses that hold for every build of `ord` (Requirement 18.1): usage
 //! errors exit 2, and a command run outside any repository fails with 1.
 
-use crate::common::OrdHarness;
+use pqvcs_cli_test_support::OrdHarness;
 
 #[test]
 fn usage_errors_exit_2() {
@@ -397,7 +397,7 @@ fn help_describes_network_commands_and_current_flag_contracts() {
     let proof_verify_help = ord.run(["proof", "verify", "--help"]);
     assert_eq!(proof_verify_help.status.code(), Some(0));
     let proof_verify_text = String::from_utf8_lossy(&proof_verify_help.stdout);
-    for needle in ["`.ocp`", "pqvcs/proof-verify-result/v1"] {
+    for needle in ["`.ocp`", "ordinality.cli.v1"] {
         assert!(
             proof_verify_text.contains(needle),
             "expected {needle:?} in `ord proof verify --help`:\n{proof_verify_text}"
@@ -414,7 +414,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     let top_text = String::from_utf8_lossy(&top_help.stdout);
 
     // Extract the `Commands:` block from `ord --help` and verify it lists only
-    // the 43 visible local-ready commands (plus clap's `help` subcommand),
+    // the 46 visible local-ready commands (plus clap's `help` subcommand),
     // omitting `hosted` and `rehearse`.
     let commands_section = top_text
         .split("Commands:\n")
@@ -436,8 +436,8 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
 
     assert_eq!(
         listed_commands.len(),
-        43,
-        "expected 43 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
+        46,
+        "expected 46 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
     );
     assert!(
         !listed_commands.contains(&"hosted"),
@@ -448,6 +448,8 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "expected `rehearse` to be hidden from default Commands: list:\n{commands_section}"
     );
     for expected in [
+        "clone",
+        "pull",
         "diff",
         "show",
         "range-diff",
@@ -465,6 +467,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "gc",
         "doctor",
         "provenance",
+        "pr",
         "workspace",
         "completions",
         "bugreport",

@@ -462,14 +462,14 @@ impl SimFs {
     }
 
     fn capture_crash_if_planned(&mut self, operation: u64, position: CrashPosition) {
-        if self.crash_capture.is_none() {
-            if let Some(plan) = self.crash_plan {
-                let relative_operation = operation.saturating_sub(self.crash_plan_base);
-                if plan.operation() == relative_operation && plan.position() == position {
-                    let mut captured = self.clone_without_crash_recording();
-                    captured.crash();
-                    self.crash_capture = Some(Box::new(captured));
-                }
+        if self.crash_capture.is_none()
+            && let Some(plan) = self.crash_plan
+        {
+            let relative_operation = operation.saturating_sub(self.crash_plan_base);
+            if plan.operation() == relative_operation && plan.position() == position {
+                let mut captured = self.clone_without_crash_recording();
+                captured.crash();
+                self.crash_capture = Some(Box::new(captured));
             }
         }
         if let Some((base_operation, should_capture)) =

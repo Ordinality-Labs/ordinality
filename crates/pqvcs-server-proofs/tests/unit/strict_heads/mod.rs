@@ -1,6 +1,5 @@
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_foundation::wire::ALG_STRICT;
 use pqvcs_server_identity::checkpoint_v2::CheckpointV2;
 use pqvcs_server_identity::identity_replay::{KeyIdDerivation, NativeDigest};
 use pqvcs_server_identity::verify::StrictWitnessStatus;
@@ -9,21 +8,22 @@ use pqvcs_server_proofs::native_role_paths::{
     NativeHeadRole, VerifiedNativeHead, VerifiedNativeRolePaths,
 };
 use pqvcs_server_proofs::note_time::VerifiedNoteTime;
-use pqvcs_wire::capsule::Capsule;
 
 // Feature: m4-server-core, Property AT-07/AT-18: strict native-head witness assurance and exact substitutions
 
 use aws_lc_rs::digest;
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_foundation::wire::{SignedHeader, PROFILE_STRICT_ID};
+use pqvcs_server_foundation::wire::{SignedHeader, ALG_STRICT, PROFILE_STRICT_ID};
 use pqvcs_server_identity::checkpoint_v2::CheckpointKind;
 use pqvcs_server_identity::verify::{FreshnessStatus, TimeTier, WitnessQuorumStatus};
 use pqvcs_server_proofs::note_time::{
     ParsedPublicationNote, PublicationNoteRole, VerifiedPublicationNote,
 };
-use pqvcs_server_proofs::strict_heads::*;
-use pqvcs_wire::capsule::{Manifest, Section, SubjectKind};
-use pqvcs_wire::sha384 as sha384_array;
+use pqvcs_server_proofs::strict_heads::{
+    verify_strict_heads, StrictHeadError, StrictHeadErrorKind, StrictHeadNeed, StrictHeadsInput,
+    StrictWitnessSignatureVerifier, VerifiedStrictHeads, STRICT_HEAD_SECTION,
+};
+use pqvcs_wire::capsule::{Capsule, Manifest, Section, SubjectKind};
 use pqvcs_wire::signer_roster::{Operator, Roster};
 use pqvcs_wire_test_support::wire as e;
 
@@ -34,6 +34,13 @@ const NOTE_TEXT: &[u8] =
 
 fn sha384(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
+}
+
+fn sha384_array(bytes: &[u8]) -> [u8; 48] {
+    let digest = digest::digest(&digest::SHA384, bytes);
+    let mut out = [0u8; 48];
+    out.copy_from_slice(digest.as_ref());
+    out
 }
 
 fn strict_public(fill: u8) -> Vec<u8> {
@@ -464,4 +471,4 @@ fn verify_with_profiles(
     verify_strict_heads(&input)
 }
 
-mod part1;
+mod part_1;

@@ -15,9 +15,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent.parent
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from validate_artifact_schemas import (  # noqa: E402
+from scripts.validate_artifact_schemas import (
     load_json_strict,
     validate_instance,
     validate_metaschema,

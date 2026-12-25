@@ -244,17 +244,25 @@ impl From<FloorCustodyError> for StopPriorityError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct StopPriorityState {
-    domain: [u8; 16],
-    deny_next: u64,
-    floor_next: u64,
-    journal_next: u64,
-    tip_hash: Vec<u8>,
-    hwm: Tuple,
+#[doc(hidden)]
+pub struct StopPriorityState {
+    #[doc(hidden)]
+    pub domain: [u8; 16],
+    #[doc(hidden)]
+    pub deny_next: u64,
+    #[doc(hidden)]
+    pub floor_next: u64,
+    #[doc(hidden)]
+    pub journal_next: u64,
+    #[doc(hidden)]
+    pub tip_hash: Vec<u8>,
+    #[doc(hidden)]
+    pub hwm: Tuple,
 }
 
 impl StopPriorityState {
-    fn encode(&self, quorum: &FloorQuorum) -> Result<Vec<u8>, StopPriorityError> {
+    #[doc(hidden)]
+    pub fn encode(&self, quorum: &FloorQuorum) -> Result<Vec<u8>, StopPriorityError> {
         let tip_shape = if self.deny_next == 0 {
             self.tip_hash.is_empty()
         } else {
@@ -282,7 +290,8 @@ impl StopPriorityState {
         Ok(out)
     }
 
-    fn decode(bytes: &[u8], quorum: &FloorQuorum) -> Result<Self, StopPriorityError> {
+    #[doc(hidden)]
+    pub fn decode(bytes: &[u8], quorum: &FloorQuorum) -> Result<Self, StopPriorityError> {
         check_record_size(bytes)?;
         if !bytes.starts_with(STATE_TAG) {
             return Err(RecordError::new(RecordErrorKind::UnknownRecord, 0).into());
@@ -1101,40 +1110,5 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
         self.recovery_reconciled = true;
         self.ordinary_open = self.head.state.journal_next == self.head.state.deny_next;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pqvcs_server_foundation::config::{Profile, ProfileSet};
-    use pqvcs_server_ops::group_boundary::StorageRole;
-
-    #[test]
-    fn state_codec_does_not_turn_the_record_list_bound_into_a_lifetime_fence_limit() {
-        let quorum = FloorQuorum {
-            domain: [9; 16],
-            native_hash: HashAlg::Sha384,
-            storage_role: StorageRole::A,
-            f: 1,
-            q: 3,
-            operators: Vec::new(),
-            profiles: ProfileSet::singleton(Profile::Strict),
-        };
-        let count = pqvcs_server_foundation::rec_codec::MAX_LIST_ITEMS as u64 + 1;
-        let state = StopPriorityState {
-            domain: quorum.domain,
-            deny_next: count,
-            floor_next: 0,
-            journal_next: 0,
-            tip_hash: vec![1; quorum.native_hash.width()],
-            hwm: Tuple {
-                count: 0,
-                end: StorageRole::A.header_len(),
-                root: vec![0; 48],
-            },
-        };
-        let encoded = state.encode(&quorum).expect("large lifetime fence encodes");
-        assert_eq!(StopPriorityState::decode(&encoded, &quorum).unwrap(), state);
     }
 }

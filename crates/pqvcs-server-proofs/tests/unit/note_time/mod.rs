@@ -1,5 +1,5 @@
 use pqvcs_server_foundation::config::ProfileSet;
-use pqvcs_server_foundation::rec_codec::{HashAlg, RecordErrorKind, TypedId};
+use pqvcs_server_foundation::rec_codec::{HashAlg, RecordErrorKind};
 use pqvcs_server_identity::identity_replay::{KeyIdDerivation, NativeDigest};
 use pqvcs_server_identity::verify::{FreshnessStatus, TimeTier, WitnessQuorumStatus};
 use pqvcs_server_ops::bound_time::BoundTimeError;
@@ -11,11 +11,18 @@ use pqvcs_wire::signer_roster::Roster;
 
 use aws_lc_rs::digest;
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_foundation::rec_codec::SignedHeader;
+use pqvcs_server_foundation::rec_codec::{SignedHeader, TypedId};
 use pqvcs_server_foundation::wire::PROFILE_DEFAULT_ID;
-use pqvcs_server_proofs::note_time::*;
+use pqvcs_server_proofs::note_time::{
+    decode_item, decode_ticket_item, parse_publication_note, verify_consistency_math,
+    verify_note_time, FreshnessNeed, MonitorSignatureVerifier, NoteSignatureVerifier,
+    NoteTimeError, NoteTimeInput, ParsedPublicationNote, PublicationCoverageVerifier,
+    StopEvidenceNeed, StopRequestVerifier, TimeBinding, TransitionNoteNeed,
+    MAX_CONSISTENCY_PROOF_NODES, TRANSITION_STAGE_PREDECESSOR_CUT, VARIANT_COVERING_NOTE,
+    VARIANT_INTAKE_EVIDENCE, VARIANT_PRIOR_NOTE, VARIANT_ROSTER, VARIANT_TIME_MATERIAL,
+    VARIANT_TRANSITION_NOTE,
+};
 use pqvcs_wire::capsule;
-use pqvcs_wire::sha384 as sha384_array;
 use pqvcs_wire::signer_roster::Operator;
 use pqvcs_wire_test_support::wire as e;
 
@@ -31,6 +38,13 @@ const SIG_B64: &str = "MTIzNA==";
 
 fn sha384(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
+}
+
+fn sha384_array(bytes: &[u8]) -> [u8; 48] {
+    let digest = digest::digest(&digest::SHA384, bytes);
+    let mut out = [0u8; 48];
+    out.copy_from_slice(digest.as_ref());
+    out
 }
 
 fn typed_id(fill: u8) -> TypedId {
@@ -656,5 +670,4 @@ fn note_with_root(root_b64: &str, tree_size: u64) -> Vec<u8> {
     text.replace(ZERO_ROOT_B64, root_b64).into_bytes()
 }
 
-mod part1;
-mod part2;
+mod part_1;

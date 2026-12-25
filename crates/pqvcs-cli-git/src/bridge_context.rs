@@ -10,7 +10,9 @@ use pqvcs_cli_core::wc::ignore::ExcludeSource;
 use pqvcs_cli_core::wc::state::WcState;
 use pqvcs_cli_core::wc::tree::SnapshotTreeState;
 use pqvcs_cli_core::wc::GitWcRules;
+use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, View};
 
 use crate::git::binary::Git;
 use crate::git::colocate::{self, BridgeConfig};
@@ -49,11 +51,13 @@ pub enum DesiredHead {
 pub struct BridgeContext {
     probes: ColocatedProbes,
     mapping: Option<(usize, Option<ObjectId>, Mapping)>,
+    sync_point: Option<(usize, Option<ObjectId>, GitSyncRecord)>,
     git: Option<Git>,
     config: Option<GitConfig>,
     git_state: Option<GitState>,
     wc_state: Option<WcState>,
     snapshot_tree: Option<SnapshotTreeState>,
+    view_change: Option<(ObjectId, View, Change)>,
     bridge_marked: Option<BTreeSet<Vec<u8>>>,
     desired_head: Option<DesiredHead>,
 }
@@ -143,6 +147,40 @@ impl BridgeContext {
     pub fn set_mapping(&mut self, idx: &OpIndex, mapping: Mapping) {
         let syncs = idx.git_syncs();
         self.mapping = Some((syncs.len(), syncs.last().cloned(), mapping));
+        self.sync_point = None;
+    }
+
+    /// Stores a header-only [`GitSyncRecord`] keyed by the current
+    /// `idx.git_syncs()` snapshot.
+    pub fn set_sync_point(&mut self, idx: &OpIndex, sync_point: GitSyncRecord) {
+        let syncs = idx.git_syncs();
+        self.sync_point = Some((syncs.len(), syncs.last().cloned(), sync_point));
+    }
+
+    /// Stores `mapping` when present, otherwise stores the header-only
+    /// `sync_point` when present.
+    pub(crate) fn set_mapping_or_sync_point(
+        &mut self,
+        idx: &OpIndex,
+        mapping: Option<Mapping>,
+        sync_point: Option<GitSyncRecord>,
+    ) {
+        if let Some(mapping) = mapping {
+            self.set_mapping(idx, mapping);
+        } else if let Some(sync) = sync_point {
+            self.set_sync_point(idx, sync);
+        }
+    }
+
+    /// Returns the cached [`GitSyncRecord`] if `idx.git_syncs()` has not
+    /// changed since it was cached, consulting any fresh [`Mapping`] first.
+    pub fn sync_point(&self, idx: &OpIndex) -> Option<&GitSyncRecord> {
+        if let Some(mapping) = self.mapping(idx) {
+            return mapping.sync_point();
+        }
+        let (count, last, sync_point) = self.sync_point.as_ref()?;
+        let syncs = idx.git_syncs();
+        (*count == syncs.len() && last.as_ref() == syncs.last()).then_some(sync_point)
     }
 
     /// Returns the cached [`Mapping`] if `idx.git_syncs()` has not changed
@@ -245,6 +283,28 @@ impl BridgeContext {
         self.snapshot_tree = None;
     }
 
+    /// Stores the decoded [`View`] and working-copy [`Change`] for `view_id`
+    /// so later phases (such as `finish_with_context`) avoid re-decoding them.
+    pub fn set_view_change(&mut self, view_id: ObjectId, view: View, working_copy: Change) {
+        self.view_change = Some((view_id, view, working_copy));
+    }
+
+    /// Returns the cached [`View`] and working-copy [`Change`] for `view_id`,
+    /// consulting any matching [`SnapshotTreeState`] first.
+    pub fn view_change(&self, view_id: &ObjectId) -> Option<(&View, &Change)> {
+        if let Some(snapshot) = self
+            .snapshot_tree
+            .as_ref()
+            .filter(|snapshot| snapshot.view_id == *view_id)
+        {
+            return Some((&snapshot.view, &snapshot.working_copy));
+        }
+        self.view_change
+            .as_ref()
+            .filter(|(id, _, _)| id == view_id)
+            .map(|(_, view, change)| (view, change))
+    }
+
     /// Returns the cached bridge-marked paths, if any.
     pub fn bridge_marked(&self) -> Option<&BTreeSet<Vec<u8>>> {
         self.bridge_marked.as_ref()
@@ -270,9 +330,10 @@ impl BridgeContext {
         self.desired_head = Some(head);
     }
 
-    /// Clears the cached [`Mapping`].
+    /// Clears the cached [`Mapping`] and header-only sync point.
     pub fn invalidate_mapping(&mut self) {
         self.mapping = None;
+        self.sync_point = None;
     }
 
     /// Clears the cached [`WcState`].
@@ -280,12 +341,15 @@ impl BridgeContext {
         self.wc_state = None;
     }
 
-    /// Clears state that a Git export mutates (`Mapping`, `GitState`,
-    /// `bridge_marked`, and `export_pending`).
+    /// Clears state that a Git export mutates (`Mapping`, `sync_point`,
+    /// `GitState`, `snapshot_tree`, `view_change`, `bridge_marked`, and
+    /// `export_pending`).
     pub fn invalidate_after_export(&mut self) {
         self.mapping = None;
+        self.sync_point = None;
         self.git_state = None;
         self.snapshot_tree = None;
+        self.view_change = None;
         self.bridge_marked = None;
         self.probes.export_pending = None;
     }
@@ -465,166 +529,4 @@ fn git_wc_rules_inner(
         ctx.set_config(cfg);
     }
     Ok(rules)
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
-    use std::fs;
-
-    use pqvcs_cli_core::ops::test_support::{fixture, init, Fixture};
-    use pqvcs_cli_core::wc::ignore::ExcludeSource;
-
-    use super::*;
-    use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
-    use crate::git::{colocate, sync};
-
-    fn init_colocated() -> (Fixture, EnvGuard, PathBuf) {
-        let mut env = EnvGuard::new();
-        let mut f = fixture();
-        let home = f.repo.dir().join("test-home");
-        fs::create_dir(&home).unwrap();
-        isolate_git_env(&mut env, &home);
-        env.remove("ORD_GIT");
-        init(&mut f);
-        let init_git = real_git(
-            f.repo.root(),
-            &["init", "--quiet", "--template=", "-b", "main"],
-        );
-        assert!(init_git.status.success(), "{init_git:?}");
-        colocate::colocate(&f.repo).unwrap();
-        (f, env, home)
-    }
-
-    #[test]
-    fn git_wc_rules_populates_git_config_and_excludes_from_warm_cache() {
-        let (f, _env, home) = init_colocated();
-
-        let custom_ignore = home.join("my-excludes");
-        fs::write(&custom_ignore, b"*.tmp\n").unwrap();
-
-        let set_excludes = real_git(
-            f.repo.root(),
-            &[
-                "config",
-                "core.excludesFile",
-                custom_ignore.to_str().unwrap(),
-            ],
-        );
-        assert!(set_excludes.status.success(), "{set_excludes:?}");
-
-        // Warm the config-cache first.
-        let mut first_ctx = BridgeContext::default();
-        let _ = git_wc_rules(&f.repo, Some(&mut first_ctx)).unwrap();
-        assert!(f.repo.dir().join("git").join("config-cache").exists());
-
-        // Fresh BridgeContext should hit warm config-cache and populate both
-        // `git` and `config`, plus `rules.excludes` and cached probes.
-        let mut ctx = BridgeContext::default();
-        let rules = git_wc_rules(&f.repo, Some(&mut ctx)).unwrap();
-        assert!(
-            ctx.git().is_some(),
-            "warm cache hit must populate BridgeContext.git"
-        );
-        assert!(
-            ctx.config().is_some(),
-            "warm cache hit must populate BridgeContext.config"
-        );
-        let excludes = rules
-            .excludes
-            .expect("colocated git_wc_rules must populate pre-resolved excludes");
-        assert_eq!(
-            excludes,
-            vec![
-                (ExcludeSource::ExcludesFile, custom_ignore),
-                (
-                    ExcludeSource::InfoExclude,
-                    f.repo.root().join(".git").join("info").join("exclude"),
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn bridge_context_invalidates_export_pending_on_start_resume_and_finish() {
-        let (mut f, _env, _home) = init_colocated();
-        let marker = f.repo.dir().join("git").join("export-pending");
-        let mut ctx = BridgeContext::default();
-
-        // Initially absent and cached as false.
-        assert!(!ctx.export_pending(&f.repo));
-        assert_eq!(ctx.cached_export_pending(), Some(false));
-
-        // 1. Export starts: invalidate_export_pending clears cached state so a
-        //    newly written marker is observed.
-        fs::write(&marker, b"format = 1\n").unwrap();
-        ctx.invalidate_export_pending();
-        assert_eq!(ctx.cached_export_pending(), None);
-        assert!(ctx.export_pending(&f.repo));
-        assert_eq!(ctx.cached_export_pending(), Some(true));
-
-        // 2. Export resumes: resume_export_with_context invalidates cached
-        //    export-pending even if the marker fails to parse mid-resume.
-        let _ = sync::resume_export_with_context(&f.repo, &mut f.idx, &f.device, &mut ctx);
-        assert_eq!(
-            ctx.cached_export_pending(),
-            None,
-            "resume_export_with_context must invalidate cached export-pending when marker is present"
-        );
-
-        // Re-populate cache as true, then remove marker and finish export.
-        assert!(ctx.export_pending(&f.repo));
-        assert_eq!(ctx.cached_export_pending(), Some(true));
-        fs::remove_file(&marker).unwrap();
-
-        // 3. Export finishes: invalidate_after_export clears cached export-pending.
-        ctx.invalidate_after_export();
-        assert_eq!(ctx.cached_export_pending(), None);
-        assert!(!ctx.export_pending(&f.repo));
-        assert_eq!(ctx.cached_export_pending(), Some(false));
-    }
-
-    #[test]
-    fn git_wc_rules_propagates_core_ignorecase_true_and_false() {
-        let (f, _env, _home) = init_colocated();
-
-        let set_true = real_git(f.repo.root(), &["config", "core.ignorecase", "true"]);
-        assert!(set_true.status.success(), "{set_true:?}");
-
-        // Cold read + cache write.
-        let mut ctx = BridgeContext::default();
-        let rules = git_wc_rules(&f.repo, Some(&mut ctx)).unwrap();
-        assert!(
-            rules.ignore_case,
-            "git_wc_rules must propagate core.ignorecase = true"
-        );
-
-        // Warm cache hit via fresh BridgeContext and read-only path.
-        let mut warm_ctx = BridgeContext::default();
-        let warm_rules = git_wc_rules(&f.repo, Some(&mut warm_ctx)).unwrap();
-        assert!(
-            warm_rules.ignore_case,
-            "warm cache hit must preserve core.ignorecase = true"
-        );
-        let ro_rules = git_wc_rules_read_only(&f.repo).unwrap();
-        assert!(
-            ro_rules.ignore_case,
-            "git_wc_rules_read_only must propagate core.ignorecase = true"
-        );
-
-        // Explicit `core.ignorecase = false` override.
-        let set_false = real_git(f.repo.root(), &["config", "core.ignorecase", "false"]);
-        assert!(set_false.status.success(), "{set_false:?}");
-
-        let rules_false = git_wc_rules(&f.repo, None).unwrap();
-        assert!(
-            !rules_false.ignore_case,
-            "git_wc_rules must honor explicit core.ignorecase = false"
-        );
-        let ro_rules_false = git_wc_rules_read_only(&f.repo).unwrap();
-        assert!(
-            !ro_rules_false.ignore_case,
-            "git_wc_rules_read_only must honor explicit core.ignorecase = false"
-        );
-    }
 }

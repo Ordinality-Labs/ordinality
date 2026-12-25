@@ -74,9 +74,6 @@ pub struct UndoArgs {
     /// Show what undo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
     /// Show per-file diffstat for the undo preview.
     #[arg(long, requires = "run", conflicts_with = "op")]
     pub stat: bool,
@@ -121,8 +118,8 @@ pub(crate) fn warn_dry_run_preflight(
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     if checkout::marker_path(repo).exists() {
-        ctx.write_stderr_line(&format!(
-            "ord: warning: an interrupted checkout is pending; real '{command}' will recover it before snapshotting"
+        ctx.write_warning(&format!(
+            "an interrupted checkout is pending; real '{command}' will recover it before snapshotting"
         ));
     }
     if crate::git::colocate::is_colocated(repo) {
@@ -132,13 +129,13 @@ pub(crate) fn warn_dry_run_preflight(
             .join(crate::git::sync::MARKER)
             .exists()
         {
-            ctx.write_stderr_line(&format!(
-                "ord: warning: an interrupted Git export is pending; real '{command}' will recover it before snapshotting"
+            ctx.write_warning(&format!(
+                "an interrupted Git export is pending; real '{command}' will recover it before snapshotting"
             ));
         }
         if crate::git::import::has_pending_import(repo, idx)? {
-            ctx.write_stderr_line(&format!(
-                "ord: warning: colocated Git refs have changed since the last sync; real '{command}' will import them before snapshotting"
+            ctx.write_warning(&format!(
+                "colocated Git refs have changed since the last sync; real '{command}' will import them before snapshotting"
             ));
         }
     }
@@ -170,7 +167,7 @@ pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         Some(prefix) => UndoTargetKind::OpPrefix(prefix),
         None => UndoTargetKind::LatestUndo,
     };
-    apply_undo_operation(kind, args.force, args.json, ctx)
+    apply_undo_operation(kind, args.force, ctx.is_json(), ctx)
 }
 
 /// Shared execution path for `ord undo`, `ord undo --op`, and `ord redo`.
@@ -192,12 +189,14 @@ pub(crate) fn apply_undo_operation(
     // preparation so an unexportable pending Git export cannot block recovery.
     let (report, mut bridge) = match kind {
         UndoTargetKind::LatestUndo | UndoTargetKind::OpPrefix(_) => {
-            prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?
+            prepare_for_recovery(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?
         }
-        UndoTargetKind::Redo => prepare(&repo, &mut idx, &signer, &key_store, &[])?,
+        UndoTargetKind::Redo => {
+            prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?
+        }
     };
     for warning in &report.warnings {
-        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
+        ctx.write_warning(&warning.to_string());
     }
 
     // `prepare` may have appended a Snapshot; a failure before the undo/redo
@@ -341,10 +340,9 @@ fn reconcile_head_after_undo(
         wc_parent,
         candidate.as_ref(),
         from_history,
-    ) {
-        if current.as_ref() != Some(&desired) {
-            crate::head::write_transition(repo, undo_op, current, &desired)?;
-        }
+    ) && current.as_ref() != Some(&desired)
+    {
+        crate::head::write_transition(repo, undo_op, current, &desired)?;
     }
     Ok(())
 }
@@ -487,7 +485,7 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 
         let from = working_copy_tree(state.repo, state.overlay, &from_view)?;
         let to = working_copy_tree(state.repo, state.overlay, &to_view)?;
-        if args.json {
+        if ctx.is_json() {
             let wc_diff = compute_wc_diff(state.overlay, &from, &to)?;
             let out = json::success_stream("undo", 384, |w| {
                 w.object(|obj| {

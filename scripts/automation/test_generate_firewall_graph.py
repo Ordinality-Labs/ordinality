@@ -20,11 +20,10 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
-_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
-if _AUTOMATION_DIR not in sys.path:
-    sys.path.insert(0, _AUTOMATION_DIR)
-
-from harness_helpers import write_stub_binary as _write_stub_binary  # noqa: E402
+try:
+    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+except ModuleNotFoundError:
+    from harness_helpers import write_stub_binary as _write_stub_binary
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "generate-firewall-graph.py"
@@ -54,9 +53,17 @@ def _completed(
 
 
 def _extract_tree_scope_and_pkg(cmd: list[str]) -> tuple[str, str]:
-    scope = "workspace" if "--workspace" in cmd else "interim"
     pkg_idx = cmd.index("-i") + 1
-    return scope, cmd[pkg_idx]
+    pkg = cmd[pkg_idx]
+    for scope_name, (scope_args, _) in MOD.TREE_SCOPES.items():
+        scope_list = list(scope_args)
+        for i in range(len(cmd) - len(scope_list) + 1):
+            if cmd[i : i + len(scope_list)] == scope_list:
+                # Distinguish pqvcs-cli-no-dev from pqvcs-cli (which is a prefix).
+                if scope_name == "pqvcs-cli" and "-e" in cmd[i + len(scope_list) : pkg_idx]:
+                    continue
+                return scope_name, pkg
+    raise AssertionError(f"could not match tree scope in command: {cmd!r}")
 
 
 class GenerateFirewallGraphTest(unittest.TestCase):
@@ -70,25 +77,24 @@ class GenerateFirewallGraphTest(unittest.TestCase):
         self.expected_lock_sha = hashlib.sha256(self.lock_bytes).hexdigest()
 
     def test_parallel_out_of_order_completion_preserves_deterministic_json(self) -> None:
-        total_queries = 1 + len(MOD.TREE_SCOPES) * len(MOD.TREE_PACKAGES)
+        all_pairs = [
+            (scope_name, pkg)
+            for scope_name, (_, scope_packages) in MOD.TREE_SCOPES.items()
+            for pkg in scope_packages
+        ]
+        total_queries = 1 + len(all_pairs)
         barrier = threading.Barrier(total_queries, timeout=5.0)
         lock = threading.Lock()
         active = 0
         peak_active = 0
         completion_order: list[str] = []
 
-        # Reverse delays so interim/pqvcs-wire-proofs finishes first and metadata finishes last.
+        # Reverse delays so the last scope/package finishes first and metadata finishes last.
         delays: dict[str, float] = {
-            "interim:pqvcs-wire-proofs": 0.00,
-            "interim:pqvcs-wire": 0.01,
-            "interim:rand@0.10.4": 0.02,
-            "interim:syn@3.0.10": 0.04,
-            "workspace:pqvcs-wire-proofs": 0.05,
-            "workspace:pqvcs-wire": 0.06,
-            "workspace:rand@0.10.4": 0.08,
-            "workspace:syn@3.0.10": 0.10,
-            "metadata": 0.12,
+            f"{scope_name}:{pkg}": idx * 0.005
+            for idx, (scope_name, pkg) in enumerate(reversed(all_pairs))
         }
+        delays["metadata"] = len(all_pairs) * 0.005
         metadata_payload = json.dumps({"workspace_root": str(self.repo_root)})
 
         def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -132,12 +138,12 @@ class GenerateFirewallGraphTest(unittest.TestCase):
         tree_features = bundle_a["tree_features"]
         assert isinstance(tree_features, dict)
         self.assertEqual(list(tree_features.keys()), list(MOD.TREE_SCOPES.keys()))
-        for scope_name in MOD.TREE_SCOPES:
+        for scope_name, (_, scope_packages) in MOD.TREE_SCOPES.items():
             self.assertEqual(
                 list(tree_features[scope_name].keys()),
-                list(MOD.TREE_PACKAGES),
+                list(scope_packages),
             )
-            for pkg in MOD.TREE_PACKAGES:
+            for pkg in scope_packages:
                 self.assertEqual(
                     tree_features[scope_name][pkg],
                     sorted({"alpha", f"{scope_name}-{pkg}", "zeta"}),
@@ -275,7 +281,8 @@ class GenerateFirewallGraphTest(unittest.TestCase):
         self.assertEqual(parsed["schema_version"], MOD.SCHEMA_VERSION)
         self.assertEqual(parsed["cargo_lock_sha256"], self.expected_lock_sha)
         self.assertEqual(list(out_path.parent.glob("*.tmp.*")), [])
-        self.assertEqual(len(seen_cmds), 1 + len(MOD.TREE_SCOPES) * len(MOD.TREE_PACKAGES))
+        expected_queries = 1 + sum(len(pkgs) for _, pkgs in MOD.TREE_SCOPES.values())
+        self.assertEqual(len(seen_cmds), expected_queries)
         for cmd in seen_cmds:
             self.assertIn("--config", cmd)
             self.assertIn('build.rustc-wrapper=""', cmd)

@@ -1,7 +1,10 @@
 use pqvcs_server_foundation::rec_codec::TypedId;
 
 use pqvcs_server_foundation::rec_codec::HashAlg;
-use pqvcs_server_ops::quota::*;
+use pqvcs_server_ops::quota::{
+    derive_closure_accounting, has_terminal_event_capacity, CasObjectMeasurement, GroupCharge,
+    ProofIoCharge, QuotaError, RetainedBytes, RetentionVerification, MAX_LEDGER_EVENTS,
+};
 
 fn id(byte: u8) -> TypedId {
     TypedId {
@@ -42,6 +45,15 @@ fn closure_derivation_is_exact_and_conservative() {
     assert_eq!(derived.reused_objects, vec![first]);
     assert_eq!(derived.new_cas_bytes, 200);
     assert_eq!(derived.reused_cas_bytes, 100);
+}
+
+#[test]
+fn reserve_capacity_includes_terminal_events_for_all_active_reservations() {
+    assert!(has_terminal_event_capacity(MAX_LEDGER_EVENTS - 2, 0));
+    assert!(!has_terminal_event_capacity(MAX_LEDGER_EVENTS - 1, 0));
+    assert!(has_terminal_event_capacity(MAX_LEDGER_EVENTS - 3, 1));
+    assert!(!has_terminal_event_capacity(MAX_LEDGER_EVENTS - 2, 1));
+    assert!(!has_terminal_event_capacity(MAX_LEDGER_EVENTS, u64::MAX));
 }
 
 #[test]

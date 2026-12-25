@@ -8,7 +8,13 @@ use pqvcs_cli::error::CliError;
 use pqvcs_cli::git::colocate;
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::proof::*;
+use pqvcs_cli::proof::{
+    capture_authorization, capture_policy, capture_scan, capture_scan_with_store, capture_warrant,
+    capture_working_copy, validate_warrant_binding, verify_warrant_authority, AuthorityScope,
+    AuthorizationDecision, AuthorizationEvidenceInput, AuthorizationReason, CaptureInput,
+    PolicyEvidenceInput, PolicyRuleDecision, PolicySnapshot, ProofSnapshot, ProofSnapshotError,
+    ProposalSnapshot, RepositorySnapshot, WarrantSnapshot,
+};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan::{scan_revision, RevisionScan};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -45,7 +51,7 @@ fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
     }
 }
 
-use crate::common::lib_fixture::{
+use pqvcs_cli_test_support::lib_fixture::{
     fixture, init, isolate_git_env, real_git, shared_device_signer, EnvGuard, Fixture,
     OpsTestDir as TestDir,
 };
@@ -259,15 +265,13 @@ fn reference_proposal_fields(
         let tree = Tree::decode(&store.get(id).unwrap()).unwrap();
         for entry in tree.entries() {
             let path = join(prefix, &entry.name);
-            if entry.kind == EntryKind::Directory {
-                if let Ok(bytes) = store.get(&entry.target) {
-                    if let Ok(sub) = Tree::decode(&bytes) {
-                        if !sub.entries().is_empty() {
-                            ref_flatten_rec(store, &entry.target, &path, flat);
-                            continue;
-                        }
-                    }
-                }
+            if entry.kind == EntryKind::Directory
+                && let Ok(bytes) = store.get(&entry.target)
+                && let Ok(sub) = Tree::decode(&bytes)
+                && !sub.entries().is_empty()
+            {
+                ref_flatten_rec(store, &entry.target, &path, flat);
+                continue;
             }
             flat.insert(
                 path,

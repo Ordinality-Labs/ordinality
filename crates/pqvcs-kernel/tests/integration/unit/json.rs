@@ -1,4 +1,10 @@
-use pqvcs_kernel::json::*;
+use std::io;
+
+use pqvcs_kernel::json::{
+    error_envelope, error_envelope_stream, success_envelope, success_envelope_stream,
+    try_success_envelope_stream, write_error_envelope_stream, write_success_envelope_stream, Json,
+    JsonWriter,
+};
 
 #[test]
 fn strings_are_json_escaped() {
@@ -257,22 +263,6 @@ fn signed_integers_handle_negative_zero_and_boundaries() {
 }
 
 #[test]
-fn render_presizes_buffer_for_small_envelopes() {
-    let value = Json::Object(vec![
-        ("schema", Json::text("ordinality.test.v1")),
-        ("command", Json::text("version")),
-        ("ok", Json::Bool(true)),
-        ("data", Json::Object(vec![("product", Json::text("ord"))])),
-    ]);
-    let rendered = value.render();
-    assert!(rendered.capacity() >= 256);
-    assert_eq!(
-        rendered,
-        "{\"schema\":\"ordinality.test.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"ord\"}}"
-    );
-}
-
-#[test]
 fn error_envelope_stream_matches_dom_error_envelope() {
     let dom = error_envelope(
         "ordinality.test.v1",
@@ -294,4 +284,129 @@ fn error_envelope_stream_matches_dom_error_envelope() {
         },
     );
     assert_eq!(streamed, dom);
+}
+
+#[test]
+fn render_presizes_buffer_for_small_envelopes() {
+    let value = Json::Object(vec![
+        ("schema", Json::text("ordinality.test.v1")),
+        ("command", Json::text("version")),
+        ("ok", Json::Bool(true)),
+        ("data", Json::Object(vec![("product", Json::text("ord"))])),
+    ]);
+    let rendered = value.render();
+    assert!(rendered.capacity() >= 256);
+    assert_eq!(
+        rendered,
+        "{\"schema\":\"ordinality.test.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"ord\"}}"
+    );
+}
+
+#[test]
+fn io_sink_matches_string_writer_and_handles_envelopes() {
+    let mut buf = Vec::new();
+    write_success_envelope_stream(&mut buf, "ordinality.cli.v1", "status", |w| {
+        w.object(|obj| {
+            obj.field_str("working_copy", "abcd");
+            obj.field_opt_u64("insertions", Some(12));
+            obj.field_opt_u64("deletions", None);
+            obj.field_opt_i64("exit_code", Some(-1));
+            obj.field_opt_i64("no_code", None);
+            obj.field_array("files", |arr| {
+                arr.str("src/main.rs");
+                arr.str("a\"b\\c\n");
+            });
+        });
+    })
+    .unwrap();
+
+    let expected = success_envelope_stream("ordinality.cli.v1", "status", 256, |w| {
+        w.object(|obj| {
+            obj.field_str("working_copy", "abcd");
+            obj.field_opt_u64("insertions", Some(12));
+            obj.field_opt_u64("deletions", None);
+            obj.field_opt_i64("exit_code", Some(-1));
+            obj.field_opt_i64("no_code", None);
+            obj.field_array("files", |arr| {
+                arr.str("src/main.rs");
+                arr.str("a\"b\\c\n");
+            });
+        });
+    });
+    assert_eq!(String::from_utf8(buf).unwrap(), expected);
+}
+
+#[test]
+fn error_envelope_stream_matches_dom_with_and_without_extras() {
+    let dom_plain = error_envelope(
+        "ordinality.cli.v1",
+        "status",
+        "not_a_repo",
+        "not a repository",
+        vec![],
+    );
+    let streamed_plain = error_envelope_stream(
+        "ordinality.cli.v1",
+        "status",
+        "not_a_repo",
+        "not a repository",
+        128,
+        |_| {},
+    );
+    assert_eq!(streamed_plain, dom_plain);
+
+    let dom_extra = error_envelope(
+        "ordinality.sign.v1",
+        "sign",
+        "output_exists",
+        "exists",
+        vec![("signed", Json::Array(vec![Json::text("a")]))],
+    );
+    let streamed_extra = error_envelope_stream(
+        "ordinality.sign.v1",
+        "sign",
+        "output_exists",
+        "exists",
+        128,
+        |obj| {
+            obj.field_array("signed", |arr| arr.str("a"));
+        },
+    );
+    assert_eq!(streamed_extra, dom_extra);
+
+    let mut io_buf = Vec::new();
+    write_error_envelope_stream(
+        &mut io_buf,
+        "ordinality.sign.v1",
+        "sign",
+        "output_exists",
+        "exists",
+        |obj| {
+            obj.field_array("signed", |arr| arr.str("a"));
+        },
+    )
+    .unwrap();
+    assert_eq!(String::from_utf8(io_buf).unwrap(), dom_extra);
+}
+
+#[test]
+fn io_sink_propagates_broken_pipe_without_panicking() {
+    struct BrokenPipeWriter;
+    impl io::Write for BrokenPipeWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe closed"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let err =
+        write_success_envelope_stream(BrokenPipeWriter, "ordinality.cli.v1", "version", |w| {
+            w.object(|obj| {
+                obj.field_str("product", "Ordinality");
+            });
+        })
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
 }

@@ -1,8 +1,15 @@
 use std::collections::BTreeSet;
 
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_keystore::KeyStore;
+
 use super::*;
+use crate::git::mapping::Mapping;
 use crate::git::refs::GitState;
-use crate::keys::Signer;
+use crate::keys::{ensure_key_store_outside_repo, Signer};
 use crate::wc::state::WcState;
 
 #[test]
@@ -50,6 +57,25 @@ fn run_context_chains_c_flags_and_preserves_r_external_dir() {
     assert!(RunContext::resolve_from(&root, &[], Some(Path::new("file.txt"))).is_err());
     assert!(RunContext::resolve_from(&root, &[PathBuf::from("a")], Some(Path::new("a"))).is_err());
 
+    // Dot segments and relative caller_cwd still normalize via std::path::absolute.
+    let with_cur_dir = root.join("a").join(".").join("b");
+    let normalized_cur = RunContext::resolve_from(&with_cur_dir, &[], None).unwrap();
+    assert_eq!(normalized_cur.repo_dir(), b);
+    assert_eq!(normalized_cur.external_dir(), b);
+
+    let with_dots = root.join("a").join(".").join("b").join("..");
+    let expected_dots = std::path::absolute(&with_dots).unwrap();
+    let normalized = RunContext::resolve_from(&with_dots, &[], None).unwrap();
+    assert_eq!(normalized.repo_dir(), expected_dots);
+    assert_eq!(normalized.external_dir(), expected_dots);
+
+    let relative_ctx = RunContext::resolve_from(Path::new("."), &[], None).unwrap();
+    assert!(relative_ctx.repo_dir().is_absolute());
+    assert_eq!(
+        relative_ctx.repo_dir(),
+        std::path::absolute(Path::new(".")).unwrap()
+    );
+
     let keys_dir = root.join("keys");
     let with_keys = default_ctx.with_key_store_dir(&keys_dir);
     assert_eq!(with_keys.key_store_dir(), Some(keys_dir.as_path()));
@@ -73,9 +99,11 @@ fn clean_prepare_and_finish_load_wc_state_once() {
 
     let key_dir = crate::ops::test_support::TestDir::new();
     let key_store = KeyStore::file(key_dir.0.clone());
+    let verified_key_store = ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
 
     crate::wc::state::reset_load_count();
-    let (report, mut bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+    let (report, mut bridge) =
+        prepare(&f.repo, &mut f.idx, &f.device, &verified_key_store, &[]).unwrap();
     finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut bridge)).unwrap();
 
     assert_eq!(
@@ -131,7 +159,9 @@ fn prepare_invalidates_cached_wc_state_after_recovery_and_git_import() {
         s.save(&f.repo).unwrap();
 
         crate::wc::state::reset_load_count();
-        let (_, bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+        let verified_key_store = ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
+        let (_, bridge) =
+            prepare(&f.repo, &mut f.idx, &f.device, &verified_key_store, &[]).unwrap();
         assert!(!f.repo.root().join("gone.txt").exists());
         assert!(bridge
             .wc_state()
@@ -196,7 +226,9 @@ fn prepare_invalidates_cached_wc_state_after_recovery_and_git_import() {
         crate::wc::checkout::begin(&f.repo, &from_tree, &to_tree).unwrap();
 
         crate::wc::state::reset_load_count();
-        let (_, bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+        let verified_key_store = ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
+        let (_, bridge) =
+            prepare(&f.repo, &mut f.idx, &f.device, &verified_key_store, &[]).unwrap();
         assert_eq!(
             fs::read(f.repo.root().join("resumed.txt")).unwrap(),
             b"resumed"
@@ -263,7 +295,9 @@ fn prepare_invalidates_cached_wc_state_after_recovery_and_git_import() {
         fs::write(f.repo.root().join("agent.txt"), b"from-agent").unwrap();
 
         crate::wc::state::reset_load_count();
-        let (_, bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+        let verified_key_store = ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
+        let (_, bridge) =
+            prepare(&f.repo, &mut f.idx, &f.device, &verified_key_store, &[]).unwrap();
         assert!(bridge
             .wc_state()
             .is_some_and(|s| s.records.contains_key(&b"agent.txt"[..])));
@@ -305,7 +339,9 @@ fn prepare_invalidates_cached_wc_state_after_recovery_and_git_import() {
         run_git(&["-c", "maintenance.auto=false", "commit", "-qm", "initial"]);
 
         crate::wc::state::reset_load_count();
-        let (_, bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+        let verified_key_store = ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
+        let (_, bridge) =
+            prepare(&f.repo, &mut f.idx, &f.device, &verified_key_store, &[]).unwrap();
         assert!(bridge
             .wc_state()
             .is_some_and(|s| s.records.contains_key(&b"git.txt"[..])));
@@ -373,6 +409,100 @@ fn bridge_context_invalidates_stale_mapping_and_after_export() {
 }
 
 #[test]
+fn status_json_and_save_allow_empty_validate_key_store_once() {
+    let dir = crate::ops::test_support::TestDir::new();
+    let root = dir.0.join("wc");
+    fs::create_dir(&root).unwrap();
+    let key_dir = crate::ops::test_support::TestDir::new();
+    let key_store = KeyStore::file(key_dir.0.join("keys"));
+
+    {
+        let repo = Repo::init(
+            &root,
+            pqvcs_kernel::hash::HashAlgorithm::Sha384,
+            pqvcs_kernel::crypto::Profile::Default,
+        )
+        .unwrap();
+        let mut idx = open_index_write(&repo).unwrap();
+        let device = crate::keys::device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
+        let tree_id = repo
+            .store()
+            .put(&pqvcs_kernel::history::Tree::empty().encode().unwrap())
+            .unwrap();
+        let change = pqvcs_kernel::history::Change {
+            id: pqvcs_kernel::history::ChangeId::random().unwrap(),
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree: tree_id,
+            description: Vec::new(),
+            time: 1_700_000_000_000,
+        };
+        let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+        let view = View::new(rev.clone(), Vec::new()).unwrap();
+        crate::ops::record(
+            &repo,
+            &mut idx,
+            &device,
+            op_type::INIT,
+            &view,
+            std::slice::from_ref(&rev),
+            None,
+        )
+        .unwrap();
+
+        // 1. Dirty repo through LazySigner + prepare (forces LazySigner::resolve during snapshot).
+        fs::write(root.join("dirty.txt"), b"changed").unwrap();
+        pqvcs_cli_core::keys::reset_key_store_check_count();
+        let signer = crate::keys::LazySigner::new(&repo, &key_store, 1_700_000_000_000).unwrap();
+        let (report, mut bridge) =
+            prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[]).unwrap();
+        finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).unwrap();
+        assert!(report.op.is_some());
+        assert_eq!(
+            pqvcs_cli_core::keys::key_store_check_count(),
+            1,
+            "LazySigner + prepare + resolve + finish must validate the key store once"
+        );
+    }
+
+    let ctx = RunContext::resolve_from(&root, &[], None).unwrap();
+
+    // 2. `ord status --json` validates the key store once.
+    pqvcs_cli_core::keys::reset_key_store_check_count();
+    let json_ctx = ctx.clone().with_json(true);
+    status::status(&status::StatusArgs { no_snapshot: false }, &json_ctx).unwrap();
+    assert_eq!(
+        pqvcs_cli_core::keys::key_store_check_count(),
+        1,
+        "ord status --json must invoke ensure_key_store_outside_repo once"
+    );
+
+    // 3. `ord save -m x --allow-empty` validates the key store once.
+    pqvcs_cli_core::keys::reset_key_store_check_count();
+    save::save_with_terminal_for_test(
+        &save::SaveArgs {
+            message: Some("x".to_owned()),
+            include: Vec::new(),
+            allow_empty: true,
+            no_verify: false,
+            amend: false,
+            verbose: false,
+            patch: false,
+            paths: Vec::new(),
+        },
+        &ctx,
+        &key_store,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        pqvcs_cli_core::keys::key_store_check_count(),
+        1,
+        "ord save -m x --allow-empty must invoke ensure_key_store_outside_repo once"
+    );
+}
+
+#[test]
 fn colocated_prepare_and_finish_with_context_reuses_wc_state_on_export() {
     use pqvcs_kernel::history::ChangeId;
 
@@ -384,6 +514,7 @@ fn colocated_prepare_and_finish_with_context_reuses_wc_state_on_export() {
     let root = f.repo.root().to_path_buf();
     let key_dir = crate::ops::test_support::TestDir::new();
     let key_store = KeyStore::file(key_dir.0.clone());
+    let verified = crate::keys::ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
 
     let home = crate::ops::test_support::TestDir::new();
     let run_git = |args: &[&str]| {
@@ -410,13 +541,13 @@ fn colocated_prepare_and_finish_with_context_reuses_wc_state_on_export() {
     .unwrap();
 
     // First sync to establish steady state.
-    let (_, mut first_bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+    let (_, mut first_bridge) = prepare(&f.repo, &mut f.idx, &f.device, &verified, &[]).unwrap();
     finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut first_bridge)).unwrap();
 
     // Create a new saved revision and verify prepare + finish_with_context
     // exports cleanly while decoding wc-state only once.
     crate::wc::state::reset_load_count();
-    let (_, mut bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+    let (_, mut bridge) = prepare(&f.repo, &mut f.idx, &f.device, &verified, &[]).unwrap();
     let current_view_id = f.idx.current_view().unwrap().clone();
     let current_view: View = load_object(&f.repo, &current_view_id).unwrap();
     let saved = revision(&f.repo, ChangeId([9; 16]), None, b"saved commit");
@@ -538,26 +669,34 @@ fn prepare_rejects_keystore_inside_repo_without_matching_witness() {
 
     let inside_store = KeyStore::file(f.repo.root().join(".keys"));
 
-    // 1. Raw Signer has no witness, so prepare must reject inside_store.
-    let err = prepare(&f.repo, &mut f.idx, &f.device, &inside_store, &[]).unwrap_err();
+    // 1. Direct verification rejects inside_store.
+    let err = ensure_key_store_outside_repo(f.repo.root(), &inside_store).unwrap_err();
     assert!(
         matches!(err, CliError::KeyStoreInWorkingCopy { .. }),
-        "raw Signer must not bypass keystore check: {err:?}"
+        "ensure_key_store_outside_repo must reject inside_store: {err:?}"
     );
 
-    // 2. LazySigner verified for a different (outside) keystore must NOT bypass
-    //    the check when prepare is passed inside_store.
+    // 2. A VerifiedKeyStore minted for another repository must NOT bypass the
+    //    check when passed to prepare for f.repo (with either Signer or LazySigner).
+    let other_dir = crate::ops::test_support::TestDir::new();
+    let mismatched_verified = ensure_key_store_outside_repo(&other_dir.0, &inside_store).unwrap();
+    let err = prepare(&f.repo, &mut f.idx, &f.device, &mismatched_verified, &[]).unwrap_err();
+    assert!(
+        matches!(err, CliError::KeyStoreInWorkingCopy { .. }),
+        "raw Signer with mismatched VerifiedKeyStore must not bypass keystore check: {err:?}"
+    );
+
     let outside_dir = crate::ops::test_support::TestDir::new();
     let outside_store = KeyStore::file(outside_dir.0.clone());
     let lazy = crate::keys::LazySigner::new(&f.repo, &outside_store, 0).unwrap();
-    let err = prepare(&f.repo, &mut f.idx, &lazy, &inside_store, &[]).unwrap_err();
+    let err = prepare(&f.repo, &mut f.idx, &lazy, &mismatched_verified, &[]).unwrap_err();
     assert!(
         matches!(err, CliError::KeyStoreInWorkingCopy { .. }),
-        "mismatched LazySigner witness must not bypass keystore check: {err:?}"
+        "LazySigner with mismatched VerifiedKeyStore must not bypass keystore check: {err:?}"
     );
 
     // 3. LazySigner verified for (f.repo, outside_store) succeeds.
-    prepare(&f.repo, &mut f.idx, &lazy, &outside_store, &[]).unwrap();
+    prepare(&f.repo, &mut f.idx, &lazy, lazy.verified_key_store(), &[]).unwrap();
 }
 
 #[test]
@@ -607,11 +746,13 @@ fn restore_decodes_wc_state_once_across_prepare_checkout_and_finish() {
 
     let key_dir = crate::ops::test_support::TestDir::new();
     let key_store = KeyStore::file(key_dir.0.clone());
+    let verified_key_store =
+        crate::keys::ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
 
     // Mirror `ord restore --from @-`: prepare -> record -> checkout_with_state -> finish_with_context.
     crate::wc::state::reset_load_count();
     let (_snap_report, mut bridge) =
-        prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+        prepare(&f.repo, &mut f.idx, &f.device, &verified_key_store, &[]).unwrap();
 
     let cur_view_id = f.idx.current_view().unwrap().clone();
     let cur_view: View = load_object(&f.repo, &cur_view_id).unwrap();
@@ -668,4 +809,184 @@ fn restore_decodes_wc_state_once_across_prepare_checkout_and_finish() {
     assert!(bridge
         .wc_state()
         .is_some_and(|s| s.records.contains_key(&b"a.txt"[..])));
+}
+
+#[test]
+fn clean_status_after_git_export_skips_full_mapping_read_and_git_import_still_exports() {
+    use pqvcs_kernel::clock::{Clock, SystemClock};
+
+    let mut f = crate::ops::test_support::fixture();
+    crate::ops::test_support::init(&mut f);
+    let git_status = std::process::Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(f.repo.root())
+        .status()
+        .expect("git init");
+    assert!(git_status.success());
+    for (k, v) in [
+        ("user.name", "Test User"),
+        ("user.email", "test@example.com"),
+    ] {
+        let st = std::process::Command::new("git")
+            .args(["config", k, v])
+            .current_dir(f.repo.root())
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+    let git_dir = f.repo.dir().join("git");
+    fs::create_dir_all(&git_dir).unwrap();
+    fs::write(
+        git_dir.join("config"),
+        b"format = 1\nobject_format = sha1\n",
+    )
+    .unwrap();
+
+    fs::write(f.repo.root().join("a.txt"), b"hello\n").unwrap();
+    let key_dir = crate::ops::test_support::TestDir::new();
+    let key_store = KeyStore::file(key_dir.0.clone());
+    let verified = crate::keys::ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
+
+    // Initial save + export so the latest Git sync operation is GIT_EXPORT and
+    // .ord/git/mapping-cache is populated.
+    let (_rep, mut first_bridge) = prepare(&f.repo, &mut f.idx, &f.device, &verified, &[]).unwrap();
+    let cur_view_id = f.idx.current_view().unwrap().clone();
+    let cur_view: View = load_object(&f.repo, &cur_view_id).unwrap();
+    let cur_change: Change = load_object(&f.repo, &cur_view.working_copy).unwrap();
+    let next_wc = Change {
+        id: pqvcs_kernel::history::ChangeId::random().unwrap(),
+        parents: vec![cur_view.working_copy.clone()],
+        predecessors: Vec::new(),
+        tree: cur_change.tree.clone(),
+        description: Vec::new(),
+        time: SystemClock.now(),
+    };
+    let next_wc_id = f.repo.store().put(&next_wc.encode().unwrap()).unwrap();
+    let saved_view = View::new_with_tags(
+        next_wc_id.clone(),
+        vec![(b"main".to_vec(), cur_view.working_copy.clone())],
+        Vec::new(),
+    )
+    .unwrap();
+    crate::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SAVE,
+        &saved_view,
+        &[cur_view.working_copy.clone(), next_wc_id],
+        None,
+    )
+    .unwrap();
+    finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut first_bridge)).unwrap();
+    assert_eq!(
+        f.idx
+            .ops()
+            .iter()
+            .rev()
+            .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+            .map(|op| op.op_type),
+        Some(op_type::GIT_EXPORT)
+    );
+
+    // Warm up clean status once so wc-state and mapping-cache are steady-state.
+    let (_r, mut warm_bridge) =
+        prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
+    finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut warm_bridge)).unwrap();
+
+    // Part 1: Clean status after GIT_EXPORT must perform zero full mapping-cache reads.
+    crate::git::mapping::reset_cache_read_counts();
+    let (_r, mut clean_bridge) =
+        prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
+    assert!(
+        clean_bridge.sync_point(&f.idx).is_some(),
+        "clean prepare_for_status must retain header-only sync_point on BridgeContext"
+    );
+    finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut clean_bridge)).unwrap();
+    assert_eq!(
+        crate::git::mapping::full_cache_read_count(),
+        0,
+        "clean status after GIT_EXPORT must not perform full mapping-cache reads"
+    );
+
+    // Part 2: Create a local unexported ord branch (without exporting it yet),
+    // then make a Git commit so prepare_for_status runs GIT_IMPORT. The latest
+    // sync op is now GIT_IMPORT, so finish_with_context must load the mapping
+    // and export the unexported local branch to Git.
+    let cur_view_id = f.idx.current_view().unwrap().clone();
+    let cur_view: View = load_object(&f.repo, &cur_view_id).unwrap();
+    let cur_change: Change = load_object(&f.repo, &cur_view.working_copy).unwrap();
+    let local_rev = Change {
+        id: pqvcs_kernel::history::ChangeId::random().unwrap(),
+        parents: cur_change.parents.clone(),
+        predecessors: Vec::new(),
+        tree: cur_change.tree.clone(),
+        description: b"unexported local branch".to_vec(),
+        time: SystemClock.now(),
+    };
+    let local_rev_id = f.repo.store().put(&local_rev.encode().unwrap()).unwrap();
+    let mut branches = cur_view.branches().to_vec();
+    branches.push((b"local-only".to_vec(), local_rev_id.clone()));
+    let branch_view = View::new_with_tags(
+        cur_view.working_copy.clone(),
+        branches,
+        cur_view.tags().to_vec(),
+    )
+    .unwrap();
+    crate::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SAVE,
+        &branch_view,
+        &[local_rev_id, cur_view.working_copy.clone()],
+        None,
+    )
+    .unwrap();
+
+    fs::write(f.repo.root().join("git_side.txt"), b"from git\n").unwrap();
+    assert!(std::process::Command::new("git")
+        .args(["add", "git_side.txt"])
+        .current_dir(f.repo.root())
+        .status()
+        .unwrap()
+        .success());
+    assert!(std::process::Command::new("git")
+        .args(["commit", "-q", "-m", "git side commit"])
+        .current_dir(f.repo.root())
+        .status()
+        .unwrap()
+        .success());
+
+    let (_r, mut import_bridge) =
+        prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
+    assert_eq!(
+        f.idx
+            .ops()
+            .iter()
+            .rev()
+            .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+            .map(|op| op.op_type),
+        Some(op_type::GIT_IMPORT)
+    );
+    finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut import_bridge)).unwrap();
+    assert_eq!(
+        f.idx
+            .ops()
+            .iter()
+            .rev()
+            .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+            .map(|op| op.op_type),
+        Some(op_type::GIT_EXPORT),
+        "finish_with_context after GIT_IMPORT must export unexported local revisions"
+    );
+    let ref_check = std::process::Command::new("git")
+        .args(["show-ref", "--verify", "--quiet", "refs/heads/local-only"])
+        .current_dir(f.repo.root())
+        .status()
+        .unwrap();
+    assert!(
+        ref_check.success(),
+        "unexported local-only branch must be exported to Git"
+    );
 }

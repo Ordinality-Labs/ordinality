@@ -20,7 +20,7 @@ use super::diff::{
 };
 use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::log::{
-    classify_node, collect_conflicts, empty_format_output, format_time, prefix, print, print_paged,
+    classify_node, collect_conflicts, empty_format_output, format_time, prefix, print_paged,
     render_export_format, resolve_render_options, type_name, warn_unreadable_key, ExportInput,
     GraphStyleArg, Listing, LogFormat, CHANGE_PREFIX, HEX_PREFIX,
 };
@@ -28,7 +28,7 @@ use super::log_graph::{self, GraphNode};
 use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::OpIndex;
 use crate::repo::LockMode;
 use crate::revset;
@@ -77,9 +77,6 @@ pub struct EvologArgs {
     /// Show unified diff patches between each revision and its first predecessor.
     #[arg(short = 'p', long = "patch")]
     pub patch: bool,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Lists the predecessor evolution history of a Change read-only.
@@ -107,85 +104,105 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
     ordered.truncate(limit);
 
     let want_diffs = args.stat || args.patch;
-    let mut tree_cache = (want_diffs || !args.json).then(|| TreeCache::new(repo.store()));
+    let mut tree_cache = (want_diffs || !ctx.is_json()).then(|| TreeCache::new(repo.store()));
     let mut diffs_by_rev: HashMap<ObjectId, Vec<FileDiff>> = HashMap::new();
-    if want_diffs {
-        if let Some(cache) = tree_cache.as_mut() {
-            for id in &ordered {
-                let Some(change) = changes.get(id) else {
-                    continue;
-                };
-                let step_diffs = if let Some(pred_id) = change.predecessors.first() {
-                    let pred_tree = if let Some(pred) = changes.get(pred_id) {
-                        pred.tree.clone()
-                    } else {
-                        listing.change(pred_id)?.tree
-                    };
-                    diff_tree_file_diffs(repo.store(), cache, &pred_tree, &change.tree, args.patch)?
-                } else {
-                    Vec::new()
-                };
-                diffs_by_rev.insert(id.clone(), step_diffs);
-            }
-        }
-    }
-
-    if args.json {
-        let mut entries = Vec::with_capacity(ordered.len());
+    if want_diffs && let Some(cache) = tree_cache.as_mut() {
         for id in &ordered {
             let Some(change) = changes.get(id) else {
                 continue;
             };
-            let creator = idx.creator(id);
-            let signer = match creator {
-                Some(op) => listing.signer(op),
-                None => "unknown signer".to_owned(),
+            let step_diffs = if let Some(pred_id) = change.predecessors.first() {
+                let pred_tree = if let Some(pred) = changes.get(pred_id) {
+                    pred.tree.clone()
+                } else {
+                    listing.change(pred_id)?.tree
+                };
+                diff_tree_file_diffs(repo.store(), cache, &pred_tree, &change.tree, args.patch)?
+            } else {
+                Vec::new()
             };
-            let op_id = creator.map(|op| op.op_id.render());
-            let op_type_name = creator.map(|op| type_name(op.op_type));
-            let tags: Vec<Json> = creator
-                .and_then(|op| tag_label(op.op_type))
-                .into_iter()
-                .map(Json::text)
-                .collect();
-            let predecessors: Vec<Json> = change
-                .predecessors
-                .iter()
-                .map(|p| Json::text(p.render()))
-                .collect();
-
-            let mut fields = vec![
-                ("change_id", Json::text(change.id.render())),
-                ("revision", Json::text(id.render())),
-                ("time", Json::Number(change.time)),
-                ("timestamp", Json::text(format_time(change.time))),
-                ("signer", Json::text(signer)),
-                ("op_id", Json::opt_text(op_id)),
-                ("op_type", Json::opt_text(op_type_name)),
-                ("tags", Json::Array(tags)),
-                ("description", Json::text(escape(&change.description))),
-                ("predecessors", Json::Array(predecessors)),
-                (
-                    "is_working_copy",
-                    Json::Bool(working_copy.as_ref() == Some(id)),
-                ),
-            ];
-            if want_diffs {
-                let stat_json = diffs_by_rev.get(id).map_or_else(Vec::new, |items| {
-                    items
-                        .iter()
-                        .map(|item| evolog_stat_item_json(item, args.patch))
-                        .collect()
-                });
-                fields.push(("stat", Json::Array(stat_json)));
-            }
-            entries.push(Json::Object(fields));
+            diffs_by_rev.insert(id.clone(), step_diffs);
         }
-        let data = Json::Object(vec![
-            ("revision", Json::text(start_id.render())),
-            ("entries", Json::Array(entries)),
-        ]);
-        return print(&json::success("evolog", data), ctx);
+    }
+
+    if ctx.is_json() {
+        let start_rev = start_id.render();
+        return json::print_success_stream(ctx, "evolog", |w| {
+            w.object(|root| {
+                root.field_str("revision", &start_rev);
+                root.field_array("entries", |arr| {
+                    for id in &ordered {
+                        let Some(change) = changes.get(id) else {
+                            continue;
+                        };
+                        let creator = idx.creator(id);
+                        let signer = match creator {
+                            Some(op) => listing.signer(op),
+                            None => "unknown signer".to_owned(),
+                        };
+                        let op_id = creator.map(|op| op.op_id.render());
+                        let op_type_name = creator.map(|op| type_name(op.op_type));
+                        let tag = creator.and_then(|op| tag_label(op.op_type));
+                        let change_id = change.id.render();
+                        let rev_id = id.render();
+                        let timestamp = format_time(change.time);
+                        let desc = crate::display::escape_cow(&change.description);
+
+                        arr.object(|obj| {
+                            obj.field_str("change_id", &change_id);
+                            obj.field_str("revision", &rev_id);
+                            obj.field_u64("time", change.time);
+                            obj.field_str("timestamp", &timestamp);
+                            obj.field_str("signer", &signer);
+                            obj.field_opt_str("op_id", op_id.as_deref());
+                            obj.field_opt_str("op_type", op_type_name.as_deref());
+                            obj.field_array("tags", |tags_arr| {
+                                if let Some(t) = tag {
+                                    tags_arr.str(t);
+                                }
+                            });
+                            obj.field_str("description", &desc);
+                            obj.field_array("predecessors", |pred_arr| {
+                                for p in &change.predecessors {
+                                    let p_str = p.render();
+                                    pred_arr.str(&p_str);
+                                }
+                            });
+                            obj.field_bool("is_working_copy", working_copy.as_ref() == Some(id));
+                            if want_diffs {
+                                obj.field_array("stat", |stat_arr| {
+                                    if let Some(items) = diffs_by_rev.get(id) {
+                                        for item in items {
+                                            let path = crate::display::escape_cow(&item.path);
+                                            stat_arr.object(|s| {
+                                                s.field_str("status", item.change.as_str());
+                                                s.field_str("path", &path);
+                                                s.field_opt_u64(
+                                                    "insertions",
+                                                    item.insertions.map(|n| {
+                                                        u64::try_from(n).unwrap_or(u64::MAX)
+                                                    }),
+                                                );
+                                                s.field_opt_u64(
+                                                    "deletions",
+                                                    item.deletions.map(|n| {
+                                                        u64::try_from(n).unwrap_or(u64::MAX)
+                                                    }),
+                                                );
+                                                s.field_bool("binary", item.binary);
+                                                if args.patch {
+                                                    s.field_opt_str("patch", item.patch.as_deref());
+                                                }
+                                            });
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    }
+                });
+            });
+        });
     }
 
     if ordered.is_empty() {
@@ -310,22 +327,22 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
             };
             let row = format_evolog_row(&mut listing, &idx, id, change, prefixes);
             let _ = writeln!(out, "{marker} {row}");
-            if let Some(diffs) = diffs_by_rev.get(id) {
-                if !diffs.is_empty() {
-                    if args.stat {
-                        render_stat_entries_styled(&mut out, diffs, "    ", style);
-                        let mut summary = String::new();
-                        render_stat_summary_styled(&mut summary, diffs, style);
-                        for line in summary.lines() {
-                            let _ = writeln!(out, "    {line}");
-                        }
+            if let Some(diffs) = diffs_by_rev.get(id)
+                && !diffs.is_empty()
+            {
+                if args.stat {
+                    render_stat_entries_styled(&mut out, diffs, "    ", style);
+                    let mut summary = String::new();
+                    render_stat_summary_styled(&mut summary, diffs, style);
+                    for line in summary.lines() {
+                        let _ = writeln!(out, "    {line}");
                     }
-                    if args.patch {
-                        let mut patch_buf = String::new();
-                        render_patches_styled(&mut patch_buf, diffs, style);
-                        for line in patch_buf.lines() {
-                            let _ = writeln!(out, "    {line}");
-                        }
+                }
+                if args.patch {
+                    let mut patch_buf = String::new();
+                    render_patches_styled(&mut patch_buf, diffs, style);
+                    for line in patch_buf.lines() {
+                        let _ = writeln!(out, "    {line}");
                     }
                 }
             }
@@ -372,26 +389,26 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
             .cloned()
             .collect();
         let mut details = Vec::new();
-        if let Some(diffs) = diffs_by_rev.get(id) {
-            if !diffs.is_empty() {
-                if args.stat {
-                    let mut stat_buf = String::new();
-                    render_stat_entries_styled(&mut stat_buf, diffs, "  ", style);
-                    for line in stat_buf.lines() {
-                        details.push(line.to_owned());
-                    }
-                    let mut summary = String::new();
-                    render_stat_summary_styled(&mut summary, diffs, style);
-                    for line in summary.lines() {
-                        details.push(format!("  {line}"));
-                    }
+        if let Some(diffs) = diffs_by_rev.get(id)
+            && !diffs.is_empty()
+        {
+            if args.stat {
+                let mut stat_buf = String::new();
+                render_stat_entries_styled(&mut stat_buf, diffs, "  ", style);
+                for line in stat_buf.lines() {
+                    details.push(line.to_owned());
                 }
-                if args.patch {
-                    let mut patch_buf = String::new();
-                    render_patches_styled(&mut patch_buf, diffs, style);
-                    for line in patch_buf.lines() {
-                        details.push(format!("  {line}"));
-                    }
+                let mut summary = String::new();
+                render_stat_summary_styled(&mut summary, diffs, style);
+                for line in summary.lines() {
+                    details.push(format!("  {line}"));
+                }
+            }
+            if args.patch {
+                let mut patch_buf = String::new();
+                render_patches_styled(&mut patch_buf, diffs, style);
+                for line in patch_buf.lines() {
+                    details.push(format!("  {line}"));
                 }
             }
         }
@@ -478,35 +495,6 @@ fn format_evolog_row(
         row.push_str(&escape(&change.description));
     }
     row
-}
-
-fn evolog_stat_item_json(item: &FileDiff, include_patch: bool) -> Json {
-    let mut fields = vec![
-        ("status", Json::text(item.change.as_str())),
-        ("path", Json::text(escape(&item.path))),
-        (
-            "insertions",
-            item.insertions.map_or(Json::Null, |n| {
-                Json::Number(u64::try_from(n).unwrap_or(u64::MAX))
-            }),
-        ),
-        (
-            "deletions",
-            item.deletions.map_or(Json::Null, |n| {
-                Json::Number(u64::try_from(n).unwrap_or(u64::MAX))
-            }),
-        ),
-        ("binary", Json::Bool(item.binary)),
-    ];
-    if include_patch {
-        fields.push((
-            "patch",
-            item.patch
-                .as_ref()
-                .map_or(Json::Null, |patch| Json::text(patch.clone())),
-        ));
-    }
-    Json::Object(fields)
 }
 
 fn diff_tree_file_diffs(

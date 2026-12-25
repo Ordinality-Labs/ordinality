@@ -70,7 +70,7 @@ fn no_env(_: &str) -> Option<OsString> {
 }
 
 /// An environment holding exactly `vars`.
-fn env_of(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+fn env_of(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + use<> {
     let vars: Vec<(String, String)> = vars
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -747,7 +747,7 @@ fn the_cli_never_reads_the_signing_tools_key_directory() {
     assert_eq!(store.dir(), Path::new("/home/u/.local/share/pqvcs"));
 }
 
-fn safe_base_env(safe_base: &Path) -> impl Fn(&str) -> Option<OsString> {
+fn safe_base_env(safe_base: &Path) -> impl Fn(&str) -> Option<OsString> + use<> {
     let base = safe_base.to_string_lossy().into_owned();
     move |name| match name {
         "LOCALAPPDATA" | "XDG_DATA_HOME" | "HOME" => Some(OsString::from(&base)),
@@ -960,6 +960,7 @@ fn lazy_signer_validates_eagerly_and_defers_key_creation_until_resolve() {
 }
 
 mod credentials_tests;
+mod verified_store_tests;
 
 #[test]
 fn lazy_signer_verified_key_store_witness_matches_only_verified_pair() {

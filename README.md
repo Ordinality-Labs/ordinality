@@ -83,7 +83,7 @@ undid agent run 2e7f0427c89c12b6be27a73dcadba115
 Want to see the full positive and negative path—including an out-of-scope agent
 refusal with zero Git mutations and network-isolated proof verification? Run
 the automated five-minute demo in [`scripts/m5-demo-contract.sh`](scripts/m5-demo-contract.sh)
-and follow the talk track in [`docs/m5/demand-test-kit.md`](docs/m5/demand-test-kit.md):
+and follow the walkthrough in [`docs/guides/five-minute-demo.md`](docs/guides/five-minute-demo.md):
 
 ```console
 cargo build --locked -p pqvcs-cli
@@ -313,7 +313,7 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ## Command reference
 
-The `ord` CLI ships 43 local commands covering everyday version control,
+The `ord` CLI ships 46 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -321,6 +321,8 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | Command | Description |
 | --- | --- |
 | `ord init` | Create an Ordinality repository in the current or target directory (colocated with Git by default, or standalone with `--no-git`). |
+| `ord clone` | Clone a Git repository and initialize Ordinality colocation in one step (supports `--branch`, `--depth`, `--recursive`, and `--json`). |
+| `ord pull` | Fetch from a Git remote and integrate upstream changes into the current branch (`--ff-only` by default, or `--rebase` / `--merge`, plus `--dry-run` and `--json`). |
 | `ord workspace` | Manage linked working copies sharing one `.ord` object store and signed operation log (`add`, `list`, `forget`, `update-stale`). |
 | `ord status` | Show what changed in the working copy. |
 | `ord diff` | Show line-level changes in the working copy or between revisions. |
@@ -378,6 +380,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
 | `ord bisect` | Binary-search revision history with local-only state and offline signer/run attribution (`start`, `good`, `bad`, `skip`, `run`, `status`, `reset`). |
 | `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`, `mapping`, and drift handling). |
+| `ord pr` | List, view, create (single or stacked with optional verified `.ocp` proof receipts), review, or merge pull or merge requests on GitHub or GitLab via `gh`/`glab` (`list`, `view`, `create`, `review`, `merge`). |
 
 > **Experimental preview commands (hidden from default `ord --help`):**
 > `ord hosted` (strictly local, offline enrollment pins, signed policies, and sync gates; never contacts a remote server) and `ord rehearse` (read-only candidate integration rehearsal; unstable command name pending product decision D5) remain available for opted-in evaluation and qualification. Run `ord hosted --help` or `ord rehearse --help` to inspect their subcommands.
@@ -452,8 +455,8 @@ locally in a temporary Git-colocated repository with disposable software keys,
 draft file formats, and no server or daemon—exercising an in-scope agent change
 with a portable proof receipt, an out-of-scope refusal (`ERR_ACW_SCOPE`) with
 zero durable or Git mutations, and offline copied-bundle verification. See
-[`docs/m5/demand-test-kit.md`](docs/m5/demand-test-kit.md) for the presenter
-walkthrough and archive options.
+[`docs/guides/five-minute-demo.md`](docs/guides/five-minute-demo.md) for the
+step-by-step walkthrough and archive options.
 
 ### Linux shell
 
@@ -601,7 +604,7 @@ Browse the [documentation hub](docs/README.md) for a topic-indexed guide to all
 user documentation, draft format specifications, and archived engineering
 directories, or jump directly to a guide below:
 
-- [Five-minute proof demo and demand-test kit](docs/m5/demand-test-kit.md)
+- [Five-minute proof demo guide](docs/guides/five-minute-demo.md)
 - [Local CLI user guide](docs/m2/README.md)
 - [Git colocation user guide](docs/m3/README.md)
 - [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md)

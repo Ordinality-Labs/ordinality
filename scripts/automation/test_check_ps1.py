@@ -8,13 +8,14 @@ import textwrap
 import unittest
 from pathlib import Path
 
-_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
-if _AUTOMATION_DIR not in sys.path:
-    sys.path.insert(0, _AUTOMATION_DIR)
-
-from check_ps1_fault_workers_test import CheckPs1FaultWorkersMixin  # noqa: E402
-from check_ps1_worker_mode_test import CheckPs1WorkerModeMixin  # noqa: E402
-from harness_helpers import write_stub_binary as _write_stub_binary  # noqa: E402
+try:
+    from scripts.automation.check_ps1_fault_workers_test import CheckPs1FaultWorkersMixin
+    from scripts.automation.check_ps1_worker_mode_test import CheckPs1WorkerModeMixin
+    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+except ModuleNotFoundError:
+    from check_ps1_fault_workers_test import CheckPs1FaultWorkersMixin
+    from check_ps1_worker_mode_test import CheckPs1WorkerModeMixin
+    from harness_helpers import write_stub_binary as _write_stub_binary
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
@@ -422,17 +423,11 @@ def _sample_nextest_list_payload() -> dict:
 
     return {
         "rust-suites": {
-            "pqvcs-cli::cli_prop_git_integration": {
+            "pqvcs-cli::cli_core_integration": {
                 "package-name": "pqvcs-cli",
-                "binary-id": "pqvcs-cli::cli_prop_git_integration",
+                "binary-id": "pqvcs-cli::cli_core_integration",
                 "status": "listed",
-                "testcases": pinned_cases,
-            },
-            "pqvcs-cli::cli_git_integration": {
-                "package-name": "pqvcs-cli",
-                "binary-id": "pqvcs-cli::cli_git_integration",
-                "status": "listed",
-                "testcases": cli_cases,
+                "testcases": {**pinned_cases, **cli_cases},
             },
             "pqvcs-server-sim::integration": {
                 "package-name": "pqvcs-server-sim",
@@ -683,9 +678,9 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
             overlap = union_archive & assigned
             self.assertEqual(overlap, set(), f"duplicate tests on shard {shard}: {overlap}")
             union_archive |= assigned
-            if ("pqvcs-cli::cli_prop_git_integration", "prop_git_export::exported_history_is_what_git_expects_shard_7") in assigned:
+            if ("pqvcs-cli::cli_core_integration", "prop_git_export::exported_history_is_what_git_expects_shard_7") in assigned:
                 export_s7_shard = shard
-            if ("pqvcs-cli::cli_prop_git_integration", "prop_git_index::index_follows_head_and_staged_work_is_rescued_shard_7") in assigned:
+            if ("pqvcs-cli::cli_core_integration", "prop_git_index::index_follows_head_and_staged_work_is_rescued_shard_7") in assigned:
                 index_s7_shard = shard
             # Every shard receives tests under unpinned concurrency-aware LPT.
             self.assertGreaterEqual(len(assigned), 2, f"shard {shard} should receive tests: {assigned}")
@@ -824,9 +819,9 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
         }
         payload = {
             "rust-suites": {
-                "pqvcs-cli::cli_git_integration": {
+                "pqvcs-cli::cli_core_integration": {
                     "package-name": "pqvcs-cli",
-                    "binary-id": "pqvcs-cli::cli_git_integration",
+                    "binary-id": "pqvcs-cli::cli_core_integration",
                     "status": "listed",
                     "testcases": heavy_cases,
                 }
@@ -878,17 +873,14 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
         m = {"ignored": False, "filter-match": {"status": "matches"}}
         payload = {
             "rust-suites": {
-                "pqvcs-cli::cli_prop_git_integration": {
+                "pqvcs-cli::cli_core_integration": {
                     "package-name": "pqvcs-cli",
-                    "binary-id": "pqvcs-cli::cli_prop_git_integration",
+                    "binary-id": "pqvcs-cli::cli_core_integration",
                     "status": "listed",
-                    "testcases": {f"prop_git_export::case_shard_{i}": m for i in range(24)},
-                },
-                "pqvcs-cli::cli_git_integration": {
-                    "package-name": "pqvcs-cli",
-                    "binary-id": "pqvcs-cli::cli_git_integration",
-                    "status": "listed",
-                    "testcases": {f"cli_git_import::case_{i}": m for i in range(8)},
+                    "testcases": {
+                        **{f"prop_git_export::case_shard_{i}": m for i in range(24)},
+                        **{f"cli_git_import::case_{i}": m for i in range(8)},
+                    },
                 },
             }
         }
@@ -914,8 +906,16 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertIn("est. 60s; spread est. 0s across 8 shards", proc.stdout)
             assigned = _parse_combined_default_filter((capture_dir / f"group-shard-{shard}.toml").read_text(encoding="utf-8"))
-            self.assertEqual(sum(1 for b, _ in assigned if b == "pqvcs-cli::cli_prop_git_integration"), 3, assigned)
-            self.assertEqual(sum(1 for b, _ in assigned if b == "pqvcs-cli::cli_git_integration"), 1, assigned)
+            self.assertEqual(
+                sum(1 for b, t in assigned if b == "pqvcs-cli::cli_core_integration" and t.startswith("prop_git_export::")),
+                3,
+                assigned,
+            )
+            self.assertEqual(
+                sum(1 for b, t in assigned if b == "pqvcs-cli::cli_core_integration" and t.startswith("cli_git_import::")),
+                1,
+                assigned,
+            )
         self.assertTrue(junit_out.is_file(), "expected -JunitOutput to copy junit.xml before cleanup")
         self.assertIn("nextest-run", junit_out.read_text(encoding="utf-8"))
 

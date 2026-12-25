@@ -280,15 +280,15 @@ impl<R: io::Read> io::Read for ReusableBufReader<'_, R> {
         if out.is_empty() {
             return Ok(0);
         }
-        if let Some(avail) = self.buf.get(self.pos..self.cap) {
-            if !avail.is_empty() {
-                let n = avail.len().min(out.len());
-                if let (Some(dst), Some(src)) = (out.get_mut(..n), avail.get(..n)) {
-                    dst.copy_from_slice(src);
-                }
-                self.pos = self.pos.saturating_add(n);
-                return Ok(n);
+        if let Some(avail) = self.buf.get(self.pos..self.cap)
+            && !avail.is_empty()
+        {
+            let n = avail.len().min(out.len());
+            if let (Some(dst), Some(src)) = (out.get_mut(..n), avail.get(..n)) {
+                dst.copy_from_slice(src);
             }
+            self.pos = self.pos.saturating_add(n);
+            return Ok(n);
         }
         if out.len() >= self.buf.len() {
             return match self.inner.read(out) {
@@ -389,7 +389,7 @@ pub(super) fn finalize_state_delta(
         .as_slice()
         .iter()
         .zip(visited_records.iter())
-        .filter(|(_, &visited)| !visited)
+        .filter(|&(_, &visited)| !visited)
         .map(|((path, _), _)| path.clone())
         .collect();
     let records_changed = !upserts.is_empty() || !deletes.is_empty();
@@ -432,7 +432,7 @@ pub fn snapshot(
 ) -> Result<Option<ObjectId>, CliError> {
     let report = snapshot_with(repo, idx, signer, &[])?;
     for w in &report.warnings {
-        pqvcs_cli_core::stderr::write_line(&format!("ord: warning: {w}"));
+        pqvcs_cli_core::helpers::write_warning(&w.to_string());
     }
     Ok(report.op)
 }

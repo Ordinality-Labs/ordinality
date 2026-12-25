@@ -1,4 +1,4 @@
-//! Consolidated public-API unit tests for `pqvcs-server-identity`.
+//! Consolidated unit tests for `pqvcs-server-identity`.
 
 mod action_v2;
 mod agentrun;
@@ -6,6 +6,7 @@ mod agentrun_boundary;
 mod approval_basis;
 mod approval_v2;
 mod authority_event;
+mod certificate_lifecycle;
 mod checkpoint_v2;
 mod delegation_revocation;
 mod delegation_v2;
@@ -13,7 +14,9 @@ mod e5_attachment;
 mod encoding;
 mod endorsement;
 mod epoch_zero_policy;
+mod hard_authorization;
 mod http_request;
+mod identity_replay;
 mod identity_v2;
 mod lineage_stop;
 mod logkeycert_v2;
@@ -21,6 +24,7 @@ mod metadata_admission;
 mod recovery_authorization;
 mod recovery_claim;
 mod repo_binding;
+mod root_activation_replay;
 mod root_transition;
 mod rootdigest_v2;
 mod run_delegation_guard;

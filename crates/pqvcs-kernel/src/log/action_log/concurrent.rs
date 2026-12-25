@@ -126,14 +126,19 @@ pub struct ConcurrentActionLog<S: LogStorage> {
     pub(super) is_identity: bool,
     pub(super) profile: Profile,
     pub(super) alg: HashAlgorithm,
-    pub(super) max_batch_size: usize,
-    pub(super) state: RwLock<LogState>,
-    pub(super) storage: Mutex<S>,
-    pub(super) clock: Mutex<Box<dyn Clock>>,
+    #[doc(hidden)]
+    pub max_batch_size: usize,
+    #[doc(hidden)]
+    pub state: RwLock<LogState>,
+    #[doc(hidden)]
+    pub storage: Mutex<S>,
+    #[doc(hidden)]
+    pub clock: Mutex<Box<dyn Clock>>,
     pub(super) delegation_cache: RwLock<DelegationCache>,
     pub(super) delegation_loads: Mutex<DelegationLoadMap>,
     pub(super) identity_signers: RwLock<IdentitySignerMap>,
-    pub(super) queue: Mutex<QueueState>,
+    #[doc(hidden)]
+    pub queue: Mutex<QueueState>,
 }
 
 impl<S: LogStorage> fmt::Debug for ConcurrentActionLog<S> {
@@ -279,7 +284,8 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         self.queue.lock().map_err(|_| lock_poisoned())
     }
 
-    pub(super) fn read_state(&self) -> Result<RwLockReadGuard<'_, LogState>, KernelError> {
+    #[doc(hidden)]
+    pub fn read_state(&self) -> Result<RwLockReadGuard<'_, LogState>, KernelError> {
         self.state.read().map_err(|_| lock_poisoned())
     }
 
@@ -307,7 +313,8 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         Ok(next)
     }
 
-    pub(super) fn read_delegation_cache(
+    #[doc(hidden)]
+    pub fn read_delegation_cache(
         &self,
     ) -> Result<RwLockReadGuard<'_, DelegationCache>, KernelError> {
         self.delegation_cache.read().map_err(|_| lock_poisoned())
@@ -319,7 +326,8 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         self.delegation_cache.write().map_err(|_| lock_poisoned())
     }
 
-    pub(super) fn read_identity_signers(
+    #[doc(hidden)]
+    pub fn read_identity_signers(
         &self,
     ) -> Result<RwLockReadGuard<'_, IdentitySignerMap>, KernelError> {
         self.identity_signers.read().map_err(|_| lock_poisoned())
@@ -337,7 +345,8 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         self.delegation_loads.lock().map_err(|_| lock_poisoned())
     }
 
-    pub(super) fn with_exclusive_log<R>(
+    #[doc(hidden)]
+    pub fn with_exclusive_log<R>(
         &self,
         f: impl FnOnce() -> Result<R, KernelError>,
     ) -> Result<R, KernelError> {
@@ -666,11 +675,11 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             };
 
             let server_time = self.clock_now()?;
-            if let Some((ref action, ref del)) = item.delegated_action {
-                if let Err(err) = delegation_covers(del.record(), action, server_time) {
-                    outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(err.into())));
-                    continue;
-                }
+            if let Some((ref action, ref del)) = item.delegated_action
+                && let Err(err) = delegation_covers(del.record(), action, server_time)
+            {
+                outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(err.into())));
+                continue;
             }
 
             let (envelope, envelope_bytes) = if let Some(entry) = item.identity_entry {

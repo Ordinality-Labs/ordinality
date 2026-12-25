@@ -44,7 +44,8 @@ pub const ACTION_READ_STATUS: u64 = 4;
 fn malformed(field: &'static str) -> TransportError {
     TransportError::MalformedFrame(field)
 }
-fn rejected(code: &'static str) -> TransportError {
+#[doc(hidden)]
+pub fn rejected(code: &'static str) -> TransportError {
     TransportError::Rejected(code.to_owned())
 }
 fn pb(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), TransportError> {
@@ -274,20 +275,26 @@ pub fn encode_u64_field(out: &mut Vec<u8>, value: u64) {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct AuditHead {
-    head: [u8; 48],
-    count: u64,
-    last_time: u64,
+#[doc(hidden)]
+pub struct AuditHead {
+    #[doc(hidden)]
+    pub head: [u8; 48],
+    #[doc(hidden)]
+    pub count: u64,
+    #[doc(hidden)]
+    pub last_time: u64,
 }
 impl AuditHead {
-    fn encode(self) -> Vec<u8> {
+    #[doc(hidden)]
+    pub fn encode(self) -> Vec<u8> {
         let mut out = Vec::from(AUDIT_HEAD_TAG);
         let _ = put_b(&mut out, &self.head);
         put_u64(&mut out, self.count);
         put_u64(&mut out, self.last_time);
         out
     }
-    fn decode(bytes: &[u8]) -> Result<Self, TransportError> {
+    #[doc(hidden)]
+    pub fn decode(bytes: &[u8]) -> Result<Self, TransportError> {
         let mut reader = Reader::new(bytes);
         reader
             .tag(AUDIT_HEAD_TAG)
@@ -321,17 +328,20 @@ impl TelemetryDaemon {
             telemetry_capacity: 16 * 1024 * 1024,
         })
     }
-    fn retry_key(identity: &str, expected_scope: &[u8; 48], request_id: &[u8]) -> [u8; 48] {
+    #[doc(hidden)]
+    pub fn retry_key(identity: &str, expected_scope: &[u8; 48], request_id: &[u8]) -> [u8; 48] {
         let mut preimage = Vec::from(RETRY_KEY_TAG);
         let _ = put_b(&mut preimage, identity.as_bytes());
         let _ = put_b(&mut preimage, expected_scope);
         let _ = put_b(&mut preimage, request_id);
         sha384(&preimage)
     }
-    fn retry_path(&self, retry_key: &[u8; 48]) -> PathBuf {
+    #[doc(hidden)]
+    pub fn retry_path(&self, retry_key: &[u8; 48]) -> PathBuf {
         self.storage_dir.join("retries").join(hex_encode(retry_key))
     }
-    fn audit_dir(&self, scope: &[u8; 48]) -> PathBuf {
+    #[doc(hidden)]
+    pub fn audit_dir(&self, scope: &[u8; 48]) -> PathBuf {
         self.storage_dir.join("audit").join(hex_encode(scope))
     }
     fn read_retry(
@@ -389,10 +399,12 @@ impl TelemetryDaemon {
         Ok(out)
     }
 
-    fn audit_head_path(&self, scope: &[u8; 48]) -> PathBuf {
+    #[doc(hidden)]
+    pub fn audit_head_path(&self, scope: &[u8; 48]) -> PathBuf {
         self.audit_dir(scope).join("head")
     }
-    fn audit_event_path(&self, scope: &[u8; 48], index: u64) -> PathBuf {
+    #[doc(hidden)]
+    pub fn audit_event_path(&self, scope: &[u8; 48], index: u64) -> PathBuf {
         self.audit_dir(scope).join(format!("{index:016x}.event"))
     }
     /// Replays every persisted `.event` file for one scope from genesis to head.
@@ -447,12 +459,11 @@ impl TelemetryDaemon {
         let Ok(action) = reader.u64() else {
             return Ok(());
         };
-        if matches!(action, ACTION_APPEND_AUDIT | ACTION_CHECKPOINT_AUDIT) {
-            if let Ok(scope) = reader.k() {
-                if scope != *expected_scope {
-                    return Err(TransportError::ScopeDenied);
-                }
-            }
+        if matches!(action, ACTION_APPEND_AUDIT | ACTION_CHECKPOINT_AUDIT)
+            && let Ok(scope) = reader.k()
+            && scope != *expected_scope
+        {
+            return Err(TransportError::ScopeDenied);
         }
         Ok(())
     }
@@ -578,7 +589,8 @@ impl TelemetryDaemon {
         Ok(out)
     }
 
-    fn dispatch(
+    #[doc(hidden)]
+    pub fn dispatch(
         &self,
         payload: &[u8],
         expected_scope: &[u8; 48],
@@ -599,7 +611,8 @@ impl TelemetryDaemon {
         Ok(result)
     }
 
-    fn handle_request(
+    #[doc(hidden)]
+    pub fn handle_request(
         &self,
         identity: &str,
         request: &HostedRequest,
@@ -651,6 +664,3 @@ impl ServiceHandler for TelemetryService {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

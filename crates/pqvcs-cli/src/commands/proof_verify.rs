@@ -7,18 +7,17 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire_proofs::change_proof::{
-    evaluate_at_with_objects_and_witness, missing_dependencies, sha384, IncompleteProof,
+    evaluate_verified_with_objects, missing_dependencies, sha384, IncompleteProof,
     MissingDependency, PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode,
-    PCC_MAX_BYTES, W_PATHS,
+    PCC_MAX_BYTES, W_PATHS, W_PRESENT,
 };
 use pqvcs_wire_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, OfflineBundleError, SliceBundleBytes,
 };
-use pqvcs_wire_proofs::protected_proof::{
-    AwsLcWitnessVerifiers, WitnessTrustAnchors, MAX_TRUST_ANCHORS_BYTES,
-};
+use pqvcs_wire_proofs::protected_proof::{WitnessTrustAnchors, MAX_TRUST_ANCHORS_BYTES};
 
 use super::proof_output;
+use super::proof_trust;
 use super::proof_verify_decode::{detect_proof_version, map_bundle_decode_error};
 use super::RunContext;
 use crate::error::CliError;
@@ -29,9 +28,12 @@ use crate::repo::Config;
 pub struct ProofVerifyArgs {
     /// Canonical `.ocp` proof bundle.
     pub path: PathBuf,
-    /// Optional read-only repository path.
+    /// Optional read-only repository path whose `.ord/signers` directory supplies trust anchors.
     #[arg(long = "repo")]
     pub repo: Option<PathBuf>,
+    /// Explicit trusted signer public key file or directory (such as `.ord/signers`); repeatable.
+    #[arg(long = "trust-anchors", value_name = "PATH")]
+    pub trust_anchors: Vec<PathBuf>,
     /// Explicit read-only content-addressed object root.
     #[arg(long = "object-root", value_name = "PATH")]
     pub object_roots: Vec<PathBuf>,
@@ -41,9 +43,6 @@ pub struct ProofVerifyArgs {
     /// Logical evaluation time for warrant predicates.
     #[arg(long)]
     pub evaluation_time: Option<u64>,
-    /// Emit the stable JSON result projection (`pqvcs/proof-verify-result/v1`).
-    #[arg(long)]
-    pub json: bool,
 }
 
 const MAX_OBJECT_ROOT_FILE_BYTES: u64 = 256 << 20;
@@ -421,22 +420,22 @@ fn resolve_objects_from_roots_with_budget(
                 pending.push(child);
             } else if metadata.is_file() {
                 increment_files_seen(&mut files_seen, budget.max_files, &child)?;
-                if let Some(object_id) = candidate_object_id(&child) {
-                    if remaining.contains(&object_id) {
-                        let object_bytes = read_object_root_file(
-                            &child,
-                            budget.max_file_bytes,
-                            total_bytes,
-                            budget.max_total_bytes,
-                        )?;
-                        total_bytes = total_bytes
-                            .saturating_add(u64::try_from(object_bytes.len()).unwrap_or(u64::MAX));
-                        if sha384(&object_bytes) == object_id {
-                            objects.insert(object_id.to_vec(), object_bytes);
-                            remaining.remove(&object_id);
-                            if remaining.is_empty() {
-                                return Ok(objects);
-                            }
+                if let Some(object_id) = candidate_object_id(&child)
+                    && remaining.contains(&object_id)
+                {
+                    let object_bytes = read_object_root_file(
+                        &child,
+                        budget.max_file_bytes,
+                        total_bytes,
+                        budget.max_total_bytes,
+                    )?;
+                    total_bytes = total_bytes
+                        .saturating_add(u64::try_from(object_bytes.len()).unwrap_or(u64::MAX));
+                    if sha384(&object_bytes) == object_id {
+                        objects.insert(object_id.to_vec(), object_bytes);
+                        remaining.remove(&object_id);
+                        if remaining.is_empty() {
+                            return Ok(objects);
                         }
                     }
                 }
@@ -524,26 +523,47 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
     }
     let style = ctx.presentation().style();
     let bundle_path = ctx.resolve_external(&args.path);
-    if let Ok(metadata) = fs::metadata(&bundle_path) {
-        if metadata.is_file() && metadata.len() > PCC_MAX_BYTES as u64 {
+    let bytes = match regular_file::read_bounded(&bundle_path, PCC_MAX_BYTES as u64) {
+        Ok(BoundedFile::Bytes(bytes)) => bytes,
+        Ok(BoundedFile::NotFound) => {
+            return Err(CliError::Io {
+                path: bundle_path,
+                source: std::io::Error::from(std::io::ErrorKind::NotFound),
+            });
+        }
+        Ok(BoundedFile::NotRegular) => {
+            return Err(CliError::Io {
+                path: bundle_path,
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "proof bundle path is not a regular file",
+                ),
+            });
+        }
+        Ok(BoundedFile::TooLarge) => {
+            let actual = fs::metadata(&bundle_path)
+                .map(|metadata| metadata.len())
+                .unwrap_or((PCC_MAX_BYTES as u64).saturating_add(1));
             return Err(map_bundle_decode_error(
                 OfflineBundleError::ResourceLimit {
                     resource: "change-proof bytes",
                     limit: PCC_MAX_BYTES as u64,
-                    actual: metadata.len(),
+                    actual,
                 },
                 &[],
                 args.evaluation_time,
                 ProofVersion::V1,
-                args.json,
+                ctx.is_json(),
                 style,
             ));
         }
-    }
-    let bytes = fs::read(&bundle_path).map_err(|source| CliError::Io {
-        path: bundle_path,
-        source,
-    })?;
+        Err(source) => {
+            return Err(CliError::Io {
+                path: bundle_path,
+                source,
+            });
+        }
+    };
     let detected_version = detect_proof_version(&bytes);
     let mut source = SliceBundleBytes::new(&bytes);
     let bundle =
@@ -553,38 +573,37 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 &bytes,
                 args.evaluation_time,
                 detected_version,
-                args.json,
+                ctx.is_json(),
                 style,
             )
         })?;
     let version = bundle.envelope.version;
     let mut effective_roots = object_roots;
     if let Some(repo) = &resolved_repo {
-        if let Some(config) = read_repo_config(repo)? {
-            if let Some(bundle_repo_id) = bundle
+        if let Some(config) = read_repo_config(repo)?
+            && let Some(bundle_repo_id) = bundle
                 .envelope
                 .record(RecordKind::Repository)
                 .and_then(|record| record.bytes(2))
-            {
-                if bundle_repo_id != config.repository.as_slice() {
-                    let refusal = PccRefusal::new(
-                        RefusalCode::PccRepositoryMismatch,
-                        "repository.repositoryId",
-                    );
-                    return Err(proof_output::verify_error(
-                        proof_output::format_verify_refusal_styled(
-                            &refusal,
-                            None,
-                            None,
-                            args.evaluation_time,
-                            version,
-                            args.json,
-                            style,
-                        ),
-                        1,
-                    ));
-                }
-            }
+            && bundle_repo_id != config.repository.as_slice()
+        {
+            let refusal = PccRefusal::new(
+                RefusalCode::PccRepositoryMismatch,
+                "repository.repositoryId",
+            );
+            return Err(proof_output::verify_error(
+                proof_output::format_verify_refusal_styled(
+                    &refusal,
+                    None,
+                    None,
+                    args.evaluation_time,
+                    version,
+                    ctx.is_json(),
+                    style,
+                ),
+                1,
+                ctx.is_json(),
+            ));
         }
         let objects_dir = repo.join(".ord").join("objects");
         match fs::metadata(&objects_dir) {
@@ -626,18 +645,28 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
         }
         None => None,
     };
-    let witness_verifiers = loaded_witness_anchors
-        .as_ref()
-        .map(AwsLcWitnessVerifiers::new);
-    let witness_context = witness_verifiers
-        .as_ref()
-        .map(AwsLcWitnessVerifiers::context);
-    let mut verdict = evaluate_at_with_objects_and_witness(
-        &bytes,
-        args.evaluation_time,
-        &objects,
-        witness_context.as_ref(),
-    );
+    let mut trust_anchors =
+        proof_trust::load_verify_trust_anchors(&args.trust_anchors, resolved_repo.as_deref(), ctx)?;
+    if let Some(witness_anchors) = loaded_witness_anchors {
+        trust_anchors = trust_anchors.with_witness_anchors(witness_anchors);
+    }
+    let warrant_present = bundle
+        .envelope
+        .record(RecordKind::Warrant)
+        .and_then(|record| record.bool(W_PRESENT))
+        .unwrap_or(false);
+    let evaluation_time = args.evaluation_time.unwrap_or(0);
+    let mut verdict =
+        evaluate_verified_with_objects(&bytes, evaluation_time, &objects, &trust_anchors);
+    if matches!(verdict, ProofVerdict::Accepted(_))
+        && warrant_present
+        && args.evaluation_time.is_none()
+    {
+        verdict = ProofVerdict::Refused(PccRefusal::new(
+            RefusalCode::AcwNotYetValid,
+            "warrant.notBefore",
+        ));
+    }
     if matches!(verdict, ProofVerdict::Accepted(_))
         && (resolved_repo.is_some() || !effective_roots.is_empty())
     {
@@ -664,10 +693,10 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 witness_quorum,
                 args.evaluation_time,
                 version,
-                args.json,
+                ctx.is_json(),
                 style,
             );
-            if args.json {
+            if ctx.is_json() {
                 ctx.print_stdout(&output)?;
             } else {
                 ctx.print_human(&output)?;
@@ -690,10 +719,11 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                     None,
                     args.evaluation_time,
                     version,
-                    args.json,
+                    ctx.is_json(),
                     style,
                 ),
                 1,
+                ctx.is_json(),
             ))
         }
         ProofVerdict::Incomplete(incomplete) => Err(proof_output::verify_error(
@@ -701,10 +731,11 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 &incomplete,
                 args.evaluation_time,
                 version,
-                args.json,
+                ctx.is_json(),
                 style,
             ),
-            2,
+            3,
+            ctx.is_json(),
         )),
     }
 }
@@ -742,7 +773,9 @@ mod tests {
         let refusal = PccRefusal::new(RefusalCode::PccSchemaUnsupported, "header.schema");
         let output =
             proof_output::format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, true);
-        assert!(output.contains("pqvcs/proof-refusal/v1"));
+        assert!(output.contains("\"schema\":\"ordinality.cli.v1\""));
+        assert!(output.contains("\"ok\":false"));
+        assert!(output.contains("\"kind\":\"proof_refused\""));
         assert!(output.contains("ERR_PCC_SCHEMA_UNSUPPORTED"));
         assert!(output.contains("\"cause\":null"));
         assert!(output.ends_with('\n'));

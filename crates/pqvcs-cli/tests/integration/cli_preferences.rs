@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::common::{stderr, stdout, OrdHarness, TestDir};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
 
 fn run_ok(ord: &OrdHarness, args: &[&str]) {
     let out = ord.run_in_process(args);
@@ -750,7 +750,7 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
         Some(0)
     );
 
-    let bin = crate::common::binary();
+    let bin = pqvcs_cli_test_support::binary();
     let bin_str = bin.to_string_lossy().into_owned();
 
     // Configure global baseline + local baseline + named profile.
@@ -1091,7 +1091,7 @@ fn core_editor_config_round_trips_global_and_local_without_mutating_storage_conf
 fn agent_scope_violation_deduplicates_child_report_and_keeps_unrelated_exit_report() {
     let ord = OrdHarness::new("prefs-agent-dedup-scope");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
-    let bin = crate::common::binary();
+    let bin = pqvcs_cli_test_support::binary();
     let script = format!(
         "printf 'secret' > secret.txt && '{}' save -m oops",
         bin.display()
@@ -1140,7 +1140,7 @@ fn subcommand_help_groups_global_flags_under_global_options_heading() {
     let before = &help[..heading_pos];
     let after = &help[heading_pos..];
     assert!(
-        before.contains("--json"),
+        before.contains("--no-snapshot"),
         "subcommand option missing before heading:\n{help}"
     );
     for flag in [
@@ -1149,6 +1149,8 @@ fn subcommand_help_groups_global_flags_under_global_options_heading() {
         "--color",
         "--no-pager",
         "--time",
+        "--json",
+        "--quiet",
     ] {
         assert!(
             after.contains(flag),

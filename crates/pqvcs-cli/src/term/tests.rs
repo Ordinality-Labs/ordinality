@@ -122,7 +122,7 @@ fn color_precedence_respects_json_flags_and_env() {
         Verbosity::Normal,
         true,
     );
-    assert_eq!(json_pres, Presentation::plain());
+    assert_eq!(json_pres, Presentation::json());
 
     let json_verbose = Presentation::resolve_with_tty(
         ColorChoice::Always,
@@ -135,6 +135,7 @@ fn color_precedence_respects_json_flags_and_env() {
     assert!(!json_verbose.color);
     assert!(!json_verbose.pager);
     assert_eq!(json_verbose.time, TimeFormat::Utc);
+    assert!(json_verbose.json);
     assert_eq!(json_verbose.verbosity, Verbosity::Verbose);
 }
 
@@ -421,7 +422,7 @@ fn vt_enablement_fallback_disables_auto_color_on_failed_console_only() {
             VtEnableResult::Failed
         },
     );
-    assert_eq!(json_mode, Presentation::plain());
+    assert_eq!(json_mode, Presentation::json());
     assert_eq!(calls.get(), 0);
 
     env.set("NO_COLOR", "1");
@@ -646,7 +647,7 @@ fn resolve_skips_tty_probe_when_json_or_settings_are_fixed() {
 
     // JSON mode never probes TTY, even when flags would otherwise ask for it.
     let (pres, calls) = probe(ColorChoice::Auto, false, None, true, true);
-    assert_eq!(pres, Presentation::plain());
+    assert_eq!(pres, Presentation::json());
     assert_eq!(calls, 0);
 
     // Explicit flags disabling color, pager, and fixing time never probe TTY.
@@ -688,4 +689,141 @@ fn resolve_skips_tty_probe_when_json_or_settings_are_fixed() {
     assert!(pres.pager);
     assert_eq!(pres.time, TimeFormat::Relative);
     assert_eq!(calls, 1);
+}
+
+#[test]
+fn stderr_color_resolves_independently_from_stdout_tty() {
+    let mut env = EnvGuard::new();
+    env.remove("NO_COLOR");
+    env.remove("TERM");
+    env.remove("CLICOLOR_FORCE");
+
+    // Redirecting stdout does not disable interactive stderr color.
+    let stdout_piped = Presentation::resolve_with_ttys(
+        ColorChoice::Auto,
+        false,
+        None,
+        false,
+        Verbosity::Normal,
+        false,
+        true,
+    );
+    assert!(!stdout_piped.color);
+    assert!(stdout_piped.stderr_color);
+    assert!(!stdout_piped.style().is_enabled());
+    assert!(stdout_piped.stderr_style().is_enabled());
+
+    // Redirecting stderr disables stderr color even when stdout is a TTY.
+    let stderr_piped = Presentation::resolve_with_ttys(
+        ColorChoice::Auto,
+        false,
+        None,
+        false,
+        Verbosity::Normal,
+        true,
+        false,
+    );
+    assert!(stderr_piped.color);
+    assert!(!stderr_piped.stderr_color);
+    assert!(stderr_piped.style().is_enabled());
+    assert!(!stderr_piped.stderr_style().is_enabled());
+
+    // NO_COLOR, TERM=dumb, --color=never, and --json all disable stderr color.
+    env.set("NO_COLOR", "1");
+    assert!(
+        !Presentation::resolve_with_ttys(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            Verbosity::Normal,
+            true,
+            true
+        )
+        .stderr_color
+    );
+    env.remove("NO_COLOR");
+    env.set("TERM", "dumb");
+    assert!(
+        !Presentation::resolve_with_ttys(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            Verbosity::Normal,
+            true,
+            true
+        )
+        .stderr_color
+    );
+    env.remove("TERM");
+    assert!(
+        !Presentation::resolve_with_ttys(
+            ColorChoice::Never,
+            false,
+            None,
+            false,
+            Verbosity::Normal,
+            true,
+            true
+        )
+        .stderr_color
+    );
+    assert!(
+        !Presentation::resolve_with_ttys(
+            ColorChoice::Always,
+            false,
+            None,
+            true,
+            Verbosity::Normal,
+            true,
+            true
+        )
+        .stderr_color
+    );
+
+    // CLICOLOR_FORCE and --color=always enable stderr color on non-TTY stderr.
+    env.set("CLICOLOR_FORCE", "1");
+    assert!(
+        Presentation::resolve_with_ttys(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            Verbosity::Normal,
+            false,
+            false
+        )
+        .stderr_color
+    );
+    env.remove("CLICOLOR_FORCE");
+    assert!(
+        Presentation::resolve_with_ttys(
+            ColorChoice::Always,
+            false,
+            None,
+            false,
+            Verbosity::Normal,
+            false,
+            false
+        )
+        .stderr_color
+    );
+}
+
+#[test]
+fn style_format_error_and_warning_emit_ansi_when_colored_and_zero_escapes_when_plain() {
+    let colored_err = Style::colored().format_error("boom");
+    assert_eq!(colored_err, "\x1b[1;31mord:\x1b[0m boom");
+
+    let colored_warn = Style::colored().format_warning("careful");
+    assert_eq!(colored_warn, "\x1b[1;33mord: warning:\x1b[0m careful");
+
+    let plain_err = Style::plain().format_error("boom");
+    assert_eq!(plain_err, "ord: boom");
+    assert!(!plain_err.as_bytes().contains(&0x1b));
+
+    let plain_warn = Style::plain().format_warning("careful");
+    assert_eq!(plain_warn, "ord: warning: careful");
+    assert!(!plain_warn.as_bytes().contains(&0x1b));
 }

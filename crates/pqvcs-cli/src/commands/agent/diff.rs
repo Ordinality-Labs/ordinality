@@ -1,8 +1,8 @@
 use super::*;
 use crate::commands::diff::{collect_matching_paths, diff_path_entries, resolve_changed_filter};
 pub(super) use crate::commands::diff::{
-    diff_files_json, diff_summary_json, render_patches_styled, render_stat_entries_styled,
-    render_stat_summary_styled, FileDiff,
+    render_patches_styled, render_stat_entries_styled, render_stat_summary_styled,
+    write_diff_files, write_diff_summary, FileDiff,
 };
 use crate::commands::log;
 use crate::term::Style;
@@ -41,18 +41,14 @@ pub(super) fn agent_diff(args: &AgentDiffArgs, ctx: &RunContext) -> Result<(), C
         include_patch,
     )?;
 
-    if args.json {
-        return log::print(
-            &json::success(
-                "agent diff",
-                Json::Object(vec![
-                    ("run_id", Json::text(run_id)),
-                    ("files", diff_files_json(&diffs, include_patch)),
-                    ("summary", diff_summary_json(&diffs)),
-                ]),
-            ),
-            ctx,
-        );
+    if ctx.is_json() {
+        return json::print_success_stream(ctx, "agent diff", |w| {
+            w.object(|obj| {
+                obj.field_str("run_id", &run_id);
+                obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
+                obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
+            });
+        });
     }
 
     let out = render_agent_diff(&diffs, args.stat, ctx.presentation().style());
@@ -152,6 +148,21 @@ pub(crate) fn filter_changed_paths(
     }
 
     Ok(selected)
+}
+
+pub(super) fn is_binary_or_non_utf8(bytes: &[u8]) -> bool {
+    crate::commands::file_search::is_binary_content(bytes) || std::str::from_utf8(bytes).is_err()
+}
+
+pub(super) fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let trimmed = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    trimmed
+        .split(|&b| b == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .collect()
 }
 
 #[cfg(test)]

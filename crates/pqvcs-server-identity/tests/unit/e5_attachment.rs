@@ -1,7 +1,10 @@
 mod tests {
     use pqvcs_server_foundation::rec_codec::{HashAlg, RecordError, RecordErrorKind, TypedId};
 
-    use pqvcs_server_identity::e5_attachment::*;
+    use pqvcs_server_identity::e5_attachment::{
+        check_inputs, verify_ordered, AttachmentError, Body, E5Summary, Expect, Mismatch,
+        PresentedOp, Verified, KIND_AGENT, KIND_REDUCED,
+    };
     use pqvcs_wire_test_support::rec_codec as e;
 
     // Feature: m4-server-core, Property AT-C19: E5 ordered attachment refuses dropped tails and swaps
@@ -156,16 +159,16 @@ mod tests {
         let s = summary(RUN);
         let err = |ops: &[PresentedOp]| verify_ordered(&s, ops, &id(9), &DELEGATOR).unwrap_err();
         let tail = presented(&RUN[..4]);
-        assert_eq!(err(&tail), attachment_err(Mismatch::Count, 4));
+        assert_eq!(err(&tail), AttachmentError::new(Mismatch::Count, 4));
         let head = presented(&RUN[1..]);
-        assert_eq!(err(&head), attachment_err(Mismatch::Count, 4));
+        assert_eq!(err(&head), AttachmentError::new(Mismatch::Count, 4));
         let swapped = presented(&[10, 12, 11, 11, 13]);
-        assert_eq!(err(&swapped), attachment_err(Mismatch::Order, 1));
+        assert_eq!(err(&swapped), AttachmentError::new(Mismatch::Order, 1));
         let wrong_first = presented(&[99, 11, 12, 11, 13]);
-        assert_eq!(err(&wrong_first), attachment_err(Mismatch::First, 0));
+        assert_eq!(err(&wrong_first), AttachmentError::new(Mismatch::First, 0));
         let wrong_last = presented(&[10, 11, 12, 11, 99]);
-        assert_eq!(err(&wrong_last), attachment_err(Mismatch::Last, 4));
-        assert_eq!(err(&[]), attachment_err(Mismatch::Count, 0));
+        assert_eq!(err(&wrong_last), AttachmentError::new(Mismatch::Last, 4));
+        assert_eq!(err(&[]), AttachmentError::new(Mismatch::Count, 0));
     }
 
     #[test]
@@ -175,27 +178,27 @@ mod tests {
         ops[2].run = [4; 16];
         assert_eq!(
             verify_ordered(&s, &ops, &id(9), &DELEGATOR),
-            Err(attachment_err(Mismatch::Run, 2))
+            Err(AttachmentError::new(Mismatch::Run, 2))
         );
         let mut ops = presented(RUN);
         ops[3].grant = op(8);
         assert_eq!(
             verify_ordered(&s, &ops, &id(9), &DELEGATOR),
-            Err(attachment_err(Mismatch::Grant, 3))
+            Err(AttachmentError::new(Mismatch::Grant, 3))
         );
         let mut ops = presented(RUN);
         ops[1].delegator = [0xe; 48];
         assert_eq!(
             verify_ordered(&s, &ops, &id(9), &DELEGATOR),
-            Err(attachment_err(Mismatch::Delegator, 1))
+            Err(AttachmentError::new(Mismatch::Delegator, 1))
         );
         assert_eq!(
             verify_ordered(&s, &presented(RUN), &id(1), &DELEGATOR),
-            Err(attachment_err(Mismatch::FinalView, 0))
+            Err(AttachmentError::new(Mismatch::FinalView, 0))
         );
         assert_eq!(
             verify_ordered(&s, &presented(RUN), &id(9), &[0; 48]),
-            Err(attachment_err(Mismatch::Delegator, 0))
+            Err(AttachmentError::new(Mismatch::Delegator, 0))
         );
     }
 
@@ -226,7 +229,7 @@ mod tests {
         );
         assert_eq!(
             verify_ordered(&s, &presented(&[5, 4]), &id(9), &DELEGATOR),
-            Err(attachment_err(Mismatch::Last, 1))
+            Err(AttachmentError::new(Mismatch::Last, 1))
         );
     }
 
@@ -240,19 +243,15 @@ mod tests {
         let three = [source.clone(), blob.clone(), id(3)];
         assert_eq!(
             check_inputs(&three, &source, &blob),
-            Err(attachment_err(Mismatch::InputCount, 3))
+            Err(AttachmentError::new(Mismatch::InputCount, 3))
         );
         assert_eq!(
             check_inputs(&[blob.clone(), source.clone()], &source, &blob),
-            Err(attachment_err(Mismatch::SourceInput, 0))
+            Err(AttachmentError::new(Mismatch::SourceInput, 0))
         );
         assert_eq!(
             check_inputs(&[source.clone(), id(9)], &source, &blob),
-            Err(attachment_err(Mismatch::SummaryInput, 1))
+            Err(AttachmentError::new(Mismatch::SummaryInput, 1))
         );
-    }
-
-    fn attachment_err(mismatch: Mismatch, index: usize) -> AttachmentError {
-        AttachmentError { mismatch, index }
     }
 }

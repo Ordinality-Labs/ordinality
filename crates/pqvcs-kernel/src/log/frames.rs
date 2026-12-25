@@ -47,7 +47,8 @@ const PREFIX_LEN: u64 = 4;
 const CRC_LEN: u64 = 4;
 
 /// Bytes a frame adds to its body: the length prefix and the CRC.
-pub(crate) const FRAME_OVERHEAD: u64 = PREFIX_LEN + CRC_LEN;
+#[doc(hidden)]
+pub const FRAME_OVERHEAD: u64 = PREFIX_LEN + CRC_LEN;
 
 /// Read buffer size for sequential log scans and full-log iterations.
 pub(crate) const SCAN_READ_BUF_CAPACITY: usize = 64 * 1024;
@@ -80,14 +81,18 @@ pub struct ReadReport {
 
 /// Where one frame starts and how long its body is.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Frame {
-    pub(crate) offset: u64,
-    pub(crate) len: u32,
+#[doc(hidden)]
+pub struct Frame {
+    #[doc(hidden)]
+    pub offset: u64,
+    #[doc(hidden)]
+    pub len: u32,
 }
 
 /// How [`open`] treats the bytes after the last good frame.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum TailRule {
+#[doc(hidden)]
+pub enum TailRule {
     /// M1's rule: any unacknowledged tail goes to a sidecar.
     M1,
     /// The Operation_Log's rule: as M1's, but a tail longer than `max_tail`
@@ -102,7 +107,8 @@ pub(crate) enum TailRule {
 
 /// Whether this log object can safely accept another append.
 #[derive(Debug, Default)]
-pub(crate) struct AppendState {
+#[doc(hidden)]
+pub struct AppendState {
     rollback_uncertain: bool,
 }
 
@@ -122,29 +128,36 @@ impl AppendState {
 
 /// A file opened by [`open`].
 #[derive(Debug)]
-pub(crate) struct Opened<T> {
+#[doc(hidden)]
+pub struct Opened<T> {
     /// The file, open for reading and writing.
-    pub(crate) file: File,
+    #[doc(hidden)]
+    pub file: File,
     /// Every good frame, in order.
-    pub(crate) frames: Vec<Frame>,
+    #[doc(hidden)]
+    pub frames: Vec<Frame>,
     /// The end of the last good frame: where the next frame goes.
-    pub(crate) end: u64,
+    #[doc(hidden)]
+    pub end: u64,
     /// What the decoder returned for each good frame, in order.
-    pub(crate) bodies: Vec<T>,
+    #[doc(hidden)]
+    pub bodies: Vec<T>,
     /// What happened to the tail.
-    pub(crate) report: OpenReport,
+    #[doc(hidden)]
+    pub report: OpenReport,
 }
 
 /// A file read by [`read`].
 #[derive(Debug)]
-pub(crate) struct ReadOnly<T> {
+#[doc(hidden)]
+pub struct ReadOnly<T> {
     /// The file, open for reading only.
     pub(crate) file: File,
     /// Every good frame, in order.
     pub(crate) frames: Vec<Frame>,
     /// What the decoder returned for each good frame, in order.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) bodies: Vec<T>,
+    #[doc(hidden)]
+    pub bodies: Vec<T>,
     /// The tail left in place.
     pub(crate) report: ReadReport,
 }
@@ -161,12 +174,14 @@ pub(crate) struct ReadPrefix<T> {
 }
 
 /// The number of frames, as a frame index.
-pub(crate) fn frame_index(frames: &[Frame]) -> u64 {
+#[doc(hidden)]
+pub fn frame_index(frames: &[Frame]) -> u64 {
     u64::try_from(frames.len()).unwrap_or(u64::MAX)
 }
 
 /// The size of a whole frame whose body is `len` bytes long.
-fn frame_size(len: u32) -> u64 {
+#[doc(hidden)]
+pub fn frame_size(len: u32) -> u64 {
     PREFIX_LEN
         .saturating_add(u64::from(len))
         .saturating_add(CRC_LEN)
@@ -318,7 +333,8 @@ fn build_crc32c_zero_byte_pow2() -> [[u32; GF2_DIM]; 32] {
 /// Combines `crc1` and `crc2` across `len2` bytes (identical to
 /// `crc32c::crc32c_combine(crc1, crc2, len2)` for `len2 <= u32::MAX`) using
 /// precomputed power-of-two GF(2) byte-shift matrices.
-pub(crate) fn combine_prefix_crc(mut crc1: u32, crc2: u32, mut len2: usize) -> u32 {
+#[doc(hidden)]
+pub fn combine_prefix_crc(mut crc1: u32, crc2: u32, mut len2: usize) -> u32 {
     if len2 == 0 {
         return crc1;
     }
@@ -378,7 +394,8 @@ const fn build_crc32c_table() -> [u32; 256] {
 const CRC32C_TABLE: [u32; 256] = build_crc32c_table();
 
 /// Builds a prefix-CRC32C table where `prefix[k] == crc32c(&tail[..k])`.
-fn build_prefix_crcs(tail: &[u8]) -> Vec<u32> {
+#[doc(hidden)]
+pub fn build_prefix_crcs(tail: &[u8]) -> Vec<u32> {
     let mut prefix = Vec::with_capacity(tail.len().saturating_add(1));
     let mut crc = !0u32;
     prefix.push(!crc);
@@ -398,7 +415,8 @@ fn build_prefix_crcs(tail: &[u8]) -> Vec<u32> {
 /// hashing. If cumulative hashed bytes would exceed `tail.len()`, a prefix-CRC
 /// table is built once and remaining candidates are checked in O(log len) via
 /// `combine_prefix_crc`.
-fn hides_a_frame(tail: &[u8], body_prefix: &[u8]) -> bool {
+#[doc(hidden)]
+pub fn hides_a_frame(tail: &[u8], body_prefix: &[u8]) -> bool {
     let mut hashed_bytes: usize = 0;
     let mut prefix_crcs: Option<Vec<u32>> = None;
 
@@ -478,18 +496,15 @@ fn scan_checked<T>(
 ) -> Result<(Scan<T>, u64), KernelError> {
     let file_len = file.metadata()?.len();
     let mut scanned = scan(file, file_len, decode)?;
-    if scanned.corruption.is_none() {
-        if let TailRule::Strict {
+    if scanned.corruption.is_none()
+        && let TailRule::Strict {
             max_tail,
             body_prefix,
         } = rule
-        {
-            if file_len > scanned.end
-                && !strict_tail_ok(file, scanned.end, file_len, max_tail, body_prefix)?
-            {
-                scanned.corruption = Some(frame_index(&scanned.frames));
-            }
-        }
+        && file_len > scanned.end
+        && !strict_tail_ok(file, scanned.end, file_len, max_tail, body_prefix)?
+    {
+        scanned.corruption = Some(frame_index(&scanned.frames));
     }
     Ok((scanned, file_len))
 }
@@ -597,7 +612,8 @@ fn save_tail(file: &File, log_path: &Path, offset: u64, len: u64) -> Result<Path
 /// - [`KernelError::Io`] if the file can't be opened, read or truncated, or
 ///   the sidecar can't be written. If the sidecar can't be written the file
 ///   is left as it was.
-pub(crate) fn open<T>(
+#[doc(hidden)]
+pub fn open<T>(
     path: &Path,
     rule: TailRule,
     mut decode: impl FnMut(&[u8]) -> Option<T>,
@@ -645,7 +661,8 @@ pub(crate) fn open<T>(
 /// returned are the ones [`open`] would keep. A tail or frame the `rule`
 /// refuses is [`KernelError::Corrupt`], as for [`open`]. [`KernelError::Io`]
 /// if the file is missing or can't be read.
-pub(crate) fn read<T>(
+#[doc(hidden)]
+pub fn read<T>(
     path: &Path,
     rule: TailRule,
     decode: impl FnMut(&[u8]) -> Option<T>,
@@ -719,7 +736,8 @@ fn validate_frame_bytes(frame: &[u8], index: u64, len: u32) -> Result<&[u8], Ker
 /// into `buf` and returns the validated body slice without compacting `buf`.
 /// A different length prefix, a short read, a length overflow, or a bad CRC
 /// is [`KernelError::Corrupt`] for `index`.
-pub(crate) fn read_frame_into<'a, R: Read>(
+#[doc(hidden)]
+pub fn read_frame_into<'a, R: Read>(
     reader: &mut R,
     buf: &'a mut Vec<u8>,
     index: u64,
@@ -731,12 +749,27 @@ pub(crate) fn read_frame_into<'a, R: Read>(
     validate_frame_bytes(buf, index, len)
 }
 
+/// Reads the frame whose body is `len` bytes long from the reader's position
+/// and returns the body. A different length prefix, a short read or a bad
+/// CRC is [`KernelError::Corrupt`] for `index`.
+#[cfg(any(not(unix), debug_assertions))]
+#[doc(hidden)]
+pub fn read_frame<R: Read>(reader: &mut R, index: u64, len: u32) -> Result<Vec<u8>, KernelError> {
+    let total_len = frame_buffer_len(index, len)?;
+    let mut buf = vec![0u8; total_len];
+    reader
+        .read_exact(&mut buf)
+        .map_err(|e| read_error(index, e))?;
+    validate_frame_bytes(&buf, index, len).map(|body| body.to_vec())
+}
+
 /// Reads the frame whose body is `len` bytes long from `file` at `offset` into
 /// `buf` without moving the file's seek cursor, and returns the validated body
 /// slice without compacting `buf`. A different length prefix, a short read, a
 /// length overflow, or a bad CRC is [`KernelError::Corrupt`] for `index`.
 #[cfg(unix)]
-pub(crate) fn read_frame_at_into<'a>(
+#[doc(hidden)]
+pub fn read_frame_at_into<'a>(
     file: &File,
     buf: &'a mut Vec<u8>,
     offset: u64,
@@ -753,8 +786,8 @@ pub(crate) fn read_frame_at_into<'a>(
 }
 
 /// The frame for `body`, and the body's length.
-#[cfg(test)]
-fn encode_frame(body: &[u8]) -> Result<(Vec<u8>, u32), KernelError> {
+#[doc(hidden)]
+pub fn encode_frame(body: &[u8]) -> Result<(Vec<u8>, u32), KernelError> {
     let len = u32::try_from(body.len())
         .map_err(|_| KernelError::InvalidParams("frame body is longer than u32::MAX bytes"))?;
     let mut frame = Vec::with_capacity(body.len().saturating_add(8));
@@ -766,7 +799,8 @@ fn encode_frame(body: &[u8]) -> Result<(Vec<u8>, u32), KernelError> {
 
 /// The small file interface an append needs. Tests implement it with fault
 /// injection; production uses [`File`].
-pub(crate) trait AppendIo {
+#[doc(hidden)]
+pub trait AppendIo {
     fn seek_to(&mut self, offset: u64) -> io::Result<()>;
     fn write_frame(&mut self, frame: &[u8]) -> io::Result<()>;
     fn sync_data(&mut self) -> io::Result<()>;
@@ -812,8 +846,8 @@ fn rollback_append(file: &mut impl AppendIo, start: u64) -> io::Result<()> {
 /// flushed. A rollback failure poisons `state`: the in-memory prefix is still
 /// valid, but whether the failed frame is present on disk is unknown, so no
 /// later append is safe until the log is reopened and replayed.
-#[cfg(test)]
-pub(crate) fn append(
+#[doc(hidden)]
+pub fn append(
     file: &mut impl AppendIo,
     frames: &mut Vec<Frame>,
     end: &mut u64,
@@ -846,7 +880,8 @@ pub(crate) fn append(
 /// are updated only after `sync_data` succeeds. If the write or sync fails,
 /// the file is cut back to the pre-batch offset and that rollback is flushed;
 /// a rollback failure poisons `state` exactly as in [`append`].
-pub(crate) fn append_batch_with<T>(
+#[doc(hidden)]
+pub fn append_batch_with<T>(
     file: &mut impl AppendIo,
     frames: &mut Vec<Frame>,
     end: &mut u64,
@@ -910,13 +945,13 @@ pub(crate) fn append_batch_with<T>(
     *end = offset;
     Ok(())
 }
-
 /// Appends every body in `bodies` as contiguous frames starting at `end` with
 /// one `seek_to`, one `write_frame`, and one `sync_data` call. `frames` and
 /// `end` are updated only after `sync_data` succeeds. If the write or sync
 /// fails, the file is cut back to the pre-batch offset and that rollback is
 /// flushed; a rollback failure poisons `state` exactly as in [`append`].
-pub(crate) fn append_batch(
+#[doc(hidden)]
+pub fn append_batch(
     file: &mut impl AppendIo,
     frames: &mut Vec<Frame>,
     end: &mut u64,
@@ -936,6 +971,3 @@ pub(crate) fn append_batch(
         },
     )
 }
-
-#[cfg(test)]
-mod tests;

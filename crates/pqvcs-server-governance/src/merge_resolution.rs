@@ -66,7 +66,8 @@ pub const MAX_PATH_BYTES: usize = pqvcs_server_ops::path::MAX_PATH_BYTES;
 /// Largest single non-authority-event record payload in bytes (table bound W2).
 pub const MAX_RECORD_BYTES: usize = 262_144;
 
-const SH_PROFILE_CONTENT_OFFSET: usize = 30;
+#[doc(hidden)]
+pub const SH_PROFILE_CONTENT_OFFSET: usize = 30;
 const SIGNED_HEADER_POLICY: SignedHeaderPolicy = SignedHeaderPolicy {
     bounded: false,
     reject_adjacent_duplicate_key_ids: true,

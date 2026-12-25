@@ -1,12 +1,7 @@
-use pqvcs_server_ops::scan_input::*;
-
-fn to_u64(n: usize) -> u64 {
-    u64::try_from(n).unwrap()
-}
-
-fn scan_err(kind: ScanInputErrorKind, position: u64) -> ScanInputError {
-    ScanInputError { kind, position }
-}
+use pqvcs_server_ops::scan_input::{
+    covering_window, detect_coverage, logical_input, plan_windows, reconstruct, to_u64, Coverage,
+    ScanInputError, ScanInputErrorKind, Window, MAX_LOGICAL_BYTES,
+};
 
 #[test]
 fn reconstruct_joins_chunks_and_bounds_total() {
@@ -38,13 +33,13 @@ fn utf16_is_transcoded_and_malformed_utf16_is_refused() {
     let odd = [0xff, 0xfe, b'k'];
     assert_eq!(
         logical_input(&odd).unwrap_err(),
-        scan_err(ScanInputErrorKind::Utf16OddLength, 3)
+        ScanInputError::new(ScanInputErrorKind::Utf16OddLength, 3)
     );
     // Lone high surrogate after one good unit: byte offset 4.
     let lone = [0xff, 0xfe, b'k', 0, 0x3d, 0xd8];
     assert_eq!(
         logical_input(&lone).unwrap_err(),
-        scan_err(ScanInputErrorKind::Utf16Unpaired, 4)
+        ScanInputError::new(ScanInputErrorKind::Utf16Unpaired, 4)
     );
 }
 
@@ -73,11 +68,11 @@ fn plan_refuses_bad_parameters() {
     );
     assert_eq!(
         k(plan_windows(10, 8192, 4097)),
-        scan_err(ScanInputErrorKind::OverlapTooLarge, 4097)
+        ScanInputError::new(ScanInputErrorKind::OverlapTooLarge, 4097)
     );
     assert_eq!(
         k(plan_windows(10, 4, 4)),
-        scan_err(ScanInputErrorKind::OverlapNotBelowWindow, 4)
+        ScanInputError::new(ScanInputErrorKind::OverlapNotBelowWindow, 4)
     );
     assert_eq!(
         k(plan_windows(MAX_LOGICAL_BYTES, 2, 1)).kind,
@@ -117,7 +112,10 @@ fn boundary_oracle_covers_every_span_within_overlap() {
                 }
                 assert_eq!(
                     covering_window(&plan, overlap, 0, max + 1),
-                    Err(scan_err(ScanInputErrorKind::SpanExceedsOverlap, overlap))
+                    Err(ScanInputError::new(
+                        ScanInputErrorKind::SpanExceedsOverlap,
+                        overlap
+                    ))
                 );
             }
         }
@@ -129,6 +127,6 @@ fn oracle_reports_out_of_range_span_position() {
     let plan = plan_windows(10, 4, 1).unwrap();
     assert_eq!(
         covering_window(&plan, 1, 10, 1),
-        Err(scan_err(ScanInputErrorKind::SpanOutOfRange, 10))
+        Err(ScanInputError::new(ScanInputErrorKind::SpanOutOfRange, 10))
     );
 }

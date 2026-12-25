@@ -33,9 +33,6 @@ pub(crate) struct BugreportArgs {
     /// Write the diagnostic bundle to `<PATH>` instead of standard output.
     #[arg(short = 'o', long, value_name = "PATH")]
     pub output: Option<PathBuf>,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of Markdown.
-    #[arg(long)]
-    pub json: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -129,7 +126,7 @@ pub(crate) fn bugreport(args: &BugreportArgs, ctx: &RunContext) -> Result<(), Cl
     };
 
     let key_dir_env_set = std::env::var_os("PQVCS_KEY_DIR").is_some();
-    let output_text = if args.json {
+    let output_text = if ctx.is_json() {
         render_json(repo_diag.as_ref(), key_dir_env_set)
     } else {
         render_markdown(repo_diag.as_ref(), key_dir_env_set)
@@ -144,7 +141,7 @@ fn emit_open_error_report(
     error_reason: &str,
 ) -> Result<(), CliError> {
     let key_dir_env_set = std::env::var_os("PQVCS_KEY_DIR").is_some();
-    let text = if args.json {
+    let text = if ctx.is_json() {
         json::success(
             "bugreport",
             Json::Object(vec![
@@ -219,17 +216,17 @@ fn collect_recent_ops(repo: &Repo) -> (Vec<RecentOpSummary>, Option<u64>) {
     let mut recent = Vec::new();
     for (offset, stored) in scan.records().iter().skip(start).enumerate() {
         let position = u64::try_from(start.saturating_add(offset)).unwrap_or(u64::MAX);
-        if let Ok(signed) = stored.to_signed::<LocalOperationRecord>() {
-            if let Ok(rec) = signed.decode_record() {
-                let id = op_id(&signed, alg);
-                recent.push(RecentOpSummary {
-                    position,
-                    op_id: id_prefix(&id),
-                    op_type: type_name(rec.operation_type),
-                    time_ms: rec.client_time,
-                    is_agent: rec.delegation.is_some() || rec.agent_run.is_some(),
-                });
-            }
+        if let Ok(signed) = stored.to_signed::<LocalOperationRecord>()
+            && let Ok(rec) = signed.decode_record()
+        {
+            let id = op_id(&signed, alg);
+            recent.push(RecentOpSummary {
+                position,
+                op_id: id_prefix(&id),
+                op_type: type_name(rec.operation_type),
+                time_ms: rec.client_time,
+                is_agent: rec.delegation.is_some() || rec.agent_run.is_some(),
+            });
         }
     }
     recent.reverse();
@@ -502,15 +499,16 @@ pub(crate) fn redact_text(input: &str, extra_paths: &[PathBuf]) -> String {
 
     // 2. Redact current environment home directories.
     for var in ["HOME", "USERPROFILE"] {
-        if let Ok(home) = std::env::var(var) {
-            if !home.is_empty() && home != "/" {
-                let trimmed = home.trim_end_matches(['/', '\\']);
-                if !trimmed.is_empty() {
-                    out = out.replace(trimmed, "<HOME>");
-                    let forward = trimmed.replace('\\', "/");
-                    if forward != trimmed {
-                        out = out.replace(&forward, "<HOME>");
-                    }
+        if let Ok(home) = std::env::var(var)
+            && !home.is_empty()
+            && home != "/"
+        {
+            let trimmed = home.trim_end_matches(['/', '\\']);
+            if !trimmed.is_empty() {
+                out = out.replace(trimmed, "<HOME>");
+                let forward = trimmed.replace('\\', "/");
+                if forward != trimmed {
+                    out = out.replace(&forward, "<HOME>");
                 }
             }
         }

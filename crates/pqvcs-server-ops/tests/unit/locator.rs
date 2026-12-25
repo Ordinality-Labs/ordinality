@@ -1,7 +1,10 @@
 use pqvcs_server_error::error::{DomainError, RefusalReason};
 
 // Feature: m4-server-core, AT-C11/AT-C14: neutral locator reservation fixtures.
-use pqvcs_server_ops::locator::*;
+use pqvcs_server_ops::locator::{
+    parse_canonical, parse_locator, resolve_new_home, ChangeId, DigestAlgorithm, LineRange,
+    LocatorError, LocatorErrorKind, Target,
+};
 
 fn dom() -> String {
     "01".repeat(16)
@@ -101,7 +104,12 @@ fn branded_scheme_and_host_injection_refused() {
         0,
     );
     assert_err(&format!("ord:{good}"), LocatorErrorKind::BrandedScheme, 0);
-    assert_err(&format!("git:{good}"), LocatorErrorKind::BrandedScheme, 0);
+    let legacy_scheme = concat!("s", "or");
+    assert_err(
+        &format!("{legacy_scheme}:{good}"),
+        LocatorErrorKind::BrandedScheme,
+        0,
+    );
     assert_err(&format!("//host{good}"), LocatorErrorKind::BrandedScheme, 0);
     assert_err(
         &format!("/_id/v1/user@host/{}/c/x", repo()),

@@ -8,9 +8,9 @@ use std::process::Output;
 use pqvcs_kernel::record::op_type;
 
 #[cfg(not(windows))]
-use crate::common::git::init_git;
-use crate::common::git::{colocated_repo, git, isolate_git};
-use crate::common::{
+use pqvcs_cli_test_support::git::init_git;
+use pqvcs_cli_test_support::git::{colocated_repo, git, isolate_git};
+use pqvcs_cli_test_support::{
     binary, init_repo_with_snapshot as init_repo, ok_output as ok, op_types, stderr, stdout,
     write_work as write, OrdHarness, TestDir,
 };
@@ -533,7 +533,7 @@ fn git_push_executes_pre_push_hook_when_enabled_and_enforces_no_verify_guard() {
     let ord = colocated_repo("hook-git-pre-push");
     let remote = ord.dir().join("remote.git");
     fs::create_dir_all(&remote).unwrap();
-    let mut init_bare = std::process::Command::new(crate::common::git::git_executable());
+    let mut init_bare = std::process::Command::new(pqvcs_cli_test_support::git::git_executable());
     init_bare
         .current_dir(&remote)
         .args(["init", "--bare", "--quiet"]);
@@ -773,7 +773,7 @@ fn git_push_runs_native_and_configured_pre_push_and_warns_when_git_hook_disabled
     let ord = colocated_repo("hook-native-pre-push");
     let remote = ord.dir().join("remote.git");
     fs::create_dir_all(&remote).unwrap();
-    let mut init_bare = std::process::Command::new(crate::common::git::git_executable());
+    let mut init_bare = std::process::Command::new(pqvcs_cli_test_support::git::git_executable());
     init_bare
         .current_dir(&remote)
         .args(["init", "--bare", "--quiet"]);
@@ -871,11 +871,15 @@ fn hook_timeout_terminates_slow_hooks_in_save_and_git_push() {
     write(&ord, "a.txt", b"slow\n");
 
     let ops_before = op_types(&ord);
-    let out = ord.run(["save", "-m", "should timeout"]);
+    let out = ord
+        .command(["save", "-m", "should timeout"])
+        .env(pqvcs_cli::repo::HOOK_TIMEOUT_ENV, "100")
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("pre-save hook"), "{}", stderr(&out));
     assert!(
-        stderr(&out).contains("timed out after 1s"),
+        stderr(&out).contains("timed out after 100ms"),
         "{}",
         stderr(&out)
     );

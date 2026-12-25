@@ -1,6 +1,6 @@
 //! Git settings used by the bridge.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -17,9 +17,8 @@ use pqvcs_cli_core::CliError;
 
 mod cache_codec;
 
-#[cfg(test)]
-use self::cache_codec::{parse_cache, render_cache};
-use self::cache_codec::{read_cache, write_cache};
+#[doc(hidden)]
+pub use self::cache_codec::{parse_cache, read_cache, render_cache, write_cache};
 
 /// The `core.autocrlf` setting.
 #[derive(Debug, Clone, Copy)]
@@ -86,6 +85,11 @@ pub struct GitConfig {
     /// Configured `filter.<name>.clean`, `filter.<name>.smudge`, and
     /// `filter.<name>.process` commands, keyed by the exact config key.
     pub filters: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Filter driver names with `filter.<name>.required = true`.
+    pub filter_required: BTreeSet<Vec<u8>>,
+    /// Filter driver names explicitly marked non-deterministic via
+    /// `filter.<name>.deterministic = false`.
+    pub non_deterministic_filters: BTreeSet<Vec<u8>>,
     /// Configured `lfs.storage` directory, if set.
     pub lfs_storage: Option<PathBuf>,
     /// Configured `core.hooksPath` from Git config files (excluding internal
@@ -104,25 +108,27 @@ pub enum FoundGitConfig {
     Unavailable(Unavailable),
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 std::thread_local! {
     static FIND_AND_READ_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
-pub(crate) fn reset_find_and_read_count() {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn reset_find_and_read_count() {
     FIND_AND_READ_CALLS.with(|count| count.set(0));
 }
 
-#[cfg(test)]
-pub(crate) fn find_and_read_count() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn find_and_read_count() -> usize {
     FIND_AND_READ_CALLS.with(std::cell::Cell::get)
 }
 
 /// Finds a supported Git binary and reads the repository's effective Git
 /// configuration while validating `config-cache` at most once.
 pub fn find_and_read(repo: &Repo) -> Result<FoundGitConfig, CliError> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     FIND_AND_READ_CALLS.with(|count| count.set(count.get().saturating_add(1)));
     find_and_read_inner(repo, true)
 }
@@ -183,11 +189,12 @@ fn read_with_discovery(
     super::colocate::validate_git_dir(git.git_dir())?;
     let cache_path = repo.dir().join("git").join("config-cache");
     let binary = stat_key(git.exe()).map_err(|e| CliError::io(git.exe(), e))?;
-    if let Some(cache) = read_cache(&cache_path) {
-        if cache.version == git.version() && cache_key_matches(&cache, &binary) {
-            super::colocate::validate_supported_layout(&cache.config)?;
-            return Ok(cache.config);
-        }
+    if let Some(cache) = read_cache(&cache_path)
+        && cache.version == git.version()
+        && cache_key_matches(&cache, &binary)
+    {
+        super::colocate::validate_supported_layout(&cache.config)?;
+        return Ok(cache.config);
     }
     read_fresh(git, repo, &cache_path, binary, check_discovery)
 }
@@ -306,8 +313,8 @@ pub(crate) fn cached_version(root: &Path, exe: &Path) -> Option<(u32, u32, u32)>
 /// does not match; the caller can then fall back to [`find_and_read`] or
 /// [`read`]. Fails closed if `.git` is invalid or the cached configuration
 /// describes an unsupported layout.
-#[cfg(test)]
-pub(crate) fn read_cache_valid(repo: &Repo) -> Result<Option<(Git, GitConfig)>, CliError> {
+#[doc(hidden)]
+pub fn read_cache_valid(repo: &Repo) -> Result<Option<(Git, GitConfig)>, CliError> {
     super::colocate::validate_dot_git(repo.root())?;
     read_cache_valid_after_dot_git_check(repo)
 }
@@ -444,49 +451,76 @@ pub fn read_uncached(git: &Git) -> Result<GitConfig, CliError> {
 
 /// One NUL-terminated origin/key/value pair in `git config -z` output.
 #[derive(Debug)]
-struct ConfigEntry {
-    origin: Vec<u8>,
-    key: Vec<u8>,
-    value: Vec<u8>,
-    has_value: bool,
+#[doc(hidden)]
+pub struct ConfigEntry {
+    #[doc(hidden)]
+    pub origin: Vec<u8>,
+    #[doc(hidden)]
+    pub key: Vec<u8>,
+    #[doc(hidden)]
+    pub value: Vec<u8>,
+    #[doc(hidden)]
+    pub has_value: bool,
 }
 
 /// One file whose identity keys a cached Git configuration reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FileKey {
-    path: PathBuf,
-    size: u64,
-    mtime_ns: u128,
+#[doc(hidden)]
+pub struct FileKey {
+    #[doc(hidden)]
+    pub path: PathBuf,
+    #[doc(hidden)]
+    pub size: u64,
+    #[doc(hidden)]
+    pub mtime_ns: u128,
 }
 
 /// One configuration file Git would read if it existed, with its stat key
 /// when it existed at the reading and an absent marker when it did not.
 #[derive(Debug)]
-struct CandidateFile {
-    path: PathBuf,
-    key: Option<FileKey>,
+#[doc(hidden)]
+pub struct CandidateFile {
+    #[doc(hidden)]
+    pub path: PathBuf,
+    #[doc(hidden)]
+    pub key: Option<FileKey>,
 }
 
 /// The serialized configuration cache.
 #[derive(Debug)]
-struct Cache {
-    version: (u32, u32, u32),
-    binary: FileKey,
-    files: Vec<FileKey>,
-    candidates: Vec<CandidateFile>,
-    home: Option<Vec<u8>>,
-    xdg_config_home: Option<Vec<u8>>,
-    git_config_nosystem: Option<Vec<u8>>,
-    userprofile: Option<Vec<u8>>,
-    ord_git: Option<Vec<u8>>,
-    path: Option<Vec<u8>>,
-    pathext: Option<Vec<u8>>,
-    msystem: Option<Vec<u8>>,
-    config: GitConfig,
+#[doc(hidden)]
+pub struct Cache {
+    #[doc(hidden)]
+    pub version: (u32, u32, u32),
+    #[doc(hidden)]
+    pub binary: FileKey,
+    #[doc(hidden)]
+    pub files: Vec<FileKey>,
+    #[doc(hidden)]
+    pub candidates: Vec<CandidateFile>,
+    #[doc(hidden)]
+    pub home: Option<Vec<u8>>,
+    #[doc(hidden)]
+    pub xdg_config_home: Option<Vec<u8>>,
+    #[doc(hidden)]
+    pub git_config_nosystem: Option<Vec<u8>>,
+    #[doc(hidden)]
+    pub userprofile: Option<Vec<u8>>,
+    #[doc(hidden)]
+    pub ord_git: Option<Vec<u8>>,
+    #[doc(hidden)]
+    pub path: Option<Vec<u8>>,
+    #[doc(hidden)]
+    pub pathext: Option<Vec<u8>>,
+    #[doc(hidden)]
+    pub msystem: Option<Vec<u8>>,
+    #[doc(hidden)]
+    pub config: GitConfig,
 }
 
 /// Parses `git config -z --list --show-origin` output.
-fn parse_config_output(output: &[u8]) -> Result<Vec<ConfigEntry>, CliError> {
+#[doc(hidden)]
+pub fn parse_config_output(output: &[u8]) -> Result<Vec<ConfigEntry>, CliError> {
     let mut rest = output;
     let mut entries = Vec::new();
     while !rest.is_empty() {
@@ -529,7 +563,8 @@ fn nul_field(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
 
 /// Applies the keys the bridge reads, in the order Git reports them. Later
 /// entries win, matching Git's configuration precedence.
-fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
+#[doc(hidden)]
+pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
     let mut config = GitConfig {
         autocrlf: AutoCrlf::False,
         eol: Eol::Native,
@@ -546,6 +581,8 @@ fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
         worktree: None,
         bare: false,
         filters: BTreeMap::new(),
+        filter_required: BTreeSet::new(),
+        non_deterministic_filters: BTreeSet::new(),
         lfs_storage: None,
         hooks_path: None,
     };
@@ -558,6 +595,22 @@ fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
                     .insert(entry.key.clone(), entry.value.clone());
             } else {
                 config.filters.remove(&entry.key);
+            }
+            continue;
+        }
+        if let Some(driver) = filter_bool_driver(&entry.key, b".required") {
+            if parse_entry_bool(entry)? {
+                config.filter_required.insert(driver.to_vec());
+            } else {
+                config.filter_required.remove(driver);
+            }
+            continue;
+        }
+        if let Some(driver) = filter_bool_driver(&entry.key, b".deterministic") {
+            if parse_entry_bool(entry)? {
+                config.non_deterministic_filters.remove(driver);
+            } else {
+                config.non_deterministic_filters.insert(driver.to_vec());
             }
             continue;
         }
@@ -727,7 +780,8 @@ fn parse_entry_bool(entry: &ConfigEntry) -> Result<bool, CliError> {
 
 /// Parses Git's Boolean syntax: an explicitly empty value is false, words
 /// are case-insensitive, and a number is true when nonzero.
-fn parse_bool(value: &[u8]) -> Result<bool, CliError> {
+#[doc(hidden)]
+pub fn parse_bool(value: &[u8]) -> Result<bool, CliError> {
     if value.is_empty() {
         return Ok(false);
     }
@@ -744,7 +798,8 @@ fn parse_bool(value: &[u8]) -> Result<bool, CliError> {
 }
 
 /// Parses one `core.autocrlf` entry, including the no-`=` Boolean form.
-fn parse_entry_autocrlf(entry: &ConfigEntry) -> Result<AutoCrlf, CliError> {
+#[doc(hidden)]
+pub fn parse_entry_autocrlf(entry: &ConfigEntry) -> Result<AutoCrlf, CliError> {
     if entry.has_value && ascii_lower(&entry.value) == b"input" {
         return Ok(AutoCrlf::Input);
     }
@@ -803,6 +858,17 @@ fn is_filter_command_key(key: &[u8]) -> bool {
     name.is_some_and(|name| !name.is_empty())
 }
 
+/// Extracts the case-sensitive `<name>` subsection from a `filter.<name><suffix>`
+/// boolean key.
+fn filter_bool_driver<'a>(key: &'a [u8], suffix: &[u8]) -> Option<&'a [u8]> {
+    if key.contains(&b'=') {
+        return None;
+    }
+    let rest = key.strip_prefix(b"filter.")?;
+    let name = rest.strip_suffix(suffix)?;
+    (!name.is_empty()).then_some(name)
+}
+
 /// The default global config-data file named by git-config(1).
 fn default_config_file(name: &str) -> Option<PathBuf> {
     if let Some(xdg) =
@@ -825,10 +891,10 @@ fn optional_config_path(entry: &ConfigEntry) -> Result<Option<PathBuf>, CliError
 
 /// Expands a leading `~/` in a configured path and converts it to a host path.
 fn expand_tilde_path(bytes: &[u8]) -> Result<PathBuf, CliError> {
-    if bytes == b"~" {
-        if let Some(home) = home_dir() {
-            return Ok(home);
-        }
+    if bytes == b"~"
+        && let Some(home) = home_dir()
+    {
+        return Ok(home);
     }
     let rest = bytes
         .strip_prefix(b"~/")
@@ -869,10 +935,8 @@ fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
 /// Verifies that `git_dir` is a real local directory and `.git/config` is a
 /// bounded regular file (refusing missing `.git/config` when `require_exists`
 /// is true, i.e., for an already-colocated repository).
-pub(crate) fn check_repo_config_regular(
-    git_dir: &Path,
-    require_exists: bool,
-) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn check_repo_config_regular(git_dir: &Path, require_exists: bool) -> Result<(), CliError> {
     super::colocate::validate_git_dir(git_dir)?;
     let path = git_dir.join("config");
     match read_bounded(&path, MAX_GIT_CONFIG_BYTES) {
@@ -884,6 +948,3 @@ pub(crate) fn check_repo_config_regular(
         Err(source) => Err(CliError::io(path.as_path(), source)),
     }
 }
-
-#[cfg(test)]
-mod tests;

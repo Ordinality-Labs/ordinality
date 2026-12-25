@@ -21,11 +21,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
-
-from qualify_common import CodedPathError  # noqa: E402
+try:
+    from scripts.qualify_common import CodedPathError
+except ModuleNotFoundError:
+    from qualify_common import CodedPathError
 
 RESULT_SCHEMA = "pqvcs/m8-replay-result/v1"
 ERROR_SCHEMA = "pqvcs/m8-replay-error/v1"
@@ -74,6 +73,9 @@ def snapshot_tree(root: Path) -> list[tuple[str, bytes]]:
 def copy_export(source: Path, target: Path) -> None:
     target.mkdir(parents=True)
     shutil.copy2(source / "change.ocp", target / "change.ocp")
+    signers = source / "signers"
+    if signers.is_dir():
+        shutil.copytree(signers, target / "signers")
     trust_anchors = source / "trust-anchors.bin"
     if trust_anchors.is_file():
         shutil.copy2(trust_anchors, target / "trust-anchors.bin")
@@ -85,6 +87,8 @@ def copy_export(source: Path, target: Path) -> None:
 def verify(binary: Path, cwd: Path, object_root: bool, evaluation_time: int | None) -> dict[str, Any]:
     before = snapshot_tree(cwd)
     command = [str(binary), "proof", "verify", "change.ocp"]
+    if (cwd / "signers").is_dir():
+        command += ["--trust-anchors", "signers"]
     if object_root:
         command += ["--object-root", "objects"]
     if (cwd / "trust-anchors.bin").is_file():
@@ -155,8 +159,8 @@ def replay_one(binary: Path, export: dict[str, Any], work: Path) -> dict[str, An
         missing = verify(binary, missing_stage, True, export["evaluationTimeMs"])
         rows.append({"variant": "missing-dependency", "removed": victim, **missing})
         require_unchanged(missing, "$.runs.missing")
-        if missing["exitCode"] != 2:
-            fail("ERR_M8_REPLAY_RUN", "missing dependency did not exit 2", "$.runs.missing")
+        if missing["exitCode"] != 3:
+            fail("ERR_M8_REPLAY_RUN", "missing dependency did not exit 3", "$.runs.missing")
 
         altered_stage = work / (source.name + "-altered")
         copy_export(source, altered_stage)

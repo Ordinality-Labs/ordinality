@@ -5,12 +5,12 @@ fn strip_ansi(s: &str) -> String {
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
         if c == '\x1b' {
-            if let Some(next) = chars.next() {
-                if next == '[' {
-                    for seq in chars.by_ref() {
-                        if seq.is_ascii_alphabetic() {
-                            break;
-                        }
+            if let Some(next) = chars.next()
+                && next == '['
+            {
+                for seq in chars.by_ref() {
+                    if seq.is_ascii_alphabetic() {
+                        break;
                     }
                 }
             }
@@ -314,8 +314,10 @@ fn styled_preview_header_and_wizard_preserve_strip_ansi_parity() {
 
     let colored_ctx = plain_ctx.clone().with_presentation(Presentation {
         color: true,
+        stderr_color: true,
         pager: false,
         time: TimeFormat::Utc,
+        json: false,
         verbosity: crate::term::Verbosity::Normal,
     });
 

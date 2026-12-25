@@ -4,7 +4,11 @@ use pqvcs_server_foundation::id::{Digest48, LogId, RepoLogId, SignRequestId};
 
 use std::collections::VecDeque;
 
-use pqvcs_server_identity::sign::*;
+use pqvcs_server_identity::sign::{
+    CheckpointStatement, IdempotentLogSigner, IdempotentRootSigner, IdempotentSignJournal,
+    LandReceipt, LogSigner, LogSignerBackend, Remaining, RootKeyType, RootSignOperation,
+    RootSigner, RootSignerBackend, SignFailure, SignPurpose, VerifiedPackage, VerifiedPackageParts,
+};
 
 fn req(id: u8) -> SignRequestId {
     SignRequestId::from_array([id; SignRequestId::LEN])
@@ -449,4 +453,42 @@ fn retire_entry_removes_only_matching_requests_and_preserves_uncertain_operation
         ))
     );
     assert_eq!(signer.backend().dispatches, 2);
+}
+
+#[test]
+fn in_flight_conflict_precedes_bound_exceeded() {
+    let mut journal = IdempotentSignJournal::<RootSignOperation>::new(1).expect("capacity 1");
+    let mut backend = MockRootBackend::new(RootKeyType::Composite);
+    let op1 = RootSignOperation {
+        purpose: SignPurpose::LogKeyCertificate,
+        digest48: digest(0x90),
+    };
+    let op2 = RootSignOperation {
+        purpose: SignPurpose::LogKeyCertificate,
+        digest48: digest(0x91),
+    };
+
+    journal
+        .execute(
+            &mut backend,
+            req(1),
+            op1,
+            RootSignerBackend::key_type,
+            |b, id| b.dispatch_sign(id, op1.purpose, op1.digest48),
+        )
+        .expect("fills journal");
+
+    journal.in_flight = true;
+    let err = journal.execute(
+        &mut backend,
+        req(2),
+        op2,
+        RootSignerBackend::key_type,
+        |b, id| b.dispatch_sign(id, op2.purpose, op2.digest48),
+    );
+    assert_eq!(
+        err,
+        Err(SignFailure::PolicyDenied(RefusalReason::InFlightConflict))
+    );
+    assert_eq!(backend.dispatches, 1);
 }

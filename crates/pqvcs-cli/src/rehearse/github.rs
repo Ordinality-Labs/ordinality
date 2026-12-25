@@ -23,6 +23,7 @@ pub(crate) struct PullRequest {
 }
 
 /// Read-only metadata for a single GitHub pull request returned by `gh pr view`.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PullRequestView {
     /// Pull request number.
@@ -46,6 +47,7 @@ pub(crate) struct PullRequestView {
 }
 
 /// Validates that a pull request number is strictly positive.
+#[cfg(test)]
 pub(crate) fn validate_pr_number(number: u64) -> Result<(), CliError> {
     if number == 0 {
         return Err(CliError::Rehearse(
@@ -125,76 +127,7 @@ pub(crate) fn list(repo: &str, limit: usize) -> Result<Vec<PullRequest>, String>
     Ok(prs)
 }
 
-/// Fetches read-only metadata for pull request `number` in `repo` via `gh pr view`.
-pub(crate) fn view(repo: &str, number: u64) -> Result<PullRequestView, CliError> {
-    validate_repo(repo)?;
-    validate_pr_number(number)?;
-
-    let exe = crate::env::var_os(GH_ENV).unwrap_or_else(|| "gh".into());
-    let mut command = Command::new(exe);
-    command
-        .args(["pr", "view"])
-        .arg(number.to_string())
-        .args([
-            "--repo",
-            repo,
-            "--json",
-            "number,title,state,author,baseRefName,headRefName,headRefOid,url,body",
-            "--jq",
-            r#"[.number, (.title // ""), (.state // ""), (.author.login // ""), (.baseRefName // ""), (.headRefName // ""), (.headRefOid // ""), (.url // ""), (.body // "")] | @tsv"#,
-        ])
-        .env("GH_PROMPT_DISABLED", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    crate::env::apply_to_command(&mut command);
-
-    let output = command
-        .output()
-        .map_err(|error| CliError::Rehearse(format!("gh could not be started: {error}")))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let first = stderr.lines().next().unwrap_or("no message");
-        return Err(CliError::Rehearse(format!("gh failed: {}", first.trim())));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let line = stdout
-        .lines()
-        .find(|line| !line.is_empty())
-        .ok_or_else(|| CliError::Rehearse("gh returned empty output for pr view".to_owned()))?;
-    parse_pr_view_tsv(line)
-}
-
-/// Fetches the read-only unified diff for pull request `number` in `repo` via `gh pr diff`.
-pub(crate) fn diff(repo: &str, number: u64) -> Result<String, CliError> {
-    validate_repo(repo)?;
-    validate_pr_number(number)?;
-
-    let exe = crate::env::var_os(GH_ENV).unwrap_or_else(|| "gh".into());
-    let mut command = Command::new(exe);
-    command
-        .args(["pr", "diff"])
-        .arg(number.to_string())
-        .args(["--repo", repo])
-        .env("GH_PROMPT_DISABLED", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    crate::env::apply_to_command(&mut command);
-
-    let output = command
-        .output()
-        .map_err(|error| CliError::Rehearse(format!("gh could not be started: {error}")))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let first = stderr.lines().next().unwrap_or("no message");
-        return Err(CliError::Rehearse(format!("gh failed: {}", first.trim())));
-    }
-
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
+#[cfg(test)]
 fn parse_pr_view_tsv(line: &str) -> Result<PullRequestView, CliError> {
     let fields: Vec<&str> = line.split('\t').collect();
     if fields.len() < 9 {
@@ -220,6 +153,7 @@ fn parse_pr_view_tsv(line: &str) -> Result<PullRequestView, CliError> {
     })
 }
 
+#[cfg(test)]
 fn unescape_tsv_field(field: &str) -> String {
     let mut out = String::with_capacity(field.len());
     let mut chars = field.chars();

@@ -2,7 +2,10 @@ use pqvcs_server_error::error::{DomainError, RefusalReason};
 use pqvcs_server_foundation::id::{AuthorityDomainId, Digest48, LogId, RepoLogId};
 
 // Feature: m4-server-core, AT-04/AT-14: scope/endorsement codec.
-use pqvcs_server_identity::endorsement::*;
+use pqvcs_server_identity::endorsement::{
+    check_scope, decode_packages, encode_packages, AuthScope, Ctx, EndorsementError,
+    EndorsementErrorKind, EventType, KeyClass, Package, Role, AUTH_INPUT_PREFIX,
+};
 
 const TAG: &[u8] = b"policy/v2\0";
 

@@ -4,7 +4,8 @@ use super::*;
 /// from their stored `GitCommitRecord`s and Ordinality `Change`s, verifying each
 /// rebuilt tree and commit ID against the record. Returns warnings for any
 /// commit that could not be rebuilt because an external dependency is missing.
-pub(crate) fn rehydrate_commits(
+#[doc(hidden)]
+pub fn rehydrate_commits(
     repo: &Repo,
     git: &Git,
     cfg: &GitConfig,
@@ -146,11 +147,15 @@ pub(crate) fn rehydrate_commits(
             None => None,
         };
         let built = {
+            let driver_fingerprints = convert::compute_driver_fingerprints(repo.root(), cfg);
+            let current_snapshot = convert::snapshot_for_attrs(&attrs, &driver_fingerprints);
+            let filter_policy = FilterReusePolicy::new(cfg, &current_snapshot, None);
             let mut trees = TreeBuilder::new(
                 &mut objects,
                 &mut attrs_loader,
                 &attrs,
                 parent_attrs.as_deref(),
+                &filter_policy,
                 &mut scratch,
                 inherited,
             );

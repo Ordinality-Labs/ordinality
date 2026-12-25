@@ -34,11 +34,11 @@ use crate::commands::save::{
 };
 use crate::commands::undo::refuse_git_in_progress;
 use crate::commands::RunContext;
-use crate::display::escape;
+use crate::display::{escape, escape_cow};
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::json::{self, Json};
-use crate::keys::LazySigner;
+use crate::json::{self, JsonObject, JsonSink};
+use crate::keys::{ensure_key_store_outside_repo, LazySigner};
 use crate::ops::record;
 use crate::repo::LockMode;
 use crate::wc::checkout;
@@ -78,9 +78,6 @@ pub struct ApplyArgs {
     /// Allow apply during an active Git operation (overrides the Git-operation guard).
     #[arg(short = 'f', long)]
     pub force: bool,
-    /// Emit machine-readable JSON output.
-    #[arg(long)]
-    pub json: bool,
     /// Patch file(s) to apply (`-` or omitted reads standard input).
     #[arg(value_name = "PATCH")]
     pub patches: Vec<PathBuf>,
@@ -143,7 +140,8 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
     refuse_git_in_progress(&repo, args.force)?;
 
     let now = SystemClock.now();
-    let signer_preview = LazySigner::new(&repo, &key_store, now)?;
+    let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
+    let signer_preview = LazySigner::from_verified(&repo, verified_key_store.clone(), now)?;
     if signer_preview.is_agent() {
         enforce_agent_scope(&repo, signer_preview.resolve()?, &target_paths, now)?;
     }
@@ -160,7 +158,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             if signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
             }
-            ctx.write_stderr_line("ord: warning: skipping pre-save hooks (--no-verify)");
+            ctx.write_warning("skipping pre-save hooks (--no-verify)");
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
             if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
@@ -195,13 +193,14 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let mut idx = super::open_index_write(&repo)?;
-    let signer =
-        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+    let signer = LazySigner::from_verified(&repo, verified_key_store, SystemClock.now())?
+        .with_notice(ctx.stderr_writer());
     if signer.is_agent() {
         enforce_agent_scope(&repo, signer.resolve()?, &target_paths, SystemClock.now())?;
     }
 
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) =
+        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
@@ -334,19 +333,26 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
         bridge.set_wc_state(wc_state);
     }
 
-    let output = if args.json {
-        render_apply_json(
-            "apply",
-            args,
-            &plan,
-            Some(op.render()),
-            saved_change_id.as_deref(),
-        )
+    let write_res = if ctx.is_json() {
+        let op_str = op.render();
+        json::print_success_stream(ctx, "apply", |w| {
+            w.object(|obj| {
+                write_apply_json(
+                    obj,
+                    "apply",
+                    args,
+                    &plan,
+                    Some(op_str.as_str()),
+                    saved_change_id.as_deref(),
+                );
+            });
+        })
     } else {
-        render_apply_human("applied", args, &plan, saved_change_id.as_deref())
+        let output = render_apply_human("applied", args, &plan, saved_change_id.as_deref());
+        write_stdout(ctx, &output)
     };
 
-    write_stdout(ctx, &output)
+    write_res
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -363,10 +369,10 @@ fn apply_dry_run(
     run_dry_run(ctx, args.force, "ord apply", |state| {
         if let Ok(key_store) = crate::keys::device_key_store() {
             let now = SystemClock.now();
-            if let Ok(signer) = LazySigner::new(state.repo, &key_store, now) {
-                if signer.is_agent() {
-                    enforce_agent_scope(state.repo, signer.resolve()?, target_paths, now)?;
-                }
+            if let Ok(signer) = LazySigner::new(state.repo, &key_store, now)
+                && signer.is_agent()
+            {
+                enforce_agent_scope(state.repo, signer.resolve()?, target_paths, now)?;
             }
         }
         let view = state.effective_view()?;
@@ -378,7 +384,7 @@ fn apply_dry_run(
             args.three_way,
         )?;
         let mode = if args.check { "check" } else { "dry_run" };
-        let output = if args.json {
+        let output = if ctx.is_json() {
             render_apply_json(mode, args, &plan, None, None)
         } else {
             let verb = if args.check {
@@ -506,6 +512,45 @@ fn render_apply_human(
     out
 }
 
+fn write_apply_json<S: JsonSink>(
+    w: &mut JsonObject<'_, S>,
+    mode: &str,
+    args: &ApplyArgs,
+    plan: &ApplyPlan,
+    op_id: Option<&str>,
+    saved_change_id: Option<&str>,
+) {
+    w.field_str("mode", mode);
+    w.field_bool("saved", args.save && mode == "apply");
+    w.field_bool("three_way", args.three_way);
+    w.field_bool("reverse", args.reverse);
+    w.field_u64("strip", args.strip as u64);
+    w.field_opt_str("op_id", op_id);
+    w.field_opt_str("change_id", saved_change_id);
+    w.field_u64("hunks_applied", plan.hunks_applied as u64);
+    w.field_u64("hunks_conflicted", plan.hunks_conflicted as u64);
+    w.field_array("files", |arr| {
+        for file in &plan.files {
+            arr.object(|obj| {
+                obj.field_str("path", &escape_cow(&file.path));
+                obj.field_str("status", file.status.as_str());
+                obj.field_u64("hunks", file.hunks as u64);
+                if let Some(ref old_path) = file.old_path {
+                    obj.field_str("old_path", &escape_cow(old_path));
+                }
+                if file.binary {
+                    obj.field_bool("binary", true);
+                }
+            });
+        }
+    });
+    w.field_array("conflicts", |arr| {
+        for path in &plan.conflicts {
+            arr.str(&escape_cow(path));
+        }
+    });
+}
+
 fn render_apply_json(
     mode: &str,
     args: &ApplyArgs,
@@ -513,44 +558,9 @@ fn render_apply_json(
     op_id: Option<String>,
     saved_change_id: Option<&str>,
 ) -> String {
-    let files_json = plan
-        .files
-        .iter()
-        .map(|file| {
-            let mut fields = vec![
-                ("path", Json::text(escape(&file.path))),
-                ("status", Json::text(file.status.as_str())),
-                ("hunks", Json::Number(file.hunks as u64)),
-            ];
-            if let Some(ref old_path) = file.old_path {
-                fields.push(("old_path", Json::text(escape(old_path))));
-            }
-            if file.binary {
-                fields.push(("binary", Json::Bool(true)));
-            }
-            Json::Object(fields)
-        })
-        .collect();
-    let conflicts_json = plan
-        .conflicts
-        .iter()
-        .map(|path| Json::text(escape(path)))
-        .collect();
-    let data = Json::Object(vec![
-        ("mode", Json::text(mode)),
-        ("saved", Json::Bool(args.save && mode == "apply")),
-        ("three_way", Json::Bool(args.three_way)),
-        ("reverse", Json::Bool(args.reverse)),
-        ("strip", Json::Number(args.strip as u64)),
-        ("op_id", op_id.map_or(Json::Null, Json::text)),
-        ("change_id", saved_change_id.map_or(Json::Null, Json::text)),
-        ("hunks_applied", Json::Number(plan.hunks_applied as u64)),
-        (
-            "hunks_conflicted",
-            Json::Number(plan.hunks_conflicted as u64),
-        ),
-        ("files", Json::Array(files_json)),
-        ("conflicts", Json::Array(conflicts_json)),
-    ]);
-    json::success("apply", data)
+    json::success_stream("apply", 512, |w| {
+        w.object(|obj| {
+            write_apply_json(obj, mode, args, plan, op_id.as_deref(), saved_change_id);
+        });
+    })
 }

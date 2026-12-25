@@ -52,7 +52,7 @@ pub(crate) fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cli
     if args.dry_run {
         return undo_revision_dry_run(args, ctx);
     }
-    if args.json && !args.yes {
+    if ctx.is_json() && !args.yes {
         return Err(CliError::NeedsYes);
     }
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -64,7 +64,8 @@ pub(crate) fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cli
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
 
-    let (report, mut bridge) = crate::commands::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) =
+        crate::commands::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
@@ -80,7 +81,7 @@ pub(crate) fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cli
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
-        if args.json {
+        if ctx.is_json() {
             let out = render_plan_json(&PlanJson {
                 mode: "revision",
                 dry_run: false,
@@ -98,7 +99,7 @@ pub(crate) fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cli
         return write_stdout(ctx, &text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
     let style = ctx.presentation().style();
-    if !args.json {
+    if !ctx.is_json() {
         let preview = render_preview(&prepared.plans, style);
         if let Err(e) = write_stdout(ctx, &preview) {
             return Err(after_snapshot(snapshot_op.as_ref(), e));
@@ -160,7 +161,7 @@ pub(crate) fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cli
     })?;
     bridge.set_wc_state(wc_state);
 
-    if args.json {
+    if ctx.is_json() {
         let out = render_plan_json(&PlanJson {
             mode: "revision",
             dry_run: false,
@@ -219,7 +220,7 @@ fn undo_revision_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliErr
             .iter()
             .find(|plan| plan.action == Action::Refuse)
         {
-            if !args.json {
+            if !ctx.is_json() {
                 let preview = render_preview(&prepared.plans, style);
                 write_stdout(ctx, &preview)?;
             }
@@ -227,7 +228,7 @@ fn undo_revision_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliErr
                 path: escape(&plan.path),
             });
         }
-        if args.json {
+        if ctx.is_json() {
             let out = render_plan_json(&PlanJson {
                 mode: "revision",
                 dry_run: true,

@@ -18,8 +18,8 @@ use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::{Built, By};
-use crate::common::{ok_output as ok, stdout as text, OrdHarness};
+use pqvcs_cli_test_support::fixture::{Built, By};
+use pqvcs_cli_test_support::{ok_output as ok, stdout as text, OrdHarness};
 
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
 
@@ -462,7 +462,7 @@ fn readers_share_the_lock_and_a_writer_excludes_them() {
         let out = h
             .ord
             .command(args)
-            .env(LOCK_WAIT_ENV, "200")
+            .env(LOCK_WAIT_ENV, "0")
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(1), "ord {args:?}");

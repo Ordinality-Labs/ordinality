@@ -378,3 +378,108 @@ fn bench_collect_status_lfs() {
     run_bench("clean_5000_no_lfs", 5000, 0);
     run_bench("mixed_4950_src_50_lfs", 4950, 50);
 }
+
+#[test]
+fn colocated_status_reports_lfs_for_root_nested_info_and_external_with_zero_tree_decodes() {
+    let oid = |ch: char| std::iter::repeat_n(ch, 64).collect::<String>();
+    let ptr = |ch: char, size: u64| {
+        format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize {size}\n",
+            oid(ch)
+        )
+    };
+
+    let mut f = fixture();
+    let mut entries = BTreeMap::new();
+    for i in 0..25usize {
+        entries.insert(
+            format!("dir_{i:02}/plain.txt").into_bytes(),
+            file_entry(&f.repo, b"plain\n"),
+        );
+    }
+    entries.insert(
+        b".gitattributes".to_vec(),
+        file_entry(&f.repo, b"*.root_bin filter=lfs\n"),
+    );
+    entries.insert(
+        b"sub/deep/.gitattributes".to_vec(),
+        file_entry(&f.repo, b"*.nested_bin filter=lfs\n"),
+    );
+    entries.insert(
+        b"root.root_bin".to_vec(),
+        file_entry(&f.repo, ptr('1', 100).as_bytes()),
+    );
+    entries.insert(
+        b"sub/deep/child.nested_bin".to_vec(),
+        file_entry(&f.repo, ptr('2', 200).as_bytes()),
+    );
+    entries.insert(
+        b"info.info_bin".to_vec(),
+        file_entry(&f.repo, ptr('3', 300).as_bytes()),
+    );
+    entries.insert(
+        b"ext.ext_bin".to_vec(),
+        file_entry(&f.repo, ptr('4', 400).as_bytes()),
+    );
+
+    let mut bridge = setup_colocated_fixture(&mut f, &entries);
+
+    let info_attrs_path = f.repo.root().join(".git/info/attributes");
+    std::fs::create_dir_all(info_attrs_path.parent().unwrap()).unwrap();
+    std::fs::write(&info_attrs_path, b"*.info_bin filter=lfs\n").unwrap();
+
+    let ext_attrs_path = f.repo.root().join(".git/external-attributes");
+    std::fs::write(&ext_attrs_path, b"*.ext_bin filter=lfs\n").unwrap();
+    let cfg_status = std::process::Command::new("git")
+        .args([
+            "config",
+            "core.attributesFile",
+            ext_attrs_path.to_str().unwrap(),
+        ])
+        .current_dir(f.repo.root())
+        .status()
+        .unwrap();
+    assert!(cfg_status.success());
+
+    // Seed SnapshotTreeState so resolve_status_snapshot reuses flattened entries
+    // and any Tree object read would have to come from LazyStatusAttributes.
+    let view_id = f.idx.current_view().unwrap().clone();
+    let view = load_view(f.repo.store(), &view_id).unwrap();
+    let wc_change = load_change(f.repo.store(), &view.working_copy).unwrap();
+    let root_tree_id = wc_change.tree.clone();
+    let cached_trees = TreeCache::new(f.repo.store()).into_cached_trees();
+    bridge.set_snapshot_tree(crate::wc::tree::SnapshotTreeState {
+        view_id,
+        view,
+        working_copy: wc_change,
+        entries: entries.clone(),
+        cached_trees,
+    });
+
+    let report = scan::SnapshotReport::default();
+    let counting = CountingStore::new(f.repo.store());
+    let status_report =
+        collect_status_with_store(&f.repo, &counting, &f.idx, &report, &mut bridge, Vec::new())
+            .unwrap();
+
+    let mut missing_paths: Vec<&[u8]> = status_report
+        .lfs_missing
+        .iter()
+        .map(|item| item.path.as_slice())
+        .collect();
+    missing_paths.sort();
+    assert_eq!(
+        missing_paths,
+        vec![
+            &b"ext.ext_bin"[..],
+            &b"info.info_bin"[..],
+            &b"root.root_bin"[..],
+            &b"sub/deep/child.nested_bin"[..],
+        ]
+    );
+    assert_eq!(
+        counting.gets_for(&HashSet::from([root_tree_id])),
+        0,
+        "LazyStatusAttributes must perform zero Tree object reads when reusing current_entries"
+    );
+}

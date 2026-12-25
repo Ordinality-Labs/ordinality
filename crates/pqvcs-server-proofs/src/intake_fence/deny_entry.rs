@@ -47,7 +47,6 @@ impl DenyPackage {
         })
     }
 
-    #[cfg(test)]
     fn encode_into(&self, out: &mut Vec<u8>) -> Result<(), RecordError> {
         put_u64(out, self.role);
         write_k(out, &self.signer)?;
@@ -186,8 +185,8 @@ impl DenyEntry {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn build(&self) -> Result<Vec<u8>, RecordError> {
+    #[doc(hidden)]
+    pub fn build(&self) -> Result<Vec<u8>, RecordError> {
         let mut out = Vec::new();
         write_d(&mut out, &self.domain)?;
         put_u64(&mut out, self.fence);

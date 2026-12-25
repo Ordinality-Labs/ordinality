@@ -31,11 +31,7 @@ pub(crate) const DOCTOR_PAYLOAD_SCHEMA: &str = "ordinality.doctor.v1";
 
 /// Arguments of `ord doctor`.
 #[derive(Debug, Default, Args)]
-pub(crate) struct DoctorArgs {
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
-}
+pub(crate) struct DoctorArgs {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CheckStatus {
@@ -75,7 +71,7 @@ struct DoctorCheck {
 /// Runs `ord doctor` in strictly read-only, non-blocking mode, checking the
 /// local environment (device key store, preferences, Git) and, when inside an
 /// `.ord` repository, repository health and stranded local work.
-pub(crate) fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn doctor(_args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
     let presentation = ctx.presentation();
     let work_dir = ctx.repo_dir();
     presentation.verbose(&format!(
@@ -99,7 +95,7 @@ pub(crate) fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError
                         status: CheckStatus::Error,
                         message: format!("device key store path is not a directory: {dir_display}"),
                     });
-                    return emit_report(args, ctx, false, &checks, None);
+                    return emit_report(ctx, false, &checks, None);
                 }
                 Err(_) => {
                     format!("device key store path {dir_display} (will be created on first init)")
@@ -143,7 +139,9 @@ pub(crate) fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError
                 Ok((repo, lock_status)) => {
                     let root_display = escape(repo.root().as_os_str().as_encoded_bytes());
                     let key_outside = match &key_store {
-                        Some(store) => ensure_key_store_outside_repo(repo.root(), store),
+                        Some(store) => {
+                            ensure_key_store_outside_repo(repo.root(), store).map(|_| ())
+                        }
                         None => Ok(()),
                     };
                     match (key_outside, super::open_index_read_only(&repo)) {
@@ -199,13 +197,13 @@ pub(crate) fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError
     }
 
     // 3. Preferences check.
-    if presentation.is_verbose() {
-        if let Ok(path) = global_preferences_path() {
-            presentation.verbose(&format!(
-                "global preferences path: {}",
-                escape(path.as_os_str().as_encoded_bytes())
-            ));
-        }
+    if presentation.is_verbose()
+        && let Ok(path) = global_preferences_path()
+    {
+        presentation.verbose(&format!(
+            "global preferences path: {}",
+            escape(path.as_os_str().as_encoded_bytes())
+        ));
     }
     match LayeredPreferences::load(discovered_repo_dir.as_deref()) {
         Ok(layered) => {
@@ -265,11 +263,10 @@ pub(crate) fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError
         }
     }
 
-    emit_report(args, ctx, in_repository, &checks, orphan_report.as_ref())
+    emit_report(ctx, in_repository, &checks, orphan_report.as_ref())
 }
 
 fn emit_report(
-    args: &DoctorArgs,
     ctx: &RunContext,
     in_repository: bool,
     checks: &[DoctorCheck],
@@ -277,7 +274,7 @@ fn emit_report(
 ) -> Result<(), CliError> {
     let env_healthy = !checks.iter().any(|c| c.status == CheckStatus::Error);
     let healthy = env_healthy && orphan_report.is_none_or(OrphanReport::is_clean);
-    if args.json {
+    if ctx.is_json() {
         let items: Vec<Json> = checks
             .iter()
             .map(|c| {

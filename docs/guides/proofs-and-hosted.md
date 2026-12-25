@@ -2,7 +2,7 @@
 
 This guide documents `ord proof` (creating, warranting, protecting, inspecting, and offline-verifying portable `.ocp` proof bundles) and `ord hosted` (strictly local enrollment pins, publisher trust, and policy/sync controls).
 
-> **Early developer preview — strictly local operation.** Ordinality is a local-first early developer preview with no server, no background daemon, and no multi-user landing service. **`ord hosted` commands operate strictly locally on repository metadata and never contact a server or remote host.** File formats are drafts and not frozen, no FIPS or CNSA 2.0 compliance claim is offered, and Git author/committer identities remain unverified claims.
+> **Early developer preview — strictly local operation.** Ordinality is a local-first early developer preview with no server, no background daemon, and no multi-user landing service. **`ord hosted` commands operate strictly locally on repository metadata and never contact a server or remote host.** File formats are drafts and not frozen, no FIPS-validated build is shipped and no CNSA 2.0 compliance claim is offered, and Git author/committer identities remain unverified claims.
 
 ---
 
@@ -14,20 +14,21 @@ This guide documents `ord proof` (creating, warranting, protecting, inspecting, 
 
 #### `ord proof create [-m <message>] [--warrant <path>] [--output <path>] [--json]`
 
-Creates a proof-carrying change bundle from the current working copy under an exclusive write lock (`LockMode::Write`), performing pre-mutation agent change warrant (ACW) validation before mutating repository state.
+Creates a proof-carrying change bundle from the current working copy under an exclusive write lock, performing pre-mutation agent change warrant (ACW) validation before mutating repository state.
 
 Flags:
 
 - `-m <message>` / `--message <message>`: description for the saved change.
 - `--warrant <path>`: path to an existing signed `.acw` agent change warrant (required when running inside an agent run).
 - `--output <path>`: write the `.ocp` proof bundle to `<path>` instead of the default digest-named path.
-- `--json`: emit a proof-domain JSON object on standard output:
-  - `pqvcs/proof-create-result/v1` on success (exit status `0`);
-  - `pqvcs/proof-refusal/v1` on pre-mutation refusal (exit status `1`).
+- `--json`: emit a minified `ordinality.cli.v1` JSON envelope:
+  - on success (exit status `0`), written to standard output with `ok: true` and the proof-create result under `data`;
+  - on pre-mutation refusal (exit status `1`), written to standard error with `ok: false`, `error.kind = "proof_refused"`, and structured refusal fields under `error`.
+  - set `ORD_LEGACY_PROOF_JSON=1` to opt into the legacy `pqvcs/proof-create-result/v1` and `pqvcs/proof-refusal/v1` stdout schemas.
 
 #### `ord proof warrant --run <run-id> --output <path> [--json]`
 
-Issues a device-signed `AgentChangeWarrant` (`.acw`) for an active agent run. Must be invoked **outside** the active agent run environment so the existing delegating device key signs the warrant. Opens the repository under a shared read lock (`LockMode::Read`).
+Issues a device-signed `AgentChangeWarrant` (`.acw`) for an active agent run. Must be invoked **outside** the active agent run environment so the existing delegating device key signs the warrant. Opens the repository under a shared read lock.
 
 Flags:
 
@@ -46,17 +47,20 @@ Arguments and flags:
 - `--object-root <path>`: explicit read-only content-addressed object root (may be repeated).
 - `--witness-trust-anchors <path>`: pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
 - `--evaluation-time <ms>`: logical evaluation time in milliseconds for warrant predicates.
-- `--json`: emit a dedicated proof-domain JSON object on standard output:
-  - `pqvcs/proof-verify-result/v1` when accepted (exit status `0`);
-  - `pqvcs/proof-refusal/v1` when refused or malformed (exit status `1`);
-  - `pqvcs/proof-incomplete/v1` when required dependency objects or capsule sections are missing (exit status `2`).
+- `--json`: emit a minified `ordinality.cli.v1` JSON envelope:
+  - when accepted (exit status `0`), written to standard output with `ok: true` and the verify result under `data`;
+  - when refused or malformed (exit status `1`), written to standard error with `ok: false` and `error.kind = "proof_refused"`;
+  - when required dependency objects or capsule sections are missing (exit status `3`), written to standard error with `ok: false` and `error.kind = "proof_incomplete"`;
+  - on I/O errors (exit status `1`), written to standard error with `ok: false` and `error.kind = "io"`.
+  - set `ORD_LEGACY_PROOF_JSON=1` to opt into the legacy `pqvcs/proof-verify-result/v1`, `pqvcs/proof-refusal/v1`, and `pqvcs/proof-incomplete/v1` stdout schemas.
 
 Exit codes for `ord proof verify`:
 
 - `0`: proof accepted.
-- `1`: proof refused or malformed.
-- `2`: usage error from argument parsing, or `IncompleteProof` (missing dependency objects or capsule sections).
-- `74` (`EX_IOERR`): I/O error while reading the bundle or supporting input files.
+- `1`: proof refused or malformed, or I/O error in `--json` mode.
+- `2`: usage error from argument parsing.
+- `3`: `IncompleteProof` (missing dependency objects or capsule sections).
+- `74` (`EX_IOERR`): I/O error while reading the bundle or supporting input files in human (non-`--json`) mode.
 
 #### `ord proof protect <proof> --descriptor <path> --reconciliation <path> --evaluation-time <ms> --output <path> [options]`
 
@@ -111,8 +115,8 @@ To verify `.ocp` proof bundles automatically on pull requests using a cached sou
 
 #### Lock modes
 
-- Read-only (`LockMode::Read`): `preview`, `status`, and `policy-import --dry-run`.
-- Exclusive write lock (`LockMode::Write`, no working-copy snapshot): `enroll`, `unenroll`, `trust-publisher`, `policy-import` (without `--dry-run`), `disable-sync`, and `enable-sync`.
+- Shared read lock (read-only): `preview`, `status`, and `policy-import --dry-run`.
+- Exclusive write lock (no working-copy snapshot): `enroll`, `unenroll`, `trust-publisher`, `policy-import` (without `--dry-run`), `disable-sync`, and `enable-sync`.
 
 #### Subcommands
 

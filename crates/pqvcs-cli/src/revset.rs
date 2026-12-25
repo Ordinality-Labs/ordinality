@@ -1189,39 +1189,39 @@ impl<'a> Parser<'a> {
         }
 
         // Expand exact revset alias (when not shadowed by a branch, tag, or remote ref).
-        if resolve_exact_base(View::DEFAULT_WORKSPACE, self.view, self.remotes, word).is_none() {
-            if let Some(target) = self.aliases.get(word) {
-                if !self.seen.insert(word.to_owned()) {
-                    return Err(self.error_at(
-                        word_start,
-                        word_end,
-                        &format!("recursive revset alias '{}'", escape(word.as_bytes())),
-                        Some("remove the cycle from your revset alias definition"),
-                    ));
-                }
-                if self.depth >= MAX_REVSET_ALIAS_DEPTH {
-                    self.seen.remove(word);
-                    return Err(self.error_at(
-                        word_start,
-                        word_end,
-                        &format!(
-                            "revset alias expansion exceeded maximum depth ({MAX_REVSET_ALIAS_DEPTH})"
-                        ),
-                        Some("simplify nested revset alias definitions"),
-                    ));
-                }
-                let expanded = parse_revset_with_aliases(
-                    target,
-                    self.view,
-                    self.remotes,
-                    self.aliases,
-                    self.seen,
-                    self.depth.saturating_add(1),
-                );
-                self.seen.remove(word);
-                self.offset = word_end;
-                return expanded;
+        if resolve_exact_base(View::DEFAULT_WORKSPACE, self.view, self.remotes, word).is_none()
+            && let Some(target) = self.aliases.get(word)
+        {
+            if !self.seen.insert(word.to_owned()) {
+                return Err(self.error_at(
+                    word_start,
+                    word_end,
+                    &format!("recursive revset alias '{}'", escape(word.as_bytes())),
+                    Some("remove the cycle from your revset alias definition"),
+                ));
             }
+            if self.depth >= MAX_REVSET_ALIAS_DEPTH {
+                self.seen.remove(word);
+                return Err(self.error_at(
+                    word_start,
+                    word_end,
+                    &format!(
+                        "revset alias expansion exceeded maximum depth ({MAX_REVSET_ALIAS_DEPTH})"
+                    ),
+                    Some("simplify nested revset alias definitions"),
+                ));
+            }
+            let expanded = parse_revset_with_aliases(
+                target,
+                self.view,
+                self.remotes,
+                self.aliases,
+                self.seen,
+                self.depth.saturating_add(1),
+            );
+            self.seen.remove(word);
+            self.offset = word_end;
+            return expanded;
         }
 
         // Split on the first `~` that is NOT a `~N` parent offset (where N is ASCII digits).

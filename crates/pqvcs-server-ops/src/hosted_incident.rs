@@ -888,10 +888,10 @@ impl ScopedWriteFreeze {
         if self.started_ms == 0 {
             return Err(HostedIncidentError::InvalidInput("write freeze start"));
         }
-        if let Some(lifted) = self.lifted_at_ms {
-            if lifted < self.started_ms {
-                return Err(HostedIncidentError::TimelineOrder("write freeze lift"));
-            }
+        if let Some(lifted) = self.lifted_at_ms
+            && lifted < self.started_ms
+        {
+            return Err(HostedIncidentError::TimelineOrder("write freeze lift"));
         }
         Ok(())
     }
@@ -2196,6 +2196,3 @@ pub fn evaluate_release_gate(
         external_payload_admission: false,
     })
 }
-
-#[cfg(test)]
-mod tests;

@@ -22,9 +22,9 @@ use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree,
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use proptest::prelude::*;
 
-use crate::common::git::{git_ok, git_stdin, init_default_in_process, GitProbe};
-use crate::common::{self, checked, load, OrdHarness, Rng};
 use crate::git_common::{cat_file_batch_all, init_git, RepoTemplate};
+use pqvcs_cli_test_support::git::{git_ok, git_stdin, init_default_in_process, GitProbe};
+use pqvcs_cli_test_support::{self as common, checked, load, OrdHarness, Rng};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const BASE_CONTENT: &[u8] = b"base\n";
@@ -361,10 +361,10 @@ impl History {
             if current == ancestor {
                 return true;
             }
-            if seen.insert(current) {
-                if let Some(parents) = self.parents.get(current) {
-                    stack.extend(parents.iter());
-                }
+            if seen.insert(current)
+                && let Some(parents) = self.parents.get(current)
+            {
+                stack.extend(parents.iter());
             }
         }
         false
@@ -1128,8 +1128,7 @@ fn validate_import(
                 "a fresh Change_ID collided with an existing Change"
             );
         }
-        let predecessor = latest.get(&change.id).cloned();
-        let expected_predecessors = predecessor.into_iter().collect::<Vec<_>>();
+        let expected_predecessors: Vec<_> = latest.get(&change.id).cloned().into_iter().collect();
         prop_assert_eq!(
             change.predecessors.as_slice(),
             expected_predecessors.as_slice()
@@ -1161,7 +1160,7 @@ fn run_case(seed: u64, template: &RepoTemplate, base: &str) -> Result<(), TestCa
                     amend: false,
                     no_verify: false,
                     verbose: false,
-                    json: false,
+                    patch: false,
                     paths: Vec::new(),
                 },
             );

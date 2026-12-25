@@ -71,17 +71,18 @@ pub(crate) fn classify_failure(
 ) -> RepairDiagnosis {
     if let Some((corrupt_pos, valid_prefix_bytes)) = corruption_info {
         let corrupt_usize = usize::try_from(corrupt_pos).unwrap_or(usize::MAX);
-        if position == corrupt_usize && valid_ops > 0 {
-            if let Some((last_valid_op, last_valid_view)) = last_op {
-                return RepairDiagnosis::SalvageableOplog {
-                    corrupt_position: corrupt_pos,
-                    valid_ops,
-                    valid_prefix_bytes,
-                    oplog_len,
-                    last_valid_op,
-                    last_valid_view,
-                };
-            }
+        if position == corrupt_usize
+            && valid_ops > 0
+            && let Some((last_valid_op, last_valid_view)) = last_op
+        {
+            return RepairDiagnosis::SalvageableOplog {
+                corrupt_position: corrupt_pos,
+                valid_ops,
+                valid_prefix_bytes,
+                oplog_len,
+                last_valid_op,
+                last_valid_view,
+            };
         }
     }
     RepairDiagnosis::Unrepairable {
@@ -125,7 +126,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
     let diagnosis = diagnose_repo(&repo, args.local_trust_only)?;
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
-            if args.json {
+            if ctx.is_json() {
                 return print_stdout(
                     &json::success(
                         "verify",
@@ -171,7 +172,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
             sync_working_copy_to_view(&repo, &last_valid_view, ctx)?;
 
             let verified = verify_repo_with_progress(&repo, args.local_trust_only, &mut |_| {})?;
-            if args.json {
+            if ctx.is_json() {
                 return print_stdout(
                     &json::success(
                         "verify",
@@ -216,7 +217,7 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let diagnosis = diagnose_repo(&repo, args.local_trust_only)?;
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
-            if args.json {
+            if ctx.is_json() {
                 return print_stdout(
                     &json::success(
                         "verify",
@@ -245,7 +246,7 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
             last_valid_op,
             ..
         } => {
-            if args.json {
+            if ctx.is_json() {
                 return print_stdout(
                     &json::success(
                         "verify",
@@ -287,7 +288,7 @@ fn confirm_repair(
     if yes {
         return Ok(true);
     }
-    if !(io::stdin().is_terminal() && ctx.stdout_is_terminal()) {
+    if ctx.is_json() || !(io::stdin().is_terminal() && ctx.stdout_is_terminal()) {
         return Err(CliError::NeedsYes);
     }
     let stdin = io::stdin();

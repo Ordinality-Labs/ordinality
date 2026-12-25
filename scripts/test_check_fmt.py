@@ -18,10 +18,8 @@ from unittest import mock
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
 
-import check_fmt  # noqa: E402
+from scripts import check_fmt
 
 ENV_CARGO_METADATA_PATH = "ORD_CARGO_METADATA_PATH"
 ENV_FMT_PARITY_RECEIPT = "ORD_FMT_PARITY_RECEIPT"
@@ -475,14 +473,14 @@ class CheckFmtUnitTests(unittest.TestCase):
             self.assertNotEqual(rc_missing, 0)
             self.assertIn("path not found", stderr_buf.getvalue())
 
-    def test_repo_single_file_scoped_check_passes_with_edition_2021(self) -> None:
+    def test_repo_single_file_scoped_check_passes_with_edition_2024(self) -> None:
         target = "crates/pqvcs-server-ops/src/lib.rs"
         env_metadata_path = _env_path(ENV_CARGO_METADATA_PATH)
         _, files_by_edition = check_fmt.discover_workspace_rust_files(
             REPO_ROOT, paths=[target], metadata_path=env_metadata_path
         )
-        self.assertEqual(list(files_by_edition.keys()), ["2021"])
-        self.assertEqual([p for p, _ in files_by_edition["2021"]], [target])
+        self.assertEqual(list(files_by_edition.keys()), ["2024"])
+        self.assertEqual([p for p, _ in files_by_edition["2024"]], [target])
 
         cmd = [sys.executable, str(SCRIPTS_DIR / "check_fmt.py")]
         if env_metadata_path is not None:

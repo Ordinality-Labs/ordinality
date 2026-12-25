@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide};
+use pqvcs_keystore::KeyStore;
 
 use crate::wc::state::WcRecord;
 
@@ -269,6 +270,8 @@ fn validate_tool_conflict_hints_include_shell_quoted_path_and_parse_with_clap() 
 
     #[derive(Debug, Parser)]
     struct ResolveHarness {
+        #[arg(long = "json", global = true)]
+        json: bool,
         #[command(flatten)]
         args: ResolveArgs,
     }

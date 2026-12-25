@@ -49,8 +49,10 @@ pub const MERKLE_TILE_HASHES: usize = 256;
 pub const MAX_REBUILD_LEAVES: usize = 1_000_000;
 /// Maximum bytes accepted for the mutable projection-head object.
 pub const MAX_PROJECTION_HEAD_BYTES: usize = 524_288;
-const HEAD_TAG: &[u8] = b"pqvcs/projection-head/v1\0";
-const LEAF_PREFIX: u8 = 0x00;
+#[doc(hidden)]
+pub const HEAD_TAG: &[u8] = b"pqvcs/projection-head/v1\0";
+#[doc(hidden)]
+pub const LEAF_PREFIX: u8 = 0x00;
 const NODE_PREFIX: u8 = 0x01;
 
 fn hash_alg(native: NativeHash) -> HashAlg {
@@ -1065,15 +1067,15 @@ impl<S: FloorStorageFs> ProjectionInstaller<S> {
             }
         }
 
-        if let Some(current) = &current {
-            if current.bytes == head_bytes {
-                let _tiles_created = self.ensure_tiles(&rebuilt.tiles, hasher)?;
-                let head_path = self.paths.head().clone();
-                self.storage
-                    .sync_dir(&head_path.parent())
-                    .map_err(ProjectionError::Storage)?;
-                return Ok(ProjectionPublishOutcome::AlreadyPublished(rebuilt.head));
-            }
+        if let Some(current) = &current
+            && current.bytes == head_bytes
+        {
+            let _tiles_created = self.ensure_tiles(&rebuilt.tiles, hasher)?;
+            let head_path = self.paths.head().clone();
+            self.storage
+                .sync_dir(&head_path.parent())
+                .map_err(ProjectionError::Storage)?;
+            return Ok(ProjectionPublishOutcome::AlreadyPublished(rebuilt.head));
         }
 
         let publish_mode = match (mode, &current) {

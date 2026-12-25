@@ -25,15 +25,9 @@ from pathlib import Path
 from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
-_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
-_M8_DOCS_DIR = str(REPO / "docs" / "m8")
-if _M8_DOCS_DIR not in sys.path:
-    sys.path.insert(0, _M8_DOCS_DIR)
 
-import independent_reader as independent  # noqa: E402
-from qualify_common import (  # noqa: E402
+from docs.m8 import independent_reader as independent
+from scripts.qualify_common import (
     SECRET_VALUE_PATTERNS,
     SENSITIVE_KEY_NAMES,
     SENSITIVE_KEY_SUFFIXES,
@@ -1701,7 +1695,7 @@ def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary
     _run_replay_process([binary, "init", "--git"], work, "replay repository initialization", env=env)
     (work / "human.txt").write_text(f"m8 replay {name} evidence\n", encoding="utf-8")
     created = json.loads(_run_replay_process([binary, "proof", "create", "--json"], work, "replay source proof creation", timeout=120, env=env).stdout)
-    proof_text = created.get("proof_path")
+    proof_text = (created.get("data") if isinstance(created, dict) and isinstance(created.get("data"), dict) else created).get("proof_path") if isinstance(created, dict) else None
     if not isinstance(proof_text, str) or not proof_text or Path(proof_text).is_absolute() or ".." in Path(proof_text).parts:
         fail(ERR_PREREQUISITE, "replay source proof path is missing or unsafe", "$.commands.replay.sourceProof")
     source_proof = work / proof_text
@@ -1729,6 +1723,7 @@ def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary
     _run_replay_process(protect_command, case, "replay protected proof composition", timeout=120, env=env)
     export.mkdir()
     shutil.copy2(protected, export / "change.ocp")
+    shutil.copytree(work / ".ord" / "signers", export / "signers")
     shutil.copy2(trust_anchors, export / "trust-anchors.bin")
     if not self_contained:
         object_target = export / "objects"
@@ -1741,8 +1736,7 @@ def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary
             if not source.is_file():
                 fail(ERR_PREREQUISITE, "external replay export lacks a required closure object", "$.commands.replay.exports.objects")
             shutil.copy2(source, object_target / object_id.hex())
-    metadata = {"evaluationTimeMs": REPLAY_EVALUATION_TIME_MS}
-    (export / "replay.json").write_text(json.dumps(metadata, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+    (export / "replay.json").write_text(json.dumps({"evaluationTimeMs": REPLAY_EVALUATION_TIME_MS}, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
     return export
 
 
@@ -1777,7 +1771,7 @@ def _validate_replay_runner_result(result: Any, ord_sha384: str) -> dict[str, An
             if row.get("unchangedFiles") is not True:
                 invalid()
         if index == 0:
-            if rows[0].get("exitCode") != 2 or rows[1].get("exitCode") != 0 or rows[2].get("exitCode") != 2 or rows[3].get("exitCode") == 0:
+            if rows[0].get("exitCode") != 3 or rows[1].get("exitCode") != 0 or rows[2].get("exitCode") != 3 or rows[3].get("exitCode") == 0:
                 invalid()
         elif rows[0].get("exitCode") != 0:
             invalid()
@@ -1806,7 +1800,10 @@ def _execute_registered_replay(ord_bin: str | None = None) -> dict[str, Any]:
         for export in exports:
             command += ["--export", str(export)]
         try:
-            completed = subprocess.run(command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=240)
+            env = dict(os.environ)
+            existing_pp = env.get("PYTHONPATH")
+            env["PYTHONPATH"] = f"{REPO}{os.pathsep}{existing_pp}" if existing_pp else str(REPO)
+            completed = subprocess.run(command, cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=240)
         except (OSError, subprocess.TimeoutExpired) as exc:
             fail(ERR_PREREQUISITE, f"replay runner could not execute ({type(exc).__name__})", "$.commands.replay")
         if completed.returncode != 0:
@@ -1859,9 +1856,13 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
             "generatedAtMs": int(time.time() * 1000),
         }
     elif command == "matrix":
+        env = dict(os.environ)
+        existing_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = f"{REPO}{os.pathsep}{existing_pp}" if existing_pp else str(REPO)
         completed = subprocess.run(
             [sys.executable, str(REPO / "scripts" / "m8_matrix.py")],
             cwd=REPO,
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,

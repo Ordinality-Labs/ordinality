@@ -6,7 +6,10 @@ use std::process::Command;
 
 use pqvcs_cli::error::CliError;
 use pqvcs_cli::git::binary::Git;
-use pqvcs_cli::git::objects::*;
+use pqvcs_cli::git::objects::{
+    commit_body, parse_tree, read_blob_source, tree_body, CatFile, CatFileCheck, GitTreeEntry,
+    LooseWriter, NewCommit,
+};
 use pqvcs_kernel::chunk::{store_file, ChunkerParams, CHUNK_THRESHOLD};
 use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::git::{git_object_id, parse_commit_body, GitObjectType, ObjectFormat};
@@ -15,7 +18,7 @@ use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::object::{check_object, ObjectKind};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 
-use crate::common::lib_fixture::{isolate_git_env, EnvGuard};
+use pqvcs_cli_test_support::lib_fixture::{isolate_git_env, EnvGuard};
 
 struct Scratch(PathBuf);
 
@@ -191,7 +194,7 @@ fn cat_file_reuses_one_batch_for_loose_objects_in_both_formats() {
 #[cfg(unix)]
 #[test]
 fn cat_file_reports_truncated_child_body_as_git_data() {
-    use crate::common::lib_fixture::{fake_git, GitTestDir};
+    use pqvcs_cli_test_support::lib_fixture::{fake_git, GitTestDir};
 
     let scratch = Scratch::new();
     let bin_dir = GitTestDir::new_executable("cat-file-truncated");

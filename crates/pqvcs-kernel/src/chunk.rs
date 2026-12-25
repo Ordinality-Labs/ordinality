@@ -21,13 +21,15 @@ use crate::object::{
 };
 use crate::store::{available_parallel_workers, ObjectStore};
 
-mod cdc;
-mod pipeline;
-mod reader;
-mod small_blob;
+#[doc(hidden)]
+pub mod cdc;
+#[doc(hidden)]
+pub mod pipeline;
+#[doc(hidden)]
+pub mod reader;
+#[doc(hidden)]
+pub mod small_blob;
 
-#[cfg(test)]
-use cdc::{rounded_log2, select_masks};
 use cdc::{CdcConfig, ReaderCdc, SliceCdc};
 use pipeline::{
     hash_chunk, prepare_chunk, run_pipelined_chunks, run_pipelined_owned_chunks, slice_chunk,
@@ -37,7 +39,8 @@ pub use reader::{open_file, read_file_prefix, FileReader};
 pub use small_blob::{read_blob_from_reader, read_small_file_blob, SmallFileBlob};
 
 /// Maximum number of chunks processed in one parallel batch window.
-const MAX_BATCH_CHUNKS: usize = 64;
+#[doc(hidden)]
+pub const MAX_BATCH_CHUNKS: usize = 64;
 
 /// Soft byte cap per parallel batch window to keep peak memory bounded.
 const MAX_BATCH_BYTES: u64 = 32 << 20;
@@ -122,7 +125,8 @@ impl ChunkerParams {
 }
 
 /// Encodes `content` as a [`Chunk`] without copying it into a `Chunk` first.
-fn encode_chunk(content: &[u8]) -> Result<Vec<u8>, KernelError> {
+#[doc(hidden)]
+pub fn encode_chunk(content: &[u8]) -> Result<Vec<u8>, KernelError> {
     encode_content(DomainTag::CHUNK, content)
 }
 
@@ -143,7 +147,8 @@ fn put_with(
 }
 
 /// Converts a [`ReaderCdc`] item into an owned chunk payload and `u64` length.
-fn map_reader_chunk(chunk_res: io::Result<Vec<u8>>) -> Result<(Vec<u8>, u64), KernelError> {
+#[doc(hidden)]
+pub fn map_reader_chunk(chunk_res: io::Result<Vec<u8>>) -> Result<(Vec<u8>, u64), KernelError> {
     let data = chunk_res.map_err(KernelError::Io)?;
     let len = u64::try_from(data.len())
         .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
@@ -394,10 +399,10 @@ fn read_manifest_file(
         if total > manifest.total_length {
             return Err(bad());
         }
-        if out.is_empty() {
-            if let Ok(target) = usize::try_from(manifest.total_length) {
-                let _ = out.try_reserve_exact(target.min(INITIAL_READ_RESERVE_CAP));
-            }
+        if out.is_empty()
+            && let Ok(target) = usize::try_from(manifest.total_length)
+        {
+            let _ = out.try_reserve_exact(target.min(INITIAL_READ_RESERVE_CAP));
         }
         out.try_reserve(content.len())
             .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;
@@ -601,12 +606,3 @@ pub fn verify_chunk(
         Err(KernelError::Integrity(id.clone()))
     }
 }
-
-#[cfg(test)]
-mod pipeline_tests;
-#[cfg(test)]
-mod reader_tests;
-#[cfg(test)]
-mod small_blob_tests;
-#[cfg(test)]
-mod tests;

@@ -99,7 +99,8 @@ impl ArtifactDigest {
     }
 
     /// Writes the hash name (bytes), then the raw digest (bytes).
-    fn encode_into(&self, e: &mut Encoder) {
+    #[doc(hidden)]
+    pub fn encode_into(&self, e: &mut Encoder) {
         e.bytes(self.alg.name().as_bytes());
         e.bytes(&self.digest);
     }
@@ -192,7 +193,8 @@ impl Claims {
     }
 
     /// The five byte-string claims in encoding order.
-    fn byte_claims(&self) -> [&Option<Vec<u8>>; 5] {
+    #[doc(hidden)]
+    pub fn byte_claims(&self) -> [&Option<Vec<u8>>; 5] {
         [
             &self.name,
             &self.source_repository,
@@ -204,7 +206,8 @@ impl Claims {
 }
 
 /// Field names for decode errors, in encoding order.
-const CLAIM_FIELDS: [&str; 5] = [
+#[doc(hidden)]
+pub const CLAIM_FIELDS: [&str; 5] = [
     "artifact name",
     "source repository",
     "source revision",
@@ -346,7 +349,9 @@ fn decode_statement_body(
     ))
 }
 
-enum DecodedSigner {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub enum DecodedSigner {
     Cached {
         key_id: KeyId,
         profile: Profile,
@@ -371,12 +376,15 @@ impl DecodedSigner {
     }
 }
 
-struct DecodedVerifySignatureFile<'a> {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct DecodedVerifySignatureFile<'a> {
     payload: &'a [u8],
     alg: SigAlgorithm,
     signature: &'a [u8],
     header: SignedHeader,
-    signer: DecodedSigner,
+    #[doc(hidden)]
+    pub signer: DecodedSigner,
     digest: ArtifactDigest,
     length: u64,
     claims: Claims,
@@ -387,7 +395,8 @@ struct DecodedVerifySignatureFile<'a> {
 /// (Requirement 7.2). When `verifier` is `Some`, probes its raw-key cache using
 /// the borrowed `Typed_Public_Key` slices before calling
 /// [`PublicKey::from_encoded`] and `check_header`.
-fn decode_signature_file_for_verify<'a>(
+#[doc(hidden)]
+pub fn decode_signature_file_for_verify<'a>(
     bytes: &'a [u8],
     verifier: Option<&ArtifactVerifier>,
 ) -> Result<DecodedVerifySignatureFile<'a>, DecodeError> {
@@ -424,12 +433,12 @@ fn decode_signature_file_for_verify<'a>(
     };
     let (digest, length, claims) = decode_statement_body(&mut pd)?;
     pd.finish()?;
-    if let DecodedSigner::Decoded(ref pk) = signer {
-        if SignedHeader::for_key(pk) != header {
-            return Err(DecodeError::InvalidValue {
-                field: "signer public key",
-            });
-        }
+    if let DecodedSigner::Decoded(ref pk) = signer
+        && SignedHeader::for_key(pk) != header
+    {
+        return Err(DecodeError::InvalidValue {
+            field: "signer public key",
+        });
     }
     if header.alg != alg {
         return Err(bad_alg);
@@ -552,7 +561,8 @@ impl ArtifactVerifyScratch {
     }
 }
 
-type HeaderKey = (SigAlgorithm, KeyId, Option<KeyId>);
+#[doc(hidden)]
+pub type HeaderKey = (SigAlgorithm, KeyId, Option<KeyId>);
 
 fn header_cache_key(header: &SignedHeader) -> Option<HeaderKey> {
     match header.component_key_ids.as_slice() {
@@ -585,13 +595,17 @@ fn matches_raw_key(pk: &PublicKey, alg: SigAlgorithm, raw_key: &[u8]) -> bool {
 }
 
 #[derive(Debug)]
-struct CachedVerifyKey {
-    public_key: PublicKey,
-    parsed: Arc<ParsedVerifyKey>,
+#[doc(hidden)]
+pub struct CachedVerifyKey {
+    #[doc(hidden)]
+    pub public_key: PublicKey,
+    #[doc(hidden)]
+    pub parsed: Arc<ParsedVerifyKey>,
 }
 
 #[derive(Debug)]
-struct CachedHeaderKey {
+#[doc(hidden)]
+pub struct CachedHeaderKey {
     header: SignedHeader,
     public_key: PublicKey,
     parsed: Arc<ParsedVerifyKey>,
@@ -605,8 +619,10 @@ struct CachedHeaderKey {
 /// and `EVP_MD_CTX` allocation during multi-file verification.
 #[derive(Debug, Default)]
 pub struct ArtifactVerifier {
-    keys: RwLock<HashMap<KeyId, CachedVerifyKey>>,
-    by_header: RwLock<HashMap<HeaderKey, CachedHeaderKey>>,
+    #[doc(hidden)]
+    pub keys: RwLock<HashMap<KeyId, CachedVerifyKey>>,
+    #[doc(hidden)]
+    pub by_header: RwLock<HashMap<HeaderKey, CachedHeaderKey>>,
 }
 
 impl ArtifactVerifier {
@@ -659,7 +675,8 @@ impl ArtifactVerifier {
     /// Looks up a previously verified signer key by its [`SignedHeader`],
     /// returning the cached [`KeyId`], [`Profile`], and [`ParsedVerifyKey`]
     /// only when both the full header and exact raw key bytes match.
-    fn lookup_by_header(
+    #[doc(hidden)]
+    pub fn lookup_by_header(
         &self,
         header: &SignedHeader,
         alg: SigAlgorithm,
@@ -894,25 +911,25 @@ fn verify_artifact_core(
     if claims.name.as_deref() != Some(opts.expected_name) {
         return Err(ArtifactError::NameMismatch);
     }
-    if let Some(repo) = opts.expected_repo {
-        if claims.source_repository.as_deref() != Some(repo) {
-            return Err(ArtifactError::RepoMismatch);
-        }
+    if let Some(repo) = opts.expected_repo
+        && claims.source_repository.as_deref() != Some(repo)
+    {
+        return Err(ArtifactError::RepoMismatch);
     }
-    if let Some(revision) = opts.expected_revision {
-        if claims.source_revision.as_deref() != Some(revision) {
-            return Err(ArtifactError::RevisionMismatch);
-        }
+    if let Some(revision) = opts.expected_revision
+        && claims.source_revision.as_deref() != Some(revision)
+    {
+        return Err(ArtifactError::RevisionMismatch);
     }
-    if let Some(tag) = opts.expected_tag {
-        if claims.release_tag.as_deref() != Some(tag) {
-            return Err(ArtifactError::TagMismatch);
-        }
+    if let Some(tag) = opts.expected_tag
+        && claims.release_tag.as_deref() != Some(tag)
+    {
+        return Err(ArtifactError::TagMismatch);
     }
-    if let Some(run) = opts.expected_run {
-        if claims.ci_run.as_deref() != Some(run) {
-            return Err(ArtifactError::RunMismatch);
-        }
+    if let Some(run) = opts.expected_run
+        && claims.ci_run.as_deref() != Some(run)
+    {
+        return Err(ArtifactError::RunMismatch);
     }
     // 9.
     if let Some(pin) = opts.digest_pin {
@@ -936,6 +953,3 @@ fn verify_artifact_core(
         claims,
     })
 }
-
-#[cfg(test)]
-mod backend_tests;

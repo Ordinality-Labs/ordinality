@@ -116,7 +116,7 @@ pub struct LogArgs {
         long = "graph-style",
         value_enum,
         default_value_t = GraphStyleArg::Auto,
-        conflicts_with = "ops"
+        conflicts_with_all = ["ops", "json"]
     )]
     pub graph_style: GraphStyleArg,
     /// Output format (`text`, `dot`, `mermaid`, or `html`).
@@ -144,7 +144,7 @@ pub struct LogArgs {
         short = 'T',
         long = "template",
         value_name = "TEMPLATE",
-        conflicts_with = "ops"
+        conflicts_with_all = ["ops", "json"]
     )]
     pub template: Option<String>,
     /// With `--ops`, show only operations of this type (e.g. `rebase`, `save`, `run start`).
@@ -168,9 +168,6 @@ pub struct LogArgs {
     /// Reverse output order (oldest first).
     #[arg(long)]
     pub reverse: bool,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
-    #[arg(long, conflicts_with_all = ["template", "graph_style"])]
-    pub json: bool,
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
@@ -181,7 +178,7 @@ pub(crate) const LOG_JSON_SCHEMA: &str = "pqvcs/log/v1";
 
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
-    if args.json && args.format != LogFormat::Text {
+    if ctx.is_json() && args.format != LogFormat::Text {
         return Err(
             KernelError::InvalidParams("--json cannot be combined with non-text --format").into(),
         );
@@ -231,7 +228,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             until_ms,
             reverse: args.reverse,
         };
-        if args.json {
+        if ctx.is_json() {
             listing.operations_json(&query)?
         } else {
             listing.operations(&query)?
@@ -255,7 +252,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             None => None,
         };
         let revset_aliases = effective_revision.is_some().then(|| prefs.revset_aliases());
-        let template = if args.json {
+        let template = if ctx.is_json() {
             None
         } else {
             let configured_template = prefs
@@ -287,7 +284,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             name_status: args.name_status,
             patch: args.patch,
             reverse: args.reverse,
-            json: args.json,
+            json: ctx.is_json(),
             paths: &paths,
         };
         listing.revisions(&query)?
@@ -375,8 +372,8 @@ pub(crate) fn warn_unreadable_key(repo: &Repo, ctx: &RunContext) -> Option<KeyId
     match found {
         Ok(key) => key.map(|(id, _)| id),
         Err(e) => {
-            ctx.write_stderr_line(&format!(
-                "ord: warning: can't read the device key, so no signer is shown as you: {e}"
+            ctx.write_warning(&format!(
+                "can't read the device key, so no signer is shown as you: {e}"
             ));
             None
         }
@@ -757,15 +754,11 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             selected = kept;
         }
 
-        if let Some(diff_filter) = query.diff_filter {
-            if !selected.is_empty() {
-                selected = diff_filter.filter_revisions(
-                    self.store,
-                    &selected,
-                    &mut changes,
-                    query.paths,
-                )?;
-            }
+        if let Some(diff_filter) = query.diff_filter
+            && !selected.is_empty()
+        {
+            selected =
+                diff_filter.filter_revisions(self.store, &selected, &mut changes, query.paths)?;
         }
 
         if selected.is_empty() {
@@ -869,23 +862,17 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         .contains(needle)
                 });
             }
-            if keep {
-                if let Some(needle) = &author_needle {
-                    let fields = self.author_fields(&id)?;
-                    keep = fields
-                        .iter()
-                        .any(|field| field.to_lowercase().contains(needle));
-                }
+            if keep && let Some(needle) = &author_needle {
+                let fields = self.author_fields(&id)?;
+                keep = fields
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(needle));
             }
-            if keep {
-                if let Some(since) = query.since_ms {
-                    keep = changes.get(&id).is_some_and(|change| change.time >= since);
-                }
+            if keep && let Some(since) = query.since_ms {
+                keep = changes.get(&id).is_some_and(|change| change.time >= since);
             }
-            if keep {
-                if let Some(until) = query.until_ms {
-                    keep = changes.get(&id).is_some_and(|change| change.time <= until);
-                }
+            if keep && let Some(until) = query.until_ms {
+                keep = changes.get(&id).is_some_and(|change| change.time <= until);
             }
             if keep && !query.paths.is_empty() {
                 keep = matches_paths(
@@ -897,16 +884,14 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     &mut path_cache,
                 )?;
             }
-            if keep {
-                if let Some(diff_filter) = query.diff_filter {
-                    keep = diff_filter.matches_revision_id(
-                        self.store,
-                        &id,
-                        &mut changes,
-                        &mut tree_cache,
-                        query.paths,
-                    )?;
-                }
+            if keep && let Some(diff_filter) = query.diff_filter {
+                keep = diff_filter.matches_revision_id(
+                    self.store,
+                    &id,
+                    &mut changes,
+                    &mut tree_cache,
+                    query.paths,
+                )?;
             }
             if keep {
                 matched.push(id.clone());
@@ -1217,21 +1202,21 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 break;
             }
             let op_type_label = type_name(op.op_type);
-            if let Some(ref want) = want_op_type {
-                if normalize_op_type(&op_type_label) != *want {
-                    continue;
-                }
+            if let Some(ref want) = want_op_type
+                && normalize_op_type(&op_type_label) != *want
+            {
+                continue;
             }
             let time = self.time(op);
-            if let Some(since) = query.since_ms {
-                if time < since {
-                    continue;
-                }
+            if let Some(since) = query.since_ms
+                && time < since
+            {
+                continue;
             }
-            if let Some(until) = query.until_ms {
-                if time > until {
-                    continue;
-                }
+            if let Some(until) = query.until_ms
+                && time > until
+            {
+                continue;
             }
             let signer = self.signer(op);
             if let Some(ref needle) = author_needle {

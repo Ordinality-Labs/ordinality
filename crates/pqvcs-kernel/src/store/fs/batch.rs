@@ -11,7 +11,7 @@ use super::super::pack_cache::{PackIndexSnapshot, PackReadSnapshot};
 use super::super::{try_map_parallel, verified, ObjectStore, PreparedObject};
 use super::{
     check_object_len, create_temp, object_too_large, publish_immutable_object, read_object,
-    record_missing_parents, run_bounded_parallel, sync_dir, sync_dirs, FsStore,
+    record_missing_parents, run_fs_sync_tasks, sync_dir, sync_dirs, FsStore, FsSyncTask,
 };
 use crate::error::KernelError;
 use crate::hash::ObjectId;
@@ -22,8 +22,9 @@ use crate::object::check_object;
 ///
 /// Keeps open file descriptors well below common OS limits (such as `ulimit -n`
 /// of 256 or 1024) even when a batch writes tens of thousands of objects.
-#[cfg(any(test, not(target_os = "linux")))]
-pub(super) const BATCH_CHUNK_SIZE: usize = 64;
+#[cfg(any(debug_assertions, not(target_os = "linux")))]
+#[doc(hidden)]
+pub const BATCH_CHUNK_SIZE: usize = 64;
 
 /// Minimum number of staged objects on Linux before [`FsStoreBatch::finish`]
 /// switches from parallel per-file [`File::sync_data`] + targeted `sync_dir`
@@ -34,24 +35,30 @@ pub(super) const BATCH_CHUNK_SIZE: usize = 64;
 /// mount, while larger batches retain two-phase `syncfs(2)` throughput and
 /// hold zero open per-object file descriptors.
 #[cfg(target_os = "linux")]
-pub(super) const LINUX_SYNCFS_THRESHOLD: usize = 32;
+#[doc(hidden)]
+pub const LINUX_SYNCFS_THRESHOLD: usize = 32;
 
 /// A staged temporary file waiting to be flushed and renamed into place.
-pub(super) struct StagedWrite {
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct StagedWrite {
     #[cfg(not(target_os = "linux"))]
     pub(super) id: ObjectId,
-    pub(super) temp: PathBuf,
-    pub(super) target: PathBuf,
+    /// Temporary file path before rename.
+    pub temp: PathBuf,
+    /// Final object path after rename.
+    pub target: PathBuf,
     pub(super) dir: PathBuf,
-    #[cfg(target_os = "linux")]
-    pub(super) file: Option<File>,
-    #[cfg(not(target_os = "linux"))]
-    pub(super) file: File,
+    /// Retained open file handle for small batches.
+    pub file: Option<File>,
 }
 
-#[derive(Default)]
-pub(super) struct BatchState {
-    pub(super) staged: Vec<StagedWrite>,
+/// Internal staging state for [`FsStoreBatch`].
+#[derive(Debug, Default)]
+#[doc(hidden)]
+pub struct BatchState {
+    /// Staged writes awaiting durability flush and rename.
+    pub staged: Vec<StagedWrite>,
     pub(super) staged_paths: HashMap<ObjectId, PathBuf>,
     known_dirs: HashSet<PathBuf>,
     touched_dirs: HashSet<PathBuf>,
@@ -83,7 +90,9 @@ pub(super) struct BatchState {
 #[must_use = "call finish() to flush staged objects before the commit point"]
 pub struct FsStoreBatch<'a> {
     store: &'a FsStore,
-    pub(super) state: Mutex<BatchState>,
+    /// Mutex-protected staging state (test seam).
+    #[doc(hidden)]
+    pub state: Mutex<BatchState>,
 }
 
 impl fmt::Debug for FsStoreBatch<'_> {
@@ -105,8 +114,10 @@ impl<'a> FsStoreBatch<'a> {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn staged_counts(&self) -> (usize, usize) {
+    /// Test seam returning `(staged.len(), staged_paths.len())`.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn staged_counts(&self) -> (usize, usize) {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         (state.staged.len(), state.staged_paths.len())
     }
@@ -118,7 +129,7 @@ impl<'a> FsStoreBatch<'a> {
     /// the stored objects.
     #[cfg(target_os = "linux")]
     pub fn finish(self) -> Result<(), KernelError> {
-        let (staged, mut touched_dirs, mut parents) = {
+        let (mut staged, mut touched_dirs, mut parents) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.staged.is_empty() {
                 return Ok(());
@@ -134,10 +145,14 @@ impl<'a> FsStoreBatch<'a> {
         if staged.len() < LINUX_SYNCFS_THRESHOLD {
             // Phase 1: make all staged file payloads durable in parallel before
             // publishing any content-addressed entry via rename.
-            let sync_res = run_bounded_parallel(&staged, |item| match item.file.as_ref() {
-                Some(file) => sync_staged_file(file),
-                None => File::open(&item.temp).and_then(|file| sync_staged_file(&file)),
-            });
+            let sync_tasks: Vec<FsSyncTask> = staged
+                .iter_mut()
+                .map(|item| match item.file.take() {
+                    Some(file) => FsSyncTask::File(file),
+                    None => FsSyncTask::TempPath(item.temp.clone()),
+                })
+                .collect();
+            let sync_res = run_fs_sync_tasks(sync_tasks);
             if let Err(e) = sync_res {
                 cleanup_staged(staged);
                 return Err(e.into());
@@ -163,7 +178,7 @@ impl<'a> FsStoreBatch<'a> {
             }
             let dirs: Vec<PathBuf> = touched_dirs.into_iter().collect();
 
-            sync_dirs(&dirs)?;
+            sync_dirs(dirs)?;
             parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
             for parent in &parents {
                 sync_dir(parent)?;
@@ -227,7 +242,7 @@ impl<'a> FsStoreBatch<'a> {
             )
         };
 
-        sync_dirs(&dirs)?;
+        sync_dirs(dirs)?;
         // Sync lazily created directory parents deepest-first so each new
         // subdirectory entry is durable in its parent after its own entries.
         parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
@@ -289,7 +304,7 @@ impl<'a> FsStoreBatch<'a> {
         }
 
         let (temp, mut file) = create_temp(&dir)?;
-        #[cfg(test)]
+        #[cfg(debug_assertions)]
         stage_write_hook::run();
         if let Err(e) = file.write_all(encoded) {
             drop(file);
@@ -360,7 +375,7 @@ impl<'a> FsStoreBatch<'a> {
                         temp,
                         target,
                         dir,
-                        file,
+                        file: Some(file),
                     });
                     state.staged.len() >= BATCH_CHUNK_SIZE
                 }
@@ -377,7 +392,7 @@ impl<'a> FsStoreBatch<'a> {
 
     #[cfg(not(target_os = "linux"))]
     fn flush_staged(&self) -> io::Result<()> {
-        let staged = {
+        let mut staged = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.staged.is_empty() {
                 return Ok(());
@@ -385,7 +400,11 @@ impl<'a> FsStoreBatch<'a> {
             std::mem::take(&mut state.staged)
         };
 
-        let sync_result = run_bounded_parallel(&staged, |item| item.file.sync_data());
+        let sync_tasks: Vec<FsSyncTask> = staged
+            .iter_mut()
+            .filter_map(|item| item.file.take().map(FsSyncTask::File))
+            .collect();
+        let sync_result = run_fs_sync_tasks(sync_tasks);
 
         if let Err(e) = sync_result {
             {
@@ -462,7 +481,7 @@ impl<'a> FsStoreBatch<'a> {
             None => self.store.get(id),
         };
         if let Some(temp) = staged_path {
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             batch_get_hook::run();
             let bytes = match read_object(temp) {
                 Ok(bytes) => bytes,
@@ -593,28 +612,31 @@ fn cleanup_staged(staged: impl IntoIterator<Item = StagedWrite>) {
 }
 
 #[cfg(target_os = "linux")]
-fn sync_staged_file(file: &File) -> io::Result<()> {
-    #[cfg(test)]
+pub(super) fn sync_staged_file(file: &File) -> io::Result<()> {
+    #[cfg(debug_assertions)]
     sync_data_hook::before_call()?;
     file.sync_data()
 }
 
 #[cfg(target_os = "linux")]
 fn syncfs_dir(dir: &File) -> io::Result<()> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     syncfs_hook::before_call()?;
     rustix::fs::syncfs(dir).map_err(io::Error::from)
 }
 
-#[cfg(test)]
-pub(super) mod batch_get_hook {
+/// Test hook invoked before staging a batch read from a temporary file.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod batch_get_hook {
     use std::cell::RefCell;
 
     thread_local! {
         static HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     }
 
-    pub(in crate::store::fs) fn set(f: impl FnOnce() + 'static) {
+    /// Installs a one-shot callback for the current thread.
+    pub fn set(f: impl FnOnce() + 'static) {
         HOOK.with(|hook| *hook.borrow_mut() = Some(Box::new(f)));
     }
 
@@ -626,15 +648,18 @@ pub(super) mod batch_get_hook {
     }
 }
 
-#[cfg(test)]
-pub(super) mod stage_write_hook {
+/// Test hook invoked during temporary file staging I/O.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod stage_write_hook {
     use std::cell::RefCell;
 
     thread_local! {
         static HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     }
 
-    pub(in crate::store::fs) fn set(f: impl FnOnce() + 'static) {
+    /// Installs a one-shot callback for the current thread.
+    pub fn set(f: impl FnOnce() + 'static) {
         HOOK.with(|hook| *hook.borrow_mut() = Some(Box::new(f)));
     }
 
@@ -646,8 +671,10 @@ pub(super) mod stage_write_hook {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
-pub(super) mod sync_data_hook {
+/// Test hook tracking and injecting failures in `sync_data`.
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[doc(hidden)]
+pub mod sync_data_hook {
     use std::cell::RefCell;
     use std::io;
     use std::sync::{Arc, Mutex, PoisonError};
@@ -663,21 +690,26 @@ pub(super) mod sync_data_hook {
             RefCell::new(Arc::new(Mutex::new(State::default())));
     }
 
-    pub(in crate::store::fs) fn current() -> Arc<Mutex<State>> {
-        STATE.with(|s| Arc::clone(&s.borrow()))
+    #[derive(Clone)]
+    pub(in crate::store::fs) struct Context(Arc<Mutex<State>>);
+
+    pub(in crate::store::fs) fn current() -> Context {
+        STATE.with(|s| Context(Arc::clone(&s.borrow())))
     }
 
-    pub(in crate::store::fs) fn set_current(ctx: Arc<Mutex<State>>) {
-        STATE.with(|s| *s.borrow_mut() = ctx);
+    pub(in crate::store::fs) fn set_current(ctx: Context) {
+        STATE.with(|s| *s.borrow_mut() = ctx.0);
     }
 
-    pub(in crate::store::fs) fn reset() {
+    /// Resets the hook state for the current thread.
+    pub fn reset() {
         STATE.with(|s| {
             *s.borrow().lock().unwrap_or_else(PoisonError::into_inner) = State::default();
         });
     }
 
-    pub(in crate::store::fs) fn fail_on_call(call_index: usize) {
+    /// Fails the `call_index`-th `sync_data` invocation.
+    pub fn fail_on_call(call_index: usize) {
         STATE.with(|s| {
             let ctx = s.borrow();
             let mut state = ctx.lock().unwrap_or_else(PoisonError::into_inner);
@@ -686,7 +718,8 @@ pub(super) mod sync_data_hook {
         });
     }
 
-    pub(in crate::store::fs) fn take_count() -> usize {
+    /// Returns and resets the number of `sync_data` calls observed.
+    pub fn take_count() -> usize {
         STATE.with(|s| {
             let ctx = s.borrow();
             let mut state = ctx.lock().unwrap_or_else(PoisonError::into_inner);
@@ -712,8 +745,10 @@ pub(super) mod sync_data_hook {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
-pub(super) mod syncfs_hook {
+/// Test hook tracking and injecting failures in `syncfs`.
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[doc(hidden)]
+pub mod syncfs_hook {
     use std::cell::RefCell;
     use std::io;
 
@@ -727,11 +762,13 @@ pub(super) mod syncfs_hook {
         static STATE: RefCell<State> = RefCell::new(State::default());
     }
 
-    pub(in crate::store::fs) fn reset() {
+    /// Resets the hook state for the current thread.
+    pub fn reset() {
         STATE.with(|s| *s.borrow_mut() = State::default());
     }
 
-    pub(in crate::store::fs) fn fail_on_call(call_index: usize) {
+    /// Fails the `call_index`-th `syncfs` invocation.
+    pub fn fail_on_call(call_index: usize) {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             state.calls = 0;
@@ -739,7 +776,8 @@ pub(super) mod syncfs_hook {
         });
     }
 
-    pub(in crate::store::fs) fn take_count() -> usize {
+    /// Returns and resets the number of `syncfs` calls observed.
+    pub fn take_count() -> usize {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             let calls = state.calls;

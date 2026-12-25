@@ -57,11 +57,14 @@ use pqvcs_server_ops::scan_input::{
 };
 
 /// Default largest number of candidate files in one scan run.
-pub(crate) const DEFAULT_MAX_SCAN_FILES: usize = 4_096;
+#[doc(hidden)]
+pub const DEFAULT_MAX_SCAN_FILES: usize = 4_096;
 /// Default largest number of byte chunks in one candidate file.
-pub(crate) const DEFAULT_MAX_CHUNKS_PER_FILE: usize = 1_024;
+#[doc(hidden)]
+pub const DEFAULT_MAX_CHUNKS_PER_FILE: usize = 1_024;
 /// Default largest number of unknown reasons accepted from one provider call.
-pub(crate) const DEFAULT_MAX_UNKNOWNS_PER_FILE: usize = 64;
+#[doc(hidden)]
+pub const DEFAULT_MAX_UNKNOWNS_PER_FILE: usize = 64;
 
 /// Bounds applied by the provider adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -417,10 +420,11 @@ pub trait DetectorProvider: SeamAdapter {
 /// ruleset's `(manifest_digest, engine_digest)` pair so multi-file scans avoid
 /// recompiling every rule per file. [`fmt::Debug`] emits only limits, counts,
 /// and digests, never NFA states or rule-pattern bytes.
-pub(crate) struct EmbeddedDetectorProvider {
+#[doc(hidden)]
+pub struct EmbeddedDetectorProvider {
     engine: DetectorEngine,
     cached_rules: Option<CompiledRuleSet>,
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     compile_count: usize,
 }
 
@@ -435,17 +439,19 @@ impl fmt::Debug for EmbeddedDetectorProvider {
 
 impl EmbeddedDetectorProvider {
     /// Creates an embedded provider around an engine with explicit limits.
-    pub(crate) const fn new(engine: DetectorEngine) -> Self {
+    #[doc(hidden)]
+    pub const fn new(engine: DetectorEngine) -> Self {
         Self {
             engine,
             cached_rules: None,
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             compile_count: 0,
         }
     }
 
-    #[cfg(test)]
-    pub(crate) const fn compile_count(&self) -> usize {
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub const fn compile_count(&self) -> usize {
         self.compile_count
     }
 }
@@ -475,7 +481,7 @@ impl DetectorProvider for EmbeddedDetectorProvider {
             self.cached_rules = None;
         }
         let compiled = self.cached_rules.get_or_insert_with(|| {
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             {
                 self.compile_count = self.compile_count.saturating_add(1);
             }
@@ -862,7 +868,8 @@ impl DetectorProviderAdapter {
     }
 }
 
-pub(crate) fn validate_scan_input_shape(
+#[doc(hidden)]
+pub fn validate_scan_input_shape(
     limits: DetectorAdapterLimits,
     input: &AdapterScanInput<'_>,
 ) -> Result<(), AdapterError> {
@@ -915,7 +922,8 @@ fn usize_to_u64(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
-fn encoded_finding(finding: &Finding) -> Result<Vec<u8>, RecordError> {
+#[doc(hidden)]
+pub fn encoded_finding(finding: &Finding) -> Result<Vec<u8>, RecordError> {
     let mut out = Vec::new();
     put_b(&mut out, &finding.rule_id)?;
     put_u64(&mut out, finding.tier as u64);
@@ -925,7 +933,8 @@ fn encoded_finding(finding: &Finding) -> Result<Vec<u8>, RecordError> {
     Ok(out)
 }
 
-fn encoded_canonical_evidence_len(evidence: &ScanEvidence) -> Result<usize, RecordError> {
+#[doc(hidden)]
+pub fn encoded_canonical_evidence_len(evidence: &ScanEvidence) -> Result<usize, RecordError> {
     let bytes = evidence.encode()?;
     let decoded = ScanEvidence::decode(&bytes)?;
     if decoded == *evidence {
@@ -998,7 +1007,8 @@ fn validate_engine_report(
     Ok(matches)
 }
 
-fn finding_from_match(path: &[u8], finding: &EngineMatch) -> Finding {
+#[doc(hidden)]
+pub fn finding_from_match(path: &[u8], finding: &EngineMatch) -> Finding {
     Finding {
         rule_id: finding.rule_id.clone(),
         tier: match finding.tier {
@@ -1486,6 +1496,3 @@ impl ScanRunner {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -24,7 +24,7 @@ use self::support_crates::{check_dev_only_support_crates, check_server_sim};
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
 const DEV_ONLY_SUPPORT_CRATES: [&str; 4] = [
     "pqvcs-wire-test-support",
-    "pqvcs-dev-feature-unify",
+    "pqvcs-cli-test-support",
     "pqvcs-sign-test-support",
     "pqvcs-server-sim-test-support",
 ];
@@ -995,14 +995,14 @@ fn check_crypto_provider(
                 package,
                 versions: versions.iter().map(|v| (*v).to_owned()).collect(),
             });
-        } else if let Some(actual) = versions.iter().next() {
-            if *actual != expected {
-                out.push(Violation::CryptoProviderVersion {
-                    package,
-                    expected,
-                    actual: (*actual).to_owned(),
-                });
-            }
+        } else if let Some(actual) = versions.iter().next()
+            && *actual != expected
+        {
+            out.push(Violation::CryptoProviderVersion {
+                package,
+                expected,
+                actual: (*actual).to_owned(),
+            });
         }
     }
 
@@ -1016,7 +1016,8 @@ fn check_crypto_provider(
             let controlled_crypto = is_secondary_crypto(name) || name == "chacha20";
             let allowed_crypto =
                 is_scoped_postgres_crypto(metadata, production_reachable, id, name)
-                    || is_inert_webpki_ring(metadata, production_reachable, id, name);
+                    || is_inert_webpki_ring(metadata, production_reachable, id, name)
+                    || (name == "chacha20" && root.name == "pqvcs-cli-test-support");
             if controlled_crypto && !allowed_crypto {
                 out.push(Violation::SecondaryCrypto {
                     dependent: root.name.clone(),
@@ -1206,10 +1207,10 @@ fn contains_any_test_double_candidate(text: &str) -> bool {
         let abs = pos.saturating_add(rel);
         let next_pos = abs.saturating_add(1);
         if bytes.get(next_pos) == Some(&b'i') {
-            if let Some(tail) = bytes.get(abs..) {
-                if tail.starts_with(b"SimFs") || tail.starts_with(b"SimSigner") {
-                    return true;
-                }
+            if let Some(tail) = bytes.get(abs..)
+                && (tail.starts_with(b"SimFs") || tail.starts_with(b"SimSigner"))
+            {
+                return true;
             }
             if abs >= 8
                 && bytes
@@ -1439,19 +1440,16 @@ fn check_server_core(
 
         let mut roots = Vec::new();
         let src_dir = match sources {
-            SourceLookup::Indexed(loaded) => loaded
-                .by_package
-                .get(&core.id)
-                .map(|(dir, _)| dir.clone())
-                .or_else(|| {
-                    Path::new(&core.manifest_path)
-                        .parent()
-                        .map(|dir| canonical_or_original(dir).join("src"))
-                }),
-            SourceLookup::Slice(_) => Path::new(&core.manifest_path)
+            SourceLookup::Indexed(loaded) => {
+                loaded.by_package.get(&core.id).map(|(d, _)| d.clone())
+            }
+            SourceLookup::Slice(_) => None,
+        }
+        .or_else(|| {
+            Path::new(&core.manifest_path)
                 .parent()
-                .map(|dir| canonical_or_original(dir).join("src")),
-        };
+                .map(|dir| canonical_or_original(dir).join("src"))
+        });
         let crate_sources = crate_source_files(core, sources);
         if let Some(dir) = &src_dir {
             for name in ["lib.rs", "main.rs"] {
@@ -1461,23 +1459,23 @@ fn check_server_core(
                 }
             }
         }
-        if roots.is_empty() {
-            if let Some(dir) = &src_dir {
-                out.push(Violation::ServerCoreUnsafe {
-                    path: dir.join("lib.rs"),
-                });
-            }
+        if roots.is_empty()
+            && let Some(dir) = &src_dir
+        {
+            out.push(Violation::ServerCoreUnsafe {
+                path: dir.join("lib.rs"),
+            });
         }
         for (path, source) in roots {
-            if !source.text.contains("#![forbid(unsafe_code)]") {
-                let compact: String = source
+            let has_forbid = source.text.contains("#![forbid(unsafe_code)]")
+                || source
                     .text
                     .chars()
                     .filter(|ch| !ch.is_whitespace())
-                    .collect();
-                if !compact.contains("#![forbid(unsafe_code)]") {
-                    out.push(Violation::ServerCoreUnsafe { path });
-                }
+                    .collect::<String>()
+                    .contains("#![forbid(unsafe_code)]");
+            if !has_forbid {
+                out.push(Violation::ServerCoreUnsafe { path });
             }
         }
     }

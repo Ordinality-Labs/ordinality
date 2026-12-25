@@ -105,10 +105,10 @@ impl ControlPlaneReadState {
                 let eval_time = evaluation_time_ms.ok_or_else(bad)?;
                 let input = ProofIngest::new(attempt_id, proof_bytes, service, eval_time)
                     .map_err(|_| bad())?;
-                if let Some(active) = self.scopes.active_policy_release(&scope) {
-                    if !proof_matches_active_release(&input.proof_bytes, active) {
-                        return Ok(());
-                    }
+                if let Some(active) = self.scopes.active_policy_release(&scope)
+                    && !proof_matches_active_release(&input.proof_bytes, active)
+                {
+                    return Ok(());
                 }
                 let _ = self.queue.ingest_proof(&scope, &input);
             }

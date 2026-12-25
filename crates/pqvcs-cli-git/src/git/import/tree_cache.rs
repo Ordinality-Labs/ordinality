@@ -3,18 +3,19 @@ use super::*;
 pub(super) const MAX_PARSED_GIT_TREES: usize = 4_096;
 pub(super) const MAX_PARSED_GIT_TREE_ENTRIES: usize = 262_144;
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 std::thread_local! {
     static PARSED_GIT_TREE_MISSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_parsed_git_tree_miss() {
     PARSED_GIT_TREE_MISSES.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-pub(in crate::git) fn take_parsed_git_tree_misses() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_parsed_git_tree_misses() -> usize {
     PARSED_GIT_TREE_MISSES.with(|count| count.replace(0))
 }
 
@@ -22,10 +23,14 @@ pub(in crate::git) fn take_parsed_git_tree_misses() -> usize {
 /// Shared across `attribute_probe_tree`, `validate_git_tree_budget`,
 /// `Conversion::enter_directory`, `flatten_git_tree`, and staged index rescue
 /// so each changed Git tree is read over `CatFile` and parsed at most once.
-pub(in crate::git) struct ParsedGitTreeCache {
-    pub(super) entries: HashMap<GitId, Rc<[GitTreeEntry]>>,
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct ParsedGitTreeCache {
+    #[doc(hidden)]
+    pub entries: HashMap<GitId, Rc<[GitTreeEntry]>>,
     pub(super) order: VecDeque<(GitId, usize)>,
-    pub(super) total_entries: usize,
+    #[doc(hidden)]
+    pub total_entries: usize,
     max_trees: usize,
     max_entries: usize,
 }
@@ -37,7 +42,8 @@ impl Default for ParsedGitTreeCache {
 }
 
 impl ParsedGitTreeCache {
-    pub(in crate::git) fn with_limits(max_trees: usize, max_entries: usize) -> Self {
+    #[doc(hidden)]
+    pub fn with_limits(max_trees: usize, max_entries: usize) -> Self {
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
@@ -66,7 +72,8 @@ impl ParsedGitTreeCache {
         }
     }
 
-    pub(in crate::git) fn get_or_parse(
+    #[doc(hidden)]
+    pub fn get_or_parse(
         &mut self,
         reader: &mut CatFile,
         format: ObjectFormat,
@@ -75,7 +82,7 @@ impl ParsedGitTreeCache {
         if let Some(cached) = self.entries.get(tree_id) {
             return Ok(Rc::clone(cached));
         }
-        #[cfg(test)]
+        #[cfg(debug_assertions)]
         record_parsed_git_tree_miss();
         let body = object(reader, tree_id, GitObjectType::Tree)?;
         let parsed: Rc<[GitTreeEntry]> = Rc::from(parse_tree(format, &body)?);
@@ -83,7 +90,8 @@ impl ParsedGitTreeCache {
         Ok(parsed)
     }
 
-    pub(in crate::git) fn get_or_parse_optional(
+    #[doc(hidden)]
+    pub fn get_or_parse_optional(
         &mut self,
         reader: &mut CatFile,
         format: ObjectFormat,
@@ -94,7 +102,7 @@ impl ParsedGitTreeCache {
         }
         match reader.read(tree_id)? {
             Some((GitObjectType::Tree, body)) => {
-                #[cfg(test)]
+                #[cfg(debug_assertions)]
                 record_parsed_git_tree_miss();
                 let parsed: Rc<[GitTreeEntry]> = Rc::from(parse_tree(format, &body)?);
                 self.insert_parsed(tree_id, &parsed);

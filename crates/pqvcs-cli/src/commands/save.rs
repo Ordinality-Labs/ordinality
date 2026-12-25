@@ -1,9 +1,8 @@
 //! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to
 //! 11.3).
 
-use std::io::{self, IsTerminal};
+use std::io::{self, BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use clap::Args;
 use pqvcs_cli_wc::wc::overlay::{DetachedOverlay, ScanOverlayStore};
@@ -19,18 +18,20 @@ use pqvcs_keystore::KeyStore;
 mod agent_proof;
 
 use super::editor;
+use super::file_diff::hunk_select::materialize_selected_tree;
 use super::integrate::load_change;
 use super::RunContext;
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json;
+use crate::keys::{ensure_key_store_outside_repo, VerifiedKeyStore};
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::scan::{RevisionScan, SnapshotReport};
-use crate::wc::tree::{EmptyDirs, TreeCache};
 
 mod format;
+mod patch;
 mod paths;
 mod template;
 
@@ -39,8 +40,10 @@ use format::format_save_confirmation;
 use format::format_save_confirmation_with_verb;
 use paths::build_scoped_tree;
 pub(crate) use paths::paths_for_repo;
+#[cfg(test)]
+use template::TreeDiffSummary;
 use template::{
-    build_verbose_diff, save_editor_template, DraftRecoveryGuard, ParentDisplay,
+    build_verbose_diff, diff_trees, save_editor_template, DraftRecoveryGuard, ParentDisplay,
     SaveTemplateContext, TargetBranchDisplay,
 };
 
@@ -71,9 +74,14 @@ pub struct SaveArgs {
     /// (populated from the global `-v`/`--verbose` flag on the CLI or set directly in tests).
     #[arg(skip)]
     pub verbose: bool,
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
+    /// Interactively select hunks to save (alias: `-i`/`--interactive`).
+    #[arg(
+        short = 'p',
+        long = "patch",
+        short_alias = 'i',
+        visible_alias = "interactive"
+    )]
+    pub patch: bool,
     /// Save only changes under these paths (default: all working-copy changes).
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -82,7 +90,9 @@ pub struct SaveArgs {
 /// Describes the working-copy change and starts a new one.
 pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = ctx.key_store()?;
-    save_with_terminal(args, ctx, &key_store, io::stdin().is_terminal())
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    save_with_terminal_and_input(args, ctx, &key_store, stdin.is_terminal(), &mut input)
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
@@ -94,7 +104,21 @@ pub fn save_with_terminal_for_test(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    save_with_terminal(args, ctx, key_store, is_terminal)
+    let mut empty: &[u8] = &[];
+    save_with_terminal_and_input(args, ctx, key_store, is_terminal, &mut empty)
+}
+
+/// Test-only entrypoint allowing integration tests to drive interactive `-p`
+/// hunk selection deterministically with scripted input.
+#[cfg(any(test, debug_assertions))]
+pub fn save_with_terminal_and_input_for_test<R: BufRead>(
+    args: &SaveArgs,
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    is_terminal: bool,
+    input: &mut R,
+) -> Result<(), CliError> {
+    save_with_terminal_and_input(args, ctx, key_store, is_terminal, input)
 }
 
 struct PreEditorScan {
@@ -111,26 +135,58 @@ fn file_stamp(path: &Path) -> Option<(u64, u64)> {
     Some((meta.len(), crate::wc::state::mtime_ns(&meta)))
 }
 
-fn save_with_terminal(
+fn save_with_terminal_and_input(
     args: &SaveArgs,
     ctx: &RunContext,
     key_store: &KeyStore,
     is_terminal: bool,
+    input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
-    if args.json && args.message.is_none() && !args.amend {
+    if args.patch && ctx.is_json() {
+        return Err(CliError::Editor(
+            "ord save -p/--patch cannot be combined with --json".to_owned(),
+        ));
+    }
+    if args.patch && !is_terminal {
+        return Err(CliError::Editor(
+            "ord save -p/--patch requires an interactive terminal".to_owned(),
+        ));
+    }
+    if ctx.is_json() && args.message.is_none() && !args.amend {
         return Err(CliError::Editor(
             "ord save --json requires -m/--message (cannot launch interactive editor)".to_owned(),
         ));
     }
-    let (message, repo, draft_guard, signer_kind, pre_editor_scan) = if args.message.is_none()
+    let (hunk_selection, patch_pre_scan, patch_pre_tree, patch_verified_key_store) = if args.patch {
+        let (sel, pre_scan, pre_tree, verified) =
+            patch::prompt_save_hunk_selection(args, ctx, key_store, input)?;
+        (Some(sel), Some(pre_scan), Some(pre_tree), Some(verified))
+    } else {
+        (None, None, None, None)
+    };
+
+    let (message, repo, draft_guard, signer_kind, pre_editor_scan, verified_key_store) = if args
+        .message
+        .is_none()
         && !args.amend
         && is_terminal
     {
-        let (editor_spec, template, repo_dir, repo_root, config, colocated, signer_kind, pre_scan) = {
+        let (
+            editor_spec,
+            template,
+            repo_dir,
+            repo_root,
+            config,
+            colocated,
+            signer_kind,
+            pre_scan,
+            verified_key_store,
+        ) = {
             let repo = ctx.open_repo(LockMode::Read)?;
             super::bisect::refuse_bisect_in_progress(&repo)?;
-            let signer_kind = resolve_signer_kind(ctx, &repo, key_store)?;
+            let (signer_kind, verified_key_store) =
+                resolve_signer_kind_with_cached(ctx, &repo, key_store, patch_verified_key_store)?;
             if args.no_verify && signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
             }
@@ -165,8 +221,11 @@ fn save_with_terminal(
             let parent_tree = parent_change.as_ref().map(|parent| parent.tree.clone());
             let empty_tree = empty_tree_id(&repo)?;
             let base_tree = parent_tree.as_ref().unwrap_or(&empty_tree);
-            let saved_tree =
-                build_scoped_tree(&repo, &overlay, base_tree, &current.tree, &save_paths)?;
+            let saved_tree = if let Some(ref sel) = hunk_selection {
+                materialize_selected_tree(&overlay, repo.config().hash, base_tree, sel)?
+            } else {
+                build_scoped_tree(&repo, &overlay, base_tree, &current.tree, &save_paths)?
+            };
             if saved_tree == *base_tree && !args.allow_empty {
                 return Err(CliError::NothingToSave);
             }
@@ -214,11 +273,12 @@ fn save_with_terminal(
                 colocated,
                 signer_kind,
                 pre_scan,
+                verified_key_store,
             )
         };
         // `repo` and its read lock are dropped before spawning the editor or any hook.
         let (final_message, draft_guard, hooks_ran) = if args.no_verify {
-            ctx.write_stderr_line("ord: warning: skipping pre-save hooks (--no-verify)");
+            ctx.write_warning("skipping pre-save hooks (--no-verify)");
             let prompted = editor::prompt_message_with(&editor_spec, &template)?;
             let draft_path = editor::write_draft_message(&repo_dir, &prompted)?;
             (prompted, DraftRecoveryGuard::new(draft_path), false)
@@ -258,17 +318,20 @@ fn save_with_terminal(
             Some(draft_guard),
             signer_kind,
             pre_editor_scan,
+            verified_key_store,
         )
     } else {
         let mut repo = ctx.open_repo(LockMode::Write)?;
         super::bisect::refuse_bisect_in_progress(&repo)?;
-        let signer_kind = resolve_signer_kind(ctx, &repo, key_store)?;
+        let (signer_kind, verified_key_store) =
+            resolve_signer_kind_with_cached(ctx, &repo, key_store, patch_verified_key_store)?;
         let mut resolved_message = args.message.clone();
+        let mut hooks_ran = false;
         if args.no_verify {
             if signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
             }
-            ctx.write_stderr_line("ord: warning: skipping pre-save hooks (--no-verify)");
+            ctx.write_warning("skipping pre-save hooks (--no-verify)");
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
             if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
@@ -277,6 +340,7 @@ fn save_with_terminal(
                 // Drop `repo` and its write lock before running any hook subprocess.
                 drop(repo);
                 crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+                hooks_ran = true;
                 let initial = resolved_message.as_deref().unwrap_or("");
                 let source = resolved_message.as_deref().map(|_| "message");
                 let prepared = crate::hooks::run_prepare_commit_msg(
@@ -300,14 +364,23 @@ fn save_with_terminal(
                 repo = ctx.open_repo(LockMode::Write)?;
             }
         }
-        (resolved_message, repo, None, signer_kind, None)
+        let pre_editor_scan = (!hooks_ran).then_some(patch_pre_scan).flatten();
+        (
+            resolved_message,
+            repo,
+            None,
+            signer_kind,
+            pre_editor_scan,
+            verified_key_store,
+        )
     };
 
     let mut idx = super::open_index_write(&repo)?;
-    let signer = ctx.lazy_signer(&repo, key_store, SystemClock.now())?;
+    let signer = ctx.lazy_signer_from_verified(&repo, verified_key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
     let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
-    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
+    let mut bridge =
+        super::prepare_before_snapshot(&repo, &mut idx, &signer, signer.verified_key_store())?;
     let batch = repo.store().batch();
     let scan = if let Some(pre) = pre_editor_scan {
         let can_reuse = pre.scan.report.warnings.is_empty()
@@ -324,6 +397,16 @@ fn save_with_terminal(
         if can_reuse {
             pre.overlay.persist_into(&batch)?;
             pre.scan
+        } else if args.patch {
+            patch::verify_and_rescan_patch_tree(
+                &repo,
+                &idx,
+                &include,
+                &batch,
+                &mut bridge,
+                pre,
+                patch_pre_tree.as_ref(),
+            )?
         } else {
             drop(pre);
             crate::wc::scan::scan_revision_with_store_and_context(
@@ -376,8 +459,11 @@ fn save_with_terminal(
                 "cannot amend: no parent revision (@-) to amend",
             ))?;
         let prev_change = load_change(&batch, &prev_rev)?;
-        let amended_tree =
-            build_scoped_tree(&repo, &batch, &prev_change.tree, &current.tree, &save_paths)?;
+        let amended_tree = if let Some(ref sel) = hunk_selection {
+            materialize_selected_tree(&batch, repo.config().hash, &prev_change.tree, sel)?
+        } else {
+            build_scoped_tree(&repo, &batch, &prev_change.tree, &current.tree, &save_paths)?
+        };
         let description = match &message {
             Some(msg) => msg.as_bytes().to_vec(),
             None => prev_change.description.clone(),
@@ -435,7 +521,11 @@ fn save_with_terminal(
             .map(|p| Ok::<_, CliError>(load_change(&batch, p)?.tree))
             .transpose()?;
         let base_tree = parent_tree.as_ref().unwrap_or(&empty_tree);
-        let saved_tree = build_scoped_tree(&repo, &batch, base_tree, &current.tree, &save_paths)?;
+        let saved_tree = if let Some(ref sel) = hunk_selection {
+            materialize_selected_tree(&batch, repo.config().hash, base_tree, sel)?
+        } else {
+            build_scoped_tree(&repo, &batch, base_tree, &current.tree, &save_paths)?
+        };
         if saved_tree == *base_tree && !args.allow_empty {
             drop(batch);
             return Err(CliError::NothingToSave);
@@ -489,8 +579,14 @@ fn save_with_terminal(
             proof::ProofSnapshotError::Cli(error) => error,
             error => CliError::Proof(error.to_string()),
         })?;
-        let (path, warrant_id) =
-            agent_proof::create_agent_proof(&repo, &batch, resolved, key_store, &snapshot, ctx)?;
+        let (path, warrant_id) = agent_proof::create_agent_proof(
+            &repo,
+            &batch,
+            resolved,
+            signer.verified_key_store(),
+            &snapshot,
+            ctx,
+        )?;
         (Some(path), Some(warrant_id))
     } else {
         (None, None)
@@ -531,7 +627,7 @@ fn save_with_terminal(
     };
     let post_save_root = repo.root().to_path_buf();
     let post_save_config = repo.config().clone();
-    if args.json {
+    if ctx.is_json() {
         let out = json::success_stream("save", 384, |w| {
             w.object(|obj| {
                 obj.field_str("schema", SAVE_JSON_SCHEMA);
@@ -598,9 +694,7 @@ fn save_with_terminal(
             })?;
     }
     if let Err(err) = super::auto_pack::maybe_auto_pack(&repo, preserve_loose.as_ref()) {
-        ctx.write_stderr_line(&format!(
-            "ord: warning: automatic packfile compaction skipped: {err}"
-        ));
+        ctx.write_warning(&format!("automatic packfile compaction skipped: {err}"));
     }
     // Release the repository write lock before running `post-save` hooks so
     // hooks can invoke read-only `ord` commands without lock contention.
@@ -614,69 +708,47 @@ fn save_with_terminal(
                 if let Err(err) =
                     crate::hooks::run_post_save(&post_save_root, &post_save_config, signer_kind)
                 {
-                    ctx.write_stderr_line(&format!("ord: warning: {err}"));
+                    ctx.write_warning(&err.to_string());
                 }
             }
             Ok(false) => {}
             Err(err) => {
-                ctx.write_stderr_line(&format!("ord: warning: {err}"));
+                ctx.write_warning(&err.to_string());
             }
         }
     }
     Ok(())
 }
 
-fn resolve_signer_kind(
+fn resolve_signer_kind<'a>(
     ctx: &RunContext,
     repo: &Repo,
-    key_store: &KeyStore,
-) -> Result<crate::hooks::SignerKind, CliError> {
+    key_store: &'a KeyStore,
+) -> Result<(crate::hooks::SignerKind, VerifiedKeyStore<'a>), CliError> {
+    resolve_signer_kind_with_cached(ctx, repo, key_store, None)
+}
+
+fn resolve_signer_kind_with_cached<'a>(
+    ctx: &RunContext,
+    repo: &Repo,
+    key_store: &'a KeyStore,
+    cached: Option<VerifiedKeyStore<'a>>,
+) -> Result<(crate::hooks::SignerKind, VerifiedKeyStore<'a>), CliError> {
     use crate::hooks::SignerKind;
-    let signer = ctx.lazy_signer(repo, key_store, SystemClock.now())?;
-    Ok(if signer.is_agent() {
+    let verified = match cached {
+        Some(verified) => {
+            verified.ensure_for_repo(repo.root())?;
+            verified
+        }
+        None => ensure_key_store_outside_repo(repo.root(), key_store)?,
+    };
+    let signer = ctx.lazy_signer_from_verified(repo, verified.clone(), SystemClock.now())?;
+    let kind = if signer.is_agent() {
         SignerKind::Agent
     } else {
         SignerKind::Device
-    })
-}
-
-pub(super) struct TreeDiffSummary {
-    pub(super) added: Vec<Vec<u8>>,
-    pub(super) modified: Vec<Vec<u8>>,
-    pub(super) deleted: Vec<Vec<u8>>,
-}
-
-fn diff_trees(
-    store: &dyn ObjectStore,
-    parent_tree_id: Option<&ObjectId>,
-    current_tree_id: &ObjectId,
-    empty_tree_id: &ObjectId,
-) -> Result<TreeDiffSummary, CliError> {
-    let mut cache = TreeCache::new(store);
-    let old_root = match parent_tree_id {
-        Some(id) => id,
-        None => {
-            cache.insert(empty_tree_id.clone(), Rc::new(Tree::empty()));
-            empty_tree_id
-        }
     };
-    let diff = cache.diff_trees_with(old_root, current_tree_id, EmptyDirs::Omit)?;
-    let mut added = Vec::new();
-    let mut modified = Vec::new();
-    let mut deleted = Vec::new();
-    for (path, entry) in diff {
-        match (entry.old, entry.new) {
-            (None, Some(_)) => added.push(path),
-            (Some(_), Some(_)) => modified.push(path),
-            (Some(_), None) => deleted.push(path),
-            (None, None) => {}
-        }
-    }
-    Ok(TreeDiffSummary {
-        added,
-        modified,
-        deleted,
-    })
+    Ok((kind, verified))
 }
 
 /// Result of recording a save commit shared by `ord save` and `ord proof create`.
@@ -899,7 +971,7 @@ pub(super) fn id_prefix(id: &ObjectId) -> String {
 /// as it is for warnings everywhere else in the CLI.
 pub(crate) fn print_snapshot_warnings(ctx: &RunContext, report: &SnapshotReport) {
     for warning in &report.warnings {
-        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
+        ctx.write_warning(&warning.to_string());
     }
 }
 

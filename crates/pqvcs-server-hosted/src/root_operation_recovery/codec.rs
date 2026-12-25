@@ -11,15 +11,15 @@ use super::{
     RootOperationOutcome,
 };
 
-pub(super) const HEAD_TAG: &[u8] = b"pqvcs/root-operation/head/v1\0";
-pub(super) const HEAD_TAG_V2: &[u8] = b"pqvcs/root-operation/head/v2\0";
+pub const HEAD_TAG: &[u8] = b"pqvcs/root-operation/head/v1\0";
+pub const HEAD_TAG_V2: &[u8] = b"pqvcs/root-operation/head/v2\0";
 const HEAD_V2_FIXED_BYTES: usize = HEAD_TAG_V2.len() + 52 + 8 + 8 + 4 + 8 + 4;
 const HEAD_V2_SPAN_BYTES: usize = 8 + 8 + 8 + 8 + 20 + 52;
 const INTENT_TAG: &[u8] = b"pqvcs/root-operation/intent/v1\0";
 const RESULT_TAG: &[u8] = b"pqvcs/root-operation/result/v1\0";
 const NO_Q: u64 = u64::MAX;
 
-pub(super) fn purpose_code(p: SignPurpose) -> u64 {
+pub fn purpose_code(p: SignPurpose) -> u64 {
     match p {
         SignPurpose::LogKeyCertificate => 1,
         SignPurpose::WitnessConfiguration => 2,
@@ -44,7 +44,7 @@ fn purpose_decode(v: u64) -> Option<SignPurpose> {
     }
 }
 
-pub(super) fn key_code(k: RootKeyType) -> u64 {
+pub fn key_code(k: RootKeyType) -> u64 {
     match k {
         RootKeyType::Composite => 1,
         RootKeyType::HssL1 => 2,
@@ -59,7 +59,7 @@ fn key_decode(v: u64) -> Option<RootKeyType> {
     }
 }
 
-pub(super) fn leaf_code(s: LeafState) -> u64 {
+pub fn leaf_code(s: LeafState) -> u64 {
     match s {
         LeafState::Reserved => 1,
         LeafState::Issued => 2,
@@ -99,7 +99,7 @@ fn backend_decode(v: u64) -> Option<BackendErrorKind> {
     }
 }
 
-pub(super) fn encode_head(
+pub fn encode_head(
     root: &[u8; 48],
     key: RootKeyType,
     head: &Head,
@@ -137,7 +137,7 @@ pub(super) fn encode_head(
     Ok(out)
 }
 
-pub(super) fn decode_head(
+pub fn decode_head(
     bytes: &[u8],
     root: &[u8; 48],
     key: RootKeyType,
@@ -194,17 +194,15 @@ pub(super) fn decode_head(
                 let digest_bytes = reader.b_exact(48).map_err(|_| bad())?;
                 let mut digest48 = [0u8; 48];
                 digest48.copy_from_slice(digest_bytes.bytes);
-                if leaf_state == LeafState::Burned {
-                    if let Some(last) = spans.last_mut() {
-                        if last.state == LeafState::Burned
-                            && last.purpose == purpose
-                            && last.request_id == request_id
-                            && last.digest48 == digest48
-                        {
-                            last.end_q = q;
-                            continue;
-                        }
-                    }
+                if leaf_state == LeafState::Burned
+                    && let Some(last) = spans.last_mut()
+                    && last.state == LeafState::Burned
+                    && last.purpose == purpose
+                    && last.request_id == request_id
+                    && last.digest48 == digest48
+                {
+                    last.end_q = q;
+                    continue;
                 }
                 spans.push(LeafSpan {
                     start_q: q,
@@ -305,7 +303,7 @@ pub(super) fn decode_head(
     })
 }
 
-pub(super) fn encode_intent(intent: &RootOperationIntent) -> Result<Vec<u8>, RootOperationError> {
+pub fn encode_intent(intent: &RootOperationIntent) -> Result<Vec<u8>, RootOperationError> {
     let bad = || RootOperationError::MalformedStoredRecord("intent");
     let mut out = Vec::new();
     out.extend_from_slice(INTENT_TAG);
@@ -319,7 +317,7 @@ pub(super) fn encode_intent(intent: &RootOperationIntent) -> Result<Vec<u8>, Roo
     Ok(out)
 }
 
-pub(super) fn decode_intent(bytes: &[u8]) -> Result<RootOperationIntent, RootOperationError> {
+pub fn decode_intent(bytes: &[u8]) -> Result<RootOperationIntent, RootOperationError> {
     let bad = || RootOperationError::MalformedStoredRecord("intent");
     let mut reader = Reader::new(bytes);
     reader.tag(INTENT_TAG).map_err(|_| bad())?;
@@ -349,7 +347,7 @@ pub(super) fn decode_intent(bytes: &[u8]) -> Result<RootOperationIntent, RootOpe
     })
 }
 
-pub(super) fn encode_result(
+pub fn encode_result(
     root: &[u8; 48],
     id: SignRequestId,
     purpose: SignPurpose,
@@ -396,7 +394,7 @@ pub(super) fn encode_result(
     Ok(out)
 }
 
-pub(super) fn decode_result(
+pub fn decode_result(
     bytes: &[u8],
 ) -> Result<
     (

@@ -263,7 +263,8 @@ pub struct AttachmentError {
 }
 
 impl AttachmentError {
-    const fn new(mismatch: Mismatch, index: usize) -> Self {
+    #[doc(hidden)]
+    pub const fn new(mismatch: Mismatch, index: usize) -> Self {
         Self { mismatch, index }
     }
 }
@@ -362,10 +363,10 @@ fn compare(
     if listed.len() != ops.len() || ops.is_empty() {
         return Err(AttachmentError::new(Mismatch::Count, ops.len()));
     }
-    if let Some(first) = first {
-        if listed.first() != Some(first) || ops.first().map(|op| &op.id) != Some(first) {
-            return Err(AttachmentError::new(Mismatch::First, 0));
-        }
+    if let Some(first) = first
+        && (listed.first() != Some(first) || ops.first().map(|op| &op.id) != Some(first))
+    {
+        return Err(AttachmentError::new(Mismatch::First, 0));
     }
     if let Some(last) = last {
         let last_index = ops.len().saturating_sub(1);

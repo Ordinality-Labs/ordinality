@@ -1,11 +1,12 @@
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::store::*;
+use pqvcs_kernel::store::{FsStore, MemoryStore, ObjectStore};
 
-use crate::test_dir::TestDir;
+use crate::unit::test_dir::TestDir;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::object::{Blob, Chunk};
+use pqvcs_kernel::store::{try_map_parallel, PreparedObject};
 
 fn random_id(alg: HashAlgorithm) -> ObjectId {
     let mut d = vec![0u8; alg.len()];
@@ -186,4 +187,165 @@ fn batch_get_returns_first_missing_id_deterministically() {
             "expected first missing id {missing_first}, got {err:?}"
         );
     });
+}
+
+#[test]
+fn try_map_parallel_returns_lowest_index_error() {
+    let items: Vec<usize> = (0..32).collect();
+    let err = try_map_parallel(&items, |&i| {
+        if i == 7 || i == 19 || i == 25 {
+            let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &i.to_be_bytes());
+            return Err(KernelError::NotFound(id));
+        }
+        Ok(i * 2)
+    })
+    .unwrap_err();
+    let expected = ObjectId::of_encoded(HashAlgorithm::Sha384, &7usize.to_be_bytes());
+    assert!(matches!(err, KernelError::NotFound(ref id) if *id == expected));
+}
+
+#[test]
+fn put_prepared_batch_round_trip_and_preserves_order() {
+    use std::cell::RefCell;
+
+    struct NonSyncStore {
+        inner: MemoryStore,
+        puts: RefCell<usize>,
+    }
+
+    impl ObjectStore for NonSyncStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            *self.puts.borrow_mut() += 1;
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.inner.get(id)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let make_prepared = |alg: HashAlgorithm| -> Vec<PreparedObject> {
+        let mut items: Vec<PreparedObject> = (0..10)
+            .map(|i| {
+                let bytes = Chunk {
+                    content: format!("prepared-item-{i}").into_bytes(),
+                }
+                .encode()
+                .unwrap();
+                let id = ObjectId::of_encoded(alg, &bytes);
+                PreparedObject::new_validated(id, bytes)
+            })
+            .collect();
+        // Include a duplicate entry to exercise idempotency.
+        items.push(items[2].clone());
+        items
+    };
+
+    each_backend(|store, alg| {
+        assert!(store.put_prepared_batch(Vec::new()).unwrap().is_empty());
+        let items = make_prepared(alg);
+        let expected_ids: Vec<ObjectId> = items.iter().map(|p| p.id().clone()).collect();
+        let expected_bytes: Vec<Vec<u8>> = items.iter().map(|p| p.as_bytes().to_vec()).collect();
+        let ids = store.put_prepared_batch(items).unwrap();
+        assert_eq!(ids, expected_ids);
+        for (id, bytes) in ids.iter().zip(expected_bytes.iter()) {
+            assert_eq!(store.get(id).unwrap(), *bytes);
+        }
+    });
+
+    // Also test FsStoreBatch and !Sync default implementation.
+    for alg in HashAlgorithm::ALL {
+        let dir = TestDir::new("prepared-fs-batch");
+        let fs_store = FsStore::new(dir.path(), alg);
+        let batch = fs_store.batch();
+        assert!(batch.put_prepared_batch(Vec::new()).unwrap().is_empty());
+        let items = make_prepared(alg);
+        let expected_ids: Vec<ObjectId> = items.iter().map(|p| p.id().clone()).collect();
+        let expected_bytes: Vec<Vec<u8>> = items.iter().map(|p| p.as_bytes().to_vec()).collect();
+        let ids = batch.put_prepared_batch(items).unwrap();
+        assert_eq!(ids, expected_ids);
+        batch.finish().unwrap();
+        for (id, bytes) in ids.iter().zip(expected_bytes.iter()) {
+            assert_eq!(fs_store.get(id).unwrap(), *bytes);
+        }
+
+        let non_sync = NonSyncStore {
+            inner: MemoryStore::new(alg),
+            puts: RefCell::new(0),
+        };
+        let items = make_prepared(alg);
+        let expected_ids: Vec<ObjectId> = items.iter().map(|p| p.id().clone()).collect();
+        let ids = non_sync.put_prepared_batch(items).unwrap();
+        assert_eq!(ids, expected_ids);
+        assert_eq!(*non_sync.puts.borrow(), expected_ids.len());
+    }
+}
+
+#[test]
+fn put_prepared_batch_rejects_mismatched_algorithm_without_partial_writes() {
+    let good_bytes = Chunk {
+        content: b"good".to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let bad_bytes = Chunk {
+        content: b"wrong-alg".to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let good_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &good_bytes);
+    let bad_id = ObjectId::of_encoded(HashAlgorithm::Sha512, &bad_bytes);
+    let make_mixed = || {
+        vec![
+            PreparedObject::new_validated(good_id.clone(), good_bytes.clone()),
+            PreparedObject::new_validated(bad_id.clone(), bad_bytes.clone()),
+        ]
+    };
+
+    let mem = MemoryStore::new(HashAlgorithm::Sha384);
+    assert!(matches!(
+        mem.put_prepared_batch(make_mixed()),
+        Err(KernelError::InvalidParams(_))
+    ));
+    assert!(!mem.contains(&good_id).unwrap());
+
+    let dir = TestDir::new("prepared-alg-mismatch-fs");
+    let fs_store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    assert!(matches!(
+        fs_store.put_prepared_batch(make_mixed()),
+        Err(KernelError::InvalidParams(_))
+    ));
+    assert!(!fs_store.contains(&good_id).unwrap());
+
+    let batch = fs_store.batch();
+    assert!(matches!(
+        batch.put_prepared_batch(make_mixed()),
+        Err(KernelError::InvalidParams(_))
+    ));
+    assert!(!batch.contains(&good_id).unwrap());
+    batch.finish().unwrap();
+}
+
+#[test]
+fn prepared_object_prepare_validates_and_hashes_once() {
+    let err = PreparedObject::prepare(
+        HashAlgorithm::Sha384,
+        b"not-valid-canonical-object".to_vec(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, KernelError::Decode(_)), "got {err:?}");
+
+    let bytes = Chunk {
+        content: b"prepared-payload".to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let expected_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes);
+    let prepared = PreparedObject::prepare(HashAlgorithm::Sha384, bytes.clone()).unwrap();
+    assert_eq!(prepared.id(), &expected_id);
+    assert_eq!(prepared.as_bytes(), bytes.as_slice());
 }

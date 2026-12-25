@@ -460,14 +460,14 @@ pub fn check_allocator_observation(
     if observation.panicked {
         return Err(err(HarnessErrorKind::PanicObserved, oracle, "panic"));
     }
-    if let Some(ceiling) = allocation_ceiling(observation.input_bytes) {
-        if observation.peak_allocated_bytes > ceiling {
-            return Err(err(
-                HarnessErrorKind::AllocationLimitExceeded,
-                oracle,
-                "peakAllocatedBytes",
-            ));
-        }
+    if let Some(ceiling) = allocation_ceiling(observation.input_bytes)
+        && observation.peak_allocated_bytes > ceiling
+    {
+        return Err(err(
+            HarnessErrorKind::AllocationLimitExceeded,
+            oracle,
+            "peakAllocatedBytes",
+        ));
     }
     Ok(())
 }
@@ -488,7 +488,8 @@ fn oracle_hash(
     }
 }
 
-fn leaf_digest(
+#[doc(hidden)]
+pub fn leaf_digest(
     hasher: &dyn NativeHasher,
     alg: HashAlg,
     leaf: &[u8],
@@ -1459,13 +1460,13 @@ pub fn compile_harness_publication(
             }
             _ => {}
         }
-        if let Some(error) = case.expected_error {
-            if !error_allowed(case.oracle, error) {
-                return Err(puberr(
-                    HarnessErrorKind::InvalidValue,
-                    "case.expectedErrorOracle",
-                ));
-            }
+        if let Some(error) = case.expected_error
+            && !error_allowed(case.oracle, error)
+        {
+            return Err(puberr(
+                HarnessErrorKind::InvalidValue,
+                "case.expectedErrorOracle",
+            ));
         }
         if results_map
             .insert(case.case_id.clone(), case.clone())

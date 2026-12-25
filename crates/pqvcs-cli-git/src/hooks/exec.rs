@@ -116,7 +116,8 @@ fn inspect_hook_file(
 
 /// Ensures neither the hook file itself nor its parent hook directory
 /// components are symlinks (or Windows reparse points).
-pub(super) fn verify_no_symlink_components(
+#[doc(hidden)]
+pub fn verify_no_symlink_components(
     repo_root: &Path,
     hook_path: &Path,
     stage: &str,
@@ -158,14 +159,14 @@ pub(super) fn verify_no_symlink_components(
             cursor.push(component);
             last_meta = Some(check_entry(&cursor)?);
         }
-        if let Some(meta) = last_meta {
-            if !meta.is_file() {
-                return Err(hook_failed(
-                    stage,
-                    label,
-                    format!("refusing non-regular file at {}", hook_path.display()),
-                ));
-            }
+        if let Some(meta) = last_meta
+            && !meta.is_file()
+        {
+            return Err(hook_failed(
+                stage,
+                label,
+                format!("refusing non-regular file at {}", hook_path.display()),
+            ));
         }
     } else {
         if let Some(parent) = hook_path.parent() {
@@ -479,10 +480,15 @@ fn wait_with_timeout(
                 let now = Instant::now();
                 if deadline.is_some_and(|d| now >= d) {
                     terminate_timed_out_child(child);
+                    let limit_text = if limit.subsec_nanos() == 0 {
+                        format!("{}s", limit.as_secs())
+                    } else {
+                        format!("{}ms", limit.as_millis())
+                    };
                     return Err(hook_failed(
                         stage,
                         label,
-                        format!("timed out after {}s", limit.as_secs()),
+                        format!("timed out after {limit_text}"),
                     ));
                 }
                 let sleep_for = deadline
@@ -498,10 +504,10 @@ fn wait_with_timeout(
 fn terminate_timed_out_child(child: &mut Child) {
     #[cfg(unix)]
     {
-        if let Ok(raw_pid) = i32::try_from(child.id()) {
-            if let Some(pid) = rustix::process::Pid::from_raw(raw_pid) {
-                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-            }
+        if let Ok(raw_pid) = i32::try_from(child.id())
+            && let Some(pid) = rustix::process::Pid::from_raw(raw_pid)
+        {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
         }
         let _ = child.kill();
         let _ = child.wait();

@@ -1,4 +1,5 @@
 use super::super::config::GitConfig;
+use super::super::convert::FilterReusePolicy;
 use super::{Assignment, Attributes, Value};
 
 impl Attributes {
@@ -55,7 +56,8 @@ impl Attributes {
 
     /// Reports whether any delegated rule (`filter`, `ident`, or
     /// `working-tree-encoding`) can apply to `dir` or any descendant of `dir`.
-    pub(crate) fn has_delegated_rules_in_subtree(&self, dir: &[u8]) -> bool {
+    #[doc(hidden)]
+    pub fn has_delegated_rules_in_subtree(&self, dir: &[u8]) -> bool {
         self.has_root_delegated_rules()
             || self
                 .delegated_file_dirs
@@ -67,7 +69,8 @@ impl Attributes {
     /// `working-tree-encoding`) can apply to files directly inside `dir`
     /// (i.e. rules scoped to `dir`, an ancestor of `dir`, `.git/info/attributes`,
     /// global attributes, or root macros).
-    pub(crate) fn has_delegated_rules_for_dir(&self, dir: &[u8]) -> bool {
+    #[doc(hidden)]
+    pub fn has_delegated_rules_for_dir(&self, dir: &[u8]) -> bool {
         self.has_root_delegated_rules()
             || self
                 .delegated_file_dirs
@@ -78,11 +81,8 @@ impl Attributes {
     /// Reports whether any opaque delegated rule for export (a `filter`
     /// attribute that is not classified as deterministic under `cfg`) can apply
     /// to `dir` or any descendant of `dir`.
-    pub(crate) fn has_opaque_delegated_rules_in_subtree(
-        &self,
-        dir: &[u8],
-        cfg: &GitConfig,
-    ) -> bool {
+    #[doc(hidden)]
+    pub fn has_opaque_delegated_rules_in_subtree(&self, dir: &[u8], cfg: &GitConfig) -> bool {
         let is_opaque = |assignment: &Assignment| {
             assignment.name == b"filter"
                 && match &assignment.value {
@@ -108,6 +108,79 @@ impl Attributes {
                     .iter()
                     .flat_map(|rule| &rule.assignments)
                     .any(is_opaque)
+        })
+    }
+
+    /// Reports whether any delegated rule that cannot safely reuse parent
+    /// blobs/subtrees under `policy` can apply to `dir` or any descendant of
+    /// `dir`.
+    pub(crate) fn has_non_reusable_delegated_rules_in_subtree(
+        &self,
+        dir: &[u8],
+        policy: &FilterReusePolicy,
+    ) -> bool {
+        if !policy.external_attrs_match() {
+            return self.has_delegated_rules_in_subtree(dir);
+        }
+        let is_non_reusable = |assignment: &Assignment| {
+            assignment.name == b"filter"
+                && match &assignment.value {
+                    Value::Set => true,
+                    Value::String(name) => !policy.is_driver_reusable(name),
+                    Value::Unset | Value::Reset => false,
+                }
+        };
+        if self
+            .info
+            .iter()
+            .flat_map(|rule| &rule.assignments)
+            .any(is_non_reusable)
+            || self.macros.values().flatten().any(is_non_reusable)
+        {
+            return true;
+        }
+        self.files.iter().any(|(scope, rules)| {
+            (dir_contains(scope, dir) || dir_contains(dir, scope))
+                && rules
+                    .iter()
+                    .flat_map(|rule| &rule.assignments)
+                    .any(is_non_reusable)
+        })
+    }
+
+    /// Reports whether any delegated rule that cannot safely reuse parent
+    /// blobs under `policy` can apply to files directly inside `dir`.
+    pub(crate) fn has_non_reusable_delegated_rules_for_dir(
+        &self,
+        dir: &[u8],
+        policy: &FilterReusePolicy,
+    ) -> bool {
+        if !policy.external_attrs_match() {
+            return self.has_delegated_rules_for_dir(dir);
+        }
+        let is_non_reusable = |assignment: &Assignment| {
+            assignment.name == b"filter"
+                && match &assignment.value {
+                    Value::Set => true,
+                    Value::String(name) => !policy.is_driver_reusable(name),
+                    Value::Unset | Value::Reset => false,
+                }
+        };
+        if self
+            .info
+            .iter()
+            .flat_map(|rule| &rule.assignments)
+            .any(is_non_reusable)
+            || self.macros.values().flatten().any(is_non_reusable)
+        {
+            return true;
+        }
+        self.files.iter().any(|(scope, rules)| {
+            dir_contains(scope, dir)
+                && rules
+                    .iter()
+                    .flat_map(|rule| &rule.assignments)
+                    .any(is_non_reusable)
         })
     }
 }

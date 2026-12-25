@@ -25,7 +25,7 @@ use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 
-use crate::common::TestDir;
+use pqvcs_cli_test_support::TestDir;
 
 const CONTROL: [&str; 3] = ["control/a.txt", "control/b.txt", "control/c.txt"];
 
@@ -99,11 +99,11 @@ const UNMATERIALIZED_SHARD_SEEDS: [u64; 8] = [
 ];
 
 fn shard_case_count(shard: usize) -> u32 {
-    crate::common::shard_case_count(
+    pqvcs_cli_test_support::shard_case_count(
         CASES,
         shard,
         UNMATERIALIZED_SHARD_SEEDS.len(),
-        crate::common::shard_offset("prop_unmaterialized"),
+        pqvcs_cli_test_support::shard_offset("prop_unmaterialized"),
     )
 }
 
@@ -184,11 +184,11 @@ fn flatten(
             path.push(b'/');
         }
         path.extend_from_slice(&e.name);
-        if e.kind == EntryKind::Directory {
-            if let Ok(sub) = Tree::decode(&store.get(&e.target).unwrap()) {
-                flatten(store, &sub, &path, out);
-                continue;
-            }
+        if e.kind == EntryKind::Directory
+            && let Ok(sub) = Tree::decode(&store.get(&e.target).unwrap())
+        {
+            flatten(store, &sub, &path, out);
+            continue;
         }
         out.insert(
             path,

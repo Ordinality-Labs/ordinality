@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -28,7 +29,7 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::{self, join, Rng, TestDir};
+use pqvcs_cli_test_support::{self as common, join, Rng, TestDir};
 
 struct Fixture<'a> {
     _dir: TestDir,
@@ -69,11 +70,11 @@ fn flatten(
 ) {
     for e in tree.entries() {
         let path = join(prefix, &e.name);
-        if e.kind == EntryKind::Directory {
-            if let Ok(sub) = Tree::decode(&store.get(&e.target).unwrap()) {
-                flatten(store, &sub, &path, out);
-                continue;
-            }
+        if e.kind == EntryKind::Directory
+            && let Ok(sub) = Tree::decode(&store.get(&e.target).unwrap())
+        {
+            flatten(store, &sub, &path, out);
+            continue;
         }
         out.insert(
             path,
@@ -618,11 +619,12 @@ fn run_case(case: u64, device: &Signer) {
     let mut checkout_result = None;
     {
         fault::set(move |point| {
-            if let fault::Point::BeforeReplace(path) = point {
-                if *path == late_hook_path && !late_written_hook.get() {
-                    fs::write(&late_abs, &late_for_hook).unwrap();
-                    late_written_hook.set(true);
-                }
+            if let fault::Point::BeforeReplace(path) = point
+                && *path == late_hook_path
+                && !late_written_hook.get()
+            {
+                fs::write(&late_abs, &late_for_hook).unwrap();
+                late_written_hook.set(true);
             }
             let stop = match (crash, point) {
                 (CrashKind::MarkerWritten, fault::Point::MarkerWritten) => true,
@@ -750,6 +752,12 @@ fn run_case(case: u64, device: &Signer) {
 
 const CHECKOUT_SAFETY_SHARDS: usize = 8;
 
+static SHARED_SIGNER: OnceLock<Signer> = OnceLock::new();
+
+fn shared_signer() -> &'static Signer {
+    SHARED_SIGNER.get_or_init(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()))
+}
+
 fn checkout_never_loses_bytes_that_arent_stored_shard(shard: usize) {
     let cases = common::shard_indices_with_offset(
         common::cases(100),
@@ -760,12 +768,12 @@ fn checkout_never_loses_bytes_that_arent_stored_shard(shard: usize) {
     if cases.is_empty() {
         return;
     }
-    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let device = shared_signer();
     common::run_parallel(
         &cases,
         |case| format!("checkout safety case seed {case} failed"),
         |&case| {
-            run_case(case, &device);
+            run_case(case, device);
             Ok(())
         },
     )

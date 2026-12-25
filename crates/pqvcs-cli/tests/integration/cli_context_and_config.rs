@@ -6,7 +6,7 @@ use std::path::Path;
 
 use pqvcs_cli::repo::{Config, DEFAULT_MAX_NEW_FILE_SIZE};
 
-use crate::common::{stderr, stdout, OrdHarness, TestDir};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
 
 fn run_in(ord: &OrdHarness, cwd: &Path, args: &[&str]) -> std::process::Output {
     let mut cmd = ord.command(args);

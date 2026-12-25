@@ -54,10 +54,8 @@ fn line() -> impl Strategy<Value = Vec<u8>> {
                 if anchored {
                     s.push('/');
                 }
-                if use_last_only {
-                    if let Some(last) = segments.last_mut() {
-                        *last = last_only;
-                    }
+                if use_last_only && let Some(last) = segments.last_mut() {
+                    *last = last_only;
                 }
                 s.push_str(&segments.join("/"));
                 if !s.ends_with('\\') && trailing_dir {
@@ -123,7 +121,7 @@ fn ignore_case() -> impl Strategy<Value = (Vec<RefFile>, Vec<(Vec<u8>, bool)>)> 
 }
 
 fn ignore_config() -> ProptestConfig {
-    ProptestConfig::with_cases(crate::common::cases(128))
+    ProptestConfig::with_cases(pqvcs_cli_test_support::cases(128))
 }
 
 // Feature: m2-local-daily-driver, Property 8: Ignore matching matches the reference matcher

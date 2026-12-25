@@ -9,12 +9,13 @@
 
 use std::ffi::{OsStr, OsString};
 
-use clap::{Args, Command as ClapCommand, FromArgMatches, Parser, Subcommand};
+use clap::{Args, Command as ClapCommand, CommandFactory, FromArgMatches, Subcommand};
 
 mod nested;
 
 pub(super) use nested::NestedChild;
 
+use super::color::{apply_clap_color, resolve_clap_color_choice};
 use super::{Cli, Command, GlobalArgs};
 use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
@@ -31,13 +32,14 @@ use crate::commands::duplicate::DuplicateArgs;
 use crate::commands::evolog::EvologArgs;
 use crate::commands::file::{FileAnnotateArgs, FileCommand};
 use crate::commands::gc::GcArgs;
-use crate::commands::git::GitCommand;
+use crate::commands::git::{CloneArgs, GitCommand, PullArgs};
 use crate::commands::hosted::HostedCommand;
 use crate::commands::init::InitArgs;
 use crate::commands::key::KeyCommand;
 use crate::commands::log::LogArgs;
 use crate::commands::merge::MergeArgs;
 use crate::commands::op::OpCommand;
+use crate::commands::pr::PrCommand;
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::provenance::ProvenanceArgs;
 use crate::commands::range_diff::RangeDiffArgs;
@@ -64,6 +66,8 @@ use crate::commands::workspace::WorkspaceCommand;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopCommand {
     Init,
+    Clone,
+    Pull,
     Status,
     Diff,
     Show,
@@ -99,6 +103,7 @@ pub(super) enum TopCommand {
     Agent,
     Hosted,
     Git,
+    Pr,
     File,
     Blame,
     Tag,
@@ -114,6 +119,8 @@ impl TopCommand {
     pub(super) fn from_name(name: &str) -> Option<Self> {
         match name {
             "init" => Some(Self::Init),
+            "clone" => Some(Self::Clone),
+            "pull" => Some(Self::Pull),
             "status" => Some(Self::Status),
             "diff" => Some(Self::Diff),
             "show" => Some(Self::Show),
@@ -149,6 +156,7 @@ impl TopCommand {
             "agent" => Some(Self::Agent),
             "hosted" => Some(Self::Hosted),
             "git" => Some(Self::Git),
+            "pr" => Some(Self::Pr),
             "file" => Some(Self::File),
             "blame" => Some(Self::Blame),
             "tag" => Some(Self::Tag),
@@ -165,6 +173,8 @@ impl TopCommand {
     pub(super) fn cli_name(self) -> &'static str {
         match self {
             Self::Init => "init",
+            Self::Clone => "clone",
+            Self::Pull => "pull",
             Self::Status => "status",
             Self::Diff => "diff",
             Self::Show => "show",
@@ -200,6 +210,7 @@ impl TopCommand {
             Self::Agent => "agent",
             Self::Hosted => "hosted",
             Self::Git => "git",
+            Self::Pr => "pr",
             Self::File => "file",
             Self::Blame => "blame",
             Self::Tag => "tag",
@@ -221,6 +232,7 @@ impl TopCommand {
                 | Self::Proof
                 | Self::Hosted
                 | Self::Git
+                | Self::Pr
                 | Self::File
                 | Self::Tag
                 | Self::Key
@@ -234,6 +246,12 @@ impl TopCommand {
         match self {
             Self::Init => cmd
                 .about("Create a repository in the current or target directory")
+                .long_about(None),
+            Self::Clone => cmd
+                .about("Clone a Git repository and initialize Ordinality colocation in one step")
+                .long_about(None),
+            Self::Pull => cmd
+                .about("Fetch from a Git remote and integrate upstream commits into the active branch")
                 .long_about(None),
             Self::Status => cmd
                 .about("Show what changed in the working copy")
@@ -340,6 +358,9 @@ impl TopCommand {
             Self::Git => cmd
                 .about("Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository")
                 .long_about(None),
+            Self::Pr => cmd
+                .about("List, view, create, review, or merge pull/merge requests across GitHub and GitLab")
+                .long_about(None),
             Self::File => cmd
                 .about("Inspect files at any revision without modifying the working copy")
                 .long_about(None),
@@ -390,7 +411,10 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
         if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
             return None;
         }
-        if matches!(text, "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose") {
+        if matches!(
+            text,
+            "--no-pager" | "--json" | "-q" | "--quiet" | "-v" | "--verbose"
+        ) {
             idx = idx.saturating_add(1);
             continue;
         }
@@ -415,11 +439,11 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
             idx = idx.saturating_add(1);
             continue;
         }
-        if let Some(rest) = text.strip_prefix("-C").or_else(|| text.strip_prefix("-R")) {
-            if !rest.is_empty() {
-                idx = idx.saturating_add(1);
-                continue;
-            }
+        if let Some(rest) = text.strip_prefix("-C").or_else(|| text.strip_prefix("-R"))
+            && !rest.is_empty()
+        {
+            idx = idx.saturating_add(1);
+            continue;
         }
         if text.starts_with('-') {
             return None;
@@ -473,6 +497,8 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
     } else {
         match top {
             TopCommand::Init => InitArgs::augment_args(base),
+            TopCommand::Clone => CloneArgs::augment_args(base),
+            TopCommand::Pull => PullArgs::augment_args(base),
             TopCommand::Status => StatusArgs::augment_args(base),
             TopCommand::Diff => DiffArgs::augment_args(base),
             TopCommand::Show => ShowArgs::augment_args(base),
@@ -518,6 +544,9 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
             TopCommand::Git => GitCommand::augment_subcommands(
+                base.subcommand_required(true).arg_required_else_help(true),
+            ),
+            TopCommand::Pr => PrCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
             TopCommand::File => FileCommand::augment_subcommands(
@@ -576,6 +605,8 @@ fn extract_top_command(
     }
     let command = match stage_one.top {
         TopCommand::Init => Command::Init(InitArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Clone => Command::Clone(CloneArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Pull => Command::Pull(PullArgs::from_arg_matches(sub_matches)?),
         TopCommand::Status => Command::Status(StatusArgs::from_arg_matches(sub_matches)?),
         TopCommand::Diff => Command::Diff(DiffArgs::from_arg_matches(sub_matches)?),
         TopCommand::Show => Command::Show(ShowArgs::from_arg_matches(sub_matches)?),
@@ -615,6 +646,7 @@ fn extract_top_command(
             Command::Hosted(Box::new(HostedCommand::from_arg_matches(sub_matches)?))
         }
         TopCommand::Git => Command::Git(GitCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Pr => Command::Pr(PrCommand::from_arg_matches(sub_matches)?),
         TopCommand::File => Command::File(FileCommand::from_arg_matches(sub_matches)?),
         TopCommand::Blame => Command::Blame(FileAnnotateArgs::from_arg_matches(sub_matches)?),
         TopCommand::Tag => Command::Tag(TagCommand::from_arg_matches(sub_matches)?),
@@ -643,15 +675,17 @@ pub(super) fn targets_proof_verify(args: &[OsString]) -> bool {
 }
 
 pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
+    let clap_color = resolve_clap_color_choice(args);
     if let Some(stage_one) = scan_stage_one(args) {
-        let cmd = build_scoped_command(stage_one);
+        let cmd = apply_clap_color(build_scoped_command(stage_one), clap_color);
         let matches = cmd.try_get_matches_from(args)?;
         let global = GlobalArgs::from_arg_matches(&matches)?;
-        if let Some((_, sub_matches)) = matches.subcommand() {
-            if let Some(command) = extract_top_command(stage_one, sub_matches)? {
-                return Ok(Cli { global, command });
-            }
+        if let Some((_, sub_matches)) = matches.subcommand()
+            && let Some(command) = extract_top_command(stage_one, sub_matches)?
+        {
+            return Ok(Cli { global, command });
         }
     }
-    Cli::try_parse_from(args)
+    let matches = apply_clap_color(Cli::command(), clap_color).try_get_matches_from(args)?;
+    Cli::from_arg_matches(&matches)
 }

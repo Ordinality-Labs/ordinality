@@ -34,37 +34,52 @@ use pqvcs_server_identity::verify::{
 use pqvcs_server_ops::bound_time::{Window, WindowRule};
 
 /// Exact v1 action tag.
-pub(crate) const ACTION_V1_TAG: &[u8] = b"pqvcs/action/v1\0";
+#[doc(hidden)]
+pub const ACTION_V1_TAG: &[u8] = b"pqvcs/action/v1\0";
 /// Exact v1 delegation tag.
-pub(crate) const DELEGATION_V1_TAG: &[u8] = b"pqvcs/delegation/v1\0";
+#[doc(hidden)]
+pub const DELEGATION_V1_TAG: &[u8] = b"pqvcs/delegation/v1\0";
 /// Exact v1 identity tag.
-pub(crate) const IDENTITY_V1_TAG: &[u8] = b"pqvcs/identity/v1\0";
+#[doc(hidden)]
+pub const IDENTITY_V1_TAG: &[u8] = b"pqvcs/identity/v1\0";
 /// Exact v1 approval tag.
-pub(crate) const APPROVAL_V1_TAG: &[u8] = b"pqvcs/approval/v1\0";
+#[doc(hidden)]
+pub const APPROVAL_V1_TAG: &[u8] = b"pqvcs/approval/v1\0";
 /// Exact v1 envelope tag.
-pub(crate) const ENVELOPE_V1_TAG: &[u8] = b"pqvcs/envelope/v1\0";
+#[doc(hidden)]
+pub const ENVELOPE_V1_TAG: &[u8] = b"pqvcs/envelope/v1\0";
 /// Exact v1 stored-entry tag.
-pub(crate) const STORED_ENTRY_V1_TAG: &[u8] = b"pqvcs/storedentry/v1\0";
+#[doc(hidden)]
+pub const STORED_ENTRY_V1_TAG: &[u8] = b"pqvcs/storedentry/v1\0";
 /// Exact v1 local-operation tag.
-pub(crate) const LOCAL_OP_V1_TAG: &[u8] = b"pqvcs/localop/v1\0";
+#[doc(hidden)]
+pub const LOCAL_OP_V1_TAG: &[u8] = b"pqvcs/localop/v1\0";
 /// Exact v1 checkpoint tag.
-pub(crate) const CHECKPOINT_V1_TAG: &[u8] = b"pqvcs/checkpoint/v1\0";
+#[doc(hidden)]
+pub const CHECKPOINT_V1_TAG: &[u8] = b"pqvcs/checkpoint/v1\0";
 /// Exact v1 log-key certificate tag.
-pub(crate) const LOGKEYCERT_V1_TAG: &[u8] = b"pqvcs/logkeycert/v1\0";
+#[doc(hidden)]
+pub const LOGKEYCERT_V1_TAG: &[u8] = b"pqvcs/logkeycert/v1\0";
 /// Exact v1 root-digest tag.
-pub(crate) const ROOTDIGEST_V1_TAG: &[u8] = b"pqvcs/rootdigest/v1\0";
+#[doc(hidden)]
+pub const ROOTDIGEST_V1_TAG: &[u8] = b"pqvcs/rootdigest/v1\0";
 /// Exact unchanged v1 artifact-signature tag.
-pub(crate) const ARTIFACTSIG_V1_TAG: &[u8] = b"pqvcs/artifactsig/v1\0";
+#[doc(hidden)]
+pub const ARTIFACTSIG_V1_TAG: &[u8] = b"pqvcs/artifactsig/v1\0";
 /// Exact v1 artifact-signature-file tag.
-pub(crate) const ARTIFACTSIGFILE_V1_TAG: &[u8] = b"pqvcs/artifactsigfile/v1\0";
+#[doc(hidden)]
+pub const ARTIFACTSIGFILE_V1_TAG: &[u8] = b"pqvcs/artifactsigfile/v1\0";
 /// Prefix used by M2 local-only workload labels.
-pub(crate) const LOCAL_WORKLOAD_PREFIX: &[u8] = b"local:";
+#[doc(hidden)]
+pub const LOCAL_WORKLOAD_PREFIX: &[u8] = b"local:";
 /// Historical v1 maximum delegation window: seven days.
-pub(crate) const LEGACY_MAX_DELEGATION_MS: u64 = 604_800_000;
+#[doc(hidden)]
+pub const LEGACY_MAX_DELEGATION_MS: u64 = 604_800_000;
 
 /// Why the fence or legacy structural verifier failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum LegacyFailureKind {
+#[doc(hidden)]
+pub enum LegacyFailureKind {
     /// Tag dispatch failed.
     UnknownRecord,
     /// Input ended inside a field or frame.
@@ -99,7 +114,8 @@ pub(crate) enum LegacyFailureKind {
 
 /// Exact failure with the canonical broad error and logical position.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LegacyFenceError {
+#[doc(hidden)]
+pub struct LegacyFenceError {
     /// Canonical typed core error.
     pub domain: DomainError,
     /// Exact fence/verifier failure.
@@ -138,12 +154,8 @@ impl LegacyFailureKind {
 
 impl LegacyFenceError {
     /// Builds an exact failure at a logical position.
-    pub(crate) fn new(
-        kind: LegacyFailureKind,
-        offset: usize,
-        position: u64,
-        field: &'static str,
-    ) -> Self {
+    #[doc(hidden)]
+    pub fn new(kind: LegacyFailureKind, offset: usize, position: u64, field: &'static str) -> Self {
         Self {
             domain: kind.domain(),
             kind,
@@ -205,13 +217,15 @@ fn fail<T>(
 }
 
 /// CRC32C (Castagnoli) of a frame body, delegated to the workspace `crc32c` crate.
-pub(crate) fn crc32c(bytes: &[u8]) -> u32 {
+#[doc(hidden)]
+pub fn crc32c(bytes: &[u8]) -> u32 {
     pqvcs_server_ops::group_boundary::crc32c(bytes)
 }
 
 /// One good v1 frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LegacyFrame<'a> {
+#[doc(hidden)]
+pub struct LegacyFrame<'a> {
     /// Frame index.
     pub index: u64,
     /// Byte offset of the length prefix.
@@ -222,7 +236,8 @@ pub(crate) struct LegacyFrame<'a> {
 
 /// What follows the last good frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LegacyTail {
+#[doc(hidden)]
+pub enum LegacyTail {
     /// Input ends exactly on a frame boundary.
     Clean,
     /// Incomplete, final-bad-CRC or all-zero unacknowledged tail; never authority.
@@ -243,7 +258,8 @@ pub(crate) enum LegacyTail {
 
 /// A raw scan of a v1 frame stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LegacyFrameScan<'a> {
+#[doc(hidden)]
+pub struct LegacyFrameScan<'a> {
     /// Good frames in order.
     pub frames: Vec<LegacyFrame<'a>>,
     /// Tail classification.
@@ -255,7 +271,8 @@ fn all_zero(bytes: &[u8]) -> bool {
 }
 
 /// Scans v1 `N(len)||body||N(CRC32C(body))` frames without allocating from an announced length.
-pub(crate) fn scan_frames(input: &[u8]) -> LegacyFrameScan<'_> {
+#[doc(hidden)]
+pub fn scan_frames(input: &[u8]) -> LegacyFrameScan<'_> {
     let mut frames = Vec::new();
     let mut pos = 0usize;
     loop {
@@ -368,7 +385,8 @@ pub(crate) fn scan_frames(input: &[u8]) -> LegacyFrameScan<'_> {
 
 /// A decoded v1 server envelope. Hash fields stay byte-exact; widths are checked against the log hash later.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LegacyEnvelope {
+#[doc(hidden)]
+pub struct LegacyEnvelope {
     /// Log index.
     pub index: u64,
     /// Previous encoded-envelope hash.
@@ -384,10 +402,8 @@ pub(crate) struct LegacyEnvelope {
 }
 
 /// Decodes `pqvcs/envelope/v1`; any merge-record bytes remain invalid in v1.
-pub(crate) fn decode_envelope(
-    bytes: &[u8],
-    position: u64,
-) -> Result<LegacyEnvelope, LegacyFenceError> {
+#[doc(hidden)]
+pub fn decode_envelope(bytes: &[u8], position: u64) -> Result<LegacyEnvelope, LegacyFenceError> {
     let mut r = Reader::new(bytes);
     r.tag(ENVELOPE_V1_TAG)
         .map_err(|e| LegacyFenceError::record(e, position))?;
@@ -432,7 +448,8 @@ pub(crate) fn decode_envelope(
 
 /// A decoded v1 stored entry container.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LegacyStoredEntry {
+#[doc(hidden)]
+pub struct LegacyStoredEntry {
     /// Canonical envelope bytes.
     pub envelope: Vec<u8>,
     /// Canonical signed payload bytes.
@@ -444,7 +461,8 @@ pub(crate) struct LegacyStoredEntry {
 }
 
 /// Decodes `pqvcs/storedentry/v1` byte-for-byte as a container.
-pub(crate) fn decode_stored_entry(
+#[doc(hidden)]
+pub fn decode_stored_entry(
     bytes: &[u8],
     position: u64,
 ) -> Result<LegacyStoredEntry, LegacyFenceError> {
@@ -483,7 +501,8 @@ pub(crate) fn decode_stored_entry(
 
 /// Repository or identity v1 log kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LegacyLogKind {
+#[doc(hidden)]
+pub enum LegacyLogKind {
     /// Accepts action/v1 and delegation/v1.
     Repository,
     /// Accepts identity/v1 and approval/v1; identity position equals the entry index.
@@ -492,7 +511,8 @@ pub(crate) enum LegacyLogKind {
 
 /// Summary of a structurally verified historical chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LegacyChainReport {
+#[doc(hidden)]
+pub struct LegacyChainReport {
     /// Entries checked.
     pub entries_checked: u64,
     /// Recomputed RFC 9162 root over canonical envelopes.
@@ -556,7 +576,8 @@ fn merkle<D: NativeDigest + ?Sized>(
     }
 }
 
-fn hash_width(alg: &[u8]) -> Option<usize> {
+#[doc(hidden)]
+pub fn hash_width(alg: &[u8]) -> Option<usize> {
     if alg == HashAlg::Sha384.name() {
         Some(48)
     } else if alg == HashAlg::Sha512.name() {
@@ -570,7 +591,8 @@ fn hash_width(alg: &[u8]) -> Option<usize> {
 ///
 /// This deliberately does not infer a date or mutate authority. Signature and
 /// cryptographic key validation are separate inputs to the legacy verifier.
-pub(crate) fn verify_historical_chain<D: NativeDigest + ?Sized>(
+#[doc(hidden)]
+pub fn verify_historical_chain<D: NativeDigest + ?Sized>(
     entries: &[LegacyStoredEntry],
     kind: LegacyLogKind,
     hash_algorithm: &[u8],
@@ -664,7 +686,8 @@ pub(crate) fn verify_historical_chain<D: NativeDigest + ?Sized>(
 
 /// v1 key state at an identity position, using only positions and never an invented date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LegacyKeyState {
+#[doc(hidden)]
+pub enum LegacyKeyState {
     /// Added before the position and neither expired/retired nor revoked before it.
     Valid,
     /// Never added, or added no earlier than the position.
@@ -677,7 +700,8 @@ pub(crate) enum LegacyKeyState {
 
 /// Original v1 position semantics: addition at `i` first valid at `i+1`; a
 /// revocation/expiry at `i` first excludes the key at positions after `i`.
-pub(crate) fn legacy_key_state(
+#[doc(hidden)]
+pub fn legacy_key_state(
     added: Option<u64>,
     ended: Option<(u64, bool)>,
     position: u64,
@@ -688,22 +712,18 @@ pub(crate) fn legacy_key_state(
     if added_at >= position {
         return LegacyKeyState::NotYetAdded;
     }
-    if let Some((ended_at, revoked)) = ended {
-        if ended_at < position {
-            return if revoked {
-                LegacyKeyState::Revoked
-            } else {
-                LegacyKeyState::Expired
-            };
-        }
+    match ended {
+        Some((ended_at, true)) if ended_at < position => LegacyKeyState::Revoked,
+        Some((ended_at, false)) if ended_at < position => LegacyKeyState::Expired,
+        _ => LegacyKeyState::Valid,
     }
-    LegacyKeyState::Valid
 }
 
 /// Exact original precedence when both terminal facts exist: revocation wins.
 /// Addition at `i` is valid only at positions after `i`; expiry/revocation at
 /// `i` first excludes the key only at positions after `i`.
-pub(crate) fn legacy_key_state_at(
+#[doc(hidden)]
+pub fn legacy_key_state_at(
     added: Option<u64>,
     expired: Option<u64>,
     revoked: Option<u64>,
@@ -726,7 +746,8 @@ pub(crate) fn legacy_key_state_at(
 
 /// A v1 identity lifecycle kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LegacyIdentityKind {
+#[doc(hidden)]
+pub enum LegacyIdentityKind {
     /// 1: first-device enrollment.
     FirstDeviceEnrollment,
     /// 2: device addition.
@@ -752,7 +773,8 @@ impl LegacyIdentityKind {
     }
 
     /// Whether this kind introduces a key that has no dated expiry in v1.
-    pub(crate) const fn introduces_undated_key(self) -> bool {
+    #[doc(hidden)]
+    pub const fn introduces_undated_key(self) -> bool {
         matches!(
             self,
             Self::FirstDeviceEnrollment | Self::DeviceAddition | Self::Rotation
@@ -763,7 +785,8 @@ impl LegacyIdentityKind {
 /// A decoded v1 identity record. Key IDs remain exactly 48 bytes and no
 /// enrollment date is invented; v1 key lifetime is position-based only.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LegacyIdentityV1 {
+#[doc(hidden)]
+pub struct LegacyIdentityV1 {
     /// Signed header.
     pub header: SignedHeader,
     /// Lifecycle kind.
@@ -784,16 +807,15 @@ pub(crate) struct LegacyIdentityV1 {
 
 impl LegacyIdentityV1 {
     /// Whether the record introduces a v1 key with no intrinsic date.
-    pub(crate) const fn introduces_undated_key(&self) -> bool {
+    #[doc(hidden)]
+    pub const fn introduces_undated_key(&self) -> bool {
         self.kind.introduces_undated_key()
     }
 }
 
 /// Decodes a v1 identity record in its original canonical field order.
-pub(crate) fn decode_identity(
-    bytes: &[u8],
-    position: u64,
-) -> Result<LegacyIdentityV1, LegacyFenceError> {
+#[doc(hidden)]
+pub fn decode_identity(bytes: &[u8], position: u64) -> Result<LegacyIdentityV1, LegacyFenceError> {
     let (header, mut r) = header_and_reader(bytes, IDENTITY_V1_TAG, position)?;
     let code = r.u64().map_err(|e| LegacyFenceError::record(e, position))?;
     let kind = LegacyIdentityKind::from_code(code).ok_or_else(|| {
@@ -886,7 +908,8 @@ pub(crate) fn decode_identity(
 
 /// A decoded v1 approval record.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LegacyApprovalV1 {
+#[doc(hidden)]
+pub struct LegacyApprovalV1 {
     /// Signed header.
     pub header: SignedHeader,
     /// Approved Entry_ID bytes.
@@ -898,10 +921,8 @@ pub(crate) struct LegacyApprovalV1 {
 }
 
 /// Decodes a v1 approval in its original field order.
-pub(crate) fn decode_approval(
-    bytes: &[u8],
-    position: u64,
-) -> Result<LegacyApprovalV1, LegacyFenceError> {
+#[doc(hidden)]
+pub fn decode_approval(bytes: &[u8], position: u64) -> Result<LegacyApprovalV1, LegacyFenceError> {
     let (header, mut r) = header_and_reader(bytes, APPROVAL_V1_TAG, position)?;
     let approved = r
         .b()
@@ -924,7 +945,8 @@ pub(crate) fn decode_approval(
 
 /// A v1 typed public key as carried in records.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LegacyTypedKey {
+#[doc(hidden)]
+pub struct LegacyTypedKey {
     /// Algorithm ID.
     pub algorithm: Vec<u8>,
     /// Public bytes.
@@ -1005,7 +1027,8 @@ fn key_id_input(algorithm: &[u8], parts: &[&[u8]]) -> Result<Vec<u8>, LegacyFenc
 /// Original v1 Key_ID derivation. It is always SHA-384, independent of the
 /// repository hash; the caller supplies the hash implementation as with all
 /// other sans-I/O verification evidence.
-pub(crate) fn legacy_key_id<D: NativeDigest + ?Sized>(
+#[doc(hidden)]
+pub fn legacy_key_id<D: NativeDigest + ?Sized>(
     key: &LegacyTypedKey,
     digester: &D,
 ) -> Result<[u8; 48], LegacyFenceError> {
@@ -1025,7 +1048,8 @@ pub(crate) fn legacy_key_id<D: NativeDigest + ?Sized>(
 }
 
 /// Original v1 component Key_IDs in signed-header order: ML-DSA first, then ECDSA for composite keys.
-pub(crate) fn legacy_component_key_ids<D: NativeDigest + ?Sized>(
+#[doc(hidden)]
+pub fn legacy_component_key_ids<D: NativeDigest + ?Sized>(
     key: &LegacyTypedKey,
     digester: &D,
 ) -> Result<Vec<[u8; 48]>, LegacyFenceError> {
@@ -1049,7 +1073,8 @@ pub(crate) fn legacy_component_key_ids<D: NativeDigest + ?Sized>(
 
 /// One v1 delegation scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LegacyDelegationScope {
+#[doc(hidden)]
+pub struct LegacyDelegationScope {
     /// Repository ID bytes (opaque in v1).
     pub repository: Vec<u8>,
     /// Path patterns.
@@ -1060,7 +1085,8 @@ pub(crate) struct LegacyDelegationScope {
 
 /// A decoded v1 delegation, preserving inclusive endpoints and opaque IDs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LegacyDelegationV1 {
+#[doc(hidden)]
+pub struct LegacyDelegationV1 {
     /// Signed header.
     pub header: SignedHeader,
     /// Delegator Key_ID.
@@ -1081,13 +1107,15 @@ pub(crate) struct LegacyDelegationV1 {
 
 impl LegacyDelegationV1 {
     /// Whether this is an M2 local-only grant.
-    pub(crate) fn is_local(&self) -> bool {
+    #[doc(hidden)]
+    pub fn is_local(&self) -> bool {
         is_legacy_local_workload(&self.workload)
     }
 
     /// Original v1 window rule: duration saturates at zero for reversed endpoints;
     /// use coverage is inclusive at both ends.
-    pub(crate) fn window_valid_for_time(&self, time_ms: u64) -> bool {
+    #[doc(hidden)]
+    pub fn window_valid_for_time(&self, time_ms: u64) -> bool {
         self.expiry_ms.saturating_sub(self.not_before_ms) <= LEGACY_MAX_DELEGATION_MS
             && self.not_before_ms <= time_ms
             && time_ms <= self.expiry_ms
@@ -1138,7 +1166,8 @@ fn header_and_reader<'a>(
 }
 
 /// Decodes a v1 delegation using the original grammar.
-pub(crate) fn decode_delegation(
+#[doc(hidden)]
+pub fn decode_delegation(
     bytes: &[u8],
     position: u64,
 ) -> Result<LegacyDelegationV1, LegacyFenceError> {
@@ -1223,7 +1252,8 @@ pub(crate) fn decode_delegation(
 
 /// A decoded v1 action sufficient for original delegation coverage.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LegacyActionV1 {
+#[doc(hidden)]
+pub struct LegacyActionV1 {
     /// Signed header.
     pub header: SignedHeader,
     /// Action type 1..10.
@@ -1293,10 +1323,8 @@ fn optional_id_v1(r: &mut Reader<'_>, position: u64) -> Result<Option<TypedId>, 
 }
 
 /// Decodes a v1 action using its original field order.
-pub(crate) fn decode_action(
-    bytes: &[u8],
-    position: u64,
-) -> Result<LegacyActionV1, LegacyFenceError> {
+#[doc(hidden)]
+pub fn decode_action(bytes: &[u8], position: u64) -> Result<LegacyActionV1, LegacyFenceError> {
     let (header, mut r) = header_and_reader(bytes, ACTION_V1_TAG, position)?;
     let action_type = r
         .u64_range(1, 10)
@@ -1400,7 +1428,8 @@ fn split_path(path: &[u8]) -> Vec<&[u8]> {
 }
 
 /// Exact v1 path-pattern matcher: `**` whole segments, `*` within a segment.
-pub(crate) fn legacy_pattern_matches(pattern: &[u8], path: &[u8]) -> bool {
+#[doc(hidden)]
+pub fn legacy_pattern_matches(pattern: &[u8], path: &[u8]) -> bool {
     let pattern_segments = split_path(pattern);
     let path_segments = split_path(path);
     // ok[j]: the pattern prefix matches the first j path segments. The `**`
@@ -1419,10 +1448,11 @@ pub(crate) fn legacy_pattern_matches(pattern: &[u8], path: &[u8]) -> bool {
             }
         } else {
             for (j, segment) in path_segments.iter().enumerate() {
-                if ok.get(j).copied().unwrap_or(false) && glob_segment(pattern_segment, segment) {
-                    if let Some(n) = next.get_mut(j.saturating_add(1)) {
-                        *n = true;
-                    }
+                if ok.get(j).copied().unwrap_or(false)
+                    && glob_segment(pattern_segment, segment)
+                    && let Some(n) = next.get_mut(j.saturating_add(1))
+                {
+                    *n = true;
                 }
             }
         }
@@ -1432,7 +1462,8 @@ pub(crate) fn legacy_pattern_matches(pattern: &[u8], path: &[u8]) -> bool {
 }
 
 /// Original v1 delegation coverage, including inclusive endpoints and exact opaque IDs.
-pub(crate) fn delegation_covers(
+#[doc(hidden)]
+pub fn delegation_covers(
     delegation: &LegacyDelegationV1,
     action: &LegacyActionV1,
     server_time_ms: u64,
@@ -1481,14 +1512,16 @@ pub(crate) fn delegation_covers(
 
 /// Whether a workload byte string is an M2 local-only label. Any such label
 /// is historical or unbound-local evidence, never shared server authority.
-pub(crate) fn is_legacy_local_workload(workload: &[u8]) -> bool {
+#[doc(hidden)]
+pub fn is_legacy_local_workload(workload: &[u8]) -> bool {
     workload.starts_with(LOCAL_WORKLOAD_PREFIX)
 }
 
 /// Explicit members of the historical v1 corpus. This is deliberately not a
 /// `/v1` suffix test: several current M4 formats are versioned `/v1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LegacyV1Format {
+#[doc(hidden)]
+pub enum LegacyV1Format {
     /// `action/v1`.
     Action,
     /// `delegation/v1`.
@@ -1516,7 +1549,8 @@ pub(crate) enum LegacyV1Format {
 }
 
 /// Classifies the exact historical v1 corpus. Current M4 `/v1` formats return `None`.
-pub(crate) fn classify_legacy_v1_format(bytes: &[u8]) -> Option<LegacyV1Format> {
+#[doc(hidden)]
+pub fn classify_legacy_v1_format(bytes: &[u8]) -> Option<LegacyV1Format> {
     [
         (ACTION_V1_TAG, LegacyV1Format::Action),
         (DELEGATION_V1_TAG, LegacyV1Format::Delegation),
@@ -1540,7 +1574,8 @@ pub(crate) fn classify_legacy_v1_format(bytes: &[u8]) -> Option<LegacyV1Format> 
 }
 
 /// Whether bytes carry one of the four legacy authority-bearing record tags.
-pub(crate) fn is_legacy_v1_authority_payload(bytes: &[u8]) -> bool {
+#[doc(hidden)]
+pub fn is_legacy_v1_authority_payload(bytes: &[u8]) -> bool {
     bytes.starts_with(ACTION_V1_TAG)
         || bytes.starts_with(DELEGATION_V1_TAG)
         || bytes.starts_with(IDENTITY_V1_TAG)
@@ -1549,14 +1584,16 @@ pub(crate) fn is_legacy_v1_authority_payload(bytes: &[u8]) -> bool {
 
 /// Installed v2 authority fence. `write_floor` is genesis `minAuthWriteVersion`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LegacyFence {
+#[doc(hidden)]
+pub struct LegacyFence {
     write_floor: u64,
     cuts: Vec<LegacyCut>,
 }
 
 impl LegacyFence {
     /// Builds a fence. Cuts must already be sorted/unique as genesis requires.
-    pub(crate) fn new(write_floor: u64, cuts: Vec<LegacyCut>) -> Result<Self, LegacyFenceError> {
+    #[doc(hidden)]
+    pub fn new(write_floor: u64, cuts: Vec<LegacyCut>) -> Result<Self, LegacyFenceError> {
         if write_floor < 2 {
             return fail(LegacyFailureKind::InvalidValue, 0, "minAuthWriteVersion");
         }
@@ -1571,7 +1608,8 @@ impl LegacyFence {
     }
 
     /// Finds the signed cut for `(kind, log)`.
-    pub(crate) fn cut(&self, kind: u64, log: &[u8; 16]) -> Option<&LegacyCut> {
+    #[doc(hidden)]
+    pub fn cut(&self, kind: u64, log: &[u8; 16]) -> Option<&LegacyCut> {
         self.cuts
             .iter()
             .find(|cut| cut.kind == kind && &cut.log == log)
@@ -1579,7 +1617,8 @@ impl LegacyFence {
 
     /// Classifies historical read-only use of a legacy entry. The entry must be
     /// strictly inside its signed cut; otherwise it is unauthenticated grace material.
-    pub(crate) fn check_historical(
+    #[doc(hidden)]
+    pub fn check_historical(
         &self,
         kind: u64,
         log: &[u8; 16],
@@ -1600,7 +1639,8 @@ impl LegacyFence {
     /// Inside the signed cut the error is `LegacyAuthorityWrite` (a replay of
     /// historical authority). Outside or without a cut it is
     /// `LegacyGracePeriodWrite` (an attempted grace/continuation write).
-    pub(crate) fn refuse_legacy_write(
+    #[doc(hidden)]
+    pub fn refuse_legacy_write(
         &self,
         kind: u64,
         log: &[u8; 16],
@@ -1614,7 +1654,8 @@ impl LegacyFence {
     }
 
     /// The same fence for a tag already authenticated by the caller.
-    pub(crate) fn refuse_legacy_write_unchecked(
+    #[doc(hidden)]
+    pub fn refuse_legacy_write_unchecked(
         &self,
         kind: u64,
         log: &[u8; 16],
@@ -1638,10 +1679,8 @@ impl LegacyFence {
 /// Validates the opaque workload ID required for a new shared run. Any
 /// `local:` label is `LegacyLocalGrant`; the only shared form is `attempt:`
 /// plus 32 lowercase hexadecimal digits.
-pub(crate) fn validate_shared_workload_id(
-    workload: &[u8],
-    position: u64,
-) -> Result<(), LegacyFenceError> {
+#[doc(hidden)]
+pub fn validate_shared_workload_id(workload: &[u8], position: u64) -> Result<(), LegacyFenceError> {
     if is_legacy_local_workload(workload) {
         return Err(LegacyFenceError::new(
             LegacyFailureKind::LegacyLocalGrant,
@@ -1678,7 +1717,8 @@ pub(crate) fn validate_shared_workload_id(
 /// verification has succeeded. This helper takes no clock: freshness is not
 /// evaluated, the only time evidence is the historical claim, and the legacy
 /// binding dimension is exactly the externally verified cut/new-log binding.
-pub(crate) fn successful_legacy_status(
+#[doc(hidden)]
+pub fn successful_legacy_status(
     bound_to_new_log: bool,
     authorization: AuthorizationStatus,
 ) -> VerifierStatus {
@@ -1710,7 +1750,8 @@ pub(crate) fn successful_legacy_status(
 
 /// Facts the caller has already proved about a post-cutover migration and v2 grant.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MigrationFacts {
+#[doc(hidden)]
+pub struct MigrationFacts {
     /// Fresh detached new-key PoP verified over the complete subject.
     pub fresh_pop_verified: bool,
     /// Migration approved under current signed policy at the replayed pre-state.
@@ -1736,7 +1777,8 @@ pub(crate) struct MigrationFacts {
 /// acceptance interval. Its end is the prospectively derived value
 /// `acceptance.lower + policyLifetimeCap`, computed with checked arithmetic;
 /// copying any other legacy or requester-chosen date is refused.
-pub(crate) fn validate_migration(
+#[doc(hidden)]
+pub fn validate_migration(
     facts: &MigrationFacts,
     acceptance: TimeIntervalMs,
 ) -> Result<(), LegacyFenceError> {
@@ -1809,501 +1851,4 @@ pub(crate) fn validate_migration(
         );
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pqvcs_server_foundation::time::TimeIntervalMs;
-    use pqvcs_server_identity::verify::{
-        AuthorizationStatus, LegacyUnbound, TimeTier, VerifierFlag,
-    };
-    use pqvcs_wire_test_support::rec_codec as e;
-
-    // Feature: m4-server-core, Property AT-04/AT-15: legacy v1 verification is historical-only
-
-    fn xor_digest(algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
-        let width = hash_width(algorithm)?;
-        let mut out = vec![0u8; width];
-        for (i, byte) in bytes.iter().enumerate() {
-            let slot = i % width;
-            out[slot] ^= byte.wrapping_add(i as u8);
-        }
-        out[width - 1] ^= bytes.len() as u8;
-        Some(out)
-    }
-
-    fn object_list(items: &[Vec<u8>]) -> Vec<u8> {
-        e::list(items)
-    }
-
-    fn action_payload(workload: &[u8], run: &[u8], delegation: &[u8], paths: &[&[u8]]) -> Vec<u8> {
-        let path_items: Vec<Vec<u8>> = paths.iter().map(|p| e::b(p)).collect();
-        let input = e::id384(0x33);
-        [
-            ACTION_V1_TAG.to_vec(),
-            e::sh_strict(),
-            e::u(1),
-            e::k(0xaa),
-            e::b(workload),
-            e::b(delegation),
-            e::b(run),
-            e::b(b"repo-a"),
-            object_list(&path_items),
-            e::u(0),
-            e::b(&[]),
-            object_list(&[input]),
-            object_list(&[]),
-            e::b(&[]),
-            e::u(777),
-        ]
-        .concat()
-    }
-
-    fn strict_key(fill: u8) -> Vec<u8> {
-        vec![fill; 2_592]
-    }
-
-    fn scope(repository: &[u8], patterns: &[&[u8]], actions: &[u64]) -> Vec<u8> {
-        let pattern_items: Vec<Vec<u8>> = patterns.iter().map(|p| e::b(p)).collect();
-        let action_items: Vec<Vec<u8>> = actions.iter().map(|a| e::u(*a)).collect();
-        [
-            e::b(repository),
-            object_list(&pattern_items),
-            object_list(&action_items),
-        ]
-        .concat()
-    }
-
-    fn delegation_payload(workload: &[u8], run: &[u8], not_before: u64, expiry: u64) -> Vec<u8> {
-        let scope = scope(b"repo-a", &[b"src/**"], &[1]);
-        [
-            DELEGATION_V1_TAG.to_vec(),
-            e::sh_strict(),
-            e::k(0xbb),
-            e::b(b"ML-DSA-87"),
-            e::b(&strict_key(0xcc)),
-            e::b(workload),
-            e::b(run),
-            object_list(&[scope]),
-            e::u(not_before),
-            e::u(expiry),
-        ]
-        .concat()
-    }
-
-    fn identity_payload(kind: u64) -> Vec<u8> {
-        let (algorithm, key, retired, compromise_flag, compromise_time) = if kind <= 3 {
-            (
-                e::b(b"ML-DSA-87"),
-                e::b(&strict_key(0xdd)),
-                e::b(&[]),
-                e::u(0),
-                e::u(0),
-            )
-        } else if kind == 4 {
-            (e::b(&[]), e::b(&[]), e::b(&[]), e::u(0), e::u(0))
-        } else {
-            (e::b(&[]), e::b(&[]), e::b(&[]), e::u(1), e::u(900))
-        };
-        [
-            IDENTITY_V1_TAG.to_vec(),
-            e::sh_strict(),
-            e::u(kind),
-            e::b(b"account-a"),
-            e::k(0xdd),
-            algorithm,
-            key,
-            retired,
-            compromise_flag,
-            compromise_time,
-            e::u(777),
-        ]
-        .concat()
-    }
-
-    fn envelope_bytes(
-        index: u64,
-        previous: &[u8],
-        payload: &[u8],
-        signature: &[u8],
-        identity_position: u64,
-    ) -> Vec<u8> {
-        let entry_id = xor_digest(b"sha384", payload).unwrap();
-        let sig_hash = xor_digest(b"sha384", signature).unwrap();
-        [
-            ENVELOPE_V1_TAG.to_vec(),
-            e::u(index),
-            e::b(previous),
-            e::b(&entry_id),
-            e::b(&sig_hash),
-            e::u(1_700_000_000_000 + index),
-            e::u(identity_position),
-            e::b(&[]),
-        ]
-        .concat()
-    }
-
-    fn stored_parts(
-        index: u64,
-        previous: &[u8],
-        payload: &[u8],
-        signature: &[u8],
-    ) -> (LegacyStoredEntry, Vec<u8>, Vec<u8>) {
-        let envelope = envelope_bytes(index, previous, payload, signature, index);
-        let canonical = [
-            STORED_ENTRY_V1_TAG.to_vec(),
-            e::b(&envelope),
-            e::b(payload),
-            e::b(b"ML-DSA-87"),
-            e::b(signature),
-        ]
-        .concat();
-        let next = xor_digest(b"sha384", &envelope).unwrap();
-        (
-            LegacyStoredEntry {
-                envelope,
-                payload: payload.to_vec(),
-                signature_algorithm: b"ML-DSA-87".to_vec(),
-                signature: signature.to_vec(),
-            },
-            canonical,
-            next,
-        )
-    }
-
-    fn chain(payloads: &[Vec<u8>]) -> (Vec<LegacyStoredEntry>, Vec<Vec<u8>>) {
-        let mut previous = vec![0u8; 48];
-        let mut entries = Vec::new();
-        let mut canonical = Vec::new();
-        for (i, payload) in payloads.iter().enumerate() {
-            let signature = vec![0x40 + i as u8; 8];
-            let (entry, bytes, next) = stored_parts(i as u64, &previous, payload, &signature);
-            entries.push(entry);
-            canonical.push(bytes);
-            previous = next;
-        }
-        (entries, canonical)
-    }
-
-    fn frame(body: &[u8]) -> Vec<u8> {
-        [
-            (body.len() as u32).to_be_bytes().to_vec(),
-            body.to_vec(),
-            crc32c(body).to_be_bytes().to_vec(),
-        ]
-        .concat()
-    }
-
-    fn cut(size: u64) -> LegacyCut {
-        LegacyCut {
-            kind: 1,
-            log: [0x42; 16],
-            size,
-            root: (b"sha384".to_vec(), vec![0x33; 48]),
-            policy_digest: [0x44; 48],
-            checkpoint_digest: [0x55; 48],
-            cert_payload_id: [0x66; 48],
-        }
-    }
-
-    fn exact_refusal(error: &LegacyFenceError, reason: RefusalReason) {
-        assert_eq!(error.domain, DomainError::refused(reason));
-    }
-
-    #[test]
-    fn positive_historical_v1_frames_chain_key_and_inclusive_grant_verify() {
-        assert_eq!(crc32c(b"123456789"), 0xe306_9283);
-        let delegation_bytes = delegation_payload(b"local:test", b"run-1", 100, 200);
-        let action_bytes =
-            action_payload(b"local:test", b"run-1", b"delegation-entry", &[b"src/a.rs"]);
-        let payloads = vec![delegation_bytes.clone(), action_bytes.clone()];
-        let (entries, canonical) = chain(&payloads);
-        let report =
-            verify_historical_chain(&entries, LegacyLogKind::Repository, b"sha384", &xor_digest)
-                .unwrap();
-        assert_eq!(report.entries_checked, 2);
-        assert_eq!(report.root.len(), 48);
-
-        let stream: Vec<u8> = canonical
-            .iter()
-            .map(|body| frame(body))
-            .collect::<Vec<_>>()
-            .concat();
-        let scan = scan_frames(&stream);
-        assert_eq!(scan.tail, LegacyTail::Clean);
-        assert_eq!(scan.frames.len(), 2);
-        assert_eq!(scan.frames[0].body, canonical[0].as_slice());
-        assert_eq!(
-            decode_stored_entry(scan.frames[1].body, 1).unwrap(),
-            entries[1]
-        );
-
-        let delegation = decode_delegation(&delegation_bytes, 0).unwrap();
-        let action = decode_action(&action_bytes, 1).unwrap();
-        assert!(delegation.is_local());
-        assert_eq!(delegation.agent_key.public.len(), 2_592);
-        assert_eq!(action.actor, [0xaa; 48]);
-        assert!(delegation.window_valid_for_time(100));
-        assert!(delegation.window_valid_for_time(200));
-        assert!(!delegation.window_valid_for_time(201));
-        assert_eq!(delegation_covers(&delegation, &action, 200), Ok(()));
-        assert!(matches!(
-            delegation_covers(&delegation, &action, 201),
-            Err(LegacyFenceError {
-                kind: LegacyFailureKind::DelegationNotCovered,
-                ..
-            })
-        ));
-
-        let identity = decode_identity(&identity_payload(1), 0).unwrap();
-        assert!(identity.introduces_undated_key());
-        assert_eq!(identity.subject, [0xdd; 48]);
-        assert_eq!(identity.public_key.as_ref().unwrap().public.len(), 2_592);
-        assert_eq!(
-            legacy_key_state(Some(2), None, 2),
-            LegacyKeyState::NotYetAdded
-        );
-        assert_eq!(legacy_key_state(Some(2), None, 3), LegacyKeyState::Valid);
-        assert_eq!(
-            legacy_key_state(Some(2), Some((5, false)), 5),
-            LegacyKeyState::Valid
-        );
-        assert_eq!(
-            legacy_key_state(Some(2), Some((5, false)), 6),
-            LegacyKeyState::Expired
-        );
-
-        let unbound = successful_legacy_status(false, AuthorizationStatus::Authorized);
-        assert_eq!(unbound.time_tier, TimeTier::LegacyClaimedTime);
-        assert_eq!(unbound.legacy_unbound, LegacyUnbound::Unbound);
-        assert!(unbound.flags.contains(&VerifierFlag::LegacyClaimedTime));
-        assert!(unbound.flags.contains(&VerifierFlag::LegacyUnbound));
-        let bound = successful_legacy_status(true, AuthorizationStatus::Authorized);
-        assert_eq!(bound.legacy_unbound, LegacyUnbound::Bound);
-        assert!(!bound.flags.contains(&VerifierFlag::LegacyUnbound));
-    }
-
-    #[test]
-    fn negative_replayed_duplicate_and_tampered_historical_chains_fail() {
-        let payload = action_payload(b"device", b"", b"", &[b"src/a.rs"]);
-        let (entries, _) = chain(&[payload.clone(), payload]);
-        let error =
-            verify_historical_chain(&entries, LegacyLogKind::Repository, b"sha384", &xor_digest)
-                .unwrap_err();
-        assert_eq!(error.kind, LegacyFailureKind::ScopeMismatch);
-        assert_eq!(error.position, 1);
-
-        // A correctly chained envelope over bytes that merely start with a v1
-        // tag still is not verification: the payload itself must decode.
-        let malformed_payload = ACTION_V1_TAG.to_vec();
-        let (malformed_entries, _) = chain(&[malformed_payload]);
-        let malformed = verify_historical_chain(
-            &malformed_entries,
-            LegacyLogKind::Repository,
-            b"sha384",
-            &xor_digest,
-        )
-        .unwrap_err();
-        assert!(matches!(
-            malformed.kind,
-            LegacyFailureKind::Truncated
-                | LegacyFailureKind::Malformed
-                | LegacyFailureKind::InvalidValue
-        ));
-        assert_eq!(malformed.position, 0);
-
-        let payload = action_payload(b"device", b"", b"", &[b"src/a.rs"]);
-        let (mut entries, _) = chain(&[payload]);
-        entries[0].envelope[20] ^= 1;
-        let error =
-            verify_historical_chain(&entries, LegacyLogKind::Repository, b"sha384", &xor_digest)
-                .unwrap_err();
-        assert!(matches!(
-            error.kind,
-            LegacyFailureKind::Malformed
-                | LegacyFailureKind::InvalidValue
-                | LegacyFailureKind::UnknownRecord
-                | LegacyFailureKind::Truncated
-                | LegacyFailureKind::ScopeMismatch
-        ));
-    }
-
-    #[test]
-    fn negative_cutover_replay_inside_cut_and_grace_write_outside_cut_are_exact() {
-        let fence = LegacyFence::new(2, vec![cut(2)]).unwrap();
-        let payload = action_payload(b"device", b"", b"", &[b"src/a.rs"]);
-        let log = [0x42; 16];
-
-        assert_eq!(fence.check_historical(1, &log, 1), Ok(()));
-        let replay = fence.refuse_legacy_write(1, &log, 1, &payload).unwrap_err();
-        assert_eq!(replay.kind, LegacyFailureKind::LegacyWriteAfterCutover);
-        exact_refusal(&replay, RefusalReason::LegacyAuthorityWrite);
-        assert_eq!(replay.domain.code(), "ERR_LEGACY_AUTHORITY_WRITE");
-
-        for use_position in [2, 9] {
-            let grace = fence
-                .refuse_legacy_write(1, &log, use_position, &payload)
-                .unwrap_err();
-            assert_eq!(grace.kind, LegacyFailureKind::LegacyGracePeriodWrite);
-            exact_refusal(&grace, RefusalReason::LegacyGracePeriodWrite);
-            assert_eq!(grace.domain.code(), "ERR_LEGACY_GRACE_PERIOD_WRITE");
-            let historical = fence.check_historical(1, &log, use_position).unwrap_err();
-            assert_eq!(historical.kind, LegacyFailureKind::LegacyGracePeriodWrite);
-        }
-
-        let wrong_log = [0x99; 16];
-        let no_cut = fence
-            .refuse_legacy_write(1, &wrong_log, 0, &payload)
-            .unwrap_err();
-        assert_eq!(no_cut.kind, LegacyFailureKind::LegacyGracePeriodWrite);
-    }
-
-    fn migration_facts() -> MigrationFacts {
-        MigrationFacts {
-            fresh_pop_verified: true,
-            migration_approved: true,
-            v2_grant_present: true,
-            undated_legacy_key: false,
-            workload_id: b"attempt:00000000000000000000000000000001".to_vec(),
-            grant_not_before_ms: 900,
-            grant_not_after_ms: 2_000,
-            policy_lifetime_cap_ms: 1_000,
-        }
-    }
-
-    #[test]
-    fn positive_v2_migration_requires_pop_grant_and_half_open_covering_window() {
-        let acceptance = TimeIntervalMs::new(1_000, 1_010).unwrap();
-        assert_eq!(validate_migration(&migration_facts(), acceptance), Ok(()));
-    }
-
-    #[test]
-    fn negative_migration_missing_evidence_local_label_undated_key_and_edge_window_fail() {
-        let acceptance = TimeIntervalMs::new(1_000, 1_010).unwrap();
-        for (change, kind, reason) in [
-            (
-                0,
-                LegacyFailureKind::MissingV2ProofOfPossession,
-                RefusalReason::MissingV2ProofOfPossession,
-            ),
-            (
-                1,
-                LegacyFailureKind::MissingMigrationApproval,
-                RefusalReason::MissingMigrationApproval,
-            ),
-            (
-                2,
-                LegacyFailureKind::MissingV2Grant,
-                RefusalReason::MissingV2Grant,
-            ),
-            (
-                3,
-                LegacyFailureKind::UndatedLegacyKey,
-                RefusalReason::UndatedLegacyKey,
-            ),
-        ] {
-            let mut facts = migration_facts();
-            match change {
-                0 => facts.fresh_pop_verified = false,
-                1 => facts.migration_approved = false,
-                2 => facts.v2_grant_present = false,
-                3 => facts.undated_legacy_key = true,
-                _ => unreachable!(),
-            }
-            let error = validate_migration(&facts, acceptance).unwrap_err();
-            assert_eq!(error.kind, kind);
-            exact_refusal(&error, reason);
-        }
-
-        let mut facts = migration_facts();
-        facts.workload_id = b"local:test".to_vec();
-        let local = validate_migration(&facts, acceptance).unwrap_err();
-        assert_eq!(local.kind, LegacyFailureKind::LegacyLocalGrant);
-        exact_refusal(&local, RefusalReason::LegacyLocalGrant);
-        assert_eq!(
-            validate_shared_workload_id(b"attempt:00000000000000000000000000000001", 0),
-            Ok(())
-        );
-        assert_eq!(
-            validate_shared_workload_id(b"attempt:00000000000000000000000000000000", 0),
-            Ok(())
-        );
-        assert!(
-            validate_shared_workload_id(b"attempt:ABCDEF0123456789ABCDEF0123456789", 0).is_err()
-        );
-
-        // v2 is half-open: an interval ending exactly at notAfter is not covered.
-        let mut facts = migration_facts();
-        facts.grant_not_before_ms = 900;
-        facts.grant_not_after_ms = 1_010;
-        let edge = validate_migration(&facts, acceptance).unwrap_err();
-        assert_eq!(edge.kind, LegacyFailureKind::InvalidMigrationWindow);
-
-        // notAfter is derived exactly from the acceptance lower bound plus cap.
-        let mut facts = migration_facts();
-        facts.grant_not_after_ms = 1_999;
-        assert_eq!(
-            validate_migration(&facts, acceptance).unwrap_err().kind,
-            LegacyFailureKind::InvalidMigrationWindow
-        );
-        let mut facts = migration_facts();
-        facts.grant_not_after_ms = 2_001;
-        assert_eq!(
-            validate_migration(&facts, acceptance).unwrap_err().kind,
-            LegacyFailureKind::InvalidMigrationWindow
-        );
-
-        // The prospective derivation uses checked arithmetic.
-        let far = TimeIntervalMs::new(u64::MAX - 5, u64::MAX - 1).unwrap();
-        let mut facts = migration_facts();
-        facts.grant_not_before_ms = 0;
-        facts.grant_not_after_ms = u64::MAX;
-        assert_eq!(
-            validate_migration(&facts, far).unwrap_err().kind,
-            LegacyFailureKind::InvalidMigrationWindow
-        );
-    }
-
-    #[test]
-    fn legacy_path_matching_and_frame_tail_rules_are_original() {
-        assert!(legacy_pattern_matches(b"src/**", b"src/a/b.rs"));
-        assert!(legacy_pattern_matches(b"src/**", b"src"));
-        assert!(legacy_pattern_matches(b"src/*.rs", b"src/a.rs"));
-        assert!(!legacy_pattern_matches(b"src/*.rs", b"src/a/b.rs"));
-        assert!(legacy_pattern_matches(b"**/README.md", b"a/b/README.md"));
-        assert!(!legacy_pattern_matches(b"**/*.md", b"a/README.rst"));
-        assert!(is_legacy_local_workload(b"local:ci"));
-        assert_eq!(
-            classify_legacy_v1_format(LOCAL_OP_V1_TAG),
-            Some(LegacyV1Format::LocalOperation)
-        );
-        assert_eq!(
-            classify_legacy_v1_format(b"pqvcs/repo-binding/v1\0rest"),
-            None
-        );
-        assert_eq!(
-            legacy_key_state_at(Some(2), Some(4), Some(5), 6),
-            LegacyKeyState::Revoked
-        );
-
-        let payload = action_payload(b"device", b"", b"", &[b"src/a.rs"]);
-        let (_, canonical) = chain(&[payload]);
-        let mut incomplete = frame(&canonical[0]);
-        incomplete.extend_from_slice(&[0, 0, 0]);
-        assert!(matches!(
-            scan_frames(&incomplete).tail,
-            LegacyTail::Unacknowledged { .. }
-        ));
-
-        let mut corrupt = frame(&canonical[0]);
-        corrupt.extend_from_slice(&frame(b"good"));
-        let corrupt_at = corrupt.len() - 1;
-        corrupt[corrupt_at] ^= 1;
-        corrupt.extend_from_slice(b"nonzero trailing bytes");
-        assert!(matches!(
-            scan_frames(&corrupt).tail,
-            LegacyTail::Corrupt { index: 1, .. }
-        ));
-    }
 }

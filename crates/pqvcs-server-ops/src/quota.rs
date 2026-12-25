@@ -976,10 +976,12 @@ struct StoredReservation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ReservationRecord {
+#[doc(hidden)]
+pub struct ReservationRecord {
     stored: StoredReservation,
     reservation: Reservation,
-    status: ReservationStatus,
+    #[doc(hidden)]
+    pub status: ReservationStatus,
     terminal_generation: Option<u64>,
 }
 
@@ -1335,7 +1337,8 @@ fn terminal_event_len(id: ReservationId) -> Result<u64, QuotaError> {
     u64::try_from(bytes.len()).map_err(|_| QuotaError::AccountingOverflow)
 }
 
-fn has_terminal_event_capacity(next_sequence: u64, active_reservations: u64) -> bool {
+#[doc(hidden)]
+pub fn has_terminal_event_capacity(next_sequence: u64, active_reservations: u64) -> bool {
     next_sequence
         .checked_add(active_reservations)
         .and_then(|occupied| occupied.checked_add(2))
@@ -1376,7 +1379,6 @@ pub struct QuotaUsage {
 }
 
 impl QuotaUsage {
-    #[cfg(test)]
     fn add_record(&mut self, record: &ReservationRecord) -> Result<(), QuotaError> {
         let totals = record.reservation.totals;
         self.encoded_work_bytes =
@@ -1579,17 +1581,24 @@ fn reservation_amount(totals: &ReservationTotals, resource: QuotaResource) -> u6
 /// before in-memory state changes.
 #[derive(Debug)]
 pub struct QuotaLedger<S> {
-    storage: S,
+    #[doc(hidden)]
+    pub storage: S,
     limits: QuotaLimits,
-    records: BTreeMap<ReservationId, ReservationRecord>,
+    #[doc(hidden)]
+    pub records: BTreeMap<ReservationId, ReservationRecord>,
     next_sequence: u64,
-    active_reservations: u64,
+    #[doc(hidden)]
+    pub active_reservations: u64,
     account_generations: BTreeMap<[u8; 16], u64>,
     tenant_generations: BTreeMap<[u8; 16], u64>,
-    domain_usage: BTreeMap<[u8; 16], QuotaUsage>,
-    org_usage: BTreeMap<[u8; 16], QuotaUsage>,
-    account_usage: BTreeMap<[u8; 16], QuotaUsage>,
-    region_usage: BTreeMap<Vec<u8>, QuotaUsage>,
+    #[doc(hidden)]
+    pub domain_usage: BTreeMap<[u8; 16], QuotaUsage>,
+    #[doc(hidden)]
+    pub org_usage: BTreeMap<[u8; 16], QuotaUsage>,
+    #[doc(hidden)]
+    pub account_usage: BTreeMap<[u8; 16], QuotaUsage>,
+    #[doc(hidden)]
+    pub region_usage: BTreeMap<Vec<u8>, QuotaUsage>,
 }
 
 impl<S: StorageFs> QuotaLedger<S> {
@@ -1617,12 +1626,12 @@ impl<S: StorageFs> QuotaLedger<S> {
         for sequence in 0..MAX_LEDGER_EVENTS {
             let path = event_path(sequence)?;
             let Some(bytes) = read_optional_object(&mut ledger.storage, &path)? else {
-                if let Some(probe_sequence) = sequence.checked_add(1) {
-                    if probe_sequence < MAX_LEDGER_EVENTS {
-                        let probe_path = event_path(probe_sequence)?;
-                        if read_optional_object(&mut ledger.storage, &probe_path)?.is_some() {
-                            return Err(QuotaError::LedgerCorrupted("non-prefix event sequence"));
-                        }
+                if let Some(probe_sequence) = sequence.checked_add(1)
+                    && probe_sequence < MAX_LEDGER_EVENTS
+                {
+                    let probe_path = event_path(probe_sequence)?;
+                    if read_optional_object(&mut ledger.storage, &probe_path)?.is_some() {
+                        return Err(QuotaError::LedgerCorrupted("non-prefix event sequence"));
                     }
                 }
                 break;
@@ -2117,8 +2126,8 @@ impl<S: StorageFs> QuotaLedger<S> {
         })
     }
 
-    #[cfg(test)]
-    fn usage_matching(
+    #[doc(hidden)]
+    pub fn usage_matching(
         &self,
         matches: impl Fn(&QuotaScope) -> bool,
     ) -> Result<QuotaUsage, QuotaError> {
@@ -2346,21 +2355,4 @@ fn read_required_object<S: StorageFs>(
     read_optional_object(storage, path)?.ok_or(QuotaError::Storage(StorageFailure::NotFound))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{has_terminal_event_capacity, MAX_LEDGER_EVENTS};
-
-    #[test]
-    fn reserve_capacity_includes_terminal_events_for_all_active_reservations() {
-        assert!(has_terminal_event_capacity(MAX_LEDGER_EVENTS - 2, 0));
-        assert!(!has_terminal_event_capacity(MAX_LEDGER_EVENTS - 1, 0));
-        assert!(has_terminal_event_capacity(MAX_LEDGER_EVENTS - 3, 1));
-        assert!(!has_terminal_event_capacity(MAX_LEDGER_EVENTS - 2, 1));
-        assert!(!has_terminal_event_capacity(MAX_LEDGER_EVENTS, u64::MAX));
-    }
-}
-
 mod incremental;
-
-#[cfg(test)]
-mod incremental_tests;

@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, SystemTime};
 
@@ -23,7 +23,8 @@ use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 
 use super::binary::Git;
-use super::config::{GitConfig, RefStorage};
+use super::config::GitConfig;
+use super::objects::CatFile;
 use super::sync::fault;
 use pqvcs_cli_core::repo::{flush_dir, Repo};
 use pqvcs_cli_core::CliError;
@@ -43,7 +44,8 @@ static TEMP_INDEX_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone)]
 pub struct IndexSnapshot {
     bytes: Option<Vec<u8>>,
-    mtime: Option<SystemTime>,
+    #[doc(hidden)]
+    pub mtime: Option<SystemTime>,
 }
 
 impl PartialEq for IndexSnapshot {
@@ -74,7 +76,8 @@ fn read_index_file(path: &Path) -> Result<(Vec<u8>, Option<SystemTime>), CliErro
 }
 
 /// Reads the current `.git/index` bytes and mtime, or `None` if `.git/index` is absent.
-pub(crate) fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
+#[doc(hidden)]
+pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
     let path = git_dir.join("index");
     let mut file = match fs::File::open(&path) {
         Ok(file) => file,
@@ -96,9 +99,8 @@ pub(crate) fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> 
     })
 }
 
-mod lock;
-#[cfg(test)]
-use lock::{is_index_temp_name, INDEX_LOCK_OWNER_MAGIC};
+#[doc(hidden)]
+pub mod lock;
 use lock::{
     is_lock_contention, lock_path, nul_join, recover_interrupted_index_update, trim_newline,
     OwnedIndexLock, TempIndex,
@@ -142,13 +144,15 @@ pub fn in_progress(git_dir: &Path) -> Result<Option<&'static str>, CliError> {
 /// export do not repeat `recover_interrupted_index_update` or unlocked
 /// `in_progress` scans.
 #[derive(Debug, Default)]
-pub(crate) struct IndexSession {
+#[doc(hidden)]
+pub struct IndexSession {
     recovered: bool,
     in_progress_checked: bool,
 }
 
 impl IndexSession {
-    pub(crate) fn new() -> Self {
+    #[doc(hidden)]
+    pub fn new() -> Self {
         Self::default()
     }
 
@@ -220,7 +224,8 @@ pub fn capture_staged_once(
     capture_staged_with(git, old_head_tree, working_copy_tree, &[])
 }
 
-pub(crate) fn capture_staged_once_in_session(
+#[doc(hidden)]
+pub fn capture_staged_once_in_session(
     session: &mut IndexSession,
     git: &Git,
     old_head_tree: Option<&GitId>,
@@ -231,7 +236,8 @@ pub(crate) fn capture_staged_once_in_session(
 
 /// What an index reset replaces the index with.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ResetTarget {
+#[doc(hidden)]
+pub enum ResetTarget {
     /// The tree of this commit, after `HEAD` moved to it.
     Commit(GitId),
     /// No entries, after `HEAD` became unborn.
@@ -250,7 +256,8 @@ pub fn empty_tree(format: ObjectFormat) -> GitId {
 /// re-listing would find nothing. Serialized into the export marker by the
 /// caller in whatever form it chooses.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PendingReset {
+#[doc(hidden)]
+pub struct PendingReset {
     /// What the index must be reset to.
     pub target: ResetTarget,
     /// The sparse-checkout paths captured before the first reset attempt.
@@ -260,7 +267,8 @@ pub(crate) struct PendingReset {
 
 /// The outcome of [`reset_to_head`] and [`retry_pending_reset`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ResetOutcome {
+#[doc(hidden)]
+pub enum ResetOutcome {
     /// The index was reset to the commit's tree, sparse-checkout
     /// skip-worktree marks were set again and the stat information refreshed.
     Updated,
@@ -288,7 +296,8 @@ pub(crate) enum ResetOutcome {
 /// attempt leaves an owned textual lock or recognisable temporary files, both
 /// of which the next bridge command removes before retrying.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn reset_to_head(
+#[doc(hidden)]
+pub fn reset_to_head(
     git: &Git,
     cfg: &GitConfig,
     target: &ResetTarget,
@@ -298,13 +307,15 @@ pub(crate) fn reset_to_head(
     reset_with(git, cfg, target, expected, ResetPlan::Fresh, target_tree)
 }
 
-pub(crate) fn reset_to_head_in_session(
+#[doc(hidden)]
+pub fn reset_to_head_in_session(
     session: &mut IndexSession,
     git: &Git,
     cfg: &GitConfig,
     target: &ResetTarget,
     expected: &IndexSnapshot,
     target_tree: Option<&GitId>,
+    cat_file: &mut Option<CatFile>,
 ) -> Result<ResetOutcome, CliError> {
     reset_with_session(
         session,
@@ -314,6 +325,7 @@ pub(crate) fn reset_to_head_in_session(
         expected,
         ResetPlan::Fresh,
         target_tree,
+        cat_file,
     )
 }
 
@@ -321,7 +333,8 @@ pub(crate) fn reset_to_head_in_session(
 /// the first attempt, only if `.git/index` still matches `expected` under
 /// `.git/index.lock` (Requirement 8.9).
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn retry_pending_reset(
+#[doc(hidden)]
+pub fn retry_pending_reset(
     git: &Git,
     cfg: &GitConfig,
     pending: &PendingReset,
@@ -345,6 +358,7 @@ pub(crate) fn retry_pending_reset_in_session(
     pending: &PendingReset,
     expected: &IndexSnapshot,
     target_tree: Option<&GitId>,
+    cat_file: &mut Option<CatFile>,
 ) -> Result<ResetOutcome, CliError> {
     reset_with_session(
         session,
@@ -354,11 +368,14 @@ pub(crate) fn retry_pending_reset_in_session(
         expected,
         ResetPlan::Resume(&pending.sparse),
         target_tree,
+        cat_file,
     )
 }
 
 /// Whether the sparse set is listed fresh or carried in from the first try.
-enum ResetPlan<'a> {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub enum ResetPlan<'a> {
     Fresh,
     Resume(&'a [Vec<u8>]),
 }
@@ -440,7 +457,8 @@ pub fn sparse_paths(git: &Git, cfg: &GitConfig) -> Result<Vec<Vec<u8>>, CliError
 }
 
 /// Parses `git ls-files -z -t` output into the paths tagged `S`, sorted.
-fn parse_ls_files_t(output: &[u8]) -> Result<Vec<Vec<u8>>, CliError> {
+#[doc(hidden)]
+pub fn parse_ls_files_t(output: &[u8]) -> Result<Vec<Vec<u8>>, CliError> {
     let mut paths = BTreeSet::new();
     for record in output.split(|&b| b == 0) {
         if record.is_empty() {
@@ -476,7 +494,8 @@ enum CaptureRead {
     Written(Vec<u8>),
 }
 
-fn capture_staged_with(
+#[doc(hidden)]
+pub fn capture_staged_with(
     git: &Git,
     old_head_tree: Option<&GitId>,
     working_copy_tree: Option<&GitId>,
@@ -502,10 +521,20 @@ fn capture_staged_with_session(
     if let Some(operation) = session.ensure_ready(git.git_dir())? {
         return Ok(CaptureOutcome::InProgress(operation));
     }
+    let expected_format = old_head_tree.or(working_copy_tree).map(GitId::format);
     let outcome = retry_loop(git.git_dir(), schedule, || {
         let snapshot = snapshot_index(git.git_dir())?;
         if let Some(tree) = cached_index_tree(git, &snapshot, old_head_tree) {
             return Ok((CaptureRead::Cached(tree), snapshot));
+        }
+        if let Some(tree) = dirc::compute_staged_tree_for_snapshot(&snapshot, expected_format) {
+            let unborn_empty_index = old_head_tree.is_none() && tree == empty_tree(tree.format());
+            if Some(&tree) == old_head_tree
+                || Some(&tree) == working_copy_tree
+                || unborn_empty_index
+            {
+                return Ok((CaptureRead::Cached(tree), snapshot));
+            }
         }
         let temp = TempIndex::new(git.git_dir());
         if let Some(bytes) = &snapshot.bytes {
@@ -552,8 +581,8 @@ fn capture_staged_with_session(
     Ok(CaptureOutcome::Rescue(captured))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-fn reset_with(
+#[doc(hidden)]
+pub fn reset_with(
     git: &Git,
     cfg: &GitConfig,
     target: &ResetTarget,
@@ -562,9 +591,20 @@ fn reset_with(
     target_tree: Option<&GitId>,
 ) -> Result<ResetOutcome, CliError> {
     let mut session = IndexSession::new();
-    reset_with_session(&mut session, git, cfg, target, expected, plan, target_tree)
+    let mut cat_file = None;
+    reset_with_session(
+        &mut session,
+        git,
+        cfg,
+        target,
+        expected,
+        plan,
+        target_tree,
+        &mut cat_file,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reset_with_session(
     session: &mut IndexSession,
     git: &Git,
@@ -573,6 +613,7 @@ fn reset_with_session(
     expected: &IndexSnapshot,
     plan: ResetPlan<'_>,
     target_tree: Option<&GitId>,
+    cat_file: &mut Option<CatFile>,
 ) -> Result<ResetOutcome, CliError> {
     if let Some(operation) = session.ensure_ready(git.git_dir())? {
         return Ok(ResetOutcome::InProgress(operation));
@@ -582,108 +623,147 @@ fn reset_with_session(
         (ResetPlan::Fresh, ResetTarget::Commit(_)) => sparse_paths(git, cfg)?,
         (ResetPlan::Resume(sparse), ResetTarget::Commit(_)) => sparse.to_vec(),
     };
-    let tree_ish = match target {
-        ResetTarget::Commit(id) => hex::encode(id.bytes()),
-        ResetTarget::Empty => "--empty".to_owned(),
-    };
+    let replacements_may_apply = replacement_refs_may_apply(git, cfg);
     let temp = TempIndex::new(git.git_dir());
-    let mut restored_temp_mtime = true;
-    if let Some(bytes) = &expected.bytes {
-        let mut file = fs::File::create(&temp.path).map_err(|e| CliError::io(&temp.path, e))?;
-        file.write_all(bytes)
-            .map_err(|e| CliError::io(&temp.path, e))?;
-        if expected
-            .mtime
-            .and_then(|mtime| file.set_modified(mtime).ok())
-            .is_none()
-        {
-            restored_temp_mtime = false;
-        }
-    }
-    let read_tree_args: Vec<&OsStr> = match target {
-        ResetTarget::Commit(_) => vec![
-            OsStr::new("read-tree"),
-            OsStr::new("--reset"),
-            OsStr::new(&tree_ish),
-        ],
-        ResetTarget::Empty => vec![OsStr::new("read-tree"), OsStr::new("--empty")],
-    };
-    git.run_in(git.work_tree(), &temp.path, &read_tree_args, b"")?;
-    if !sparse.is_empty() {
-        let output = git.run_in(
-            git.work_tree(),
-            &temp.path,
-            &[OsStr::new("ls-files"), OsStr::new("-z")],
-            b"",
-        )?;
-        let present: BTreeSet<&[u8]> = output
-            .split(|&b| b == 0)
-            .filter(|path| !path.is_empty())
-            .collect();
-        sparse.retain(|path| present.contains(path.as_slice()));
-    }
-    if !sparse.is_empty() {
-        let input = nul_join(&sparse);
-        git.run_in(
-            git.work_tree(),
-            &temp.path,
-            &[
-                OsStr::new("update-index"),
-                OsStr::new("-z"),
-                OsStr::new("--skip-worktree"),
-                OsStr::new("--stdin"),
-            ],
-            &input,
-        )?;
-    }
-    let (mut replacement, temp_mtime) = read_index_file(&temp.path)?;
-    let now = SystemTime::now();
-    let index_write_time = match temp_mtime {
-        Some(mtime) if mtime < now => mtime,
-        _ => now,
-    };
-    let refresh_outcome = if restored_temp_mtime {
-        refresh::refresh_zeroed_entries(git, cfg, &mut replacement, index_write_time)
+    let in_process = if sparse.is_empty() && !replacements_may_apply {
+        dirc::build_replacement_index(
+            git,
+            cfg.object_format,
+            target,
+            expected,
+            target_tree,
+            cat_file,
+        )
+        .and_then(|mut buf| {
+            let write_time = SystemTime::now()
+                .checked_sub(Duration::from_millis(50))
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            match refresh::refresh_zeroed_entries(git, cfg, &mut buf, write_time) {
+                refresh::TargetedRefresh::Unchanged | refresh::TargetedRefresh::Updated => {
+                    Some(buf)
+                }
+                refresh::TargetedRefresh::FallbackToGit => None,
+            }
+        })
     } else {
-        refresh::TargetedRefresh::FallbackToGit
+        None
     };
-    match refresh_outcome {
-        refresh::TargetedRefresh::Unchanged => {
-            fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&temp.path)
-                .and_then(|file| file.sync_all())
+
+    let replacement = if let Some(buf) = in_process {
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&temp.path)
+            .and_then(|mut file| file.write_all(&buf).and_then(|()| file.sync_all()))
+            .map_err(|e| CliError::io(&temp.path, e))?;
+        buf
+    } else {
+        let tree_ish = match target {
+            ResetTarget::Commit(id) => hex::encode(id.bytes()),
+            ResetTarget::Empty => "--empty".to_owned(),
+        };
+        let mut restored_temp_mtime = true;
+        if let Some(bytes) = &expected.bytes {
+            let mut file = fs::File::create(&temp.path).map_err(|e| CliError::io(&temp.path, e))?;
+            file.write_all(bytes)
                 .map_err(|e| CliError::io(&temp.path, e))?;
+            if expected
+                .mtime
+                .and_then(|mtime| file.set_modified(mtime).ok())
+                .is_none()
+            {
+                restored_temp_mtime = false;
+            }
         }
-        refresh::TargetedRefresh::Updated => {
-            fs::OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(&temp.path)
-                .and_then(|mut file| file.write_all(&replacement).and_then(|()| file.sync_all()))
-                .map_err(|e| CliError::io(&temp.path, e))?;
+        let read_tree_args: Vec<&OsStr> = match target {
+            ResetTarget::Commit(_) => vec![
+                OsStr::new("read-tree"),
+                OsStr::new("--reset"),
+                OsStr::new(&tree_ish),
+            ],
+            ResetTarget::Empty => vec![OsStr::new("read-tree"), OsStr::new("--empty")],
+        };
+        git.run_in(git.work_tree(), &temp.path, &read_tree_args, b"")?;
+        if !sparse.is_empty() {
+            let output = git.run_in(
+                git.work_tree(),
+                &temp.path,
+                &[OsStr::new("ls-files"), OsStr::new("-z")],
+                b"",
+            )?;
+            let present: BTreeSet<&[u8]> = output
+                .split(|&b| b == 0)
+                .filter(|path| !path.is_empty())
+                .collect();
+            sparse.retain(|path| present.contains(path.as_slice()));
         }
-        refresh::TargetedRefresh::FallbackToGit => {
+        if !sparse.is_empty() {
+            let input = nul_join(&sparse);
             git.run_in(
                 git.work_tree(),
                 &temp.path,
                 &[
                     OsStr::new("update-index"),
-                    OsStr::new("-q"),
-                    OsStr::new("--refresh"),
+                    OsStr::new("-z"),
+                    OsStr::new("--skip-worktree"),
+                    OsStr::new("--stdin"),
                 ],
-                b"",
+                &input,
             )?;
-            replacement = fs::read(&temp.path).map_err(|e| CliError::io(&temp.path, e))?;
-            fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&temp.path)
-                .and_then(|file| file.sync_all())
-                .map_err(|e| CliError::io(&temp.path, e))?;
         }
-    }
+        let (mut replacement, temp_mtime) = read_index_file(&temp.path)?;
+        let now = SystemTime::now();
+        let index_write_time = match temp_mtime {
+            Some(mtime) if mtime < now => mtime,
+            _ => now,
+        };
+        let refresh_outcome = if restored_temp_mtime {
+            refresh::refresh_zeroed_entries(git, cfg, &mut replacement, index_write_time)
+        } else {
+            refresh::TargetedRefresh::FallbackToGit
+        };
+        match refresh_outcome {
+            refresh::TargetedRefresh::Unchanged => {
+                fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&temp.path)
+                    .and_then(|file| file.sync_all())
+                    .map_err(|e| CliError::io(&temp.path, e))?;
+            }
+            refresh::TargetedRefresh::Updated => {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(&temp.path)
+                    .and_then(|mut file| {
+                        file.write_all(&replacement).and_then(|()| file.sync_all())
+                    })
+                    .map_err(|e| CliError::io(&temp.path, e))?;
+            }
+            refresh::TargetedRefresh::FallbackToGit => {
+                git.run_in(
+                    git.work_tree(),
+                    &temp.path,
+                    &[
+                        OsStr::new("update-index"),
+                        OsStr::new("-q"),
+                        OsStr::new("--refresh"),
+                    ],
+                    b"",
+                )?;
+                replacement = fs::read(&temp.path).map_err(|e| CliError::io(&temp.path, e))?;
+                fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&temp.path)
+                    .and_then(|file| file.sync_all())
+                    .map_err(|e| CliError::io(&temp.path, e))?;
+            }
+        }
+        replacement
+    };
     fault::hit(fault::Point::IndexReplacementStaged)?;
 
     let Some(lock) = OwnedIndexLock::acquire(git.git_dir())? else {
@@ -713,56 +793,21 @@ fn reset_with_session(
     if let Some(tree) = target_tree {
         // The cache is only an optimization: the digest check in
         // `cached_index_tree` rejects stale bytes and a miss falls back to
-        // `git write-tree`. So a failure to publish it must not abort the
-        // reset, or a persistently unwritable cache path would leave export
-        // recovery retrying forever. `read-tree` above honors replacement
-        // refs while `tree` comes from the stored commit body, so skip the
-        // cache whenever a replacement could have changed the installed tree.
-        if !replacement_refs_may_apply(git, cfg) {
+        // in-process parsing or `git write-tree`. So a failure to publish it
+        // must not abort the reset, or a persistently unwritable cache path
+        // would leave export recovery retrying forever. `read-tree` above
+        // honors replacement refs while `tree` comes from the stored commit
+        // body, so skip the cache whenever a replacement could have changed
+        // the installed tree.
+        if !replacements_may_apply {
             let _ = write_last_index_state(&last_index_state_path(git), &replacement, tree);
         }
     }
     Ok(ResetOutcome::Updated)
 }
 
-/// Whether Git replacement refs might affect a replacement-aware command in
-/// this repository. Errs on the side of `true` whenever it cannot tell.
-pub(crate) fn replacement_refs_may_apply(git: &Git, cfg: &GitConfig) -> bool {
-    if !matches!(cfg.ref_storage, RefStorage::Files) {
-        return true;
-    }
-    let git_dir = git.git_dir();
-    let common = match fs::read_to_string(git_dir.join("commondir")) {
-        Ok(text) => {
-            let dir = PathBuf::from(text.trim_end_matches(['\r', '\n']));
-            if dir.is_absolute() {
-                dir
-            } else {
-                git_dir.join(dir)
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => git_dir.to_path_buf(),
-        Err(_) => return true,
-    };
-    match fs::read_dir(common.join("refs").join("replace")) {
-        Ok(mut entries) => {
-            if entries.next().is_some() {
-                return true;
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return true,
-    }
-    match fs::read(common.join("packed-refs")) {
-        Ok(bytes) => bytes
-            .windows(b" refs/replace/".len())
-            .any(|w| w == b" refs/replace/"),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-        Err(_) => true,
-    }
-}
-
-fn mark_with(
+#[doc(hidden)]
+pub fn mark_with(
     git: &Git,
     repo: &Repo,
     mark: &[Vec<u8>],
@@ -905,17 +950,15 @@ fn retry_loop<T>(
     }
 }
 
-mod refresh;
+#[doc(hidden)]
+pub mod dirc;
+#[doc(hidden)]
+pub mod refresh;
 mod state;
-use state::{
-    cached_index_tree, last_index_state_path, read_marked, state_path, write_last_index_state,
-    write_marked,
-};
-#[cfg(test)]
-pub(crate) use state::{read_marked_count, reset_read_marked_count};
-
-#[cfg(all(test, unix))]
-mod racy_tests;
-
-#[cfg(test)]
-mod tests;
+use state::last_index_state_path;
+#[doc(hidden)]
+pub use state::{cached_index_tree, read_marked, state_path, write_last_index_state, write_marked};
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use state::{read_marked_count, reset_read_marked_count};
+pub(crate) use state::{replacement_refs_may_apply, replacement_refs_may_apply_without_config};

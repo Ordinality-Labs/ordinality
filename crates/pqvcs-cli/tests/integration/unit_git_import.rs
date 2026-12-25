@@ -7,7 +7,7 @@ use std::io::Write;
 use std::process::Command;
 
 use pqvcs_cli::error::CliError;
-use pqvcs_cli::git::import::*;
+use pqvcs_cli::git::import::import;
 use pqvcs_cli::ops::record;
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::state::{Entry, PathState, WcRecord, WcState};
@@ -18,10 +18,10 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::lib_fixture::{
+use pqvcs_cli_test_support::lib_fixture::{
     apply_to_command, fake_git, fixture, init, isolate_git_env, real_git, root, EnvGuard, Fixture,
 };
-use crate::common::trimmed_text as text;
+use pqvcs_cli_test_support::{lib_fixture::GitTestDir, trimmed_text as text};
 
 fn store<T: Canonical>(repo: &Repo, value: &T) -> Result<ObjectId, CliError> {
     let bytes = value.encode()?;
@@ -41,15 +41,13 @@ fn flatten_tree(
             path.push(b'/');
         }
         path.extend_from_slice(&entry.name);
-        if entry.kind == EntryKind::Directory {
-            if let Ok(bytes) = repo.store().get(&entry.target) {
-                if let Ok(sub) = Tree::decode(&bytes) {
-                    if !sub.entries().is_empty() {
-                        flatten_tree(repo, &entry.target, &path, out)?;
-                        continue;
-                    }
-                }
-            }
+        if entry.kind == EntryKind::Directory
+            && let Ok(bytes) = repo.store().get(&entry.target)
+            && let Ok(sub) = Tree::decode(&bytes)
+            && !sub.entries().is_empty()
+        {
+            flatten_tree(repo, &entry.target, &path, out)?;
+            continue;
         }
         out.insert(
             path,
@@ -69,7 +67,7 @@ fn git(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
 }
 
 fn git_stdin(root: &std::path::Path, args: &[&str], input: &[u8]) -> Vec<u8> {
-    let mut command = Command::new(crate::common::git::git_executable());
+    let mut command = Command::new(pqvcs_cli_test_support::git::git_executable());
     apply_to_command(&mut command);
     let mut child = command
         .current_dir(root)
@@ -87,16 +85,13 @@ fn git_stdin(root: &std::path::Path, args: &[&str], input: &[u8]) -> Vec<u8> {
 
 fn read_head_oid(root: &std::path::Path) -> String {
     let git_dir = root.join(".git");
-    if let Ok(head) = fs::read_to_string(git_dir.join("HEAD")) {
-        if let Some(ref_path) = head.trim().strip_prefix("ref: ") {
-            if let Ok(oid) = fs::read_to_string(git_dir.join(ref_path)) {
-                let oid = oid.trim();
-                if (oid.len() == 40 || oid.len() == 64)
-                    && oid.bytes().all(|b| b.is_ascii_hexdigit())
-                {
-                    return oid.to_owned();
-                }
-            }
+    if let Ok(head) = fs::read_to_string(git_dir.join("HEAD"))
+        && let Some(ref_path) = head.trim().strip_prefix("ref: ")
+        && let Ok(oid) = fs::read_to_string(git_dir.join(ref_path))
+    {
+        let oid = oid.trim();
+        if (oid.len() == 40 || oid.len() == 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return oid.to_owned();
         }
     }
     text(&git(root, &["rev-parse", "HEAD"]))
@@ -123,7 +118,7 @@ fn import_now(f: &mut Fixture) {
 }
 
 fn latest_sync(f: &Fixture) -> GitSyncRecord {
-    let ids = crate::common::git::git_sync_ids(&f.idx);
+    let ids = pqvcs_cli_test_support::git::git_sync_ids(&f.idx);
     let id = ids.last().unwrap();
     GitSyncRecord::decode(&f.repo.store().get(id).unwrap()).unwrap()
 }
@@ -284,7 +279,7 @@ fn mapped_git(f: &Fixture, revision: &ObjectId) -> String {
 
 fn init_git_at(root: &std::path::Path) {
     git(root, &["init", "--template=", "-q", "-b", "main"]);
-    crate::common::git::append_git_config_at(
+    pqvcs_cli_test_support::git::append_git_config_at(
         root,
         "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
     );
@@ -743,7 +738,7 @@ fn equal_observed_state_records_nothing_and_does_not_start_git() {
         "@echo off\r\necho started>>\"{}\"\r\nexit /b 1\r\n",
         marker.display()
     );
-    let bin_dir = crate::common::lib_fixture::GitTestDir::new_executable("import-no-start");
+    let bin_dir = GitTestDir::new_executable("import-no-start");
     let fake = fake_git(bin_dir.path(), "git-no-start", &unix, &windows);
     env.set("ORD_GIT", &fake);
     import_now(&mut f);

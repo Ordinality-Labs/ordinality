@@ -17,13 +17,11 @@ import unittest.mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO / "docs" / "m5"))
-sys.path.insert(0, str(REPO / "docs" / "m6"))
 RUNNER_PATH = REPO / "scripts" / "m7-offline.py"
 DOC_PATH = REPO / "docs" / "m7" / "offline-isolation.md"
 
-import demo_contract  # noqa: E402
-import local_baseline  # noqa: E402
+from docs.m5 import demo_contract
+from docs.m6 import local_baseline
 
 spec = importlib.util.spec_from_file_location("m7_offline", RUNNER_PATH)
 assert spec is not None and spec.loader is not None
@@ -328,16 +326,16 @@ class HarnessPropagationTests(unittest.TestCase):
             self.assertEqual(actual[3:], command)
 
     def test_rust_integration_paths_use_shared_isolation_helper(self) -> None:
-        export = (REPO / "crates/pqvcs-server-sim/tests/sim_kernel/m6_export.rs").read_text(encoding="utf-8")
-        journey = (REPO / "crates/pqvcs-server-sim/tests/sim_kernel/m6_journey.rs").read_text(encoding="utf-8")
-        pilot = (REPO / "crates/pqvcs-server-sim/tests/sim_kernel/m6_pilot.rs").read_text(encoding="utf-8")
+        export = (REPO / "crates/pqvcs-server-sim/tests/integration/m6_export.rs").read_text(encoding="utf-8")
+        journey = (REPO / "crates/pqvcs-server-sim/tests/integration/m6_journey.rs").read_text(encoding="utf-8")
+        pilot = (REPO / "crates/pqvcs-server-sim/tests/integration/m6_pilot.rs").read_text(encoding="utf-8")
         self.assertIn("ORD_M6_OFFLINE_RUNNER", export)
         self.assertIn("ORD_M5_OFFLINE_RUNNER", export)
         self.assertIn("ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE", export)
         self.assertIn("verify_in_isolated", export)
         self.assertIn("--offline-runner", journey)
         self.assertIn("offline_runner_setting", journey)
-        self.assertIn("verify_in_isolated(directory, object_root)", pilot)
+        self.assertIn("verify_in_isolated(directory, object_root, signers)", pilot)
         self.assertNotIn('"process-environment-only-no-network-namespace".to_owned', pilot)
 
     def test_base_env_preserves_offline_isolation_controls(self) -> None:

@@ -48,12 +48,16 @@ class IncidentContractOracleTests(unittest.TestCase):
     def _copy_validation_surface(self, root: Path) -> None:
         contract = json.loads((REPO / "docs/m7/incident-contract.json").read_text(encoding="utf-8"))
         (root / "docs/m7").mkdir(parents=True)
-        (root / "crates/pqvcs-server-ops/src/hosted_incident").mkdir(parents=True)
+        (root / "crates/pqvcs-server-ops/src").mkdir(parents=True)
+        (root / "crates/pqvcs-server-ops/tests/unit/hosted_incident").mkdir(parents=True)
         (root / "scripts").mkdir()
         (root / "docs/m7/incident-contract.json").write_text(json.dumps(contract), encoding="utf-8")
         for source, target in [
             (REPO / "crates/pqvcs-server-ops/src/hosted_incident.rs", root / "crates/pqvcs-server-ops/src/hosted_incident.rs"),
-            (REPO / "crates/pqvcs-server-ops/src/hosted_incident/tests.rs", root / "crates/pqvcs-server-ops/src/hosted_incident/tests.rs"),
+            (
+                REPO / "crates/pqvcs-server-ops/tests/unit/hosted_incident/part_1.rs",
+                root / "crates/pqvcs-server-ops/tests/unit/hosted_incident/part_1.rs",
+            ),
             (REPO / "docs/m7/incident-response-runbook.md", root / "docs/m7/incident-response-runbook.md"),
             (REPO / "docs/m7/operations-contract.json", root / "docs/m7/operations-contract.json"),
             (ORACLE_PATH, root / "scripts/m7_incident_contract.py"),
@@ -86,7 +90,7 @@ class IncidentContractOracleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             self._copy_validation_surface(root)
-            test_path = root / "crates/pqvcs-server-ops/src/hosted_incident/tests.rs"
+            test_path = root / "crates/pqvcs-server-ops/tests/unit/hosted_incident/part_1.rs"
             test_path.write_text(
                 test_path.read_text(encoding="utf-8").replace(
                     "m7inc_release_gate_permits_only_fully_authorized_synthetic_control", "removed", 1
@@ -107,9 +111,15 @@ class IncidentContractOracleTests(unittest.TestCase):
         self.assertNotIn("contract", modes.values())
 
     def test_incident_real_lane_is_registered_but_still_requires_real_prerequisites(self) -> None:
+        import os
+
+        env = dict(os.environ)
+        existing_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = f"{REPO}{os.pathsep}{existing_pp}" if existing_pp else str(REPO)
         completed = subprocess.run(
             [sys.executable, str(REPO / "scripts/m7-qualify.py"), "incident", "--mode", "real"],
             cwd=REPO,
+            env=env,
             check=False,
             capture_output=True,
             text=True,

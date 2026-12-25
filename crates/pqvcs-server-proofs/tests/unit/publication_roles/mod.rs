@@ -17,7 +17,12 @@ use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::wire::{ALG_STRICT, PROFILE_STRICT_ID};
 use pqvcs_server_identity::certificate_lifecycle::LifecycleError;
 use pqvcs_server_proofs::native_role_paths::NativeHeadRole;
-use pqvcs_server_proofs::publication_roles::*;
+use pqvcs_server_proofs::publication_roles::{
+    verify_inclusion_math, verify_publication_roles, AuthorizedPublicationLog,
+    PublicationConsistency, PublicationLeafItem, PublicationPath, PublicationProofBody,
+    PublicationProofItem, PublicationProofRole, PublicationRoleError, PublicationRoleErrorKind,
+    PublicationRoleInput, VerifiedPublicationRoles,
+};
 use pqvcs_wire::capsule;
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
@@ -930,4 +935,4 @@ fn verify_case(
     verify_case_with_prior(capsule_bytes, pin, logs, notes, native, None)
 }
 
-mod part1;
+mod part_1;

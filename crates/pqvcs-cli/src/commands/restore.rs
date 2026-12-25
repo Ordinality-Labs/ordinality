@@ -46,9 +46,6 @@ pub struct RestoreArgs {
     /// Show what restore would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
     /// The paths to restore (default: every path).
     pub paths: Vec<PathBuf>,
 }
@@ -73,19 +70,19 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
-    if let Some(from_expr) = args.from.as_deref() {
-        if let Some(view_id) = idx.current_view() {
-            let current_view = load_view(repo.store(), view_id)?;
-            if let Ok(source_revision) =
-                revset::resolve_with(&repo, repo.store(), &idx, Some(&current_view), from_expr)
-            {
-                if source_revision == *repo.workspace_working_copy(&current_view)? {
-                    return Err(CliError::RestoreFromWorkingCopy);
-                }
-            }
+    if let Some(from_expr) = args.from.as_deref()
+        && let Some(view_id) = idx.current_view()
+    {
+        let current_view = load_view(repo.store(), view_id)?;
+        if let Ok(source_revision) =
+            revset::resolve_with(&repo, repo.store(), &idx, Some(&current_view), from_expr)
+            && source_revision == *repo.workspace_working_copy(&current_view)?
+        {
+            return Err(CliError::RestoreFromWorkingCopy);
         }
     }
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) =
+        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
@@ -144,7 +141,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
     bridge.set_wc_state(wc_state);
-    if args.json {
+    if ctx.is_json() {
         let out = json::success_stream("restore", 384, |w| {
             w.object(|obj| {
                 obj.field_str("schema", RESTORE_JSON_SCHEMA);
@@ -197,7 +194,7 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
             args.from.as_deref(),
             &paths,
         )?;
-        if args.json {
+        if ctx.is_json() {
             let wc_diff = compute_wc_diff(state.overlay, &plan.current.tree, &plan.target_tree)?;
             let out = json::success_stream("restore", 384, |w| {
                 w.object(|obj| {
@@ -623,12 +620,11 @@ impl RestoreResolver {
             match matcher {
                 Component::Exact(exact) => {
                     let tree = cache.load(dir_id)?;
-                    if let Some(entry) = tree.get(exact) {
-                        if entry.kind == EntryKind::Directory
-                            && cache.try_load(&entry.target)?.is_some()
-                        {
-                            next.push(entry.target.clone());
-                        }
+                    if let Some(entry) = tree.get(exact)
+                        && entry.kind == EntryKind::Directory
+                        && cache.try_load(&entry.target)?.is_some()
+                    {
+                        next.push(entry.target.clone());
                     }
                 }
                 Component::Folded(key) => {

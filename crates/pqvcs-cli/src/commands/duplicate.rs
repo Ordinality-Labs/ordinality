@@ -53,9 +53,6 @@ pub struct DuplicateArgs {
     /// Show what duplicate would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
 }
 
 struct DuplicatePlan {
@@ -80,7 +77,8 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
     let signer =
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) =
+        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
@@ -126,7 +124,7 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
         bridge.set_wc_state(wc_state);
     }
 
-    if args.json {
+    if ctx.is_json() {
         let out = json::success_stream("duplicate", 384, |w| {
             w.object(|obj| {
                 obj.field_str("schema", DUPLICATE_JSON_SCHEMA);
@@ -194,7 +192,7 @@ fn duplicate_dry_run(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliEr
         let view = state.effective_view()?;
         let plan = compute_duplicate(state.repo, state.overlay, state.idx, &view, args, true)?;
 
-        if args.json {
+        if ctx.is_json() {
             let wc_diff = compute_wc_diff(state.overlay, &plan.old_wc_tree, &plan.new_wc_tree)?;
             let out = json::success_stream("duplicate", 384, |w| {
                 w.object(|obj| {

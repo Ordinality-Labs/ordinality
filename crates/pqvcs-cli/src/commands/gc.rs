@@ -71,9 +71,6 @@ pub struct GcArgs {
     /// unsaved working-copy files before pruning).
     #[arg(long)]
     pub force: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Summary of what `ord gc` did (or would do under `--dry-run`).
@@ -135,8 +132,8 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let repo = ctx.open_repo(lock_mode)?;
     let summary = gc_repo_with_key_store(&repo, args, SystemClock.now(), ctx.key_store_dir())?;
-    if args.json {
-        ctx.print_stdout(&json::success("gc", summary_json(&summary)))?;
+    if ctx.is_json() {
+        json::print_success_stream(ctx, "gc", |w| write_summary_json(w, &summary))?;
     } else {
         ctx.print_human(&render(&summary))?;
     }
@@ -417,11 +414,11 @@ fn collect_reachable(
             };
             if let Some(prepared) = entry.retained {
                 let len = prepared.as_bytes().len();
-                if let Some(next_total) = retained_bytes.checked_add(len) {
-                    if next_total <= MAX_RETAINED_LOOSE_BYTES {
-                        retained_bytes = next_total;
-                        retained_loose.push(prepared);
-                    }
+                if let Some(next_total) = retained_bytes.checked_add(len)
+                    && next_total <= MAX_RETAINED_LOOSE_BYTES
+                {
+                    retained_bytes = next_total;
+                    retained_loose.push(prepared);
                 }
             }
             stack.extend(entry.children);
@@ -738,6 +735,64 @@ pub fn render(summary: &GcSummary) -> String {
         }
         out
     }
+}
+
+/// Streams the stable JSON representation of a `GcSummary`.
+pub(crate) fn write_summary_json<S: json::JsonSink>(
+    w: &mut json::JsonWriter<S>,
+    summary: &GcSummary,
+) {
+    w.object(|obj| {
+        obj.field_bool("dry_run", summary.dry_run);
+        obj.field_u64("reachable_objects", summary.reachable_objects);
+        obj.field_u64("packed_objects", summary.packed_objects);
+        obj.field_u64(
+            "packed_uncompressed_bytes",
+            summary.packed_uncompressed_bytes,
+        );
+        obj.field_u64("pack_bytes_written", summary.pack_bytes_written);
+        obj.field_u64("loose_removed", summary.loose_removed);
+        obj.field_u64("loose_bytes_removed", summary.loose_bytes_removed);
+        obj.field_u64("unreachable_removed", summary.unreachable_removed);
+        obj.field_u64(
+            "unreachable_bytes_removed",
+            summary.unreachable_bytes_removed,
+        );
+        obj.field_u64("temp_files_removed", summary.temp_files_removed);
+        obj.field_u64("temp_dirs_removed", summary.temp_dirs_removed);
+        obj.field_u64("temp_bytes_removed", summary.temp_bytes_removed);
+        obj.field_u64(
+            "discarded_sidecars_removed",
+            summary.discarded_sidecars_removed,
+        );
+        obj.field_u64(
+            "discarded_sidecar_bytes_removed",
+            summary.discarded_sidecar_bytes_removed,
+        );
+        obj.field_u64("metadata_bytes_before", summary.metadata_bytes_before);
+        obj.field_u64("metadata_bytes_after", summary.metadata_bytes_after);
+        obj.field_u64("metadata_files_before", summary.metadata_files_before);
+        obj.field_u64("metadata_files_after", summary.metadata_files_after);
+        obj.field_bool("guard_blocked", summary.guard_blocked);
+        obj.field_array("blocking_orphans", |arr| {
+            for item in &summary.blocking_orphans {
+                arr.object(|o| {
+                    o.field_str("class", item.class.as_str());
+                    o.field_str("id", &item.id);
+                    o.field_str("summary", &item.summary);
+                    o.field_bool("reachable_elsewhere", item.reachable_elsewhere);
+                    o.field_array("reachability_locations", |locs| {
+                        for loc in &item.reachability_locations {
+                            locs.str(loc);
+                        }
+                    });
+                    o.field_str("recovery_command", &item.recovery_command);
+                    o.field_bool("blocks_gc", item.blocks_gc);
+                });
+            }
+        });
+        obj.field_opt_str("rescued_revision", summary.rescued_revision.as_deref());
+    });
 }
 
 /// Stable JSON representation of a `GcSummary`.

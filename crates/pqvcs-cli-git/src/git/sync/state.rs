@@ -108,7 +108,8 @@ pub(super) fn derive_post_export_state(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PendingStage {
+#[doc(hidden)]
+pub enum PendingStage {
     Capture,
     Reset,
     Mark,
@@ -134,13 +135,18 @@ impl PendingStage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PendingIndex {
-    pub(super) stage: PendingStage,
-    pub(super) target: Option<ResetTarget>,
-    pub(super) sparse: Vec<Vec<u8>>,
+#[doc(hidden)]
+pub struct PendingIndex {
+    #[doc(hidden)]
+    pub stage: PendingStage,
+    #[doc(hidden)]
+    pub target: Option<ResetTarget>,
+    #[doc(hidden)]
+    pub sparse: Vec<Vec<u8>>,
     /// The staged tree the capture before a pending reset decided about; the
     /// retry resets only an index that still holds it.
-    pub(super) staged: Option<GitId>,
+    #[doc(hidden)]
+    pub staged: Option<GitId>,
 }
 
 pub(super) fn copy_state(state: &GitState) -> GitState {
@@ -201,7 +207,8 @@ pub(super) fn set_logical_ref(logical: &mut GitState, name: &[u8], value: Option
 /// makes the Repository's own export look like the old `HEAD` commit, while
 /// resolving through the post-export ref loses the attached/detached
 /// distinction when both commits are the same.
-pub(super) fn logical_sync_state(
+#[doc(hidden)]
+pub fn logical_sync_state(
     source: Option<&GitState>,
     actual: &GitState,
     interference: &Interference,
@@ -211,13 +218,13 @@ pub(super) fn logical_sync_state(
         let value = source.and_then(|state| state.refs.get(name));
         set_logical_ref(&mut logical, name, value);
     }
-    if interference.head {
-        if let Some(source) = source {
-            logical.head = source.head.clone();
-            logical.head_commit = source.head_commit.clone();
-            if let HeadState::Attached(name) = &source.head {
-                set_logical_ref(&mut logical, name, source.refs.get(name));
-            }
+    if interference.head
+        && let Some(source) = source
+    {
+        logical.head = source.head.clone();
+        logical.head_commit = source.head_commit.clone();
+        if let HeadState::Attached(name) = &source.head {
+            set_logical_ref(&mut logical, name, source.refs.get(name));
         }
     }
     logical
@@ -238,11 +245,13 @@ pub(super) fn marker_observed_state(marker: &Marker) -> Option<GitState> {
     })
 }
 
-pub(super) fn sync_ref_map(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
+#[doc(hidden)]
+pub fn sync_ref_map(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
     sync.refs().iter().cloned().collect()
 }
 
-pub(super) fn head_commit(head: &HeadState, refs: &BTreeMap<Vec<u8>, GitId>) -> Option<GitId> {
+#[doc(hidden)]
+pub fn head_commit(head: &HeadState, refs: &BTreeMap<Vec<u8>, GitId>) -> Option<GitId> {
     match head {
         HeadState::Attached(name) => refs.get(name).cloned(),
         HeadState::Detached(id) => Some(id.clone()),
@@ -345,7 +354,8 @@ pub(super) fn head_matches_before_during_recovery(
     )
 }
 
-pub(super) fn detect_interference(
+#[doc(hidden)]
+pub fn detect_interference(
     current: &GitState,
     previous: Option<&GitSyncRecord>,
     marker: &Marker,

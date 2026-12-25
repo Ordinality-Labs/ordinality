@@ -7,9 +7,12 @@ use std::process::Output;
 use std::sync::OnceLock;
 
 use crate::cli_git_colocate::{git_ok, ord_command};
-use crate::common::git::{git_stdin, git_text, init_git, RepoTemplate};
-use crate::common::{shared_keys, stdout, OrdHarness, TestDir};
 use crate::m9_support::{digest_diff, tree_digest};
+use pqvcs_cli_test_support::git::{git_stdin, git_text, init_git, RepoTemplate};
+use pqvcs_cli_test_support::git_in_process::{
+    init_default_in_process, init_in_process, save_message_in_process,
+};
+use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness, TestDir};
 
 const OID_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -23,9 +26,9 @@ fn colocated(name: &str) -> OrdHarness {
         .get_or_init(|| {
             RepoTemplate::sharing_keys("m9-inv-colocated-template", shared_keys(), |ord| {
                 init_git(ord, "false");
-                crate::common::git::ok_ord_in_process(ord, &["init"]);
+                init_default_in_process(ord);
                 fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
-                crate::common::git::ok_ord_in_process(ord, &["save", "-m", "one"]);
+                save_message_in_process(ord, "one", false);
                 git_ok(ord, &["branch", "feature"]);
                 git_ok(ord, &["switch", "--quiet", "feature"]);
                 fs::write(ord.work().join("feature.txt"), b"f\n").unwrap();
@@ -40,7 +43,7 @@ fn colocated(name: &str) -> OrdHarness {
 fn inventory(ord: &OrdHarness, extra: &[&str]) -> Output {
     let mut args = vec!["rehearse", "inventory", "--json"];
     args.extend_from_slice(extra);
-    crate::common::git::run_ord_in_process(ord, &args)
+    pqvcs_cli_test_support::git::run_ord_in_process(ord, &args)
 }
 
 /// `(source, name, state)` of every candidate in a JSON listing.
@@ -144,7 +147,8 @@ fn m9_rehearse_inventory_reports_a_shallow_base_and_never_calls_it_available() {
     let ord = OrdHarness::new("m9-inv-shallow");
     let source = TestDir::new("m9-inv-shallow-src");
     let src = source.path().to_str().unwrap().to_owned();
-    git_ok(&ord, &["init", "--quiet", &src]);
+    git_ok(&ord, &["init", "--quiet", "--template=", &src]);
+    pqvcs_cli_test_support::git::disable_git_maintenance_at(source.path());
     let at = |args: &[&str]| {
         let mut full = vec!["-C", src.as_str()];
         full.extend_from_slice(args);
@@ -176,7 +180,8 @@ fn m9_rehearse_inventory_reports_a_shallow_base_and_never_calls_it_available() {
             &work,
         ],
     );
-    crate::common::git::ok_ord_in_process(&ord, &["init"]);
+    pqvcs_cli_test_support::git::disable_git_maintenance_at(&ord.work());
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init"]);
 
     let json = stdout(&inventory(&ord, &[]));
     let rows = rows(&json);
@@ -384,9 +389,18 @@ fn standalone(name: &str) -> OrdHarness {
     STANDALONE
         .get_or_init(|| {
             RepoTemplate::sharing_keys("m9-inv-standalone-template", shared_keys(), |ord| {
-                crate::common::git::ok_ord_in_process(ord, &["init", "--no-git"]);
+                init_in_process(
+                    ord,
+                    &pqvcs_cli::commands::init::InitArgs {
+                        git: false,
+                        no_git: true,
+                        strict: false,
+                        sha512: false,
+                        directory: None,
+                    },
+                );
                 fs::write(ord.work().join("a.txt"), b"a\n").unwrap();
-                crate::common::git::ok_ord_in_process(ord, &["save", "-m", "a"]);
+                save_message_in_process(ord, "a", false);
             })
         })
         .instantiate(name)
@@ -399,7 +413,7 @@ fn many(ord: &OrdHarness, count: usize, extra: &[&str]) -> String {
     let mut args = vec!["rehearse", "inventory", "--json"];
     args.extend(names.iter().map(String::as_str));
     args.extend_from_slice(extra);
-    let out = crate::common::git::run_ord_in_process(ord, &args);
+    let out = pqvcs_cli_test_support::git::run_ord_in_process(ord, &args);
     assert!(out.status.success(), "{out:?}");
     stdout(&out)
 }
@@ -494,7 +508,10 @@ fn m9_rehearse_inventory_leaves_the_working_tree_ord_directory_git_and_refs_unch
 
     let plain = standalone("m9-inv-readonly-standalone");
     let before = tree_digest(&plain.work());
-    crate::common::git::ok_ord_in_process(&plain, &["rehearse", "inventory", "--candidate", "@-"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(
+        &plain,
+        &["rehearse", "inventory", "--candidate", "@-"],
+    );
     assert_eq!(
         digest_diff(&before, &tree_digest(&plain.work())),
         Vec::<String>::new()
@@ -661,4 +678,173 @@ fn m9_rehearse_inventory_styling_color_always_and_never() {
     assert!(json_forced.status.success(), "{json_forced:?}");
     assert!(!json_forced.stdout.contains(&0x1b));
     assert_eq!(json_forced.stdout, json_plain.stdout);
+}
+
+#[cfg(unix)]
+#[test]
+fn m9_rehearse_pr_auto_detects_github_and_gitlab_remotes_read_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // 1. Auto-detect GitHub remote without `--github`.
+    let gh_ord = colocated("m9-rehearse-pr-autodetect-gh");
+    git_ok(
+        &gh_ord,
+        &["remote", "add", "origin", "git@github.com:acme/widgets.git"],
+    );
+    let tools = TestDir::new_executable("m9-rehearse-pr-autodetect-tools");
+    let gh = tools.path().join("fake-gh.sh");
+    fs::write(
+        &gh,
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+  printf '42\tAuto GH PR\tOPEN\talice\tmain\tfeat/auto\t0123456789abcdef\thttps://github.com/acme/widgets/pull/42\tBody\n'
+  exit 0
+fi
+if [ "$1" = "pr" ] && [ "$2" = "diff" ]; then
+  printf 'diff --git a/a b/a\n+gh\n'
+  exit 0
+fi
+exit 1
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let gh_before = tree_digest(&gh_ord.work());
+    let gh_out = ord_command(&gh_ord, &["rehearse", "pr", "42", "--json"])
+        .env("ORD_GH", &gh)
+        .output()
+        .unwrap();
+    assert!(gh_out.status.success(), "{gh_out:?}");
+    let gh_json = stdout(&gh_out);
+    assert!(gh_json.contains("\"forge\":\"github\""), "{gh_json}");
+    assert!(gh_json.contains("\"repo\":\"acme/widgets\""), "{gh_json}");
+    assert!(gh_json.contains("\"title\":\"Auto GH PR\""), "{gh_json}");
+    assert_eq!(
+        digest_diff(&gh_before, &tree_digest(&gh_ord.work())),
+        Vec::<String>::new()
+    );
+
+    // 2. Auto-detect GitLab remote without `--github` or `--forge`.
+    let gl_ord = colocated("m9-rehearse-pr-autodetect-gl");
+    git_ok(
+        &gl_ord,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://gitlab.com/acme/team/widgets.git",
+        ],
+    );
+    let glab = tools.path().join("fake-glab.sh");
+    fs::write(
+        &glab,
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = "mr" ] && [ "$2" = "view" ]; then
+  printf '{"iid":19,"title":"Auto GL MR","state":"opened","author":{"username":"bob"},"target_branch":"main","source_branch":"feat/gl","sha":"abcdef0123456789","web_url":"https://gitlab.com/acme/team/widgets/-/merge_requests/19","description":"GL body","draft":false}\n'
+  exit 0
+fi
+if [ "$1" = "mr" ] && [ "$2" = "diff" ]; then
+  printf 'diff --git a/a b/a\n+gl\n'
+  exit 0
+fi
+exit 1
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&glab, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let gl_before = tree_digest(&gl_ord.work());
+    let gl_out = ord_command(&gl_ord, &["rehearse", "pr", "19", "--json"])
+        .env("ORD_GLAB", &glab)
+        .output()
+        .unwrap();
+    assert!(gl_out.status.success(), "{gl_out:?}");
+    let gl_json = stdout(&gl_out);
+    assert!(gl_json.contains("\"forge\":\"gitlab\""), "{gl_json}");
+    assert!(
+        gl_json.contains("\"repo\":\"acme/team/widgets\""),
+        "{gl_json}"
+    );
+    assert!(gl_json.contains("\"title\":\"Auto GL MR\""), "{gl_json}");
+    assert_eq!(
+        digest_diff(&gl_before, &tree_digest(&gl_ord.work())),
+        Vec::<String>::new()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn m9_rehearse_inventory_forge_opt_in_auto_detects_gitlab_and_stays_offline_by_default() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let ord = colocated("m9-inv-forge-gl");
+    git_ok(
+        &ord,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://gitlab.com/acme/widgets.git",
+        ],
+    );
+    let head_sha = git_text(&ord, &["rev-parse", "HEAD"]);
+    let head_sha = head_sha.trim().to_owned();
+
+    let tools = TestDir::new_executable("m9-inv-forge-gl-tools");
+    let marker = tools.path().join("glab-called.marker");
+    let glab = tools.path().join("fake-glab.sh");
+    fs::write(
+        &glab,
+        format!(
+            r#"#!/bin/sh
+set -eu
+touch "{marker}"
+if [ "$1" = "mr" ] && [ "$2" = "list" ]; then
+  printf '[{{"iid":77,"title":"GL MR","state":"opened","author":{{"username":"bob"}},"target_branch":"main","source_branch":"feat/gl","sha":"{sha}","web_url":"https://gitlab.com/acme/widgets/-/merge_requests/77"}}]\n'
+  exit 0
+fi
+exit 1
+"#,
+            marker = marker.display(),
+            sha = head_sha
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&glab, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Without `--forge` or `--github`, `ord rehearse inventory` stays strictly offline.
+    let offline = ord_command(&ord, &["rehearse", "inventory", "--json"])
+        .env("ORD_GLAB", &glab)
+        .output()
+        .unwrap();
+    assert!(offline.status.success(), "{offline:?}");
+    assert!(
+        !marker.exists(),
+        "default inventory must stay offline even with a GitLab remote"
+    );
+
+    // With `--forge`, `ord rehearse inventory` auto-detects GitLab and lists gitlab-mr candidates.
+    let before = tree_digest(&ord.work());
+    let online = ord_command(&ord, &["rehearse", "inventory", "--forge", "--json"])
+        .env("ORD_GLAB", &glab)
+        .output()
+        .unwrap();
+    assert!(online.status.success(), "{online:?}");
+    assert!(marker.exists(), "expected --forge to invoke glab");
+    let online_json = stdout(&online);
+    assert!(
+        online_json.contains("\"source\":\"gitlab-mr\""),
+        "{online_json}"
+    );
+    assert!(
+        online_json.contains("\"name\":\"#77 feat/gl\""),
+        "{online_json}"
+    );
+    assert_eq!(
+        digest_diff(&before, &tree_digest(&ord.work())),
+        Vec::<String>::new()
+    );
 }

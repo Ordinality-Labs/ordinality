@@ -5,6 +5,8 @@
 //! `commands::agent`). Uses O(N + M) working memory with no quadratic edit
 //! trace allocation.
 
+use std::collections::HashSet;
+
 /// Maximum half-edit-distance explored by the Myers middle-snake search on a
 /// single subproblem before falling back to prefix/suffix matching.
 /// Keeps worst-case runtime and working memory strictly bounded on huge,
@@ -12,9 +14,100 @@
 const MAX_EDIT_DISTANCE: usize = 4_096;
 
 /// Appends `(a_start, b_start, len)` matching runs in strictly ascending order
-/// using common prefix/suffix trimming and Myers' linear-space
-/// divide-and-conquer algorithm.
+/// using common prefix/suffix trimming, non-shared line filtering, and Myers'
+/// linear-space divide-and-conquer algorithm.
 pub fn collect_matches(
+    a: &[&[u8]],
+    a_lo: usize,
+    a_hi: usize,
+    b: &[&[u8]],
+    b_lo: usize,
+    b_hi: usize,
+    out: &mut Vec<(usize, usize, usize)>,
+) {
+    let mut a_start = a_lo;
+    let mut a_end = a_hi;
+    let mut b_start = b_lo;
+    let mut b_end = b_hi;
+
+    // Trim common prefix.
+    let prefix_a = a_start;
+    let prefix_b = b_start;
+    while a_start < a_end && b_start < b_end && a.get(a_start) == b.get(b_start) {
+        a_start = a_start.saturating_add(1);
+        b_start = b_start.saturating_add(1);
+    }
+    let prefix_len = a_start.saturating_sub(prefix_a);
+    if prefix_len > 0 {
+        push_match(out, prefix_a, prefix_b, prefix_len);
+    }
+
+    // Trim common suffix.
+    let mut suffix_len = 0usize;
+    while a_end > a_start
+        && b_end > b_start
+        && a.get(a_end.saturating_sub(1)) == b.get(b_end.saturating_sub(1))
+    {
+        a_end = a_end.saturating_sub(1);
+        b_end = b_end.saturating_sub(1);
+        suffix_len = suffix_len.saturating_add(1);
+    }
+
+    let a_mid = a.get(a_start..a_end).unwrap_or(&[]);
+    let b_mid = b.get(b_start..b_end).unwrap_or(&[]);
+    if !a_mid.is_empty() && !b_mid.is_empty() {
+        let b_set: HashSet<&[u8]> = b_mid.iter().copied().collect();
+        let mut a_filtered: Vec<&[u8]> = Vec::new();
+        let mut a_indices: Vec<usize> = Vec::new();
+        for (offset, &line) in a_mid.iter().enumerate() {
+            if b_set.contains(line) {
+                a_filtered.push(line);
+                a_indices.push(a_start.saturating_add(offset));
+            }
+        }
+
+        if !a_filtered.is_empty() {
+            let a_set: HashSet<&[u8]> = a_filtered.iter().copied().collect();
+            let mut b_filtered: Vec<&[u8]> = Vec::new();
+            let mut b_indices: Vec<usize> = Vec::new();
+            for (offset, &line) in b_mid.iter().enumerate() {
+                if a_set.contains(line) {
+                    b_filtered.push(line);
+                    b_indices.push(b_start.saturating_add(offset));
+                }
+            }
+
+            if !b_filtered.is_empty() {
+                let mut filtered_runs = Vec::new();
+                collect_matches_raw(
+                    &a_filtered,
+                    0,
+                    a_filtered.len(),
+                    &b_filtered,
+                    0,
+                    b_filtered.len(),
+                    &mut filtered_runs,
+                );
+                for (fa_start, fb_start, len) in filtered_runs {
+                    for offset in 0..len {
+                        if let (Some(&orig_a), Some(&orig_b)) = (
+                            a_indices.get(fa_start.saturating_add(offset)),
+                            b_indices.get(fb_start.saturating_add(offset)),
+                        ) {
+                            push_match(out, orig_a, orig_b, 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if suffix_len > 0 {
+        push_match(out, a_end, b_end, suffix_len);
+    }
+}
+
+fn collect_matches_raw(
     a: &[&[u8]],
     a_lo: usize,
     a_hi: usize,
@@ -53,26 +146,27 @@ pub fn collect_matches(
 
     let n = a_end.saturating_sub(a_start);
     let m = b_end.saturating_sub(b_start);
-    if n > 0 && m > 0 {
-        if let Some(snake) = find_middle_snake(
+    if n > 0
+        && m > 0
+        && let Some(snake) = find_middle_snake(
             a.get(a_start..a_end).unwrap_or(&[]),
             b.get(b_start..b_end).unwrap_or(&[]),
-        ) {
-            let mid_a_start = a_start.saturating_add(snake.x);
-            let mid_b_start = b_start.saturating_add(snake.y);
-            let mid_a_end = a_start.saturating_add(snake.u);
-            let mid_b_end = b_start.saturating_add(snake.v);
+        )
+    {
+        let mid_a_start = a_start.saturating_add(snake.x);
+        let mid_b_start = b_start.saturating_add(snake.y);
+        let mid_a_end = a_start.saturating_add(snake.u);
+        let mid_b_end = b_start.saturating_add(snake.v);
 
-            if snake.x > 0 && snake.y > 0 {
-                collect_matches(a, a_start, mid_a_start, b, b_start, mid_b_start, out);
-            }
-            let snake_len = snake.u.saturating_sub(snake.x);
-            if snake_len > 0 {
-                push_match(out, mid_a_start, mid_b_start, snake_len);
-            }
-            if snake.u < n && snake.v < m {
-                collect_matches(a, mid_a_end, a_end, b, mid_b_end, b_end, out);
-            }
+        if snake.x > 0 && snake.y > 0 {
+            collect_matches_raw(a, a_start, mid_a_start, b, b_start, mid_b_start, out);
+        }
+        let snake_len = snake.u.saturating_sub(snake.x);
+        if snake_len > 0 {
+            push_match(out, mid_a_start, mid_b_start, snake_len);
+        }
+        if snake.u < n && snake.v < m {
+            collect_matches_raw(a, mid_a_end, a_end, b, mid_b_end, b_end, out);
         }
     }
 
@@ -82,11 +176,12 @@ pub fn collect_matches(
 }
 
 fn push_match(out: &mut Vec<(usize, usize, usize)>, a: usize, b: usize, len: usize) {
-    if let Some((last_a, last_b, last_len)) = out.last_mut() {
-        if last_a.saturating_add(*last_len) == a && last_b.saturating_add(*last_len) == b {
-            *last_len = last_len.saturating_add(len);
-            return;
-        }
+    if let Some((last_a, last_b, last_len)) = out.last_mut()
+        && last_a.saturating_add(*last_len) == a
+        && last_b.saturating_add(*last_len) == b
+    {
+        *last_len = last_len.saturating_add(len);
+        return;
     }
     out.push((a, b, len));
 }
@@ -253,4 +348,40 @@ fn find_middle_snake(a: &[&[u8]], b: &[&[u8]]) -> Option<MiddleSnake> {
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect_matches;
+
+    fn to_slices<'a>(lines: &'a [&'a str]) -> Vec<&'a [u8]> {
+        lines.iter().map(|s| s.as_bytes()).collect()
+    }
+
+    #[test]
+    fn duplicate_shared_lines_interleaved_with_non_shared_lines_map_and_coalesce() {
+        let a = to_slices(&["head", "u1", "dup", "dup", "u2", "mid", "mid", "tail"]);
+        let b = to_slices(&["head", "v1", "dup", "dup", "mid", "v2", "mid", "tail"]);
+
+        let mut runs = Vec::new();
+        collect_matches(&a, 0, a.len(), &b, 0, b.len(), &mut runs);
+
+        // head -> (0, 0, 1)
+        // dup, dup -> contiguous on both sides -> (2, 2, 2)
+        // mid -> (5, 4, 1) (separated from (2, 2, 2) by u2 on side a)
+        // mid -> (6, 6, 1) (separated from (5, 4, 1) by v2 on side b)
+        // tail -> (7, 7, 1) -> coalesces with (6, 6, 1) into (6, 6, 2)!
+        assert_eq!(runs, vec![(0, 0, 1), (2, 2, 2), (5, 4, 1), (6, 6, 2)]);
+    }
+
+    #[test]
+    fn disjoint_middle_returns_only_prefix_and_suffix_runs() {
+        let a = to_slices(&["p1", "p2", "only_a1", "only_a2", "s1"]);
+        let b = to_slices(&["p1", "p2", "only_b1", "only_b2", "only_b3", "s1"]);
+
+        let mut runs = Vec::new();
+        collect_matches(&a, 0, a.len(), &b, 0, b.len(), &mut runs);
+
+        assert_eq!(runs, vec![(0, 0, 2), (4, 5, 1)]);
+    }
 }

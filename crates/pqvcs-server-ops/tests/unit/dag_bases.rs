@@ -2,7 +2,9 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 // Feature: m4-server-core, Property AT-C16: deterministic DAG bases
-use pqvcs_server_ops::dag_bases::*;
+use pqvcs_server_ops::dag_bases::{
+    compare_entry_ids, maximal_common_bases, DagBaseError, DagBaseErrorKind, DagLimits,
+};
 use std::collections::BTreeSet;
 
 type TestDag = BTreeMap<Vec<u8>, Vec<Vec<u8>>>;
@@ -234,11 +236,11 @@ fn reference_ancestors(graph: &TestDag, start: &[u8]) -> BTreeSet<Vec<u8>> {
     let mut out = BTreeSet::new();
     let mut stack = vec![start.to_vec()];
     while let Some(node) = stack.pop() {
-        if out.insert(node.clone()) {
-            if let Some(parents) = graph.get(&node) {
-                for parent in parents {
-                    stack.push(parent.clone());
-                }
+        if out.insert(node.clone())
+            && let Some(parents) = graph.get(&node)
+        {
+            for parent in parents {
+                stack.push(parent.clone());
             }
         }
     }

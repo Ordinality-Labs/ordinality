@@ -55,9 +55,6 @@ pub struct SwitchArgs {
     /// Allow switching during an active Git merge or rebase.
     #[arg(short = 'f', long)]
     pub force: bool,
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
 }
 
 struct SwitchPlan {
@@ -81,7 +78,8 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) =
+        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(ctx, &report);
 
     let (plan, before_head, next_wc_id, next_view) = (|| -> Result<_, CliError> {
@@ -136,7 +134,7 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
         )?;
         head::write_transition(&repo, &op, before_head, &plan.next_head)?;
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
-        let output = render_switch_output(&plan, &op, &checkout_report, args.json);
+        let output = render_switch_output(&plan, &op, &checkout_report, ctx.is_json());
         write_stdout(ctx, &output)
     })();
 
@@ -150,7 +148,7 @@ fn switch_dry_run(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord switch", |state| {
         let view = state.effective_view()?;
         let plan = plan_switch(state.repo, state.overlay, state.idx, &view, args)?;
-        if args.json {
+        if ctx.is_json() {
             let mut cache = TreeCache::new(state.overlay);
             let diff = cache.diff_trees(&plan.current.tree, &plan.target_change.tree)?;
             let mut changes = Vec::with_capacity(diff.len());

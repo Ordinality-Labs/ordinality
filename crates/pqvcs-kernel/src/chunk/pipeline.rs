@@ -15,27 +15,23 @@ use super::{encode_chunk, MAX_BATCH_BYTES, MAX_BATCH_CHUNKS};
 
 /// Computes the canonical chunk [`ObjectId`] directly from `content` without
 /// allocating or copying the payload.
-pub(super) fn hash_chunk(alg: HashAlgorithm, content: &[u8]) -> Result<ObjectId, KernelError> {
+#[doc(hidden)]
+pub fn hash_chunk(alg: HashAlgorithm, content: &[u8]) -> Result<ObjectId, KernelError> {
     let header = chunk_header(content.len())?;
     Ok(ObjectId::of_encoded_slices(alg, &[&header, content]))
 }
 
 /// Encodes and hashes `content` as a validated [`PreparedObject`] chunk.
-pub(super) fn prepare_chunk(
-    alg: HashAlgorithm,
-    content: &[u8],
-) -> Result<PreparedObject, KernelError> {
+#[doc(hidden)]
+pub fn prepare_chunk(alg: HashAlgorithm, content: &[u8]) -> Result<PreparedObject, KernelError> {
     let bytes = encode_chunk(content)?;
     let id = ObjectId::of_encoded(alg, &bytes);
     Ok(PreparedObject::new_validated(id, bytes))
 }
 
 /// Extracts a checked slice and length for one FastCDC chunk.
-pub(super) fn slice_chunk(
-    data: &[u8],
-    offset: usize,
-    length: usize,
-) -> Result<(&[u8], u64), KernelError> {
+#[doc(hidden)]
+pub fn slice_chunk(data: &[u8], offset: usize, length: usize) -> Result<(&[u8], u64), KernelError> {
     let end = offset
         .checked_add(length)
         .ok_or(KernelError::InvalidParams("chunk past end of file"))?;
@@ -156,7 +152,8 @@ impl<'a> PreparedWindowBatcher<'a> {
 }
 
 /// Hashes, deduplicates, encodes, and stores chunks serially without spawning any threads.
-pub(super) fn store_chunks_serial<'a>(
+#[doc(hidden)]
+pub fn store_chunks_serial<'a>(
     store: &dyn ObjectStore,
     alg: HashAlgorithm,
     chunks_iter: impl Iterator<Item = Result<(&'a [u8], u64), KernelError>>,
@@ -172,7 +169,8 @@ pub(super) fn store_chunks_serial<'a>(
 
 /// Hashes, deduplicates, encodes, and stores owned chunks serially without
 /// spawning any threads, dropping each raw chunk buffer immediately after pushing.
-pub(super) fn store_owned_chunks_serial(
+#[doc(hidden)]
+pub fn store_owned_chunks_serial(
     store: &dyn ObjectStore,
     alg: HashAlgorithm,
     chunks_iter: impl Iterator<Item = Result<(Vec<u8>, u64), KernelError>>,
@@ -292,7 +290,8 @@ where
 /// Slices bounded chunk windows on the calling thread, hashes each window in
 /// parallel across one scoped worker set using lock-free `AtomicUsize` index
 /// claiming, and deduplicates/flushes results to `store` on the calling thread.
-pub(super) fn run_pipelined_chunks<'a, I, F>(
+#[doc(hidden)]
+pub fn run_pipelined_chunks<'a, I, F>(
     store: &dyn ObjectStore,
     alg: HashAlgorithm,
     mut chunks_iter: I,
@@ -506,7 +505,8 @@ where
 /// Keeping both `chunks_iter` and `PreparedWindowBatcher` on the calling thread
 /// preserves support for `!Send` readers and `!Sync` stores while dropping each
 /// raw chunk buffer immediately after encoding.
-pub(super) fn run_pipelined_owned_chunks<I, F>(
+#[doc(hidden)]
+pub fn run_pipelined_owned_chunks<I, F>(
     store: &dyn ObjectStore,
     alg: HashAlgorithm,
     mut chunks_iter: I,

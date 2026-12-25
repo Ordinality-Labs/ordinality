@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 
-use clap::{Command as ClapCommand, CommandFactory, Parser};
+use clap::{Command as ClapCommand, CommandFactory, FromArgMatches};
 
 use super::dispatch::{
     build_scoped_command, parse_cli_from, scan_stage_one, NestedChild, TopCommand,
@@ -33,8 +33,20 @@ fn fast_path_matches_exact_commands() {
         Some(FastPath::Version { json: true })
     );
     assert_eq!(
+        match_fast_path(&os_args(&["--json", "version"])),
+        Some(FastPath::Version { json: true })
+    );
+    assert_eq!(
         match_fast_path(&os_args(&["status"])),
-        Some(FastPath::Status)
+        Some(FastPath::Status { json: false })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["status", "--json"])),
+        Some(FastPath::Status { json: true })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["--json", "status"])),
+        Some(FastPath::Status { json: true })
     );
     assert_eq!(
         match_fast_path(&os_args(&["config", "list"])),
@@ -45,11 +57,19 @@ fn fast_path_matches_exact_commands() {
         Some(FastPath::ConfigList { json: true })
     );
     assert_eq!(
+        match_fast_path(&os_args(&["--json", "config", "list"])),
+        Some(FastPath::ConfigList { json: true })
+    );
+    assert_eq!(
         match_fast_path(&os_args(&["config", "path"])),
         Some(FastPath::ConfigPath { json: false })
     );
     assert_eq!(
         match_fast_path(&os_args(&["config", "path", "--json"])),
+        Some(FastPath::ConfigPath { json: true })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["--json", "config", "path"])),
         Some(FastPath::ConfigPath { json: true })
     );
 }
@@ -63,7 +83,6 @@ fn fast_path_falls_through_for_flags_help_and_extra_args() {
         &["version", "--help"],
         &["version", "-h"],
         &["version", "--json", "--json"],
-        &["--json", "version"],
         &["-C", ".", "version"],
         &["-C", ".", "--version"],
         &["-C", ".", "-V"],
@@ -72,7 +91,6 @@ fn fast_path_falls_through_for_flags_help_and_extra_args() {
         &["-R", ".", "version"],
         &["--repository", ".", "version"],
         &["status", "--help"],
-        &["status", "--json"],
         &["-q", "version"],
         &["--quiet", "version"],
         &["-v", "version"],
@@ -141,12 +159,14 @@ fn count_subcommands(cmd: &ClapCommand) -> usize {
         .sum()
 }
 
-fn assert_parse_matches_full_cli(args: &[&str]) {
+fn assert_parse_matches_full_cli(cmd: &mut ClapCommand, args: &[&str]) {
     let mut full_args = Vec::with_capacity(args.len() + 1);
     full_args.push(OsString::from("ord"));
     full_args.extend(args.iter().map(OsString::from));
 
-    let expected = Cli::try_parse_from(&full_args);
+    let expected = cmd
+        .try_get_matches_from_mut(&full_args)
+        .and_then(|matches| Cli::from_arg_matches(&matches).map_err(|err| err.format(cmd)));
     let actual = parse_cli_from(&full_args);
 
     match (expected, actual) {
@@ -226,33 +246,42 @@ fn two_stage_registry_covers_every_top_and_nested_subcommand() {
 
 #[test]
 fn differential_all_top_and_nested_help_and_errors() {
-    let full = Cli::command();
+    let mut full = Cli::command();
+    full.build();
 
-    for top_sub in full.get_subcommands() {
-        let top_name = top_sub.get_name();
-        if top_name == "help" {
-            continue;
-        }
-        assert_parse_matches_full_cli(&[top_name, "--help"]);
-        assert_parse_matches_full_cli(&[top_name, "-h"]);
-        assert_parse_matches_full_cli(&[top_name, "--no-such-flag-xyz"]);
-        assert_parse_matches_full_cli(&[top_name, "-V"]);
-        assert_parse_matches_full_cli(&["-C", ".", top_name, "--help"]);
+    let subcommands: Vec<(String, bool, Vec<String>)> = full
+        .get_subcommands()
+        .filter(|sub| sub.get_name() != "help")
+        .map(|sub| {
+            let children = sub
+                .get_subcommands()
+                .filter(|child| child.get_name() != "help")
+                .map(|child| child.get_name().to_owned())
+                .collect();
+            (sub.get_name().to_owned(), sub.has_subcommands(), children)
+        })
+        .collect();
 
-        if top_sub.has_subcommands() {
-            assert_parse_matches_full_cli(&[top_name]);
-            assert_parse_matches_full_cli(&[top_name, "help"]);
-            assert_parse_matches_full_cli(&[top_name, "no-such-child"]);
-            for child_sub in top_sub.get_subcommands() {
-                let child_name = child_sub.get_name();
-                if child_name == "help" {
-                    continue;
-                }
-                assert_parse_matches_full_cli(&[top_name, child_name, "--help"]);
-                assert_parse_matches_full_cli(&[top_name, child_name, "-h"]);
-                assert_parse_matches_full_cli(&[top_name, child_name, "--no-such-flag-xyz"]);
-                assert_parse_matches_full_cli(&[top_name, child_name, "-V"]);
-                assert_parse_matches_full_cli(&[top_name, "help", child_name]);
+    for (top_name, has_subcommands, children) in &subcommands {
+        assert_parse_matches_full_cli(&mut full, &[top_name, "--help"]);
+        assert_parse_matches_full_cli(&mut full, &[top_name, "-h"]);
+        assert_parse_matches_full_cli(&mut full, &[top_name, "--no-such-flag-xyz"]);
+        assert_parse_matches_full_cli(&mut full, &[top_name, "-V"]);
+        assert_parse_matches_full_cli(&mut full, &["-C", ".", top_name, "--help"]);
+
+        if *has_subcommands {
+            assert_parse_matches_full_cli(&mut full, &[top_name]);
+            assert_parse_matches_full_cli(&mut full, &[top_name, "help"]);
+            assert_parse_matches_full_cli(&mut full, &[top_name, "no-such-child"]);
+            for child_name in children {
+                assert_parse_matches_full_cli(&mut full, &[top_name, child_name, "--help"]);
+                assert_parse_matches_full_cli(&mut full, &[top_name, child_name, "-h"]);
+                assert_parse_matches_full_cli(
+                    &mut full,
+                    &[top_name, child_name, "--no-such-flag-xyz"],
+                );
+                assert_parse_matches_full_cli(&mut full, &[top_name, child_name, "-V"]);
+                assert_parse_matches_full_cli(&mut full, &[top_name, "help", child_name]);
             }
         }
     }
@@ -260,6 +289,9 @@ fn differential_all_top_and_nested_help_and_errors() {
 
 #[test]
 fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
+    let mut full = Cli::command();
+    full.build();
+
     for args in [
         // Fallbacks and top-level help/version
         &[][..],
@@ -389,7 +421,7 @@ fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
         &["who", "-n", "1"],
         &["config", "get"],
     ] {
-        assert_parse_matches_full_cli(args);
+        assert_parse_matches_full_cli(&mut full, args);
     }
 }
 
@@ -577,6 +609,8 @@ fn typo_hints_suggest_similar_subcommands_and_flags() {
 
 #[test]
 fn unified_short_flags_output_aliases_quiet_and_provenance_json_parse() {
+    let mut full_cmd = Cli::command();
+    full_cmd.build();
     let hex16 = "11".repeat(16);
     let hex48 = "22".repeat(48);
 
@@ -639,7 +673,7 @@ fn unified_short_flags_output_aliases_quiet_and_provenance_json_parse() {
         &["-q", "hosted", "status"],
         &["hosted", "-q", "status"],
     ] {
-        assert_parse_matches_full_cli(args);
+        assert_parse_matches_full_cli(&mut full_cmd, args);
         let mut full = vec![OsString::from("ord")];
         full.extend(args.iter().map(OsString::from));
         assert!(
@@ -678,7 +712,7 @@ fn unified_short_flags_output_aliases_quiet_and_provenance_json_parse() {
             flag,
             "preview.bin",
         ];
-        assert_parse_matches_full_cli(&args);
+        assert_parse_matches_full_cli(&mut full_cmd, &args);
         let mut full = vec![OsString::from("ord")];
         full.extend(args.iter().map(OsString::from));
         assert!(
@@ -692,7 +726,7 @@ fn unified_short_flags_output_aliases_quiet_and_provenance_json_parse() {
         &["provenance", "@", "--json", "--format", "text"][..],
         &["provenance", "@", "--json", "--format", "json"],
     ] {
-        assert_parse_matches_full_cli(conflict);
+        assert_parse_matches_full_cli(&mut full_cmd, conflict);
         let mut full = vec![OsString::from("ord")];
         full.extend(conflict.iter().map(OsString::from));
         let err = parse_cli_from(&full).unwrap_err();
