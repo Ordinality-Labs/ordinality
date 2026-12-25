@@ -513,11 +513,12 @@ group_validate_only() {
 
     new_workspace validate-only-verify-proof-jq
     : > "$ws/sample.ocp"
-    env -u ORD_BIN PATH="$tmp/path-jq-only" GITHUB_WORKSPACE="$ws" INPUT_FILES='sample.ocp' \
+    mkdir -p "$ws/signers"
+    env -u ORD_BIN PATH="$tmp/path-jq-only" GITHUB_WORKSPACE="$ws" INPUT_FILES='sample.ocp' INPUT_TRUST_ANCHORS='signers' \
         "$bash_bin" "$root/actions/verify-proof/run.sh" --validate-only > "$log" 2>&1 || { cat "$log"; exit 1; }
     check "verify-proof validate-only succeeds when jq is on PATH" test -f "$ws/sample.ocp"
 
-    if env -u ORD_BIN PATH="$tmp/stand-in/bin" GITHUB_WORKSPACE="$ws" INPUT_FILES='sample.ocp' \
+    if env -u ORD_BIN PATH="$tmp/stand-in/bin" GITHUB_WORKSPACE="$ws" INPUT_FILES='sample.ocp' INPUT_TRUST_ANCHORS='signers' \
         "$bash_bin" "$root/actions/verify-proof/run.sh" --validate-only > "$log" 2>&1; then
         echo "FAILED: verify-proof validate-only missing jq fails" >&2
         exit 1

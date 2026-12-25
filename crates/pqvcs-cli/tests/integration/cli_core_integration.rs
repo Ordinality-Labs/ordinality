@@ -79,6 +79,7 @@ mod m9_schema;
 mod m9_support;
 mod proof_verify;
 mod proof_verify_contract;
+mod proof_verify_crypto;
 mod prop_display;
 mod prop_git_agent;
 mod prop_git_clean;
