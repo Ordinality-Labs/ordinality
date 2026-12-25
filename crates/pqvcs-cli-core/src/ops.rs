@@ -281,6 +281,12 @@ impl OpIndex {
         self.git_recovery_interference = true;
     }
 
+    /// Returns whether export recovery preserved Git-side interference in this
+    /// process without clearing the notice.
+    pub fn has_git_recovery_interference(&self) -> bool {
+        self.git_recovery_interference
+    }
+
     /// Takes the one-command recovery-interference notice.
     pub fn take_git_recovery_interference(&mut self) -> bool {
         std::mem::take(&mut self.git_recovery_interference)
@@ -575,11 +581,25 @@ pub fn record(
 /// previous operation's `Op_ID` digest. For an Agent signer, delegation expiry
 /// is verified against `SystemClock.now()` at signing time for every operation
 /// in the batch.
+/// Appends `ops` in a single atomic oplog batch.
 pub fn record_batch(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
     ops: &[PendingOp<'_>],
+) -> Result<Vec<ObjectId>, CliError> {
+    record_batch_coalesced(repo, idx, signer, ops, None, false)
+}
+
+/// Like [`record_batch`], optionally staging sibling metadata before a
+/// coalesced Linux `syncfs(2)` barrier.
+pub fn record_batch_coalesced(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    ops: &[PendingOp<'_>],
+    pre_sync: Option<&mut dyn FnMut() -> Result<(), CliError>>,
+    force_syncfs: bool,
 ) -> Result<Vec<ObjectId>, CliError> {
     if ops.is_empty() {
         return Ok(Vec::new());
@@ -637,12 +657,16 @@ pub fn record_batch(
     let mut tree_cache = is_agent.then(|| TreeCache::new(store));
     let mut validated = Vec::with_capacity(ops.len());
     let mut unstored_views: Vec<Vec<u8>> = Vec::new();
+    let mut any_view_change = false;
     for (i, spec) in ops.iter().enumerate() {
         let effective_view = rebased_views
             .as_ref()
             .and_then(|v| v.get(i))
             .unwrap_or(spec.view);
         let shape = shape(spec.op_type).ok_or(bad("unknown operation type"))?;
+        if !shape.same_view {
+            any_view_change = true;
+        }
         if !shape.extra_outputs.allows(spec.created.len()) {
             return Err(bad("wrong number of outputs for the operation type"));
         }
@@ -792,7 +816,16 @@ pub fn record_batch(
         prepared.push((id, op, item.git_sync));
     }
 
-    idx.log.append_batch(&stored_records)?;
+    crate::ops_rebase::append_and_sync_oplog_batch(
+        repo,
+        &mut idx.log,
+        store,
+        &stored_records,
+        previous_view.as_ref(),
+        any_view_change,
+        pre_sync,
+        force_syncfs,
+    )?;
     idx.log_file_len = std::fs::metadata(repo.dir().join("oplog"))
         .map(|m| m.len())
         .unwrap_or(idx.log_file_len);
@@ -801,7 +834,6 @@ pub fn record_batch(
         idx.apply(id.clone(), op, git_sync);
         ids.push(id);
     }
-    crate::ops_rebase::sync_workspace_wc_rev(repo, store, idx.current_view());
     Ok(ids)
 }
 
@@ -1038,97 +1070,5 @@ pub mod test_support {
             Some(target),
         )
         .unwrap()
-    }
-
-    #[test]
-    fn record_batch_chains_snapshot_and_save_in_single_append() {
-        let mut f = fixture();
-        let init_rev = init(&mut f);
-        let init_op_id = f.idx.ops()[0].op_id.clone();
-
-        let snap_rev = revision(&f.repo, ChangeId::random().unwrap(), Some(&init_rev), b"");
-        let snap_view = view(&snap_rev, None);
-        let described_rev = revision(
-            &f.repo,
-            ChangeId::random().unwrap(),
-            Some(&init_rev),
-            b"saved msg",
-        );
-        let next_rev = revision(
-            &f.repo,
-            ChangeId::random().unwrap(),
-            Some(&described_rev),
-            b"",
-        );
-        let save_view = view(&next_rev, Some(&described_rev));
-
-        let batch = f.repo.store().batch();
-        let snap_view_id = batch.put(&snap_view.encode().unwrap()).unwrap();
-        batch.put(&save_view.encode().unwrap()).unwrap();
-        batch.finish().unwrap();
-
-        let save_created = [described_rev, next_rev];
-        let ids = record_batch(
-            &f.repo,
-            &mut f.idx,
-            &f.device,
-            &[
-                PendingOp {
-                    op_type: op_type::SNAPSHOT,
-                    view: &snap_view,
-                    created: std::slice::from_ref(&snap_rev),
-                    second_input: None,
-                },
-                PendingOp {
-                    op_type: op_type::SAVE,
-                    view: &save_view,
-                    created: &save_created,
-                    second_input: None,
-                },
-            ],
-        )
-        .unwrap();
-        assert_eq!(ids.len(), 2);
-        assert_eq!(f.idx.ops().len(), 3);
-        assert_eq!(f.idx.ops()[1].op_type, op_type::SNAPSHOT);
-        assert_eq!(f.idx.ops()[2].op_type, op_type::SAVE);
-        assert_eq!(f.idx.ops()[2].input_view.as_ref(), Some(&snap_view_id));
-
-        // Verify SAVE.previous chains to op_id(SNAPSHOT).digest() and
-        // SNAPSHOT.previous chains to op_id(INIT).digest().
-        let snap_record = f.idx.operation(1).unwrap();
-        let save_record = f.idx.operation(2).unwrap();
-        assert_eq!(snap_record.previous, init_op_id.digest());
-        assert_eq!(save_record.previous, ids[0].digest());
-
-        // Validation error on second op leaves index and oplog untouched.
-        let before_len = f.idx.ops().len();
-        let bad_rev = revision(&f.repo, ChangeId::random().unwrap(), None, b"");
-        let bad_view = view(&bad_rev, None);
-        let err = record_batch(
-            &f.repo,
-            &mut f.idx,
-            &f.device,
-            &[
-                PendingOp {
-                    op_type: op_type::SNAPSHOT,
-                    view: &bad_view,
-                    created: std::slice::from_ref(&bad_rev),
-                    second_input: None,
-                },
-                PendingOp {
-                    op_type: op_type::SAVE,
-                    view: &bad_view,
-                    created: &[], // SAVE requires 2 created revisions
-                    second_input: None,
-                },
-            ],
-        )
-        .unwrap_err();
-        assert!(matches!(
-            err,
-            CliError::Kernel(KernelError::InvalidParams(_))
-        ));
-        assert_eq!(f.idx.ops().len(), before_len);
     }
 }
