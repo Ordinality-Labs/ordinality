@@ -1,12 +1,13 @@
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_identity::logkeycert_v2::{self, ROOT_ALG_HSS};
-use pqvcs_server_identity::rootdigest_v2::{self, RootPurpose};
+use pqvcs_server_identity::rootdigest_v2::{self};
 use pqvcs_server_identity::strict_hss_l1::{HSS_L1_LEAVES, HSS_L1_SIGNATURE_LEN};
 
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::wire::WireErrorKind;
+use pqvcs_server_identity::rootdigest_v2::RootPurpose;
 use pqvcs_server_identity::strict_cert_fixtures::{
-    decode_vector, primary_certificate_fixture, strict_package_bytes,
+    decode_vector, fixed, primary_certificate_fixture, strict_package_bytes,
     verify_strict_certificate_package, DecodedStrictHssVector, StrictCertFixtureError,
     StrictHssQOracle, StrictHssVector, CERTIFICATE_PAYLOAD_LEN, FINAL_Q, FIRST_Q,
     PACKAGE_INDEX_OFFSET, PACKAGE_LEN, PACKAGE_ROOT_ALGORITHM_OFFSET, PACKAGE_SIGNATURE_OFFSET,
@@ -278,17 +279,4 @@ fn independent_test_encoder_package_matches_fixture_package() {
     independent.extend_from_slice(&testenc::b(&v.q.to_be_bytes()));
     independent.extend_from_slice(&testenc::b(&v.signature));
     assert_eq!(independent, primary_package(&VECTOR_Q0));
-}
-
-fn fixed<const N: usize>(hex: &str, _label: &str) -> Result<[u8; N], String> {
-    let bytes = hex.as_bytes();
-    if bytes.len() != N * 2 {
-        return Err(format!("expected {} hex chars, got {}", N * 2, bytes.len()));
-    }
-    let mut out = [0u8; N];
-    for (i, chunk) in bytes.as_chunks::<2>().0.iter().enumerate() {
-        let s = std::str::from_utf8(chunk).map_err(|e| e.to_string())?;
-        out[i] = u8::from_str_radix(s, 16).map_err(|e| e.to_string())?;
-    }
-    Ok(out)
 }

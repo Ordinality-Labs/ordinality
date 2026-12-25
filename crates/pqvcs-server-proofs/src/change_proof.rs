@@ -557,7 +557,8 @@ fn conservative_verifier_status() -> VerifierStatus {
     }
 }
 
-fn fixed16(bytes: &[u8]) -> [u8; 16] {
+#[doc(hidden)]
+pub fn fixed16(bytes: &[u8]) -> [u8; 16] {
     let mut out = [0u8; 16];
     for (target, source) in out.iter_mut().zip(bytes.iter().copied()) {
         *target = source;
@@ -937,7 +938,8 @@ fn check_authorization_facts(facts: &PccAuthorizationFacts) -> Result<(), PccRef
     Ok(())
 }
 
-fn check_integration_facts(
+#[doc(hidden)]
+pub fn check_integration_facts(
     envelope: &ProofEnvelope,
     facts: &PccIntegrationEvaluation<'_>,
 ) -> Result<(), PccRefusal> {
@@ -1741,6 +1743,3 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
         decisions,
     }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

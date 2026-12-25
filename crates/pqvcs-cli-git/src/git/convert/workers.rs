@@ -16,7 +16,7 @@ use super::{
     attribute_dir_is_safe, clean_with_git, os_path, path_arg, remove_empty_parents,
     stage_path_is_safe, AttributeScratch,
 };
-#[cfg(all(test, unix))]
+#[cfg(all(debug_assertions, unix))]
 use super::{record_clean_scratch_write, record_clean_with_git_call};
 use crate::git::attributes::Attributes;
 use crate::git::binary::Git;
@@ -48,7 +48,8 @@ pub(super) fn filter_worker_count(item_count: usize, min_per_worker: usize) -> u
 /// for every directory in `attrs.tree_files()` and every ancestor directory of
 /// `paths` (including root `""`). When true, Git filter commands can run
 /// directly in `work_tree` without a scratch tree or `FILTER_PREFIX` wrapper.
-pub(super) fn work_tree_matches_attributes<'a>(
+#[doc(hidden)]
+pub fn work_tree_matches_attributes<'a>(
     work_tree: &Path,
     attrs: &Attributes,
     paths: impl IntoIterator<Item = &'a [u8]>,
@@ -226,7 +227,8 @@ fn run_hash_object_stdin_paths(
 /// `.ord/git/attributes/`. Paths that are unsafe for the host filesystem, name
 /// `.gitattributes` (case-insensitively), or cannot be staged cleanly fall
 /// back to per-file [`clean_with_git`].
-pub(crate) fn clean_batch_with_git(
+#[doc(hidden)]
+pub fn clean_batch_with_git(
     git: &Git,
     scratch: &mut AttributeScratch,
     attrs: &Attributes,
@@ -281,7 +283,7 @@ pub(crate) fn clean_batch_with_git(
                     stdin_paths.extend_from_slice(path);
                     stdin_paths.push(b'\n');
                 }
-                #[cfg(all(test, unix))]
+                #[cfg(all(debug_assertions, unix))]
                 record_clean_with_git_call();
                 let ids = run_hash_object_stdin_paths(
                     git,
@@ -343,7 +345,7 @@ pub(crate) fn clean_batch_with_git(
                     });
                 for worker_out in worker_results {
                     let pairs = worker_out?;
-                    #[cfg(all(test, unix))]
+                    #[cfg(all(debug_assertions, unix))]
                     record_clean_with_git_call();
                     for (idx, id) in pairs {
                         let slot = results
@@ -384,7 +386,7 @@ pub(crate) fn clean_batch_with_git(
                 {
                     Ok(mut file) => {
                         cleanup.files.push(target.clone());
-                        #[cfg(all(test, unix))]
+                        #[cfg(all(debug_assertions, unix))]
                         record_clean_scratch_write();
                         file.write_all(bytes)
                             .map_err(|source| CliError::io(target.as_path(), source))?;
@@ -400,7 +402,7 @@ pub(crate) fn clean_batch_with_git(
             }
 
             if !staged_indices.is_empty() {
-                #[cfg(all(test, unix))]
+                #[cfg(all(debug_assertions, unix))]
                 record_clean_with_git_call();
                 let common = scratch.common_args()?;
                 let ids = run_hash_object_stdin_paths(
@@ -515,7 +517,7 @@ pub(crate) fn clean_batch_with_git(
 
             for worker_out in worker_results {
                 let (pairs, local_fallbacks, _scratch_writes) = worker_out?;
-                #[cfg(all(test, unix))]
+                #[cfg(all(debug_assertions, unix))]
                 {
                     if !pairs.is_empty() {
                         record_clean_with_git_call();
@@ -556,7 +558,8 @@ pub(crate) fn clean_batch_with_git(
 /// persistent [`FilteredCatFile`] batch process whenever `path` can use
 /// line-delimited batch framing, bypassing the scratch work tree and shell
 /// wrapper when `attrs` matches the real working tree.
-pub(crate) fn smudge_with_attributes(
+#[doc(hidden)]
+pub fn smudge_with_attributes(
     git: &Git,
     scratch: &mut AttributeScratch,
     attrs: &Attributes,
@@ -581,7 +584,8 @@ pub(crate) fn smudge_with_attributes(
 
 /// Batches multiple [`super::Smudged::AskGit`] conversions for one commit across
 /// bounded parallel pipelined [`FilteredCatFile`] workers.
-pub(crate) fn smudge_batch_with_attributes(
+#[doc(hidden)]
+pub fn smudge_batch_with_attributes(
     git: &Git,
     scratch: &mut AttributeScratch,
     attrs: &Attributes,

@@ -18,9 +18,11 @@ use pqvcs_cli_core::CliError;
 /// The bridge format version in `.ord/git/config`.
 const FORMAT: &str = "1";
 /// The line that hides the Repo_Dir from Git.
-const EXCLUDE_LINE: &[u8] = b"/.ord/";
+#[doc(hidden)]
+pub const EXCLUDE_LINE: &[u8] = b"/.ord/";
 /// Maximum bytes read from `.git/info/exclude` before refusing as oversized.
-const MAX_EXCLUDE_BYTES: usize = 1 << 20;
+#[doc(hidden)]
+pub const MAX_EXCLUDE_BYTES: usize = 1 << 20;
 /// Maximum bytes read from a `.git` gitfile or linked-worktree metadata file.
 const MAX_GITFILE_BYTES: u64 = 4096;
 #[cfg(windows)]
@@ -546,7 +548,8 @@ pub fn add_exclude_for_root(root: &Path) -> Result<(), CliError> {
     add_exclude(&resolved.common_dir)
 }
 
-fn config_path(repo: &Repo) -> PathBuf {
+#[doc(hidden)]
+pub fn config_path(repo: &Repo) -> PathBuf {
     repo.dir().join("git").join("config")
 }
 
@@ -714,7 +717,8 @@ fn open_exclude_file(dot_git: &Path, exclude_path: &Path) -> Result<File, CliErr
 }
 
 /// Writes `.ord/git/config` through a flushed temporary file and a rename.
-fn write_config(bridge_dir: &Path, bridge: &BridgeConfig) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn write_config(bridge_dir: &Path, bridge: &BridgeConfig) -> Result<(), CliError> {
     atomic_write_with_retry(
         &bridge_dir.join("config"),
         render_config(bridge).as_bytes(),
@@ -722,7 +726,8 @@ fn write_config(bridge_dir: &Path, bridge: &BridgeConfig) -> Result<(), CliError
     )
 }
 
-fn render_config(bridge: &BridgeConfig) -> String {
+#[doc(hidden)]
+pub fn render_config(bridge: &BridgeConfig) -> String {
     format!(
         "format = {FORMAT}\nobject_format = {}\n",
         format_name(bridge.object_format)
@@ -731,7 +736,8 @@ fn render_config(bridge: &BridgeConfig) -> String {
 
 /// Parses `key = value` lines in the fixed order, LF endings, refusing
 /// unknown, repeated or missing keys.
-fn parse_config(bytes: &[u8]) -> Result<BridgeConfig, CliError> {
+#[doc(hidden)]
+pub fn parse_config(bytes: &[u8]) -> Result<BridgeConfig, CliError> {
     const MALFORMED: CliError = CliError::GitData("malformed .ord/git/config");
     let text = std::str::from_utf8(bytes).map_err(|_| MALFORMED)?;
     let mut lines = text.strip_suffix('\n').ok_or(MALFORMED)?.split('\n');
@@ -763,6 +769,3 @@ fn format_name(format: ObjectFormat) -> &'static str {
         ObjectFormat::Sha256 => "sha256",
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -45,7 +45,8 @@ use pqvcs_wire::policy::Policy;
 /// authority package. Cryptographic verification belongs to the caller; this
 /// reducer re-checks the projected authority facts against replayed state.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct VerifiedReview {
+#[doc(hidden)]
+pub struct VerifiedReview {
     /// Key that signed the verdict.
     pub key: [u8; 48],
     /// Endorsement role verified for the exact signed subject.
@@ -60,7 +61,8 @@ pub(crate) struct VerifiedReview {
 
 /// Inputs shared by admission of one verdict.
 #[derive(Debug, Clone)]
-pub(crate) struct ReviewAdmissionInput<'a> {
+#[doc(hidden)]
+pub struct ReviewAdmissionInput<'a> {
     /// Exact replayed journal/roster pre-state.
     pub prestate: &'a Prestate,
     /// Exact signed prior policy preimage.
@@ -100,7 +102,8 @@ pub(crate) struct ReviewAdmissionInput<'a> {
 ///
 /// Only the carry-forward replay reducer can create an externally usable value.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReviewCarryRelation {
+#[doc(hidden)]
+pub struct ReviewCarryRelation {
     /// Original signed candidate ID.
     source_candidate: TypedId,
     /// Verified relation of the evaluation target to that source.
@@ -110,7 +113,8 @@ pub(crate) struct ReviewCarryRelation {
 }
 
 impl ReviewCarryRelation {
-    pub(crate) fn from_replay(
+    #[doc(hidden)]
+    pub fn from_replay(
         source_candidate: TypedId,
         target_candidate: TypedId,
         policy_scope: PolicyScope,
@@ -125,19 +129,22 @@ impl ReviewCarryRelation {
     }
 
     /// Returns the reviewed source candidate ID.
-    pub(crate) fn source_candidate(&self) -> &TypedId {
+    #[doc(hidden)]
+    pub fn source_candidate(&self) -> &TypedId {
         &self.source_candidate
     }
 
     /// Returns the replayed relation for the bound target and policy scope.
-    pub(crate) fn relation(&self) -> Relation {
+    #[doc(hidden)]
+    pub fn relation(&self) -> Relation {
         self.relation
     }
 }
 
 /// Inputs for evaluating journaled review state.
 #[derive(Debug, Clone)]
-pub(crate) struct ReviewEvaluationInput<'a> {
+#[doc(hidden)]
+pub struct ReviewEvaluationInput<'a> {
     /// Complete expected signed context, including journal and target log.
     pub expected_ctx: Ctx,
     /// Verified source-to-target candidate relations for this evaluation only.
@@ -164,7 +171,8 @@ pub(crate) struct ReviewEvaluationInput<'a> {
 
 /// Exact review-admission failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ReviewAdmissionError {
+#[doc(hidden)]
+pub enum ReviewAdmissionError {
     /// The record codec refused profile, capability, carry, binding or expiry shape.
     Codec(RecordError),
     /// No authoritatively selected FD-09 validity period was supplied.
@@ -206,7 +214,8 @@ pub(crate) enum ReviewAdmissionError {
 
 impl ReviewAdmissionError {
     /// Stable machine-readable refusal code.
-    pub(crate) fn code(&self) -> &'static str {
+    #[doc(hidden)]
+    pub fn code(&self) -> &'static str {
         match self {
             Self::Codec(_) => "ERR_REVIEW_CODEC",
             Self::ValidityUnavailable => "ERR_REVIEW_VALIDITY_UNAVAILABLE",
@@ -257,7 +266,8 @@ struct GenerationKey {
 /// One journaled review action. Withdrawals and superseded verdicts remain in
 /// history even though they are not current votes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReviewJournalEntry {
+#[doc(hidden)]
+pub struct ReviewJournalEntry {
     /// Account that signed the verdict.
     pub account: [u8; 16],
     /// Verdict action.
@@ -302,7 +312,8 @@ struct AppliedReview {
 
 /// What one admission did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReviewEffect {
+#[doc(hidden)]
+pub enum ReviewEffect {
     /// An affirmative review became the account's current verdict.
     ApproveInstalled,
     /// A veto became the account's current verdict.
@@ -313,7 +324,8 @@ pub(crate) enum ReviewEffect {
 
 /// Admission result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ReviewAdmissionOutcome {
+#[doc(hidden)]
+pub struct ReviewAdmissionOutcome {
     /// State transition applied by a new journal entry.
     pub effect: ReviewEffect,
     /// Whether this was byte-identical redelivery of an already applied verdict.
@@ -322,7 +334,8 @@ pub(crate) struct ReviewAdmissionOutcome {
 
 /// Current evaluation of one subject/generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReviewEvaluationStatus {
+#[doc(hidden)]
+pub enum ReviewEvaluationStatus {
     /// No current unexpired veto is present, but quorum is not yet established.
     Pending,
     /// At least one current countable unexpired veto is present.
@@ -333,7 +346,8 @@ pub(crate) enum ReviewEvaluationStatus {
 
 /// Evaluation report. Only `Approved` may be consumed by a release gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReviewEvaluation {
+#[doc(hidden)]
+pub struct ReviewEvaluation {
     /// Current status.
     pub status: ReviewEvaluationStatus,
     /// Current countable unexpired veto payload IDs, sorted.
@@ -350,7 +364,8 @@ pub(crate) struct ReviewEvaluation {
 /// accepted entry. Admissions and evaluations in another context are refused.
 /// A refused admission mutates nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ReviewAdmission {
+#[doc(hidden)]
+pub struct ReviewAdmission {
     context: Option<Ctx>,
     generations: BTreeMap<GenerationKey, GenerationReviews>,
     applied: BTreeMap<TypedId, AppliedReview>,
@@ -387,7 +402,8 @@ const fn live(record: &CurrentReview, window: AcceptanceWindow) -> bool {
 
 impl ReviewAdmission {
     /// Empty journal-derived review state.
-    pub(crate) fn new() -> Self {
+    #[doc(hidden)]
+    pub fn new() -> Self {
         Self::default()
     }
 
@@ -397,7 +413,8 @@ impl ReviewAdmission {
     /// authoritatively selected validity, active human review key, prior-policy
     /// account eligibility, authoritative self-review exclusions and withdrawal
     /// shape. Nothing changes when an error is returned.
-    pub(crate) fn admit(
+    #[doc(hidden)]
+    pub fn admit(
         &mut self,
         input: &ReviewAdmissionInput<'_>,
         verdict: &ReviewVerdict,
@@ -559,7 +576,8 @@ impl ReviewAdmission {
 
     /// Evaluates current journaled review state for one exact subject and
     /// generation. Veto history comes solely from this reducer's journal state.
-    pub(crate) fn evaluate(
+    #[doc(hidden)]
+    pub fn evaluate(
         &self,
         input: &ReviewEvaluationInput<'_>,
         subject_id: &TypedId,
@@ -759,7 +777,8 @@ impl ReviewAdmission {
     }
 
     /// Ordered journaled history for one exact subject/generation.
-    pub(crate) fn history(
+    #[doc(hidden)]
+    pub fn history(
         &self,
         expected_ctx: &Ctx,
         subject_id: &TypedId,
@@ -778,7 +797,8 @@ impl ReviewAdmission {
     }
 
     /// Current verdict payload ID for `account`, whether approve or veto.
-    pub(crate) fn current_verdict_id(
+    #[doc(hidden)]
+    pub fn current_verdict_id(
         &self,
         expected_ctx: &Ctx,
         subject_id: &TypedId,
@@ -799,6 +819,3 @@ impl ReviewAdmission {
             .map(|record| &record.witness.decision_id)
     }
 }
-
-#[cfg(test)]
-mod tests;

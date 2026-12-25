@@ -26,14 +26,19 @@ use crate::control_plane::{
 };
 use crate::control_plane_audit::ControlPlaneAuditState;
 
-pub(crate) struct Plane<S> {
+#[doc(hidden)]
+pub struct Plane<S> {
     pub(super) store: S,
     pub(super) clock: ServerClock,
-    pub(crate) scopes: HostedScopeService,
-    pub(crate) queue: SharedExceptionQueue,
-    pub(crate) core_scopes: BTreeMap<Vec<u8>, CoreScope>,
+    #[doc(hidden)]
+    pub scopes: HostedScopeService,
+    #[doc(hidden)]
+    pub queue: SharedExceptionQueue,
+    #[doc(hidden)]
+    pub core_scopes: BTreeMap<Vec<u8>, CoreScope>,
     pub(super) request_index: HashMap<(u64, Vec<u8>), IndexedEvent>,
-    pub(crate) event_count: usize,
+    #[doc(hidden)]
+    pub event_count: usize,
     pub(crate) journal_chain_hash: [u8; 48],
     pub(crate) legacy_snapshot: bool,
     pub(super) state_dirty: bool,
@@ -122,7 +127,8 @@ impl<S: HostedStateStore> Plane<S> {
         }
     }
 
-    pub(crate) fn open(store: S) -> Result<Self, TransportError> {
+    #[doc(hidden)]
+    pub fn open(store: S) -> Result<Self, TransportError> {
         Self::open_with_clock(store, Arc::new(system_now_ms))
     }
 
@@ -480,7 +486,8 @@ impl<S: HostedStateStore> Plane<S> {
         }
     }
 
-    pub(crate) fn cached(&self, kind: u64, request: &HostedRequest) -> Option<(String, Vec<u8>)> {
+    #[doc(hidden)]
+    pub fn cached(&self, kind: u64, request: &HostedRequest) -> Option<(String, Vec<u8>)> {
         let entry = self
             .request_index
             .get(&(kind, request.request_id.clone()))?;

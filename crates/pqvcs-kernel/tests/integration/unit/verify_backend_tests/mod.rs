@@ -1,27 +1,40 @@
 use pqvcs_kernel::crypto::{KeyId, Profile, PublicKey};
+
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::error::{DecodeError, DelegationError, KernelError, SigError};
+
+use pqvcs_kernel::error::{DecodeError, KernelError, SigError};
+
 use pqvcs_kernel::hash::HashAlgorithm;
-use pqvcs_kernel::identity::{KeyState, KeyStateModel, RecoveryPolicy, MAX_DELEGATION_MS};
+
+use pqvcs_kernel::identity::{KeyState, KeyStateModel, RecoveryPolicy};
 use pqvcs_kernel::log::{KeyResolver, ServerEnvelope, StoredEntry};
+
 use pqvcs_kernel::merkle::MerkleTree;
+
 use pqvcs_kernel::record::{DelegationRecord, LocalOperationRecord, SignedRecord};
-use pqvcs_kernel::verify::{FlagReason, LogVerificationReport, Verifier, VerifyFailure};
+use pqvcs_kernel::verify::{
+    BorrowedLocalOp, FlagReason, LogVerificationReport, Verifier, VerifyFailure,
+};
 use std::sync::Arc;
 
-mod parallel_tests;
-mod part1;
-mod part2;
-
 use pqvcs_kernel::clock::{Clock, FixedClock};
+
 use pqvcs_kernel::crypto::{KeyPair, Signature};
+
+use pqvcs_kernel::error::DelegationError;
+
+use pqvcs_kernel::identity::MAX_DELEGATION_MS;
+
 use pqvcs_kernel::log::{ActionLog, LogConfig, LogKind, LogStorage, MemoryLogStorage};
+
 use pqvcs_kernel::record::{
     ActionRecord, ActionScope, ActionType, ApproverRole, DelegationScope, IdentityChange, Signable,
 };
 
 const P: Profile = Profile::Default;
+
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
+
 const T0: u64 = 1_000_000;
 
 fn key() -> KeyPair {
@@ -101,9 +114,6 @@ fn delegation(delegator: &KeyPair, agent: &KeyPair, length: u64) -> DelegationRe
     }
 }
 
-/// Stored entries for `items` (payload, signature, server time,
-/// Identity_Position) with envelopes that chain correctly, as a log owner
-/// who skipped the append checks would write them.
 fn chained(items: &[(Vec<u8>, Signature, u64, u64)]) -> Vec<StoredEntry> {
     let mut prev = ALG.zero();
     let mut out = Vec::new();
@@ -133,7 +143,6 @@ fn item<T>(s: &SignedRecord<T>, t: u64, position: u64) -> (Vec<u8>, Signature, u
     (s.payload.clone(), s.signature.clone(), t, position)
 }
 
-/// Entries re-read as (payload, signature, server time, Identity_Position).
 fn items(entries: &[StoredEntry]) -> Vec<(Vec<u8>, Signature, u64, u64)> {
     entries
         .iter()
@@ -149,7 +158,6 @@ fn items(entries: &[StoredEntry]) -> Vec<(Vec<u8>, Signature, u64, u64)> {
         .collect()
 }
 
-/// An identity log with two admins (threshold 2) and alice enrolled at index 0.
 struct World {
     identity: ActionLog<MemoryLogStorage>,
     policy: RecoveryPolicy,
@@ -208,12 +216,6 @@ fn failure(report: &LogVerificationReport) -> (u64, &VerifyFailure) {
     (*i, f)
 }
 
-/// A repo log of alice's delegation to `agent`, logged at `delegated_at`,
-/// and three agent actions under it at T0 + 70, 80 and 90, all at
-/// Identity_Position 1 (or 2 with `agent_enrolled`). Then alice's key,
-/// and with `agent_enrolled` also the agent key, enrolled as bob's
-/// device, are revoked with a suspected-compromise time of T0 + 50.
-/// Returns the full-log report and the two Key_IDs.
 fn under_delegation(
     delegated_at: u64,
     agent_enrolled: bool,
@@ -273,3 +275,8 @@ fn corrupt_sig(sig: &Signature) -> Signature {
     bytes[3] ^= 1;
     Signature::new(sig.alg(), bytes)
 }
+
+mod batch_tests;
+mod parallel_tests;
+mod part_1;
+mod part_2;

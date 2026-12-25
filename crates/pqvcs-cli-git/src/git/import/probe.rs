@@ -10,47 +10,56 @@ use pqvcs_kernel::store::ObjectStore;
 
 use super::super::objects::{CatFile, GitTreeEntry};
 use super::{join, load, object, store, ParsedGitTreeCache};
-#[cfg(test)]
+#[cfg(debug_assertions)]
 use super::{record_checkout_move_git_tree_read, record_checkout_move_ord_tree_load};
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::portable::is_hfs_repository_alias;
 use pqvcs_cli_core::wc::tree::{TreeBudget, TreeStats};
 use pqvcs_cli_core::CliError;
 
-pub(in crate::git) type ProbeCache = HashMap<GitId, (Option<ObjectId>, TreeStats)>;
+#[doc(hidden)]
+pub type ProbeCache = HashMap<GitId, (Option<ObjectId>, TreeStats)>;
 type DirPredicate<'a> = &'a dyn Fn(&[u8]) -> bool;
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 std::thread_local! {
     static ATTRIBUTE_PROBE_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CONVERSION_DIR_ENTERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_attribute_probe_tree_read() {
     ATTRIBUTE_PROBE_TREE_READS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-pub(in crate::git) fn take_attribute_probe_tree_reads() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_attribute_probe_tree_reads() -> usize {
     ATTRIBUTE_PROBE_TREE_READS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 pub(super) fn record_conversion_dir_enter() {
     CONVERSION_DIR_ENTERS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-pub(super) fn take_conversion_dir_enters() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_conversion_dir_enters() -> usize {
     CONVERSION_DIR_ENTERS.with(|count| count.replace(0))
 }
 
-pub(in crate::git) struct AttributeProbe {
-    pub(in crate::git) tree: Option<ObjectId>,
-    pub(in crate::git) pruned: bool,
-    pub(in crate::git) pruned_dirs: Vec<Vec<u8>>,
-    pub(in crate::git) changed_attr_dirs: HashSet<Vec<u8>>,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct AttributeProbe {
+    #[doc(hidden)]
+    pub tree: Option<ObjectId>,
+    #[doc(hidden)]
+    pub pruned: bool,
+    #[doc(hidden)]
+    pub pruned_dirs: Vec<Vec<u8>>,
+    #[doc(hidden)]
+    pub changed_attr_dirs: HashSet<Vec<u8>>,
 }
 
 enum ProbeFrameOutcome {
@@ -58,7 +67,9 @@ enum ProbeFrameOutcome {
     MissingParentTree,
 }
 
-pub(super) enum ProbeOutcome {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub enum ProbeOutcome {
     Tree(Option<ObjectId>),
     MissingParentTree,
 }
@@ -113,7 +124,7 @@ fn enter_probe_frame(
     pruned_dirs: &mut Vec<Vec<u8>>,
     must_enter_dir: Option<DirPredicate<'_>>,
 ) -> Result<ProbeFrameOutcome, CliError> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     {
         record_attribute_probe_tree_read();
         if allow_missing_parent {
@@ -158,10 +169,10 @@ fn enter_probe_frame(
             let parent_git_entries = if parent_git_id == &tree_id {
                 None
             } else {
-                #[cfg(test)]
+                #[cfg(debug_assertions)]
                 record_attribute_probe_tree_read();
                 if allow_missing_parent {
-                    #[cfg(test)]
+                    #[cfg(debug_assertions)]
                     record_checkout_move_git_tree_read();
                     match tree_cache.get_or_parse_optional(reader, format, parent_git_id)? {
                         Some(entries) => Some(entries),
@@ -179,7 +190,7 @@ fn enter_probe_frame(
                 let cur_attr = current_attr.as_ref().map(|(mode, id, _, _)| (*mode, id));
                 dir_attr_changed = cur_attr != parent_attr;
             }
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             if allow_missing_parent {
                 record_checkout_move_ord_tree_load();
             }
@@ -187,7 +198,7 @@ fn enter_probe_frame(
             Some((parent_git_entries, parent_ord_tree))
         }
         Some((parent_git_id, parent_ord_id)) if track_attr_changes && parent_git_id != &tree_id => {
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             if allow_missing_parent {
                 record_checkout_move_ord_tree_load();
             }
@@ -203,10 +214,10 @@ fn enter_probe_frame(
                     false
                 }
                 (Some((mode, id, _, _)), Some(_)) => {
-                    #[cfg(test)]
+                    #[cfg(debug_assertions)]
                     record_attribute_probe_tree_read();
                     let parent_entries = if allow_missing_parent {
-                        #[cfg(test)]
+                        #[cfg(debug_assertions)]
                         record_checkout_move_git_tree_read();
                         match tree_cache.get_or_parse_optional(reader, format, parent_git_id)? {
                             Some(entries) => entries,
@@ -515,7 +526,8 @@ fn probe_attributes_inner(
 /// only apply to descendant paths. Full (unpruned) subtree probes are memoized
 /// by Git tree ID in `cache`.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::git) fn probe_attributes(
+#[doc(hidden)]
+pub fn probe_attributes(
     repo: &Repo,
     object_store: &dyn ObjectStore,
     reader: &mut CatFile,
@@ -592,7 +604,8 @@ pub(in crate::git) fn probe_attributes_with_filter(
 /// entries matching [`is_hfs_repository_alias`], matching
 /// [`Attributes::from_git_tree`](super::super::attributes::Attributes::from_git_tree).
 #[allow(clippy::too_many_arguments)]
-pub(in crate::git) fn probe_attributes_for_rescue(
+#[doc(hidden)]
+pub fn probe_attributes_for_rescue(
     repo: &Repo,
     object_store: &dyn ObjectStore,
     reader: &mut CatFile,
@@ -666,7 +679,8 @@ pub(in crate::git) fn probe_attributes_for_rescue_with_filter(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn attribute_probe_tree_inner(
+#[doc(hidden)]
+pub fn attribute_probe_tree_inner(
     repo: &Repo,
     object_store: &dyn ObjectStore,
     reader: &mut CatFile,
@@ -698,9 +712,10 @@ pub(super) fn attribute_probe_tree_inner(
     }
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn attribute_probe_tree(
+#[doc(hidden)]
+pub fn attribute_probe_tree(
     repo: &Repo,
     object_store: &dyn ObjectStore,
     reader: &mut CatFile,

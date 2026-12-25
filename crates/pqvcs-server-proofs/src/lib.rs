@@ -21,7 +21,7 @@ pub mod bounded_proof_harness;
 pub mod change_proof;
 pub mod cold_trust;
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) mod durable_acceptance;
+pub mod durable_acceptance;
 pub mod external_pin;
 pub mod floor_custody;
 pub mod genesis_container;

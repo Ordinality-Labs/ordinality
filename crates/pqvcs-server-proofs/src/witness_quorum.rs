@@ -408,13 +408,15 @@ impl State {
 }
 
 #[derive(Debug)]
-pub(crate) struct StrictTarget {
+#[doc(hidden)]
+pub struct StrictTarget {
     pub(crate) checkpoint: CheckpointV2,
     pub(crate) payload_id: TypedId,
     pub(crate) position: u64,
 }
 
-pub(crate) fn validate_strict_items(
+#[doc(hidden)]
+pub fn validate_strict_items(
     pins: &WitnessQuorumPins,
     items: &[&[u8]],
     note: &ParsedPublicationNote,
@@ -920,7 +922,8 @@ fn strict_item<'a>(
 /// Re-verifies the cryptographic evidence carried by a public report at a
 /// downstream receipt boundary. The report's operator sets are treated only
 /// as claims and must equal the sets derived from pinned-key verification.
-pub(crate) fn verify_report_evidence(
+#[doc(hidden)]
+pub fn verify_report_evidence(
     pins: &WitnessQuorumPins,
     report: &WitnessQuorumReport,
     expected_origin: &[u8],

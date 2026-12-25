@@ -36,7 +36,8 @@ pub const MAX_RULE_ID_BYTES: usize = 255;
 pub const MAX_PATH_BYTES: usize = 4_096;
 
 /// Largest path segment in bytes (bound W3).
-const MAX_PATH_SEGMENT_BYTES: usize = 255;
+#[doc(hidden)]
+pub const MAX_PATH_SEGMENT_BYTES: usize = 255;
 /// Minimum encoded bytes of one finding item: a one-byte rule ID, its `N`
 /// prefix, the tier `U`, a one-byte path, its `N` prefix, and two offset `U`s.
 const MIN_FINDING_ITEM_BYTES: usize = 34;

@@ -326,8 +326,8 @@ impl RecoveryAuthorization {
             && self.bound_prestate == *prestate
     }
 
-    #[cfg(test)]
-    pub(crate) fn test_replay_witness(
+    #[doc(hidden)]
+    pub fn test_replay_witness(
         subject: &[u8],
         owner: [u8; 16],
         scope: RecoveryScope,
@@ -530,7 +530,8 @@ impl fmt::Display for RecoveryAuthorizationError {
 
 impl std::error::Error for RecoveryAuthorizationError {}
 
-type RecoveryResult<T> = Result<T, RecoveryAuthorizationError>;
+#[doc(hidden)]
+pub type RecoveryResult<T> = Result<T, RecoveryAuthorizationError>;
 type AdminRoster = BTreeMap<[u8; 16], (Vec<u8>, [u8; 48])>;
 type PopKeys = (Option<[u8; 48]>, Option<[u8; 48]>);
 
@@ -538,7 +539,8 @@ fn error<T>(kind: RecoveryAuthorizationErrorKind, position: usize) -> RecoveryRe
     Err(RecoveryAuthorizationError::new(kind, position))
 }
 
-fn typed_parts(typed_pk: &[u8], position: usize) -> RecoveryResult<(&[u8], &[u8])> {
+#[doc(hidden)]
+pub fn typed_parts(typed_pk: &[u8], position: usize) -> RecoveryResult<(&[u8], &[u8])> {
     let malformed = |_| {
         RecoveryAuthorizationError::new(RecoveryAuthorizationErrorKind::MalformedTypedKey, position)
     };
@@ -996,65 +998,4 @@ pub fn authorize_recovery<K: KeyIdDerivation + ?Sized>(
             notice_key: input.prestate.notice_key.map(ToOwned::to_owned),
         },
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const DOMAIN: [u8; 16] = [0xd0; 16];
-    const JOURNAL: [u8; 16] = [0x10; 16];
-    const ACCOUNT: [u8; 16] = [0xac; 16];
-
-    #[test]
-    fn recovery_scope_replay_binding_is_exact() {
-        let identity_log = [0x33; 16];
-        let scope = RecoveryScope {
-            domain: DOMAIN,
-            journal: JOURNAL,
-            identity_log,
-            policy_epoch: 7,
-            parent: b"parent".to_vec(),
-            prior_policy: b"policy".to_vec(),
-        };
-        let prestate = ReplayedRecoveryState {
-            counter: 4,
-            lineages: BTreeMap::new(),
-            stop_edges: BTreeMap::new(),
-            used_lineages: BTreeSet::new(),
-            used_keys: BTreeSet::new(),
-            personal_credential: None,
-            notice_key: None,
-        };
-        let authorization = RecoveryAuthorization::test_replay_witness(
-            b"subject",
-            ACCOUNT,
-            scope.clone(),
-            prestate.clone(),
-        );
-        assert!(authorization.matches_replay(
-            b"subject",
-            &ACCOUNT,
-            DOMAIN,
-            JOURNAL,
-            identity_log,
-            7,
-            &scope.parent,
-            &scope.prior_policy,
-            50,
-            &prestate,
-        ));
-        assert!(!authorization.matches_replay(
-            b"mutated",
-            &ACCOUNT,
-            DOMAIN,
-            JOURNAL,
-            identity_log,
-            7,
-            &scope.parent,
-            &scope.prior_policy,
-            50,
-            &prestate,
-        ));
-    }
 }

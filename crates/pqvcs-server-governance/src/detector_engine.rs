@@ -38,22 +38,28 @@ use pqvcs_server_ops::rule_manifest::RuleTier;
 use pqvcs_server_ops::scan_input::{plan_windows, LogicalInput, Window};
 
 /// Default scanning window width in bytes.
-pub(crate) const DEFAULT_WINDOW_BYTES: usize = 64 * 1024;
+#[doc(hidden)]
+pub const DEFAULT_WINDOW_BYTES: usize = 64 * 1024;
 /// Default maximum bytes in one rule pattern.
-pub(crate) const DEFAULT_MAX_RULE_BYTES: usize = 16 * 1024;
+#[doc(hidden)]
+pub const DEFAULT_MAX_RULE_BYTES: usize = 16 * 1024;
 /// Default maximum compiled matcher states in one rule.
-pub(crate) const DEFAULT_MAX_STATES: usize = 4_096;
+#[doc(hidden)]
+pub const DEFAULT_MAX_STATES: usize = 4_096;
 /// Default deterministic work budget for one scan.
-pub(crate) const DEFAULT_MAX_WORK_UNITS: usize = 1_000_000_000;
+#[doc(hidden)]
+pub const DEFAULT_MAX_WORK_UNITS: usize = 1_000_000_000;
 /// Default maximum number of distinct matches returned by one scan.
-pub(crate) const DEFAULT_MAX_MATCHES: usize = 4_096;
+#[doc(hidden)]
+pub const DEFAULT_MAX_MATCHES: usize = 4_096;
 
 const MAX_REGEX_DEPTH: usize = 64;
 const MAX_REPEAT: usize = 4_096;
 
 /// Bounds applied to one detector-engine scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DetectorLimits {
+#[doc(hidden)]
+pub struct DetectorLimits {
     window_bytes: usize,
     max_rule_bytes: usize,
     max_states: usize,
@@ -68,7 +74,8 @@ impl DetectorLimits {
     /// it must be larger than the manifest overlap for a scan to be complete.
     /// `max_work_units` is a conservative deterministic timeout budget charged
     /// for matcher closure, transition, candidate and verification work.
-    pub(crate) fn new(
+    #[doc(hidden)]
+    pub fn new(
         window_bytes: usize,
         max_rule_bytes: usize,
         max_states: usize,
@@ -94,7 +101,8 @@ impl DetectorLimits {
     }
 
     /// Conservative interface defaults.
-    pub(crate) fn interface_default() -> Self {
+    #[doc(hidden)]
+    pub fn interface_default() -> Self {
         Self {
             window_bytes: DEFAULT_WINDOW_BYTES,
             max_rule_bytes: DEFAULT_MAX_RULE_BYTES,
@@ -105,27 +113,32 @@ impl DetectorLimits {
     }
 
     /// Scanning window width in bytes.
-    pub(crate) const fn window_bytes(self) -> usize {
+    #[doc(hidden)]
+    pub const fn window_bytes(self) -> usize {
         self.window_bytes
     }
 
     /// Maximum bytes in one rule pattern.
-    pub(crate) const fn max_rule_bytes(self) -> usize {
+    #[doc(hidden)]
+    pub const fn max_rule_bytes(self) -> usize {
         self.max_rule_bytes
     }
 
     /// Maximum compiled matcher states in one rule.
-    pub(crate) const fn max_states(self) -> usize {
+    #[doc(hidden)]
+    pub const fn max_states(self) -> usize {
         self.max_states
     }
 
     /// Deterministic timeout budget for one scan.
-    pub(crate) const fn max_work_units(self) -> usize {
+    #[doc(hidden)]
+    pub const fn max_work_units(self) -> usize {
         self.max_work_units
     }
 
     /// Maximum distinct matches returned by one scan.
-    pub(crate) const fn max_matches(self) -> usize {
+    #[doc(hidden)]
+    pub const fn max_matches(self) -> usize {
         self.max_matches
     }
 }
@@ -257,7 +270,8 @@ struct CompiledRule {
 ///
 /// [`fmt::Debug`] is redacted and emits only counts, limits, and digests,
 /// never NFA states or rule-pattern bytes (requirements 10.4 and 10.6).
-pub(crate) struct CompiledRuleSet {
+#[doc(hidden)]
+pub struct CompiledRuleSet {
     manifest_digest: [u8; 48],
     engine_digest: [u8; 48],
     overlap_bytes: u64,
@@ -269,12 +283,14 @@ pub(crate) struct CompiledRuleSet {
 
 impl CompiledRuleSet {
     /// SHA-384 digest of the canonical manifest this ruleset was compiled from.
-    pub(crate) const fn manifest_digest(&self) -> [u8; 48] {
+    #[doc(hidden)]
+    pub const fn manifest_digest(&self) -> [u8; 48] {
         self.manifest_digest
     }
 
     /// SHA-384 digest of the engine executable pinned by the manifest.
-    pub(crate) const fn engine_digest(&self) -> [u8; 48] {
+    #[doc(hidden)]
+    pub const fn engine_digest(&self) -> [u8; 48] {
         self.engine_digest
     }
 }
@@ -295,18 +311,21 @@ impl fmt::Debug for CompiledRuleSet {
 
 /// Detector engine bound to deterministic limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DetectorEngine {
+#[doc(hidden)]
+pub struct DetectorEngine {
     limits: DetectorLimits,
 }
 
 impl DetectorEngine {
     /// Creates an engine with explicit limits.
-    pub(crate) const fn new(limits: DetectorLimits) -> Self {
+    #[doc(hidden)]
+    pub const fn new(limits: DetectorLimits) -> Self {
         Self { limits }
     }
 
     /// Limits used by this engine.
-    pub(crate) const fn limits(&self) -> DetectorLimits {
+    #[doc(hidden)]
+    pub const fn limits(&self) -> DetectorLimits {
         self.limits
     }
 
@@ -317,7 +336,8 @@ impl DetectorEngine {
     /// `max_states`, or have a maximum match span exceeding `overlap_bytes` are
     /// recorded in canonical manifest rule order as compile-time unknowns while
     /// valid rules remain compiled for scanning.
-    pub(crate) fn compile_rules(&self, rules: &AuthorizedRuleSet<'_>) -> CompiledRuleSet {
+    #[doc(hidden)]
+    pub fn compile_rules(&self, rules: &AuthorizedRuleSet<'_>) -> CompiledRuleSet {
         let overlap = rules.manifest().overlap_bytes;
         let overlap_usize = usize::try_from(overlap).unwrap_or(usize::MAX);
         let version = rules.version();
@@ -374,11 +394,8 @@ impl DetectorEngine {
     /// window planning fails, followed by compile-time unknowns in canonical
     /// `rule_index` order, followed by scan-time unknowns (`Internal`,
     /// `OutputLimit`, `Timeout`).
-    pub(crate) fn scan_compiled(
-        &self,
-        compiled: &CompiledRuleSet,
-        input: &LogicalInput,
-    ) -> EngineReport {
+    #[doc(hidden)]
+    pub fn scan_compiled(&self, compiled: &CompiledRuleSet, input: &LogicalInput) -> EngineReport {
         let logical = input.bytes();
         let mut unknowns = Vec::new();
         let windows = match plan_windows(
@@ -478,7 +495,8 @@ impl DetectorEngine {
     /// the report instead of being thrown or converted to clean. Valid rules
     /// are still scanned when another rule is individually unsupported, so the
     /// adapter can preserve positive findings alongside the unknown status.
-    pub(crate) fn scan(&self, rules: &AuthorizedRuleSet<'_>, input: &LogicalInput) -> EngineReport {
+    #[doc(hidden)]
+    pub fn scan(&self, rules: &AuthorizedRuleSet<'_>, input: &LogicalInput) -> EngineReport {
         let compiled = self.compile_rules(rules);
         self.scan_compiled(&compiled, input)
     }
@@ -1452,6 +1470,3 @@ fn scan_compiled_window(
     }
     Ok(spans)
 }
-
-#[cfg(test)]
-mod tests;

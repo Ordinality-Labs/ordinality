@@ -263,22 +263,6 @@ fn signed_integers_handle_negative_zero_and_boundaries() {
 }
 
 #[test]
-fn render_presizes_buffer_for_small_envelopes() {
-    let value = Json::Object(vec![
-        ("schema", Json::text("ordinality.test.v1")),
-        ("command", Json::text("version")),
-        ("ok", Json::Bool(true)),
-        ("data", Json::Object(vec![("product", Json::text("ord"))])),
-    ]);
-    let rendered = value.render();
-    assert!(rendered.capacity() >= 256);
-    assert_eq!(
-        rendered,
-        "{\"schema\":\"ordinality.test.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"ord\"}}"
-    );
-}
-
-#[test]
 fn error_envelope_stream_matches_dom_error_envelope() {
     let dom = error_envelope(
         "ordinality.test.v1",
@@ -300,6 +284,22 @@ fn error_envelope_stream_matches_dom_error_envelope() {
         },
     );
     assert_eq!(streamed, dom);
+}
+
+#[test]
+fn render_presizes_buffer_for_small_envelopes() {
+    let value = Json::Object(vec![
+        ("schema", Json::text("ordinality.test.v1")),
+        ("command", Json::text("version")),
+        ("ok", Json::Bool(true)),
+        ("data", Json::Object(vec![("product", Json::text("ord"))])),
+    ]);
+    let rendered = value.render();
+    assert!(rendered.capacity() >= 256);
+    assert_eq!(
+        rendered,
+        "{\"schema\":\"ordinality.test.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"ord\"}}"
+    );
 }
 
 #[test]

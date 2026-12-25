@@ -885,6 +885,3 @@ where
         root_transitions: transitions,
     })
 }
-
-#[cfg(test)]
-mod tests;

@@ -26,7 +26,9 @@ const MAX_SCRIPT_CONTENT_HASH_BYTES: u64 = 256 * 1024;
 /// Fingerprint of external attribute sources and configured filter drivers for
 /// one exported or imported tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FilterSnapshot {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct FilterSnapshot {
     global_attrs_hash: String,
     info_attrs_hash: String,
     drivers: BTreeMap<Vec<u8>, String>,
@@ -35,7 +37,9 @@ pub(crate) struct FilterSnapshot {
 /// Persisted mapping of recent exported/imported trees to the filter and
 /// external-attribute fingerprints they were converted under.
 #[derive(Debug, Default)]
-pub(crate) struct FilterState {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct FilterState {
     entries: Vec<(String, FilterSnapshot)>,
     dirty: bool,
 }
@@ -47,7 +51,8 @@ impl FilterState {
 
     /// Loads `.ord/git/filter-state`, returning an empty state if absent or
     /// unreadable (fail-closed for custom-filter reuse).
-    pub(crate) fn load(repo: &Repo) -> Self {
+    #[doc(hidden)]
+    pub fn load(repo: &Repo) -> Self {
         let path = Self::path(repo);
         let Ok(BoundedFile::Bytes(bytes)) = read_bounded(&path, MAX_FILTER_STATE_BYTES) else {
             return Self::default();
@@ -116,10 +121,8 @@ impl FilterState {
 }
 
 /// Computes the current per-driver filter fingerprints once for a session.
-pub(crate) fn compute_driver_fingerprints(
-    repo_root: &Path,
-    cfg: &GitConfig,
-) -> BTreeMap<Vec<u8>, String> {
+#[doc(hidden)]
+pub fn compute_driver_fingerprints(repo_root: &Path, cfg: &GitConfig) -> BTreeMap<Vec<u8>, String> {
     let mut drivers: BTreeSet<Vec<u8>> = cfg.filter_required.iter().cloned().collect();
     for key in cfg.filters.keys() {
         if let Some(driver) = filter_command_driver(key) {
@@ -135,7 +138,8 @@ pub(crate) fn compute_driver_fingerprints(
 }
 
 /// Builds a [`FilterSnapshot`] for `attrs` using precomputed `driver_fingerprints`.
-pub(crate) fn snapshot_for_attrs(
+#[doc(hidden)]
+pub fn snapshot_for_attrs(
     attrs: &Attributes,
     driver_fingerprints: &BTreeMap<Vec<u8>, String>,
 ) -> FilterSnapshot {
@@ -149,7 +153,9 @@ pub(crate) fn snapshot_for_attrs(
 /// Per-commit reuse policy deciding which delegated rules (`filter`, `ident`,
 /// `working-tree-encoding`) can safely reuse parent blobs and subtrees.
 #[derive(Debug, Clone)]
-pub(crate) struct FilterReusePolicy {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct FilterReusePolicy {
     external_attrs_match: bool,
     current_drivers: BTreeMap<Vec<u8>, String>,
     parent_drivers: Option<BTreeMap<Vec<u8>, String>>,
@@ -162,11 +168,8 @@ pub(crate) struct FilterReusePolicy {
 impl FilterReusePolicy {
     /// Constructs a reuse policy comparing `current` against `parent` (if
     /// known from `.ord/git/filter-state`).
-    pub(crate) fn new(
-        cfg: &GitConfig,
-        current: &FilterSnapshot,
-        parent: Option<&FilterSnapshot>,
-    ) -> Self {
+    #[doc(hidden)]
+    pub fn new(cfg: &GitConfig, current: &FilterSnapshot, parent: Option<&FilterSnapshot>) -> Self {
         let empty_hash = sha256_hex(b"");
         let (external_attrs_match, parent_drivers) = match parent {
             Some(prev) => (

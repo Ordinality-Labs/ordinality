@@ -1,12 +1,14 @@
 use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_identity::certificate_lifecycle::LifecycleError;
-use pqvcs_server_identity::checkpoint_v2::{self, CheckpointKind, CheckpointPin, CheckpointV2};
-use pqvcs_server_identity::endorsement::MAX_SIG_ALG_BYTES;
-use pqvcs_server_proofs::proof_preimage::NativeHasher;
-use pqvcs_wire::capsule::SubjectKind;
 
-// Feature: m4-server-core, Property AT-01/AT-18: native role paths bind exact index, root, head and prior pin
-use std::cell::RefCell;
+use pqvcs_server_identity::certificate_lifecycle::LifecycleError;
+
+use pqvcs_server_identity::checkpoint_v2::{self, CheckpointKind, CheckpointPin, CheckpointV2};
+
+use pqvcs_server_identity::endorsement::MAX_SIG_ALG_BYTES;
+
+use pqvcs_server_proofs::proof_preimage::NativeHasher;
+
+use pqvcs_wire::capsule::SubjectKind;
 
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_proofs::native_role_paths::{
@@ -20,18 +22,40 @@ use pqvcs_server_proofs::native_role_paths::{
 use pqvcs_wire::capsule;
 use pqvcs_wire_test_support::wire as e;
 
+mod helpers;
+use helpers::{
+    capsule_bytes_ordered, fixture, fixture_with_cut, fixture_with_index, fixture_with_options,
+    heads_with_target_anchor, heads_with_target_cover, verify_capsule,
+    verify_capsule_with_adapters, verify_capsule_with_priors, verify_custom_adapters,
+    verify_fixture, verify_parts, Fixture,
+};
+
+// Feature: m4-server-core, Property AT-01/AT-18: native role paths bind exact index, root, head and prior pin
+use std::cell::RefCell;
 const DOMAIN: [u8; 16] = [0xd0; 16];
+
 const REPO: [u8; 16] = [0xa0; 16];
+
 const TARGET_LOG: [u8; 16] = [0x11; 16];
+
 const IDENTITY_LOG: [u8; 16] = [0x12; 16];
+
 const JOURNAL_LOG: [u8; 16] = [0x10; 16];
+
 const SEQ: u64 = 4;
+
 const INDEX: u64 = 6;
+
 const TARGET_SIZE: usize = 8;
+
 const JOURNAL_SIZE: usize = 8;
+
 const PRIOR_TARGET_SIZE: usize = 4;
+
 const PRIOR_JOURNAL_SIZE: usize = 3;
+
 const SIG_ALG: &[u8] = b"ML-DSA-87";
+
 const STRICT_PROFILE: &[u8] = b"pqvcs-profile-strict-v1";
 
 fn fake_hash(alg: HashAlg, bytes: &[u8]) -> Vec<u8> {
@@ -85,7 +109,9 @@ impl NativeHeadSignatureVerifier for AcceptSignatures {
 }
 
 static HASHER: TestHasher = TestHasher;
+
 static USAGE: AcceptUsage = AcceptUsage;
+
 static SIGNATURES: AcceptSignatures = AcceptSignatures;
 
 type UsageObservation = (u64, u64, Option<[u8; 16]>);
@@ -458,12 +484,55 @@ fn inclusion_item(
     )
 }
 
-mod helpers;
-use helpers::{
-    capsule_bytes, capsule_bytes_ordered, consistency_item, fixture, fixture_with_cut,
-    fixture_with_index, fixture_with_options, heads_with_target_anchor, heads_with_target_cover,
-    verify_capsule, verify_capsule_with_adapters, verify_capsule_with_priors,
-    verify_custom_adapters, verify_fixture, verify_parts, Fixture, TestAdapters,
-};
+fn consistency_item(
+    role: NativeProofRole,
+    to_head: TypedId,
+    log: [u8; 16],
+    tree: &[Vec<u8>],
+    old_size: usize,
+    new_size: usize,
+) -> Vec<u8> {
+    proof_envelope(
+        role,
+        NativeProofKind::Consistency,
+        to_head,
+        mth(tree, 0, old_size),
+        NativeProofBody::Consistency(NativeConsistencyPath {
+            log,
+            old_size: old_size as u64,
+            new_size: new_size as u64,
+            siblings: consistency_path(tree, old_size, new_size),
+        }),
+    )
+}
 
-mod part1;
+fn manifest_bytes(kind: u64, seq: u64, index: u64) -> Vec<u8> {
+    let mut manifest = e::u(kind);
+    manifest.extend(e::b(&DOMAIN));
+    manifest.extend(e::b(&REPO));
+    manifest.extend(id_bytes(&[0x21; 48]));
+    manifest.extend(id_bytes(&[0x22; 48]));
+    manifest.extend(e::u(seq));
+    manifest.extend(e::u(index));
+    manifest.extend(e::list(&[]));
+    manifest.extend(e::list(&[]));
+    manifest
+}
+
+fn capsule_bytes(
+    subject_kind: u64,
+    seq: u64,
+    index: u64,
+    heads: &[Vec<u8>],
+    proofs: &[Vec<u8>],
+) -> Vec<u8> {
+    capsule_bytes_ordered(subject_kind, seq, index, heads, proofs, true)
+}
+
+struct TestAdapters<'a> {
+    usage: &'a dyn CheckpointUsageVerifier,
+    signatures: &'a dyn NativeHeadSignatureVerifier,
+    receipt_prefix_size: Option<u64>,
+}
+
+mod part_1;

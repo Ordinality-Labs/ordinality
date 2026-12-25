@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(debug_assertions, not(target_os = "linux")))]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
@@ -24,14 +24,15 @@ use super::zlib::{read_stored_zlib, write_stored_zlib_with_buf};
 const BATCH_CHUNK_SIZE: usize = 64;
 
 /// Maximum number of concurrent sync workers used on non-Linux platforms.
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(debug_assertions, not(target_os = "linux")))]
 const MAX_SYNC_WORKERS: usize = 8;
 
 /// Minimum number of staged objects on Linux before [`LooseWriter::flush`]
 /// switches from per-file [`File::sync_data`] + targeted [`flush_dir`] to
 /// two-phase `syncfs(2)` on `.git/objects`.
 #[cfg(target_os = "linux")]
-pub(super) const LINUX_SYNCFS_THRESHOLD: usize = 4;
+#[doc(hidden)]
+pub const LINUX_SYNCFS_THRESHOLD: usize = 4;
 
 #[derive(Debug)]
 struct StagedObject {
@@ -90,7 +91,8 @@ impl LooseWriter {
 
     /// Returns the object type if `id` is currently staged in this writer and
     /// not yet published to its final loose path.
-    pub(crate) fn contains_staged(&self, id: &GitId) -> Option<GitObjectType> {
+    #[doc(hidden)]
+    pub fn contains_staged(&self, id: &GitId) -> Option<GitObjectType> {
         self.state
             .borrow()
             .staged_objects
@@ -98,8 +100,9 @@ impl LooseWriter {
             .map(|meta| meta.ty)
     }
 
-    #[cfg(all(test, target_os = "linux"))]
-    pub(super) fn all_staged_handles_released(&self) -> bool {
+    #[cfg(all(debug_assertions, target_os = "linux"))]
+    #[doc(hidden)]
+    pub fn all_staged_handles_released(&self) -> bool {
         self.state
             .borrow()
             .staged
@@ -110,10 +113,8 @@ impl LooseWriter {
     /// Reads a staged object's type and uncompressed body from its temporary
     /// file before [`flush`](Self::flush), returning `Ok(None)` if `id` is not
     /// currently staged.
-    pub(crate) fn read_staged(
-        &self,
-        id: &GitId,
-    ) -> Result<Option<(GitObjectType, Vec<u8>)>, CliError> {
+    #[doc(hidden)]
+    pub fn read_staged(&self, id: &GitId) -> Result<Option<(GitObjectType, Vec<u8>)>, CliError> {
         let temp = {
             let state = self.state.borrow();
             state.staged_objects.get(id).map(|meta| meta.temp.clone())
@@ -430,7 +431,7 @@ fn flush_pending_dirs_non_linux(state: &mut WriterState) -> Result<(), CliError>
 
     #[cfg(all(unix, not(target_os = "linux")))]
     {
-        #[cfg(any(test, debug_assertions))]
+        #[cfg(debug_assertions)]
         for dir in &dirs {
             pqvcs_cli_core::repo::dir_flush_log::record(dir);
         }
@@ -456,8 +457,9 @@ fn flush_pending_dirs_non_linux(state: &mut WriterState) -> Result<(), CliError>
     Ok(())
 }
 
-#[cfg(any(test, not(target_os = "linux")))]
-pub(super) fn run_bounded_parallel<T: Sync, E: Send>(
+#[cfg(any(debug_assertions, not(target_os = "linux")))]
+#[doc(hidden)]
+pub fn run_bounded_parallel<T: Sync, E: Send>(
     items: &[T],
     f: impl Fn(&T) -> Result<(), E> + Sync,
 ) -> Result<(), E> {
@@ -509,14 +511,14 @@ pub(super) fn run_bounded_parallel<T: Sync, E: Send>(
 }
 
 fn sync_staged_file(file: &File) -> io::Result<()> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     sync_data_hook::before_call()?;
     file.sync_data()
 }
 
 #[cfg(target_os = "linux")]
 fn syncfs_dir(dir: &File) -> io::Result<()> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     syncfs_hook::before_call()?;
     rustix::fs::syncfs(dir).map_err(io::Error::from)
 }
@@ -536,8 +538,9 @@ fn create_temp(dir: &Path) -> Result<(PathBuf, File), CliError> {
         .map_err(|(path, source)| CliError::io(path, source))
 }
 
-#[cfg(test)]
-pub(super) mod sync_data_hook {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod sync_data_hook {
     use std::cell::RefCell;
     use std::io;
 
@@ -551,12 +554,12 @@ pub(super) mod sync_data_hook {
         static STATE: RefCell<State> = RefCell::new(State::default());
     }
 
-    pub(in crate::git::objects) fn reset() {
+    pub fn reset() {
         STATE.with(|s| *s.borrow_mut() = State::default());
     }
 
     #[cfg(target_os = "linux")]
-    pub(in crate::git::objects) fn fail_on_call(call_index: usize) {
+    pub fn fail_on_call(call_index: usize) {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             state.calls = 0;
@@ -564,7 +567,7 @@ pub(super) mod sync_data_hook {
         });
     }
 
-    pub(in crate::git::objects) fn take_count() -> usize {
+    pub fn take_count() -> usize {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             let calls = state.calls;
@@ -588,8 +591,9 @@ pub(super) mod sync_data_hook {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
-pub(super) mod syncfs_hook {
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[doc(hidden)]
+pub mod syncfs_hook {
     use std::cell::RefCell;
     use std::io;
 
@@ -604,11 +608,11 @@ pub(super) mod syncfs_hook {
         static STATE: RefCell<State> = RefCell::new(State::default());
     }
 
-    pub(in crate::git::objects) fn reset() {
+    pub fn reset() {
         STATE.with(|s| *s.borrow_mut() = State::default());
     }
 
-    pub(in crate::git::objects) fn fail_on_call(call_index: usize) {
+    pub fn fail_on_call(call_index: usize) {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             state.calls = 0;
@@ -617,7 +621,7 @@ pub(super) mod syncfs_hook {
         });
     }
 
-    pub(in crate::git::objects) fn fail_with_errno(errno: i32) {
+    pub fn fail_with_errno(errno: i32) {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             state.calls = 0;
@@ -626,7 +630,7 @@ pub(super) mod syncfs_hook {
         });
     }
 
-    pub(in crate::git::objects) fn take_count() -> usize {
+    pub fn take_count() -> usize {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             let calls = state.calls;

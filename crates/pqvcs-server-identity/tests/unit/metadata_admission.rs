@@ -88,7 +88,7 @@ fn workload_grammar_and_binding() {
     for (id, reason) in cases {
         let mut c = good();
         c.workload_id = id.to_vec();
-        assert_eq!(refuse(&c), metadata_err(reason, "workloadID", 0));
+        assert_eq!(refuse(&c), MetadataError::new(reason, "workloadID", 0));
     }
     let mut other_run = good();
     other_run.run_id = b"run2".to_vec();
@@ -121,14 +121,17 @@ fn rename_checks_both_endpoints_with_index() {
             to: b"src/CON.txt".to_vec(),
         },
     ];
-    assert_eq!(refuse(&c), metadata_err(Reason::Path, "change.renameTo", 1));
+    assert_eq!(
+        refuse(&c),
+        MetadataError::new(Reason::Path, "change.renameTo", 1)
+    );
     c.changes = vec![PathChange::Rename {
         from: b"bad\\from".to_vec(),
         to: b"ok".to_vec(),
     }];
     assert_eq!(
         refuse(&c),
-        metadata_err(Reason::Path, "change.renameFrom", 0)
+        MetadataError::new(Reason::Path, "change.renameFrom", 0)
     );
 }
 
@@ -190,7 +193,7 @@ fn collisions_with_existing_and_within_candidate() {
     ];
     assert_eq!(
         refuse(&c),
-        metadata_err(Reason::PathCollision, "change.add", 1)
+        MetadataError::new(Reason::PathCollision, "change.add", 1)
     );
 }
 
@@ -215,7 +218,7 @@ fn patterns_allow_only_whole_segment_double_star() {
         c.path_patterns = vec![b"ok".to_vec(), bad.to_vec()];
         assert_eq!(
             refuse(&c),
-            metadata_err(Reason::PathPattern, "scope.pathPattern", 1),
+            MetadataError::new(Reason::PathPattern, "scope.pathPattern", 1),
             "{bad:?}"
         );
     }
@@ -230,7 +233,7 @@ fn wrong_region_and_legacy_authority() {
     region.region = b"us".to_vec();
     assert_eq!(
         refuse(&region),
-        metadata_err(Reason::WrongRegion, "region", 0)
+        MetadataError::new(Reason::WrongRegion, "region", 0)
     );
     assert_eq!(Reason::WrongRegion.code(), "ERR_REGION_MISMATCH");
     let mut legacy = good();
@@ -253,12 +256,4 @@ fn refusal_is_pure_and_names_no_input_bytes() {
         error.to_string(),
         "ERR_METADATA_PRIVACY in change.add at item 0"
     );
-}
-
-fn metadata_err(reason: Reason, field: &'static str, index: usize) -> MetadataError {
-    MetadataError {
-        reason,
-        field,
-        index,
-    }
 }

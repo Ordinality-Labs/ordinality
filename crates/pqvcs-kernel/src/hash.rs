@@ -88,10 +88,8 @@ impl HashAlgorithm {
 /// The digests of everything `r` yields under each of `algs`, in one read of
 /// the input, and the number of bytes read. Same reading rules as
 /// [`HashAlgorithm::digest_reader`].
-pub(crate) fn digests_reader(
-    algs: &[HashAlgorithm],
-    r: &mut dyn Read,
-) -> io::Result<(Vec<Vec<u8>>, u64)> {
+#[doc(hidden)]
+pub fn digests_reader(algs: &[HashAlgorithm], r: &mut dyn Read) -> io::Result<(Vec<Vec<u8>>, u64)> {
     let mut ctxs: Vec<digest::Context> = algs
         .iter()
         .map(|a| digest::Context::new(a.aws_lc()))
