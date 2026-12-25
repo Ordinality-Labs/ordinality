@@ -16,8 +16,8 @@ use pqvcs_kernel::record::{
     StoredRecord,
 };
 
-use crate::common::fixture::{Hist, Item};
-use crate::common::TestDir;
+use pqvcs_cli_test_support::fixture::{Hist, Item};
+use pqvcs_cli_test_support::TestDir;
 
 fn failure(r: Result<Summary, CliError>) -> (u64, String) {
     match r {

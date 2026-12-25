@@ -107,7 +107,7 @@ fn ref_only_head_move_starts_cat_file_for_checkout_and_skips_history_scans() {
     git(&root, &["checkout", "-q", "other"]);
     reset_lazy_import_counters();
     import_now(&mut f);
-    assert_eq!(pqvcs_cli_git::git::objects::take_cat_file_starts(), 1);
+    assert_eq!(pqvcs_cli_git::git::objects::take_cat_file_starts(), 0);
     assert_eq!(take_shallow_commits_calls(), 0);
     assert_eq!(take_reachable_from_sync_calls(), 0);
     assert_eq!(take_latest_revisions_loads(), 0);
@@ -121,7 +121,7 @@ fn ref_only_head_move_starts_cat_file_for_checkout_and_skips_history_scans() {
     git(&root, &["symbolic-ref", "HEAD", "refs/heads/orphan"]);
     reset_lazy_import_counters();
     import_now(&mut f);
-    assert_eq!(pqvcs_cli_git::git::objects::take_cat_file_starts(), 1);
+    assert_eq!(pqvcs_cli_git::git::objects::take_cat_file_starts(), 0);
     assert_eq!(take_shallow_commits_calls(), 0);
     assert_eq!(take_reachable_from_sync_calls(), 0);
     assert_eq!(take_latest_revisions_loads(), 0);
@@ -135,6 +135,7 @@ fn ref_only_head_move_starts_cat_file_for_checkout_and_skips_history_scans() {
 #[test]
 fn commit_import_without_drift_skips_parked_numbering() {
     let (mut f, _env) = start_repo("lazy-commit-import-no-drift");
+    let root = root(&f);
     commit_empty(&f, "c1");
     pqvcs_cli_git::git::colocate::colocate(&f.repo).unwrap();
     import_now(&mut f);
@@ -143,7 +144,7 @@ fn commit_import_without_drift_skips_parked_numbering() {
     reset_lazy_import_counters();
     import_now(&mut f);
 
-    assert_eq!(pqvcs_cli_git::git::objects::take_cat_file_starts(), 1);
+    assert_eq!(pqvcs_cli_git::git::objects::take_cat_file_starts(), 0);
     assert_eq!(take_shallow_commits_calls(), 1);
     assert_eq!(take_reachable_from_sync_calls(), 1);
     assert!(take_latest_revisions_loads() > 0);
@@ -151,6 +152,14 @@ fn commit_import_without_drift_skips_parked_numbering() {
     assert_eq!(take_parked_numbering_view_loads(), 0);
     assert_eq!(take_import_caches_inits(), 1);
     assert_eq!(mapped_git(&f, &branch_revision(&f, b"main")), c2);
+
+    // Repacked objects must transparently fall back to git cat-file --batch.
+    let c3 = commit_empty(&f, "c3");
+    git(&root, &["gc", "--quiet", "--prune=now"]);
+    reset_lazy_import_counters();
+    import_now(&mut f);
+    assert_eq!(pqvcs_cli_git::git::objects::take_cat_file_starts(), 1);
+    assert_eq!(mapped_git(&f, &branch_revision(&f, b"main")), c3);
 }
 
 #[test]

@@ -32,6 +32,14 @@
       "count": 1,
       "reason": "Negative contract vector asserting rejection of legacy sor/ticket/1 operational context."
     },
+    "crates/pqvcs-server-sim/tests/integration/at04_at06_artifact_ingest.rs": {
+      "count": 1,
+      "reason": "Simulation negative security test asserting rejection of legacy sor/artifact-pop/1 proof-of-possession context."
+    },
+    "crates/pqvcs-server-sim/tests/integration/atc04_enrollment_pins.rs": {
+      "count": 2,
+      "reason": "Simulation negative security test asserting rejection of legacy sor/enroll-pop/1 proof-of-possession context."
+    },
     "docs/m2/format.md": {
       "count": 2,
       "reason": "Historical signed golden vector hex bytes documenting legacy repository ID encoding."

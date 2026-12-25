@@ -18,9 +18,12 @@ use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::store::ObjectStore;
 
 use super::binary::{Batch, Git};
+use super::config::GitConfig;
+use super::index::{replacement_refs_may_apply, replacement_refs_may_apply_without_config};
 use pqvcs_cli_core::CliError;
 
 pub use loose::LooseWriter;
+pub(crate) use zlib::inflate_zlib_prefix;
 
 /// Reads the complete stored file (including all manifest chunks) for clean conversion.
 pub fn read_blob_source(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, CliError> {
@@ -76,31 +79,73 @@ pub fn take_cat_file_read_counts() -> (usize, usize) {
     (trees, blobs)
 }
 
-/// A reader backed by a single Git cat-file batch process.
+/// A reader that inflates loose Git objects in-process when allowed and lazily
+/// falls back to a single Git `cat-file --batch` child process.
 #[derive(Debug)]
 pub struct CatFile {
-    batch: Batch,
+    git: Git,
+    no_replace: bool,
+    allow_loose: bool,
+    batch: Option<Batch>,
 }
 
 impl CatFile {
-    /// Starts one Git child for all reads through this reader.
+    /// Creates a replacement-aware reader backed by loose-object inflation
+    /// (when replacement refs cannot apply) and a lazily started Git child.
     pub fn start(git: &Git) -> Result<Self, CliError> {
-        #[cfg(debug_assertions)]
-        record_cat_file_start();
-        let batch = git.batch(&[OsStr::new("cat-file"), OsStr::new("--batch")])?;
-        Ok(Self { batch })
+        let allow_loose = !replacement_refs_may_apply_without_config(git);
+        Ok(Self {
+            git: git.clone(),
+            no_replace: false,
+            allow_loose,
+            batch: None,
+        })
     }
 
+    /// Creates a replacement-aware reader using `cfg` to determine whether
+    /// replacement refs may apply before allowing loose-object reads.
+    pub(crate) fn start_with_config(git: &Git, cfg: &GitConfig) -> Result<Self, CliError> {
+        let allow_loose = !replacement_refs_may_apply(git, cfg);
+        Ok(Self {
+            git: git.clone(),
+            no_replace: false,
+            allow_loose,
+            batch: None,
+        })
+    }
+
+    /// Creates a reader that ignores Git replacement refs, allowing loose
+    /// object reads unconditionally before lazily starting
+    /// `git --no-replace-objects cat-file --batch`.
     #[doc(hidden)]
     pub fn start_without_replacements(git: &Git) -> Result<Self, CliError> {
-        #[cfg(debug_assertions)]
-        record_cat_file_start();
-        let batch = git.batch(&[
-            OsStr::new("--no-replace-objects"),
-            OsStr::new("cat-file"),
-            OsStr::new("--batch"),
-        ])?;
-        Ok(Self { batch })
+        Ok(Self {
+            git: git.clone(),
+            no_replace: true,
+            allow_loose: true,
+            batch: None,
+        })
+    }
+
+    fn ensure_batch(&mut self) -> Result<&mut Batch, CliError> {
+        if self.batch.is_none() {
+            #[cfg(debug_assertions)]
+            record_cat_file_start();
+            let batch = if self.no_replace {
+                self.git.batch(&[
+                    OsStr::new("--no-replace-objects"),
+                    OsStr::new("cat-file"),
+                    OsStr::new("--batch"),
+                ])?
+            } else {
+                self.git
+                    .batch(&[OsStr::new("cat-file"), OsStr::new("--batch")])?
+            };
+            self.batch = Some(batch);
+        }
+        self.batch
+            .as_mut()
+            .ok_or(CliError::GitData("cat-file batch unavailable"))
     }
 
     /// Reads an object's type and body, or returns `None` if it is missing.
@@ -108,10 +153,21 @@ impl CatFile {
     /// Drop this reader after an error, since the batch stream may not be aligned.
     pub fn read(&mut self, id: &GitId) -> Result<Option<(GitObjectType, Vec<u8>)>, CliError> {
         let hex = hex::encode(id.bytes());
-        writeln!(self.batch, "{hex}")
-            .and_then(|()| self.batch.flush())
+        if self.allow_loose
+            && let Some((shard, name)) = hex.split_at_checked(2)
+        {
+            let path = self.git.common_dir().join("objects").join(shard).join(name);
+            if let Ok((kind, body)) = zlib::read_loose_zlib(&path) {
+                #[cfg(debug_assertions)]
+                record_cat_file_read(kind);
+                return Ok(Some((kind, body)));
+            }
+        }
+        let batch = self.ensure_batch()?;
+        writeln!(batch, "{hex}")
+            .and_then(|()| batch.flush())
             .map_err(|_| CliError::GitData("could not send cat-file request"))?;
-        let response = read_cat_file_response(&mut self.batch, hex.as_bytes())?;
+        let response = read_cat_file_response(batch, hex.as_bytes())?;
         #[cfg(debug_assertions)]
         if let Some((kind, _)) = &response {
             record_cat_file_read(*kind);

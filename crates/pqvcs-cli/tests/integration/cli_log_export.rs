@@ -9,8 +9,8 @@ use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::{Built, By};
-use crate::common::{ok_output as ok, stdout as text};
+use pqvcs_cli_test_support::fixture::{Built, By};
+use pqvcs_cli_test_support::{ok_output as ok, stdout as text};
 
 const T0: u64 = 1_750_000_000_000;
 

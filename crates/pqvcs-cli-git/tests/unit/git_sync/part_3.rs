@@ -480,24 +480,22 @@ fn steady_state_export_skips_index_cat_file_and_update_index_refresh() {
     fs::write(&log_path, b"").unwrap();
 
     // Steady-state export with single-file edit.
+    let _ = pqvcs_cli_git::git::objects::take_cat_file_starts();
     fs::write(scratch.fixture.repo.root().join("a.txt"), b"three\n").unwrap();
     scratch.save_file(3, b"a.txt", b"three\n");
     scratch.export().unwrap();
-
-    let spawns: Vec<String> = fs::read_to_string(&log_path)
-        .unwrap()
-        .lines()
-        .map(ToOwned::to_owned)
-        .collect();
+    assert_eq!(pqvcs_cli_git::git::objects::take_cat_file_starts(), 0);
+    let log = fs::read_to_string(&log_path).unwrap();
+    let spawns: Vec<&str> = log.lines().collect();
     let update_index_spawns = spawns.iter().filter(|l| l.contains("update-index")).count();
     let cat_file_spawns = spawns.iter().filter(|l| l.contains("cat-file")).count();
     assert_eq!(
         update_index_spawns, 0,
         "steady-state DIRC v2/v3 export should skip git update-index: {spawns:?}"
     );
-    assert!(
-        cat_file_spawns <= 1,
-        "perform_index_update must not spawn cat-file --batch when commits are recorded: {spawns:?}"
+    assert_eq!(
+        cat_file_spawns, 0,
+        "steady-state export on loose objects must not spawn cat-file --batch: {spawns:?}"
     );
     let status = scratch.git(&["status", "--porcelain"]);
     assert!(

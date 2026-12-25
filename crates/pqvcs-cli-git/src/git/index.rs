@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, SystemTime};
 
@@ -23,7 +23,7 @@ use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 
 use super::binary::Git;
-use super::config::{GitConfig, RefStorage};
+use super::config::GitConfig;
 use super::objects::CatFile;
 use super::sync::fault;
 use pqvcs_cli_core::repo::{flush_dir, Repo};
@@ -806,43 +806,6 @@ fn reset_with_session(
     Ok(ResetOutcome::Updated)
 }
 
-/// Whether Git replacement refs might affect a replacement-aware command in
-/// this repository. Errs on the side of `true` whenever it cannot tell.
-pub(crate) fn replacement_refs_may_apply(git: &Git, cfg: &GitConfig) -> bool {
-    if !matches!(cfg.ref_storage, RefStorage::Files) {
-        return true;
-    }
-    let git_dir = git.git_dir();
-    let common = match fs::read_to_string(git_dir.join("commondir")) {
-        Ok(text) => {
-            let dir = PathBuf::from(text.trim_end_matches(['\r', '\n']));
-            if dir.is_absolute() {
-                dir
-            } else {
-                git_dir.join(dir)
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => git_dir.to_path_buf(),
-        Err(_) => return true,
-    };
-    match fs::read_dir(common.join("refs").join("replace")) {
-        Ok(mut entries) => {
-            if entries.next().is_some() {
-                return true;
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return true,
-    }
-    match fs::read(common.join("packed-refs")) {
-        Ok(bytes) => bytes
-            .windows(b" refs/replace/".len())
-            .any(|w| w == b" refs/replace/"),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-        Err(_) => true,
-    }
-}
-
 #[doc(hidden)]
 pub fn mark_with(
     git: &Git,
@@ -998,3 +961,4 @@ pub use state::{cached_index_tree, read_marked, state_path, write_last_index_sta
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use state::{read_marked_count, reset_read_marked_count};
+pub(crate) use state::{replacement_refs_may_apply, replacement_refs_may_apply_without_config};
