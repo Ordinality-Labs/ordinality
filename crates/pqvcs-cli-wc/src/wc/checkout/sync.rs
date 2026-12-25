@@ -158,14 +158,14 @@ pub(super) mod syncfs_hook {
             let mut state = s.borrow_mut();
             let current = state.calls;
             state.calls = state.calls.saturating_add(1);
-            if let Some((target, errno)) = state.fail_on_call {
-                if target == current {
-                    state.fail_on_call = None;
-                    return match errno {
-                        Some(code) => Err(io::Error::from_raw_os_error(code)),
-                        None => Err(io::Error::other("injected syncfs failure")),
-                    };
-                }
+            if let Some((target, errno)) = state.fail_on_call
+                && target == current
+            {
+                state.fail_on_call = None;
+                return match errno {
+                    Some(code) => Err(io::Error::from_raw_os_error(code)),
+                    None => Err(io::Error::other("injected syncfs failure")),
+                };
             }
             Ok(())
         })
@@ -278,10 +278,10 @@ impl SyncBatch {
             self.aborted.store(true, Ordering::Release);
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err((idx, err)) = result {
-            if state.first_err.as_ref().is_none_or(|(prev, _)| idx < *prev) {
-                state.first_err = Some((idx, err));
-            }
+        if let Err((idx, err)) = result
+            && state.first_err.as_ref().is_none_or(|(prev, _)| idx < *prev)
+        {
+            state.first_err = Some((idx, err));
         }
         state.remaining = state.remaining.saturating_sub(1);
         if state.remaining == 0 {
@@ -859,10 +859,9 @@ impl<'a> Ctx<'a> {
             if let PreparedWrite::Staged {
                 abs, pending_sync, ..
             } = &mut prepared
+                && let PendingSync::File(file) = std::mem::take(pending_sync)
             {
-                if let PendingSync::File(file) = std::mem::take(pending_sync) {
-                    pending_syncs.push((idx, abs.clone(), file));
-                }
+                pending_syncs.push((idx, abs.clone(), file));
             }
             guard.0.push_back(prepared);
         }

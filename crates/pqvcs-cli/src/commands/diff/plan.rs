@@ -212,101 +212,100 @@ pub(crate) fn plan_tree_diffs(
     }
 
     // Step 2: copy detection for remaining unmatched added files against `from_tree`.
-    if let Some(copy_threshold) = find_copies {
-        if let Some(old_tree_id) = from_tree {
-            let has_unmatched_add = matched_add.iter().any(|&m| !m);
-            if has_unmatched_add {
-                let mut old_files = BTreeMap::new();
-                tree_cache.flatten(
-                    old_tree_id,
-                    &mut old_files,
-                    None,
-                    crate::wc::tree::EmptyDirs::Omit,
-                )?;
-                let mut by_target: std::collections::HashMap<ObjectId, Vec<(Vec<u8>, Entry)>> =
-                    std::collections::HashMap::new();
-                let mut regular_old: Vec<(Vec<u8>, Entry)> = Vec::new();
-                for (path, entry) in old_files {
-                    if is_regular_file(entry.kind) {
-                        by_target
-                            .entry(entry.target.clone())
-                            .or_default()
-                            .push((path.clone(), entry.clone()));
-                        if regular_old.len() < MAX_FUZZY_CANDIDATES {
-                            regular_old.push((path, entry));
+    if let Some(copy_threshold) = find_copies
+        && let Some(old_tree_id) = from_tree
+    {
+        let has_unmatched_add = matched_add.iter().any(|&m| !m);
+        if has_unmatched_add {
+            let mut old_files = BTreeMap::new();
+            tree_cache.flatten(
+                old_tree_id,
+                &mut old_files,
+                None,
+                crate::wc::tree::EmptyDirs::Omit,
+            )?;
+            let mut by_target: std::collections::HashMap<ObjectId, Vec<(Vec<u8>, Entry)>> =
+                std::collections::HashMap::new();
+            let mut regular_old: Vec<(Vec<u8>, Entry)> = Vec::new();
+            for (path, entry) in old_files {
+                if is_regular_file(entry.kind) {
+                    by_target
+                        .entry(entry.target.clone())
+                        .or_default()
+                        .push((path.clone(), entry.clone()));
+                    if regular_old.len() < MAX_FUZZY_CANDIDATES {
+                        regular_old.push((path, entry));
+                    }
+                }
+            }
+
+            // Exact copy pass.
+            for (ai, (add_path, add_entry)) in added.iter().enumerate() {
+                if matched_add.get(ai).copied().unwrap_or(true) {
+                    continue;
+                }
+                if let Some(sources) = by_target.get(&add_entry.target)
+                    && let Some((src_path, src_entry)) = sources.first()
+                {
+                    if let Some(slot) = matched_add.get_mut(ai) {
+                        *slot = true;
+                    }
+                    planned.push(PlannedDiffEntry {
+                        path: add_path.clone(),
+                        old_path: Some(src_path.clone()),
+                        similarity: Some(100),
+                        change: DiffChangeKind::Copied,
+                        before: Some(src_entry.clone()),
+                        after: Some(add_entry.clone()),
+                    });
+                }
+            }
+
+            // Fuzzy copy pass for remaining unmatched added files.
+            let mut old_blobs: Vec<Option<Vec<u8>>> = Vec::new();
+            for (ai, (add_path, add_entry)) in added.iter().enumerate() {
+                if matched_add.get(ai).copied().unwrap_or(true) {
+                    continue;
+                }
+                let add_bytes = read_file(store, &add_entry.target)?;
+                if add_bytes.len() > MAX_SIMILARITY_BLOB_BYTES {
+                    continue;
+                }
+                if old_blobs.is_empty() {
+                    old_blobs.reserve(regular_old.len());
+                    for (_, src_entry) in &regular_old {
+                        let bytes = read_file(store, &src_entry.target)?;
+                        if bytes.len() <= MAX_SIMILARITY_BLOB_BYTES {
+                            old_blobs.push(Some(bytes));
+                        } else {
+                            old_blobs.push(None);
                         }
                     }
                 }
-
-                // Exact copy pass.
-                for (ai, (add_path, add_entry)) in added.iter().enumerate() {
-                    if matched_add.get(ai).copied().unwrap_or(true) {
+                let mut best: Option<(u8, usize)> = None;
+                for (si, maybe_bytes) in old_blobs.iter().enumerate() {
+                    let Some(src_bytes) = maybe_bytes.as_deref() else {
                         continue;
-                    }
-                    if let Some(sources) = by_target.get(&add_entry.target) {
-                        if let Some((src_path, src_entry)) = sources.first() {
-                            if let Some(slot) = matched_add.get_mut(ai) {
-                                *slot = true;
-                            }
-                            planned.push(PlannedDiffEntry {
-                                path: add_path.clone(),
-                                old_path: Some(src_path.clone()),
-                                similarity: Some(100),
-                                change: DiffChangeKind::Copied,
-                                before: Some(src_entry.clone()),
-                                after: Some(add_entry.clone()),
-                            });
-                        }
+                    };
+                    let sim = compute_similarity(src_bytes, &add_bytes);
+                    if sim >= copy_threshold && best.is_none_or(|(best_sim, _)| sim > best_sim) {
+                        best = Some((sim, si));
                     }
                 }
-
-                // Fuzzy copy pass for remaining unmatched added files.
-                let mut old_blobs: Vec<Option<Vec<u8>>> = Vec::new();
-                for (ai, (add_path, add_entry)) in added.iter().enumerate() {
-                    if matched_add.get(ai).copied().unwrap_or(true) {
-                        continue;
+                if let Some((sim, si)) = best
+                    && let Some((src_path, src_entry)) = regular_old.get(si)
+                {
+                    if let Some(slot) = matched_add.get_mut(ai) {
+                        *slot = true;
                     }
-                    let add_bytes = read_file(store, &add_entry.target)?;
-                    if add_bytes.len() > MAX_SIMILARITY_BLOB_BYTES {
-                        continue;
-                    }
-                    if old_blobs.is_empty() {
-                        old_blobs.reserve(regular_old.len());
-                        for (_, src_entry) in &regular_old {
-                            let bytes = read_file(store, &src_entry.target)?;
-                            if bytes.len() <= MAX_SIMILARITY_BLOB_BYTES {
-                                old_blobs.push(Some(bytes));
-                            } else {
-                                old_blobs.push(None);
-                            }
-                        }
-                    }
-                    let mut best: Option<(u8, usize)> = None;
-                    for (si, maybe_bytes) in old_blobs.iter().enumerate() {
-                        let Some(src_bytes) = maybe_bytes.as_deref() else {
-                            continue;
-                        };
-                        let sim = compute_similarity(src_bytes, &add_bytes);
-                        if sim >= copy_threshold && best.is_none_or(|(best_sim, _)| sim > best_sim)
-                        {
-                            best = Some((sim, si));
-                        }
-                    }
-                    if let Some((sim, si)) = best {
-                        if let Some((src_path, src_entry)) = regular_old.get(si) {
-                            if let Some(slot) = matched_add.get_mut(ai) {
-                                *slot = true;
-                            }
-                            planned.push(PlannedDiffEntry {
-                                path: add_path.clone(),
-                                old_path: Some(src_path.clone()),
-                                similarity: Some(sim),
-                                change: DiffChangeKind::Copied,
-                                before: Some(src_entry.clone()),
-                                after: Some(add_entry.clone()),
-                            });
-                        }
-                    }
+                    planned.push(PlannedDiffEntry {
+                        path: add_path.clone(),
+                        old_path: Some(src_path.clone()),
+                        similarity: Some(sim),
+                        change: DiffChangeKind::Copied,
+                        before: Some(src_entry.clone()),
+                        after: Some(add_entry.clone()),
+                    });
                 }
             }
         }

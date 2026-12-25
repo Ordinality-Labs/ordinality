@@ -50,12 +50,11 @@ fn flush_pending_local_ops(
         .collect();
     let sig_results = verify_signatures_parallel(&sig_tasks);
     for (item, sig_res) in pending.drain(..).zip(sig_results) {
-        if let Err(sig_err) = sig_res {
-            if let Some(slot) = results.get_mut(item.batch_idx) {
-                if slot.is_ok() {
-                    *slot = Err((item.position, sig_err.into()));
-                }
-            }
+        if let Err(sig_err) = sig_res
+            && let Some(slot) = results.get_mut(item.batch_idx)
+            && slot.is_ok()
+        {
+            *slot = Err((item.position, sig_err.into()));
         }
     }
 }
@@ -269,10 +268,10 @@ impl Verifier {
         flush_pending_local_ops(&mut pending, &mut results);
 
         for (batch_idx, position, err) in phase1_errs {
-            if let Some(slot) = results.get_mut(batch_idx) {
-                if slot.is_ok() {
-                    *slot = Err((position, err));
-                }
+            if let Some(slot) = results.get_mut(batch_idx)
+                && slot.is_ok()
+            {
+                *slot = Err((position, err));
             }
         }
 
@@ -345,10 +344,10 @@ impl Verifier {
         flush_pending_local_ops(&mut pending, &mut results);
 
         for (batch_idx, position, err) in phase1_errs {
-            if let Some(slot) = results.get_mut(batch_idx) {
-                if slot.is_ok() {
-                    *slot = Err((position, err));
-                }
+            if let Some(slot) = results.get_mut(batch_idx)
+                && slot.is_ok()
+            {
+                *slot = Err((position, err));
             }
         }
 

@@ -370,10 +370,10 @@ fn apply_dry_run(
     run_dry_run(ctx, args.force, "ord apply", |state| {
         if let Ok(key_store) = crate::keys::device_key_store() {
             let now = SystemClock.now();
-            if let Ok(signer) = LazySigner::new(state.repo, &key_store, now) {
-                if signer.is_agent() {
-                    enforce_agent_scope(state.repo, signer.resolve()?, target_paths, now)?;
-                }
+            if let Ok(signer) = LazySigner::new(state.repo, &key_store, now)
+                && signer.is_agent()
+            {
+                enforce_agent_scope(state.repo, signer.resolve()?, target_paths, now)?;
             }
         }
         let view = state.effective_view()?;

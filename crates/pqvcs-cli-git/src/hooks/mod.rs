@@ -275,20 +275,21 @@ pub fn run_pre_save(
         )?;
     }
 
-    if config.git_pre_commit_enabled() && colocated {
-        if let Some(git_hook) = resolve_git_hook(repo_root, "pre-commit")? {
-            let label = format!("git pre-commit ({})", git_hook.display());
-            run_hook_file(
-                repo_root,
-                &git_hook,
-                HookStage::PreSave.as_str(),
-                &label,
-                signer_kind,
-                &[],
-                &[],
-                config.hook_timeout(),
-            )?;
-        }
+    if config.git_pre_commit_enabled()
+        && colocated
+        && let Some(git_hook) = resolve_git_hook(repo_root, "pre-commit")?
+    {
+        let label = format!("git pre-commit ({})", git_hook.display());
+        run_hook_file(
+            repo_root,
+            &git_hook,
+            HookStage::PreSave.as_str(),
+            &label,
+            signer_kind,
+            &[],
+            &[],
+            config.hook_timeout(),
+        )?;
     }
 
     Ok(())

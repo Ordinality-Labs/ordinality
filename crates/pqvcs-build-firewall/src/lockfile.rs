@@ -110,13 +110,13 @@ fn split_dependency_spec(
         return Err(malformed(line, "empty dependency spec"));
     }
     let mut source = None;
-    if body.ends_with(')') {
-        if let Some((prefix, suffix)) = body.rsplit_once(" (") {
-            let candidate = suffix.strip_suffix(')').unwrap_or(suffix);
-            if !candidate.is_empty() && !candidate.contains(char::is_whitespace) {
-                source = Some(candidate);
-                body = prefix.trim();
-            }
+    if body.ends_with(')')
+        && let Some((prefix, suffix)) = body.rsplit_once(" (")
+    {
+        let candidate = suffix.strip_suffix(')').unwrap_or(suffix);
+        if !candidate.is_empty() && !candidate.contains(char::is_whitespace) {
+            source = Some(candidate);
+            body = prefix.trim();
         }
     }
     let mut fields = body.split_ascii_whitespace();

@@ -93,12 +93,11 @@ impl<'a> FeatureGraph<'a> {
                     }
                 };
 
-                if !dep.optional {
-                    if let Some(dep_idx) = resolved_dep_idx {
-                        if let Some(list) = pkg_non_optional_deps.get_mut(pkg_idx) {
-                            list.push((dep_idx, dep.package.as_str()));
-                        }
-                    }
+                if !dep.optional
+                    && let Some(dep_idx) = resolved_dep_idx
+                    && let Some(list) = pkg_non_optional_deps.get_mut(pkg_idx)
+                {
+                    list.push((dep_idx, dep.package.as_str()));
                 }
             }
         }
@@ -130,10 +129,10 @@ impl<'a> FeatureGraph<'a> {
         for (pkg_idx, package) in packages.iter().enumerate() {
             for feature in package.features.keys() {
                 let id = intern_feature(&mut feat_lookup, &mut feat_actions, pkg_idx, feature);
-                if feature == "default" {
-                    if let Some(slot) = pkg_default_feat.get_mut(pkg_idx) {
-                        *slot = Some(id);
-                    }
+                if feature == "default"
+                    && let Some(slot) = pkg_default_feat.get_mut(pkg_idx)
+                {
+                    *slot = Some(id);
                 }
             }
         }
@@ -145,10 +144,10 @@ impl<'a> FeatureGraph<'a> {
                 let id = intern_feature(&mut feat_lookup, &mut feat_actions, target_pkg, feature);
                 dep_features.push(id);
             }
-            if dep.uses_default_features {
-                if let Some(default_id) = pkg_default_feat.get(target_pkg).copied().flatten() {
-                    dep_features.push(default_id);
-                }
+            if dep.uses_default_features
+                && let Some(default_id) = pkg_default_feat.get(target_pkg).copied().flatten()
+            {
+                dep_features.push(default_id);
             }
             deps.push(IndexedDep {
                 target_pkg,
@@ -176,28 +175,27 @@ impl<'a> FeatureGraph<'a> {
                             .get(pkg_idx)
                             .and_then(|map| map.get(key))
                             .copied()
+                            && let Some(target_pkg) = deps.get(dep_idx).map(|d| d.target_pkg)
                         {
-                            if let Some(target_pkg) = deps.get(dep_idx).map(|d| d.target_pkg) {
-                                let target_feat = intern_feature(
-                                    &mut feat_lookup,
-                                    &mut feat_actions,
-                                    target_pkg,
-                                    dep_feature,
-                                );
-                                if weak {
-                                    if let Some(dep) = deps.get_mut(dep_idx) {
-                                        dep.weak_waiters.push((feat_idx, target_feat));
-                                    }
-                                    actions.push(FeatureAction::WeakDepFeature {
-                                        dep_idx,
-                                        target_feat,
-                                    });
-                                } else {
-                                    actions.push(FeatureAction::StrongDepFeature {
-                                        dep_idx,
-                                        target_feat,
-                                    });
+                            let target_feat = intern_feature(
+                                &mut feat_lookup,
+                                &mut feat_actions,
+                                target_pkg,
+                                dep_feature,
+                            );
+                            if weak {
+                                if let Some(dep) = deps.get_mut(dep_idx) {
+                                    dep.weak_waiters.push((feat_idx, target_feat));
                                 }
+                                actions.push(FeatureAction::WeakDepFeature {
+                                    dep_idx,
+                                    target_feat,
+                                });
+                            } else {
+                                actions.push(FeatureAction::StrongDepFeature {
+                                    dep_idx,
+                                    target_feat,
+                                });
                             }
                         }
                     } else if let Some(key) = item.strip_prefix("dep:") {
@@ -297,11 +295,11 @@ impl<'a> FeatureGraph<'a> {
         let mut feat_queue = Vec::new();
 
         let update = |states: &mut [u32], queue: &mut Vec<usize>, idx: usize, new_state: u32| {
-            if let Some(slot) = states.get_mut(idx) {
-                if new_state < *slot {
-                    *slot = new_state;
-                    queue.push(idx);
-                }
+            if let Some(slot) = states.get_mut(idx)
+                && new_state < *slot
+            {
+                *slot = new_state;
+                queue.push(idx);
             }
         };
 
@@ -394,14 +392,13 @@ impl<'a> FeatureGraph<'a> {
         let mut hits = BTreeMap::new();
         for &(feat_idx, feat_name) in &self.test_double_features {
             let state = feat_state.get(feat_idx).copied().unwrap_or(INACTIVE);
-            if state < ACTIVE_NO_EVIDENCE {
-                if let Some(ev) = usize::try_from(state)
+            if state < ACTIVE_NO_EVIDENCE
+                && let Some(ev) = usize::try_from(state)
                     .ok()
                     .and_then(|idx| evidence_strings.get(idx))
-                {
-                    hits.entry(feat_name.to_owned())
-                        .or_insert_with(|| ev.clone());
-                }
+            {
+                hits.entry(feat_name.to_owned())
+                    .or_insert_with(|| ev.clone());
             }
         }
         hits

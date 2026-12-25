@@ -54,10 +54,8 @@ fn line() -> impl Strategy<Value = Vec<u8>> {
                 if anchored {
                     s.push('/');
                 }
-                if use_last_only {
-                    if let Some(last) = segments.last_mut() {
-                        *last = last_only;
-                    }
+                if use_last_only && let Some(last) = segments.last_mut() {
+                    *last = last_only;
                 }
                 s.push_str(&segments.join("/"));
                 if !s.ends_with('\\') && trailing_dir {

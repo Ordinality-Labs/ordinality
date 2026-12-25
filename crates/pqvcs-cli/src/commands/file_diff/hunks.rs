@@ -81,11 +81,11 @@ pub(crate) fn diff_text_hunks(before: &[u8], after: &[u8], context: usize) -> Ve
         let change_end = idx;
         let win_start = change_start.saturating_sub(context);
         let win_end = change_end.saturating_add(context).min(ops.len());
-        if let Some(last) = windows.last_mut() {
-            if win_start <= last.1 {
-                last.1 = last.1.max(win_end);
-                continue;
-            }
+        if let Some(last) = windows.last_mut()
+            && win_start <= last.1
+        {
+            last.1 = last.1.max(win_end);
+            continue;
         }
         windows.push((win_start, win_end));
     }
