@@ -520,7 +520,14 @@ fn foreign_staged_index_entry_is_skipped_with_warning_and_export_completes() {
         .to_owned();
     // Stage an HFS repository alias path that ord cannot represent alongside a normal file.
     let alias_cacheinfo = format!("100644,{blob},.git\u{200c}");
-    scratch.git(&["update-index", "--add", "--cacheinfo", &alias_cacheinfo]);
+    scratch.git(&[
+        "-c",
+        "core.protectHFS=false",
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &alias_cacheinfo,
+    ]);
 
     // Also verify RescueTreeImporter directly records a warning for both invalid names
     // and unsupported modes without returning CliError::GitData.

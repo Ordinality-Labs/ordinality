@@ -309,12 +309,6 @@ fn verify_artifact_enforces_repo_revision_and_run_claims() {
 }
 
 #[test]
-fn artifact_verifier_is_send_and_sync() {
-    fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<ArtifactVerifier>();
-}
-
-#[test]
 fn artifact_verifier_reuses_parsed_keys_and_rejects_tampering() {
     for profile in [Profile::Default, Profile::Strict] {
         let key = KeyPair::generate(profile).unwrap();

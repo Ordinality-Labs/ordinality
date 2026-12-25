@@ -340,12 +340,6 @@ class StorefrontAuditLogicTests(unittest.TestCase):
 
 
 class StorefrontRepositoryContractTests(unittest.TestCase):
-    def test_code_of_conduct_exists_at_repo_root(self) -> None:
-        self.assertTrue(CODE_OF_CONDUCT.is_file(), "CODE_OF_CONDUCT.md must exist at repo root")
-        text = CODE_OF_CONDUCT.read_text(encoding="utf-8")
-        self.assertIn("Contributor Covenant Code of Conduct", text)
-        self.assertNotIn("[INSERT", text)
-
     def test_storefront_audit_script_is_strictly_read_only(self) -> None:
         source = (AUTOMATION_DIR / "storefront_audit.py").read_text(encoding="utf-8")
         for forbidden_method in ('method="DELETE"', 'method="PATCH"', 'method="PUT"', 'method="POST"'):

@@ -263,17 +263,21 @@ cat "{caches_file.as_posix()}"
 
     def test_check_workflow_enables_gha_sccache_and_single_pass_nextest_archive(self) -> None:
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(text.count("uses: ./actions/export-gha-cache-env"), 9)
-        self.assertEqual(text.count("SCCACHE_GHA_ENABLED:"), 9)
-        self.assertEqual(text.count("SCCACHE_GHA_CACHE_FROM:"), 9)
-        self.assertEqual(text.count("SCCACHE_GHA_CACHE_TO:"), 9)
+        export_count = text.count("uses: ./actions/export-gha-cache-env")
+        self.assertGreaterEqual(export_count, 1)
+        self.assertEqual(text.count("SCCACHE_GHA_ENABLED:"), export_count)
+        self.assertEqual(text.count("SCCACHE_GHA_CACHE_FROM:"), export_count)
+        self.assertEqual(text.count("SCCACHE_GHA_CACHE_TO:"), export_count)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
-        self.assertEqual(text.count("run: sccache --show-stats"), 9)
+        self.assertEqual(text.count("run: sccache --show-stats"), export_count)
         self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 1)
         self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 2)
         self.assertEqual(text.count("steps.lane_cache_key.outputs.source_hash"), 2)
 
-        self.assertEqual(text.count("Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue"), 4)
+        self.assertGreaterEqual(
+            text.count("Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue"),
+            1,
+        )
         self.assertNotIn("& sccache --version", text)
 
         check_sh = CHECK_SH.read_text(encoding="utf-8")

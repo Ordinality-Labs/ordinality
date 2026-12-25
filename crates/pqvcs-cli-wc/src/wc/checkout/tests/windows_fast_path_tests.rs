@@ -185,6 +185,10 @@ fn windows_settled_prepass_and_step4_reuse_and_fallbacks() {
 
     // Part 2: Just-written file is inside FAST_PATH_MARGIN_NS (racy), so it
     // must fall back to full reads in both Step 3 and Step 4.
+    // Re-snapshot immediately after writing so raciness does not depend on
+    // how long Part 1 took under loaded Windows CI runners.
+    write(&f, "a.txt", b"alpha-v2");
+    assert!(snap(&mut f));
     let mut map2 = current_flat(&f);
     map2 = with(map2, "a.txt", Some(file(&f, b"alpha-v3")));
     let to2 = tree_of(&f, &map2);
