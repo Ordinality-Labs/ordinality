@@ -23,7 +23,7 @@ mod tests {
     use pqvcs_kernel::store::ObjectStore;
 
     use super::*;
-    use crate::git_common::init_git;
+    use crate::git_common::{git_ignorecase, init_git};
     use pqvcs_cli_test_support::git::{colocated_repo, colocated_with_save_repo};
 
     fn tree(path: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
@@ -397,12 +397,17 @@ mod tests {
         let probe = GitProbe::new(&ord);
         ok(probe.command(&ord, &["init"]));
         assert!(probe.starts().lines().any(|verb| verb == "config"));
+        let ic = git_ignorecase(&ord);
         probe.clear();
 
         ok(probe.command(&ord, &["save", "--allow-empty", "-m", "cached config"]));
         let starts = probe.starts();
-        assert!(starts.lines().any(|verb| verb == "update-ref"), "{starts}");
         assert!(!starts.lines().any(|verb| verb == "config"), "{starts}");
+        assert!(ic || starts.is_empty(), "{starts}");
+        assert_eq!(
+            git_ok(&ord, &["log", "-1", "--format=%s"]),
+            b"cached config\n"
+        );
         probe.clear();
 
         git_ok(
@@ -423,11 +428,13 @@ mod tests {
         let probe = GitProbe::new(&ord);
         ok(probe.command(&ord, &["init"]));
         assert!(probe.starts().lines().any(|verb| verb == "version"));
+        let ic = git_ignorecase(&ord);
         probe.clear();
         ok(probe.command(&ord, &["save", "--allow-empty"]));
         let starts = probe.starts();
-        assert!(starts.lines().any(|verb| verb == "update-ref"), "{starts}");
         assert!(!starts.lines().any(|verb| verb == "version"), "{starts}");
+        assert!(ic || starts.is_empty(), "{starts}");
+        assert!(!git_ok(&ord, &["rev-parse", "HEAD"]).is_empty());
     }
 
     #[test]

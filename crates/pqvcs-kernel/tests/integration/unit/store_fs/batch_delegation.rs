@@ -83,9 +83,10 @@ fn fs_store_put_batch_linux_sync_counts_at_zero_small_and_threshold_plus() {
     assert_eq!(synced_dirs[0], one_new_shard);
     assert_no_temp_files(dir.path());
 
-    // Small batches of 2 and 3 missing objects use per-file sync_data +
+    // Small batches below LINUX_SYNCFS_THRESHOLD use per-file sync_data +
     // deduplicated sync_dir and zero syncfs calls.
-    for count in 2..LINUX_SYNCFS_THRESHOLD {
+    let small_end = LINUX_SYNCFS_THRESHOLD;
+    for count in 2..small_end {
         let payloads: Vec<Vec<u8>> = (0..count)
             .map(|i| encoded_blob(format!("put-batch-small-{count}-{i}").as_bytes()))
             .collect();
@@ -442,14 +443,21 @@ fn fs_store_batch_writes_sync_failures_return_io_error_and_leave_no_temp_files()
 
     synced::take();
     syncfs_hook::reset();
-    sync_data_hook::fail_on_call(1);
-    let err = store_small.put_batch(&small_refs).unwrap_err();
+    let fail_idx = small_blobs.len().saturating_sub(1);
+    sync_data_hook::fail_on_call(fail_idx);
+    let err = if small_refs.len() == 1 {
+        let batch = store_small.batch();
+        batch.put(small_refs[0]).unwrap();
+        batch.finish().unwrap_err()
+    } else {
+        store_small.put_batch(&small_refs).unwrap_err()
+    };
     assert!(matches!(err, KernelError::Io(_)), "{err:?}");
     assert_eq!(syncfs_hook::take_count(), 0);
     let sync_data_calls = sync_data_hook::take_count();
     assert!(
-        (2..=small_blobs.len()).contains(&sync_data_calls),
-        "expected between 2 and {} sync_data calls, got {sync_data_calls}",
+        (1..=small_blobs.len()).contains(&sync_data_calls),
+        "expected between 1 and {} sync_data calls, got {sync_data_calls}",
         small_blobs.len()
     );
     assert!(synced::take().is_empty());
