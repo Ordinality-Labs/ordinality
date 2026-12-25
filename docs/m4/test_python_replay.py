@@ -10,11 +10,7 @@ import unittest
 from collections.abc import Sequence
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import python_reader  # noqa: E402
-import python_replay  # noqa: E402
-import python_trust  # noqa: E402
+from docs.m4 import python_reader, python_replay, python_trust
 
 
 def b(data: bytes) -> bytes:

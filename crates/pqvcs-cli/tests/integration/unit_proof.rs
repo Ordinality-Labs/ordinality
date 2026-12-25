@@ -8,7 +8,13 @@ use pqvcs_cli::error::CliError;
 use pqvcs_cli::git::colocate;
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::proof::*;
+use pqvcs_cli::proof::{
+    capture_authorization, capture_policy, capture_scan, capture_scan_with_store, capture_warrant,
+    capture_working_copy, validate_warrant_binding, verify_warrant_authority, AuthorityScope,
+    AuthorizationDecision, AuthorizationEvidenceInput, AuthorizationReason, CaptureInput,
+    PolicyEvidenceInput, PolicyRuleDecision, PolicySnapshot, ProofSnapshot, ProofSnapshotError,
+    ProposalSnapshot, RepositorySnapshot, WarrantSnapshot,
+};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan::{scan_revision, RevisionScan};
 use pqvcs_kernel::crypto::{KeyPair, Profile};

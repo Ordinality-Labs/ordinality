@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli::error::CliError;
 use pqvcs_cli::git::binary::Git;
-use pqvcs_cli::git::sync::*;
+use pqvcs_cli::git::sync::{export, resume_export};
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::state::WcState;

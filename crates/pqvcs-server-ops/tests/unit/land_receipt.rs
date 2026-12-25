@@ -3,7 +3,7 @@ use pqvcs_server_foundation::wire::WireErrorKind;
 use pqvcs_server_ops::envelope_v2::EnvelopeV2;
 
 // Feature: m4-server-core, Property AT-08/AT-13: land-receipt/v1 strict grammar
-use pqvcs_server_ops::land_receipt::*;
+use pqvcs_server_ops::land_receipt::{check_land, decode, ReceiptPin, TAG};
 use pqvcs_wire_test_support::wire as e;
 
 #[derive(Clone)]
