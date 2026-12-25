@@ -2,12 +2,17 @@
 //! v2/v3 index codec.
 
 use std::fs;
+#[cfg(unix)]
 use std::path::Path;
 
-use pqvcs_kernel::git::{git_index_checksum, GitObjectType, ObjectFormat};
+use pqvcs_kernel::git::ObjectFormat;
+#[cfg(unix)]
+use pqvcs_kernel::git::{git_index_checksum, GitObjectType};
 
 use super::*;
+#[cfg(unix)]
 use crate::git::binary::test_support::{isolate_git_env, EnvGuard};
+#[cfg(unix)]
 use crate::git::objects::CatFile;
 
 fn init_scratch_format(name: &str, format: ObjectFormat) -> Option<Scratch> {
