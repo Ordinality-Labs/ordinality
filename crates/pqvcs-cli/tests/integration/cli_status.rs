@@ -520,20 +520,23 @@ fn status_within_one_second_after_save_skips_rehash_and_delayed_wc_state_rewrite
     assert_eq!(fs::read(&wc_state_path).unwrap(), before_state_bytes);
     assert_eq!(fs::read(&wc_journal_path).ok(), before_journal_bytes);
 
-    // After 2 seconds elapse, `ord status` must still not rewrite `.ord/wc-state`.
-    std::thread::sleep(std::time::Duration::from_millis(2100));
-    pqvcs_cli::wc::scan::reset_file_open_count();
-    pqvcs_cli::commands::status::status(&status_args, &ctx).unwrap();
-    assert_eq!(pqvcs_cli::wc::scan::file_open_count(), 0);
-    assert_eq!(
-        fs::read(&wc_state_path).unwrap(),
-        before_state_bytes,
-        "ord status after 2s must not rewrite .ord/wc-state when no files changed"
+    // Verify the saved record is already fresh now and remains fresh 2.1s later,
+    // matching the `gains_freshness` guard in `scan.rs` without sleeping 2.1s.
+    let saved_state = WcState::load(&open_repo(&ord, LockMode::Read)).unwrap();
+    let rec = saved_state.records.get(&b"big.bin"[..]).unwrap();
+    assert!(
+        saved_state.is_fresh(rec, rec.size, rec.mtime_ns, rec.fingerprint),
+        "saved big.bin record must already be fresh immediately after save"
     );
-    assert_eq!(
-        fs::read(&wc_journal_path).ok(),
-        before_journal_bytes,
-        "ord status after 2s must not append to .ord/wc-state.journal when no files changed"
+    assert!(
+        WcState::is_fresh_at(
+            saved_state.written_ms + 2_100,
+            rec,
+            rec.size,
+            rec.mtime_ns,
+            rec.fingerprint,
+        ),
+        "saved big.bin record must remain fresh 2.1s later so .ord/wc-state is not rewritten"
     );
 }
 

@@ -7,6 +7,9 @@ use std::process::Output;
 use std::sync::OnceLock;
 
 use crate::cli_git_colocate::{git_ok, ord_command};
+use crate::in_process_helpers::{
+    init_default_in_process, init_in_process, save_message_in_process,
+};
 use crate::m9_support::{digest_diff, tree_digest};
 use pqvcs_cli_test_support::common::git::{git_stdin, git_text, init_git, RepoTemplate};
 use pqvcs_cli_test_support::common::{shared_keys, stdout, OrdHarness, TestDir};
@@ -23,9 +26,9 @@ fn colocated(name: &str) -> OrdHarness {
         .get_or_init(|| {
             RepoTemplate::sharing_keys("m9-inv-colocated-template", shared_keys(), |ord| {
                 init_git(ord, "false");
-                crate::in_process_helpers::ok_ord_in_process(ord, &["init"]);
+                init_default_in_process(ord);
                 fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
-                crate::in_process_helpers::ok_ord_in_process(ord, &["save", "-m", "one"]);
+                save_message_in_process(ord, "one", false);
                 git_ok(ord, &["branch", "feature"]);
                 git_ok(ord, &["switch", "--quiet", "feature"]);
                 fs::write(ord.work().join("feature.txt"), b"f\n").unwrap();
@@ -144,7 +147,8 @@ fn m9_rehearse_inventory_reports_a_shallow_base_and_never_calls_it_available() {
     let ord = OrdHarness::new("m9-inv-shallow");
     let source = TestDir::new("m9-inv-shallow-src");
     let src = source.path().to_str().unwrap().to_owned();
-    git_ok(&ord, &["init", "--quiet", &src]);
+    git_ok(&ord, &["init", "--quiet", "--template=", &src]);
+    pqvcs_cli_test_support::common::git::disable_git_maintenance_at(source.path());
     let at = |args: &[&str]| {
         let mut full = vec!["-C", src.as_str()];
         full.extend_from_slice(args);
@@ -176,6 +180,7 @@ fn m9_rehearse_inventory_reports_a_shallow_base_and_never_calls_it_available() {
             &work,
         ],
     );
+    pqvcs_cli_test_support::common::git::disable_git_maintenance_at(&ord.work());
     crate::in_process_helpers::ok_ord_in_process(&ord, &["init"]);
 
     let json = stdout(&inventory(&ord, &[]));
@@ -384,9 +389,19 @@ fn standalone(name: &str) -> OrdHarness {
     STANDALONE
         .get_or_init(|| {
             RepoTemplate::sharing_keys("m9-inv-standalone-template", shared_keys(), |ord| {
-                crate::in_process_helpers::ok_ord_in_process(ord, &["init", "--no-git"]);
+                init_in_process(
+                    ord,
+                    &pqvcs_cli::commands::init::InitArgs {
+                        git: false,
+                        no_git: true,
+                        strict: false,
+                        sha512: false,
+                        json: false,
+                        directory: None,
+                    },
+                );
                 fs::write(ord.work().join("a.txt"), b"a\n").unwrap();
-                crate::in_process_helpers::ok_ord_in_process(ord, &["save", "-m", "a"]);
+                save_message_in_process(ord, "a", false);
             })
         })
         .instantiate(name)

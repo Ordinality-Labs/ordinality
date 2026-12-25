@@ -955,6 +955,7 @@ mod tests {
             no_verify: false,
             amend: false,
             verbose: false,
+            patch: false,
             json: false,
             paths: Vec::new(),
         };

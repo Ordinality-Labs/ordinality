@@ -91,6 +91,7 @@ pub(crate) fn save_message_in_process(ord: &OrdHarness, message: &str, allow_emp
             amend: false,
             no_verify: false,
             verbose: false,
+            patch: false,
             json: false,
             paths: Vec::new(),
         },

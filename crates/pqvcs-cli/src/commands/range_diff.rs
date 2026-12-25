@@ -260,10 +260,11 @@ pub(crate) fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), C
     );
 
     if args.json {
-        return ctx.print_stdout(&json::success(
-            "range-diff",
-            render::range_diff_json(&left_revs, &right_revs, &entries, args.stat),
-        ));
+        return json::print_success_stream(ctx, "range-diff", |w| {
+            w.object(|obj| {
+                render::write_range_diff_json(obj, &left_revs, &right_revs, &entries, args.stat);
+            });
+        });
     }
 
     let style = ctx.presentation().style();
@@ -627,12 +628,12 @@ fn pair_revisions(
             continue;
         };
         if ls.len() == 1 && rs.len() == 1 {
-            if let (Some(&li), Some(&ri)) = (ls.first(), rs.first()) {
-                if let (Some(lu), Some(ru)) = (left_used.get_mut(li), right_used.get_mut(ri)) {
-                    *lu = true;
-                    *ru = true;
-                    pairs_by_right.insert(ri, (li, MatchMethod::ChangeId));
-                }
+            if let (Some(&li), Some(&ri)) = (ls.first(), rs.first())
+                && let (Some(lu), Some(ru)) = (left_used.get_mut(li), right_used.get_mut(ri))
+            {
+                *lu = true;
+                *ru = true;
+                pairs_by_right.insert(ri, (li, MatchMethod::ChangeId));
             }
         } else {
             // Multiple revisions share this Change_ID (e.g. divergent copies):
@@ -650,12 +651,12 @@ fn pair_revisions(
             for (_, li, ri) in candidates {
                 let already = left_used.get(li).copied().unwrap_or(true)
                     || right_used.get(ri).copied().unwrap_or(true);
-                if !already {
-                    if let (Some(lu), Some(ru)) = (left_used.get_mut(li), right_used.get_mut(ri)) {
-                        *lu = true;
-                        *ru = true;
-                        pairs_by_right.insert(ri, (li, MatchMethod::ChangeId));
-                    }
+                if !already
+                    && let (Some(lu), Some(ru)) = (left_used.get_mut(li), right_used.get_mut(ri))
+                {
+                    *lu = true;
+                    *ru = true;
+                    pairs_by_right.insert(ri, (li, MatchMethod::ChangeId));
                 }
             }
         }
@@ -692,12 +693,10 @@ fn pair_revisions(
     for (_, li, ri) in sim_candidates {
         let already = left_used.get(li).copied().unwrap_or(true)
             || right_used.get(ri).copied().unwrap_or(true);
-        if !already {
-            if let (Some(lu), Some(ru)) = (left_used.get_mut(li), right_used.get_mut(ri)) {
-                *lu = true;
-                *ru = true;
-                pairs_by_right.insert(ri, (li, MatchMethod::PatchSimilarity));
-            }
+        if !already && let (Some(lu), Some(ru)) = (left_used.get_mut(li), right_used.get_mut(ri)) {
+            *lu = true;
+            *ru = true;
+            pairs_by_right.insert(ri, (li, MatchMethod::PatchSimilarity));
         }
     }
 

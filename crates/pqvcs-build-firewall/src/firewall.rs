@@ -22,10 +22,9 @@ use crate::{FirewallError, QualificationReport};
 use self::feature_graph::FeatureGraph;
 use self::support_crates::{check_dev_only_support_crates, check_server_sim};
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
-const DEV_ONLY_SUPPORT_CRATES: [&str; 5] = [
+const DEV_ONLY_SUPPORT_CRATES: [&str; 4] = [
     "pqvcs-cli-test-support",
     "pqvcs-wire-test-support",
-    "pqvcs-dev-feature-unify",
     "pqvcs-sign-test-support",
     "pqvcs-server-sim-test-support",
 ];
@@ -996,14 +995,14 @@ fn check_crypto_provider(
                 package,
                 versions: versions.iter().map(|v| (*v).to_owned()).collect(),
             });
-        } else if let Some(actual) = versions.iter().next() {
-            if *actual != expected {
-                out.push(Violation::CryptoProviderVersion {
-                    package,
-                    expected,
-                    actual: (*actual).to_owned(),
-                });
-            }
+        } else if let Some(actual) = versions.iter().next()
+            && *actual != expected
+        {
+            out.push(Violation::CryptoProviderVersion {
+                package,
+                expected,
+                actual: (*actual).to_owned(),
+            });
         }
     }
 
@@ -1208,10 +1207,10 @@ fn contains_any_test_double_candidate(text: &str) -> bool {
         let abs = pos.saturating_add(rel);
         let next_pos = abs.saturating_add(1);
         if bytes.get(next_pos) == Some(&b'i') {
-            if let Some(tail) = bytes.get(abs..) {
-                if tail.starts_with(b"SimFs") || tail.starts_with(b"SimSigner") {
-                    return true;
-                }
+            if let Some(tail) = bytes.get(abs..)
+                && (tail.starts_with(b"SimFs") || tail.starts_with(b"SimSigner"))
+            {
+                return true;
             }
             if abs >= 8
                 && bytes
@@ -1459,11 +1458,13 @@ fn check_server_core(
                     roots.push((path, source));
                 }
             }
-            if roots.is_empty() {
-                out.push(Violation::ServerCoreUnsafe {
-                    path: dir.join("lib.rs"),
-                });
-            }
+        }
+        if roots.is_empty()
+            && let Some(dir) = &src_dir
+        {
+            out.push(Violation::ServerCoreUnsafe {
+                path: dir.join("lib.rs"),
+            });
         }
         for (path, source) in roots {
             if !source.text.contains("#![forbid(unsafe_code)]") {

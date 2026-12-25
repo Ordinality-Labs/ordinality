@@ -15,6 +15,7 @@ mod cli_file_annotate;
 mod cli_gc;
 mod cli_hooks;
 mod cli_hosted;
+mod cli_hunk_select;
 mod cli_init;
 mod cli_inline_patches;
 mod cli_json;

@@ -577,16 +577,16 @@ fn resolve_commit_tree(
     allow_recorded: bool,
     commit: &GitId,
 ) -> Result<Option<GitId>, CliError> {
-    if allow_recorded {
-        if let Some(tree) = recorded_target_tree(
+    if allow_recorded
+        && let Some(tree) = recorded_target_tree(
             repo,
             mapping,
             cfg,
             planned,
             &ResetTarget::Commit(commit.clone()),
-        )? {
-            return Ok(Some(tree));
-        }
+        )?
+    {
+        return Ok(Some(tree));
     }
     commit_tree_with(git, reader, commit)
 }
@@ -865,7 +865,6 @@ fn perform_index_update(
             } else {
                 None
             };
-            drop(cat_file);
             let mut waits = index::INDEX_LOCK_BACKOFF_MS.iter();
             let mut changed_retries = 0usize;
             let mut first_attempt = true;
@@ -949,6 +948,7 @@ fn perform_index_update(
                     &reset,
                     &captured.snapshot,
                     cache_tree.as_ref(),
+                    &mut cat_file,
                 )? {
                     ResetOutcome::Updated => {
                         marker.index = None;
@@ -1036,7 +1036,6 @@ fn perform_index_update(
             } else {
                 None
             };
-            drop(cat_file);
             let mut resume_reset: Option<PendingReset> = None;
             let mut last_staged: Option<GitId> = None;
             let mut waits = index::INDEX_LOCK_BACKOFF_MS.iter();
@@ -1126,9 +1125,7 @@ fn perform_index_update(
                     marker.index = None;
                     break;
                 }
-                let reset_target = resume_reset
-                    .as_ref()
-                    .map_or(&target, |pending| &pending.target);
+                let reset_target = resume_reset.as_ref().map_or(&target, |p| &p.target);
                 let cache_tree = recorded_target_tree(repo, mapping, cfg, planned, reset_target)?;
                 let reset_result = match &resume_reset {
                     Some(pending) => index::retry_pending_reset_in_session(
@@ -1138,6 +1135,7 @@ fn perform_index_update(
                         pending,
                         &captured.snapshot,
                         cache_tree.as_ref(),
+                        &mut cat_file,
                     )?,
                     None => index::reset_to_head_in_session(
                         &mut session,
@@ -1146,6 +1144,7 @@ fn perform_index_update(
                         &target,
                         &captured.snapshot,
                         cache_tree.as_ref(),
+                        &mut cat_file,
                     )?,
                 };
                 match reset_result {
@@ -1960,15 +1959,15 @@ fn finish_interrupted_refs(
                 continue;
             }
             if now == *before {
-                if let Some(target_id) = &target {
-                    if !commit_exists(git, &mut checker, target_id)? {
-                        print_warning(&format!(
+                if let Some(target_id) = &target
+                    && !commit_exists(git, &mut checker, target_id)?
+                {
+                    print_warning(&format!(
                             "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
                             escape(name),
                             hex::encode(target_id.bytes())
                         ));
-                        continue;
-                    }
+                    continue;
                 }
                 updates.push(RefUpdate {
                     name: name.clone(),
@@ -1983,11 +1982,9 @@ fn finish_interrupted_refs(
             }
         }
     } else {
-        // Legacy markers carry no observed refs. Keep them readable and use
-        // the previous Sync_Point exactly as recovery did before the keys existed.
+        // Legacy markers carry no observed refs; use the previous Sync_Point.
         let previous_refs = previous.map(sync_ref_map).unwrap_or_default();
-        let mut names = BTreeSet::new();
-        names.extend(previous_refs.keys().cloned());
+        let mut names: BTreeSet<_> = previous_refs.keys().cloned().collect();
         names.extend(planned_refs.keys().cloned());
         for name in names {
             let before = previous_refs.get(&name).cloned();
@@ -2000,15 +1997,15 @@ fn finish_interrupted_refs(
                 continue;
             }
             if previous.is_none() || now == before || now == target {
-                if let Some(target_id) = &target {
-                    if !commit_exists(git, &mut checker, target_id)? {
-                        print_warning(&format!(
-                            "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
-                            escape(&name),
-                            hex::encode(target_id.bytes())
-                        ));
-                        continue;
-                    }
+                if let Some(target_id) = &target
+                    && !commit_exists(git, &mut checker, target_id)?
+                {
+                    print_warning(&format!(
+                        "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
+                        escape(&name),
+                        hex::encode(target_id.bytes())
+                    ));
+                    continue;
                 }
                 updates.push(RefUpdate {
                     old: current.raw_ref_oid(&name).cloned(),

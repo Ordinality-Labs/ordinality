@@ -5,22 +5,51 @@
 # Usage:
 #   scripts/fetch-release-binary.sh --tool <ord|pqvcs-sign> --dest <dir> \
 #     [--version <tag|latest>] [--repo <owner/repo>] \
-#     [--verify-attestation <true|false>]
+#     [--verify-attestation <true|false>] [--allow-fallback]
 #
 # Security:
-#   - Unsets INPUT_KEY and PQVCS_SIGNING_KEY immediately so signing secrets can
-#     never leak into network or verification subprocesses.
+#   - Unsets INPUT_KEY, PQVCS_SIGNING_KEY, and ACTIONS_ID_TOKEN_REQUEST_TOKEN
+#     immediately so signing secrets can never leak into network or
+#     verification subprocesses.
 #   - Fails closed if the archive is missing from SHA256SUMS, if the SHA-256
 #     digest does not match, or if attestation verification fails when enabled.
+#     These verification failures ALWAYS exit 1 even when --allow-fallback is
+#     enabled.
+#   - When --allow-fallback is passed, unsupported runner OS/architectures or
+#     missing/unpublished releases (HTTP 404 or no published latest release)
+#     emit `used-binary=false` to GITHUB_OUTPUT and exit 0 so composite actions
+#     can cleanly fall back to a pinned source build.
 #
 # Prints the absolute path to the extracted executable binary on stdout.
 set -euo pipefail
 
-unset INPUT_KEY PQVCS_SIGNING_KEY
+unset INPUT_KEY PQVCS_SIGNING_KEY ACTIONS_ID_TOKEN_REQUEST_TOKEN
 
 fail() {
     printf 'fetch-release-binary: %s\n' "$*" >&2
     exit 1
+}
+
+emit_output() {
+    local used="$1"
+    local bin_path="$2"
+    local tag_val="$3"
+    if [ -n "${GITHUB_OUTPUT-}" ]; then
+        {
+            printf 'used-binary=%s\n' "$used"
+            printf 'bin=%s\n' "$bin_path"
+            printf 'release-tag=%s\n' "$tag_val"
+        } >> "$GITHUB_OUTPUT"
+    fi
+}
+
+fallback_or_fail() {
+    if [ "$allow_fallback" = "true" ]; then
+        printf 'fetch-release-binary: %s; falling back to source build.\n' "$*" >&2
+        emit_output "false" "" ""
+        exit 0
+    fi
+    fail "$*"
 }
 
 tool=""
@@ -28,6 +57,7 @@ dest=""
 version="latest"
 repo="${ORD_RELEASE_REPO:-Ordinality-Labs/ordinality}"
 verify_attestation="true"
+allow_fallback="false"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -56,6 +86,9 @@ while [ "$#" -gt 0 ]; do
             verify_attestation="$2"
             shift
             ;;
+        --allow-fallback)
+            allow_fallback="true"
+            ;;
         *)
             fail "unknown option: $1"
             ;;
@@ -75,47 +108,62 @@ esac
 
 detect_target() {
     local os arch
-    os="$(uname -s 2>/dev/null || true)"
-    arch="$(uname -m 2>/dev/null || true)"
+    os="${RUNNER_OS:-$(uname -s 2>/dev/null || true)}"
+    arch="${RUNNER_ARCH:-$(uname -m 2>/dev/null || true)}"
     case "$os" in
-        Linux)
+        Linux | linux)
             case "$arch" in
-                x86_64 | amd64)
+                X64 | x86_64 | amd64)
                     target="x86_64-unknown-linux-gnu"
                     archive_ext="tar.gz"
                     exe_ext=""
                     ;;
+                ARM64 | aarch64 | arm64)
+                    target="aarch64-unknown-linux-gnu"
+                    archive_ext="tar.gz"
+                    exe_ext=""
+                    ;;
                 *)
-                    fail "unsupported Linux architecture '$arch'; pass --from-source or build-from-source: true"
+                    fallback_or_fail "unsupported Linux architecture '$arch'; pass --from-source or build-from-source: true"
                     ;;
             esac
             ;;
-        Darwin)
+        Darwin | macOS | macos)
             case "$arch" in
-                arm64 | aarch64)
+                X64 | x86_64 | amd64)
+                    target="x86_64-apple-darwin"
+                    archive_ext="tar.gz"
+                    exe_ext=""
+                    ;;
+                ARM64 | arm64 | aarch64)
                     target="aarch64-apple-darwin"
                     archive_ext="tar.gz"
                     exe_ext=""
                     ;;
                 *)
-                    fail "unsupported macOS architecture '$arch' (only Apple Silicon arm64 is published); pass --from-source or build-from-source: true"
+                    fallback_or_fail "unsupported macOS architecture '$arch'; pass --from-source or build-from-source: true"
                     ;;
             esac
             ;;
-        MINGW* | MSYS* | CYGWIN*)
+        Windows | windows | MINGW* | MSYS* | CYGWIN*)
             case "$arch" in
-                x86_64 | amd64)
+                X64 | x86_64 | amd64)
                     target="x86_64-pc-windows-msvc"
                     archive_ext="zip"
                     exe_ext=".exe"
                     ;;
+                ARM64 | aarch64 | arm64)
+                    target="aarch64-pc-windows-msvc"
+                    archive_ext="zip"
+                    exe_ext=".exe"
+                    ;;
                 *)
-                    fail "unsupported Windows architecture '$arch'; pass --from-source or build-from-source: true"
+                    fallback_or_fail "unsupported Windows architecture '$arch'; pass --from-source or build-from-source: true"
                     ;;
             esac
             ;;
         *)
-            fail "unsupported operating system '$os'; pass --from-source or build-from-source: true"
+            fallback_or_fail "unsupported operating system '$os'; pass --from-source or build-from-source: true"
             ;;
     esac
 }
@@ -132,14 +180,47 @@ sha256_file() {
 }
 
 resolve_latest_tag() {
-    local effective_url tag
-    effective_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")" \
+    local latest_url meta http_code effective_url tag
+    latest_url="https://github.com/${repo}/releases/latest"
+    meta="$(curl -sSL --connect-timeout 15 --max-time 30 -o /dev/null -w '%{http_code}\n%{url_effective}' "$latest_url")" \
         || fail "could not resolve latest release for ${repo}"
+    http_code="${meta%%$'\n'*}"
+    effective_url="${meta#*$'\n'}"
+    if [ "$http_code" = "404" ]; then
+        fallback_or_fail "no published GitHub Release found for ${repo} (HTTP 404); pass --from-source or build-from-source: true"
+    fi
+    if [ "$http_code" != "200" ]; then
+        fail "could not resolve latest release for ${repo} (HTTP ${http_code})"
+    fi
     tag="${effective_url##*/}"
     if [ -z "$tag" ] || [ "$tag" = "releases" ] || [ "$tag" = "latest" ]; then
-        fail "no published GitHub Release found for ${repo}; pass --from-source or build-from-source: true"
+        fallback_or_fail "no published GitHub Release found for ${repo}; pass --from-source or build-from-source: true"
     fi
-    printf '%s\n' "$tag"
+    resolved_tag="$tag"
+}
+
+download_release_file() {
+    local url="$1"
+    local out_path="$2"
+    local label="$3"
+    local http_code rc
+    if [[ "$url" == file://* ]]; then
+        rc=0
+        curl "${curl_args[@]}" "$url" -o "$out_path" || rc=$?
+        if [ "$rc" -eq 37 ]; then
+            fallback_or_fail "release asset ${label} not found at ${url}"
+        elif [ "$rc" -ne 0 ]; then
+            fail "failed to download ${label} from ${url}"
+        fi
+        return 0
+    fi
+    http_code="$(curl -sSL --connect-timeout 15 --max-time 120 "${auth_args[@]}" -o "$out_path" -w '%{http_code}' "$url" || echo "000")"
+    if [ "$http_code" = "404" ]; then
+        fallback_or_fail "release asset ${label} not published at ${url} (HTTP 404)"
+    fi
+    if [ "$http_code" != "200" ]; then
+        fail "failed to download ${label} from ${url} (HTTP ${http_code})"
+    fi
 }
 
 detect_target
@@ -152,7 +233,9 @@ if [ -n "${ORD_RELEASE_BASE_URL-}" ]; then
     base_url="${ORD_RELEASE_BASE_URL%/}"
 else
     if [ -z "$version" ] || [ "$version" = "latest" ]; then
-        tag="$(resolve_latest_tag)"
+        resolved_tag=""
+        resolve_latest_tag
+        tag="$resolved_tag"
     else
         tag="$version"
     fi
@@ -175,14 +258,14 @@ archive_path="$stage/$archive_name"
 sums_path="$stage/SHA256SUMS"
 
 curl_args=(-fsSL)
+auth_args=()
 if [ -n "${GH_TOKEN-}" ] && [[ "$base_url" == https://github.com/* || "$base_url" == https://api.github.com/* ]]; then
     curl_args+=(-H "Authorization: Bearer ${GH_TOKEN}")
+    auth_args+=(-H "Authorization: Bearer ${GH_TOKEN}")
 fi
 
-curl "${curl_args[@]}" "${base_url}/SHA256SUMS" -o "$sums_path" \
-    || fail "failed to download SHA256SUMS from ${base_url}/SHA256SUMS"
-curl "${curl_args[@]}" "${base_url}/${archive_name}" -o "$archive_path" \
-    || fail "failed to download ${archive_name} from ${base_url}/${archive_name}"
+download_release_file "${base_url}/SHA256SUMS" "$sums_path" "SHA256SUMS"
+download_release_file "${base_url}/${archive_name}" "$archive_path" "$archive_name"
 
 expected_sha="$(awk -v name="$archive_name" '{
     f = $2
@@ -204,7 +287,7 @@ fi
 
 if [ "$verify_attestation" = "true" ]; then
     command -v gh >/dev/null 2>&1 || fail "gh CLI is required for build provenance attestation verification"
-    if ! env -u PQVCS_SIGNING_KEY -u INPUT_KEY gh attestation verify "$archive_path" --repo "$repo" >&2; then
+    if ! env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN gh attestation verify "$archive_path" --repo "$repo" >&2; then
         fail "GitHub build provenance attestation verification failed for ${archive_name}"
     fi
 fi
@@ -228,4 +311,5 @@ out_bin="$dest/$bin_name"
 cp "$extracted_bin" "$out_bin"
 chmod 755 "$out_bin"
 
+emit_output "true" "$out_bin" "$tag"
 printf '%s\n' "$out_bin"

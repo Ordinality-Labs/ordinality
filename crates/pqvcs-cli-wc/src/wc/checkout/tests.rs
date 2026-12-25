@@ -1357,14 +1357,14 @@ fn retry_rescues_edits_saved_while_file_was_held_open() {
         .unwrap();
     let held = RefCell::new(Some(handle));
     fault::set(move |p| {
-        if matches!(p, Point::RetryWait(path) if path == b"a.txt") {
-            if let Some(mut file) = held.borrow_mut().take() {
-                file.seek(SeekFrom::Start(0)).unwrap();
-                file.set_len(0).unwrap();
-                file.write_all(b"draft 2").unwrap();
-                file.sync_all().unwrap();
-                // Handle drops here, releasing the lock before the next retry attempt.
-            }
+        if matches!(p, Point::RetryWait(path) if path == b"a.txt")
+            && let Some(mut file) = held.borrow_mut().take()
+        {
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.set_len(0).unwrap();
+            file.write_all(b"draft 2").unwrap();
+            file.sync_all().unwrap();
+            // Handle drops here, releasing the lock before the next retry attempt.
         }
         false
     });
@@ -1403,13 +1403,13 @@ fn retry_remove_rescues_edits_saved_while_file_was_held_open() {
         .unwrap();
     let held = RefCell::new(Some(handle));
     fault::set(move |p| {
-        if matches!(p, Point::RetryWait(path) if path == b"a.txt") {
-            if let Some(mut file) = held.borrow_mut().take() {
-                file.seek(SeekFrom::Start(0)).unwrap();
-                file.set_len(0).unwrap();
-                file.write_all(b"draft 2").unwrap();
-                file.sync_all().unwrap();
-            }
+        if matches!(p, Point::RetryWait(path) if path == b"a.txt")
+            && let Some(mut file) = held.borrow_mut().take()
+        {
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.set_len(0).unwrap();
+            file.write_all(b"draft 2").unwrap();
+            file.sync_all().unwrap();
         }
         false
     });
@@ -2062,61 +2062,6 @@ fn linux_syncfs_enosys_and_eperm_fall_back_to_sync_all() {
         for p in &removed_paths {
             assert!(!root(&f).join(p).exists(), "{p} should have been removed");
         }
-    }
-}
-
-#[test]
-fn sync_pool_reuses_workers_and_reports_first_error() {
-    let f = setup();
-    let r = root(&f);
-    let mut pool = SyncPool::new();
-    assert_eq!(pool.workers.len(), 0);
-
-    // Single-item batch runs inline without spawning workers.
-    let p0 = r.join("single.txt");
-    let f0 = File::create_new(&p0).unwrap();
-    pool.sync_files(vec![(0, p0.clone(), f0)]).unwrap();
-    assert_eq!(pool.workers.len(), 0);
-
-    // Small multi-item batch spawns only as many workers as needed.
-    let mut small = Vec::new();
-    for i in 0..4 {
-        let p = r.join(format!("small-{i}.txt"));
-        small.push((i, p.clone(), File::create_new(&p).unwrap()));
-    }
-    pool.sync_files(small).unwrap();
-    assert_eq!(pool.workers.len(), 4);
-
-    // Larger batch grows up to SYNC_WORKERS and subsequent batches reuse them.
-    let mut large1 = Vec::new();
-    for i in 0..(SYNC_WORKERS + 8) {
-        let p = r.join(format!("large1-{i}.txt"));
-        large1.push((i, p.clone(), File::create_new(&p).unwrap()));
-    }
-    pool.sync_files(large1).unwrap();
-    assert_eq!(pool.workers.len(), SYNC_WORKERS);
-
-    let mut large2 = Vec::new();
-    for i in 0..(SYNC_WORKERS + 8) {
-        let p = r.join(format!("large2-{i}.txt"));
-        large2.push((i, p.clone(), File::create_new(&p).unwrap()));
-    }
-    pool.sync_files(large2).unwrap();
-    assert_eq!(pool.workers.len(), SYNC_WORKERS);
-
-    // On Unix, flushing multiple nonexistent directories fails deterministically
-    // with the lowest-index failing path.
-    #[cfg(unix)]
-    {
-        let first_bad = r.join("missing-dir-1");
-        let second_bad = r.join("missing-dir-2");
-        let err = pool
-            .flush_dirs(vec![r.clone(), first_bad.clone(), second_bad])
-            .unwrap_err();
-        assert!(
-            matches!(err, CliError::Io { ref path, .. } if path == &first_bad),
-            "expected deterministic error on {first_bad:?}, got {err:?}"
-        );
     }
 }
 
@@ -3270,4 +3215,5 @@ fn macos_rejects_non_utf8_names_as_not_utf8_while_linux_allows_raw_bytes() {
     }
 }
 
+mod sync_pool_tests;
 mod windows_fast_path_tests;

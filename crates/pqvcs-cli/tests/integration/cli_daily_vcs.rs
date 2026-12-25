@@ -11,7 +11,9 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
-use pqvcs_cli_test_support::common::git::{colocated_with_save_repo, git_text};
+use pqvcs_cli_test_support::common::git::{
+    colocated_with_save_repo, disable_git_maintenance_at, git_text,
+};
 use pqvcs_cli_test_support::common::{binary, shared_keys, stderr, stdout, OrdHarness, TestDir};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
@@ -26,12 +28,15 @@ fn scrub_git_env(cmd: &mut Command) {
         "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_COMMON_DIR",
-        "GIT_CONFIG_GLOBAL",
         "GIT_CONFIG_SYSTEM",
     ] {
         cmd.env_remove(var);
     }
     cmd.env("GIT_CONFIG_NOSYSTEM", "1");
+    cmd.env(
+        "GIT_CONFIG_GLOBAL",
+        if cfg!(windows) { "NUL" } else { "/dev/null" },
+    );
 }
 
 fn run_ord_in(work: &Path, key_dir: &Path, args: &[&str]) -> Output {
@@ -66,8 +71,13 @@ fn setup_bare_remote(name: &str) -> (TestDir, std::path::PathBuf, std::path::Pat
     fs::create_dir_all(&bare).unwrap();
     fs::create_dir_all(&seed).unwrap();
 
-    git_in(&bare, &["init", "--bare", "-b", "main"]);
-    git_in(&seed, &["init", "-b", "main"]);
+    git_in(
+        &bare,
+        &["init", "--quiet", "--template=", "--bare", "-b", "main"],
+    );
+    disable_git_maintenance_at(&bare);
+    git_in(&seed, &["init", "--quiet", "--template=", "-b", "main"]);
+    disable_git_maintenance_at(&seed);
     git_in(&seed, &["config", "user.name", "Remote Author"]);
     git_in(&seed, &["config", "user.email", "remote@example.com"]);
     fs::write(seed.join("readme.txt"), b"hello remote\n").unwrap();
@@ -81,7 +91,7 @@ fn setup_bare_remote(name: &str) -> (TestDir, std::path::PathBuf, std::path::Pat
 
 #[test]
 fn standalone_branch_and_switch_lifecycle_aliases_json_dry_run_undo_and_verify() {
-    let ord = OrdHarness::new("daily-branch-switch-standalone");
+    let ord = OrdHarness::shared("daily-branch-switch-standalone");
     ok(ord_command(&ord, &["init", "--no-git"]));
 
     fs::write(ord.work().join("a.txt"), b"v1\n").unwrap();
@@ -239,7 +249,7 @@ fn colocated_branch_and_switch_updates_git_head_without_parked_drift_and_undo_re
 
 #[test]
 fn standalone_save_amend_and_path_scoped_save_with_evolog_undo_and_verify() {
-    let ord = OrdHarness::new("daily-save-amend-paths");
+    let ord = OrdHarness::shared("daily-save-amend-paths");
     ok(ord_command(&ord, &["init", "--no-git"]));
 
     // `--amend` on a fresh repo with no prior saved change fails cleanly.
@@ -296,7 +306,7 @@ fn standalone_save_amend_and_path_scoped_save_with_evolog_undo_and_verify() {
 
 #[test]
 fn standalone_stash_push_list_json_pop_dry_run_drop_undo_and_verify() {
-    let ord = OrdHarness::new("daily-stash-lifecycle");
+    let ord = OrdHarness::shared("daily-stash-lifecycle");
     ok(ord_command(&ord, &["init", "--no-git"]));
 
     fs::write(ord.work().join("a.txt"), b"base a\n").unwrap();
@@ -412,6 +422,7 @@ fn git_clone_creates_colocated_repo_and_supports_branch_switch_save_verify() {
         stdout(&clone_out),
         stderr(&clone_out)
     );
+    disable_git_maintenance_at(&dest);
 
     assert!(dest.join(".git").exists());
     assert!(dest.join(".ord").exists());
@@ -453,6 +464,7 @@ fn git_pull_fast_forward_rebase_ff_only_dry_run_and_verify() {
         ],
     );
     assert!(clone_out.status.success(), "{}", stderr(&clone_out));
+    disable_git_maintenance_at(&local);
 
     // Push a fast-forward commit from seed to bare remote.
     fs::write(seed.join("remote1.txt"), b"remote 1\n").unwrap();
@@ -577,7 +589,7 @@ fn guardrails_git_in_progress_and_agent_scope_enforced_on_new_commands() {
     ok(ord_command(&ord, &["verify"]));
 
     // Agent guardrails: `--no-verify` refused and `deny_paths` enforced on path-scoped save and `--amend`.
-    let agent_ord = OrdHarness::new("daily-agent-guardrails");
+    let agent_ord = OrdHarness::shared("daily-agent-guardrails");
     ok(ord_command(&agent_ord, &["init", "--no-git"]));
     fs::create_dir_all(agent_ord.work().join("secrets")).unwrap();
     fs::write(agent_ord.work().join("allowed.txt"), b"ok\n").unwrap();
@@ -625,4 +637,226 @@ fn guardrails_git_in_progress_and_agent_scope_enforced_on_new_commands() {
         "{}",
         stderr(&scope_out)
     );
+}
+
+#[test]
+fn top_level_clone_supports_flags_json_and_recovers_on_failed_init() {
+    let (dir, bare, seed) = setup_bare_remote("top-level-clone");
+    let key_dir_buf = shared_keys().key_dir();
+    let key_dir = key_dir_buf.as_path();
+
+    // Push a second branch so `--branch` can select it explicitly.
+    git_in(&seed, &["checkout", "-b", "release"]);
+    fs::write(seed.join("release.txt"), b"release v1\n").unwrap();
+    git_in(&seed, &["add", "release.txt"]);
+    git_in(&seed, &["commit", "-m", "release branch commit"]);
+    git_in(&seed, &["push", "origin", "release"]);
+
+    // 1. Basic top-level `ord clone <url> <dir>` produces a clean colocated repo.
+    let dest = dir.path().join("cloned-top");
+    let clone_out = run_ord_in(
+        dir.path(),
+        key_dir,
+        &["clone", bare.to_str().unwrap(), dest.to_str().unwrap()],
+    );
+    assert!(
+        clone_out.status.success(),
+        "ord clone failed:\nstdout: {}\nstderr: {}",
+        stdout(&clone_out),
+        stderr(&clone_out)
+    );
+    assert!(dest.join(".git").exists());
+    assert!(dest.join(".ord").exists());
+    let status = run_ord_in(&dest, key_dir, &["status"]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    assert!(
+        stdout(&status).contains("clean") || !stdout(&status).contains("modified"),
+        "{}",
+        stdout(&status)
+    );
+    let verify = run_ord_in(&dest, key_dir, &["verify"]);
+    assert!(verify.status.success(), "{}", stderr(&verify));
+
+    // 2. `--branch`, `--depth`, `--recursive`, and `--json` envelope.
+    let dest_json = dir.path().join("cloned-release");
+    let json_out = run_ord_in(
+        dir.path(),
+        key_dir,
+        &[
+            "clone",
+            "--branch",
+            "release",
+            "--depth",
+            "1",
+            "--recursive",
+            "--json",
+            bare.to_str().unwrap(),
+            dest_json.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        json_out.status.success(),
+        "ord clone --json failed:\nstdout: {}\nstderr: {}",
+        stdout(&json_out),
+        stderr(&json_out)
+    );
+    let json_text = stdout(&json_out);
+    assert!(
+        json_text.contains("\"schema\":\"pqvcs/clone/v1\"")
+            && json_text.contains("\"ok\":true")
+            && json_text.contains("\"command\":\"clone\"")
+            && json_text.contains("\"branch\":\"release\""),
+        "unexpected clone --json output:\n{json_text}"
+    );
+    assert_eq!(
+        fs::read(dest_json.join("release.txt")).unwrap(),
+        b"release v1\n"
+    );
+
+    // 3. Leading-dash arguments are rejected before invoking git.
+    let bad_url = run_ord_in(dir.path(), key_dir, &["clone", "--upload-pack=evil"]);
+    assert!(!bad_url.status.success());
+
+    // 4. Key-store inside clone target fails cleanly without leaving a half-cloned directory.
+    let dest_fail = dir.path().join("cloned-bad-keys");
+    let bad_key_dir = dest_fail.join("keys");
+    let fail_out = run_ord_in(
+        dir.path(),
+        &bad_key_dir,
+        &["clone", bare.to_str().unwrap(), dest_fail.to_str().unwrap()],
+    );
+    assert!(!fail_out.status.success());
+    assert!(
+        !dest_fail.join(".git").exists(),
+        "failed clone must not leave a half-cloned .git directory"
+    );
+}
+
+#[test]
+fn top_level_pull_ff_undo_diverge_merge_rebase_conflict_and_json() {
+    let (dir, bare, seed) = setup_bare_remote("top-level-pull");
+    let key_dir_buf = shared_keys().key_dir();
+    let key_dir = key_dir_buf.as_path();
+    let local = dir.path().join("local");
+
+    let clone_out = run_ord_in(
+        dir.path(),
+        key_dir,
+        &["clone", bare.to_str().unwrap(), local.to_str().unwrap()],
+    );
+    assert!(clone_out.status.success(), "{}", stderr(&clone_out));
+
+    // 1. Push a remote commit and fast-forward with top-level `ord pull --json`.
+    fs::write(seed.join("ff.txt"), b"fast-forward\n").unwrap();
+    git_in(&seed, &["add", "ff.txt"]);
+    git_in(&seed, &["commit", "-m", "remote ff"]);
+    git_in(&seed, &["push", "origin", "main"]);
+
+    let ff_json = run_ord_in(&local, key_dir, &["pull", "--json"]);
+    assert!(
+        ff_json.status.success(),
+        "ord pull --json failed:\nstdout: {}\nstderr: {}",
+        stdout(&ff_json),
+        stderr(&ff_json)
+    );
+    let ff_json_text = stdout(&ff_json);
+    assert!(
+        ff_json_text.contains("\"schema\":\"pqvcs/pull/v1\"")
+            && ff_json_text.contains("\"ok\":true")
+            && ff_json_text.contains("\"command\":\"pull\"")
+            && ff_json_text.contains("\"action\":\"fast_forward\""),
+        "unexpected pull --json output:\n{ff_json_text}"
+    );
+    assert_eq!(fs::read(local.join("ff.txt")).unwrap(), b"fast-forward\n");
+
+    // `ord undo` restores working copy and history back to before the pull.
+    let undo_ff = run_ord_in(&local, key_dir, &["undo"]);
+    assert!(undo_ff.status.success(), "{}", stderr(&undo_ff));
+    assert!(!local.join("ff.txt").exists());
+    // Re-apply fast-forward so we are back in sync with origin/main.
+    let ff_again = run_ord_in(&local, key_dir, &["pull", "--ff-only"]);
+    assert!(ff_again.status.success(), "{}", stderr(&ff_again));
+    assert_eq!(fs::read(local.join("ff.txt")).unwrap(), b"fast-forward\n");
+
+    // 2. Diverge cleanly (different files) and verify `--ff-only` guidance + `--merge`.
+    fs::write(seed.join("remote-merge.txt"), b"from remote\n").unwrap();
+    git_in(&seed, &["add", "remote-merge.txt"]);
+    git_in(&seed, &["commit", "-m", "remote diverge"]);
+    git_in(&seed, &["push", "origin", "main"]);
+
+    fs::write(local.join("local-merge.txt"), b"from local\n").unwrap();
+    let save_local = run_ord_in(&local, key_dir, &["save", "-m", "local diverge"]);
+    assert!(save_local.status.success(), "{}", stderr(&save_local));
+
+    let ff_only_err = run_ord_in(&local, key_dir, &["pull", "--ff-only"]);
+    assert_eq!(ff_only_err.status.code(), Some(1));
+    let err_text = stderr(&ff_only_err);
+    assert!(
+        err_text.contains("ord pull --rebase") && err_text.contains("ord pull --merge"),
+        "expected next-step guidance in --ff-only error, got:\n{err_text}"
+    );
+
+    let merge_pull = run_ord_in(&local, key_dir, &["pull", "--merge"]);
+    assert!(
+        merge_pull.status.success(),
+        "ord pull --merge failed:\nstdout: {}\nstderr: {}",
+        stdout(&merge_pull),
+        stderr(&merge_pull)
+    );
+    assert_eq!(
+        fs::read(local.join("remote-merge.txt")).unwrap(),
+        b"from remote\n"
+    );
+    assert_eq!(
+        fs::read(local.join("local-merge.txt")).unwrap(),
+        b"from local\n"
+    );
+    let verify_merge = run_ord_in(&local, key_dir, &["verify"]);
+    assert!(verify_merge.status.success(), "{}", stderr(&verify_merge));
+
+    // Undo the merge pull and verify clean restoration.
+    let undo_merge = run_ord_in(&local, key_dir, &["undo"]);
+    assert!(undo_merge.status.success(), "{}", stderr(&undo_merge));
+    assert!(!local.join("remote-merge.txt").exists());
+    assert_eq!(
+        fs::read(local.join("local-merge.txt")).unwrap(),
+        b"from local\n"
+    );
+
+    // 3. Diverge with overlapping edits on the same file and verify `ord pull --rebase`
+    //    preserves conflict entries and `ord undo` restores cleanly.
+    fs::write(seed.join("readme.txt"), b"remote edit\n").unwrap();
+    git_in(&seed, &["add", "readme.txt"]);
+    git_in(&seed, &["commit", "-m", "remote conflict edit"]);
+    git_in(&seed, &["push", "origin", "main"]);
+
+    fs::write(local.join("readme.txt"), b"local edit\n").unwrap();
+    let save_conflict = run_ord_in(&local, key_dir, &["save", "-m", "local conflict edit"]);
+    assert!(save_conflict.status.success(), "{}", stderr(&save_conflict));
+
+    let rebase_conflict = run_ord_in(&local, key_dir, &["pull", "--rebase"]);
+    assert!(
+        rebase_conflict.status.success(),
+        "ord pull --rebase should record conflict entries:\nstdout: {}\nstderr: {}",
+        stdout(&rebase_conflict),
+        stderr(&rebase_conflict)
+    );
+    let readme_after = fs::read_to_string(local.join("readme.txt")).unwrap();
+    assert!(
+        readme_after.contains("<<<<<<<") || readme_after.contains("conflict"),
+        "expected conflict markers in readme.txt, got:\n{readme_after}"
+    );
+    let status_conflict = run_ord_in(&local, key_dir, &["status"]);
+    assert!(status_conflict.status.success());
+    assert!(
+        stdout(&status_conflict).to_lowercase().contains("conflict"),
+        "{}",
+        stdout(&status_conflict)
+    );
+
+    let undo_rebase = run_ord_in(&local, key_dir, &["undo"]);
+    assert!(undo_rebase.status.success(), "{}", stderr(&undo_rebase));
+    assert_eq!(fs::read(local.join("readme.txt")).unwrap(), b"local edit\n");
+    let verify_final = run_ord_in(&local, key_dir, &["verify"]);
+    assert!(verify_final.status.success(), "{}", stderr(&verify_final));
 }

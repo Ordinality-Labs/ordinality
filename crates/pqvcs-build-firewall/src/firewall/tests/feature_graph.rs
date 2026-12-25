@@ -170,10 +170,10 @@ fn ref_feature_test_double_hits(metadata: &Metadata, root: &Package) -> BTreeMap
 
     let mut hits = BTreeMap::new();
     for ((_, feature), evidence) in activation.features {
-        if is_test_double_feature(&feature) {
-            if let Some(evidence) = evidence.iter().next() {
-                hits.entry(feature).or_insert_with(|| evidence.clone());
-            }
+        if is_test_double_feature(&feature)
+            && let Some(evidence) = evidence.iter().next()
+        {
+            hits.entry(feature).or_insert_with(|| evidence.clone());
         }
     }
     hits

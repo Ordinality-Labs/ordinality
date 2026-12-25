@@ -17,8 +17,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::diff::{
-    compute_tree_diffs, diff_files_json, diff_summary_json, render_patches_styled_with_options,
-    render_stat_entries_styled, render_stat_summary_styled, DiffOptions,
+    compute_tree_diffs, render_patches_styled_with_options, render_stat_entries_styled,
+    render_stat_summary_styled, write_diff_files, write_diff_summary, DiffOptions,
 };
 use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::integrate::load_change;
@@ -27,7 +27,7 @@ use super::save::{paths_for_repo, print_snapshot_warnings};
 use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::LockMode;
 use crate::revset;
 use crate::term::{format_timestamp, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
@@ -169,49 +169,38 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let description_escaped = escape(&to_change.description);
 
     if args.json {
-        let parents_json: Vec<Json> = to_change
-            .parents
-            .iter()
-            .map(|p| Json::text(p.render()))
-            .collect();
-        let branches_json: Vec<Json> = branches.iter().cloned().map(Json::text).collect();
-        let tags_json: Vec<Json> = tags.iter().cloned().map(Json::text).collect();
-        return ctx.print_stdout(&json::success(
-            "show",
-            Json::Object(vec![
-                ("change_id", Json::text(change_id_full)),
-                ("revision", Json::text(rev_full)),
-                ("parents", Json::Array(parents_json)),
-                ("time", Json::text(format_time(time))),
-                ("time_ms", Json::Number(time)),
-                ("signer", Json::text(signer)),
-                (
-                    "signer_key_id",
-                    signer_key_id.map_or(Json::Null, Json::text),
-                ),
-                ("agent_run", agent_run.map_or(Json::Null, Json::text)),
-                (
-                    "tag",
-                    if tag_clean.is_empty() {
-                        Json::Null
-                    } else {
-                        Json::text(tag_clean)
-                    },
-                ),
-                ("branches", Json::Array(branches_json)),
-                ("tags", Json::Array(tags_json)),
-                ("description", Json::text(description_escaped)),
-                (
-                    "from",
-                    from_id
-                        .as_ref()
-                        .map_or(Json::Null, |id| Json::text(id.render())),
-                ),
-                ("to", Json::text(to_id.render())),
-                ("files", diff_files_json(&diffs, include_patch)),
-                ("summary", diff_summary_json(&diffs)),
-            ]),
-        ));
+        return json::print_success_stream(ctx, "show", |w| {
+            w.object(|obj| {
+                obj.field_str("change_id", &change_id_full);
+                obj.field_str("revision", &rev_full);
+                obj.field_array("parents", |arr| {
+                    for parent in &to_change.parents {
+                        arr.str(&parent.render());
+                    }
+                });
+                obj.field_str("time", &format_time(time));
+                obj.field_u64("time_ms", time);
+                obj.field_str("signer", &signer);
+                obj.field_opt_str("signer_key_id", signer_key_id.as_deref());
+                obj.field_opt_str("agent_run", agent_run.as_deref());
+                obj.field_opt_str("tag", (!tag_clean.is_empty()).then_some(tag_clean));
+                obj.field_array("branches", |arr| {
+                    for branch in &branches {
+                        arr.str(branch);
+                    }
+                });
+                obj.field_array("tags", |arr| {
+                    for tag in &tags {
+                        arr.str(tag);
+                    }
+                });
+                obj.field_str("description", &description_escaped);
+                obj.field_opt_str("from", from_id.as_ref().map(|id| id.render()).as_deref());
+                obj.field_str("to", &rev_full);
+                obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
+                obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
+            });
+        });
     }
 
     let style = ctx.presentation().style();
@@ -281,15 +270,15 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         )
     };
     let _ = writeln!(out, "{} {signer_line}", style.header("Signer:"));
-    if let Some(op) = creator {
-        if let Some(run) = &op.run {
-            let _ = writeln!(
-                out,
-                "{} {}",
-                style.header("Agent run:"),
-                hex_prefix(run, RUN_PREFIX)
-            );
-        }
+    if let Some(op) = creator
+        && let Some(run) = &op.run
+    {
+        let _ = writeln!(
+            out,
+            "{} {}",
+            style.header("Agent run:"),
+            hex_prefix(run, RUN_PREFIX)
+        );
     }
     let _ = writeln!(out);
     if description_escaped.is_empty() {

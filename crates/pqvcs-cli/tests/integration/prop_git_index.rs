@@ -558,6 +558,7 @@ fn rescue_order_child() {
             no_verify: false,
             amend: false,
             verbose: false,
+            patch: false,
             json: false,
             paths: Vec::new(),
         },

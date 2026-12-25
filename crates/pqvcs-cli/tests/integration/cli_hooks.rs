@@ -873,11 +873,15 @@ fn hook_timeout_terminates_slow_hooks_in_save_and_git_push() {
     write(&ord, "a.txt", b"slow\n");
 
     let ops_before = op_types(&ord);
-    let out = ord.run(["save", "-m", "should timeout"]);
+    let out = ord
+        .command(["save", "-m", "should timeout"])
+        .env(pqvcs_cli::repo::HOOK_TIMEOUT_ENV, "100")
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("pre-save hook"), "{}", stderr(&out));
     assert!(
-        stderr(&out).contains("timed out after 1s"),
+        stderr(&out).contains("timed out after 100ms"),
         "{}",
         stderr(&out)
     );

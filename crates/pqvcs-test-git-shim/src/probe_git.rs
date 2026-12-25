@@ -44,10 +44,10 @@ fn append_trace(line: &str) {
 
 fn detect_verb(args: &[OsString]) -> &'static str {
     for arg in args {
-        if let Some(text) = arg.to_str() {
-            if let Some(&verb) = KNOWN_VERBS.iter().find(|&&known| known == text) {
-                return verb;
-            }
+        if let Some(text) = arg.to_str()
+            && let Some(&verb) = KNOWN_VERBS.iter().find(|&&known| known == text)
+        {
+            return verb;
         }
     }
     "other"
