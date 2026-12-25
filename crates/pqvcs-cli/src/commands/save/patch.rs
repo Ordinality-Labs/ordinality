@@ -8,7 +8,7 @@ use pqvcs_kernel::store::FsStoreBatch;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use super::super::hunk_select::{build_candidates, prompt_select_hunks, HunkSelection};
+use super::super::file_diff::hunk_select::{build_candidates, prompt_select_hunks, HunkSelection};
 use super::super::integrate::load_change;
 use super::super::{open_index_read_only, RunContext};
 use super::paths::paths_for_repo;

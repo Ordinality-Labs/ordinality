@@ -19,7 +19,7 @@ use pqvcs_keystore::KeyStore;
 mod agent_proof;
 
 use super::editor;
-use super::hunk_select::materialize_selected_tree;
+use super::file_diff::hunk_select::materialize_selected_tree;
 use super::integrate::load_change;
 use super::RunContext;
 use crate::error::CliError;
