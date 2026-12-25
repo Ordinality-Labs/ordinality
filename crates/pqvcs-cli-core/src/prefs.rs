@@ -61,6 +61,8 @@ const MAX_ALIAS_NAME_LEN: usize = 64;
 /// Built-in top-level `ord` subcommands that command aliases may not shadow.
 pub const BUILTIN_COMMANDS: &[&str] = &[
     "init",
+    "clone",
+    "pull",
     "status",
     "diff",
     "show",
