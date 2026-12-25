@@ -14,7 +14,7 @@ use pqvcs_cli_git::git::import::lazy::{
     take_import_caches_inits, take_latest_revisions_loads, take_parked_numbering_calls,
     take_parked_numbering_view_loads, take_reachable_from_sync_calls, take_shallow_commits_calls,
 };
-use pqvcs_cli_git::git::import::*;
+use pqvcs_cli_git::git::import::{import_with_summary, store};
 
 fn reset_lazy_import_counters() {
     let _ = pqvcs_cli_git::git::objects::take_cat_file_starts();

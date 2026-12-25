@@ -9,7 +9,7 @@ use crate::unit::test_dir::TestDir;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::object::Blob;
-use pqvcs_kernel::store::pack_cache::*;
+use pqvcs_kernel::store::pack_cache::PackCache;
 
 fn make_blob(content: &[u8]) -> (ObjectId, Vec<u8>) {
     let encoded = Blob {

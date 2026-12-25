@@ -1,7 +1,6 @@
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::{DecodeError, KernelError};
-
-use pqvcs_kernel::log::envelope::*;
+use pqvcs_kernel::log::ServerEnvelope;
 
 #[test]
 fn layout_and_round_trip() {

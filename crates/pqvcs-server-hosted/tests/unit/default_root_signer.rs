@@ -1,16 +1,18 @@
-use aws_lc_rs::signature::KeyPair as _;
-
 use aws_lc_rs::encoding::AsBigEndian;
 use aws_lc_rs::rand;
 use aws_lc_rs::signature::{
-    EcdsaKeyPair, PqdsaKeyPair, ECDSA_P384_SHA384_ASN1_SIGNING, ML_DSA_87_SIGNING,
+    EcdsaKeyPair, KeyPair, PqdsaKeyPair, ECDSA_P384_SHA384_ASN1_SIGNING, ML_DSA_87_SIGNING,
 };
 
 use pqvcs_server_error::error::{BackendErrorKind, RefusalReason, SignFailure};
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::id::{Digest48, SignRequestId};
 use pqvcs_server_foundation::wire::{ALG_COMPOSITE_INTERIM, ALG_COMPOSITE_RFC};
-use pqvcs_server_hosted::default_root_signer::*;
+use pqvcs_server_hosted::default_root_signer::{
+    composite_root_key_id, verify_interim_composite_signature, ApprovedCompositeRootKey,
+    CompositeSignatureCorruption, CompositeVerifyError, DefaultCompositeCertificateVerifier,
+    DefaultRootSigner, COMPOSITE_MLDSA87_SIGNATURE_LEN, COMPOSITE_PUBLIC_KEY_LEN,
+};
 use pqvcs_server_identity::certificate_lifecycle::{CompositeCertificateVerifier, RootPin};
 use pqvcs_server_identity::logkeycert_v2::{CertPackage, CertScope, LogKeyCertV2, RotationMode};
 use pqvcs_server_identity::sign::{

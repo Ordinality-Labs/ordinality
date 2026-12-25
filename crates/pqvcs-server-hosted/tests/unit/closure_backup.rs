@@ -4,7 +4,10 @@ use pqvcs_server_ops::group_boundary::{Descriptor, StorageRole, Tuple};
 use pqvcs_server_proofs::merkle_projection::LeafCut;
 use pqvcs_server_proofs::proof_preimage::{OccurrenceKey, PreimageForm};
 
-use pqvcs_server_hosted::closure_backup::*;
+use pqvcs_server_hosted::closure_backup::{
+    decode_backup_bundle, encode_backup_bundle, BackupHead, BackupPaths, BoundaryMark,
+    ClosureBackupError, CommittedPin, RestoreHead, BACKUP_TAG,
+};
 
 fn tuple(count: u64, end: u64, fill: u8) -> Tuple {
     Tuple {

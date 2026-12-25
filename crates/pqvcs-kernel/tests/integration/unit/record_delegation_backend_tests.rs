@@ -1,13 +1,13 @@
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::{DomainTag, Encoder};
 use pqvcs_kernel::error::DecodeError;
-use pqvcs_kernel::record::action::ActionType;
+use pqvcs_kernel::record::delegation::{DelegationRecord, DelegationScope};
+use pqvcs_kernel::record::{ActionType, SignedHeader};
 
 use crate::unit::test_helpers::strict_header;
 use pqvcs_kernel::crypto::{Profile, SigAlgorithm};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::record::delegation::*;
-use pqvcs_kernel::record::{Payload, SignedHeader};
+use pqvcs_kernel::record::Payload;
 
 #[test]
 fn round_trips_with_several_scopes() {

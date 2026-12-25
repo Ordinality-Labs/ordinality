@@ -7,7 +7,7 @@ use pqvcs_server_foundation::wire::{WireError, WireErrorKind};
 // changes exactly one field of a valid record and asserts kind and offset.
 
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_identity::identity_v2::*;
+use pqvcs_server_identity::identity_v2::{decode, IdentityKind, IdentityPin, IdentityV2, TAG};
 use pqvcs_wire_test_support::wire::{self as e, Rec};
 
 const ORG: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];

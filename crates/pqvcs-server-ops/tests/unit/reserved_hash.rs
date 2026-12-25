@@ -1,6 +1,6 @@
 use pqvcs_server_error::error::RefusalReason;
 
-use pqvcs_server_ops::reserved_hash::*;
+use pqvcs_server_ops::reserved_hash::ReservedHashFamily;
 
 // Feature: m4-server-core, Property AT-13/AT-C11: reserved hash families refuse exactly
 

@@ -6,7 +6,11 @@ use pqvcs_server_ops::release_manifest::ReleaseManifest;
 
 use pqvcs_server_foundation::rec_codec::SignedHeader;
 use pqvcs_server_hosted::artifact_ingest::EvidenceOnlyReason;
-use pqvcs_server_hosted::release_closure::*;
+use pqvcs_server_hosted::release_closure::{
+    require_native_id, validate_closure, HistoricalArtifactEvidence, NativeRevisionFacts,
+    NativeSourceResolution, OtherEvidence, PromotedArtifactEvidence, ReleaseClosureError,
+    ReleaseClosureInput, ReleaseEvidenceResolution, ReleaseProvenance,
+};
 use pqvcs_server_ops::release_manifest::Artifact;
 
 fn id(fill: u8) -> TypedId {

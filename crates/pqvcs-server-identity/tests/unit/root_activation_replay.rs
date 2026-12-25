@@ -6,7 +6,10 @@ use std::collections::BTreeMap;
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::wire::ALG_COMPOSITE_RFC;
 use pqvcs_server_identity::authority_event::{RootActivated, RootPackage, TAG as EVENT_TAG};
-use pqvcs_server_identity::root_activation_replay::*;
+use pqvcs_server_identity::root_activation_replay::{
+    replay_root_activation, RootActivationError, RootActivationEvidence, RootActivationState,
+    VerifiedRootApproval,
+};
 use pqvcs_server_identity::root_transition::{encode_type11, RootSigCheck};
 use pqvcs_wire_test_support::wire as e;
 

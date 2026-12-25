@@ -1,3 +1,9 @@
+use pqvcs_kernel::artifact::{
+    decode_signature_file_for_verify, verify_artifact, verify_artifact_with_parsed_key,
+    ArtifactDigest, ArtifactStatement, ArtifactVerifier, ArtifactVerifyScratch, CachedVerifyKey,
+    Claims, DecodedSigner, SignatureFile, VerifiedArtifact, VerifyOptions, CLAIM_FIELDS,
+    MAX_CLAIM_LEN, MAX_SIGNATURE_FILE_LEN,
+};
 use pqvcs_kernel::crypto::sign::{ParsedVerifyKey, VerifyScratch};
 use pqvcs_kernel::crypto::{KeyPair, Profile, SigAlgorithm, Signature};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
@@ -6,7 +12,6 @@ use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::record::{Payload, SignedHeader, SignedRecord};
 use std::sync::Arc;
 
-use pqvcs_kernel::artifact::*;
 use pqvcs_kernel::crypto::keys::KeyId;
 
 fn digest_of(alg: HashAlgorithm, data: &[u8]) -> ArtifactDigest {

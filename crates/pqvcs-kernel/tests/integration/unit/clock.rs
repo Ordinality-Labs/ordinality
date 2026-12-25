@@ -1,4 +1,4 @@
-use pqvcs_kernel::clock::*;
+use pqvcs_kernel::clock::{Clock, FixedClock, SystemClock};
 
 #[test]
 fn fixed_clock_reads_set_and_advanced_times() {

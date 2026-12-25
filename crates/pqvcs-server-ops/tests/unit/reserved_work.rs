@@ -1,6 +1,6 @@
 use pqvcs_server_error::error::RefusalReason;
 
-use pqvcs_server_ops::reserved_work::*;
+use pqvcs_server_ops::reserved_work::ReservedWorkFamily;
 
 // Feature: m4-server-core, Property AT-13/AT-C11: reserved work families refuse exactly
 

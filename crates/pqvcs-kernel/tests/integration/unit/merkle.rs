@@ -2,7 +2,10 @@ use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::{KernelError, ProofError};
 
 use aws_lc_rs::digest;
-use pqvcs_kernel::merkle::*;
+use pqvcs_kernel::merkle::{
+    leaf_hash, leaf_hash_with, node_hash_with, verify_consistency, verify_consistency_with,
+    verify_inclusion, verify_inclusion_with, Levels, MerkleHash, MerkleTree,
+};
 
 /// Test-only SHA-256, to run the RFC 6962 / RFC 9162 vectors through the
 /// generic tree code. It is not a [`HashAlgorithm`] and cannot reach production code.

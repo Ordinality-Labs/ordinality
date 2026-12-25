@@ -6,7 +6,10 @@ use pqvcs_server_ops::scan_evidence::{FindingTier, ScanEvidence, Verdict};
 use pqvcs_server_ops::scan_input::MAX_LOGICAL_BYTES;
 
 use pqvcs_server_foundation::rec_codec::HashAlg;
-use pqvcs_server_governance::quarantine_triggers::*;
+use pqvcs_server_governance::quarantine_triggers::{
+    evaluate_quarantine_triggers, DetectorEvidence, InlineBypassKind, QuarantineError,
+    QuarantineInput, QuarantineReport, ScanStatus, TriggerErrorKind,
+};
 use pqvcs_server_identity::governance_test_fixtures as auth;
 use pqvcs_server_identity::hard_authorization::{
     AssuranceLevel, DeltaChange, HoldRequirement, TreeDeltaEntry, TreeObjectKind,

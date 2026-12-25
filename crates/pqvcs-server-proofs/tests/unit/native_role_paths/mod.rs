@@ -11,19 +11,27 @@ use pqvcs_server_proofs::proof_preimage::NativeHasher;
 use pqvcs_wire::capsule::SubjectKind;
 
 use pqvcs_server_foundation::config::ProfileSet;
-
-use pqvcs_server_proofs::native_role_paths::*;
-
+use pqvcs_server_proofs::native_role_paths::{
+    encode_signed_native_head, verify_native_role_paths, CheckpointUsageVerifier,
+    HistoricalExtensionNeed, HistoricalHeadNeed, HistoricalInclusionNeed, HistoricalPathNeed,
+    LandPathFacts, NativeConsistencyPath, NativeHeadItem, NativeHeadRole,
+    NativeHeadSignatureVerifier, NativeInclusionPath, NativeProofBody, NativeProofItem,
+    NativeProofKind, NativeProofRole, NativeRolePins, RolePathError, RolePathErrorKind,
+    RolePathInput, SubjectPathFacts, TrustedNativeHead, VerifiedNativeRolePaths, MAX_PROOF_NODES,
+};
 use pqvcs_wire::capsule;
-
 use pqvcs_wire_test_support::wire as e;
 
 mod helpers;
-use helpers::*;
+use helpers::{
+    capsule_bytes_ordered, fixture, fixture_with_cut, fixture_with_index, fixture_with_options,
+    heads_with_target_anchor, heads_with_target_cover, verify_capsule,
+    verify_capsule_with_adapters, verify_capsule_with_priors, verify_custom_adapters,
+    verify_fixture, verify_parts, Fixture,
+};
 
 // Feature: m4-server-core, Property AT-01/AT-18: native role paths bind exact index, root, head and prior pin
 use std::cell::RefCell;
-
 const DOMAIN: [u8; 16] = [0xd0; 16];
 
 const REPO: [u8; 16] = [0xa0; 16];

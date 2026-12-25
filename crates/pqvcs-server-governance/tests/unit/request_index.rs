@@ -1,7 +1,10 @@
 use pqvcs_server_error::error::{DomainError, RefusalReason};
 use pqvcs_server_foundation::id::Digest48;
 
-use pqvcs_server_governance::request_index::*;
+use pqvcs_server_governance::request_index::{
+    corrupted, decode_link, decode_record, encode_link, encode_record, RequestIndexLimits,
+    RequestIntent, RequestScope, RequestToken, StoredLink,
+};
 
 fn scope(fill: u8) -> RequestScope {
     RequestScope::new(

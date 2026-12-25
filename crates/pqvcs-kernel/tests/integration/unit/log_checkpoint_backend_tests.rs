@@ -1,7 +1,10 @@
 use crate::test_root::TestRootSigner;
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, PublicKey};
 use pqvcs_kernel::error::{DecodeError, KernelError};
-use pqvcs_kernel::log::ActionLog;
+use pqvcs_kernel::log::{
+    verify_checkpoint, ActionLog, Checkpoint, CheckpointVerifier, KeyResolver, LogConfig, LogKind,
+    MemoryLogStorage, VerifiedLogKeyCertificate,
+};
 use pqvcs_kernel::record::SignedRecord;
 
 use std::sync::Arc;
@@ -12,8 +15,6 @@ use pqvcs_kernel::crypto::Signature;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::identity::KeyState;
-use pqvcs_kernel::log::checkpoint::*;
-use pqvcs_kernel::log::{KeyResolver, LogConfig, LogKind, MemoryLogStorage};
 use pqvcs_kernel::merkle::{leaf_hash, verify_consistency, verify_inclusion};
 use pqvcs_kernel::record::{ActionRecord, ActionScope, ActionType, Payload, SignedHeader};
 use pqvcs_kernel::root::{

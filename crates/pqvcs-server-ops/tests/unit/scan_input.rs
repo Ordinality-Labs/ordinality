@@ -1,4 +1,7 @@
-use pqvcs_server_ops::scan_input::*;
+use pqvcs_server_ops::scan_input::{
+    covering_window, detect_coverage, logical_input, plan_windows, reconstruct, to_u64, Coverage,
+    ScanInputError, ScanInputErrorKind, Window, MAX_LOGICAL_BYTES,
+};
 
 #[test]
 fn reconstruct_joins_chunks_and_bounds_total() {

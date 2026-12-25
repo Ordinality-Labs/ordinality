@@ -10,7 +10,12 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_git::git::binary::test_support::{
     fake_git, isolate_git_env, real_git, EnvGuard, TestDir,
 };
-use pqvcs_cli_git::git::config::*;
+use pqvcs_cli_git::git::config::{
+    check_repo_config_regular, effective_config, find_and_read, find_and_read_read_only,
+    parse_bool, parse_cache, parse_config_output, parse_entry_autocrlf, read, read_cache,
+    read_cache_valid, read_uncached, render_cache, write_cache, AutoCrlf, Cache, CandidateFile,
+    ConfigEntry, Eol, FileKey, FoundGitConfig, GitConfig, RefStorage,
+};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 

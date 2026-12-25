@@ -9,7 +9,14 @@ pub(crate) use pqvcs_server_identity::governance_test_fixtures::{account, key, p
 use pqvcs_server_identity::governance_test_fixtures::{
     key_id, typed_inner, DOMAIN, PROPOSER, REPO, SERVICE, VOTER1, VOTER2,
 };
-use pqvcs_server_identity::hard_authorization::*;
+use pqvcs_server_identity::hard_authorization::{
+    authorize_policy_update, evaluate_human_decision_basis, evaluate_human_decisions,
+    evaluate_land_authorization, AcceptanceWindow, ApprovalAssurance, AssuranceLevel,
+    AuthorizationError, AuthorizationErrorKind, DecisionAttribution, DecisionEvaluationInput,
+    DecisionPurpose, DecisionRequirement, DecisionWitness, DeltaChange, HoldTrigger, Involvement,
+    LandAuthorizationInput, MergeMode, PolicyDecision, PolicyScope, PolicyUpdateInput, TreeDelta,
+    TreeDeltaEntry, TreeObjectKind,
+};
 
 pub(crate) fn grant(seed: u8, pattern: &[u8], effect: u64) -> Rule {
     Rule::Grant {

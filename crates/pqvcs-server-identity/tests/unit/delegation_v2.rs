@@ -3,7 +3,11 @@ use pqvcs_server_foundation::rec_codec::MAX_RECORD_BYTES;
 // Feature: m4-server-core, Property AT-13/AT-C11/AT-16: delegation/v2 wire codec and admission
 use pqvcs_server_foundation::config::{Profile, ProfileSet};
 use pqvcs_server_foundation::rec_codec::MAX_LIST_ITEMS;
-use pqvcs_server_identity::delegation_v2::*;
+use pqvcs_server_identity::delegation_v2::{
+    valid_guard_path, ActionType, AgentKey, Ctx, DelegationScope, DelegationV2, ErrorLabel, Expect,
+    SignatureAlgorithm, SignedHeader, WireError, KEY_ID_LEN, MAX_WINDOW_MS, REPO_ID_LEN,
+    SH_PROFILE_CONTENT_OFFSET,
+};
 use pqvcs_server_identity::field_wire::test_b;
 use pqvcs_wire_test_support::rec_codec::Parts;
 

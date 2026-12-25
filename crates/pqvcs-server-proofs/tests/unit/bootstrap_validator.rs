@@ -7,7 +7,10 @@ use pqvcs_server_proofs::genesis_container::{GenesisContainer, RolePackage};
 use crate::external_pin::pin_for;
 use crate::genesis_container::{composite, fixture, hasher, Fx};
 use pqvcs_server_identity::repo_binding::{Ctx, HashAlgorithm, PayloadId};
-use pqvcs_server_proofs::bootstrap_validator::*;
+use pqvcs_server_proofs::bootstrap_validator::{
+    decode_typed_key, record_verified_root, role_key, validate, BootstrapError,
+    BootstrapSignatureVerifier, FirstBinding, SignatureRefusal,
+};
 use pqvcs_wire_test_support::wire as e;
 
 // Feature: m4-server-core, Property AT-A-GEN: bootstrap admission and single-field negatives

@@ -1,6 +1,8 @@
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::KernelError;
-use pqvcs_kernel::log::frames::{self};
+use pqvcs_kernel::log::frames;
+use pqvcs_kernel::log::oplog::{MAX_TAIL, STORED_RECORD_PREFIX};
+use pqvcs_kernel::log::{OpLogFile, MAX_OP_RECORD};
 use pqvcs_kernel::record::{LocalOperationRecord, StoredRecord};
 use std::fs;
 use std::fs::File;
@@ -9,7 +11,6 @@ use std::path::{Path, PathBuf};
 use crate::unit::test_dir::TestDir;
 use pqvcs_kernel::crypto::{KeyId, Profile, SigAlgorithm, Signature, MLDSA87_SIGNATURE_LEN};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::log::oplog::*;
 use pqvcs_kernel::record::{op_type, Payload, SignedHeader};
 
 /// A Stored_Record of a strict-profile operation with fixed signature

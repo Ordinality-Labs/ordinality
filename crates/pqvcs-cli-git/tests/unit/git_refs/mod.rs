@@ -21,7 +21,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use pqvcs_kernel::git::ObjectFormat;
 
 use pqvcs_cli_git::git::config::{AutoCrlf, Eol};
-use pqvcs_cli_git::git::refs::*;
+use pqvcs_cli_git::git::refs::{
+    expected_absence_holds, files_ref_present, head_ref_exists, packed_refs, parse_for_each_ref,
+    parse_git_id, parse_head_file, parse_symbolic_ref, read_files_head_link, read_files_state,
+    read_files_state_with_limits, read_files_state_with_mapping, read_head_and_commit,
+    read_head_link, read_state, read_state_fallback, transaction, valid_ref_name, FastRead,
+    GitState, HeadLink, HeadUpdate, LooseRefBudget, RefError, RefUpdate, MAX_LOOSE_REF_DEPTH,
+    MAX_PACKED_REFS_BYTES, MAX_REF_FILE_BYTES, SYMREF_TXN_VERSION,
+};
 
 struct Scratch {
     root: PathBuf,

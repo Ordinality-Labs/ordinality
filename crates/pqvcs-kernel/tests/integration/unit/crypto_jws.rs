@@ -2,7 +2,7 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{
     EcdsaKeyPair, KeyPair as _, ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_FIXED_SIGNING,
 };
-use pqvcs_kernel::crypto::jws::*;
+use pqvcs_kernel::crypto::jws::{verify_jws_es256, verify_jws_es384, verify_jws_rs256};
 
 #[test]
 fn verify_jws_es256_round_trip_and_tamper() {

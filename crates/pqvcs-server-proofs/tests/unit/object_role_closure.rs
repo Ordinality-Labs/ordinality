@@ -9,7 +9,11 @@ use pqvcs_wire::capsule::Capsule;
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_ops::redacted::{CapsuleItem, CapsuleVariant};
 use pqvcs_server_proofs::native_role_paths::HistoricalInclusionNeed;
-use pqvcs_server_proofs::object_role_closure::*;
+use pqvcs_server_proofs::object_role_closure::{
+    verify_object_role_closure, MarkerProofFacts, MarkerSignatureVerifier, ObjectClosureError,
+    ObjectClosureErrorKind, ObjectClosureInput, ObjectClosurePins, VerifiedObjectClosure,
+    VerifiedObjectRole, OBJECT_SECTION,
+};
 use pqvcs_wire::capsule::{Manifest, Section, SubjectKind};
 use pqvcs_wire_test_support::rec_codec as e;
 

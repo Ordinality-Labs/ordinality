@@ -18,7 +18,10 @@ use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::TreeEntry;
 
 use pqvcs_cli_core::ops::test_support::TestDir;
-use pqvcs_cli_git::git::attributes::*;
+use pqvcs_cli_git::git::attributes::{
+    read_optional, take_disk_attribute_reads, take_ord_attr_tree_decodes, Attributes,
+    AttributesLoader, CrlfAttr, Text,
+};
 use pqvcs_cli_git::git::config::{AutoCrlf, RefStorage};
 
 pub(crate) fn config(autocrlf: AutoCrlf, eol: Eol) -> GitConfig {

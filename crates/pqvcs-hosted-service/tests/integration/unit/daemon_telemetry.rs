@@ -11,7 +11,11 @@ use pqvcs_wire::sha384;
 
 use std::fs;
 
-use pqvcs_hosted_service::daemon_telemetry::*;
+use pqvcs_hosted_service::daemon_telemetry::{
+    decode_observation, encode_bytes_field, encode_key_field, encode_observation, encode_request,
+    encode_u64_field, rejected, AuditHead, TelemetryDaemon, ACTION_APPEND_AUDIT,
+    ACTION_CHECKPOINT_AUDIT, ACTION_EMIT_OBSERVATION, ACTION_READ_STATUS, TELEMETRY_RESPONSE_TAG,
+};
 
 #[test]
 fn metric_observation_round_trips_and_validates_fixed_shape() {

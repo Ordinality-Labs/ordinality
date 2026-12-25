@@ -4,9 +4,11 @@ use pqvcs_kernel::crypto::{KeyId, Profile, PublicKey};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::error::{DecodeError, KernelError};
 use pqvcs_kernel::hash::HashAlgorithm;
+use pqvcs_kernel::root::{
+    issue_log_key_certificate, log_key_certificate_digest, LogKeyCertificate, Remaining, RootSigner,
+};
 
 use pqvcs_kernel::crypto::{default_composite_algorithm, verify_signature, SigAlgorithm};
-use pqvcs_kernel::root::*;
 
 fn log_key(profile: Profile) -> PublicKey {
     KeyPair::generate(profile).unwrap().public().clone()

@@ -3,7 +3,7 @@ use pqvcs_server_ops::group_boundary::Tuple;
 use pqvcs_server_proofs::floor_custody::FloorQuorum;
 
 use pqvcs_server_foundation::config::{Profile, ProfileSet};
-use pqvcs_server_hosted::stop_priority::*;
+use pqvcs_server_hosted::stop_priority::StopPriorityState;
 use pqvcs_server_ops::group_boundary::StorageRole;
 
 #[test]

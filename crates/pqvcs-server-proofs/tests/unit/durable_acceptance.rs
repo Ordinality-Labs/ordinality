@@ -10,7 +10,11 @@ use std::collections::BTreeMap;
 
 use pqvcs_server_foundation::storage::FenceToken;
 use pqvcs_server_proofs::change_proof::durability_digest;
-use pqvcs_server_proofs::durable_acceptance::*;
+use pqvcs_server_proofs::durable_acceptance::{
+    capture_durable_acceptance, decode_acceptance_record, encode_acceptance_record,
+    CapturedDurableAcceptance, DurableAcceptanceBudget, DurableAcceptanceError,
+    DurableAcceptanceInput, DurableAcceptancePaths,
+};
 
 #[derive(Debug, Clone)]
 struct StoredObject {

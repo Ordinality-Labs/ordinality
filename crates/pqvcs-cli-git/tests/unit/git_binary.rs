@@ -7,7 +7,10 @@ use std::path::Path;
 use pqvcs_cli_git::git::binary::test_support::{
     fake_git, isolate_git_env, real_git, EnvGuard, TestDir,
 };
-use pqvcs_cli_git::git::binary::*;
+use pqvcs_cli_git::git::binary::{
+    current_executable_override, override_executable, resolved_path, selected_executable,
+    unwrap_cmd_trampoline, Git, HOOKS_OVERRIDE,
+};
 use std::fs;
 
 /// Initializes a scratch Git repository.

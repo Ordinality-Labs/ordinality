@@ -29,17 +29,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 REPO = Path(__file__).resolve().parents[1]
-_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
-_M8_DOCS_DIR = str(REPO / "docs" / "m8")
-if _M8_DOCS_DIR not in sys.path:
-    sys.path.insert(0, _M8_DOCS_DIR)
 
-import compatibility_manifest as compatibility  # noqa: E402
-import generate_compatibility_vectors as vector_generator  # noqa: E402
-import independent_reader as independent  # noqa: E402
-from qualify_common import CodedPathError, sha384_bytes, sha384_file  # noqa: E402
+from docs.m8 import (
+    compatibility_manifest as compatibility,
+    generate_compatibility_vectors as vector_generator,
+    independent_reader as independent,
+)
+from scripts.qualify_common import CodedPathError, sha384_bytes, sha384_file
 
 RESULT_SCHEMA = "pqvcs/m8-matrix-result/v1"
 ERROR_SCHEMA = "pqvcs/m8-matrix-error/v1"

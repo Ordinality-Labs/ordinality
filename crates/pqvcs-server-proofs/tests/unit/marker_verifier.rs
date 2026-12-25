@@ -13,7 +13,11 @@ use pqvcs_server_proofs::proof_preimage::NativeHasher;
 use aws_lc_rs::digest::{digest, SHA384, SHA512};
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::rec_codec::{Ctx, SignedHeader};
-use pqvcs_server_proofs::marker_verifier::*;
+use pqvcs_server_proofs::marker_verifier::{
+    verify_marker_evidence, MarkerEvidence, MarkerExternalFacts, MarkerVerifierError,
+    MarkerVerifierErrorKind, MarkerVerifierInput, MarkerVerifierPins, OriginalCommitmentEvidence,
+    VerifiedMarkerEvidence, WitnessedPayload,
+};
 use pqvcs_wire_test_support::rec_codec as e;
 
 const DOMAIN: [u8; 16] = [1; 16];

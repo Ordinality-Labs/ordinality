@@ -4,7 +4,12 @@ use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64};
 use pqvcs_server_foundation::storage::{
     FenceToken, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
 };
-use pqvcs_server_hosted::root_operation_recovery::*;
+use pqvcs_server_hosted::root_operation_recovery::{
+    decode_head, encode_head, encode_result, head_path, key_code, leaf_code, purpose_code,
+    result_path, BeginRootOperation, Head, HeadState, LeafBurnEvidence, LeafSpan, LeafState,
+    RootBurnEvidenceVerifier, RootOperationError, RootOperationOutcome, RootOperationPolicy,
+    RootOperationRecovery, HEAD_TAG, HEAD_TAG_V2,
+};
 use pqvcs_server_identity::sign::{
     Remaining, RootKeyType, SignPurpose, VerifiedPackage, VerifiedPackageParts,
 };

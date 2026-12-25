@@ -27,7 +27,10 @@ use pqvcs_server_identity::repo_binding::{
     Ctx, Expect as BindingExpect, HashAlgorithm, PayloadId, RepoBinding,
 };
 use pqvcs_server_proofs::bootstrap_validator::{FirstBinding, SignatureRefusal};
-use pqvcs_server_proofs::cold_trust::*;
+use pqvcs_server_proofs::cold_trust::{
+    verify_cold_trust, ColdTrustError, LifecycleOccurrence, RepoBindingOccurrence,
+    VerifiedColdTrust,
+};
 use pqvcs_server_proofs::external_pin::PinFile;
 use pqvcs_server_proofs::genesis_container::GenesisContainer;
 use pqvcs_wire_test_support::wire as e;

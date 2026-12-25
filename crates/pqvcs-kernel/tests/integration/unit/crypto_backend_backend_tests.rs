@@ -2,7 +2,11 @@ use pqvcs_kernel::crypto::backend::MlDsaBackend;
 use pqvcs_kernel::crypto::keys::MLDSA87_PUBLIC_KEY_LEN;
 use pqvcs_kernel::error::{KernelError, SigError};
 
-use pqvcs_kernel::crypto::backend::*;
+#[cfg(feature = "mldsa-context")]
+use pqvcs_kernel::crypto::backend::AwsLcSysContextBackend;
+use pqvcs_kernel::crypto::backend::{
+    backend_of, default_backend, AwsLcRsBackend, MLDSA87_SIGNATURE_LEN,
+};
 
 const LABEL: &[u8] = b"COMPSIG-MLDSA87-ECDSA-P384-SHA512";
 

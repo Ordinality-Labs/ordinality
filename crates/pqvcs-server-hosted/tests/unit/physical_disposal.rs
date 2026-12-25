@@ -1,7 +1,10 @@
 use pqvcs_server_foundation::rec_codec::TypedId;
 
 use pqvcs_server_foundation::rec_codec::HashAlg;
-use pqvcs_server_hosted::physical_disposal::*;
+use pqvcs_server_hosted::physical_disposal::{
+    validate_journal, DisposalRecord, PhysicalDisposalError, BASE_OUTCOME_FACTS, KIND_INTENT,
+    KIND_OUTCOME, OUTCOME_ERROR, OUTCOME_INTENT,
+};
 
 fn typed(fill: u8) -> TypedId {
     TypedId {

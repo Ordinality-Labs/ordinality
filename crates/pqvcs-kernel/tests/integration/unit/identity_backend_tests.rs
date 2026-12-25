@@ -1,12 +1,15 @@
 use pqvcs_kernel::crypto::{KeyId, Profile};
 use pqvcs_kernel::error::{DelegationError, KernelError};
+use pqvcs_kernel::identity::{
+    delegation_covers, path_matches, split_scope_patterns, verify_delegation, Approval, KeyState,
+    KeyStateModel, RecoveryPolicy, MAX_DELEGATION_MS,
+};
 use pqvcs_kernel::record::{
     ActionRecord, ApprovalRecord, ApproverRole, DelegationRecord, IdentityChange, IdentityRecord,
     SignedRecord,
 };
 
 use pqvcs_kernel::crypto::PublicKey;
-use pqvcs_kernel::identity::*;
 
 fn key(n: u8) -> KeyId {
     KeyId([n; 48])

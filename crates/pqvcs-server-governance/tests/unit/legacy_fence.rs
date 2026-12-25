@@ -2,7 +2,15 @@ use pqvcs_server_error::error::{DomainError, RefusalReason};
 use pqvcs_server_identity::authority_event::LegacyCut;
 
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_governance::legacy_fence::*;
+use pqvcs_server_governance::legacy_fence::{
+    classify_legacy_v1_format, crc32c, decode_action, decode_delegation, decode_identity,
+    decode_stored_entry, delegation_covers, hash_width, is_legacy_local_workload, legacy_key_state,
+    legacy_key_state_at, legacy_pattern_matches, scan_frames, successful_legacy_status,
+    validate_migration, validate_shared_workload_id, verify_historical_chain, LegacyFailureKind,
+    LegacyFence, LegacyFenceError, LegacyKeyState, LegacyLogKind, LegacyStoredEntry, LegacyTail,
+    LegacyV1Format, MigrationFacts, ACTION_V1_TAG, DELEGATION_V1_TAG, ENVELOPE_V1_TAG,
+    IDENTITY_V1_TAG, LOCAL_OP_V1_TAG, STORED_ENTRY_V1_TAG,
+};
 use pqvcs_server_identity::verify::{AuthorizationStatus, LegacyUnbound, TimeTier, VerifierFlag};
 use pqvcs_wire_test_support::rec_codec as e;
 

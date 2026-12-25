@@ -1,7 +1,9 @@
 use super::intake_fence::{deny, hash, package, TestHash};
 use pqvcs_server_foundation::rec_codec::{HashAlg, MAX_RECORD_BYTES};
 use pqvcs_server_identity::sign::MAX_SIGNATURE_BYTES;
-use pqvcs_server_proofs::intake_fence::*;
+use pqvcs_server_proofs::intake_fence::{
+    DenyEntry, DenyPackage, MAX_DENY_PACKAGES, MAX_DIGEST_WIDTH,
+};
 
 #[test]
 fn deny_entry_encode_into_clears_buffer_and_matches_encode() {

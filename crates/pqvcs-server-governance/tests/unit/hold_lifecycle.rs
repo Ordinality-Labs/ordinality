@@ -11,7 +11,10 @@ use pqvcs_wire::policy::Policy;
 // Feature: m4-server-core, Property AT-C03/AT-14/AT-15/AT-A-HUM: hold lifecycle
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::rec_codec::{Ctx, HashAlg, SignedHeader};
-use pqvcs_server_governance::hold_lifecycle::*;
+use pqvcs_server_governance::hold_lifecycle::{
+    HoldError, HoldLifecycle, OpenHoldInput, OpenedHold, ReceiptClass, ReleaseContext,
+    ReleaseVoteWitness, TerminalOutcome, TransitionEffect,
+};
 use pqvcs_server_identity::endorsement::Role;
 use pqvcs_server_identity::governance_test_fixtures::{
     account, key, prestate, voter, DOMAIN, JLOG, PROPOSER, REPO, SERVICE, VOTER1, VOTER2,

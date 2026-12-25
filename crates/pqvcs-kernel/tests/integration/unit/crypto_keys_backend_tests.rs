@@ -1,7 +1,11 @@
 use pqvcs_kernel::encoding::{Decoder, Encoder};
 use pqvcs_kernel::error::{DecodeError, KernelError, SigError};
 
-use pqvcs_kernel::crypto::keys::*;
+use pqvcs_kernel::crypto::keys::{
+    component_key_id, default_composite_algorithm, test_ecdsa_point, EcdsaPrivate, KeyId, KeyPair,
+    MlDsaPrivate, Profile, PublicKey, SigAlgorithm, SigAlgorithmComponent,
+    COMPOSITE_PUBLIC_KEY_LEN, MLDSA87_PUBLIC_KEY_LEN, MLDSA_SEED_LEN,
+};
 
 /// RFC 10073 Appendix E, `id-MLDSA87-ECDSA-P384-SHA512`: `pk` and `sk`.
 fn rfc_composite() -> (Vec<u8>, Vec<u8>) {

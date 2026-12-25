@@ -7,7 +7,11 @@ use pqvcs_kernel::history::{Change, Conflict, MultiConflict, Tree, View};
 
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::HashAlgorithm;
-use pqvcs_kernel::object::*;
+use pqvcs_kernel::object::{
+    check_object, chunk_header, content_encoded_capacity, decode_content_slice, encode_content,
+    finish_pre_prefixed_content, inspect_object, pre_prefixed_content_buf, Blob, ChildExpect,
+    ChildRef, Chunk, FileManifest, InspectedObject, ObjectKind, CHUNK_HEADER_LEN,
+};
 
 #[test]
 fn check_object_dispatches_on_tag() {

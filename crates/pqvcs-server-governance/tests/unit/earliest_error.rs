@@ -1,7 +1,13 @@
 use pqvcs_server_foundation::rec_codec::{RecordError, RecordErrorKind};
 use pqvcs_server_governance::legacy_fence::crc32c;
 
-use pqvcs_server_governance::earliest_error::*;
+use pqvcs_server_governance::earliest_error::{
+    scan_framed_prefix, CheckOutcome, DiagnosticBudget, DiagnosticCheck, DiagnosticMode,
+    DiagnosticOracle, DiagnosticStatus, EvidenceAnchor, ExactError, ExactErrorKind,
+    ExactPrefixVerifier, FailurePosition, FrameDiagnostics, FramedPrefixInput, LocalCheck,
+    LocalCheckKind, NoDiagnosticChecks, PinnedFrameBoundary, ScanEnd, VerifierFailure,
+    MAX_NATIVE_FRAME_BODY_BYTES, NATIVE_A_FIRST_FRAME_OFFSET,
+};
 
 // Feature: m4-server-core, Property AT-C05: earliest error and bounded diagnostics
 

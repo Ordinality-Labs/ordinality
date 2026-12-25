@@ -3,7 +3,7 @@ use pqvcs_server_ops::ci_coordinator::Verdict;
 
 use pqvcs_server_foundation::rec_codec::HashAlg;
 use pqvcs_server_ops::ci_coordinator::ProviderFailure;
-use pqvcs_server_ops::ci_retries::*;
+use pqvcs_server_ops::ci_retries::{RetryDecision, RetryError, RetryPolicy, RetryTracker};
 
 // Feature: m4-server-core, Property AT-C03/AT-08: bounded retries on one request digest
 

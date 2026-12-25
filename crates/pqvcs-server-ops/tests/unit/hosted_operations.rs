@@ -1,6 +1,21 @@
 use std::collections::BTreeMap;
 
-use pqvcs_server_ops::hosted_operations::*;
+use pqvcs_server_ops::hosted_operations::{
+    commit_scoped_mutation, emit_operations_observation, evaluate_liveness, evaluate_readiness,
+    evaluate_saturation, readiness_requires_scope_isolation, summarize_availability,
+    validate_metric_batch, verify_audit_checkpoint, AlarmDetector, AlarmKind, AlarmTransition,
+    AlertSeverity, AuditAccessCapability, AuditAccessPermit, AuditAction, AuditAtomicCommitter,
+    AuditChain, AuditCheckpoint, AuditCommitReceipt, AuditEvent, AuditEventFact, AuditOutcome,
+    AuditRetentionPolicy, CanaryKind, CanaryObservation, CanaryResult, DependencyHealth,
+    Deployment, DetectorConfig, FairProgress, HostedOperationsError, LivenessProbe,
+    MetricObservation, MetricPhase, MetricValue, OperationLatencyMeasurement, OperationOutcome,
+    OperationsObservation, OperationsSink, OperationsSinkError, ReadinessProbe, RestrictedTrace,
+    SampleWindow, SaturationDimension, SaturationLimits, SaturationMeasurement, ScopedMutationFact,
+    ServiceLiveness, ServiceOperation, ServiceReadiness, TraceEvent, CAPACITY_WARNING_MILLIPERCENT,
+    DEPLOYMENT_COUNT, MAX_AUDIT_EVENTS_PER_SCOPE, MAX_AUDIT_READ_EVENTS, METRIC_CARDINALITY_BOUND,
+    METRIC_PHASE_COUNT, OPERATION_OUTCOME_COUNT, QUALIFICATION_SAMPLE_INTERVAL_MS,
+    SERVICE_OPERATION_COUNT, SEVERITY_COUNT,
+};
 
 fn d48(seed: u8) -> [u8; 48] {
     [seed; 48]

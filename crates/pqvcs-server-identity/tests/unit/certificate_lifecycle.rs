@@ -15,7 +15,12 @@ use aws_lc_rs::signature::{KeyPair, PqdsaKeyPair, ML_DSA_87_SIGNING};
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::id::Digest48;
 use pqvcs_server_identity::authority_event;
-use pqvcs_server_identity::certificate_lifecycle::*;
+use pqvcs_server_identity::certificate_lifecycle::{
+    signed_header_bytes, signing_input, typed_key_ids, CertificateLifecycle,
+    CompositeCertificateVerifier, ExternalVerificationRefusal, LifecycleError, LifecycleEvidence,
+    RootPin, RootQLedger, SignerDirectory, SignerRecord, SigningPins, StrictMlDsaVerifier,
+    UsageExpectation, AUTH_INPUT_PREFIX, COMPOSITE_PUBLIC_KEY_LEN, ML_DSA87_PUBLIC_KEY_LEN,
+};
 use pqvcs_server_identity::logkeycert_v2::TAG as CERT_TAG;
 use pqvcs_server_identity::repo_binding::{Ctx, HashAlgorithm, PayloadId};
 use pqvcs_server_identity::strict_cert_fixtures::{

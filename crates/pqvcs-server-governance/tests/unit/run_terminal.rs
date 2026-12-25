@@ -8,7 +8,12 @@ use pqvcs_server_identity::run_delegation_guard::TerminalEvidence;
 
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::rec_codec::{HashAlg, RecordErrorKind};
-use pqvcs_server_governance::run_terminal::*;
+use pqvcs_server_governance::run_terminal::{
+    bind_run_terminal, transition_run_terminal, RunCloseReason, RunOutcome,
+    RunTerminalAdmissionError, RunTerminalAdmissionInput, RunTerminalBindingError,
+    RunTerminalBindingErrorKind, RunTerminalBindingInput, SignedRunTerminalOutcome,
+    TerminalOutcomeProvenance, TerminalSignerFacts,
+};
 
 // Feature: m4-server-core, Property AT-16/AT-17/AT-20: run terminals bind outcomes separately from close reasons
 

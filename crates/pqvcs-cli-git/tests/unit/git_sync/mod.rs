@@ -26,7 +26,12 @@ use pqvcs_cli_git::git::binary::test_support::{fake_git, isolate_git_env, real_g
 use pqvcs_cli_git::git::convert::AttributeScratch;
 use pqvcs_cli_git::git::mapping;
 use pqvcs_cli_git::git::sync::rescue::RescueTreeImporter;
-use pqvcs_cli_git::git::sync::*;
+use pqvcs_cli_git::git::sync::{
+    detect_interference, export, export_with_context, fault, filter_updates, head_commit,
+    head_matches_plan, load, marker_exists, marker_path, parse_marker, recorded_rescue_base,
+    rescue, resume_export, split_df_swap_deletions, store, sync_ref_map, write_marker,
+    Interference, Marker, MarkerRescue, PendingIndex, PendingStage,
+};
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::history::{ChangeId, EntryKind, Tree, TreeEntry};

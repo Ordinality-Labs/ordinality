@@ -13,7 +13,14 @@ use pqvcs_server_ops::scan_evidence::{FindingTier, ScanEvidence, Verdict};
 use aws_lc_rs::digest;
 use pqvcs_server_foundation::rec_codec::{put_b, HashAlg};
 use pqvcs_server_foundation::seams::AdapterKind;
-use pqvcs_server_governance::detector_provider_adapter::*;
+use pqvcs_server_governance::detector_provider_adapter::{
+    encoded_canonical_evidence_len, encoded_finding, finding_from_match, ActualUseFact,
+    AdapterErrorKind, AdapterFileInput, AdapterRunReport, AdapterRunStatus, AdapterScanInput,
+    DetectorAdapterLimits, DetectorProvider, DetectorProviderAdapter, EmbeddedDetectorProvider,
+    FileScanOutcome, InputSkipReason, ProviderFileOutcome, ProviderFileResponse,
+    ProviderOutputBounds, ProviderRunError, ProviderRunFailure, ProviderScanRequest,
+    ProviderSelection, ProviderSkipReason,
+};
 use pqvcs_server_governance::signed_rule_loader::{RuleBytes, RuleResolution, SignedRuleLoader};
 use pqvcs_server_ops::rule_manifest::{RuleEntry, RuleManifest};
 use pqvcs_server_ops::scan_input::logical_input;

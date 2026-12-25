@@ -1,7 +1,10 @@
 mod tests {
     use pqvcs_server_foundation::rec_codec::{HashAlg, RecordError, RecordErrorKind, TypedId};
 
-    use pqvcs_server_identity::e5_attachment::*;
+    use pqvcs_server_identity::e5_attachment::{
+        check_inputs, verify_ordered, AttachmentError, Body, E5Summary, Expect, Mismatch,
+        PresentedOp, Verified, KIND_AGENT, KIND_REDUCED,
+    };
     use pqvcs_wire_test_support::rec_codec as e;
 
     // Feature: m4-server-core, Property AT-C19: E5 ordered attachment refuses dropped tails and swaps

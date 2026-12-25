@@ -8,7 +8,9 @@ use pqvcs_kernel::crypto::keys::{
     composite_algorithm_for, default_composite_algorithm, EcdsaPrivate, MlDsaPrivate, Profile,
     MLDSA_SEED_LEN,
 };
-use pqvcs_kernel::crypto::sign::*;
+use pqvcs_kernel::crypto::sign::{
+    composite_message, verify_signature, verify_with, Signature, MAX_ECDSA_P384_DER_LEN,
+};
 
 fn field(text: &str, name: &str) -> Vec<u8> {
     let line = text

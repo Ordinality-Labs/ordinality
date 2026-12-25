@@ -4,7 +4,9 @@ use std::path::Path;
 
 use std::fs;
 
-use pqvcs_hosted_service::daemon_witness::*;
+use pqvcs_hosted_service::daemon_witness::{
+    encode_strict_statement, load_keypair, StrictHeadInput,
+};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_server_foundation::time::TimeIntervalMs;
 

@@ -6,7 +6,15 @@ use pqvcs_server_proofs::external_pin::PinMismatch;
 use pqvcs_wire::signer_roster::Roster;
 
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_proofs::intake_fence::*;
+use pqvcs_server_proofs::intake_fence::{
+    check_floor_entry, check_ticket_disposition, encode_signed_role, signing_role,
+    verify_causal_disposition, verify_floor_read_response, verify_inclusion, verify_intake_quorum,
+    verify_intake_response, verify_ticket, CausalState, DenyEntry, DenyPackage,
+    DispositionDictionary, DispositionEntry, DispositionError, FloorChallenge, FloorPins,
+    FloorReadResponse, FloorStatement, InclusionProof, IntakeChallenge, IntakeLeaf, IntakeOffsets,
+    IntakeResponse, MonitorPins, MonitorTicket, QuorumStatus, SigningRole, TicketKey, VerifyError,
+    FLOOR_READ_CONTEXT, INTAKE_CONTEXT, TICKET_CONTEXT,
+};
 use pqvcs_wire::signer_roster::Operator;
 
 fn id_tuple(fill: u8) -> (Vec<u8>, Vec<u8>) {

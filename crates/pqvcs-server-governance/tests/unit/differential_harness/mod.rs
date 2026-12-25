@@ -12,7 +12,16 @@ use pqvcs_server_foundation::seams::AdapterKind;
 use pqvcs_server_governance::detector_provider_adapter::{
     AdapterFileInput, AdapterScanInput, DetectorAdapterLimits, EmbeddedDetectorProvider,
 };
-use pqvcs_server_governance::differential_harness::*;
+use pqvcs_server_governance::differential_harness::{
+    authorized_rule_ids, canonical_case_inventory_digest, u64_len, BarDimension, BarEvaluation,
+    BlindCaseInput, BlindCaseInventoryEntry, BlindingDeclaration, CaseComparisonStatus,
+    ComparatorCaseReport, ComparatorFileReport, ComparatorFileStatus, ComparatorFinding,
+    ComparatorIdentity, ComparatorRedaction, ComparatorRunErrorKind, ComparatorRunFailure,
+    ComparatorRunStatus, ComparatorScanRequest, DifferentialComparator, DifferentialError,
+    DifferentialErrorKind, DifferentialHarness, DifferentialLimits, DifferentialRunOutcome,
+    DifferentialRunReport, PairedCaseReport, PairwiseRelation, RuleDisagreement,
+    SelectedEngineBars, HARNESS_SCHEMA_VERSION,
+};
 use pqvcs_server_governance::signed_rule_loader::{RuleBytes, RuleResolution, SignedRuleLoader};
 use pqvcs_server_identity::hard_authorization::PolicyScope;
 use pqvcs_server_ops::rule_manifest::{RuleEntry, RuleManifest};

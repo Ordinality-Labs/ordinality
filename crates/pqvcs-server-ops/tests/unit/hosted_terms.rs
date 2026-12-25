@@ -3,7 +3,12 @@ use pqvcs_server_foundation::time::TimeIntervalMs;
 use pqvcs_wire::hosted_enrollment::EvidenceClass;
 use std::collections::BTreeSet;
 
-use pqvcs_server_ops::hosted_terms::*;
+use pqvcs_server_ops::hosted_terms::{
+    admit_payload, evaluate_external_admission, ExternalAdmissionContext, ExternalAdmissionError,
+    ExternalApprovalV1, ExternalTermsV1, G1Signature, G2Disposition, RolloutAuthority,
+    TenantConsent, EXTERNAL_APPROVAL_TAG, EXTERNAL_TERMS_TAG, MAX_SIGNATURE_BYTES,
+    MAX_SIGNER_ID_BYTES, MAX_TERMS_FIELD_BYTES,
+};
 use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 fn scope() -> HostedScope {
     HostedScope::new(

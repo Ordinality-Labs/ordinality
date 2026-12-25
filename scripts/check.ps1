@@ -585,6 +585,7 @@ try {
         LegacyNames = "static"
         NoPathAttrs = "static"
         WildcardReexports = "static"
+        PythonImports = "static"
         CliMldsaCfg = "static"
         FileSizeRatchet = "static"
         VisibilityRatchet = "static"
@@ -1848,13 +1849,14 @@ try {
     $runLegacyNames = Test-StepEnabled "LegacyNames"
     $runNoPathAttrs = Test-StepEnabled "NoPathAttrs"
     $runWildcardReexports = Test-StepEnabled "WildcardReexports"
+    $runPythonImports = Test-StepEnabled "PythonImports"
     $runCliMldsaCfg = Test-StepEnabled "CliMldsaCfg"
     $runFileSizeRatchet = Test-StepEnabled "FileSizeRatchet"
     $runVisibilityRatchet = Test-StepEnabled "VisibilityRatchet"
     $runBuildFirewall = Test-StepEnabled "BuildFirewall"
     $runCargoDeny = Test-StepEnabled "CargoDeny"
     $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runCargoDeny
-    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runCliMldsaCfg -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runCargoDeny
+    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runCargoDeny
 
     $firewallExe = $null
     if ($runBuildFirewall) {
@@ -1916,7 +1918,7 @@ try {
         }
 
         $localPreClippyPython = $null
-        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runCliMldsaCfg -or $runFileSizeRatchet -or $runVisibilityRatchet) {
+        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runFileSizeRatchet -or $runVisibilityRatchet) {
             $localPreClippyPython = Resolve-PythonCommand "the static Python guard and formatting checks"
         }
 
@@ -1940,6 +1942,11 @@ try {
             $prefix = Join-Path $localPreClippyTmpDir "wildcard_reexports"
             $localPreClippyOrderedSteps.Add(@{ Name = "wildcard re-export check"; Prefix = $prefix })
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-wildcard-reexports.py") })
+        }
+        if ($runPythonImports) {
+            $prefix = Join-Path $localPreClippyTmpDir "python_imports"
+            $localPreClippyOrderedSteps.Add(@{ Name = "python import hygiene check"; Prefix = $prefix })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-python-imports.py") })
         }
         if ($runCliMldsaCfg) {
             $prefix = Join-Path $localPreClippyTmpDir "cli_mldsa_cfg"

@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 // Feature: m4-server-core, Property 11/AT-C07/AT-C09: detector engine
 use pqvcs_server_foundation::rec_codec::put_b;
-use pqvcs_server_governance::detector_engine::*;
+use pqvcs_server_governance::detector_engine::{
+    DetectorEngine, DetectorLimits, EngineStatus, EngineUnknown, EngineUnknownKind,
+};
 use pqvcs_server_governance::signed_rule_loader::{RuleBytes, RuleResolution, SignedRuleLoader};
 use pqvcs_server_identity::hard_authorization::PolicyScope;
 use pqvcs_server_ops::rule_manifest::{RuleEntry, RuleManifest};

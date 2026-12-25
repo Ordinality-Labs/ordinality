@@ -2,7 +2,7 @@ use pqvcs_server_foundation::rec_codec::{put_b, HashAlg, RecordErrorKind, TypedI
 use pqvcs_server_foundation::wire::{PROFILE_DEFAULT_ID, PROFILE_STRICT_ID};
 
 use crate::genesis_container::{fixture, hasher, Fx};
-use pqvcs_server_proofs::external_pin::*;
+use pqvcs_server_proofs::external_pin::{proof_items, LegacyPin, Offsets, PinFile, PinMismatch};
 use pqvcs_wire_test_support::wire as e;
 
 // Feature: m4-server-core, Property AT-A-GEN: external pin positive and single-field negatives

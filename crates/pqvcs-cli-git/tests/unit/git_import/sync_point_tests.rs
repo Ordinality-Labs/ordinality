@@ -1,6 +1,8 @@
 use pqvcs_cli_core::ops::test_support::{fixture, init};
 use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
-use pqvcs_cli_git::git::import::*;
+use pqvcs_cli_git::git::import::{
+    has_pending_import, has_pending_import_with_mapping, import, import_with_context_and_policy,
+};
 use pqvcs_cli_git::git::GitUnavailablePolicy;
 use pqvcs_cli_git::git::{colocate, mapping, refs};
 use pqvcs_kernel::git::{GitCommitRecord, GitId, ObjectFormat, Origin};

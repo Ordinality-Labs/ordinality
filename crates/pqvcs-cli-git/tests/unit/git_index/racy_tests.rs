@@ -10,7 +10,7 @@ use super::{
     status_porcelain, test_config, Scratch,
 };
 use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, EnvGuard};
-use pqvcs_cli_git::git::index::*;
+use pqvcs_cli_git::git::index::{reset_with, snapshot_index, ResetOutcome, ResetPlan, ResetTarget};
 
 fn ls_files_debug_path(scratch: &Scratch, path: &str) -> String {
     output_text(&git_ok(scratch, &["ls-files", "--debug", "--", path]))

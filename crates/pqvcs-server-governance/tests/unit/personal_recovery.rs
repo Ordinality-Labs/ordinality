@@ -3,7 +3,10 @@ use pqvcs_server_identity::hard_authorization::AcceptanceWindow;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pqvcs_server_governance::personal_recovery::*;
+use pqvcs_server_governance::personal_recovery::{
+    build_personal_recovery, PersonalRecoveryError, PersonalRecoveryInput, PersonalRecoveryPins,
+    RecoveryChallengeInput,
+};
 use pqvcs_server_identity::endorsement::{Package, Role};
 use pqvcs_server_identity::identity_replay::ReplayedRecoveryState;
 use pqvcs_server_identity::identity_v2::{Clear, IdentityKind, Phase, RecoveryRow, Replacement};

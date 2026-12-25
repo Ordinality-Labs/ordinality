@@ -5,7 +5,12 @@ use pqvcs_server_foundation::time::TimeIntervalMs;
 use pqvcs_server_identity::verify::FreshnessStatus;
 
 use pqvcs_server_foundation::storage::{PublishMode, PublishReceipt, StorageObjectMetadata};
-use pqvcs_server_governance::client_freshness::*;
+use pqvcs_server_governance::client_freshness::{
+    validate_head_shape, ClientFreshnessClock, ClientFreshnessError, ClientFreshnessPaths,
+    ClientFreshnessPin, ClockContinuity, ContinuityAttestation, DurableState,
+    FreshnessUnknownReason, HeadPin, NowPin, ObservedPublicationHead, PersistedFreshnessEvaluation,
+    SHA256_ROOT_BYTES,
+};
 
 struct NoopStorage;
 

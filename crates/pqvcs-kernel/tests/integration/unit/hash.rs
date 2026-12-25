@@ -1,9 +1,9 @@
 use pqvcs_kernel::encoding::{Decoder, Encoder};
 use pqvcs_kernel::error::{DecodeError, KernelError};
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use std::io::{self, Read};
 
 use pqvcs_kernel::encoding::DomainTag;
-use pqvcs_kernel::hash::*;
 
 // FIPS 180-2 appendix examples for "abc".
 const SHA384_ABC: &str = "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed\

@@ -7,7 +7,11 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, real_git, EnvGuard, TestDir};
-use pqvcs_cli_git::git::colocate::*;
+use pqvcs_cli_git::git::colocate::{
+    add_exclude_for_root, colocate, colocate_with_preflight, config_path, is_colocated,
+    parse_config, preflight_init, read_config, render_config, resolve_git_dirs, validate_dot_git,
+    write_config, BridgeConfig, EXCLUDE_LINE, MAX_EXCLUDE_BYTES,
+};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 use std::collections::BTreeMap;

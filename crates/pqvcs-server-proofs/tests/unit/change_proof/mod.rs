@@ -17,7 +17,32 @@ use std::collections::BTreeSet;
 
 use pqvcs_server_foundation::rec_codec::{put_b, put_id, put_n, put_u64, HashAlg, TypedId};
 use pqvcs_server_ops::merge::{BaseSnapshot, MergeLimits, TreeEntry, TreeObjectMode};
-use pqvcs_server_proofs::change_proof::*;
+use pqvcs_server_proofs::change_proof::{
+    capture_integration, check_integration_facts, check_witness_intake_reconciliation,
+    compute_evidence_digest, decode, domain_digest, durability_digest, durability_record, encode,
+    encode_record_body, evaluate, evaluate_at, evaluate_decoded, evaluate_pcc, fixed16,
+    integration_digest, integration_record, list_field, missing_dependencies,
+    projected_envelope_digest, proposal_digest, proposal_record, publication_digest,
+    publication_record, record_field, repository_record, sha384, use_key, Digest384, DigestDomain,
+    DurabilityRecordFields, IntegrationCaptureInput, IntegrationConflictContext,
+    IntegrationRecordFields, IntegrationTreeHash, MissingDependency, PccAuthorizationFacts,
+    PccDecisionOutcome, PccDurabilityFacts, PccDurabilityOutcome, PccEvaluationInput, PccField,
+    PccIntegrationEvaluation, PccPolicyEvaluation, PccPublicationFacts, PccPublicationOutcome,
+    PccRefusal, PccValue, PccWarrantDecision, ProofEnvelope, ProofRecord, ProofVerdict,
+    ProofVersion, ProposalRecordFields, PublicationRecordFields, RecordKind, RefusalCode,
+    RepositoryRecordFields, AGENT_CHANGE_WARRANT_SCHEMA, A_ACTION_TYPE, A_AGENT_RUN_ID, A_DECISION,
+    A_DELEGATION_BYTES, A_DELEGATION_ID, A_DIGEST, CHANGE_PROOF_SCHEMA, CHANGE_PROOF_TAG, C_BYTES,
+    C_CAPSULE_DIGEST, C_KIND, C_REQUESTED_PROFILE, DURABILITY_FIELDS, D_APPEND_OPERATION_ID,
+    D_DIGEST, D_OPERATION_ID, H_FORMAT, H_HASH_ALGORITHM, H_PROFILE, H_REPOSITORY_ID, H_SCHEMA,
+    I_BASE_TREE, I_DIGEST, I_INTEGRATED_RESULT_ID, I_INTEGRATED_TREE, PCC_MAX_OBJECTS,
+    PCC_MAX_PATHS, POLICY_BYTES, POLICY_DIGEST, POLICY_EPOCH, PUBLICATION_FIELDS, PUB_DIGEST,
+    PUB_MAPPING_RECORD, PUB_ORDINAL_HEAD, P_AGENT_RUN_ID, P_CHANGE_ID, P_DELEGATION_ID, P_DIGEST,
+    P_INPUT_OBJECTS, P_OUTPUT_OBJECTS, P_PATHS, REPOSITORY_FIELDS, R_GIT_MAPPING,
+    R_GIT_ORDINAL_REVISION, R_GIT_PRESENT, R_PREVIOUS_REVISION, R_PREVIOUS_TREE, R_REPOSITORY_ID,
+    STRICT_PROFILE, W_ACTION, W_DELEGATION_ID, W_DIGEST, W_EXPIRY, W_ID, W_NOT_BEFORE, W_PATHS,
+    W_POLICY_DIGEST, W_POLICY_EPOCH, W_PRESENT, W_PREVIOUS_REVISION, W_PREVIOUS_TREE,
+    W_PROPOSAL_DIGEST, W_REPOSITORY_ID, W_RUN_ID, W_SCHEMA, W_USE_KEY,
+};
 use pqvcs_server_proofs::witness_intake_reconciliation::{
     ProtectedWriteEvaluation, ProtectedWriteRefusal, ReconciliationClockStatus,
 };

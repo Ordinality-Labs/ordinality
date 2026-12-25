@@ -5,7 +5,12 @@ use pqvcs_server_identity::endorsement::{Package, Role, AUTH_INPUT_PREFIX};
 // Feature: m4-server-core, Property AT-14/AT-15: enrollment notice exactness and wait release
 
 use pqvcs_server_foundation::id::Digest48;
-use pqvcs_server_governance::enrollment_notices::*;
+use pqvcs_server_governance::enrollment_notices::{
+    build_enrollment_notice, evaluate_enrollment_wait, key_material, verify_enrollment_notice,
+    EnrollmentControlEvent, EnrollmentControlKind, EnrollmentEvent, EnrollmentNoticeChallenge,
+    EnrollmentNoticeError, EnrollmentNoticeInput, EnrollmentNoticePins, EnrollmentWaitInput,
+    EnrollmentWaitStatus, NoticeDecision, VerifiedEnrollmentNotice, VerifiedNoticeSignature,
+};
 
 const DOMAIN: [u8; 16] = [0x01; 16];
 const JOURNAL: [u8; 16] = [0x02; 16];

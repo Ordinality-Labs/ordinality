@@ -13,7 +13,11 @@ use pqvcs_kernel::store::ObjectStore;
 
 use pipeline::{hash_chunk, prepare_chunk, run_pipelined_chunks, slice_chunk, store_chunks_serial};
 
-use pqvcs_kernel::chunk::*;
+use pqvcs_kernel::chunk::{
+    encode_chunk, open_file, pipeline, read_blob_from_reader, read_file, read_file_prefix,
+    read_file_to_writer, read_small_file_blob, store_file, store_file_reader, verify_chunk,
+    ChunkerParams, SmallFileBlob, CHUNKER_ID, CHUNK_THRESHOLD, MAX_BATCH_CHUNKS,
+};
 
 use pqvcs_kernel::store::MemoryStore;
 

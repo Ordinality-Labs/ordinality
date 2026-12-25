@@ -7,7 +7,12 @@ mod tests {
 
     use pqvcs_server_foundation::config::Profile;
     use pqvcs_server_foundation::rec_codec::SignedHeader;
-    use pqvcs_server_governance::observed_run_recorder::*;
+    use pqvcs_server_governance::observed_run_recorder::{
+        InterruptedObservation, InterruptionCause, ObservationClose, ObservationProvenance,
+        ObservationReceipt, ObservedBoundary, ObservedOperation, ObservedRunRecorder,
+        RecorderConfig, RecorderError, RecorderErrorKind, RecorderFinish, RecorderState,
+        MATCHES_DEVICE_BOUNDARY, OBSERVATION_INTERRUPTED,
+    };
     use pqvcs_server_identity::agentrun_boundary::{verify_boundary, Evidence as BoundaryEvidence};
     use pqvcs_server_identity::e5_attachment::AgentSummary;
 

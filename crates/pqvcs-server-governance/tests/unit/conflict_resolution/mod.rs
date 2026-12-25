@@ -10,7 +10,14 @@ use pqvcs_wire::policy::{Policy, Rule};
 
 use aws_lc_rs::digest::{digest, SHA384, SHA512};
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_governance::conflict_resolution::*;
+use pqvcs_server_governance::conflict_resolution::{
+    authorize_resolution, check_scoped_grant, classify_conflict_list, remote_conflicts_from_merge,
+    resolution_id, retain_conflict, retain_conflicts, retain_merge_conflicts, AcceptanceWindow,
+    AuthorizeResolutionInput, ConflictResolutionError, ConflictResolutionErrorKind,
+    DelegationScopeFacts, HumanKeyFacts, HumanResolverFacts, RemoteConflictShape,
+    RemoteConflictSidecar, ResolutionPrestate, ResolverFacts, RetainedConflict,
+    ScopedAgentResolverFacts, SidecarReason,
+};
 use pqvcs_server_governance::merge_resolution::{MergeMode, SignatureAlgorithm, SignedHeader};
 use pqvcs_server_ops::merge_conflict::{ConflictMode, ConflictSide, ConflictTerm};
 use pqvcs_wire::policy::Voter;

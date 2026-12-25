@@ -6,7 +6,14 @@ use pqvcs_server_identity::strict_hss_l1::{HSS_L1_LEAVES, HSS_L1_SIGNATURE_LEN};
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::wire::WireErrorKind;
 use pqvcs_server_identity::rootdigest_v2::RootPurpose;
-use pqvcs_server_identity::strict_cert_fixtures::*;
+use pqvcs_server_identity::strict_cert_fixtures::{
+    decode_vector, fixed, primary_certificate_fixture, strict_package_bytes,
+    verify_strict_certificate_package, DecodedStrictHssVector, StrictCertFixtureError,
+    StrictHssQOracle, StrictHssVector, CERTIFICATE_PAYLOAD_LEN, FINAL_Q, FIRST_Q,
+    PACKAGE_INDEX_OFFSET, PACKAGE_LEN, PACKAGE_ROOT_ALGORITHM_OFFSET, PACKAGE_SIGNATURE_OFFSET,
+    PRIMARY_DIGEST48_HEX, ROOT_KEY_ID_HEX, STRICT_CERT_FIXTURE_PROVENANCE, VECTOR_Q0,
+    VECTOR_Q32767, VECTOR_REPLAY_Q0,
+};
 use pqvcs_server_identity::strict_hss_l1::{
     verify_hss_l1, HssL1ErrorKind, HSS_L1_LEVELS, HSS_L1_NSPK, HSS_L1_PUBLIC_KEY_LMS_TYPE_OFFSET,
     HSS_L1_SIGNATURE_LMS_TYPE_OFFSET, LMOTS_SHA256_N32_W8_TYPE, LMS_SHA256_M32_H15_TYPE,

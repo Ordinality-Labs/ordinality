@@ -1,8 +1,7 @@
 use pqvcs_kernel::crypto::{SigAlgorithm, Signature};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::error::DecodeError;
-
-use pqvcs_kernel::log::*;
+use pqvcs_kernel::log::StoredEntry;
 
 pub(crate) fn entry(i: u8) -> StoredEntry {
     let n = usize::from(i);

@@ -8,7 +8,10 @@ use aws_lc_rs::signature::{
     EcdsaKeyPair, KeyPair, UnparsedPublicKey, ECDSA_P384_SHA384_ASN1,
     ECDSA_P384_SHA384_ASN1_SIGNING,
 };
-use pqvcs_kernel::crypto::mldsa_ctx::*;
+use pqvcs_kernel::crypto::mldsa_ctx::{
+    verify, MlDsa87CtxKey, MlDsa87PublicKey, MlDsa87VerifyCtx, MAX_CONTEXT_LEN, PUBLIC_KEY_LEN,
+    SEED_LEN, SIGNATURE_LEN,
+};
 
 const PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
 const LABEL: &[u8] = b"COMPSIG-MLDSA87-ECDSA-P384-SHA512";

@@ -10,7 +10,17 @@ use pqvcs_wire::sha384;
 // Feature: m4-server-core, Property 11/AT-C07/AT-C09: detector promotion
 use pqvcs_server_foundation::rec_codec::{put_b, Ctx, HashAlg, TypedId};
 use pqvcs_server_foundation::seams::{AdapterKind, SeamAdapter};
-use pqvcs_server_governance::detector_promotion::*;
+use pqvcs_server_governance::detector_promotion::{
+    detector_promotion_subject_digest, evaluate_detector_promotion, exact_upper_bound_within_ppm,
+    BenignDogfoodEvidence, CalibrationLineage, CalibrationPopulation, ConfidenceEvidence,
+    CorpusProvenance, DependentClusterHandling, DetectorInputPolicy, DetectorPromotionBars,
+    DetectorPromotionInput, DetectorPromotionReport, DetectorPromotionSubject,
+    DifferentialPromotionFacts, DivergenceExplanation, EnforcementDecision, ExternalArtifactFact,
+    FounderApproval, FrozenAdverseEvidence, GateEvaluation, ManifestPin,
+    OperationalPrecisionEvidence, OutcomeCounts, PromotionErrorKind, PromotionGate,
+    PromotionOutcome, RuleFamilyCohortCounts, CONFIDENCE_SCHEMA_VERSION,
+    MAX_BENIGN_UPPER_BOUND_PPM, PROMOTION_SCHEMA_VERSION,
+};
 use pqvcs_server_governance::detector_provider_adapter::{
     AdapterFileInput, AdapterScanInput, DetectorAdapterLimits, DetectorProviderAdapter,
     EmbeddedDetectorProvider, ProviderSelection,

@@ -7,7 +7,10 @@ use pqvcs_kernel::encoding::{DomainTag, Encoder};
 use pqvcs_kernel::error::{DecodeError, KernelError};
 use std::fmt;
 
-use pqvcs_kernel::crypto::secret::*;
+use pqvcs_kernel::crypto::secret::{
+    check_ecdsa_form, encoded_len, SecretBytes, SecretKey, ECDSA_FORM_PREFIX, ECDSA_FORM_SUFFIX,
+    ERR_ECDSA_FORM, ERR_ECDSA_SCALAR, MAX_ENCODED_LEN, P384_ORDER, SECRET_KEY_TEXT_PREFIX,
+};
 use pqvcs_kernel::crypto::{verify_signature, PublicKey};
 
 /// RFC 10073 Appendix E `pk` and `sk` for the composite and the ML-DSA-87 cases.

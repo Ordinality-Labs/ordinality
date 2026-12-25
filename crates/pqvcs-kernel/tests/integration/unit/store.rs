@@ -1,13 +1,12 @@
-use fs::FsStore;
-use memory::MemoryStore;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::store::{FsStore, MemoryStore, ObjectStore};
 
 use crate::unit::test_dir::TestDir;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::object::{Blob, Chunk};
-use pqvcs_kernel::store::*;
+use pqvcs_kernel::store::{try_map_parallel, PreparedObject};
 
 fn random_id(alg: HashAlgorithm) -> ObjectId {
     let mut d = vec![0u8; alg.len()];

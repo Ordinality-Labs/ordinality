@@ -16,14 +16,24 @@ use pqvcs_server_foundation::id::AuthorityDomainId;
 
 use pqvcs_server_identity::approval_v2::ApprovalRole;
 
-use pqvcs_server_identity::identity_replay::*;
+use pqvcs_server_identity::identity_replay::{
+    apply_recovery, merkle_root, replay_prefix, validate_publication_suffix, ActionEvidence,
+    CutWitness, IdentityDelta, IdentityMerkleFrontier, JournalEventInput, NativeDigest, Prestate,
+    PublicationLeaf, ReplayConfig, ReplayFailure, ValidatedSuffix, PURPOSE_IDENTITY, PURPOSE_LAND,
+};
 
 use pqvcs_server_identity::rootdigest_v2::{self, RootPurpose};
 
 use pqvcs_wire_test_support::wire as e;
 
 mod helpers;
-use helpers::*;
+use helpers::{
+    add_device_tx, approval_tx, aws_lc_digest, build_scale_journal, counter_recovery_tx,
+    decode_recovery_subject, last_position, recovery_row, recovery_tx, recovery_vector_journal,
+    replacement_block, restore_stopped_b, stop_identity_tx, stop_tx, stopped_b_journal,
+    three_device_journal, two_device_journal, vector_recovery_clears, vector_recovery_tx,
+    ApprovalMeta, CountingDigest, StopJournal,
+};
 
 // Feature: m4-server-core, Property AT-01/AT-02/AT-21: identity pre-state replay
 //

@@ -8,7 +8,11 @@ use aws_lc_rs::digest;
 
 use pqvcs_server_foundation::rec_codec::RecordErrorKind;
 use pqvcs_server_proofs::bounded_proof_harness::{merkle_root_oracle, HarnessLimits};
-use pqvcs_server_proofs::merkle_projection::*;
+use pqvcs_server_proofs::merkle_projection::{
+    decode_projection_packages, encode_projected_record, encode_projection_packages,
+    merkle_root_from_leaf_hashes, rebuild_verified_tiles, LeafCut, ProjectedRecord,
+    ProjectionError, ProjectionHead, TileReference, HEAD_TAG, LEAF_PREFIX, MERKLE_TILE_HASHES,
+};
 use pqvcs_wire_test_support::wire as e;
 
 struct TestHasher;

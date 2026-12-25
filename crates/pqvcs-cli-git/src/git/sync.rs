@@ -397,7 +397,7 @@ pub fn marker_exists(repo: &Repo) -> bool {
 }
 
 fn print_warning(message: &str) {
-    pqvcs_cli_core::stderr::write_line(&format!("ord: warning: {message}"));
+    pqvcs_cli_core::helpers::write_warning(message);
 }
 
 fn print_git_unavailable(reason: &str) {

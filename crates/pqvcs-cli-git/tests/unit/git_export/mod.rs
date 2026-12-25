@@ -31,7 +31,10 @@ use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide};
 use pqvcs_cli_core::ops::record;
 use pqvcs_cli_core::ops::test_support::{fixture, init, Fixture};
 use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
-use pqvcs_cli_git::git::export::*;
+use pqvcs_cli_git::git::export::{
+    export, export_with_config, load, plan_refs, store, take_export_git_tree_reads, BuildError,
+    ExportReport, ExportedCommit, Exporter, Objects, TreeBuilder, MAIN_REF,
+};
 use pqvcs_cli_git::git::mapping;
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;

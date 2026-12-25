@@ -6,7 +6,7 @@ use pqvcs_server_identity::logkeycert_v2::{KIND_IDENTITY, KIND_JOURNAL};
 
 use pqvcs_server_foundation::id::Digest48;
 use pqvcs_server_identity::logkeycert_v2::{TAG as CERT_TAG, USAGE_CHECKPOINT};
-use pqvcs_server_proofs::genesis_container::*;
+use pqvcs_server_proofs::genesis_container::GenesisContainer;
 use pqvcs_wire::policy::{Policy, Rule, Voter};
 use pqvcs_wire_test_support::wire as e;
 

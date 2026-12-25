@@ -1,6 +1,6 @@
+const MAX_REPORTED_TAG: usize = 64;
+use pqvcs_kernel::encoding::{Decoder, DomainTag, Encoder};
 use pqvcs_kernel::error::DecodeError;
-
-use pqvcs_kernel::encoding::*;
 
 fn tagged(tag: DomainTag, body: &[u8]) -> Vec<u8> {
     let mut v = tag.name().as_bytes().to_vec();

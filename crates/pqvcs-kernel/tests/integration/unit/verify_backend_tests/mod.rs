@@ -12,10 +12,10 @@ use pqvcs_kernel::log::{KeyResolver, ServerEnvelope, StoredEntry};
 use pqvcs_kernel::merkle::MerkleTree;
 
 use pqvcs_kernel::record::{DelegationRecord, LocalOperationRecord, SignedRecord};
-
+use pqvcs_kernel::verify::{
+    BorrowedLocalOp, FlagReason, LogVerificationReport, Verifier, VerifyFailure,
+};
 use std::sync::Arc;
-
-use pqvcs_kernel::verify::*;
 
 use pqvcs_kernel::clock::{Clock, FixedClock};
 

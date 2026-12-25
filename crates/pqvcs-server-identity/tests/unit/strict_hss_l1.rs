@@ -1,5 +1,10 @@
 // Feature: m4-server-core, Property AT-06/AT-07/AT-13: strict HSS L=1 primitive verification
-use pqvcs_server_identity::strict_hss_l1::*;
+use pqvcs_server_identity::strict_hss_l1::{
+    verify_hss_l1, HssL1Error, HssL1ErrorKind, HssL1PublicKey, HssL1Signature, StrictHssL1Verifier,
+    HSS_L1_LEAVES, HSS_L1_LEVELS, HSS_L1_NSPK, HSS_L1_PUBLIC_KEY_LEN, HSS_L1_SIGNATURE_LEN,
+    HSS_L1_SIGNATURE_LMS_TYPE_OFFSET, LMOTS_SHA256_N32_W8_TYPE, LMS_SHA256_M32_H15_TYPE,
+    SIG_Q_OFFSET,
+};
 
 // Positive-vector provenance: NIST ACVP LMS sigVer `internalProjection.json`
 // (revision 1.0), group `LMS_SHA256_M32_H15 LMOTS_SHA256_N32_W8`, as

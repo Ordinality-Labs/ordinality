@@ -1,4 +1,7 @@
-use pqvcs_cli_git::git::drift::*;
+use pqvcs_cli_git::git::drift::{
+    base_for_ref, branch_for_ref, parked_message, parked_ref_for_branch, ref_for_branch,
+    ref_paths_collide, ParkedNumbering,
+};
 
 #[test]
 fn managed_refs_map_to_view_branches() {

@@ -17,8 +17,13 @@ mod git_tests {
 
     use super::*;
     use pqvcs_cli_core::ops::record;
-    use pqvcs_cli_core::ops::test_support::*;
-    use pqvcs_cli_git::git::mapping::*;
+    use pqvcs_cli_core::ops::test_support::{fixture, init, revision, undo, view, Fixture};
+    use pqvcs_cli_git::git::mapping::{
+        cache_path, encode_cache, full_cache_read_count, header_cache_read_count,
+        last_header_read_bytes, load, load_cached_sync_point, load_read_only,
+        load_read_only_with_store, load_single_pass, read_cache, reset_cache_read_counts,
+        write_cache,
+    };
 
     const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 

@@ -3,7 +3,11 @@ use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedGrant, HostedPolicy
 use pqvcs_wire::sha384;
 use std::collections::BTreeSet;
 
-use pqvcs_server_hosted::hosted_scope::*;
+use pqvcs_server_hosted::hosted_scope::{
+    encode_selection_payload, encoded_export_len, mutation_digest, sha384_parts, ExportSelection,
+    HostOutcome, HostedAuditEvent, HostedCaller, HostedOperation, HostedRequestId,
+    HostedScopeError, HostedScopeService, ScopedEvidence, ScopedPolicyRelease, EXPORT_TAG,
+};
 use pqvcs_wire::hosted_enrollment::{
     EvidenceClass, HostedRepositoryIdentity, RetentionTerms, TransferChoices, TransferKind,
 };

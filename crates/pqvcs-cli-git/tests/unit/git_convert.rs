@@ -19,7 +19,11 @@ use pqvcs_kernel::store::ObjectStore;
 
 use crate::git_attributes::config;
 use pqvcs_cli_core::ops::test_support::{fixture, TestDir};
-use pqvcs_cli_git::git::convert::*;
+use pqvcs_cli_git::git::convert::{
+    clean, clean_batch_with_git, clean_with_git, from_work_tree, is_deterministic_clean_filter,
+    needs_parent, smudge, smudge_with_attributes, stage_path_is_safe, AttributeScratch, Cleaned,
+    Smudged,
+};
 
 fn attrs(text: Text) -> PathAttrs {
     PathAttrs {

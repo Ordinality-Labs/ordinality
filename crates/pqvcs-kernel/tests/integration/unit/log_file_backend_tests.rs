@@ -1,14 +1,12 @@
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::KernelError;
-use pqvcs_kernel::log::frames::OpenReport;
-use pqvcs_kernel::log::{LogStorage, StoredEntry};
+use pqvcs_kernel::log::{FileLogStorage, LogStorage, OpenReport, StoredEntry};
 use std::path::{Path, PathBuf};
 
 use std::fs;
 
 use crate::unit::log_backend_tests::entry;
 use crate::unit::test_dir::TestDir;
-use pqvcs_kernel::log::file::*;
 
 /// A log file path in a fresh directory.
 fn log_path(dir: &TestDir) -> PathBuf {

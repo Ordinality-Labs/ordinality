@@ -2,7 +2,10 @@ use pqvcs_hosted_net::HostedScope;
 #[cfg(unix)]
 use std::fs;
 
-use pqvcs_hosted_service::daemon_config::*;
+use pqvcs_hosted_service::daemon_config::{
+    create_private_dir_all, hex_array, hex_encode, parse_peer_scope, write_immutable,
+    write_private, write_private_atomic, DaemonIndependence, TextConfig, DAEMON_CONFIG_SCHEMA,
+};
 
 #[test]
 fn text_config_accepts_repeated_lists_and_rejects_malformed_lines() {

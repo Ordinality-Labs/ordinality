@@ -2,9 +2,9 @@ use pqvcs_kernel::crypto::{KeyPair, Profile, SigAlgorithm, Signature};
 use pqvcs_kernel::encoding::{Canonical, Decoder, DomainTag, Encoder};
 use pqvcs_kernel::error::{DecodeError, KernelError, SigError};
 use pqvcs_kernel::hash::HashAlgorithm;
+use pqvcs_kernel::record::{verify_payload, Payload, Signable, SignedHeader, SignedRecord};
 
 use pqvcs_kernel::crypto::{default_composite_algorithm, MLDSA87_SIGNATURE_LEN};
-use pqvcs_kernel::record::*;
 
 /// A minimal signed record for these tests.
 #[derive(Debug, Clone, PartialEq, Eq)]

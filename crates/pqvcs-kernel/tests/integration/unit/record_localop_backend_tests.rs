@@ -2,11 +2,11 @@ use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::{DomainTag, Encoder};
 use pqvcs_kernel::error::DecodeError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::record::localop::{previous_operation_hash, LocalOperationRecord};
 use pqvcs_kernel::record::SignedRecord;
 
 use pqvcs_kernel::crypto::{KeyPair, Profile, SigAlgorithm};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::record::localop::*;
 use pqvcs_kernel::record::{Payload, SignedHeader};
 
 fn op(signer: KeyId, previous: Vec<u8>, n: u64) -> LocalOperationRecord {

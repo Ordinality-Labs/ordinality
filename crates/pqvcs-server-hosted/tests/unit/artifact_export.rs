@@ -5,7 +5,10 @@ use pqvcs_wire::capsule::Id;
 
 // Feature: m4-server-core, Property AT-C18: artifact export authorization is exact before any evidence probe.
 
-use pqvcs_server_hosted::artifact_export::*;
+use pqvcs_server_hosted::artifact_export::{
+    authorize_artifact_export, ArtifactExportAuthorizationInput, ArtifactExportEntitlement,
+    ArtifactExportError, ArtifactExportScope, ArtifactExportSelector,
+};
 
 fn id(fill: u8) -> Id {
     (b"sha384".to_vec(), vec![fill; 48])

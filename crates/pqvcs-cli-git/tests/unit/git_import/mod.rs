@@ -35,7 +35,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use pqvcs_cli_core::ops::test_support::{fixture, init};
 use pqvcs_cli_core::wc::state::WcRecord;
 use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
-use pqvcs_cli_git::git::import::*;
+use pqvcs_cli_git::git::import::{
+    available_commit_tree, filter_wc_state, flatten_git_tree, has_pending_import, import,
+    import_with_context_and_policy, load, prepare_import, revision_reaches, shallow_commits, store,
+    store_blob, take_checkout_move_git_tree_reads, take_checkout_move_ord_tree_loads,
+    take_flatten_tree_calls, AttrReuse, Conversion, GitTreeShape, IMPORT_LIMIT_ENV,
+};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitLink, GitSyncRecord};
 use pqvcs_kernel::history::{Change, EntryKind, View};

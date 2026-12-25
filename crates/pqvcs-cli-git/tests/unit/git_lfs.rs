@@ -18,7 +18,7 @@ use pqvcs_cli_core::wc::state::Entry;
 use pqvcs_cli_core::wc::tree::TreeCache;
 
 use pqvcs_cli_git::git::config::{AutoCrlf, Eol, GitConfig, RefStorage};
-use pqvcs_cli_git::git::lfs::*;
+use pqvcs_cli_git::git::lfs::{missing_objects, object_path, object_path_in, storage_dir};
 use pqvcs_kernel::git::ObjectFormat;
 
 struct CountingStore<'a> {

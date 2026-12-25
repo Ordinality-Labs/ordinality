@@ -11,7 +11,12 @@ use std::collections::{BTreeMap, BTreeSet};
 // Feature: m4-server-core, Property AT-01/AT-06/AT-18/AT-21: proof result composition
 
 use pqvcs_server_foundation::rec_codec::HashAlg;
-use pqvcs_server_proofs::proof_composition::*;
+use pqvcs_server_proofs::proof_composition::{
+    compose_proof, ProofCompletion, ProofComposition, ProofCompositionError,
+    ProofCompositionErrorKind, ProofCompositionInput, ProofCompositionObservations,
+    ProofCompositionRequirements, ProofDependency, ProofSection, ProofSubjectPin,
+    ValidatedProofSection,
+};
 
 const DOMAIN: [u8; 16] = [0x11; 16];
 const REPO: [u8; 16] = [0x22; 16];

@@ -6,7 +6,12 @@ use pqvcs_wire::hosted_enrollment::HostedScope;
 use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_server_foundation::storage::{FenceToken, StorageObjectMetadata};
-use pqvcs_server_proofs::hosted_witness::*;
+use pqvcs_server_proofs::hosted_witness::{
+    HostedWitnessCompletion, HostedWitnessCoordinator, HostedWitnessError, HostedWitnessOutcome,
+    HostedWitnessPaths, HostedWitnessReceipt, HostedWitnessReconciliation, HostedWitnessRequest,
+    RequestRecord, State, WitnessChainLink, WitnessPolicyPin, WitnessPublicationPin,
+    WitnessRosterPin, STATUS_COMPLETE,
+};
 use pqvcs_server_proofs::witness_quorum::WitnessQuorumResponse;
 use pqvcs_wire::hosted_enrollment::HostedRepositoryIdentity;
 

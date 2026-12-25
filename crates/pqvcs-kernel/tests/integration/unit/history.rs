@@ -1,10 +1,13 @@
 use pqvcs_kernel::encoding::{Canonical, Decoder, DomainTag, Encoder};
 use pqvcs_kernel::error::{DecodeError, KernelError};
 use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{
+    check_entry_name, fold, Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind,
+    MultiConflict, Tree, TreeEntry, View,
+};
 use pqvcs_kernel::record::action::encode_optional_object_id;
 
 use pqvcs_kernel::hash::HashAlgorithm;
-use pqvcs_kernel::history::*;
 
 fn id(n: u8) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, &[n])

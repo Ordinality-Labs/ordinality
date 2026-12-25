@@ -13,7 +13,10 @@ use pqvcs_cli_git::hooks::shebang::{
     parse_shebang, read_shebang_line, resolve_shebang_command_with, ShebangTarget,
     MAX_SHEBANG_BYTES,
 };
-use pqvcs_cli_git::hooks::*;
+use pqvcs_cli_git::hooks::{
+    resolve_git_pre_commit_hook, run_commit_msg, run_post_save, run_pre_push, run_pre_save,
+    verify_no_symlink_components, SignerKind,
+};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 
