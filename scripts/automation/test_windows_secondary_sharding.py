@@ -382,6 +382,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
             "WINDOWS_SECONDARY_LANES": "[]",
             "WINDOWS_BUILD_RESULT": "success",
             "WINDOWS_STATIC_RESULT": "success",
+            "WINDOWS_PR_CORE_RESULT": "skipped",
             "WINDOWS_SECONDARY_BUILD_RESULT": "skipped",
             "WINDOWS_SECONDARY_SHARD_RESULT": "skipped",
             "WINDOWS_SHARD_RESULT": "success",

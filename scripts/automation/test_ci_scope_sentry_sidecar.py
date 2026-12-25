@@ -350,6 +350,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             "FULL_CI": "false",
             "WINDOWS_BUILD_RESULT": "skipped",
             "WINDOWS_STATIC_RESULT": "skipped",
+            "WINDOWS_PR_CORE_RESULT": "skipped",
             "WINDOWS_SECONDARY_BUILD_RESULT": "skipped",
             "WINDOWS_SECONDARY_SHARD_RESULT": "skipped",
             "WINDOWS_SHARD_RESULT": "skipped",
@@ -370,6 +371,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                 "SCOPE_DOCTEST": "false",
                 "WINDOWS_SECONDARY_LANES": "[]",
                 "WINDOWS_STATIC_RESULT": "success",
+                "WINDOWS_PR_CORE_RESULT": "success",
                 "WINDOWS_SENTRY_SIDECAR_RESULT": "success",
             }, 0),
             ("rust_and_sidecar_fails_on_sidecar_error", {
@@ -381,6 +383,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                 "SCOPE_DOCTEST": "false",
                 "WINDOWS_SECONDARY_LANES": "[]",
                 "WINDOWS_STATIC_RESULT": "success",
+                "WINDOWS_PR_CORE_RESULT": "success",
                 "WINDOWS_SENTRY_SIDECAR_RESULT": "failure",
             }, 1),
         )

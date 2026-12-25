@@ -662,8 +662,43 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
             macos_body,
         )
         self.assertNotIn("mold", macos_body)
+        self.assertIn("cargo clippy --locked --workspace --all-targets", macos_body)
+        self.assertIn("-- -D warnings", macos_body)
+        for crate in (
+            "pqvcs-kernel",
+            "pqvcs-keystore",
+            "pqvcs-sign",
+            "pqvcs-cli-core",
+            "pqvcs-cli-wc",
+            "pqvcs-cli-git",
+            "pqvcs-cli",
+            "pqvcs-wire",
+            "pqvcs-wire-proofs",
+            "pqvcs-proof-verifier",
+            "pqvcs-hosted-client",
+        ):
+            self.assertIn(f"-p {crate}", macos_body)
+        self.assertIn("./actions/verify-proof/run.sh", macos_body)
+        self.assertIn("pqvcs/proof-verify-result/v1", macos_body)
+        self.assertIn("pqvcs/proof-refusal/v1", macos_body)
         self.assertIn("--no-default-features", macos_body)
         self.assertIn("--features fault-injection", macos_body)
+
+        pr_core_match = re.search(
+            r"^  windows_pr_core:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(pr_core_match, "missing windows_pr_core job in check.yml")
+        assert pr_core_match is not None
+        pr_core_body = pr_core_match.group(1)
+        self.assertIn("runs-on: windows-latest", pr_core_body)
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            pr_core_body,
+        )
+        self.assertIn("PROPTEST_CASES: 32", pr_core_body)
+        self.assertIn("./scripts/check.ps1 -CiPrCore", pr_core_body)
 
         toolchain_action = (
             ROOT / "actions" / "setup-rust-toolchain" / "action.yml"
@@ -680,6 +715,7 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
             "linux_sentry_sidecar",
             "windows_build",
             "windows_static",
+            "windows_pr_core",
             "windows_secondary_build",
             "windows_sentry_sidecar",
             "macos",
