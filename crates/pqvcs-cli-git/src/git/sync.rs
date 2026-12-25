@@ -1983,11 +1983,9 @@ fn finish_interrupted_refs(
             }
         }
     } else {
-        // Legacy markers carry no observed refs. Keep them readable and use
-        // the previous Sync_Point exactly as recovery did before the keys existed.
+        // Legacy markers carry no observed refs; use the previous Sync_Point.
         let previous_refs = previous.map(sync_ref_map).unwrap_or_default();
-        let mut names = BTreeSet::new();
-        names.extend(previous_refs.keys().cloned());
+        let mut names: BTreeSet<_> = previous_refs.keys().cloned().collect();
         names.extend(planned_refs.keys().cloned());
         for name in names {
             let before = previous_refs.get(&name).cloned();
