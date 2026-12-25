@@ -5,11 +5,20 @@ pub(in crate::git::export) mod export {
     use pqvcs_kernel::git::{GitSyncRecord, HeadState, ObjectFormat};
     use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide};
 
-    use super::super::*;
+    use super::super::{
+        commit_body, config, export, export_with_config, git_hex, load, loose_object_exists,
+        op_type, parse_commit_body, parse_tree, plan_refs, ref_for_branch, rehydrate_commits,
+        store, take_export_git_tree_reads, tree_body, AttributeScratch, AttributesLoader, BTreeMap,
+        BTreeSet, BuildError, CatFile, Change, CliError, EntryKind, ExportReport, ExportedCommit,
+        Exporter, ForeignEntry, Git, GitCommitRecord, GitId, GitObjectType, GitState, GitTreeEntry,
+        HashMap, KernelError, LooseWriter, NewCommit, ObjectId, Objects, Origin, RefStorage, Repo,
+        Tree, TreeBuilder, TreeEntry, View, MAIN_REF,
+    };
     use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
     use crate::git::mapping;
     use pqvcs_cli_core::ops::record;
     use pqvcs_cli_core::ops::test_support::{fixture, init, Fixture};
+    use pqvcs_kernel::store::ObjectStore;
 
     pub(in crate::git::export) const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -43,23 +52,19 @@ pub(in crate::git::export) mod export {
             scratch.git(&["config", "core.filemode", "false"]);
             scratch
         }
-
         pub(in crate::git::export) fn git(&self, args: &[&str]) -> Vec<u8> {
             let out = real_git(self.fixture.repo.root(), args);
             assert!(out.status.success(), "git {args:?}: {out:?}");
             out.stdout
         }
-
         fn writer(&self) -> LooseWriter {
             LooseWriter::new(self.git.git_dir().join("objects"), FORMAT)
         }
-
         fn remove_object(&self, git: &GitId) {
             let hex = git_hex(git);
             let (dir, name) = hex.split_at(2);
             fs::remove_file(self.git.git_dir().join("objects").join(dir).join(name)).unwrap();
         }
-
         pub(in crate::git::export) fn plan(&mut self) -> ExportReport {
             let f = &mut self.fixture;
             let mapping = mapping::load(&f.repo, &f.idx).unwrap();
@@ -72,13 +77,11 @@ pub(in crate::git::export) mod export {
             );
             report
         }
-
         fn record_sync(&mut self, kind: u64, view: &View, sync: &GitSyncRecord) {
             let f = &mut self.fixture;
             let sync = store(&f.repo, sync).unwrap();
             record(&f.repo, &mut f.idx, &f.device, kind, view, &[sync], None).unwrap();
         }
-
         pub fn revision(&self, tag: u8, tree: &ObjectId, parents: &[ObjectId]) -> ObjectId {
             store(
                 &self.fixture.repo,
@@ -93,7 +96,6 @@ pub(in crate::git::export) mod export {
             )
             .unwrap()
         }
-
         pub fn save(&mut self, tip: &ObjectId, branches: &[(&[u8], &ObjectId)]) -> View {
             let empty = store(&self.fixture.repo, &Tree::empty()).unwrap();
             let wc = self.revision(99, &empty, std::slice::from_ref(tip));
@@ -115,7 +117,6 @@ pub(in crate::git::export) mod export {
             .unwrap();
             view
         }
-
         pub fn remember_export(&mut self, view: &View, report: &ExportReport) {
             let mut refs = Vec::new();
             for update in &report.updates {
@@ -141,18 +142,15 @@ pub(in crate::git::export) mod export {
             .unwrap();
             self.record_sync(op_type::GIT_EXPORT, view, &sync);
         }
-
         pub(in crate::git::export) fn record_of(&self, commit: &ExportedCommit) -> GitCommitRecord {
             load(&self.fixture.repo, &commit.record).unwrap()
         }
-
         pub(in crate::git::export) fn tree_of(&self, id: &GitId) -> Vec<GitTreeEntry> {
             let mut reader = CatFile::start(&self.git).unwrap();
             let (kind, body) = reader.read(id).unwrap().unwrap();
             assert_eq!(kind, GitObjectType::Tree);
             parse_tree(FORMAT, &body).unwrap()
         }
-
         pub(in crate::git::export) fn raw(&self, kind: &str, id: &GitId) -> Vec<u8> {
             self.git(&["cat-file", kind, &git_hex(id)])
         }

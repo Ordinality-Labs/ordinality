@@ -12,8 +12,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import python_reader as pr  # noqa: E402
+from docs.m4 import python_reader as pr
 
 
 def u(value: int) -> bytes:

@@ -2,7 +2,11 @@ use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile};
 use pqvcs_kernel::encoding::{DomainTag, Encoder};
 use pqvcs_kernel::error::{DecodeError, KernelError, SigError};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::record::agent_change_warrant::*;
+use pqvcs_kernel::record::agent_change_warrant::{
+    compute_use_key, sign_warrant, verify_warrant_device_signature, warrant_object_id,
+    AgentChangeWarrant, MAX_BRANCH_OR_TARGET_BYTES, MAX_NONCE_LEN, MAX_RUN_BYTES,
+    MAX_WARRANT_PATHS, MAX_WARRANT_PATH_BYTES, MAX_WARRANT_PATH_SEGMENT_BYTES, MIN_NONCE_LEN,
+};
 use pqvcs_kernel::record::ActionType;
 
 use crate::unit::test_helpers::strict_header;

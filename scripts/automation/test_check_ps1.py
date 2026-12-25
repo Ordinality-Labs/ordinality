@@ -8,13 +8,14 @@ import textwrap
 import unittest
 from pathlib import Path
 
-_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
-if _AUTOMATION_DIR not in sys.path:
-    sys.path.insert(0, _AUTOMATION_DIR)
-
-from check_ps1_fault_workers_test import CheckPs1FaultWorkersMixin  # noqa: E402
-from check_ps1_worker_mode_test import CheckPs1WorkerModeMixin  # noqa: E402
-from harness_helpers import write_stub_binary as _write_stub_binary  # noqa: E402
+try:
+    from scripts.automation.check_ps1_fault_workers_test import CheckPs1FaultWorkersMixin
+    from scripts.automation.check_ps1_worker_mode_test import CheckPs1WorkerModeMixin
+    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+except ModuleNotFoundError:
+    from check_ps1_fault_workers_test import CheckPs1FaultWorkersMixin
+    from check_ps1_worker_mode_test import CheckPs1WorkerModeMixin
+    from harness_helpers import write_stub_binary as _write_stub_binary
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"

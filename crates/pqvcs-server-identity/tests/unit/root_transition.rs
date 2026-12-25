@@ -9,7 +9,11 @@ use pqvcs_server_identity::authority_event::{self, RootPackage};
 // test failure, not a silently updated expectation.
 
 use pqvcs_server_identity::authority_event::{Body, EventType, RootActivated, TAG as EVENT_TAG};
-use pqvcs_server_identity::root_transition::*;
+use pqvcs_server_identity::root_transition::{
+    check_items, check_packages, digest_input, encode_type11, package_list_bytes,
+    root_package_bytes, transition_subject, AuthDigest, RootSigCheck, RootTransitionError,
+    Section7Kind2, TransitionR, VerifiedSlot,
+};
 use pqvcs_server_identity::rootdigest_v2::TAG as ROOTDIGEST_TAG;
 use pqvcs_wire_test_support::wire as e;
 

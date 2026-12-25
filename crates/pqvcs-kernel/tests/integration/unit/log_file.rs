@@ -1,6 +1,6 @@
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::KernelError;
-use pqvcs_kernel::log::*;
+use pqvcs_kernel::log::{FileLogStorage, LogStorage, OpenReport, StoredEntry};
 use std::path::{Path, PathBuf};
 
 use std::fs;

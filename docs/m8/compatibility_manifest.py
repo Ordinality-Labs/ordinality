@@ -14,11 +14,7 @@ import re
 import sys
 from pathlib import Path
 
-_M8_DIR = str(Path(__file__).resolve().parent)
-if _M8_DIR not in sys.path:
-    sys.path.insert(0, _M8_DIR)
-
-from manifest_common import bind_manifest_helpers, sha384_bytes  # noqa: E402
+from docs.m8.manifest_common import bind_manifest_helpers, sha384_bytes
 
 MANIFEST_REL = Path("docs/m8/compatibility-manifest.json")
 PIN_DIGEST_RE = re.compile(r"^sha384:[0-9a-f]{96}$")
