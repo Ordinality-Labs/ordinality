@@ -59,7 +59,7 @@ pub(crate) enum GitHooksPath {
 }
 
 /// The Git binary and the repository it is configured to work on.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Git {
     exe: PathBuf,
     version: (u32, u32, u32),

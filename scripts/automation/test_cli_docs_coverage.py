@@ -53,9 +53,10 @@ class CliDocsCoverageTests(unittest.TestCase):
     def test_repo_passes_with_full_coverage(self) -> None:
         cli_commands, documented, errors = self.mod.check_coverage()
         self.assertEqual(errors, [], f"unexpected coverage errors: {errors}")
-        self.assertEqual(len(cli_commands), 47)
+        self.assertEqual(len(cli_commands), 48)
         self.assertIn("bisect", cli_commands)
         self.assertIn("clone", cli_commands)
+        self.assertIn("pr", cli_commands)
         self.assertIn("pull", cli_commands)
         self.assertIn("tag", cli_commands)
         self.assertIn("workspace", cli_commands)
@@ -66,7 +67,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             self.mod.CLI_MAIN.read_text(encoding="utf-8"),
             commands_dir=self.mod.CLI_COMMANDS_DIR,
         )
-        self.assertEqual(len(visible_surface), 45)
+        self.assertEqual(len(visible_surface), 46)
         self.assertEqual(hidden_commands, {"hosted", "rehearse"})
         self.assertNotIn("hosted", visible_surface)
         self.assertNotIn("rehearse", visible_surface)

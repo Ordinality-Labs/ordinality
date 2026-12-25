@@ -26,6 +26,7 @@ pub(crate) use pqvcs_cli_core::helpers;
 pub(crate) use pqvcs_cli_core::ops;
 pub(crate) use pqvcs_cli_core::repo;
 pub(crate) use pqvcs_cli_core::CliError;
+pub(crate) use pqvcs_cli_engine::forge;
 pub(crate) use pqvcs_cli_engine::revset;
 pub(crate) use pqvcs_cli_engine::wc;
 pub(crate) use pqvcs_cli_git::git;

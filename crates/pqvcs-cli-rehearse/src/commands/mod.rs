@@ -2,4 +2,4 @@
 
 pub mod rehearse;
 
-pub(crate) use pqvcs_cli_engine::commands::{integrate, open_index_read_only, RunContext};
+pub(crate) use pqvcs_cli_engine::commands::{integrate, open_index_read_only, pr, RunContext};

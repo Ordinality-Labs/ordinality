@@ -22,11 +22,11 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-engine": {
-      "unreferenced_pub": 211,
+      "unreferenced_pub": 227,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-git": {
-      "unreferenced_pub": 89,
+      "unreferenced_pub": 90,
       "own_test_only_pub": 31
     },
     "pqvcs-cli-hosted": {

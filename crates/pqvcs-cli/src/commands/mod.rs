@@ -3,6 +3,7 @@
 pub(crate) mod completions;
 
 pub use pqvcs_cli_agent::commands::{agent, undo_run};
+pub(crate) use pqvcs_cli_engine::commands::pr;
 pub use pqvcs_cli_engine::commands::{
     finish, finish_sync_with_context, finish_with_context, has_colocated_git, open_index_read_only,
     open_index_write, save, undo, undo_revision, BridgeContext, RunContext,

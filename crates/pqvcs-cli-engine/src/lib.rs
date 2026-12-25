@@ -19,6 +19,7 @@
 
 pub mod commands;
 pub mod diff_search;
+pub mod forge;
 pub mod proof;
 pub mod revset;
 pub mod wc;

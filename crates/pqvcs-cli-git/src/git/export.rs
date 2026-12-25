@@ -543,7 +543,7 @@ impl Objects<'_> {
         }
         let reader = match &mut self.reader {
             Some(reader) => reader,
-            slot => slot.insert(CatFile::start(self.git)?),
+            slot => slot.insert(CatFile::start_with_config(self.git, self.cfg)?),
         };
         match reader.read(id)? {
             Some((kind, body)) if kind == expected => Ok(Some(body)),

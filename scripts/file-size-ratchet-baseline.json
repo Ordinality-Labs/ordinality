@@ -149,7 +149,7 @@
     "crates/pqvcs-cli-git/src/git/import/tests.rs": 2834,
     "crates/pqvcs-cli-git/src/git/index/tests.rs": 1484,
     "crates/pqvcs-cli-git/src/git/refs/tests.rs": 2409,
-    "crates/pqvcs-cli-git/src/git/sync/tests.rs": 3654,
+    "crates/pqvcs-cli-git/src/git/sync/tests.rs": 3652,
     "crates/pqvcs-cli-wc/src/wc/checkout/tests.rs": 3219,
     "crates/pqvcs-cli/tests/integration/backend_agent.rs": 1948,
     "crates/pqvcs-cli/tests/integration/cli_agent_inspect.rs": 1694,
