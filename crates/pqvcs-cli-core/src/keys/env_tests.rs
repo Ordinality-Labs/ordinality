@@ -1,5 +1,7 @@
 use std::sync::{Arc, Barrier};
 
+use pqvcs_keystore::file::DEVICE_KEY_DIR_VAR;
+
 use super::*;
 use crate::env::EnvGuard;
 

@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use pqvcs_cli_core::keys::{device_signer_for_profile, VerifiedKeyStore};
 use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::keys::Profile;
@@ -15,14 +16,13 @@ use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::save::id_prefix;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
-use crate::keys::{device_signer, ensure_key_store_outside_repo};
+use crate::keys::{ensure_key_store_outside_repo, Signer};
 use crate::ops::{record, OpIndex};
 use crate::prefs::{
     local_preferences_path, read_preferences_if_exists, validate_raw_value, write_preferences,
@@ -86,15 +86,15 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         return Err(CliError::RepositoryExists(target));
     }
     let key_store = ctx.key_store()?;
-    ensure_key_store_outside_repo(&root, &key_store)?;
+    let verified_key_store = ensure_key_store_outside_repo(&root, &key_store)?;
     let preflight = if !args.no_git {
         crate::git::colocate::preflight_init(&root)?
     } else {
         None
     };
     let staging = make_staging_dir(&root)?;
-    let (op, signer) = match build_repository(&staging, &key_store, hash, profile, ctx) {
-        Ok(built) => built,
+    let (op, signer) = match build_repository(&staging, &verified_key_store, hash, profile, ctx) {
+        Ok(result) => result,
         Err(error) => {
             let _ = fs::remove_dir_all(&staging);
             return Err(error);
@@ -148,15 +148,15 @@ fn prepare_target_dir(root: &Path) -> Result<(), CliError> {
 /// the real root as one atomic directory entry.
 fn build_repository(
     staging_root: &Path,
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
     hash: HashAlgorithm,
     profile: Profile,
     ctx: &RunContext,
-) -> Result<(ObjectId, crate::keys::Signer), CliError> {
+) -> Result<(ObjectId, Signer), CliError> {
     let repo = Repo::init(staging_root, hash, profile)?;
     let mut idx = super::open_index_write(&repo)?;
     let mut stderr = ctx.stderr_writer();
-    let signer = device_signer(&repo, key_store, &mut stderr)?;
+    let signer = device_signer_for_profile(profile, key_store, &mut stderr)?;
 
     let (revision, view) = repo.with_store_batch(|batch| {
         let tree = Tree::empty().encode()?;
@@ -193,7 +193,7 @@ fn build_repository(
 fn finish_snapshot(
     cwd: &Path,
     init_op: &ObjectId,
-    signer: &crate::keys::Signer,
+    signer: &Signer,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
     as_json: bool,
