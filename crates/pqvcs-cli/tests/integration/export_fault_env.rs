@@ -13,6 +13,7 @@ use pqvcs_cli::commands::{self, RunContext};
 use pqvcs_cli::git::sync::fault::process::{parse, Action};
 use pqvcs_cli::git::sync::fault::Point;
 use pqvcs_cli::git::{colocate, mapping, sync};
+use pqvcs_cli::keys::ensure_key_store_outside_repo;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
 
@@ -161,7 +162,9 @@ fn head_written_exits_after_undoing_a_git_head_move_with_autocrlf() {
         common::init_repo(&ord);
         common::with_write_repo(&ord, |repo, idx, signer| {
             colocate::colocate(repo).unwrap();
-            commands::prepare(repo, idx, signer, &key_store, &[]).unwrap();
+            let verified_key_store =
+                ensure_key_store_outside_repo(repo.root(), &key_store).unwrap();
+            commands::prepare(repo, idx, signer, &verified_key_store, &[]).unwrap();
             commands::finish(repo, idx, signer).unwrap();
         });
         fs::write(ord.work().join("note.txt"), "first\n").unwrap();
@@ -203,7 +206,9 @@ fn head_written_exits_after_undoing_a_git_head_move_with_autocrlf() {
         .unwrap();
         git_ok(&ord, &["checkout", "-q", "-b", "fault-feature", "HEAD~1"]);
         common::with_write_repo(&ord, |repo, idx, signer| {
-            commands::prepare(repo, idx, signer, &key_store, &[]).unwrap();
+            let verified_key_store =
+                ensure_key_store_outside_repo(repo.root(), &key_store).unwrap();
+            commands::prepare(repo, idx, signer, &verified_key_store, &[]).unwrap();
             let mapping = mapping::load(repo, idx).unwrap();
             sync::export(repo, idx, signer, &mapping).unwrap();
         });

@@ -1,6 +1,6 @@
 //! Lazy resource wrappers for colocated Git imports.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
@@ -13,7 +13,7 @@ use pqvcs_kernel::store::ObjectStore;
 use super::super::attributes::AttributesLoader;
 use super::super::binary::Git;
 use super::super::config::GitConfig;
-use super::super::convert::AttributeScratch;
+use super::super::convert::{self, AttributeScratch, FilterState};
 use super::super::drift::{ParkedName, ParkedNumbering};
 use super::super::objects::CatFile;
 use super::super::refs::{self, GitState};
@@ -51,6 +51,8 @@ pub(super) struct ImportCaches {
     pub(super) tree_cache: ParsedGitTreeCache,
     pub(super) attrs_loader: AttributesLoader,
     pub(super) scratch: AttributeScratch,
+    pub(super) filter_state: FilterState,
+    pub(super) driver_fingerprints: BTreeMap<Vec<u8>, String>,
 }
 
 impl ImportCaches {
@@ -72,6 +74,8 @@ impl ImportCaches {
                     tree_cache: ParsedGitTreeCache::default(),
                     attrs_loader: AttributesLoader::new(repo, cfg),
                     scratch: AttributeScratch::new(repo, cfg),
+                    filter_state: FilterState::load(repo),
+                    driver_fingerprints: convert::compute_driver_fingerprints(repo.root(), cfg),
                 }))
             }
         }

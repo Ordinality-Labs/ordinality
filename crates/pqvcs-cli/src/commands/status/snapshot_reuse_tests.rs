@@ -34,16 +34,17 @@ fn snapshot_tree_handoff_reuses_view_change_and_trees_and_matches_uncached() {
     let key_store = pqvcs_keystore::KeyStore::file(
         std::env::temp_dir().join(format!("ord-status-handoff-keys-{}", std::process::id())),
     );
+    let verified = crate::keys::ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
 
     // Create nested files and an empty directory marker in the repository.
     std::fs::create_dir_all(f.repo.root().join("src/nested")).unwrap();
     std::fs::write(f.repo.root().join("src/nested/a.rs"), b"fn a() {}\n").unwrap();
     std::fs::write(f.repo.root().join("src/b.rs"), b"fn b() {}\n").unwrap();
-    let _ = crate::commands::prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+    let _ = crate::commands::prepare(&f.repo, &mut f.idx, &f.device, &verified, &[]).unwrap();
 
     // Clean run via prepare_for_status populates SnapshotTreeState in BridgeContext.
     let (report, mut cached_bridge) =
-        crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &key_store).unwrap();
+        crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
     let snapshot = cached_bridge
         .snapshot_tree()
         .expect("prepare_for_status must populate BridgeContext.snapshot_tree");
@@ -101,7 +102,7 @@ fn snapshot_tree_handoff_reuses_view_change_and_trees_and_matches_uncached() {
 
     // Verify stale SnapshotTreeState (mismatched view_id) falls back cleanly.
     let (_, mut stale_bridge) =
-        crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &key_store).unwrap();
+        crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
     let mut stale_snapshot = stale_bridge.take_snapshot_tree().unwrap();
     stale_snapshot.view_id = ObjectId::of_encoded(f.repo.config().hash, b"stale-view");
     stale_bridge.set_snapshot_tree(stale_snapshot);
@@ -125,6 +126,7 @@ fn status_skips_duplicate_portability_in_scan_and_reports_once_in_collect_status
         "ord-status-portability-keys-{}",
         std::process::id()
     )));
+    let verified = crate::keys::ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
     let base_units = f
         .repo
         .root()
@@ -151,7 +153,7 @@ fn status_skips_duplicate_portability_in_scan_and_reports_once_in_collect_status
     }
     std::fs::write(&disk_path, b"long\n").unwrap();
     let (report, mut cached_bridge) =
-        crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &key_store).unwrap();
+        crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
     assert!(
         report
             .warnings
