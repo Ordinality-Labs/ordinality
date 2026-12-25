@@ -1,4 +1,4 @@
-use pqvcs_kernel::artifact::{read_signature_file, Claims, VerifyOptions};
+use pqvcs_kernel::artifact::{read_signature_file, VerifyOptions};
 use pqvcs_kernel::crypto::KeyPair;
 
 use super::*;
