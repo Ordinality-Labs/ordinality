@@ -22,6 +22,8 @@ use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
     TrustPublisherArgs, UnenrollArgs,
 };
+#[cfg(feature = "hosted-client")]
+use crate::commands::hosted::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use crate::commands::key::{
     KeyCommand, KeyExportArgs, KeyLabelArgs, KeyListArgs, KeyTrustArgs, KeyUntrustArgs,
 };
@@ -67,6 +69,12 @@ pub(in crate::cli) enum NestedChild {
     HostedPolicyImport,
     HostedDisableSync,
     HostedEnableSync,
+    #[cfg(feature = "hosted-client")]
+    HostedPolicyPull,
+    #[cfg(feature = "hosted-client")]
+    HostedProofPush,
+    #[cfg(feature = "hosted-client")]
+    HostedSyncStatus,
     GitColocate,
     GitSync,
     GitClone,
@@ -137,6 +145,12 @@ impl NestedChild {
             (TopCommand::Hosted, "policy-import") => Some(Self::HostedPolicyImport),
             (TopCommand::Hosted, "disable-sync") => Some(Self::HostedDisableSync),
             (TopCommand::Hosted, "enable-sync") => Some(Self::HostedEnableSync),
+            #[cfg(feature = "hosted-client")]
+            (TopCommand::Hosted, "policy-pull") => Some(Self::HostedPolicyPull),
+            #[cfg(feature = "hosted-client")]
+            (TopCommand::Hosted, "proof-push") => Some(Self::HostedProofPush),
+            #[cfg(feature = "hosted-client")]
+            (TopCommand::Hosted, "sync-status") => Some(Self::HostedSyncStatus),
             (TopCommand::Git, "colocate") => Some(Self::GitColocate),
             (TopCommand::Git, "sync") => Some(Self::GitSync),
             (TopCommand::Git, "clone") => Some(Self::GitClone),
@@ -212,6 +226,12 @@ impl NestedChild {
             }
             Self::HostedDisableSync => ClapCommand::new("disable-sync"),
             Self::HostedEnableSync => ClapCommand::new("enable-sync"),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedPolicyPull => PolicyPullArgs::augment_args(ClapCommand::new("policy-pull")),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedProofPush => ProofPushArgs::augment_args(ClapCommand::new("proof-push")),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedSyncStatus => SyncStatusArgs::augment_args(ClapCommand::new("sync-status")),
             Self::GitColocate => ColocateArgs::augment_args(ClapCommand::new("colocate")),
             Self::GitSync => SyncArgs::augment_args(ClapCommand::new("sync")),
             Self::GitClone => CloneArgs::augment_args(ClapCommand::new("clone")),
@@ -318,6 +338,18 @@ impl NestedChild {
             ))),
             Self::HostedDisableSync => Command::Hosted(Box::new(HostedCommand::DisableSync)),
             Self::HostedEnableSync => Command::Hosted(Box::new(HostedCommand::EnableSync)),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedPolicyPull => Command::Hosted(Box::new(HostedCommand::PolicyPull(
+                PolicyPullArgs::from_arg_matches(matches)?,
+            ))),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedProofPush => Command::Hosted(Box::new(HostedCommand::ProofPush(
+                ProofPushArgs::from_arg_matches(matches)?,
+            ))),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedSyncStatus => Command::Hosted(Box::new(HostedCommand::SyncStatus(
+                SyncStatusArgs::from_arg_matches(matches)?,
+            ))),
             Self::GitColocate => Command::Git(GitCommand::Colocate(
                 ColocateArgs::from_arg_matches(matches)?,
             )),

@@ -519,6 +519,12 @@ fn command_name(command: &Command) -> &'static str {
             HostedCommand::PolicyImport(_) => "hosted policy-import",
             HostedCommand::DisableSync => "hosted disable-sync",
             HostedCommand::EnableSync => "hosted enable-sync",
+            #[cfg(feature = "hosted-client")]
+            HostedCommand::PolicyPull(_) => "hosted policy-pull",
+            #[cfg(feature = "hosted-client")]
+            HostedCommand::ProofPush(_) => "hosted proof-push",
+            #[cfg(feature = "hosted-client")]
+            HostedCommand::SyncStatus(_) => "hosted sync-status",
         },
         Command::Git(cmd) => match cmd {
             GitCommand::Colocate(_) => "git colocate",
@@ -606,10 +612,20 @@ fn supports_json(command: &Command) -> bool {
         ) => false,
         Command::Stash(args) => matches!(args.subcommand, None | Some(StashCommand::List(_))),
         Command::Proof(ProofCommand::Protect(_)) => false,
-        Command::Hosted(cmd) => matches!(
-            &**cmd,
-            HostedCommand::Preview(_) | HostedCommand::Status(_) | HostedCommand::PolicyImport(_)
-        ),
+        Command::Hosted(cmd) => match &**cmd {
+            HostedCommand::Preview(_)
+            | HostedCommand::Status(_)
+            | HostedCommand::PolicyImport(_) => true,
+            #[cfg(feature = "hosted-client")]
+            HostedCommand::PolicyPull(_)
+            | HostedCommand::ProofPush(_)
+            | HostedCommand::SyncStatus(_) => true,
+            HostedCommand::Enroll(_)
+            | HostedCommand::Unenroll(_)
+            | HostedCommand::TrustPublisher(_)
+            | HostedCommand::DisableSync
+            | HostedCommand::EnableSync => false,
+        },
         Command::Tag(cmd) => matches!(cmd, TagCommand::List(_)),
         Command::Key(cmd) => matches!(cmd, KeyCommand::List(_)),
         _ => true,
