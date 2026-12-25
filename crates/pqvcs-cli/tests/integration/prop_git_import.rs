@@ -1128,8 +1128,7 @@ fn validate_import(
                 "a fresh Change_ID collided with an existing Change"
             );
         }
-        let predecessor = latest.get(&change.id).cloned();
-        let expected_predecessors = predecessor.into_iter().collect::<Vec<_>>();
+        let expected_predecessors: Vec<_> = latest.get(&change.id).cloned().into_iter().collect();
         prop_assert_eq!(
             change.predecessors.as_slice(),
             expected_predecessors.as_slice()

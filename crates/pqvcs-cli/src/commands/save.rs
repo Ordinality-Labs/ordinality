@@ -19,9 +19,7 @@ use pqvcs_keystore::KeyStore;
 mod agent_proof;
 
 use super::editor;
-use super::hunk_select::{
-    build_candidates, materialize_selected_tree, prompt_select_hunks, HunkSelection,
-};
+use super::hunk_select::materialize_selected_tree;
 use super::integrate::load_change;
 use super::RunContext;
 use crate::error::CliError;
@@ -34,6 +32,7 @@ use crate::wc::scan::{RevisionScan, SnapshotReport};
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
 mod format;
+mod patch;
 mod paths;
 mod template;
 
@@ -162,80 +161,13 @@ fn save_with_terminal_and_input(
         ));
     }
 
-    let mut hunk_selection: Option<HunkSelection> = None;
-    let mut patch_pre_scan: Option<PreEditorScan> = None;
-    let mut patch_pre_tree: Option<ObjectId> = None;
-
-    if args.patch {
-        let (candidates, pre_scan, pre_tree) = {
-            let repo = ctx.open_repo(LockMode::Read)?;
-            super::bisect::refuse_bisect_in_progress(&repo)?;
-            let signer_kind = resolve_signer_kind(ctx, &repo, key_store)?;
-            if args.no_verify && signer_kind == crate::hooks::SignerKind::Agent {
-                return Err(CliError::AgentNoVerify);
-            }
-            let idx = super::open_index_read_only(&repo)?;
-            let view_id = idx.current_view().cloned();
-            let ops_len = idx.ops().len();
-            let wc_state_stamp = file_stamp(&crate::wc::state::path(&repo));
-            let wc_journal_stamp = file_stamp(&crate::wc::state::journal_path(&repo));
-            let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
-            let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
-            let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-            let scan = crate::wc::scan::scan_revision_with_store(&repo, &idx, &include, &overlay)?;
-
-            let current = match &scan.changed {
-                Some((_, snap_rev)) => load_change(&overlay, snap_rev)?,
-                None => {
-                    let view_id = view_id.clone().ok_or(KernelError::InvalidParams(
-                        "save needs the init operation first",
-                    ))?;
-                    let view = load_view(&overlay, &view_id)?;
-                    load_change(&overlay, repo.workspace_working_copy(&view)?)?
-                }
-            };
-            let empty_tree = empty_tree_id(&repo)?;
-            let base_tree = if args.amend {
-                let prev_rev = current.parents.first().ok_or(KernelError::InvalidParams(
-                    "cannot amend: no parent revision (@-) to amend",
-                ))?;
-                load_change(&overlay, prev_rev)?.tree
-            } else {
-                match current.parents.first() {
-                    Some(parent) => load_change(&overlay, parent)?.tree,
-                    None => empty_tree,
-                }
-            };
-            let candidates = build_candidates(
-                &overlay,
-                &base_tree,
-                &current.tree,
-                &save_paths,
-                repo.config().case_insensitive,
-            )?;
-            if candidates.is_empty() && !args.allow_empty {
-                return Err(CliError::NothingToSave);
-            }
-            let pre_scan = PreEditorScan {
-                overlay: overlay.into_detached(),
-                scan,
-                view_id,
-                ops_len,
-                wc_state_stamp,
-                wc_journal_stamp,
-            };
-            (candidates, pre_scan, current.tree)
-        };
-        // `repo` and its read lock are dropped before interactive hunk prompting.
-        let mut out_writer = ctx.stdout_writer();
-        let selection = prompt_select_hunks(&candidates, "Save", input, &mut out_writer)?;
-        if !selection.has_accepted() && !args.allow_empty {
-            return Err(CliError::NothingToSave);
-        }
-        hunk_selection = Some(selection);
-        patch_pre_scan = Some(pre_scan);
-        patch_pre_tree = Some(pre_tree);
-    }
+    let (hunk_selection, patch_pre_scan, patch_pre_tree) = if args.patch {
+        let (sel, pre_scan, pre_tree) =
+            patch::prompt_save_hunk_selection(args, ctx, key_store, input)?;
+        (Some(sel), Some(pre_scan), Some(pre_tree))
+    } else {
+        (None, None, None)
+    };
 
     let (message, repo, draft_guard, signer_kind, pre_editor_scan) = if args.message.is_none()
         && !args.amend
@@ -445,41 +377,15 @@ fn save_with_terminal_and_input(
             pre.overlay.persist_into(&batch)?;
             pre.scan
         } else if args.patch {
-            let repo_unchanged =
-                idx.current_view() == pre.view_id.as_ref() && idx.ops().len() == pre.ops_len;
-            drop(pre);
-            if !repo_unchanged {
-                drop(batch);
-                return Err(CliError::Integrate(
-                    "working copy or repository state changed during interactive hunk selection; please retry"
-                        .to_owned(),
-                ));
-            }
-            let rescanned = crate::wc::scan::scan_revision_with_store_and_context(
+            patch::verify_and_rescan_patch_tree(
                 &repo,
                 &idx,
                 &include,
                 &batch,
-                Some(&mut bridge),
-            )?;
-            let rescanned_tree = match &rescanned.changed {
-                Some((_, snap_rev)) => load_change(&batch, snap_rev)?.tree,
-                None => {
-                    let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
-                        "save needs the init operation first",
-                    ))?;
-                    let view = load_view(&batch, view_id)?;
-                    load_change(&batch, repo.workspace_working_copy(&view)?)?.tree
-                }
-            };
-            if patch_pre_tree.as_ref() != Some(&rescanned_tree) {
-                drop(batch);
-                return Err(CliError::Integrate(
-                    "working copy or repository state changed during interactive hunk selection; please retry"
-                        .to_owned(),
-                ));
-            }
-            rescanned
+                &mut bridge,
+                pre,
+                patch_pre_tree.as_ref(),
+            )?
         } else {
             drop(pre);
             crate::wc::scan::scan_revision_with_store_and_context(
