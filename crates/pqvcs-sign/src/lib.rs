@@ -26,14 +26,17 @@ pub(crate) mod base64;
 pub mod display;
 pub mod error;
 pub mod git_signer;
+pub(crate) mod https;
 pub mod json;
 pub(crate) mod json_parse;
 pub mod keys;
 pub(crate) mod oidc;
 mod regular_file;
 pub(crate) mod revocation;
+pub mod rfc3161;
 pub mod setup_ci;
 pub mod sign;
+pub mod tlog;
 pub mod verify;
 pub mod version;
 

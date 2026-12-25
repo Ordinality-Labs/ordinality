@@ -25,8 +25,9 @@ use crate::error::ToolError;
 use crate::json::{self, JsonObject};
 use crate::keys::{profile_name, ProfileArg};
 use crate::oidc::{
-    check_signing_time_within_oidc_window, load_offline_jwks, resolve_attestation_path,
-    verify_oidc_attestation, OfflineJwks, VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
+    check_signing_time_within_oidc_window, check_witnessed_time_within_oidc_window, load_tsa_cert,
+    resolve_attestation_path, verify_oidc_attestation_with_resolver, JwksResolver,
+    VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
 };
 use crate::output::{self, BatchOut, OutputMode};
 use crate::regular_file::{
@@ -34,6 +35,7 @@ use crate::regular_file::{
 };
 use crate::revocation::{load_revocation_manifest, RevocationManifest};
 use crate::sign::{name_bytes, SIGNATURE_SUFFIX};
+use crate::tlog::{resolve_tlog_proof_path, verify_tlog_proof_file, VerifiedTlogProof};
 
 /// Maximum size of a `--key-file`, in bytes (64 KiB).
 const MAX_KEY_FILE_LEN: usize = 64 * 1024;
@@ -73,6 +75,24 @@ pub struct VerifyArgs {
     /// Explicit OIDC attestation file (default: <FILE>.pqsig.oidc.json or oidc-attestation.json).
     #[arg(long = "oidc-attestation", value_name = "PATH")]
     pub oidc_attestation: Option<PathBuf>,
+    /// Disable online HTTPS OIDC discovery; require explicit --oidc-jwks or cached JWKS.
+    #[arg(long)]
+    pub offline: bool,
+    /// Optional PEM CA bundle for HTTPS OIDC discovery (or set PQVCS_CA_BUNDLE).
+    #[arg(long, value_name = "PATH")]
+    pub ca_bundle: Option<PathBuf>,
+    /// Explicit transparency log proof file (default: <FILE>.pqsig.tlog.json if present; one input only).
+    #[arg(long = "tlog-proof", value_name = "PATH")]
+    pub tlog_proof: Option<PathBuf>,
+    /// Require and pin this transparency log operator Key_ID (96 hex characters).
+    #[arg(long = "tlog-key", value_name = "KEY_ID", value_parser = parse_key_id)]
+    pub tlog_key: Option<KeyId>,
+    /// Require and pin this transparency log checkpoint Merkle root hash (hex).
+    #[arg(long = "tlog-root", value_name = "HEX")]
+    pub tlog_root: Option<String>,
+    /// Trusted RFC 3161 TSA certificate (PEM or DER) to verify bound timestamp tokens (or set PQVCS_TSA_CERT_FILE).
+    #[arg(long = "tsa-cert", value_name = "PATH")]
+    pub tsa_cert: Option<PathBuf>,
     /// Signed revocation manifest (`pqvcs-sign key revoke` / `key rotate`) checked offline.
     #[arg(long = "revocation-file", value_name = "PATH")]
     pub revocation_file: Option<PathBuf>,
@@ -259,42 +279,118 @@ fn resolve_sig_path(input: &Path, args: &VerifyArgs) -> Result<PathBuf, ToolErro
     Ok(PathBuf::from(p))
 }
 
-type FileVerifyOutcome =
-    Result<(PathBuf, VerifiedArtifact, Option<VerifiedOidcAttestation>), ToolError>;
+type FileVerifyOutcome = Result<
+    (
+        PathBuf,
+        VerifiedArtifact,
+        Option<VerifiedOidcAttestation>,
+        Option<VerifiedTlogProof>,
+    ),
+    ToolError,
+>;
 
 struct VerifyContext {
     pins: Vec<KeyId>,
     revocations: Option<RevocationManifest>,
-    oidc_jwks: Option<OfflineJwks>,
+    oidc_jwks: Option<JwksResolver>,
     oidc_mode: bool,
+    tsa_cert: Option<Vec<u8>>,
+    tlog_key: Option<KeyId>,
+    tlog_root: Option<String>,
+    require_tlog: bool,
+}
+
+fn verify_oidc_for_sig(
+    sig_path: &Path,
+    ctx: &VerifyContext,
+    args: &VerifyArgs,
+) -> Result<Option<VerifiedOidcAttestation>, ToolError> {
+    if !ctx.oidc_mode {
+        return Ok(None);
+    }
+    let resolver = ctx
+        .oidc_jwks
+        .as_ref()
+        .ok_or_else(|| ToolError::OidcVerification("missing OIDC JWKS resolver".to_owned()))?;
+    let issuer = args
+        .oidc_issuer
+        .as_deref()
+        .unwrap_or(DEFAULT_GITHUB_OIDC_ISSUER);
+    let att_path = resolve_attestation_path(sig_path, args.oidc_attestation.as_deref());
+    let att = verify_oidc_attestation_with_resolver(
+        &att_path,
+        resolver,
+        issuer,
+        args.oidc_repo.as_deref(),
+        ctx.tsa_cert.as_deref(),
+    )?;
+    if !ctx.pins.is_empty() && !ctx.pins.contains(&att.key_id) {
+        return Err(ToolError::Verify(ArtifactError::KeyNotPinned {
+            signer: att.key_id,
+        }));
+    }
+    if let Some(ref rev) = ctx.revocations {
+        rev.check_not_revoked(&att.key_id)?;
+    }
+    Ok(Some(att))
+}
+
+fn verify_tlog_for_sig(
+    sig_path: &Path,
+    sig_bytes: &[u8],
+    ctx: &VerifyContext,
+    args: &VerifyArgs,
+) -> Result<Option<VerifiedTlogProof>, ToolError> {
+    let Some(tlog_path) = resolve_tlog_proof_path(sig_path, args.tlog_proof.as_deref()) else {
+        if ctx.require_tlog {
+            return Err(ToolError::TlogVerification(format!(
+                "transparency log verification required, but no proof file found for {}",
+                sig_path.display()
+            )));
+        }
+        return Ok(None);
+    };
+    let proof = verify_tlog_proof_file(
+        &tlog_path,
+        sig_bytes,
+        ctx.tlog_key.as_ref(),
+        ctx.tlog_root.as_deref(),
+    )?;
+    Ok(Some(proof))
+}
+
+fn verify_oidc_witnessed_times(
+    v: &VerifiedArtifact,
+    attested: Option<&VerifiedOidcAttestation>,
+    tlog: Option<&VerifiedTlogProof>,
+) -> Result<(), ToolError> {
+    let Some(att) = attested else {
+        return Ok(());
+    };
+    check_signing_time_within_oidc_window(v.claims.signing_time, att)?;
+    if let Some(proof) = tlog {
+        check_witnessed_time_within_oidc_window(
+            proof.integrated_time_ms,
+            att,
+            "transparency log integrated_time",
+        )?;
+    }
+    if let Some(ts_secs) = att.verified_timestamp_secs {
+        check_witnessed_time_within_oidc_window(
+            ts_secs.saturating_mul(1000),
+            att,
+            "RFC 3161 timestamp",
+        )?;
+    }
+    Ok(())
 }
 
 /// Verifies a single file against `ctx` and `args`.
 fn verify_one(input: &Path, ctx: &VerifyContext, args: &VerifyArgs) -> FileVerifyOutcome {
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
-    let attested = if ctx.oidc_mode {
-        let jwks = ctx.oidc_jwks.as_ref().ok_or_else(|| {
-            ToolError::OidcVerification("missing offline OIDC JWKS snapshot".to_owned())
-        })?;
-        let issuer = args
-            .oidc_issuer
-            .as_deref()
-            .unwrap_or(DEFAULT_GITHUB_OIDC_ISSUER);
-        let att_path = resolve_attestation_path(&sig_path, args.oidc_attestation.as_deref());
-        let att = verify_oidc_attestation(&att_path, jwks, issuer, args.oidc_repo.as_deref())?;
-        if !ctx.pins.is_empty() && !ctx.pins.contains(&att.key_id) {
-            return Err(ToolError::Verify(ArtifactError::KeyNotPinned {
-                signer: att.key_id,
-            }));
-        }
-        if let Some(ref rev) = ctx.revocations {
-            rev.check_not_revoked(&att.key_id)?;
-        }
-        Some(att)
-    } else {
-        None
-    };
+    let attested = verify_oidc_for_sig(&sig_path, ctx, args)?;
+    let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
 
     let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
     let effective_pins: &[KeyId] = match &oidc_pin {
@@ -324,10 +420,8 @@ fn verify_one(input: &Path, ctx: &VerifyContext, args: &VerifyArgs) -> FileVerif
     if let Some(ref rev) = ctx.revocations {
         rev.check_not_revoked(&v.key_id)?;
     }
-    if let Some(ref att) = attested {
-        check_signing_time_within_oidc_window(v.claims.signing_time, att)?;
-    }
-    Ok((sig_path, v, attested))
+    verify_oidc_witnessed_times(&v, attested.as_ref(), tlog.as_ref())?;
+    Ok((sig_path, v, attested, tlog))
 }
 
 /// Verifies a single file using a shared [`ArtifactVerifier`] and per-worker
@@ -341,28 +435,8 @@ fn verify_one_with(
 ) -> FileVerifyOutcome {
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
-    let attested = if ctx.oidc_mode {
-        let jwks = ctx.oidc_jwks.as_ref().ok_or_else(|| {
-            ToolError::OidcVerification("missing offline OIDC JWKS snapshot".to_owned())
-        })?;
-        let issuer = args
-            .oidc_issuer
-            .as_deref()
-            .unwrap_or(DEFAULT_GITHUB_OIDC_ISSUER);
-        let att_path = resolve_attestation_path(&sig_path, args.oidc_attestation.as_deref());
-        let att = verify_oidc_attestation(&att_path, jwks, issuer, args.oidc_repo.as_deref())?;
-        if !ctx.pins.is_empty() && !ctx.pins.contains(&att.key_id) {
-            return Err(ToolError::Verify(ArtifactError::KeyNotPinned {
-                signer: att.key_id,
-            }));
-        }
-        if let Some(ref rev) = ctx.revocations {
-            rev.check_not_revoked(&att.key_id)?;
-        }
-        Some(att)
-    } else {
-        None
-    };
+    let attested = verify_oidc_for_sig(&sig_path, ctx, args)?;
+    let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
 
     let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
     let effective_pins: &[KeyId] = match &oidc_pin {
@@ -394,10 +468,8 @@ fn verify_one_with(
     if let Some(ref rev) = ctx.revocations {
         rev.check_not_revoked(&v.key_id)?;
     }
-    if let Some(ref att) = attested {
-        check_signing_time_within_oidc_window(v.claims.signing_time, att)?;
-    }
-    Ok((sig_path, v, attested))
+    verify_oidc_witnessed_times(&v, attested.as_ref(), tlog.as_ref())?;
+    Ok((sig_path, v, attested, tlog))
 }
 
 /// Selects the worker count for multi-file batch verification, falling back to
@@ -564,6 +636,7 @@ fn write_verified_fields(
     sig_path: &Path,
     v: &VerifiedArtifact,
     attested: Option<&VerifiedOidcAttestation>,
+    tlog: Option<&VerifiedTlogProof>,
 ) {
     obj.field_bool("verified", true);
     obj.field_str("file", &input.display().to_string());
@@ -582,6 +655,20 @@ fn write_verified_fields(
             oidc.field_opt_str("subject", att.subject.as_deref());
             oidc.field_opt_str("workflow", att.workflow.as_deref());
             oidc.field_bool("has_timestamp_token", att.has_timestamp_token);
+            if let Some(ts) = att.verified_timestamp_secs {
+                oidc.field_u64("verified_timestamp_secs", ts);
+            }
+        });
+    }
+    if let Some(proof) = tlog {
+        obj.field_object("tlog", |t| {
+            t.field_str("origin", &proof.origin);
+            t.field_u64("log_index", proof.log_index);
+            t.field_u64("tree_size", proof.tree_size);
+            t.field_u64("integrated_time_ms", proof.integrated_time_ms);
+            t.field_u64("checkpoint_time_ms", proof.checkpoint_time_ms);
+            t.field_str("root_hash", &proof.root_hash_hex);
+            t.field_str("log_key_id", &hex::encode(proof.log_key_id.as_bytes()));
         });
     }
 }
@@ -593,6 +680,7 @@ fn write_verified_human(
     input: &Path,
     v: &VerifiedArtifact,
     attested: Option<&VerifiedOidcAttestation>,
+    tlog: Option<&VerifiedTlogProof>,
     args: &VerifyArgs,
 ) {
     out.line(format_args!("verified {}", input.display()));
@@ -613,6 +701,18 @@ fn write_verified_human(
         if let Some(repo) = &att.repository {
             out.line(format_args!("  oidc_repo  {repo}"));
         }
+        if let Some(ts) = att.verified_timestamp_secs {
+            out.line(format_args!(
+                "  timestamp  {}",
+                utc_time(ts.saturating_mul(1000))
+            ));
+        }
+    }
+    if let Some(proof) = tlog {
+        out.line(format_args!(
+            "  tlog       {} index={} tree_size={} root={}",
+            proof.origin, proof.log_index, proof.tree_size, proof.root_hash_hex
+        ));
     }
     write_verified_claims_batch(out, &v.claims, args);
 }
@@ -650,6 +750,13 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
             )
             .exit();
         }
+        if args.tlog_proof.is_some() {
+            clap::Error::raw(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--tlog-proof can be used only with one file\n",
+            )
+            .exit();
+        }
     }
 
     let oidc_mode = args.oidc_repo.is_some() || args.oidc_issuer.is_some();
@@ -662,23 +769,39 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
         None => None,
     };
     let oidc_jwks = if oidc_mode {
-        Some(load_offline_jwks(args.oidc_jwks.as_deref())?)
+        let issuer = args
+            .oidc_issuer
+            .as_deref()
+            .unwrap_or(DEFAULT_GITHUB_OIDC_ISSUER);
+        Some(JwksResolver::new(
+            issuer,
+            args.oidc_jwks.as_deref(),
+            args.offline,
+            args.ca_bundle.as_deref(),
+        )?)
     } else {
         None
     };
+    let tsa_cert = load_tsa_cert(args.tsa_cert.as_deref())?;
+    let require_tlog =
+        args.tlog_proof.is_some() || args.tlog_key.is_some() || args.tlog_root.is_some();
     let ctx = VerifyContext {
         pins,
         revocations,
         oidc_jwks,
         oidc_mode,
+        tsa_cert,
+        tlog_key: args.tlog_key,
+        tlog_root: args.tlog_root.clone(),
+        require_tlog,
     };
 
     if let [single] = args.files.as_slice() {
-        let (sig_path, v, attested) = verify_one(single, &ctx, args)?;
+        let (sig_path, v, attested, tlog) = verify_one(single, &ctx, args)?;
         return match mode {
             OutputMode::Human => {
                 let mut out = BatchOut::default();
-                write_verified_human(&mut out, single, &v, attested.as_ref(), args);
+                write_verified_human(&mut out, single, &v, attested.as_ref(), tlog.as_ref(), args);
                 out.line(format_args!(
                     "Pin the digest and the key, not the .pqsig file."
                 ));
@@ -688,7 +811,14 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
             OutputMode::Json => {
                 let rendered = json::success_stream("verify", 512, |w| {
                     w.object(|data| {
-                        write_verified_fields(data, single, &sig_path, &v, attested.as_ref());
+                        write_verified_fields(
+                            data,
+                            single,
+                            &sig_path,
+                            &v,
+                            attested.as_ref(),
+                            tlog.as_ref(),
+                        );
                     });
                 });
                 output::write_raw_out(&rendered)
@@ -706,22 +836,31 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
     let mut out = BatchOut::default();
     let mut verified_paths: Vec<PathBuf> = Vec::new();
     let mut failed: Vec<(PathBuf, ToolError)> = Vec::new();
-    let mut json_files: Vec<(
-        &Path,
+    type VerifiedJsonEntry<'a> = (
+        &'a Path,
         PathBuf,
         VerifiedArtifact,
         Option<VerifiedOidcAttestation>,
-    )> = Vec::new();
+        Option<VerifiedTlogProof>,
+    );
+    let mut json_files: Vec<VerifiedJsonEntry<'_>> = Vec::new();
 
     for (input, outcome) in args.files.iter().zip(outcomes) {
         match outcome {
-            Ok((sig_path, v, attested)) => {
+            Ok((sig_path, v, attested, tlog)) => {
                 verified_paths.push(input.clone());
                 match mode {
-                    OutputMode::Human => {
-                        write_verified_human(&mut out, input, &v, attested.as_ref(), args)
+                    OutputMode::Human => write_verified_human(
+                        &mut out,
+                        input,
+                        &v,
+                        attested.as_ref(),
+                        tlog.as_ref(),
+                        args,
+                    ),
+                    OutputMode::Json => {
+                        json_files.push((input.as_path(), sig_path, v, attested, tlog))
                     }
-                    OutputMode::Json => json_files.push((input.as_path(), sig_path, v, attested)),
                     OutputMode::Quiet => {}
                 }
             }
@@ -755,9 +894,16 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
                 w.object(|data| {
                     data.field_bool("verified", true);
                     data.field_array("files", |arr| {
-                        for (input, sig_path, v, attested) in &json_files {
+                        for (input, sig_path, v, attested, tlog) in &json_files {
                             arr.object(|item| {
-                                write_verified_fields(item, input, sig_path, v, attested.as_ref());
+                                write_verified_fields(
+                                    item,
+                                    input,
+                                    sig_path,
+                                    v,
+                                    attested.as_ref(),
+                                    tlog.as_ref(),
+                                );
                             });
                         }
                     });

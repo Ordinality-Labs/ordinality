@@ -1,4 +1,5 @@
 use pqvcs_kernel::artifact::read_signature_file;
+use pqvcs_kernel::crypto::KeyPair;
 
 use super::*;
 
@@ -14,6 +15,10 @@ fn args(force: bool) -> SignArgs {
         run: None,
         force,
         key_file: None,
+        signer_backend: None,
+        key_uri: None,
+        tlog_url: None,
+        ca_bundle: None,
         profile: None,
     }
 }

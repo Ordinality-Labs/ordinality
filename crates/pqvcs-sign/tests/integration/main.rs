@@ -71,6 +71,7 @@ mod backend_cli_sign;
 mod backend_cli_verify;
 mod backend_cli_version;
 mod backend_git_oidc_revocation;
+mod backend_hardware_oidc_tlog;
 mod backend_prop_keystore;
 mod cold_start_entropy;
 mod format_doc;

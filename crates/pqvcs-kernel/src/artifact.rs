@@ -292,14 +292,33 @@ impl SignatureFile {
         length: u64,
         claims: Claims,
     ) -> Result<Self, KernelError> {
+        Self::sign_with(key.public(), digest, length, claims, |payload| {
+            key.sign(payload)
+        })
+    }
+
+    /// Signs a statement about an artifact using a pluggable signing closure
+    /// for `public`, without requiring raw private key material in memory.
+    ///
+    /// [`KernelError::InvalidParams`] for an empty or over-long claim.
+    pub fn sign_with<F>(
+        public: &PublicKey,
+        digest: ArtifactDigest,
+        length: u64,
+        claims: Claims,
+        sign_fn: F,
+    ) -> Result<Self, KernelError>
+    where
+        F: FnOnce(&[u8]) -> Result<Signature, KernelError>,
+    {
         let statement = ArtifactStatement {
-            signer: key.public().clone(),
+            signer: public.clone(),
             digest,
             length,
             claims,
         };
         Ok(Self {
-            signed: SignedRecord::sign(&statement, key, key.profile())?,
+            signed: SignedRecord::sign_with(&statement, public, public.profile(), sign_fn)?,
         })
     }
 

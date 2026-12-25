@@ -163,9 +163,15 @@ pub enum ToolError {
         /// Optional replacement Key_ID recorded in a rotation or revocation entry.
         replacement: Option<String>,
     },
-    /// Offline OIDC attestation or JWKS verification failed.
+    /// Offline or online OIDC attestation, discovery, or JWKS verification failed.
     #[error("oidc verification failed: {0}")]
     OidcVerification(String),
+    /// Transparency log submission, checkpoint, or Merkle inclusion proof verification failed.
+    #[error("transparency log verification failed: {0}")]
+    TlogVerification(String),
+    /// A pluggable signer backend (OS keychain, PKCS#11 HSM, or cloud KMS) failed.
+    #[error("signer backend failed: {0}")]
+    SignerBackend(String),
     /// A Git signing or verification operation failed.
     #[error("git-signer: {0}")]
     GitSigner(String),
@@ -200,6 +206,8 @@ impl ToolError {
             Self::RevocationManifest { .. } => "revocation_manifest_error",
             Self::KeyRevoked { .. } => "key_revoked",
             Self::OidcVerification(_) => "oidc_verification_failed",
+            Self::TlogVerification(_) => "tlog_verification_failed",
+            Self::SignerBackend(_) => "signer_backend_error",
             Self::GitSigner(_) => "git_signer_error",
         }
     }

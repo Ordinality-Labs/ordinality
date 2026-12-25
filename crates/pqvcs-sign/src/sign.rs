@@ -33,19 +33,24 @@ use pqvcs_kernel::artifact::{
     SignatureFile, VerifyOptions, VerifyScratch,
 };
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::{ArtifactError, SigError};
 use pqvcs_kernel::hash::HashAlgorithm;
+use pqvcs_keystore::SignerBackend;
 
 use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
 use crate::keys::{
-    create_temp, profile_name, select_key_with_env_and_mode, sync_dir, ProfileArg, SelectedKey,
+    create_temp, profile_name, select_key_with_env_and_mode, select_signer_with_env_and_mode,
+    sync_dir, ProfileArg, SelectedKey, SelectedSigner, SignerBackendArg,
 };
 use crate::output::{self, BatchOut, OutputMode};
 use crate::regular_file::{open_regular_file, read_signature_regular_file};
+use crate::tlog::{
+    default_tlog_proof_path, submit_statement_to_tlog, write_tlog_proof_atomic, TLOG_URL_VAR,
+};
 use crate::verify::lpt_order;
 
 /// The Signature_File suffix (Requirement 7.3).
@@ -102,6 +107,18 @@ pub struct SignArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
+    /// Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11`, `cloud-kms`).
+    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND")]
+    pub signer_backend: Option<SignerBackendArg>,
+    /// Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...`, `kms://...`).
+    #[arg(long = "key-uri", value_name = "URI")]
+    pub key_uri: Option<String>,
+    /// Submit signed statements to this HTTPS transparency log and write <FILE>.pqsig.tlog.json.
+    #[arg(long = "tlog-url", value_name = "URL")]
+    pub tlog_url: Option<String>,
+    /// Trusted PEM CA bundle for HTTPS cloud KMS or transparency log endpoints.
+    #[arg(long = "ca-bundle", value_name = "PATH")]
+    pub ca_bundle: Option<PathBuf>,
     /// The profile the key must have.
     #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
@@ -140,11 +157,39 @@ pub fn sign(args: &SignArgs) -> Result<(), ToolError> {
 
 /// Like [`sign`], formatting output according to `mode`.
 pub fn sign_with_mode(args: &SignArgs, mode: OutputMode) -> Result<(), ToolError> {
-    sign_with_env_and_mode(args, |name| std::env::var_os(name), mode).map(|_| ())
+    sign_with_signer_env_and_mode(args, |name| std::env::var_os(name), mode).map(|_| ())
+}
+
+/// Like [`sign`], selecting any pluggable [`SignerBackend`] via `env` and
+/// returning [`SelectedSigner`].
+pub fn sign_with_signer_env_and_mode(
+    args: &SignArgs,
+    env: impl Fn(&str) -> Option<OsString>,
+    mode: OutputMode,
+) -> Result<SelectedSigner, ToolError> {
+    if args.name.is_some() && args.files.len() != 1 {
+        clap::Error::raw(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--name can be used only with one file\n",
+        )
+        .exit();
+    }
+    let tlog_url = resolve_tlog_url(args, &env)?;
+    let selected = select_signer_with_env_and_mode(
+        args.signer_backend,
+        args.key_uri.as_deref(),
+        args.key_file.as_deref(),
+        args.ca_bundle.as_deref(),
+        args.profile.map(Profile::from),
+        env,
+        mode,
+    )?;
+    sign_with_backend(selected.signer.as_ref(), args, tlog_url.as_deref(), mode)?;
+    Ok(selected)
 }
 
 /// Like [`sign`], but reads environment variables from `env` and returns the
-/// selected key so tests can run in-process without spawning the binary.
+/// selected software key so existing tests can run in-process.
 pub fn sign_with_env(
     args: &SignArgs,
     env: impl Fn(&str) -> Option<OsString>,
@@ -165,13 +210,39 @@ pub fn sign_with_env_and_mode(
         )
         .exit();
     }
+    let tlog_url = resolve_tlog_url(args, &env)?;
     let selected = select_key_with_env_and_mode(
         args.key_file.as_deref(),
         args.profile.map(Profile::from),
         env,
         mode,
     )?;
-    let key = &selected.pair;
+    sign_with_backend(&selected.pair, args, tlog_url.as_deref(), mode)?;
+    Ok(selected)
+}
+
+fn resolve_tlog_url(
+    args: &SignArgs,
+    env: &impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<String>, ToolError> {
+    if let Some(url) = &args.tlog_url {
+        return Ok(Some(url.clone()));
+    }
+    match env(TLOG_URL_VAR).filter(|v| !v.is_empty()) {
+        Some(v) => v
+            .into_string()
+            .map(Some)
+            .map_err(|_| ToolError::TlogVerification(format!("{TLOG_URL_VAR} is not valid UTF-8"))),
+        None => Ok(None),
+    }
+}
+
+fn sign_with_backend(
+    key: &dyn SignerBackend,
+    args: &SignArgs,
+    tlog_url: Option<&str>,
+    mode: OutputMode,
+) -> Result<(), ToolError> {
     let mut input_sizes: Vec<u64> = Vec::with_capacity(args.files.len());
     for input in &args.files {
         let meta = fs::metadata(input).map_err(|source| io_error(input, source))?;
@@ -240,6 +311,25 @@ pub fn sign_with_env_and_mode(
             &mut json_files,
         )?;
     }
+
+    if let Some(url) = tlog_url {
+        for sig_path in &signatures {
+            let sig_bytes = read_signature_regular_file(sig_path)?;
+            let (proof_json, verified) =
+                submit_statement_to_tlog(url, &sig_bytes, args.ca_bundle.as_deref())?;
+            let proof_path = default_tlog_proof_path(sig_path);
+            write_tlog_proof_atomic(&proof_path, &proof_json)?;
+            if mode == OutputMode::Human {
+                out.line(format_args!(
+                    "  tlog {} (index {}, tree_size {})",
+                    proof_path.display(),
+                    verified.log_index,
+                    verified.tree_size
+                ));
+            }
+        }
+    }
+
     let upload_command = args.tag.as_ref().map(|tag| {
         let mut command = String::from("gh release upload -- ");
         command.push_str(&shell_quote(tag));
@@ -261,7 +351,8 @@ pub fn sign_with_env_and_mode(
         OutputMode::Quiet => {}
         OutputMode::Json => {
             let algorithm = escape(key.alg().id());
-            let capacity = 384usize
+            let backend = key.kind().as_str();
+            let capacity = 416usize
                 .saturating_add(json_files.len().saturating_mul(256))
                 .saturating_add(upload_command.as_ref().map_or(0, String::len));
             let rendered = json::success_stream("sign", capacity, |w| {
@@ -269,6 +360,7 @@ pub fn sign_with_env_and_mode(
                     data.field_str("key_id", &key_id_hex);
                     data.field_str("profile", profile_name(key.profile()));
                     data.field_str("algorithm", &algorithm);
+                    data.field_str("backend", backend);
                     data.field_array("files", |arr| {
                         for item in &json_files {
                             arr.object(|entry| {
@@ -284,7 +376,7 @@ pub fn sign_with_env_and_mode(
             output::write_raw_out(&rendered)?;
         }
     }
-    Ok(selected)
+    Ok(())
 }
 
 struct SignedFileRecord<'a> {
@@ -346,7 +438,7 @@ fn report_batch_failure(
 #[allow(clippy::too_many_arguments)]
 fn sign_batch<'a>(
     plans: &'a [BatchPlan<'a>],
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     args: &SignArgs,
     mode: OutputMode,
     key_id_hex: &str,
@@ -355,7 +447,7 @@ fn sign_batch<'a>(
     signatures: &mut Vec<&'a Path>,
     json_files: &mut Vec<SignedFileRecord<'a>>,
 ) -> Result<(), ToolError> {
-    let parsed_key = ParsedVerifyKey::from_public_key(key.public());
+    let parsed_key = ParsedVerifyKey::from_public_key(key.public_key());
     let staged = stage_batch(plans, key, &parsed_key, args);
 
     struct PublishedItem<'a> {
@@ -497,7 +589,7 @@ fn cleanup_remaining_staged<'a>(
 
 fn stage_batch(
     plans: &[BatchPlan<'_>],
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
 ) -> Vec<Result<StagedSignature, ToolError>> {
@@ -510,7 +602,7 @@ fn stage_batch(
 
 fn stage_batch_with_workers(
     plans: &[BatchPlan<'_>],
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
     workers: usize,
@@ -565,7 +657,7 @@ fn stage_worker(
     plans: &[BatchPlan<'_>],
     order: &[usize],
     next: &AtomicUsize,
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
 ) -> Vec<(usize, Result<StagedSignature, ToolError>)> {
@@ -604,7 +696,7 @@ fn stage_worker(
 
 fn stage_chunk(
     chunk: &[BatchPlan<'_>],
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
 ) -> Vec<Result<StagedSignature, ToolError>> {
@@ -625,7 +717,7 @@ fn stage_chunk(
 
 fn stage_one(
     p: &Plan<'_>,
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     scratch: &mut VerifyScratch,
     args: &SignArgs,
@@ -636,7 +728,10 @@ fn stage_one(
             .map_err(|source| io_error(p.input, source))?;
     let rendered = digest.render();
     let claims = build_claims(p, args);
-    let bytes = SignatureFile::sign(key, digest, length, claims)?.encode()?;
+    let bytes = SignatureFile::sign_with(key.public_key(), digest, length, claims, |msg| {
+        key.sign(msg)
+    })?
+    .encode()?;
 
     let mut prefix = OsString::from(".");
     prefix.push(p.out.file_name().unwrap_or_default());
@@ -668,7 +763,7 @@ fn stage_one(
 #[allow(clippy::too_many_arguments)]
 fn write_and_verify_staged(
     p: &Plan<'_>,
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     scratch: &mut VerifyScratch,
     args: &SignArgs,
@@ -858,7 +953,7 @@ fn verify_options<'a>(
 }
 
 /// Signs one input; returns its rendered Artifact_Digest.
-fn sign_one(p: &Plan<'_>, key: &KeyPair, args: &SignArgs) -> Result<String, ToolError> {
+fn sign_one(p: &Plan<'_>, key: &dyn SignerBackend, args: &SignArgs) -> Result<String, ToolError> {
     let mut input_file = open_regular_file(p.input)?;
     let (digest, length) =
         ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file))
@@ -866,7 +961,10 @@ fn sign_one(p: &Plan<'_>, key: &KeyPair, args: &SignArgs) -> Result<String, Tool
     let rendered = digest.render();
 
     let claims = build_claims(p, args);
-    let bytes = SignatureFile::sign(key, digest, length, claims)?.encode()?;
+    let bytes = SignatureFile::sign_with(key.public_key(), digest, length, claims, |msg| {
+        key.sign(msg)
+    })?
+    .encode()?;
 
     let mut prefix = OsString::from(".");
     prefix.push(p.out.file_name().unwrap_or_default());
@@ -885,7 +983,7 @@ fn sign_one(p: &Plan<'_>, key: &KeyPair, args: &SignArgs) -> Result<String, Tool
 /// and moves them to `p.out`.
 fn write_and_place(
     p: &Plan<'_>,
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     args: &SignArgs,
     bytes: &[u8],
     tmp: &Path,

@@ -1,4 +1,4 @@
-//! Offline GitHub OIDC ephemeral key attestation and verification
+//! GitHub OIDC ephemeral key attestation and verification
 //! (`ordinality.oidc-attestation.v1`).
 //!
 //! In keyless CI mode, `actions/sign` generates an ephemeral key pair, requests
@@ -7,23 +7,24 @@
 //! ephemeral post-quantum key to the OIDC JWT and an optional RFC 3161
 //! timestamp token.
 //!
-//! Verification (`pqvcs-sign verify --oidc-repo <owner/name>`) stays 100%
-//! offline by verifying:
-//! 1. The ephemeral key's post-quantum binding signature over the attestation.
-//! 2. The OIDC JWT's JWS signature (`RS256`, `ES256`, or `ES384`) against a
-//!    local offline JWKS snapshot (`--oidc-jwks`, `PQVCS_OIDC_JWKS_FILE`, or
-//!    `<key_store>/oidc-jwks.json`).
-//! 3. That the JWT `aud` binds `pqvcs-sign:<ephemeral_key_id>`, `iss` matches
-//!    `--oidc-issuer` (default `https://token.actions.githubusercontent.com`),
-//!    and `repository` matches `--oidc-repo`.
+//! Verification (`pqvcs-sign verify --oidc-repo <owner/name>`) supports both:
+//! - Online HTTPS OIDC discovery (`<pinned_issuer>/.well-known/openid-configuration`
+//!   -> `jwks_uri`) with atomic local caching under `<key_store>/oidc-cache/`
+//!   and automatic refresh on key-ID (`kid`) rotation.
+//! - Strictly offline verification (`--offline`, `--oidc-jwks`,
+//!   `PQVCS_OIDC_JWKS_FILE`, or pre-populated `<key_store>/oidc-cache/` /
+//!   `<key_store>/oidc-jwks.json`).
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::jws::{verify_jws_es256, verify_jws_es384, verify_jws_rs256};
+use pqvcs_kernel::crypto::jws::{
+    sha384_digest, verify_jws_es256, verify_jws_es384, verify_jws_rs256,
+};
 use pqvcs_kernel::crypto::{verify_signature, KeyId, Profile, PublicKey, SigAlgorithm, Signature};
 use pqvcs_keystore::KeyStore;
 use zeroize::Zeroizing;
@@ -31,13 +32,16 @@ use zeroize::Zeroizing;
 use crate::base64::{decode_standard_whitespace, decode_url, encode_standard};
 use crate::display::escape;
 use crate::error::ToolError;
+use crate::https::{https_get_utf8, HttpsUrl};
 use crate::json::{self, Json};
 use crate::json_parse::{parse_json, JsonValue};
 use crate::keys::{
-    create_temp, select_key_with_env_and_mode, sync_dir, ProfileArg, KEY_DIR_NAME, KEY_DIR_VAR,
+    create_temp, select_signer_with_env_and_mode, sync_dir, ProfileArg, SignerBackendArg,
+    KEY_DIR_NAME, KEY_DIR_VAR,
 };
 use crate::output::{self, OutputMode};
 use crate::regular_file::open_regular_file;
+use crate::rfc3161;
 use crate::verify::parse_key_id;
 
 /// Schema identifier for OIDC ephemeral-key attestations.
@@ -48,12 +52,16 @@ pub const DEFAULT_GITHUB_OIDC_ISSUER: &str = "https://token.actions.githubuserco
 pub const OIDC_TOKEN_VAR: &str = "PQVCS_OIDC_TOKEN";
 /// Environment variable pointing to an offline OIDC JWKS JSON snapshot.
 pub const OIDC_JWKS_FILE_VAR: &str = "PQVCS_OIDC_JWKS_FILE";
+/// Environment variable pointing to a trusted RFC 3161 TSA certificate (PEM or DER).
+pub const TSA_CERT_FILE_VAR: &str = "PQVCS_TSA_CERT_FILE";
 /// Audience prefix binding an OIDC token to an ephemeral Key_ID.
 pub const OIDC_AUDIENCE_PREFIX: &str = "pqvcs-sign:";
 /// File suffix for per-signature OIDC attestation files.
 pub const OIDC_ATTESTATION_SUFFIX: &str = ".oidc.json";
 /// Fallback shared attestation filename inside a signature directory.
 pub const OIDC_SHARED_ATTESTATION_NAME: &str = "oidc-attestation.json";
+/// Subdirectory under the key store holding cached per-issuer JWKS files.
+const OIDC_CACHE_DIR: &str = "oidc-cache";
 /// Domain separation prefix for the ephemeral key's binding signature.
 const OIDC_BINDING_DOMAIN_TAG: &[u8] = b"pqvcs/oidc-attestation/v1\0";
 /// Maximum size of an attestation or JWKS file in bytes (128 KiB).
@@ -74,12 +82,21 @@ pub struct AttestOidcArgs {
     /// Use the ephemeral key in this file instead of PQVCS_SIGNING_KEY.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
+    /// Signer backend to use (auto, software, os-keychain, pkcs11, cloud-kms).
+    #[arg(long, value_enum, value_name = "BACKEND")]
+    pub signer_backend: Option<SignerBackendArg>,
+    /// Signer key URI (`keychain://...`, `pkcs11:...`, `kms://...`, `file://...`).
+    #[arg(long, value_name = "URI")]
+    pub key_uri: Option<String>,
+    /// Optional PEM CA bundle for HTTPS KMS backends (or set PQVCS_CA_BUNDLE).
+    #[arg(long, value_name = "PATH")]
+    pub ca_bundle: Option<PathBuf>,
     /// The profile the ephemeral key must have.
     #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
 }
 
-/// Verified OIDC identity extracted from an offline attestation.
+/// Verified OIDC identity extracted from an attestation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedOidcAttestation {
     /// The attested ephemeral Key_ID.
@@ -102,6 +119,9 @@ pub struct VerifiedOidcAttestation {
     pub expires_at_secs: Option<u64>,
     /// Whether an RFC 3161 timestamp token was bound.
     pub has_timestamp_token: bool,
+    /// Verified RFC 3161 `TSTInfo.genTime` (seconds since Unix epoch), when
+    /// verified against a trusted TSA certificate.
+    pub verified_timestamp_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +161,20 @@ enum JwkKey {
 #[derive(Debug, Clone)]
 pub struct OfflineJwks {
     keys: Vec<JwkKey>,
+}
+
+#[derive(Debug)]
+enum JwtVerifyErr {
+    UnknownKid(String),
+    BadSignature(String),
+}
+
+impl JwtVerifyErr {
+    fn into_message(self) -> String {
+        match self {
+            Self::UnknownKid(msg) | Self::BadSignature(msg) => msg,
+        }
+    }
 }
 
 impl OfflineJwks {
@@ -206,7 +240,7 @@ impl OfflineJwks {
         Ok(Self { keys })
     }
 
-    fn verify_jwt(&self, jwt: &ParsedJwt) -> Result<(), String> {
+    fn verify_jwt_classified(&self, jwt: &ParsedJwt) -> Result<(), JwtVerifyErr> {
         let mut tried = false;
         for key in &self.keys {
             let key_kid = match key {
@@ -237,18 +271,317 @@ impl OfflineJwks {
             }
         }
         if !tried {
-            return Err(format!(
+            return Err(JwtVerifyErr::UnknownKid(format!(
                 "no matching JWKS key found for alg '{}' kid '{}'",
                 jwt.alg,
                 jwt.kid.as_deref().unwrap_or("(none)")
+            )));
+        }
+        Err(JwtVerifyErr::BadSignature(
+            "OIDC JWT signature verification failed against JWKS".to_owned(),
+        ))
+    }
+
+    fn verify_jwt(&self, jwt: &ParsedJwt) -> Result<(), String> {
+        self.verify_jwt_classified(jwt)
+            .map_err(JwtVerifyErr::into_message)
+    }
+}
+
+/// Computes the deterministic local cache path for a pinned OIDC issuer URL:
+/// `<key_store>/oidc-cache/<sha384(issuer)>.jwks.json`.
+pub fn issuer_jwks_cache_path(issuer: &str) -> Option<PathBuf> {
+    let store = KeyStore::locate(KEY_DIR_VAR, KEY_DIR_NAME, |k| std::env::var_os(k))?;
+    let digest = sha384_digest(issuer.trim_end_matches('/').as_bytes());
+    let file_name = format!("{}.jwks.json", hex::encode(digest));
+    Some(store.path(OIDC_CACHE_DIR).join(file_name))
+}
+
+/// Thread-safe OIDC JWKS resolver supporting explicit offline snapshots,
+/// pinned local cache, and online HTTPS OIDC discovery with automatic refresh
+/// on `kid` rotation.
+#[derive(Debug)]
+pub struct JwksResolver {
+    issuer: String,
+    offline: bool,
+    explicit_only: bool,
+    ca_bundle: Option<PathBuf>,
+    cache_path: Option<PathBuf>,
+    loaded: Mutex<Option<OfflineJwks>>,
+}
+
+impl JwksResolver {
+    /// Wraps an already-loaded [`OfflineJwks`] in a strictly offline resolver.
+    pub fn from_offline_jwks(issuer: &str, jwks: OfflineJwks) -> Self {
+        Self {
+            issuer: issuer.to_owned(),
+            offline: true,
+            explicit_only: true,
+            ca_bundle: None,
+            cache_path: None,
+            loaded: Mutex::new(Some(jwks)),
+        }
+    }
+
+    /// Initializes a JWKS resolver for `issuer`.
+    ///
+    /// Resolution order:
+    /// 1. Explicit `--oidc-jwks` or `PQVCS_OIDC_JWKS_FILE` (always offline).
+    /// 2. Pinned per-issuer cache `<key_store>/oidc-cache/<sha384(issuer)>.jwks.json`.
+    /// 3. Legacy `<key_store>/oidc-jwks.json`.
+    /// 4. If not `offline`: HTTPS OIDC discovery (`<issuer>/.well-known/openid-configuration`
+    ///    -> `jwks_uri`) with atomic cache write.
+    pub fn new(
+        issuer: &str,
+        explicit_jwks: Option<&Path>,
+        offline: bool,
+        ca_bundle: Option<&Path>,
+    ) -> Result<Self, ToolError> {
+        let explicit_path = explicit_jwks.map(Path::to_path_buf).or_else(|| {
+            std::env::var_os(OIDC_JWKS_FILE_VAR)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        });
+        if let Some(path) = explicit_path {
+            let text = read_bounded_utf8(&path, "OIDC JWKS")?;
+            let jwks = OfflineJwks::parse(&text).map_err(|reason| {
+                ToolError::OidcVerification(format!("invalid JWKS {}: {reason}", path.display()))
+            })?;
+            return Ok(Self::from_offline_jwks(issuer, jwks));
+        }
+
+        let cache_path = issuer_jwks_cache_path(issuer);
+        let legacy_path = KeyStore::locate(KEY_DIR_VAR, KEY_DIR_NAME, |k| std::env::var_os(k))
+            .map(|store| store.path("oidc-jwks.json"));
+
+        let cached_jwks = if let Some(ref cp) = cache_path {
+            if cp.is_file() {
+                let text = read_bounded_utf8(cp, "cached OIDC JWKS")?;
+                Some(OfflineJwks::parse(&text).map_err(|reason| {
+                    ToolError::OidcVerification(format!(
+                        "invalid cached JWKS {}: {reason}",
+                        cp.display()
+                    ))
+                })?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let cached_jwks = match cached_jwks {
+            Some(j) => Some(j),
+            None => match legacy_path {
+                Some(ref lp) if lp.is_file() => {
+                    let text = read_bounded_utf8(lp, "OIDC JWKS")?;
+                    Some(OfflineJwks::parse(&text).map_err(|reason| {
+                        ToolError::OidcVerification(format!(
+                            "invalid JWKS {}: {reason}",
+                            lp.display()
+                        ))
+                    })?)
+                }
+                _ => None,
+            },
+        };
+
+        let resolver = Self {
+            issuer: issuer.to_owned(),
+            offline,
+            explicit_only: false,
+            ca_bundle: ca_bundle.map(Path::to_path_buf),
+            cache_path,
+            loaded: Mutex::new(cached_jwks),
+        };
+
+        // Ensure we have a usable JWKS up front (or fetch via HTTPS discovery when online).
+        let has_loaded = resolver.loaded.lock().map(|g| g.is_some()).unwrap_or(false);
+        if !has_loaded {
+            if offline {
+                return Err(ToolError::OidcVerification(format!(
+                    "offline mode: no OIDC JWKS snapshot or cached JWKS found for issuer '{issuer}'; pass --oidc-jwks <path>, set {OIDC_JWKS_FILE_VAR}, or run without --offline"
+                )));
+            }
+            let fresh = resolver.fetch_and_cache_jwks()?;
+            if let Ok(mut guard) = resolver.loaded.lock() {
+                *guard = Some(fresh);
+            }
+        }
+
+        Ok(resolver)
+    }
+
+    fn fetch_and_cache_jwks(&self) -> Result<OfflineJwks, ToolError> {
+        let issuer_trimmed = self.issuer.trim_end_matches('/');
+        // Enforce HTTPS-only pinned issuer before any network call.
+        HttpsUrl::parse(issuer_trimmed).map_err(|e| {
+            ToolError::OidcVerification(format!(
+                "refusing OIDC discovery for non-HTTPS issuer '{}': {e}",
+                self.issuer
+            ))
+        })?;
+        let discovery_url = format!("{issuer_trimmed}/.well-known/openid-configuration");
+        let discovery_text = https_get_utf8(
+            &discovery_url,
+            MAX_OIDC_FILE_LEN,
+            self.ca_bundle.as_deref(),
+            None,
+        )
+        .map_err(|e| {
+            ToolError::OidcVerification(format!(
+                "OIDC discovery fetch failed for '{discovery_url}': {e}"
+            ))
+        })?;
+
+        let root = parse_json(&discovery_text).map_err(|e| {
+            ToolError::OidcVerification(format!("invalid OIDC discovery JSON: {e}"))
+        })?;
+        let obj = root.as_object().ok_or_else(|| {
+            ToolError::OidcVerification("OIDC discovery document must be a JSON object".to_owned())
+        })?;
+        let doc_issuer = obj
+            .get("issuer")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(|| {
+                ToolError::OidcVerification("OIDC discovery document missing 'issuer'".to_owned())
+            })?;
+        if doc_issuer.trim_end_matches('/') != issuer_trimmed {
+            return Err(ToolError::OidcVerification(format!(
+                "OIDC discovery issuer mismatch: expected '{}', got '{doc_issuer}'",
+                self.issuer
+            )));
+        }
+        let jwks_uri = obj
+            .get("jwks_uri")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(|| {
+                ToolError::OidcVerification("OIDC discovery document missing 'jwks_uri'".to_owned())
+            })?;
+        HttpsUrl::parse(jwks_uri).map_err(|e| {
+            ToolError::OidcVerification(format!(
+                "OIDC discovery returned non-HTTPS jwks_uri '{jwks_uri}': {e}"
+            ))
+        })?;
+
+        let jwks_text =
+            https_get_utf8(jwks_uri, MAX_OIDC_FILE_LEN, self.ca_bundle.as_deref(), None).map_err(
+                |e| {
+                    ToolError::OidcVerification(format!(
+                        "OIDC JWKS fetch failed for '{jwks_uri}': {e}"
+                    ))
+                },
+            )?;
+        let jwks = OfflineJwks::parse(&jwks_text).map_err(|reason| {
+            ToolError::OidcVerification(format!(
+                "invalid OIDC JWKS fetched from '{jwks_uri}': {reason}"
+            ))
+        })?;
+
+        if let Some(ref cache_path) = self.cache_path {
+            write_text_atomic(cache_path, &jwks_text)?;
+        }
+        Ok(jwks)
+    }
+
+    fn verify_jwt(&self, jwt: &ParsedJwt) -> Result<(), ToolError> {
+        let mut guard = self
+            .loaded
+            .lock()
+            .map_err(|_| ToolError::OidcVerification("JWKS resolver lock poisoned".to_owned()))?;
+        if let Some(ref jwks) = *guard {
+            match jwks.verify_jwt_classified(jwt) {
+                Ok(()) => return Ok(()),
+                Err(JwtVerifyErr::BadSignature(msg)) => {
+                    return Err(ToolError::OidcVerification(msg));
+                }
+                Err(JwtVerifyErr::UnknownKid(msg)) => {
+                    if self.offline || self.explicit_only {
+                        return Err(ToolError::OidcVerification(msg));
+                    }
+                    // Automatic JWKS refresh on unknown `kid` rotation when online.
+                    let fresh = self.fetch_and_cache_jwks()?;
+                    fresh.verify_jwt(jwt).map_err(ToolError::OidcVerification)?;
+                    *guard = Some(fresh);
+                    return Ok(());
+                }
+            }
+        }
+        if self.offline || self.explicit_only {
+            return Err(ToolError::OidcVerification(
+                "missing offline OIDC JWKS snapshot".to_owned(),
             ));
         }
-        Err("OIDC JWT signature verification failed against JWKS".to_owned())
+        let fresh = self.fetch_and_cache_jwks()?;
+        fresh.verify_jwt(jwt).map_err(ToolError::OidcVerification)?;
+        *guard = Some(fresh);
+        Ok(())
+    }
+}
+
+fn write_text_atomic(path: &Path, text: &str) -> Result<(), ToolError> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !dir.exists() {
+        fs::create_dir_all(dir).map_err(|source| ToolError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+    }
+    let mut prefix = std::ffi::OsString::from(".");
+    prefix.push(path.file_name().unwrap_or_default());
+    let (tmp, file) = create_temp(dir, &prefix, |p| {
+        OpenOptions::new().write(true).create_new(true).open(p)
+    });
+    let mut file = file.map_err(|source| ToolError::Io {
+        path: tmp.clone(),
+        source,
+    })?;
+    if let Err(source) = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(ToolError::Io { path: tmp, source });
+    }
+    drop(file);
+    if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(ToolError::Io {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+    if let Err(source) = sync_dir(dir) {
+        return Err(ToolError::PublicationUncertain {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+    Ok(())
+}
+
+/// Loads an optional trusted RFC 3161 TSA certificate (PEM or DER) from
+/// `--tsa-cert` or `PQVCS_TSA_CERT_FILE`.
+pub fn load_tsa_cert(explicit_path: Option<&Path>) -> Result<Option<Vec<u8>>, ToolError> {
+    let path = if let Some(p) = explicit_path {
+        Some(p.to_path_buf())
+    } else {
+        std::env::var_os(TSA_CERT_FILE_VAR)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    match path {
+        Some(p) => Ok(Some(read_bounded_bytes(&p, "RFC 3161 TSA certificate")?)),
+        None => Ok(None),
     }
 }
 
 /// Loads an offline JWKS snapshot from `--oidc-jwks`, `PQVCS_OIDC_JWKS_FILE`,
 /// or `<key_store>/oidc-jwks.json`.
+#[allow(dead_code)]
 pub fn load_offline_jwks(explicit_path: Option<&Path>) -> Result<OfflineJwks, ToolError> {
     let path = if let Some(p) = explicit_path {
         p.to_path_buf()
@@ -436,12 +769,9 @@ fn binding_payload(
     out
 }
 
-/// Validates minimal ASN.1 DER SEQUENCE structure of an RFC 3161 token.
+/// Validates full ASN.1 DER CMS `SignedData` + `TSTInfo` structure of an RFC 3161 token.
 fn validate_rfc3161_der(bytes: &[u8]) -> Result<(), String> {
-    if bytes.len() < 4 || bytes.first() != Some(&0x30) {
-        return Err("RFC 3161 timestamp token is not a DER SEQUENCE".to_owned());
-    }
-    Ok(())
+    rfc3161::validate_rfc3161_der(bytes).map(|_| ())
 }
 
 /// Runs `pqvcs-sign key attest-oidc`: binds an ephemeral signing key to a
@@ -461,13 +791,16 @@ pub fn attest_oidc_with_mode(args: &AttestOidcArgs, mode: OutputMode) -> Result<
     }
     let parsed_jwt = parse_jwt_compact(&token).map_err(ToolError::OidcVerification)?;
 
-    let selected = select_key_with_env_and_mode(
+    let selected = select_signer_with_env_and_mode(
+        args.signer_backend,
+        args.key_uri.as_deref(),
         args.key_file.as_deref(),
+        args.ca_bundle.as_deref(),
         args.profile.map(Profile::from),
         |name| std::env::var_os(name),
         mode,
     )?;
-    let key_id = selected.pair.key_id();
+    let key_id = selected.signer.key_id();
     let key_id_hex = hex::encode(key_id.as_bytes());
     let expected_aud = format!("{OIDC_AUDIENCE_PREFIX}{key_id_hex}");
     if !parsed_jwt.audiences.iter().any(|a| a == &expected_aud) {
@@ -487,8 +820,8 @@ pub fn attest_oidc_with_mode(args: &AttestOidcArgs, mode: OutputMode) -> Result<
 
     let created_at_ms = SystemClock.now();
     let payload = binding_payload(&key_id, &token, rfc3161_b64.as_deref(), created_at_ms);
-    let binding_sig = selected.pair.sign(&payload)?;
-    let pk = selected.pair.public();
+    let binding_sig = selected.signer.sign(&payload)?;
+    let pk = selected.signer.public_key();
 
     let claims_obj = Json::Object(vec![
         ("issuer", Json::text(&parsed_jwt.issuer)),
@@ -617,11 +950,26 @@ pub fn resolve_attestation_path(sig_path: &Path, explicit: Option<&Path>) -> Pat
 
 /// Verifies an offline OIDC attestation file against `jwks`, expected issuer,
 /// and expected repository.
+#[allow(dead_code)]
 pub fn verify_oidc_attestation(
     path: &Path,
     jwks: &OfflineJwks,
     expected_issuer: &str,
     expected_repo: Option<&str>,
+) -> Result<VerifiedOidcAttestation, ToolError> {
+    let resolver = JwksResolver::from_offline_jwks(expected_issuer, jwks.clone());
+    verify_oidc_attestation_with_resolver(path, &resolver, expected_issuer, expected_repo, None)
+}
+
+/// Verifies an OIDC attestation file using `resolver` (online HTTPS discovery
+/// with caching or offline snapshot), expected issuer, expected repository, and
+/// optional trusted RFC 3161 TSA certificate bytes.
+pub fn verify_oidc_attestation_with_resolver(
+    path: &Path,
+    resolver: &JwksResolver,
+    expected_issuer: &str,
+    expected_repo: Option<&str>,
+    tsa_cert_bytes: Option<&[u8]>,
 ) -> Result<VerifiedOidcAttestation, ToolError> {
     let text = read_bounded_utf8(path, "OIDC attestation")?;
     let root = parse_json(&text).map_err(|e| {
@@ -684,8 +1032,16 @@ pub fn verify_oidc_attestation(
         .ok_or_else(|| {
             ToolError::OidcVerification("attestation missing created_at_ms".to_owned())
         })?;
-    let rfc3161_b64 = match obj.get("rfc3161_timestamp_token") {
-        None | Some(JsonValue::Null) => None,
+    let (rfc3161_b64, verified_timestamp_secs) = match obj.get("rfc3161_timestamp_token") {
+        None | Some(JsonValue::Null) => {
+            if tsa_cert_bytes.is_some() {
+                return Err(ToolError::OidcVerification(
+                    "--tsa-cert was specified but OIDC attestation contains no RFC 3161 timestamp token"
+                        .to_owned(),
+                ));
+            }
+            (None, None)
+        }
         Some(v) => {
             let s = v.as_str().ok_or_else(|| {
                 ToolError::OidcVerification("rfc3161_timestamp_token must be a string".to_owned())
@@ -693,7 +1049,15 @@ pub fn verify_oidc_attestation(
             let der = decode_standard_whitespace(s)
                 .map_err(|e| ToolError::OidcVerification(format!("rfc3161 base64: {e}")))?;
             validate_rfc3161_der(&der).map_err(ToolError::OidcVerification)?;
-            Some(s)
+            let verified_secs = if let Some(cert_bytes) = tsa_cert_bytes {
+                let verified_ts =
+                    rfc3161::verify_rfc3161_timestamp(&der, oidc_token.as_bytes(), cert_bytes)
+                        .map_err(ToolError::OidcVerification)?;
+                Some(verified_ts.gen_time_secs)
+            } else {
+                None
+            };
+            (Some(s), verified_secs)
         }
     };
     let binding_sig_hex = obj
@@ -712,7 +1076,7 @@ pub fn verify_oidc_attestation(
     })?;
 
     let jwt = parse_jwt_compact(oidc_token).map_err(ToolError::OidcVerification)?;
-    jwks.verify_jwt(&jwt).map_err(ToolError::OidcVerification)?;
+    resolver.verify_jwt(&jwt)?;
 
     let expected_aud = format!("{OIDC_AUDIENCE_PREFIX}{}", hex::encode(key_id.as_bytes()));
     if !jwt.audiences.iter().any(|a| a == &expected_aud) {
@@ -721,7 +1085,7 @@ pub fn verify_oidc_attestation(
             hex::encode(key_id.as_bytes())
         )));
     }
-    if jwt.issuer != expected_issuer {
+    if jwt.issuer.trim_end_matches('/') != expected_issuer.trim_end_matches('/') {
         return Err(ToolError::OidcVerification(format!(
             "OIDC issuer mismatch: expected '{expected_issuer}', got '{}'",
             jwt.issuer
@@ -762,6 +1126,7 @@ pub fn verify_oidc_attestation(
         not_before_secs: not_before,
         expires_at_secs: jwt.exp,
         has_timestamp_token: rfc3161_b64.is_some(),
+        verified_timestamp_secs,
     })
 }
 
@@ -771,19 +1136,30 @@ pub fn check_signing_time_within_oidc_window(
     signing_time_ms: u64,
     attested: &VerifiedOidcAttestation,
 ) -> Result<(), ToolError> {
-    let signing_secs = signing_time_ms / 1000;
+    check_witnessed_time_within_oidc_window(signing_time_ms, attested, "artifact signing_time")
+}
+
+/// Verifies that a witnessed timestamp (transparency log `integrated_time_ms`,
+/// RFC 3161 `TSTInfo.genTime`, or artifact `signing_time`) falls within the
+/// OIDC token's validity window `[nbf - 300s, exp + 300s]`.
+pub fn check_witnessed_time_within_oidc_window(
+    witnessed_time_ms: u64,
+    attested: &VerifiedOidcAttestation,
+    label: &str,
+) -> Result<(), ToolError> {
+    let witnessed_secs = witnessed_time_ms / 1000;
     if let Some(nbf) = attested.not_before_secs {
-        if signing_secs < nbf.saturating_sub(JWT_TIME_SKEW_SECS) {
-            return Err(ToolError::OidcVerification(
-                "artifact signing_time precedes OIDC token validity window".to_owned(),
-            ));
+        if witnessed_secs < nbf.saturating_sub(JWT_TIME_SKEW_SECS) {
+            return Err(ToolError::OidcVerification(format!(
+                "{label} precedes OIDC token validity window"
+            )));
         }
     }
     if let Some(exp) = attested.expires_at_secs {
-        if signing_secs > exp.saturating_add(JWT_TIME_SKEW_SECS) {
-            return Err(ToolError::OidcVerification(
-                "artifact signing_time is after OIDC token expiration".to_owned(),
-            ));
+        if witnessed_secs > exp.saturating_add(JWT_TIME_SKEW_SECS) {
+            return Err(ToolError::OidcVerification(format!(
+                "{label} is after OIDC token expiration"
+            )));
         }
     }
     Ok(())
