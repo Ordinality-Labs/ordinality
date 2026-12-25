@@ -5,7 +5,7 @@ use std::path::Path;
 use pqvcs_cli_core::ops::test_support::TestDir;
 use pqvcs_cli_core::CliError;
 use pqvcs_cli_git::git::atomic_write::{
-    atomic_write_with_retry, atomic_write_with_retry_with_rename, WriteDurability,
+    atomic_write_with_retry, atomic_write_with_retry_with_rename, file_sync_log, WriteDurability,
 };
 use pqvcs_kernel::atomic_rename::{rename_with_retry_for_platform, BUSY_BACKOFF_MS};
 
@@ -42,18 +42,22 @@ fn creates_missing_parent_directories() {
 }
 
 #[test]
-fn durability_controls_parent_dir_flush() {
+fn durability_controls_file_sync_and_parent_dir_flush() {
     let dir = TestDir::new();
     let target = dir.0.join("cache");
 
+    file_sync_log::take();
     pqvcs_cli_core::repo::dir_flush_log::take();
     atomic_write_with_retry(&target, b"v1", WriteDurability::NONE).unwrap();
+    assert!(file_sync_log::take().is_empty());
     assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
 
     atomic_write_with_retry(&target, b"v2", WriteDurability::SYNC_FILE).unwrap();
+    assert_eq!(file_sync_log::take(), vec![target.clone()]);
     assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
 
     atomic_write_with_retry(&target, b"v3", WriteDurability::FULL).unwrap();
+    assert_eq!(file_sync_log::take(), vec![target.clone()]);
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
     assert_eq!(flushed, vec![dir.0.clone()]);
     assert_eq!(fs::read(&target).unwrap(), b"v3");

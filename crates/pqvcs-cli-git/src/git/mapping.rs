@@ -545,7 +545,11 @@ pub fn write_cache(
     if (encoded.len() as u64) > MAX_MAPPING_CACHE_BYTES {
         return Ok(());
     }
-    atomic_write_with_retry(&cache_path(repo), &encoded, WriteDurability::FULL)
+    // The cache is purely derived and digest-verified, so it does not pay for
+    // file and directory fsyncs. The rename is still atomic to concurrent
+    // readers; after a power loss a missing or malformed file rebuilds from
+    // the operation log.
+    atomic_write_with_retry(&cache_path(repo), &encoded, WriteDurability::NONE)
 }
 
 #[doc(hidden)]

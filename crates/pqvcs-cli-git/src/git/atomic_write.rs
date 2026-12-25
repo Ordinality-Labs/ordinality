@@ -117,6 +117,29 @@ impl Drop for TestRenameHookGuard {
     }
 }
 
+/// Thread-local file-sync recorder for test verification, paired with
+/// [`pqvcs_cli_core::repo::dir_flush_log`].
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod file_sync_log {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    thread_local! {
+        static SYNCED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Records that `path` had a file `sync_all` barrier invoked.
+    pub fn record(path: &Path) {
+        SYNCED.with(|paths| paths.borrow_mut().push(path.to_path_buf()));
+    }
+
+    /// Returns and clears all target paths recorded on the current thread.
+    pub fn take() -> Vec<PathBuf> {
+        SYNCED.with(|paths| std::mem::take(&mut *paths.borrow_mut()))
+    }
+}
+
 #[doc(hidden)]
 pub fn atomic_write_with_retry_with_rename<R>(
     path: &Path,
@@ -158,6 +181,8 @@ where
 
     let write_res = file.write_all(bytes).and_then(|()| {
         if durability.sync_file {
+            #[cfg(debug_assertions)]
+            file_sync_log::record(path);
             file.sync_all()
         } else {
             Ok(())
