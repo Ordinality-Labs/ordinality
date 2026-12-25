@@ -881,6 +881,7 @@ fn finish_exit_code(
 /// returning the process exit code (0 success, 1 failure, 2 usage error,
 /// 3 incomplete proof evidence).
 pub fn run_binary() -> ExitCode {
+    crate::ensure_dead_run_closer_registered();
     let raw_args: Vec<OsString> = std::env::args_os().collect();
     if let Some(rest) = raw_args.get(1..) {
         if let Some(topic_text) = help_topic_text(rest) {

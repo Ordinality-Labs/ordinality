@@ -1,14 +1,11 @@
 //! Git executable discovery and plumbing commands.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, IsTerminal, Write};
-use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::rc::Rc;
 use std::sync::Mutex;
 
 use pqvcs_cli_core::helpers::strip_windows_verbatim_prefix;
@@ -104,40 +101,17 @@ struct ExecutableEnvKey {
     msystem: Option<OsString>,
 }
 
-thread_local! {
-    static EXECUTABLE_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-}
-
-/// Restores the calling thread's explicit Git executable override when dropped.
-#[derive(Debug)]
-pub struct GitExecutableGuard {
-    previous: Option<PathBuf>,
-    _not_send: PhantomData<Rc<()>>,
-}
-
-impl Drop for GitExecutableGuard {
-    fn drop(&mut self) {
-        EXECUTABLE_OVERRIDE.with(|cell| *cell.borrow_mut() = self.previous.take());
-    }
-}
-
-/// Temporarily overrides the Git executable for the calling thread without
-/// mutating process-global environment variables.
-pub fn override_executable(exe: PathBuf) -> GitExecutableGuard {
-    let previous = EXECUTABLE_OVERRIDE.with(|cell| cell.borrow_mut().replace(exe));
-    GitExecutableGuard {
-        previous,
-        _not_send: PhantomData,
-    }
-}
+pub use pqvcs_cli_core::executable::{
+    override_git_executable as override_executable, GitExecutableGuard,
+};
 
 #[doc(hidden)]
 pub fn current_executable_override() -> Option<PathBuf> {
-    EXECUTABLE_OVERRIDE.with(|cell| cell.borrow().clone())
+    pqvcs_cli_core::executable::current_git_executable_override()
 }
 
 pub(crate) fn has_executable_override() -> bool {
-    EXECUTABLE_OVERRIDE.with(|cell| cell.borrow().is_some())
+    current_executable_override().is_some()
 }
 
 pub(crate) fn effective_ord_git() -> Option<OsString> {

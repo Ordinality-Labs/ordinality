@@ -9,17 +9,52 @@
 //! All environment lookups go through [`crate::env::var_os`] so thread-local
 //! `EnvGuard` overrides work in tests without mutating process-wide state.
 
+use std::cell::RefCell;
 use std::ffi::OsStr;
 #[cfg(any(windows, test))]
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::marker::PhantomData;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 
 /// Default Windows `PATHEXT` extensions used when `PATHEXT` is unset or empty.
 #[cfg(any(windows, test))]
 const DEFAULT_PATHEXT: &[&str] = &[".COM", ".EXE", ".BAT", ".CMD"];
+
+thread_local! {
+    static GIT_EXECUTABLE_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Restores the calling thread's explicit Git executable override when dropped.
+#[derive(Debug)]
+pub struct GitExecutableGuard {
+    previous: Option<PathBuf>,
+    _not_send: PhantomData<Rc<()>>,
+}
+
+impl Drop for GitExecutableGuard {
+    fn drop(&mut self) {
+        GIT_EXECUTABLE_OVERRIDE.with(|cell| *cell.borrow_mut() = self.previous.take());
+    }
+}
+
+/// Temporarily overrides the Git executable for the calling thread without
+/// mutating process-global environment variables.
+pub fn override_git_executable(exe: PathBuf) -> GitExecutableGuard {
+    let previous = GIT_EXECUTABLE_OVERRIDE.with(|cell| cell.borrow_mut().replace(exe));
+    GitExecutableGuard {
+        previous,
+        _not_send: PhantomData,
+    }
+}
+
+/// Returns the calling thread's explicit Git executable override, if any.
+pub fn current_git_executable_override() -> Option<PathBuf> {
+    GIT_EXECUTABLE_OVERRIDE.with(|cell| cell.borrow().clone())
+}
 
 /// Resolves `program` to an executable file path.
 ///

@@ -9,7 +9,7 @@ use pqvcs_keystore::KeyStore;
 use super::*;
 use crate::git::mapping::Mapping;
 use crate::git::refs::GitState;
-use crate::keys::{ensure_key_store_outside_repo, Signer};
+use crate::keys::{ensure_key_store_outside_repo, AgentCredentials, Signer};
 use crate::wc::state::WcState;
 
 #[test]

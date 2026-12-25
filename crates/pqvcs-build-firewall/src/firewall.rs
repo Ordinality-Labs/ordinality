@@ -342,32 +342,7 @@ enum SourceLookup<'a> {
     Slice(&'a [SourceFile]),
 }
 
-const PRODUCTION_SCAN_TARGETS: [&str; 24] = [
-    "pqvcs-path-guard",
-    "pqvcs-kernel",
-    "pqvcs-keystore",
-    "pqvcs-sign",
-    "pqvcs-cli-core",
-    "pqvcs-cli-git",
-    "pqvcs-cli-wc",
-    "pqvcs-cli",
-    "pqvcs-hosted-client",
-    "pqvcs-server-admission",
-    "pqvcs-server-concealment",
-    "pqvcs-server-error",
-    "pqvcs-server-foundation",
-    "pqvcs-server-governance",
-    "pqvcs-server-hosted",
-    "pqvcs-server-identity",
-    "pqvcs-server-ops",
-    "pqvcs-server-proofs",
-    "pqvcs-server-qualification",
-    "pqvcs-server",
-    "pqvcs-client",
-    "pqvcs-witness",
-    "pqvcs-wire",
-    "pqvcs-wire-proofs",
-];
+use crate::scan_targets::PRODUCTION_SCAN_TARGETS;
 
 type PreloadedCrateSources =
     HashMap<PathBuf, Result<Vec<(SourceFile, FileDoubleScan)>, FirewallError>>;
