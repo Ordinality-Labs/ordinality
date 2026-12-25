@@ -13,7 +13,7 @@ pub(super) fn is_dev_null(path: &[u8]) -> bool {
 /// Strips `strip` leading `/` components from `raw` and validates every
 /// remaining path component against traversal, absolute paths, NUL bytes,
 /// `.ord`/`.git` HFS aliases, and Windows portability rules.
-pub(crate) fn strip_and_validate_path(raw: &[u8], strip: usize) -> Result<Vec<u8>, CliError> {
+pub fn strip_and_validate_path(raw: &[u8], strip: usize) -> Result<Vec<u8>, CliError> {
     if raw.is_empty() {
         return Err(CliError::Apply("patch contains an empty path".to_owned()));
     }

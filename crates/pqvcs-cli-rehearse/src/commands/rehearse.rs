@@ -341,7 +341,9 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let listing = inventory::collect(&repo, &request)?;
     if args.json {
-        ctx.print_stdout(&render::json(&listing))
+        crate::json::print_success_stream(ctx, "rehearse inventory", |w| {
+            w.object(|obj| render::write_json(obj, &listing));
+        })
     } else {
         let body = render::text(&listing, ctx.presentation().style());
         ctx.print_paged(&body)
@@ -361,7 +363,9 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let result = pairs::rehearse(&repo, &request)?;
     if args.json {
-        ctx.print_stdout(&pairs_render::json(&result))?;
+        crate::json::print_success_stream(ctx, "rehearse pairs", |w| {
+            w.object(|obj| pairs_render::write_json(obj, &result));
+        })?;
     } else {
         let style = ctx.presentation().style();
         match args.format {

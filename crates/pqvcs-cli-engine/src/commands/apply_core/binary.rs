@@ -9,14 +9,14 @@ use crate::error::CliError;
 
 /// Maximum decoded byte size accepted for a single binary patch payload or
 /// reconstructed target file (64 MiB).
-pub(crate) const MAX_BINARY_PATCH_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_BINARY_PATCH_BYTES: usize = 64 * 1024 * 1024;
 
 /// Maximum Huffman code bit length permitted by RFC 1951.
 const MAX_BITS: usize = 15;
 
 /// Kind of one `GIT binary patch` payload block (`literal` or `delta`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BinaryBlockKind {
+pub enum BinaryBlockKind {
     /// Complete target file contents (`literal <size>`).
     Literal,
     /// Git binary delta against the source file (`delta <size>`).
@@ -25,25 +25,25 @@ pub(crate) enum BinaryBlockKind {
 
 /// One decoded `GIT binary patch` block (`literal` or `delta`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BinaryBlock {
+pub struct BinaryBlock {
     /// Block kind (`Literal` or `Delta`).
-    pub(crate) kind: BinaryBlockKind,
+    pub kind: BinaryBlockKind,
     /// Uncompressed payload bytes (file bytes for `Literal`, delta stream for `Delta`).
-    pub(crate) data: Vec<u8>,
+    pub data: Vec<u8>,
 }
 
 /// Forward and optional reverse blocks from a `GIT binary patch` section.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BinaryPatch {
+pub struct BinaryPatch {
     /// Forward block (applied when `--reverse` is false).
-    pub(crate) forward: BinaryBlock,
+    pub forward: BinaryBlock,
     /// Optional reverse block (applied when `--reverse` is true).
-    pub(crate) reverse: Option<BinaryBlock>,
+    pub reverse: Option<BinaryBlock>,
 }
 
 impl BinaryPatch {
     /// Returns the active block for forward or reverse application.
-    pub(crate) fn active_block(&self, reverse: bool) -> Result<&BinaryBlock, CliError> {
+    pub fn active_block(&self, reverse: bool) -> Result<&BinaryBlock, CliError> {
         if reverse {
             self.reverse.as_ref().ok_or_else(|| {
                 CliError::Apply(
@@ -58,7 +58,7 @@ impl BinaryPatch {
 
 /// Decodes one Git base85-encoded zlib block and verifies its declared
 /// uncompressed length.
-pub(crate) fn decode_git_binary_block(
+pub fn decode_git_binary_block(
     kind: BinaryBlockKind,
     expected_len: usize,
     encoded_lines: &[&[u8]],
@@ -80,10 +80,7 @@ pub(crate) fn decode_git_binary_block(
 }
 
 /// Applies a decoded [`BinaryBlock`] to an optional source byte slice.
-pub(crate) fn apply_binary_block(
-    block: &BinaryBlock,
-    source: Option<&[u8]>,
-) -> Result<Vec<u8>, CliError> {
+pub fn apply_binary_block(block: &BinaryBlock, source: Option<&[u8]>) -> Result<Vec<u8>, CliError> {
     match block.kind {
         BinaryBlockKind::Literal => Ok(block.data.clone()),
         BinaryBlockKind::Delta => {
@@ -96,7 +93,7 @@ pub(crate) fn apply_binary_block(
 }
 
 /// Decodes Git's base85 line format into raw compressed bytes.
-pub(crate) fn decode_base85_lines(lines: &[&[u8]]) -> Result<Vec<u8>, CliError> {
+pub fn decode_base85_lines(lines: &[&[u8]]) -> Result<Vec<u8>, CliError> {
     let mut out = Vec::new();
     for &line in lines {
         let Some(&len_char) = line.first() else {
@@ -171,7 +168,7 @@ fn base85_value(ch: u8) -> Result<u8, CliError> {
 }
 
 /// Applies a Git binary delta stream to `base`, enforcing `max_output_len`.
-pub(crate) fn apply_git_delta(
+pub fn apply_git_delta(
     base: &[u8],
     delta: &[u8],
     max_output_len: usize,
@@ -296,7 +293,7 @@ fn read_delta_varint(delta: &[u8], pos: &mut usize) -> Result<usize, CliError> {
 
 /// Decompresses an RFC 1950 zlib stream, verifying its header and Adler-32
 /// checksum while enforcing `max_output_len`.
-pub(crate) fn inflate_zlib(input: &[u8], max_output_len: usize) -> Result<Vec<u8>, CliError> {
+pub fn inflate_zlib(input: &[u8], max_output_len: usize) -> Result<Vec<u8>, CliError> {
     if input.len() < 6 {
         return Err(CliError::Apply(
             "zlib stream in binary patch is too short".to_owned(),

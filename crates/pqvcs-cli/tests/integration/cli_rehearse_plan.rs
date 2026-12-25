@@ -5,13 +5,14 @@
 //! schema validation, determinism, and read-only invariance.
 
 use std::fs;
-use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::OnceLock;
 
-use crate::cli_git_colocate::{git_ok, ok, ord_command};
+use crate::cli_git_colocate::{git_ok, ord_command};
 use crate::common::git::{init_git, RepoTemplate};
-use crate::common::{shared_keys, OrdHarness};
+use crate::common::git_in_process::{init_default_in_process, save_message_in_process};
+use crate::common::{shared_keys, OrdHarness, TestDir};
+use crate::m9_schema::assert_valid_against_schema;
 use crate::m9_support::{digest_diff, tree_digest};
 
 fn stdout(out: &Output) -> String {
@@ -47,10 +48,10 @@ fn base_repo(name: &str) -> (OrdHarness, String) {
         let mut base = String::new();
         let template = RepoTemplate::sharing_keys("m9-plan-template", shared_keys(), |ord| {
             init_git(ord, "false");
-            ok(ord_command(ord, &["init"]));
+            init_default_in_process(ord);
             fs::write(ord.work().join("a.txt"), lines(12, &[])).unwrap();
             fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
-            ok(ord_command(ord, &["save", "-m", "base"]));
+            save_message_in_process(ord, "base", false);
             base = git_text(ord, &["rev-parse", "HEAD"]);
         });
         (template, base)
@@ -82,59 +83,8 @@ fn package(ord: &OrdHarness, candidate: &str, extra: &[&str]) -> Output {
     ord_command(ord, &args).output().unwrap()
 }
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("ord-m9-plan-{}-{}-{seq}", tag, std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn path(&self) -> &std::path::Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 fn validate_with_schema(schema_rel: &str, json_text: &str) {
-    let root = repo_root();
-    let script = root.join("scripts").join("validate_artifact_schemas.py");
-    let schema = root.join(schema_rel);
-    let tmp = TempDir::new("schema");
-    let json_path = tmp.path().join("instance.json");
-    fs::write(&json_path, json_text).unwrap();
-    let out = Command::new("python3")
-        .arg(&script)
-        .arg("--schema")
-        .arg(&schema)
-        .arg(&json_path)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "schema validation failed for {schema_rel}:\nstdout: {}\nstderr: {}\njson: {json_text}",
-        stdout(&out),
-        stderr(&out)
-    );
+    assert_valid_against_schema(schema_rel, json_text);
 }
 
 #[test]
@@ -414,7 +364,7 @@ fn m9_rehearse_package_fresh_from_rehearsal_checks_and_refusals() {
     assert!(stdout(&no_checks).contains("\"checks\":[]"));
 
     // 3. --output writes plain text to a file outside the repo.
-    let out_dir = TempDir::new("pkg-out");
+    let out_dir = TestDir::new("m9-plan-pkg-out");
     let txt_path = out_dir.path().join("repair.txt");
     let out_txt = package(
         &ord,

@@ -46,4 +46,3 @@ hex.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 
 [dev-dependencies]
-pqvcs-dev-feature-unify.workspace = true

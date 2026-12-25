@@ -333,6 +333,24 @@ impl Git {
         Ok(())
     }
 
+    /// Runs `git clone` with captured stdio from `cwd` without `--git-dir` or
+    /// `--work-tree`, keeping [`REMOVED_ENVIRONMENT`] scrubbing and
+    /// [`HOOKS_OVERRIDE`] active (used when `--json` is requested).
+    pub fn run_clone(&self, cwd: &Path, args: &[&OsStr]) -> Result<Vec<u8>, CliError> {
+        let mut command = Command::new(&self.exe);
+        command
+            .args(["-c", HOOKS_OVERRIDE])
+            .args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        pqvcs_cli_core::env::apply_to_command(&mut command);
+        scrub_environment_interactive(&mut command, false);
+        let name = command_name(args);
+        execute(command, &name, b"")
+    }
+
     /// Runs one Git command, writing `stdin` and returning its standard output.
     pub fn run(&self, args: &[&OsStr], stdin: &[u8]) -> Result<Vec<u8>, CliError> {
         let mut command = self.command(args);

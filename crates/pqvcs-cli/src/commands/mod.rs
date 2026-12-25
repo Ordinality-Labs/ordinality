@@ -55,6 +55,17 @@ pub fn prepare(
 }
 
 #[cfg(test)]
+pub(crate) fn prepare_for_status(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    key_store: &KeyStore,
+) -> Result<(SnapshotReport, BridgeContext), CliError> {
+    crate::ensure_dead_run_closer_registered();
+    pqvcs_cli_engine::commands::prepare_for_status(repo, idx, signer, key_store)
+}
+
+#[cfg(test)]
 use crate::git::mapping::Mapping;
 #[cfg(test)]
 use pqvcs_kernel::encoding::Canonical;

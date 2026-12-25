@@ -43,4 +43,3 @@ clap.workspace = true
 hex.workspace = true
 
 [dev-dependencies]
-pqvcs-dev-feature-unify.workspace = true

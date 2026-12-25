@@ -109,7 +109,7 @@ def _create_mini_repo(base: Path, crates: list[str], doc_crates: list[str]) -> P
 class StitchSnapshotTest(unittest.TestCase):
     def test_live_repo_crates_and_architecture_doc_match(self) -> None:
         crates = stitch_snapshot.parse_workspace_crates(ROOT)
-        self.assertEqual(len(crates), 47)
+        self.assertEqual(len(crates), 46)
         self.assertIn("pqvcs-path-guard", crates)
         self.assertIn("pqvcs-cli-core", crates)
         self.assertIn("pqvcs-cli-runtime", crates)
@@ -131,7 +131,6 @@ class StitchSnapshotTest(unittest.TestCase):
         self.assertIn("pqvcs-wire-test-support", crates)
         self.assertIn("pqvcs-sign-test-support", crates)
         self.assertIn("pqvcs-server-sim-test-support", crates)
-        self.assertIn("pqvcs-dev-feature-unify", crates)
         self.assertIn("pqvcs-test-git-shim", crates)
         self.assertIn("pqvcs-nextest-adapter-common", crates)
         self.assertIn("pqvcs-server-proofs", crates)

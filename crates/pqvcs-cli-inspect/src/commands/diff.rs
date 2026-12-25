@@ -24,7 +24,7 @@ use super::integrate::load_change;
 use super::save::{paths_for_repo, print_snapshot_warnings};
 use super::{open_index_read_only, RunContext};
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::overlay::ScanOverlayStore;
@@ -105,9 +105,9 @@ pub struct DiffArgs {
 #[cfg(test)]
 pub(crate) use pqvcs_cli_engine::commands::diff_core::DiffChangeKind;
 pub(crate) use pqvcs_cli_engine::commands::diff_core::{
-    compute_tree_diffs, diff_files_json, diff_path_entries, diff_summary_json, is_regular_file,
-    plan_tree_diffs, render_name_only, render_name_status_styled, render_patches_styled,
-    render_patches_styled_with_options, render_stat_entries_styled, render_stat_summary_styled,
+    compute_tree_diffs, diff_path_entries, is_regular_file, plan_tree_diffs, render_name_only,
+    render_name_status_styled, render_patches_styled, render_patches_styled_with_options,
+    render_stat_entries_styled, render_stat_summary_styled, write_diff_files, write_diff_summary,
     DiffOptions, FileDiff,
 };
 
@@ -189,20 +189,14 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
 
     if args.json {
-        return ctx.print_stdout(&json::success(
-            "diff",
-            Json::Object(vec![
-                (
-                    "from",
-                    from_id
-                        .as_ref()
-                        .map_or(Json::Null, |id| Json::text(id.render())),
-                ),
-                ("to", Json::text(to_id.render())),
-                ("files", diff_files_json(&diffs, include_patch)),
-                ("summary", diff_summary_json(&diffs)),
-            ]),
-        ));
+        return json::print_success_stream(ctx, "diff", |w| {
+            w.object(|obj| {
+                obj.field_opt_str("from", from_id.as_ref().map(ObjectId::render).as_deref());
+                obj.field_str("to", &to_id.render());
+                obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
+                obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
+            });
+        });
     }
 
     let style = ctx.presentation().style();

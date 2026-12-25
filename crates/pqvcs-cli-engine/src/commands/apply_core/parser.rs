@@ -8,14 +8,14 @@
 //! with an actionable diagnostic.
 
 use super::binary::{decode_git_binary_block, BinaryBlock, BinaryBlockKind, BinaryPatch};
-pub(crate) use super::path::strip_and_validate_path;
+pub use super::path::strip_and_validate_path;
 use super::path::{is_dev_null, parse_diff_git_paths, parse_header_path};
 use crate::display::escape;
 use crate::error::CliError;
 
 /// One line inside a unified diff hunk.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HunkLineKind {
+pub enum HunkLineKind {
     /// Context line (`' '`).
     Context,
     /// Removed line (`'-'`).
@@ -27,20 +27,20 @@ pub(crate) enum HunkLineKind {
 /// One parsed hunk line with its raw bytes (excluding the diff prefix and
 /// trailing `\n`) and whether it ended with a newline (`\n`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HunkLine {
+pub struct HunkLine {
     /// Line operation kind.
-    pub(crate) kind: HunkLineKind,
+    pub kind: HunkLineKind,
     /// Line payload bytes without trailing `\n`.
-    pub(crate) content: Vec<u8>,
+    pub content: Vec<u8>,
     /// Whether this line was terminated by `\n` (false when followed by
     /// `\ No newline at end of file`).
-    pub(crate) has_newline: bool,
+    pub has_newline: bool,
 }
 
 impl HunkLine {
     /// Materializes this line's exact bytes (with trailing `\n` when
     /// `has_newline` is true).
-    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(
             self.content
                 .len()
@@ -56,24 +56,24 @@ impl HunkLine {
 
 /// One parsed unified diff hunk (`@@ -old_start,old_count +new_start,new_count @@`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Hunk {
+pub struct Hunk {
     /// Raw `@@ ... @@` header line for diagnostics.
-    pub(crate) header: String,
+    pub header: String,
     /// 1-based start line in the old file (`0` when `old_count == 0`).
-    pub(crate) old_start: usize,
+    pub old_start: usize,
     /// Number of old-file lines covered by this hunk.
-    pub(crate) old_count: usize,
+    pub old_count: usize,
     /// 1-based start line in the new file (`0` when `new_count == 0`).
-    pub(crate) new_start: usize,
+    pub new_start: usize,
     /// Number of new-file lines covered by this hunk.
-    pub(crate) new_count: usize,
+    pub new_count: usize,
     /// Ordered hunk body lines.
-    pub(crate) lines: Vec<HunkLine>,
+    pub lines: Vec<HunkLine>,
 }
 
 impl Hunk {
     /// Returns the reversed hunk (swapping old/new ranges and `Delete`/`Add`).
-    pub(crate) fn reversed(&self) -> Self {
+    pub fn reversed(&self) -> Self {
         let lines = self
             .lines
             .iter()
@@ -106,7 +106,7 @@ impl Hunk {
 
 /// Operation represented by a [`FilePatch`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PatchOp {
+pub enum PatchOp {
     /// Create a new file (`/dev/null` -> path).
     Create,
     /// Delete an existing file (path -> `/dev/null`).
@@ -121,22 +121,22 @@ pub(crate) enum PatchOp {
 
 /// One parsed single-file patch with validated repository-relative path(s).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FilePatch {
+pub struct FilePatch {
     /// Validated repository-relative target path (`/`-separated).
-    pub(crate) path: Vec<u8>,
+    pub path: Vec<u8>,
     /// Validated source path for [`PatchOp::Rename`], [`PatchOp::Copy`], or
     /// reversed-copy [`PatchOp::Delete`].
-    pub(crate) old_path: Option<Vec<u8>>,
+    pub old_path: Option<Vec<u8>>,
     /// File-level operation kind.
-    pub(crate) op: PatchOp,
+    pub op: PatchOp,
     /// Whether the patch creates an executable file (`new file mode 100755`).
-    pub(crate) executable: bool,
+    pub executable: bool,
     /// Explicit mode change (`old mode`/`new mode`), if present.
-    pub(crate) mode_executable: Option<bool>,
+    pub mode_executable: Option<bool>,
     /// Ordered unified diff hunks (empty for pure renames/copies or binary patches).
-    pub(crate) hunks: Vec<Hunk>,
+    pub hunks: Vec<Hunk>,
     /// Decoded `GIT binary patch` payload, already oriented for forward or reverse application.
-    pub(crate) binary: Option<BinaryPatch>,
+    pub binary: Option<BinaryPatch>,
 }
 
 #[derive(Debug, Default)]
@@ -177,11 +177,7 @@ impl PendingGitMeta {
 }
 
 /// Parses one unified diff or Git patch byte buffer into validated [`FilePatch`] entries.
-pub(crate) fn parse_patch(
-    input: &[u8],
-    strip: usize,
-    reverse: bool,
-) -> Result<Vec<FilePatch>, CliError> {
+pub fn parse_patch(input: &[u8], strip: usize, reverse: bool) -> Result<Vec<FilePatch>, CliError> {
     if input.contains(&0) {
         return Err(CliError::Apply(
             "binary patch input (NUL byte detected) is not supported".to_owned(),

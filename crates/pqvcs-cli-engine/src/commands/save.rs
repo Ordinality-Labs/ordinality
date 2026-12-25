@@ -1,7 +1,7 @@
 //! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to
 //! 11.3).
 
-use std::io::{self, IsTerminal};
+use std::io::{self, BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -19,6 +19,7 @@ use pqvcs_keystore::KeyStore;
 mod agent_proof;
 
 use super::editor;
+use super::file_diff::hunk_select::materialize_selected_tree;
 use super::integrate::load_change;
 use super::RunContext;
 use crate::error::CliError;
@@ -31,6 +32,7 @@ use crate::wc::scan::{RevisionScan, SnapshotReport};
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
 mod format;
+mod patch;
 mod paths;
 mod template;
 
@@ -71,6 +73,14 @@ pub struct SaveArgs {
     /// (populated from the global `-v`/`--verbose` flag on the CLI or set directly in tests).
     #[arg(skip)]
     pub verbose: bool,
+    /// Interactively select hunks to save (alias: `-i`/`--interactive`).
+    #[arg(
+        short = 'p',
+        long = "patch",
+        short_alias = 'i',
+        visible_alias = "interactive"
+    )]
+    pub patch: bool,
     /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
     #[arg(long)]
     pub json: bool,
@@ -82,7 +92,9 @@ pub struct SaveArgs {
 /// Describes the working-copy change and starts a new one.
 pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = ctx.key_store()?;
-    save_with_terminal(args, ctx, &key_store, io::stdin().is_terminal())
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    save_with_terminal_and_input(args, ctx, &key_store, stdin.is_terminal(), &mut input)
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
@@ -94,7 +106,21 @@ pub fn save_with_terminal_for_test(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    save_with_terminal(args, ctx, key_store, is_terminal)
+    let mut empty: &[u8] = &[];
+    save_with_terminal_and_input(args, ctx, key_store, is_terminal, &mut empty)
+}
+
+/// Test-only entrypoint allowing integration tests to drive interactive `-p`
+/// hunk selection deterministically with scripted input.
+#[cfg(any(test, debug_assertions))]
+pub fn save_with_terminal_and_input_for_test<R: BufRead>(
+    args: &SaveArgs,
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    is_terminal: bool,
+    input: &mut R,
+) -> Result<(), CliError> {
+    save_with_terminal_and_input(args, ctx, key_store, is_terminal, input)
 }
 
 struct PreEditorScan {
@@ -111,18 +137,38 @@ fn file_stamp(path: &Path) -> Option<(u64, u64)> {
     Some((meta.len(), crate::wc::state::mtime_ns(&meta)))
 }
 
-fn save_with_terminal(
+fn save_with_terminal_and_input(
     args: &SaveArgs,
     ctx: &RunContext,
     key_store: &KeyStore,
     is_terminal: bool,
+    input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
+    if args.patch && args.json {
+        return Err(CliError::Editor(
+            "ord save -p/--patch cannot be combined with --json".to_owned(),
+        ));
+    }
+    if args.patch && !is_terminal {
+        return Err(CliError::Editor(
+            "ord save -p/--patch requires an interactive terminal".to_owned(),
+        ));
+    }
     if args.json && args.message.is_none() && !args.amend {
         return Err(CliError::Editor(
             "ord save --json requires -m/--message (cannot launch interactive editor)".to_owned(),
         ));
     }
+
+    let (hunk_selection, patch_pre_scan, patch_pre_tree) = if args.patch {
+        let (sel, pre_scan, pre_tree) =
+            patch::prompt_save_hunk_selection(args, ctx, key_store, input)?;
+        (Some(sel), Some(pre_scan), Some(pre_tree))
+    } else {
+        (None, None, None)
+    };
+
     let (message, repo, draft_guard, signer_kind, pre_editor_scan) = if args.message.is_none()
         && !args.amend
         && is_terminal
@@ -165,8 +211,11 @@ fn save_with_terminal(
             let parent_tree = parent_change.as_ref().map(|parent| parent.tree.clone());
             let empty_tree = empty_tree_id(&repo)?;
             let base_tree = parent_tree.as_ref().unwrap_or(&empty_tree);
-            let saved_tree =
-                build_scoped_tree(&repo, &overlay, base_tree, &current.tree, &save_paths)?;
+            let saved_tree = if let Some(ref sel) = hunk_selection {
+                materialize_selected_tree(&overlay, repo.config().hash, base_tree, sel)?
+            } else {
+                build_scoped_tree(&repo, &overlay, base_tree, &current.tree, &save_paths)?
+            };
             if saved_tree == *base_tree && !args.allow_empty {
                 return Err(CliError::NothingToSave);
             }
@@ -264,6 +313,7 @@ fn save_with_terminal(
         super::bisect::refuse_bisect_in_progress(&repo)?;
         let signer_kind = resolve_signer_kind(ctx, &repo, key_store)?;
         let mut resolved_message = args.message.clone();
+        let mut hooks_ran = false;
         if args.no_verify {
             if signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
@@ -277,6 +327,7 @@ fn save_with_terminal(
                 // Drop `repo` and its write lock before running any hook subprocess.
                 drop(repo);
                 crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+                hooks_ran = true;
                 let initial = resolved_message.as_deref().unwrap_or("");
                 let source = resolved_message.as_deref().map(|_| "message");
                 let prepared = crate::hooks::run_prepare_commit_msg(
@@ -300,7 +351,8 @@ fn save_with_terminal(
                 repo = ctx.open_repo(LockMode::Write)?;
             }
         }
-        (resolved_message, repo, None, signer_kind, None)
+        let pre_editor_scan = (!hooks_ran).then_some(patch_pre_scan).flatten();
+        (resolved_message, repo, None, signer_kind, pre_editor_scan)
     };
 
     let mut idx = super::open_index_write(&repo)?;
@@ -324,6 +376,16 @@ fn save_with_terminal(
         if can_reuse {
             pre.overlay.persist_into(&batch)?;
             pre.scan
+        } else if args.patch {
+            patch::verify_and_rescan_patch_tree(
+                &repo,
+                &idx,
+                &include,
+                &batch,
+                &mut bridge,
+                pre,
+                patch_pre_tree.as_ref(),
+            )?
         } else {
             drop(pre);
             crate::wc::scan::scan_revision_with_store_and_context(
@@ -376,8 +438,11 @@ fn save_with_terminal(
                 "cannot amend: no parent revision (@-) to amend",
             ))?;
         let prev_change = load_change(&batch, &prev_rev)?;
-        let amended_tree =
-            build_scoped_tree(&repo, &batch, &prev_change.tree, &current.tree, &save_paths)?;
+        let amended_tree = if let Some(ref sel) = hunk_selection {
+            materialize_selected_tree(&batch, repo.config().hash, &prev_change.tree, sel)?
+        } else {
+            build_scoped_tree(&repo, &batch, &prev_change.tree, &current.tree, &save_paths)?
+        };
         let description = match &message {
             Some(msg) => msg.as_bytes().to_vec(),
             None => prev_change.description.clone(),
@@ -435,7 +500,11 @@ fn save_with_terminal(
             .map(|p| Ok::<_, CliError>(load_change(&batch, p)?.tree))
             .transpose()?;
         let base_tree = parent_tree.as_ref().unwrap_or(&empty_tree);
-        let saved_tree = build_scoped_tree(&repo, &batch, base_tree, &current.tree, &save_paths)?;
+        let saved_tree = if let Some(ref sel) = hunk_selection {
+            materialize_selected_tree(&batch, repo.config().hash, base_tree, sel)?
+        } else {
+            build_scoped_tree(&repo, &batch, base_tree, &current.tree, &save_paths)?
+        };
         if saved_tree == *base_tree && !args.allow_empty {
             drop(batch);
             return Err(CliError::NothingToSave);

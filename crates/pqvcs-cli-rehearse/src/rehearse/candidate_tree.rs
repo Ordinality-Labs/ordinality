@@ -9,12 +9,10 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::ConflictOrigin;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::git_probe::{exit_status, run, text, GitAccess, GitCtx};
+use super::git_probe::{GitAccess, GitCtx};
 use crate::commands::integrate::{empty_tree_id, load_change, merge_base_tree};
 use crate::error::CliError;
-use crate::git::config::{self, GitConfig};
 use crate::git::import::{convert_git_tree, Converted};
-use crate::git::objects::CatFile;
 use crate::repo::Repo;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge::merge_trees;
@@ -29,8 +27,6 @@ pub(super) struct Integrated {
 
 struct GitSide<'a> {
     ctx: &'a GitCtx,
-    cfg: GitConfig,
-    reader: CatFile,
     base_commit: String,
     base_converted: Converted,
 }
@@ -98,12 +94,20 @@ impl<'a> Loader<'a> {
                 "the base is a Git commit, but Git cannot be read here".to_owned(),
             ));
         };
-        let cfg = config::read_uncached(&ctx.git)?;
-        let mut reader = CatFile::start(&ctx.git)?;
         let commit = git_id(ctx, base_head)?;
-        let tree = commit_tree(ctx, base_head)?;
-        let base_converted =
-            convert_git_tree(out, repo, &ctx.git, &cfg, &mut reader, &tree, None, &commit)?;
+        let tree = ctx.commit_tree(&commit)?;
+        let base_converted = ctx.with_cat_file(|reader| {
+            convert_git_tree(
+                out,
+                repo,
+                &ctx.git,
+                &ctx.config,
+                reader,
+                &tree,
+                None,
+                &commit,
+            )
+        })?;
         Ok(Self {
             repo,
             out,
@@ -112,8 +116,6 @@ impl<'a> Loader<'a> {
             base_tree: base_converted.tree.clone(),
             side: Side::Git(Box::new(GitSide {
                 ctx,
-                cfg,
-                reader,
                 base_commit: base_head.to_owned(),
                 base_converted,
             })),
@@ -143,8 +145,6 @@ impl<'a> Loader<'a> {
             Side::Git(git) => {
                 let GitSide {
                     ctx,
-                    cfg,
-                    reader,
                     base_commit,
                     base_converted,
                 } = &mut **git;
@@ -152,32 +152,36 @@ impl<'a> Loader<'a> {
                     return Err(kind_error(false));
                 }
                 let commit = git_id(ctx, head)?;
-                let tree = commit_tree(ctx, head)?;
-                let converted = convert_git_tree(
-                    self.out,
-                    self.repo,
-                    &ctx.git,
-                    cfg,
-                    reader,
-                    &tree,
-                    Some(base_converted),
-                    &commit,
-                )?;
-                let base = match merge_base(ctx, base_commit, head)? {
+                let tree = ctx.commit_tree(&commit)?;
+                let converted = ctx.with_cat_file(|reader| {
+                    convert_git_tree(
+                        self.out,
+                        self.repo,
+                        &ctx.git,
+                        &ctx.config,
+                        reader,
+                        &tree,
+                        Some(base_converted),
+                        &commit,
+                    )
+                })?;
+                let base = match ctx.merge_base(base_commit, head)? {
                     Some(id) if id == *base_commit => base_converted.tree.clone(),
                     Some(id) => {
                         let mb_commit = git_id(ctx, &id)?;
-                        let mb_tree = commit_tree(ctx, &id)?;
-                        convert_git_tree(
-                            self.out,
-                            self.repo,
-                            &ctx.git,
-                            cfg,
-                            reader,
-                            &mb_tree,
-                            Some(base_converted),
-                            &mb_commit,
-                        )?
+                        let mb_tree = ctx.commit_tree(&mb_commit)?;
+                        ctx.with_cat_file(|reader| {
+                            convert_git_tree(
+                                self.out,
+                                self.repo,
+                                &ctx.git,
+                                &ctx.config,
+                                reader,
+                                &mb_tree,
+                                Some(base_converted),
+                                &mb_commit,
+                            )
+                        })?
                         .tree
                     }
                     None => empty_tree_id(self.out)?,
@@ -197,19 +201,5 @@ impl<'a> Loader<'a> {
             tree: merged.tree,
             conflicts: merged.conflicts,
         })
-    }
-}
-
-fn commit_tree(ctx: &GitCtx, commit: &str) -> Result<GitId, CliError> {
-    let peeled = format!("{commit}^{{tree}}");
-    let out = run(&ctx.git, &["rev-parse", "--verify", "--quiet", &peeled])?;
-    git_id(ctx, &text(&out))
-}
-
-fn merge_base(ctx: &GitCtx, base: &str, head: &str) -> Result<Option<String>, CliError> {
-    match run(&ctx.git, &["merge-base", base, head]) {
-        Ok(out) => Ok(Some(text(&out))),
-        Err(error) if exit_status(&error) == Some(1) => Ok(None),
-        Err(error) => Err(error),
     }
 }

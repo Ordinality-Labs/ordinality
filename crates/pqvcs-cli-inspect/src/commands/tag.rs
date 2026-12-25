@@ -112,15 +112,18 @@ fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
         let tag_count = view.as_ref().map_or(0, |v| v.tags().len());
         let capacity = 128usize.saturating_add(tag_count.saturating_mul(224));
         let body = json::try_success_stream("tag list", capacity, |w| {
-            w.object(|data| -> Result<(), CliError> {
-                data.field_array("tags", |arr| -> Result<(), CliError> {
+            w.object(|obj| -> Result<(), CliError> {
+                obj.field_array("tags", |arr| -> Result<(), CliError> {
                     if let Some(view) = &view {
                         for (name, rev) in view.tags() {
                             let change = load_change(&repo, rev)?;
+                            let name_esc = crate::display::escape_cow(name);
+                            let rev_str = format_object_id(rev);
+                            let change_id = change.id.render();
                             arr.object(|item| {
-                                item.field_str("name", &escape(name));
-                                item.field_str("revision", &format_object_id(rev));
-                                item.field_str("change_id", &change.id.render());
+                                item.field_str("name", &name_esc);
+                                item.field_str("revision", &rev_str);
+                                item.field_str("change_id", &change_id);
                             });
                         }
                     }

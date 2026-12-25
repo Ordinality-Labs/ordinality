@@ -15,13 +15,13 @@ use super::parser::{Hunk, HunkLineKind};
 
 /// Failure details when a hunk cannot match cleanly in exact mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HunkFailure {
+pub struct HunkFailure {
     /// 1-based hunk index within the file patch.
-    pub(crate) hunk_index: usize,
+    pub hunk_index: usize,
     /// Raw `@@ ... @@` hunk header for diagnostics.
-    pub(crate) header: String,
+    pub header: String,
     /// Human-readable reason.
-    pub(crate) reason: String,
+    pub reason: String,
 }
 
 /// Applies all `hunks` to `original` using strict zero-fuzz matching.
@@ -30,7 +30,7 @@ pub(crate) struct HunkFailure {
 /// including trailing newline presence. If the hunk does not match at its
 /// nominal line offset, an exact verbatim match is searched outward from the
 /// nominal position without dropping any context lines.
-pub(crate) fn apply_hunks_exact(original: &[u8], hunks: &[Hunk]) -> Result<Vec<u8>, HunkFailure> {
+pub fn apply_hunks_exact(original: &[u8], hunks: &[Hunk]) -> Result<Vec<u8>, HunkFailure> {
     let orig_lines = split_lines(original);
     let mut output: Vec<Vec<u8>> = Vec::with_capacity(orig_lines.len());
     let mut cursor = 0usize;
@@ -85,7 +85,7 @@ pub(crate) fn apply_hunks_exact(original: &[u8], hunks: &[Hunk]) -> Result<Vec<u
 }
 
 /// Applies creation hunks (from `/dev/null`) to produce new file bytes.
-pub(crate) fn materialize_created_file(hunks: &[Hunk]) -> Result<Vec<u8>, HunkFailure> {
+pub fn materialize_created_file(hunks: &[Hunk]) -> Result<Vec<u8>, HunkFailure> {
     let mut out: Vec<Vec<u8>> = Vec::new();
     for (idx, hunk) in hunks.iter().enumerate() {
         for line in &hunk.lines {
@@ -105,7 +105,7 @@ pub(crate) fn materialize_created_file(hunks: &[Hunk]) -> Result<Vec<u8>, HunkFa
 }
 
 /// Extracts the expected old file bytes from a deletion patch.
-pub(crate) fn expected_deleted_file(hunks: &[Hunk]) -> Result<Vec<u8>, HunkFailure> {
+pub fn expected_deleted_file(hunks: &[Hunk]) -> Result<Vec<u8>, HunkFailure> {
     let mut out: Vec<Vec<u8>> = Vec::new();
     for (idx, hunk) in hunks.iter().enumerate() {
         for line in &hunk.lines {
@@ -134,7 +134,7 @@ pub(crate) fn expected_deleted_file(hunks: &[Hunk]) -> Result<Vec<u8>, HunkFailu
 ///   `theirs` receives the patch's new lines at the hunk's nominal span in
 ///   `ours`, so `merge_text(ours, base, theirs)` detects overlapping edits and
 ///   records a 3-way conflict (or merges cleanly if edits do not overlap).
-pub(crate) fn synthesize_three_way(ours_bytes: &[u8], hunks: &[Hunk]) -> (Vec<u8>, Vec<u8>) {
+pub fn synthesize_three_way(ours_bytes: &[u8], hunks: &[Hunk]) -> (Vec<u8>, Vec<u8>) {
     let ours_lines = split_lines(ours_bytes);
     let mut base_out: Vec<Vec<u8>> = Vec::with_capacity(ours_lines.len());
     let mut theirs_out: Vec<Vec<u8>> = Vec::with_capacity(ours_lines.len());
@@ -188,7 +188,7 @@ pub(crate) fn synthesize_three_way(ours_bytes: &[u8], hunks: &[Hunk]) -> (Vec<u8
 
 /// Synthesizes `(base_bytes, theirs_bytes)` directly from patch hunks when the
 /// target file is absent from the working copy under `--3way`.
-pub(crate) fn synthesize_absent_file_three_way(hunks: &[Hunk]) -> (Vec<u8>, Vec<u8>) {
+pub fn synthesize_absent_file_three_way(hunks: &[Hunk]) -> (Vec<u8>, Vec<u8>) {
     let mut base_out = Vec::new();
     let mut theirs_out = Vec::new();
     for hunk in hunks {

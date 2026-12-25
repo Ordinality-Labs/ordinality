@@ -48,5 +48,4 @@ thiserror.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 
 [dev-dependencies]
-pqvcs-dev-feature-unify.workspace = true
 aws-lc-rs.workspace = true

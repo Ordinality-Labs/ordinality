@@ -22,9 +22,8 @@ use crate::{FirewallError, QualificationReport};
 use self::feature_graph::FeatureGraph;
 use self::support_crates::{check_dev_only_support_crates, check_server_sim};
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
-const DEV_ONLY_SUPPORT_CRATES: [&str; 4] = [
+const DEV_ONLY_SUPPORT_CRATES: [&str; 3] = [
     "pqvcs-wire-test-support",
-    "pqvcs-dev-feature-unify",
     "pqvcs-sign-test-support",
     "pqvcs-server-sim-test-support",
 ];

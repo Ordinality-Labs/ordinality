@@ -306,21 +306,32 @@ if ([string]::IsNullOrWhiteSpace($Prefix)) {
     }
 }
 
+$releaseDownloadContext = $null
+
 function Get-ReleaseTargetInfo {
     $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
     if ($IsWindows) {
         if ($arch -eq 'X64') {
             return @{ Target = 'x86_64-pc-windows-msvc'; Ext = 'zip'; Exe = '.exe' }
         }
+        if ($arch -eq 'Arm64') {
+            return @{ Target = 'aarch64-pc-windows-msvc'; Ext = 'zip'; Exe = '.exe' }
+        }
         Exit-InstallFailure "no prebuilt release for Windows/$arch; rerun with -FromSource or -Bin PATH"
     } elseif ($IsMacOS) {
         if ($arch -eq 'Arm64') {
             return @{ Target = 'aarch64-apple-darwin'; Ext = 'tar.gz'; Exe = '' }
         }
-        Exit-InstallFailure "no prebuilt release for macOS/$arch (only Apple Silicon arm64 is published); rerun with -FromSource or -Bin PATH"
+        if ($arch -eq 'X64') {
+            return @{ Target = 'x86_64-apple-darwin'; Ext = 'tar.gz'; Exe = '' }
+        }
+        Exit-InstallFailure "no prebuilt release for macOS/$arch; rerun with -FromSource or -Bin PATH"
     } elseif ($IsLinux) {
         if ($arch -eq 'X64') {
             return @{ Target = 'x86_64-unknown-linux-gnu'; Ext = 'tar.gz'; Exe = '' }
+        }
+        if ($arch -eq 'Arm64') {
+            return @{ Target = 'aarch64-unknown-linux-gnu'; Ext = 'tar.gz'; Exe = '' }
         }
         Exit-InstallFailure "no prebuilt release for Linux/$arch; rerun with -FromSource or -Bin PATH"
     }
@@ -339,7 +350,11 @@ function Resolve-LatestReleaseTag([string]$Repo) {
     Exit-InstallFailure "no published GitHub Release found for ${Repo}; rerun with -FromSource or -Bin PATH"
 }
 
-function Get-PrebuiltOrdBinary([string]$RequestedVersion) {
+function Initialize-ReleaseDownloadContext([string]$RequestedVersion) {
+    if ($null -ne $script:releaseDownloadContext) {
+        return $script:releaseDownloadContext
+    }
+
     $info = Get-ReleaseTargetInfo
     $repo = if (-not [string]::IsNullOrWhiteSpace($env:ORD_RELEASE_REPO)) { $env:ORD_RELEASE_REPO } else { 'Ordinality-Labs/ordinality' }
 
@@ -358,19 +373,38 @@ function Get-PrebuiltOrdBinary([string]$RequestedVersion) {
         $baseUrl = "https://github.com/$repo/releases/download/$tag"
     }
 
-    $archiveName = "ord-$tag-$($info.Target).$($info.Ext)"
     $stagePath = Join-Path ([IO.Path]::GetTempPath()) ("install-ord-{0}" -f ([Guid]::NewGuid().ToString('N')))
     New-Item -ItemType Directory -Path $stagePath -Force | Out-Null
     $script:downloadStage = $stagePath
 
     $sumsPath = Join-Path $stagePath 'SHA256SUMS'
-    $archivePath = Join-Path $stagePath $archiveName
-
     try {
         Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS" -OutFile $sumsPath -ErrorAction Stop
     } catch {
         Exit-InstallFailure "failed to download SHA256SUMS from $baseUrl/SHA256SUMS"
     }
+
+    $script:releaseDownloadContext = @{
+        Info      = $info
+        Tag       = $tag
+        BaseUrl   = $baseUrl
+        StagePath = $stagePath
+        SumsPath  = $sumsPath
+    }
+    return $script:releaseDownloadContext
+}
+
+function Get-PrebuiltReleaseBinary([string]$Tool, [string]$RequestedVersion) {
+    $ctx = Initialize-ReleaseDownloadContext $RequestedVersion
+    $info = $ctx.Info
+    $tag = $ctx.Tag
+    $baseUrl = $ctx.BaseUrl
+    $stagePath = $ctx.StagePath
+    $sumsPath = $ctx.SumsPath
+
+    $archiveName = "$Tool-$tag-$($info.Target).$($info.Ext)"
+    $archivePath = Join-Path $stagePath $archiveName
+
     try {
         Invoke-WebRequest -Uri "$baseUrl/$archiveName" -OutFile $archivePath -ErrorAction Stop
     } catch {
@@ -395,7 +429,7 @@ function Get-PrebuiltOrdBinary([string]$RequestedVersion) {
         Exit-InstallFailure "SHA-256 checksum mismatch for ${archiveName}: expected $expectedSha, got $actualSha"
     }
 
-    $extractDir = Join-Path $stagePath 'extract'
+    $extractDir = Join-Path $stagePath ("extract-$Tool")
     New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
     if ($info.Ext -eq 'zip') {
         Expand-Archive -LiteralPath $archivePath -DestinationPath $extractDir -Force
@@ -406,9 +440,9 @@ function Get-PrebuiltOrdBinary([string]$RequestedVersion) {
         }
     }
 
-    $binPath = Join-Path $extractDir ("ord$($info.Exe)")
+    $binPath = Join-Path $extractDir ("$Tool$($info.Exe)")
     if (-not (Test-Path -LiteralPath $binPath -PathType Leaf)) {
-        Exit-InstallFailure "archive $archiveName did not contain ord$($info.Exe)"
+        Exit-InstallFailure "archive $archiveName did not contain $Tool$($info.Exe)"
     }
     if (-not $IsWindows) {
         & chmod 755 $binPath
@@ -476,7 +510,10 @@ if ($FromSource) {
         }
     }
 } elseif ([string]::IsNullOrWhiteSpace($sourceBin)) {
-    $sourceBin = Get-PrebuiltOrdBinary $Version
+    $sourceBin = Get-PrebuiltReleaseBinary 'ord' $Version
+    if ($installSign -and [string]::IsNullOrWhiteSpace($sourceSignBin)) {
+        $sourceSignBin = Get-PrebuiltReleaseBinary 'pqvcs-sign' $Version
+    }
 }
 
 $resolvedSource = Resolve-ExistingFile $sourceBin
@@ -494,17 +531,7 @@ if ($installSign -and [string]::IsNullOrWhiteSpace($sourceSignBin)) {
     } elseif (Test-Path -LiteralPath $siblingPlain -PathType Leaf) {
         $sourceSignBin = $siblingPlain
     } else {
-        Invoke-CargoBuild @('pqvcs-sign')
-        $releaseDir = Join-Path (Join-Path $repoRoot 'target') 'release-dist'
-        $signExe = Join-Path $releaseDir 'pqvcs-sign.exe'
-        $signPlain = Join-Path $releaseDir 'pqvcs-sign'
-        if (Test-Path -LiteralPath $signExe -PathType Leaf) {
-            $sourceSignBin = $signExe
-        } elseif (Test-Path -LiteralPath $signPlain -PathType Leaf) {
-            $sourceSignBin = $signPlain
-        } else {
-            Exit-InstallFailure "built pqvcs-sign binary not found under $releaseDir"
-        }
+        $sourceSignBin = Get-PrebuiltReleaseBinary 'pqvcs-sign' $Version
     }
 }
 

@@ -20,7 +20,7 @@ use self::json_parse::{parse_json, JsonValue};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::read_bounded;
-use crate::json::Json;
+use crate::json::{JsonObject, JsonSink, JsonWriter};
 use crate::repo::{flush_dir, Repo};
 
 /// Schema identifier recorded in every shelf manifest.
@@ -65,29 +65,32 @@ impl ShelfManifest {
     /// Renders this manifest as a canonical JSON object (minified, strictly
     /// sorted keys, UTF-8, single trailing LF).
     pub fn encode(&self) -> String {
-        let mut out = self.to_json().render();
-        out.push('\n');
-        out
+        let mut w = JsonWriter::with_capacity(256);
+        w.object(|obj| self.write_json(obj));
+        w.newline();
+        w.into_string()
     }
 
-    /// Converts this manifest into a [`Json`] object with keys in strictly
-    /// sorted lexicographical order.
-    pub fn to_json(&self) -> Json {
+    /// Streams this manifest as JSON object fields in strictly sorted
+    /// lexicographical key order.
+    pub fn write_json<S: JsonSink>(&self, obj: &mut JsonObject<'_, S>) {
         // Keys in exact lexicographical order:
         // base_tree < created_at < message < name < paths < schema < shelf_tree
-        let mut fields: Vec<(&'static str, Json)> = Vec::with_capacity(7);
-        fields.push(("base_tree", Json::text(self.base_tree.render())));
-        fields.push(("created_at", Json::Number(self.created_at)));
+        obj.field_str("base_tree", &self.base_tree.render());
+        obj.field_u64("created_at", self.created_at);
         if let Some(message) = &self.message {
-            fields.push(("message", Json::text(message)));
+            obj.field_str("message", message);
         }
-        fields.push(("name", Json::text(&self.name)));
+        obj.field_str("name", &self.name);
         if let Some(paths) = &self.paths {
-            fields.push(("paths", Json::Array(paths.iter().map(Json::text).collect())));
+            obj.field_array("paths", |arr| {
+                for path in paths {
+                    arr.str(path);
+                }
+            });
         }
-        fields.push(("schema", Json::text(SHELF_SCHEMA)));
-        fields.push(("shelf_tree", Json::text(self.shelf_tree.render())));
-        Json::Object(fields)
+        obj.field_str("schema", SHELF_SCHEMA);
+        obj.field_str("shelf_tree", &self.shelf_tree.render());
     }
 
     /// Strictly parses and validates a shelf manifest from raw file bytes.

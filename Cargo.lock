@@ -834,6 +834,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "hex",
+ "libc",
  "pqvcs-cli-agent",
  "pqvcs-cli-core",
  "pqvcs-cli-engine",
@@ -845,7 +846,6 @@ dependencies = [
  "pqvcs-cli-rehearse",
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-proof-verifier",
@@ -870,7 +870,6 @@ dependencies = [
  "pqvcs-cli-git",
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "windows-sys 0.101.0",
@@ -883,7 +882,6 @@ dependencies = [
  "fs-mac-unicode",
  "getrandom 0.4.3",
  "hex",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-path-guard",
@@ -908,7 +906,6 @@ dependencies = [
  "pqvcs-cli-git",
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-wire-proofs",
@@ -922,7 +919,6 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "pqvcs-cli-core",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "rand",
  "rustix",
@@ -937,7 +933,6 @@ dependencies = [
  "hex",
  "pqvcs-cli-core",
  "pqvcs-cli-runtime",
- "pqvcs-dev-feature-unify",
  "pqvcs-hosted-client",
  "pqvcs-hosted-net",
  "pqvcs-kernel",
@@ -956,7 +951,6 @@ dependencies = [
  "pqvcs-cli-git",
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
 ]
@@ -972,7 +966,6 @@ dependencies = [
  "pqvcs-cli-git",
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "rustix",
@@ -989,7 +982,6 @@ dependencies = [
  "pqvcs-cli-git",
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-proof-verifier",
@@ -1008,7 +1000,6 @@ dependencies = [
  "pqvcs-cli-git",
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
 ]
 
@@ -1019,7 +1010,6 @@ dependencies = [
  "clap",
  "hex",
  "pqvcs-cli-core",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "windows-sys 0.101.0",
@@ -1031,16 +1021,8 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "pqvcs-cli-core",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "rustix",
-]
-
-[[package]]
-name = "pqvcs-dev-feature-unify"
-version = "0.1.0"
-dependencies = [
- "syn",
 ]
 
 [[package]]
@@ -1143,11 +1125,11 @@ dependencies = [
  "fastcdc",
  "hex",
  "lz4_flex",
- "pqvcs-dev-feature-unify",
  "pqvcs-path-guard",
  "proptest",
  "rand",
  "rustix",
+ "syn",
  "thiserror",
  "zeroize",
 ]
@@ -1156,7 +1138,6 @@ dependencies = [
 name = "pqvcs-keystore"
 version = "0.1.0"
 dependencies = [
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "proptest",
  "rustix",
@@ -1217,7 +1198,6 @@ version = "0.1.0"
 name = "pqvcs-proof-verifier"
 version = "0.1.0"
 dependencies = [
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-wire-proofs",
 ]
@@ -1390,7 +1370,6 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "hex",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-sign-test-support",
