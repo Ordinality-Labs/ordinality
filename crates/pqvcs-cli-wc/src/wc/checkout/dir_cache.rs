@@ -354,11 +354,11 @@ impl DirFdCache {
             self.root_dev = Some(dev);
             return true;
         }
-        if let Some(&idx) = self.index.get(dir) {
-            if let Some(entry) = self.slots.get_mut(idx).and_then(Option::as_mut) {
-                entry.dev = Some(dev);
-                return true;
-            }
+        if let Some(&idx) = self.index.get(dir)
+            && let Some(entry) = self.slots.get_mut(idx).and_then(Option::as_mut)
+        {
+            entry.dev = Some(dev);
+            return true;
         }
         false
     }

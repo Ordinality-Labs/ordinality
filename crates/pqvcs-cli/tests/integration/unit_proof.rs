@@ -265,15 +265,13 @@ fn reference_proposal_fields(
         let tree = Tree::decode(&store.get(id).unwrap()).unwrap();
         for entry in tree.entries() {
             let path = join(prefix, &entry.name);
-            if entry.kind == EntryKind::Directory {
-                if let Ok(bytes) = store.get(&entry.target) {
-                    if let Ok(sub) = Tree::decode(&bytes) {
-                        if !sub.entries().is_empty() {
-                            ref_flatten_rec(store, &entry.target, &path, flat);
-                            continue;
-                        }
-                    }
-                }
+            if entry.kind == EntryKind::Directory
+                && let Ok(bytes) = store.get(&entry.target)
+                && let Ok(sub) = Tree::decode(&bytes)
+                && !sub.entries().is_empty()
+            {
+                ref_flatten_rec(store, &entry.target, &path, flat);
+                continue;
             }
             flat.insert(
                 path,

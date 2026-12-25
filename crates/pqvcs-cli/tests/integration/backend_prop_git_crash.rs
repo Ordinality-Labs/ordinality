@@ -16,16 +16,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use pqvcs_cli::commands::save::record_save_commit;
 use pqvcs_cli::commands::verify::verify_repo;
+use pqvcs_cli::commands::BridgeContext;
+use pqvcs_cli::git::binary::Git;
+use pqvcs_cli::git::config::GitConfig;
 use pqvcs_cli::git::{colocate, mapping, sync};
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{self, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_cli::wc::scan;
-use pqvcs_cli_test_support::git::{git_ok, init_git_on_branch, ord_ok, RepoTemplate};
+use pqvcs_cli_test_support::git::{git, git_ok, init_git_on_branch, ord_ok, RepoTemplate};
 use pqvcs_cli_test_support::{self as common, OrdHarness};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -118,10 +122,12 @@ fn init_repo_in_process(ord: &OrdHarness, signer: &Signer) {
 /// Snapshots the working copy and records `op_type::SAVE` in-process without
 /// running `sync::export`, matching `ord save` on a non-colocated repository or
 /// an unexported follow-up save while Git is unavailable.
-fn save_in_process(ord: &OrdHarness, signer: &Signer, message: &[u8]) {
+fn save_in_process(ord: &OrdHarness, signer: &Signer, git_config: &GitConfig, message: &[u8]) {
     let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    scan::snapshot_with(&repo, &mut idx, signer, &[]).unwrap();
+    let mut bridge = seeded_bridge_context(ord, git_config);
+    let rules = pqvcs_cli_git::git_wc_rules(&repo, Some(&mut bridge)).unwrap();
+    scan::snapshot_with_rules(&repo, &mut idx, signer, &[], &[], rules, None).unwrap();
     let view_id = idx.current_view().unwrap().clone();
     let view = View::decode(&repo.store().get(&view_id).unwrap()).unwrap();
     let current = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
@@ -322,9 +328,9 @@ struct StagedInput {
     blob: String,
 }
 
-fn initialize_case_history(ord: &OrdHarness, signer: &Signer, seed: u64) {
+fn initialize_case_history(ord: &OrdHarness, signer: &Signer, git_config: &GitConfig, seed: u64) {
     write_case_files(ord, seed);
-    save_in_process(ord, signer, b"crash property input");
+    save_in_process(ord, signer, git_config, b"crash property input");
 
     // Some cases put a commit and file state solely on the Git side before
     // colocation. The export then follows an import, and recovery must keep
@@ -343,17 +349,29 @@ fn initialize_case_history(ord: &OrdHarness, signer: &Signer, seed: u64) {
     }
 }
 
-fn complete_prior_export(ord: &OrdHarness, signer: &Signer) {
+fn seeded_bridge_context(ord: &OrdHarness, git_config: &GitConfig) -> BridgeContext {
+    let mut bridge = BridgeContext::default();
+    bridge.set_git(Git::find(&ord.work()).unwrap());
+    bridge.set_config(git_config.clone());
+    bridge
+}
+
+fn complete_prior_export(ord: &OrdHarness, signer: &Signer, git_config: &GitConfig) {
     let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    colocate::colocate(&repo).unwrap();
     let mapping = mapping::load(&repo, &idx).unwrap();
-    sync::export(&repo, &mut idx, signer, &mapping).unwrap();
+    let mut bridge = seeded_bridge_context(ord, git_config);
+    sync::export_with_context(&repo, &mut idx, signer, &mapping, Some(&mut bridge)).unwrap();
     drop(idx);
     drop(repo);
 }
 
-fn prepare_unexported_follow_up(ord: &OrdHarness, signer: &Signer, seed: u64) {
+fn prepare_unexported_follow_up(
+    ord: &OrdHarness,
+    signer: &Signer,
+    git_config: &GitConfig,
+    seed: u64,
+) {
     // Half of the cases crash the first export (`from = none`). The other
     // half first complete an export and then record another save without
     // exporting, so the crashed export has a previous Sync_Point and
@@ -362,13 +380,13 @@ fn prepare_unexported_follow_up(ord: &OrdHarness, signer: &Signer, seed: u64) {
     if !second_export {
         return;
     }
-    complete_prior_export(ord, signer);
+    complete_prior_export(ord, signer, git_config);
     fs::write(
         ord.work().join("later-case-file.txt"),
         format!("later save for seed {seed:#x}\n"),
     )
     .unwrap();
-    save_in_process(ord, signer, b"unexported follow-up");
+    save_in_process(ord, signer, git_config, b"unexported follow-up");
 }
 
 fn stage_rescue_input(ord: &OrdHarness, seed: u64) -> StagedInput {
@@ -398,6 +416,7 @@ fn position_head_for_point(ord: &OrdHarness, point: &sync::fault::Point) {
 fn interrupt_export(
     ord: &OrdHarness,
     signer: &Signer,
+    git_config: &GitConfig,
     seed: u64,
     point: &sync::fault::Point,
 ) -> RepositoryPayloads {
@@ -405,12 +424,13 @@ fn interrupt_export(
     {
         let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
         let (mut idx, _) = OpIndex::open(&repo).unwrap();
-        colocate::colocate(&repo).unwrap();
         before_repo_payloads = repository_payloads(&repo, &idx);
         let mapping = mapping::load(&repo, &idx).unwrap();
+        let mut bridge = seeded_bridge_context(ord, git_config);
         let wanted = (*point).clone();
         sync::fault::set(move |actual| *actual == wanted);
-        let result = sync::export(&repo, &mut idx, signer, &mapping);
+        let result =
+            sync::export_with_context(&repo, &mut idx, signer, &mapping, Some(&mut bridge));
         sync::fault::clear();
         let export_error =
             result.expect_err(&format!("seed {seed:#x}: export did not stop at {point:?}"));
@@ -466,6 +486,7 @@ fn assert_git_objects_preserved(
 fn recover_export(
     ord: &OrdHarness,
     signer: &Signer,
+    git_config: &GitConfig,
     seed: u64,
     point: &sync::fault::Point,
 ) -> (RepositoryPayloads, mapping::Mapping) {
@@ -474,7 +495,8 @@ fn recover_export(
     {
         let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
         let (mut idx, _) = OpIndex::open(&repo).unwrap();
-        sync::resume_export(&repo, &mut idx, signer).unwrap();
+        let mut bridge = seeded_bridge_context(ord, git_config);
+        sync::resume_export_with_context(&repo, &mut idx, signer, &mut bridge).unwrap();
         assert!(
             !ord.work().join(".ord/git/export-pending").exists(),
             "seed {seed:#x}: marker left after recovery at {point:?}"
@@ -550,18 +572,83 @@ fn assert_commits_preserved(
     }
 }
 
+fn head_is_symbolic(ord: &OrdHarness) -> bool {
+    fs::read_to_string(ord.work().join(".git/HEAD"))
+        .map(|head| head.starts_with("ref: refs/"))
+        .unwrap_or(false)
+}
+
+fn assert_fsck_and_commits_preserved(
+    ord: &OrdHarness,
+    seed: u64,
+    before_recovery: &BTreeSet<String>,
+    recovered_mapping: &mapping::Mapping,
+) {
+    let out = git(
+        ord,
+        [
+            "fsck",
+            "--strict",
+            "--unreachable",
+            "--no-reflogs",
+            "--no-progress",
+        ],
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        out.status.success(),
+        "seed {seed:#x}: git fsck --strict failed: status={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        out.status
+    );
+    if stderr.contains("notice: No default references") || !head_is_symbolic(ord) {
+        let after_recovery = git_objects(ord);
+        assert_commits_preserved(
+            ord,
+            seed,
+            before_recovery,
+            &after_recovery,
+            recovered_mapping,
+        );
+        return;
+    }
+    for line in stdout.lines() {
+        let Some(id) = line
+            .strip_prefix("unreachable commit ")
+            .or_else(|| line.strip_prefix("dangling commit "))
+        else {
+            continue;
+        };
+        let id = id.trim();
+        if !before_recovery.contains(id) {
+            continue;
+        }
+        let git_id = GitId::new(FORMAT, &hex::decode(id).unwrap()).unwrap();
+        assert!(
+            recovered_mapping.revision_for_git(&git_id).is_some(),
+            "seed {seed:#x}: commit {id} is neither reachable from a ref nor mapped in the Repository"
+        );
+    }
+}
+
 /// Runs one seeded crash case. The fault hook simulates the crash by making
 /// export stop at the write point; dropping and reopening the repository then
 /// exercises the same recovery path a fresh command takes.
-fn run_case(seed: u64, ord: OrdHarness, signer: &Signer, cli_verify_smoke: bool) {
+fn run_case(
+    seed: u64,
+    ord: OrdHarness,
+    signer: &Signer,
+    git_config: &GitConfig,
+    cli_verify_smoke: bool,
+) {
     let _env = isolate_process_environment(&ord);
 
-    initialize_case_history(&ord, signer, seed);
-    prepare_unexported_follow_up(&ord, signer, seed);
+    initialize_case_history(&ord, signer, git_config, seed);
+    prepare_unexported_follow_up(&ord, signer, git_config, seed);
     let staged = stage_rescue_input(&ord, seed);
     let point = crash_point(seed);
     position_head_for_point(&ord, &point);
-    let before_repo_payloads = interrupt_export(&ord, signer, seed, &point);
+    let before_repo_payloads = interrupt_export(&ord, signer, git_config, seed, &point);
 
     // Every object written before the crash, including the export objects that
     // Requirement 13.1 stores before the marker. Interference below may add
@@ -580,26 +667,20 @@ fn run_case(seed: u64, ord: OrdHarness, signer: &Signer, cli_verify_smoke: bool)
         after_crash
     };
 
-    let (after_repo_payloads, recovered_mapping) = recover_export(&ord, signer, seed, &point);
+    let (after_repo_payloads, recovered_mapping) =
+        recover_export(&ord, signer, git_config, seed, &point);
     assert_repository_payloads_preserved(seed, &before_repo_payloads, &after_repo_payloads);
     assert_staged_input_preserved(&ord, seed, &staged, &after_repo_payloads);
 
-    let after_recovery = git_objects(&ord);
+    let after_recovery = git_object_ids(&ord);
     assert_git_objects_preserved(
         seed,
         &before_recovery,
-        |id| after_recovery.contains_key(id),
+        |id| after_recovery.contains(id),
         "recovery",
     );
-    assert_commits_preserved(
-        &ord,
-        seed,
-        &before_recovery,
-        &after_recovery,
-        &recovered_mapping,
-    );
+    assert_fsck_and_commits_preserved(&ord, seed, &before_recovery, &recovered_mapping);
 
-    git_ok(&ord, &["fsck", "--strict"]);
     verify_in_process(&ord, seed);
     if cli_verify_smoke {
         ord_ok(&ord, &["verify"]);
@@ -607,6 +688,37 @@ fn run_case(seed: u64, ord: OrdHarness, signer: &Signer, cli_verify_smoke: bool)
 }
 
 const CRASH_SHARDS: usize = 8;
+
+struct CrashTemplate {
+    template: RepoTemplate,
+    git_config: GitConfig,
+}
+
+static SHARED_SIGNER: OnceLock<Signer> = OnceLock::new();
+static CRASH_TEMPLATE: OnceLock<CrashTemplate> = OnceLock::new();
+
+fn shared_signer() -> &'static Signer {
+    SHARED_SIGNER.get_or_init(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()))
+}
+
+fn shared_template() -> &'static CrashTemplate {
+    CRASH_TEMPLATE.get_or_init(|| {
+        let signer = shared_signer();
+        let mut git_config = None;
+        let template = RepoTemplate::new("git-crash-template", |ord| {
+            init_git_on_branch(ord, "main");
+            init_repo_in_process(ord, signer);
+            let _env = isolate_process_environment(ord);
+            let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+            let (_, _, config) = colocate::colocate_with_preflight(&repo, None).unwrap();
+            git_config = config;
+        });
+        CrashTemplate {
+            template,
+            git_config: git_config.expect("template colocation should return GitConfig"),
+        }
+    })
+}
 
 fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
     let cases = common::shard_indices_with_offset(
@@ -618,20 +730,18 @@ fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
     if cases.is_empty() {
         return;
     }
-    let signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let signer = shared_signer();
     let smoke_case = (shard == 0).then(|| cases[0]);
-    let template = RepoTemplate::new("git-crash-template", |ord| {
-        init_git_on_branch(ord, "main");
-        init_repo_in_process(ord, &signer);
-    });
+    let crash_template = shared_template();
     common::run_parallel(
         &cases,
         |case| format!("bridge crash safety case seed {case} failed"),
         |&case| {
             run_case(
                 case,
-                template.instantiate("git-crash-property"),
-                &signer,
+                crash_template.template.instantiate("git-crash-property"),
+                signer,
+                &crash_template.git_config,
                 smoke_case == Some(case),
             );
             Ok(())

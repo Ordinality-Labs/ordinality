@@ -147,7 +147,8 @@ fn m9_rehearse_inventory_reports_a_shallow_base_and_never_calls_it_available() {
     let ord = OrdHarness::new("m9-inv-shallow");
     let source = TestDir::new("m9-inv-shallow-src");
     let src = source.path().to_str().unwrap().to_owned();
-    git_ok(&ord, &["init", "--quiet", &src]);
+    git_ok(&ord, &["init", "--quiet", "--template=", &src]);
+    pqvcs_cli_test_support::git::disable_git_maintenance_at(source.path());
     let at = |args: &[&str]| {
         let mut full = vec!["-C", src.as_str()];
         full.extend_from_slice(args);
@@ -179,6 +180,7 @@ fn m9_rehearse_inventory_reports_a_shallow_base_and_never_calls_it_available() {
             &work,
         ],
     );
+    pqvcs_cli_test_support::git::disable_git_maintenance_at(&ord.work());
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init"]);
 
     let json = stdout(&inventory(&ord, &[]));

@@ -17,5 +17,4 @@ pqvcs-wire.workspace = true
 rustls.workspace = true
 
 [dev-dependencies]
-pqvcs-dev-feature-unify.workspace = true
 rcgen.workspace = true

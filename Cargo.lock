@@ -824,7 +824,6 @@ name = "pqvcs-build-firewall"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
- "pqvcs-dev-feature-unify",
 ]
 
 [[package]]
@@ -841,7 +840,6 @@ dependencies = [
  "pqvcs-cli-git",
  "pqvcs-cli-test-support",
  "pqvcs-cli-wc",
- "pqvcs-dev-feature-unify",
  "pqvcs-hosted-client",
  "pqvcs-hosted-net",
  "pqvcs-kernel",
@@ -862,7 +860,6 @@ dependencies = [
  "fs-mac-unicode",
  "getrandom 0.4.3",
  "hex",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-path-guard",
@@ -881,7 +878,6 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "pqvcs-cli-core",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "rand",
  "rustix",
@@ -904,16 +900,8 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "pqvcs-cli-core",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "rustix",
-]
-
-[[package]]
-name = "pqvcs-dev-feature-unify"
-version = "0.1.0"
-dependencies = [
- "syn",
 ]
 
 [[package]]
@@ -952,7 +940,6 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "hex",
- "pqvcs-dev-feature-unify",
  "pqvcs-hosted-net",
  "pqvcs-wire",
  "rcgen",
@@ -964,7 +951,6 @@ name = "pqvcs-hosted-net"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
- "pqvcs-dev-feature-unify",
  "rcgen",
  "rustls",
  "zeroize",
@@ -976,7 +962,6 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "hex",
- "pqvcs-dev-feature-unify",
  "pqvcs-hosted-net",
  "pqvcs-hosted-store",
  "pqvcs-kernel",
@@ -1003,7 +988,6 @@ dependencies = [
  "native-tls",
  "postgres",
  "postgres-native-tls",
- "pqvcs-dev-feature-unify",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-wire",
@@ -1020,11 +1004,11 @@ dependencies = [
  "fastcdc",
  "hex",
  "lz4_flex",
- "pqvcs-dev-feature-unify",
  "pqvcs-path-guard",
  "proptest",
  "rand",
  "rustix",
+ "syn",
  "thiserror",
  "zeroize",
 ]
@@ -1033,7 +1017,6 @@ dependencies = [
 name = "pqvcs-keystore"
 version = "0.1.0"
 dependencies = [
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "proptest",
  "rustix",
@@ -1094,7 +1077,6 @@ version = "0.1.0"
 name = "pqvcs-proof-verifier"
 version = "0.1.0"
 dependencies = [
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-wire-proofs",
 ]
@@ -1267,7 +1249,6 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "hex",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-sign-test-support",

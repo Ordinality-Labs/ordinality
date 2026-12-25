@@ -530,6 +530,7 @@ fn run_race(
         amend: false,
         no_verify: false,
         verbose: false,
+        patch: false,
         json: false,
         paths: Vec::new(),
     };

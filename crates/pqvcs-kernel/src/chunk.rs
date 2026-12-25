@@ -394,10 +394,10 @@ fn read_manifest_file(
         if total > manifest.total_length {
             return Err(bad());
         }
-        if out.is_empty() {
-            if let Ok(target) = usize::try_from(manifest.total_length) {
-                let _ = out.try_reserve_exact(target.min(INITIAL_READ_RESERVE_CAP));
-            }
+        if out.is_empty()
+            && let Ok(target) = usize::try_from(manifest.total_length)
+        {
+            let _ = out.try_reserve_exact(target.min(INITIAL_READ_RESERVE_CAP));
         }
         out.try_reserve(content.len())
             .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;

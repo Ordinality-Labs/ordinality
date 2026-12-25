@@ -20,12 +20,12 @@ fn strip_ansi(s: &str) -> String {
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
         if c == '\x1b' {
-            if let Some(next) = chars.next() {
-                if next == '[' {
-                    for seq in chars.by_ref() {
-                        if seq.is_ascii_alphabetic() {
-                            break;
-                        }
+            if let Some(next) = chars.next()
+                && next == '['
+            {
+                for seq in chars.by_ref() {
+                    if seq.is_ascii_alphabetic() {
+                        break;
                     }
                 }
             }

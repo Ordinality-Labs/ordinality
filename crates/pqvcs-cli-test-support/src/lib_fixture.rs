@@ -282,13 +282,12 @@ pub fn flatten_tree(
             path.push(b'/');
         }
         path.extend_from_slice(&entry.name);
-        if entry.kind == pqvcs_kernel::history::EntryKind::Directory {
-            if let Ok(bytes) = store.get(&entry.target) {
-                if let Ok(sub) = Tree::decode(&bytes) {
-                    flatten_tree(store, &sub, &path, out);
-                    continue;
-                }
-            }
+        if entry.kind == pqvcs_kernel::history::EntryKind::Directory
+            && let Ok(bytes) = store.get(&entry.target)
+            && let Ok(sub) = Tree::decode(&bytes)
+        {
+            flatten_tree(store, &sub, &path, out);
+            continue;
         }
         out.insert(
             path,

@@ -36,7 +36,6 @@ serde_json.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-pqvcs-dev-feature-unify.workspace = true
 pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
 
 [[bin]]

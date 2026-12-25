@@ -20,6 +20,3 @@ provenance = ["dep:aws-lc-rs"]
 
 [dependencies]
 aws-lc-rs = { workspace = true, optional = true }
-
-[dev-dependencies]
-pqvcs-dev-feature-unify.workspace = true

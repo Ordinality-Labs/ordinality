@@ -32,7 +32,7 @@ use crate::commands::duplicate::DuplicateArgs;
 use crate::commands::evolog::EvologArgs;
 use crate::commands::file::{FileAnnotateArgs, FileCommand};
 use crate::commands::gc::GcArgs;
-use crate::commands::git::GitCommand;
+use crate::commands::git::{CloneArgs, GitCommand, PullArgs};
 use crate::commands::hosted::HostedCommand;
 use crate::commands::init::InitArgs;
 use crate::commands::key::KeyCommand;
@@ -65,6 +65,8 @@ use crate::commands::workspace::WorkspaceCommand;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopCommand {
     Init,
+    Clone,
+    Pull,
     Status,
     Diff,
     Show,
@@ -115,6 +117,8 @@ impl TopCommand {
     pub(super) fn from_name(name: &str) -> Option<Self> {
         match name {
             "init" => Some(Self::Init),
+            "clone" => Some(Self::Clone),
+            "pull" => Some(Self::Pull),
             "status" => Some(Self::Status),
             "diff" => Some(Self::Diff),
             "show" => Some(Self::Show),
@@ -166,6 +170,8 @@ impl TopCommand {
     pub(super) fn cli_name(self) -> &'static str {
         match self {
             Self::Init => "init",
+            Self::Clone => "clone",
+            Self::Pull => "pull",
             Self::Status => "status",
             Self::Diff => "diff",
             Self::Show => "show",
@@ -235,6 +241,12 @@ impl TopCommand {
         match self {
             Self::Init => cmd
                 .about("Create a repository in the current or target directory")
+                .long_about(None),
+            Self::Clone => cmd
+                .about("Clone a Git repository and initialize Ordinality colocation in one step")
+                .long_about(None),
+            Self::Pull => cmd
+                .about("Fetch from a Git remote and integrate upstream commits into the active branch")
                 .long_about(None),
             Self::Status => cmd
                 .about("Show what changed in the working copy")
@@ -416,11 +428,11 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
             idx = idx.saturating_add(1);
             continue;
         }
-        if let Some(rest) = text.strip_prefix("-C").or_else(|| text.strip_prefix("-R")) {
-            if !rest.is_empty() {
-                idx = idx.saturating_add(1);
-                continue;
-            }
+        if let Some(rest) = text.strip_prefix("-C").or_else(|| text.strip_prefix("-R"))
+            && !rest.is_empty()
+        {
+            idx = idx.saturating_add(1);
+            continue;
         }
         if text.starts_with('-') {
             return None;
@@ -474,6 +486,8 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
     } else {
         match top {
             TopCommand::Init => InitArgs::augment_args(base),
+            TopCommand::Clone => CloneArgs::augment_args(base),
+            TopCommand::Pull => PullArgs::augment_args(base),
             TopCommand::Status => StatusArgs::augment_args(base),
             TopCommand::Diff => DiffArgs::augment_args(base),
             TopCommand::Show => ShowArgs::augment_args(base),
@@ -577,6 +591,8 @@ fn extract_top_command(
     }
     let command = match stage_one.top {
         TopCommand::Init => Command::Init(InitArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Clone => Command::Clone(CloneArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Pull => Command::Pull(PullArgs::from_arg_matches(sub_matches)?),
         TopCommand::Status => Command::Status(StatusArgs::from_arg_matches(sub_matches)?),
         TopCommand::Diff => Command::Diff(DiffArgs::from_arg_matches(sub_matches)?),
         TopCommand::Show => Command::Show(ShowArgs::from_arg_matches(sub_matches)?),
@@ -649,10 +665,10 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
         let cmd = apply_clap_color(build_scoped_command(stage_one), clap_color);
         let matches = cmd.try_get_matches_from(args)?;
         let global = GlobalArgs::from_arg_matches(&matches)?;
-        if let Some((_, sub_matches)) = matches.subcommand() {
-            if let Some(command) = extract_top_command(stage_one, sub_matches)? {
-                return Ok(Cli { global, command });
-            }
+        if let Some((_, sub_matches)) = matches.subcommand()
+            && let Some(command) = extract_top_command(stage_one, sub_matches)?
+        {
+            return Ok(Cli { global, command });
         }
     }
     let matches = apply_clap_color(Cli::command(), clap_color).try_get_matches_from(args)?;

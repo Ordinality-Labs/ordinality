@@ -802,13 +802,12 @@ fn plan<'a>(args: &'a SignArgs, input_sizes: &[u64]) -> Result<Vec<BatchPlan<'a>
             size: input_sizes.get(idx).copied().unwrap_or(0),
         });
     }
-    if !args.force {
-        if let Some(bp) = plans
+    if !args.force
+        && let Some(bp) = plans
             .iter()
             .find(|bp| fs::symlink_metadata(&bp.plan.out).is_ok())
-        {
-            return Err(ToolError::OutputExists(bp.plan.out.clone()));
-        }
+    {
+        return Err(ToolError::OutputExists(bp.plan.out.clone()));
     }
     Ok(plans)
 }

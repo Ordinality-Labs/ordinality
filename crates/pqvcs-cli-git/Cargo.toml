@@ -28,5 +28,4 @@ hex.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-pqvcs-dev-feature-unify.workspace = true
 rand.workspace = true

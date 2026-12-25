@@ -219,10 +219,10 @@ impl OpLogFile {
         let opened = frames::open(&path, STRICT_TAIL_RULE, |body| {
             let (payload, decoded) =
                 StoredRecord::decode_borrowed_signed_payload::<LocalOperationRecord>(body).ok()?;
-            if first_err.is_none() {
-                if let Err(err) = visit(position, payload, decoded.record) {
-                    first_err = Some(err);
-                }
+            if first_err.is_none()
+                && let Err(err) = visit(position, payload, decoded.record)
+            {
+                first_err = Some(err);
             }
             position = position.saturating_add(1);
             Some(())
@@ -293,10 +293,10 @@ impl OpLogFile {
         let read = frames::read(&path, STRICT_TAIL_RULE, |body| {
             let (payload, decoded) =
                 StoredRecord::decode_borrowed_signed_payload::<LocalOperationRecord>(body).ok()?;
-            if first_err.is_none() {
-                if let Err(err) = visit(position, payload, decoded.record) {
-                    first_err = Some(err);
-                }
+            if first_err.is_none()
+                && let Err(err) = visit(position, payload, decoded.record)
+            {
+                first_err = Some(err);
             }
             position = position.saturating_add(1);
             Some(())

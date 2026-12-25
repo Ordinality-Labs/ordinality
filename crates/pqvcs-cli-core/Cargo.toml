@@ -36,6 +36,3 @@ rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
-
-[dev-dependencies]
-pqvcs-dev-feature-unify.workspace = true

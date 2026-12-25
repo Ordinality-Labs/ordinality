@@ -540,10 +540,10 @@ fn validate_schema_node(node: &JsonValue, root: &JsonValue, path: &str, errors: 
             )),
         }
     }
-    if let Some(enum_val) = obj.get("enum") {
-        if enum_val.as_array().is_none_or(|a| a.is_empty()) {
-            errors.push(format!("{path}.enum: must be a non-empty array"));
-        }
+    if let Some(enum_val) = obj.get("enum")
+        && enum_val.as_array().is_none_or(|a| a.is_empty())
+    {
+        errors.push(format!("{path}.enum: must be a non-empty array"));
     }
     if let Some(req_val) = obj.get("required") {
         match req_val.as_array() {
@@ -608,17 +608,17 @@ fn validate_schema_node(node: &JsonValue, root: &JsonValue, path: &str, errors: 
         }
     }
     for nonneg_kw in ["minLength", "maxLength", "minItems", "maxItems"] {
-        if let Some(val) = obj.get(nonneg_kw) {
-            if val.as_int().is_none_or(|n| n < 0) {
-                errors.push(format!("{path}.{nonneg_kw}: must be a nonnegative integer"));
-            }
+        if let Some(val) = obj.get(nonneg_kw)
+            && val.as_int().is_none_or(|n| n < 0)
+        {
+            errors.push(format!("{path}.{nonneg_kw}: must be a nonnegative integer"));
         }
     }
     for num_kw in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] {
-        if let Some(val) = obj.get(num_kw) {
-            if val.as_f64().is_none() {
-                errors.push(format!("{path}.{num_kw}: must be a number"));
-            }
+        if let Some(val) = obj.get(num_kw)
+            && val.as_f64().is_none()
+        {
+            errors.push(format!("{path}.{num_kw}: must be a number"));
         }
     }
 }
@@ -642,12 +642,12 @@ fn validate_instance(
 
     let mut errors = Vec::new();
 
-    if let Some(ref_val) = obj.get("$ref") {
-        if let Some(ref_str) = ref_val.as_str() {
-            match resolve_pointer(root, ref_str) {
-                Ok(target) => errors.extend(validate_instance(instance, target, root, path)),
-                Err(err) => errors.push(format!("{path}: {err}")),
-            }
+    if let Some(ref_val) = obj.get("$ref")
+        && let Some(ref_str) = ref_val.as_str()
+    {
+        match resolve_pointer(root, ref_str) {
+            Ok(target) => errors.extend(validate_instance(instance, target, root, path)),
+            Err(err) => errors.push(format!("{path}: {err}")),
         }
     }
 
@@ -676,81 +676,80 @@ fn validate_instance(
         }
     }
 
-    if let Some(expected_const) = obj.get("const") {
-        if !json_equal(instance, expected_const) {
-            errors.push(format!(
-                "{path}: expected const {expected_const:?}, got {instance:?}"
-            ));
-        }
+    if let Some(expected_const) = obj.get("const")
+        && !json_equal(instance, expected_const)
+    {
+        errors.push(format!(
+            "{path}: expected const {expected_const:?}, got {instance:?}"
+        ));
     }
 
-    if let Some(enum_val) = obj.get("enum").and_then(JsonValue::as_array) {
-        if !enum_val
+    if let Some(enum_val) = obj.get("enum").and_then(JsonValue::as_array)
+        && !enum_val
             .iter()
             .any(|candidate| json_equal(instance, candidate))
-        {
-            errors.push(format!(
-                "{path}: value {instance:?} not in enum {enum_val:?}"
-            ));
-        }
+    {
+        errors.push(format!(
+            "{path}: value {instance:?} not in enum {enum_val:?}"
+        ));
     }
 
     if let JsonValue::Str(s) = instance {
         let char_len = s.chars().count() as i128;
-        if let Some(min_len) = obj.get("minLength").and_then(JsonValue::as_int) {
-            if char_len < min_len {
-                errors.push(format!(
-                    "{path}: string length {char_len} < minLength {min_len}"
-                ));
-            }
+        if let Some(min_len) = obj.get("minLength").and_then(JsonValue::as_int)
+            && char_len < min_len
+        {
+            errors.push(format!(
+                "{path}: string length {char_len} < minLength {min_len}"
+            ));
         }
-        if let Some(max_len) = obj.get("maxLength").and_then(JsonValue::as_int) {
-            if char_len > max_len {
-                errors.push(format!(
-                    "{path}: string length {char_len} > maxLength {max_len}"
-                ));
-            }
+        if let Some(max_len) = obj.get("maxLength").and_then(JsonValue::as_int)
+            && char_len > max_len
+        {
+            errors.push(format!(
+                "{path}: string length {char_len} > maxLength {max_len}"
+            ));
         }
     }
 
     if let Some(num) = instance.as_f64() {
-        if let Some(min_val) = obj.get("minimum").and_then(JsonValue::as_f64) {
-            if num < min_val {
-                errors.push(format!("{path}: value {num} < minimum {min_val}"));
-            }
+        if let Some(min_val) = obj.get("minimum").and_then(JsonValue::as_f64)
+            && num < min_val
+        {
+            errors.push(format!("{path}: value {num} < minimum {min_val}"));
         }
-        if let Some(max_val) = obj.get("maximum").and_then(JsonValue::as_f64) {
-            if num > max_val {
-                errors.push(format!("{path}: value {num} > maximum {max_val}"));
-            }
+        if let Some(max_val) = obj.get("maximum").and_then(JsonValue::as_f64)
+            && num > max_val
+        {
+            errors.push(format!("{path}: value {num} > maximum {max_val}"));
         }
-        if let Some(excl_min) = obj.get("exclusiveMinimum").and_then(JsonValue::as_f64) {
-            if num <= excl_min {
-                errors.push(format!(
-                    "{path}: value {num} <= exclusiveMinimum {excl_min}"
-                ));
-            }
+        if let Some(excl_min) = obj.get("exclusiveMinimum").and_then(JsonValue::as_f64)
+            && num <= excl_min
+        {
+            errors.push(format!(
+                "{path}: value {num} <= exclusiveMinimum {excl_min}"
+            ));
         }
-        if let Some(excl_max) = obj.get("exclusiveMaximum").and_then(JsonValue::as_f64) {
-            if num >= excl_max {
-                errors.push(format!(
-                    "{path}: value {num} >= exclusiveMaximum {excl_max}"
-                ));
-            }
+        if let Some(excl_max) = obj.get("exclusiveMaximum").and_then(JsonValue::as_f64)
+            && num >= excl_max
+        {
+            errors.push(format!(
+                "{path}: value {num} >= exclusiveMaximum {excl_max}"
+            ));
         }
     }
 
     if let JsonValue::Array(items) = instance {
         let len = items.len() as i128;
-        if let Some(min_items) = obj.get("minItems").and_then(JsonValue::as_int) {
-            if len < min_items {
-                errors.push(format!("{path}: array length {len} < minItems {min_items}"));
-            }
+        if let Some(min_items) = obj.get("minItems").and_then(JsonValue::as_int)
+            && len < min_items
+        {
+            errors.push(format!("{path}: array length {len} < minItems {min_items}"));
         }
-        if let Some(max_items) = obj.get("maxItems").and_then(JsonValue::as_int) {
-            if len > max_items {
-                errors.push(format!("{path}: array length {len} > maxItems {max_items}"));
-            }
+        if let Some(max_items) = obj.get("maxItems").and_then(JsonValue::as_int)
+            && len > max_items
+        {
+            errors.push(format!("{path}: array length {len} > maxItems {max_items}"));
         }
         if matches!(obj.get("uniqueItems"), Some(JsonValue::Bool(true))) {
             for i in 0..items.len() {
@@ -830,15 +829,14 @@ fn validate_instance(
         }
     }
 
-    if let Some(any_of) = obj.get("anyOf").and_then(JsonValue::as_array) {
-        if !any_of
+    if let Some(any_of) = obj.get("anyOf").and_then(JsonValue::as_array)
+        && !any_of
             .iter()
             .any(|sub| validate_instance(instance, sub, root, path).is_empty())
-        {
-            errors.push(format!(
-                "{path}: instance did not match any branch in anyOf"
-            ));
-        }
+    {
+        errors.push(format!(
+            "{path}: instance did not match any branch in anyOf"
+        ));
     }
 
     if let Some(one_of) = obj.get("oneOf").and_then(JsonValue::as_array) {
@@ -853,12 +851,12 @@ fn validate_instance(
         }
     }
 
-    if let Some(not_schema) = obj.get("not") {
-        if validate_instance(instance, not_schema, root, path).is_empty() {
-            errors.push(format!(
-                "{path}: instance unexpectedly matched `not` schema"
-            ));
-        }
+    if let Some(not_schema) = obj.get("not")
+        && validate_instance(instance, not_schema, root, path).is_empty()
+    {
+        errors.push(format!(
+            "{path}: instance unexpectedly matched `not` schema"
+        ));
     }
 
     errors

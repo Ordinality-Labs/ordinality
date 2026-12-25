@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -497,27 +496,10 @@ fn gc_force_refused_in_agent_env_and_records_rescue_for_human() {
 fn doctor_colocated_git_reports_reachability_for_exported_and_parked_commits() {
     let ord = OrdHarness::new("doctor-colocated-reachability");
     // Initialize a Git repository and colocate ord.
-    let git_init = Command::new("git")
-        .args(["init", "-b", "main"])
-        .current_dir(ord.work())
-        .output()
-        .unwrap();
-    assert_ok(&git_init, "git init");
-    assert_ok(
-        &Command::new("git")
-            .args(["config", "user.name", "Test User"])
-            .current_dir(ord.work())
-            .output()
-            .unwrap(),
-        "git config user.name",
-    );
-    assert_ok(
-        &Command::new("git")
-            .args(["config", "user.email", "test@example.com"])
-            .current_dir(ord.work())
-            .output()
-            .unwrap(),
-        "git config user.email",
+    pqvcs_cli_test_support::git::init_git_on_branch(&ord, "main");
+    pqvcs_cli_test_support::git::append_git_config(
+        &ord,
+        "\n[user]\n\tname = Test User\n\temail = test@example.com\n",
     );
 
     assert_ok(&ord.run(["init"]), "ord init colocated");

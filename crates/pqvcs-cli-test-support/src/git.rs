@@ -197,13 +197,42 @@ pub fn git(ord: &OrdHarness, args: impl IntoIterator<Item = impl AsRef<OsStr>>) 
     command.output().expect("run Git in the scratch repository")
 }
 
+const DISABLE_AUTO_MAINTENANCE_AND_GC: &str = "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n";
+
 /// Initializes the scratch Git repository on `branch` with an empty template
 /// directory, disabling automatic maintenance and GC in `.git/config`.
 pub fn init_git_on_branch(ord: &OrdHarness, branch: &str) {
     let args = ["init", "--quiet", "--template=", "-b", branch];
     let out = git(ord, args);
     assert!(out.status.success(), "git {args:?}: {out:?}");
-    append_git_config(ord, "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n");
+    disable_git_maintenance_at(&ord.work());
+}
+
+/// Appends `[maintenance] auto = false` and `[gc] auto = 0` directly to the
+/// repository config under `root`, supporting both non-bare (`.git/config`)
+/// and bare (`config`) repository layouts.
+pub fn disable_git_maintenance_at(root: &Path) {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+
+    let non_bare = root.join(".git/config");
+    let config_path = if non_bare.is_file() {
+        non_bare
+    } else {
+        let bare = root.join("config");
+        assert!(
+            bare.is_file(),
+            "expected .git/config or bare config under {}",
+            root.display()
+        );
+        bare
+    };
+    OpenOptions::new()
+        .append(true)
+        .open(&config_path)
+        .unwrap_or_else(|error| panic!("open {}: {error}", config_path.display()))
+        .write_all(DISABLE_AUTO_MAINTENANCE_AND_GC.as_bytes())
+        .unwrap_or_else(|error| panic!("append {}: {error}", config_path.display()));
 }
 
 /// Appends raw Git config text directly to `.git/config` under `root`.
@@ -655,10 +684,10 @@ pub fn parse_cat_file_batch(
         }
     }
 
-    if let Some(mut expected) = expected_iter {
-        if let Some(missing) = expected.next() {
-            return Err(format!("missing cat-file response for {missing}"));
-        }
+    if let Some(mut expected) = expected_iter
+        && let Some(missing) = expected.next()
+    {
+        return Err(format!("missing cat-file response for {missing}"));
     }
 
     Ok(out)
@@ -804,12 +833,11 @@ fn workspace_root() -> PathBuf {
 
 fn target_profile_dir() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
-    if let Some(deps_dir) = exe.parent() {
-        if deps_dir.file_name().is_some_and(|name| name == "deps") {
-            if let Some(profile_dir) = deps_dir.parent() {
-                return profile_dir.to_path_buf();
-            }
-        }
+    if let Some(deps_dir) = exe.parent()
+        && deps_dir.file_name().is_some_and(|name| name == "deps")
+        && let Some(profile_dir) = deps_dir.parent()
+    {
+        return profile_dir.to_path_buf();
     }
     for ancestor in exe.ancestors().skip(1) {
         if ancestor.file_name().is_some_and(|name| name == "debug") {

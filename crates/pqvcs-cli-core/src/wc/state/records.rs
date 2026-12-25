@@ -248,10 +248,10 @@ impl WcRecords {
         if path.is_empty() {
             return self.entries.iter().any(|(_, r)| pred(r));
         }
-        if let Some(rec) = self.get(path) {
-            if pred(rec) {
-                return true;
-            }
+        if let Some(rec) = self.get(path)
+            && pred(rec)
+        {
+            return true;
         }
         let desc = self.descendant_indices(path);
         self.entries
@@ -294,11 +294,11 @@ impl WcRecords {
         let mut dedup_upserts: Vec<(&Vec<u8>, &WcRecord)> =
             Vec::with_capacity(sorted_upserts.len());
         for (_, k, v) in sorted_upserts {
-            if let Some(last) = dedup_upserts.last_mut() {
-                if last.0 == k {
-                    last.1 = v;
-                    continue;
-                }
+            if let Some(last) = dedup_upserts.last_mut()
+                && last.0 == k
+            {
+                last.1 = v;
+                continue;
             }
             dedup_upserts.push((k, v));
         }
@@ -371,11 +371,11 @@ impl FromIterator<(Vec<u8>, WcRecord)> for WcRecords {
         indexed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         let mut entries: Vec<(Vec<u8>, WcRecord)> = Vec::with_capacity(indexed.len());
         for (_, k, v) in indexed {
-            if let Some(last) = entries.last_mut() {
-                if last.0 == k {
-                    last.1 = v;
-                    continue;
-                }
+            if let Some(last) = entries.last_mut()
+                && last.0 == k
+            {
+                last.1 = v;
+                continue;
             }
             entries.push((k, v));
         }

@@ -799,19 +799,104 @@ fn op_log_show_and_diff_presentation_color_relative_time_and_json_invariance() {
 }
 
 #[cfg(unix)]
+fn run_ord_in_pty(
+    ord: &OrdHarness,
+    pager_script: &std::path::Path,
+    args: &[&str],
+) -> (std::process::ExitStatus, Vec<u8>) {
+    use std::ffi::{CStr, OsString};
+    use std::io::{ErrorKind, Read};
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    use std::process::{Command, Stdio};
+
+    let master_fd = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
+    assert!(
+        master_fd >= 0,
+        "posix_openpt failed: {}",
+        std::io::Error::last_os_error()
+    );
+    let mut master = unsafe { fs::File::from_raw_fd(master_fd) };
+
+    assert_eq!(
+        unsafe { libc::grantpt(master.as_raw_fd()) },
+        0,
+        "grantpt failed: {}",
+        std::io::Error::last_os_error()
+    );
+    assert_eq!(
+        unsafe { libc::unlockpt(master.as_raw_fd()) },
+        0,
+        "unlockpt failed: {}",
+        std::io::Error::last_os_error()
+    );
+
+    let slave_name_ptr = unsafe { libc::ptsname(master.as_raw_fd()) };
+    assert!(
+        !slave_name_ptr.is_null(),
+        "ptsname failed: {}",
+        std::io::Error::last_os_error()
+    );
+    let slave_path = OsString::from_vec(
+        unsafe { CStr::from_ptr(slave_name_ptr) }
+            .to_bytes()
+            .to_vec(),
+    );
+
+    let slave = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(&slave_path)
+        .unwrap_or_else(|e| panic!("open PTY slave {:?} failed: {e}", slave_path));
+    let slave_out = slave.try_clone().unwrap();
+    let slave_err = slave.try_clone().unwrap();
+
+    let mut cmd = Command::new(pqvcs_cli_test_support::binary());
+    cmd.args(args)
+        .current_dir(ord.work())
+        .stdin(Stdio::from(slave))
+        .stdout(Stdio::from(slave_out))
+        .stderr(Stdio::from(slave_err))
+        .env("PQVCS_KEY_DIR", ord.key_dir())
+        .env("PQVCS_SIGN_KEY_DIR", ord.sign_key_dir())
+        .env("ORD_CONFIG_HOME", ord.dir().join("config-home"))
+        .env("ORD_PAGER", pager_script)
+        .env("TERM", "xterm-256color")
+        .env_remove("NO_COLOR")
+        .env_remove("ORD_AGENT_RUN")
+        .env_remove("ORD_AGENT_KEY");
+
+    let mut child = cmd.spawn().unwrap();
+    // Drop `cmd` immediately so the parent closes all slave PTY descriptors and
+    // the master reader thread receives EOF (or EIO on Linux) once the child exits.
+    drop(cmd);
+
+    let reader = std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match master.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => output.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.raw_os_error() == Some(libc::EIO) => break,
+                Err(e) => panic!("read PTY master failed: {e}"),
+            }
+        }
+        output
+    });
+
+    let status = child.wait().unwrap();
+    let output = reader.join().unwrap();
+    (status, output)
+}
+
+#[cfg(unix)]
 #[test]
 fn evolog_and_op_invoke_ord_pager_on_tty_and_skip_with_no_pager_or_json() {
     use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
-
-    // Only run the PTY subprocess check if python3 with pty module is available.
-    let has_python_pty = Command::new("python3")
-        .args(["-c", "import pty"])
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !has_python_pty {
-        return;
-    }
 
     let ord = OrdHarness::new_executable("evolog-op-pager");
     ok(ord.run(["init", "--no-git"]), "init");
@@ -830,45 +915,13 @@ fn evolog_and_op_invoke_ord_pager_on_tty_and_skip_with_no_pager_or_json() {
 
     let run_in_pty = |args: &[&str]| {
         let _ = fs::remove_file(&capture_path);
-        let py = r#"
-import os, pty, select, subprocess, sys
-master, slave = pty.openpty()
-proc = subprocess.Popen(sys.argv[1:], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
-os.close(slave)
-while True:
-    r, _, _ = select.select([master], [], [], 0.2)
-    if r:
-        try:
-            data = os.read(master, 4096)
-            if not data:
-                break
-        except OSError:
-            break
-    if proc.poll() is not None:
-        break
-os.close(master)
-sys.exit(proc.wait())
-"#;
-        let mut cmd = Command::new("python3");
-        cmd.args(["-c", py])
-            .arg(pqvcs_cli_test_support::binary())
-            .args(args)
-            .current_dir(ord.work())
-            .env("PQVCS_KEY_DIR", ord.key_dir())
-            .env("PQVCS_SIGN_KEY_DIR", ord.sign_key_dir())
-            .env("ORD_CONFIG_HOME", ord.dir().join("config-home"))
-            .env("ORD_PAGER", &pager_script)
-            .env("TERM", "xterm-256color")
-            .env_remove("NO_COLOR")
-            .env_remove("ORD_AGENT_RUN")
-            .env_remove("ORD_AGENT_KEY");
-        let out = cmd.output().unwrap();
+        let (status, output) = run_ord_in_pty(&ord, &pager_script, args);
         assert_eq!(
-            out.status.code(),
+            status.code(),
             Some(0),
             "PTY command {:?} failed: {}",
             args,
-            stderr(&out)
+            String::from_utf8_lossy(&output)
         );
     };
 
