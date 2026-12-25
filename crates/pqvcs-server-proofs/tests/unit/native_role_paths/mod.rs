@@ -9,7 +9,14 @@ use pqvcs_wire::capsule::SubjectKind;
 use std::cell::RefCell;
 
 use pqvcs_server_foundation::config::ProfileSet;
-use pqvcs_server_proofs::native_role_paths::*;
+use pqvcs_server_proofs::native_role_paths::{
+    encode_signed_native_head, verify_native_role_paths, CheckpointUsageVerifier,
+    HistoricalExtensionNeed, HistoricalHeadNeed, HistoricalInclusionNeed, HistoricalPathNeed,
+    LandPathFacts, NativeConsistencyPath, NativeHeadItem, NativeHeadRole,
+    NativeHeadSignatureVerifier, NativeInclusionPath, NativeProofBody, NativeProofItem,
+    NativeProofKind, NativeProofRole, NativeRolePins, RolePathError, RolePathErrorKind,
+    RolePathInput, SubjectPathFacts, TrustedNativeHead, VerifiedNativeRolePaths, MAX_PROOF_NODES,
+};
 use pqvcs_wire::capsule;
 use pqvcs_wire_test_support::wire as e;
 
@@ -452,6 +459,11 @@ fn inclusion_item(
 }
 
 mod helpers;
-use helpers::*;
+use helpers::{
+    capsule_bytes, capsule_bytes_ordered, consistency_item, fixture, fixture_with_cut,
+    fixture_with_index, fixture_with_options, heads_with_target_anchor, heads_with_target_cover,
+    verify_capsule, verify_capsule_with_adapters, verify_capsule_with_priors,
+    verify_custom_adapters, verify_fixture, verify_parts, Fixture, TestAdapters,
+};
 
 mod part1;

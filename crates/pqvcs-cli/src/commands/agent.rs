@@ -62,7 +62,7 @@ use super::save::paths_for_repo;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::helpers::corrupt;
+use crate::helpers::{corrupt, write_warning};
 use crate::json::{self, Json};
 use crate::keys::{
     device_signer_verified, ensure_key_store_outside_repo, publish_delegation, Signer,
@@ -322,7 +322,7 @@ fn run_agent(
                 match end_unlaunched_run(&repo, &mut idx, &agent) {
                     Ok(()) => {}
                     Err(CliError::AgentWindow) => delegation_expired(None),
-                    Err(e) => eprintln!("ord: warning: could not end the agent run: {e}"),
+                    Err(e) => write_warning(&format!("could not end the agent run: {e}")),
                 }
             } else {
                 delegation_expired(None);
@@ -338,7 +338,7 @@ fn run_agent(
         match crate::signal::SignalGuard::install(child.id()) {
             Ok(guard) => Some(guard),
             Err(err) => {
-                eprintln!("ord: warning: could not install signal handler: {err}");
+                write_warning(&format!("could not install signal handler: {err}"));
                 None
             }
         }

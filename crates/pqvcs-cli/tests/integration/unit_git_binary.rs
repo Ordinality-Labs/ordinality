@@ -3,7 +3,7 @@
 use crate::common::lib_fixture::{
     fake_git, isolate_git_env, real_git, EnvGuard, GitTestDir as TestDir,
 };
-use pqvcs_cli::git::binary::*;
+use pqvcs_cli::git::binary::{Git, Unavailable};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
@@ -272,5 +272,8 @@ fn git_for_windows_cmd_trampoline_is_unwrapped() {
     env.set("PATH", &cmd);
     env.set("PATHEXT", ".EXE");
 
-    assert_eq!(find_on_path(), Some(mingw_bin.join("git.exe")));
+    assert_eq!(
+        pqvcs_cli::git::binary::find_on_path(),
+        Some(mingw_bin.join("git.exe"))
+    );
 }

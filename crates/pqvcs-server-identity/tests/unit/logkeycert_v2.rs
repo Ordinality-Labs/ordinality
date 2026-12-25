@@ -2,7 +2,11 @@ use pqvcs_server_foundation::config::{Profile, ProfileSet};
 use pqvcs_server_foundation::wire::{WireErrorKind, ALG_COMPOSITE_RFC, ALG_STRICT};
 
 // Feature: m4-server-core, Property AT-13/AT-C11: logkeycert/v2 strict grammar
-use pqvcs_server_identity::logkeycert_v2::*;
+use pqvcs_server_identity::logkeycert_v2::{
+    decode, decode_package, CertScope, RotationMode, HSS_LMS_TYPE_OFFSET, HSS_SIGNATURE_LEN,
+    KIND_IDENTITY, KIND_JOURNAL, KIND_REPO, ROOT_ALG_HSS, TAG, USAGE_CHECKPOINT,
+    USAGE_LAND_RECEIPT, USAGE_REDACTED_MARKER,
+};
 use pqvcs_wire_test_support::wire as e;
 
 #[derive(Clone)]

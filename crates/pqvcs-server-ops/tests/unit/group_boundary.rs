@@ -2,7 +2,10 @@ use pqvcs_server_foundation::wire::{WireError, WireErrorKind};
 use pqvcs_server_ops::envelope_v2::NativeHash;
 
 // Feature: m4-server-core, Property AT-C01/AT-09: group descriptor and HWM codec
-use pqvcs_server_ops::group_boundary::*;
+use pqvcs_server_ops::group_boundary::{
+    accept_boundary, check_chain, crc32c, Descriptor, Hwm, StorageRole, Tuple, HWM_MAGIC,
+    MIN_FRAME_BYTES,
+};
 use pqvcs_wire_test_support::wire as e;
 
 const SHA384: NativeHash = NativeHash::Sha384;
