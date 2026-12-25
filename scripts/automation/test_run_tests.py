@@ -10,12 +10,13 @@ import unittest
 from pathlib import Path
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
-if str(AUTOMATION_DIR) not in sys.path:
-    sys.path.insert(0, str(AUTOMATION_DIR))
 
-import githooks_test_support  # noqa: E402
-import run_tests  # noqa: E402
-import test_githooks  # noqa: E402
+try:
+    from scripts.automation import githooks_test_support, run_tests, test_githooks
+except ModuleNotFoundError:
+    import githooks_test_support
+    import run_tests
+    import test_githooks
 
 
 class WeightedLptBatchingTest(unittest.TestCase):
