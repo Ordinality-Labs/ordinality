@@ -162,7 +162,7 @@ class SparseRegistryConfigParityTest(unittest.TestCase):
         self.assertEqual(sh_text.count('static.crates.io/crates'), 1)
         # All archive shards skip offline cargo metadata when the precomputed firewall graph is supplied.
         self.assertIn(
-            'printf \'\\033[36m==> shard %s/4 using precomputed firewall graph; skipping offline cargo metadata check\\033[0m\\n\' "$ci_shard"',
+            'printf \'\\033[36m==> shard %s/2 using precomputed firewall graph; skipping offline cargo metadata check\\033[0m\\n\' "$ci_shard"',
             sh_text,
         )
         # Offline metadata probe fallback in --ci-shard must remain intact when no precomputed graph is passed.
