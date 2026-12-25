@@ -18,8 +18,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::diff::{
-    compute_tree_diffs, diff_files_json, diff_summary_json, render_patches_styled_with_options,
-    render_stat_entries_styled, render_stat_summary_styled, DiffOptions,
+    compute_tree_diffs, render_patches_styled_with_options, render_stat_entries_styled,
+    render_stat_summary_styled, write_diff_files, write_diff_summary, DiffOptions,
 };
 use super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::file_diff::DEFAULT_CONTEXT_LINES;
@@ -31,11 +31,11 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
-use crate::term::{format_timestamp, print_direct, print_paged};
+use crate::term::{format_timestamp, print_paged};
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
@@ -328,26 +328,26 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     bridge.set_wc_state(wc_state);
 
-    let output = if ctx.is_json() {
-        json::success(
-            "shelve push",
-            Json::Object(vec![
-                ("dry_run", Json::Bool(false)),
-                ("shelf", manifest.to_json()),
-            ]),
-        )
+    let print_res = if ctx.is_json() {
+        json::print_success_stream(ctx, "shelve push", |w| {
+            w.object(|obj| {
+                obj.field_bool("dry_run", false);
+                obj.field_object("shelf", |shelf_obj| manifest.write_json(shelf_obj));
+            });
+        })
     } else {
-        match &manifest.message {
+        let output = match &manifest.message {
             Some(msg) => format!(
                 "shelved {}: {}\n",
                 escape(manifest.name.as_bytes()),
                 escape(msg.as_bytes())
             ),
             None => format!("shelved {}\n", escape(manifest.name.as_bytes())),
-        }
+        };
+        write_stdout(ctx, &output)
     };
 
-    write_stdout(ctx, &output)
+    print_res
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -367,27 +367,29 @@ fn push_dry_run(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError>
         let view = state.effective_view()?;
         let plan = plan_push(state.repo, state.overlay, &view, &paths)?;
         if ctx.is_json() {
-            let mut shelf_fields: Vec<(&'static str, Json)> = Vec::with_capacity(7);
-            shelf_fields.push(("base_tree", Json::text(plan.base_tree.render())));
-            shelf_fields.push(("created_at", Json::Number(SystemClock.now())));
-            if let Some(msg) = &args.message {
-                shelf_fields.push(("message", Json::text(msg)));
-            }
-            shelf_fields.push(("name", Json::text(&args.name)));
-            if let Some(p) = &plan.stored_paths {
-                shelf_fields.push(("paths", Json::Array(p.iter().map(Json::text).collect())));
-            }
-            shelf_fields.push(("schema", Json::text(SHELF_SCHEMA)));
-            shelf_fields.push(("shelf_tree", Json::text(plan.shelf_tree.render())));
-
-            let body = json::success(
-                "shelve push",
-                Json::Object(vec![
-                    ("dry_run", Json::Bool(true)),
-                    ("shelf", Json::Object(shelf_fields)),
-                ]),
-            );
-            return write_stdout(ctx, &body);
+            let created_at = SystemClock.now();
+            return json::print_success_stream(ctx, "shelve push", |w| {
+                w.object(|obj| {
+                    obj.field_bool("dry_run", true);
+                    obj.field_object("shelf", |shelf_obj| {
+                        shelf_obj.field_str("base_tree", &plan.base_tree.render());
+                        shelf_obj.field_u64("created_at", created_at);
+                        if let Some(msg) = &args.message {
+                            shelf_obj.field_str("message", msg);
+                        }
+                        shelf_obj.field_str("name", &args.name);
+                        if let Some(p) = &plan.stored_paths {
+                            shelf_obj.field_array("paths", |arr| {
+                                for path in p {
+                                    arr.str(path);
+                                }
+                            });
+                        }
+                        shelf_obj.field_str("schema", SHELF_SCHEMA);
+                        shelf_obj.field_str("shelf_tree", &plan.shelf_tree.render());
+                    });
+                });
+            });
         }
         let header = format!(
             "would shelve {} and restore working copy",
@@ -409,12 +411,15 @@ fn list(_args: &ShelveListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let shelves = load_all_shelves(&repo)?;
 
     if ctx.is_json() {
-        let items: Vec<Json> = shelves.iter().map(ShelfManifest::to_json).collect();
-        let body = json::success(
-            "shelve list",
-            Json::Object(vec![("shelves", Json::Array(items))]),
-        );
-        return write_stdout(ctx, &body);
+        return json::print_success_stream(ctx, "shelve list", |w| {
+            w.object(|obj| {
+                obj.field_array("shelves", |arr| {
+                    for shelf in &shelves {
+                        arr.object(|shelf_obj| shelf.write_json(shelf_obj));
+                    }
+                });
+            });
+        });
     }
 
     let now_ms = SystemClock.now();
@@ -457,14 +462,13 @@ fn show(args: &ShelveShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
 
     if ctx.is_json() {
-        return print_direct(&json::success(
-            "shelve show",
-            Json::Object(vec![
-                ("shelf", shelf.to_json()),
-                ("files", diff_files_json(&diffs, include_patch)),
-                ("summary", diff_summary_json(&diffs)),
-            ]),
-        ));
+        return json::print_success_stream(ctx, "shelve show", |w| {
+            w.object(|obj| {
+                obj.field_object("shelf", |shelf_obj| shelf.write_json(shelf_obj));
+                obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
+                obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
+            });
+        });
     }
 
     let now_ms = SystemClock.now();
@@ -600,20 +604,20 @@ fn apply_or_pop(
     };
 
     let conflict_strings: Vec<String> = merged.conflicts.iter().map(|p| escape(p)).collect();
-    let output = if as_json {
-        json::success(
-            cmd_name,
-            Json::Object(vec![
-                ("dry_run", Json::Bool(false)),
-                ("name", Json::text(&shelf.name)),
-                ("dropped", Json::Bool(dropped)),
-                ("merged_tree", Json::text(merged.tree.render())),
-                (
-                    "conflicts",
-                    Json::Array(conflict_strings.iter().map(Json::text).collect()),
-                ),
-            ]),
-        )
+    let print_res = if as_json {
+        json::print_success_stream(ctx, cmd_name, |w| {
+            w.object(|obj| {
+                obj.field_bool("dry_run", false);
+                obj.field_str("name", &shelf.name);
+                obj.field_bool("dropped", dropped);
+                obj.field_str("merged_tree", &merged.tree.render());
+                obj.field_array("conflicts", |arr| {
+                    for path in &conflict_strings {
+                        arr.str(path);
+                    }
+                });
+            });
+        })
     } else {
         let mut text = String::new();
         let verb = if dropped { "popped" } else { "applied" };
@@ -643,10 +647,10 @@ fn apply_or_pop(
                 let _ = writeln!(text, "run 'ord resolve' to resolve conflicts");
             }
         }
-        text
+        write_stdout(ctx, &text)
     };
 
-    let finish_res = write_stdout(ctx, &output)
+    let finish_res = print_res
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)));
     match (finish_res, recorded_op) {
         (Ok(()), _) => Ok(()),
@@ -687,21 +691,20 @@ fn apply_or_pop_dry_run(
         let conflict_strings: Vec<String> = merged.conflicts.iter().map(|p| escape(p)).collect();
 
         if as_json {
-            let body = json::success(
-                cmd_name,
-                Json::Object(vec![
-                    ("dry_run", Json::Bool(true)),
-                    ("name", Json::text(&shelf.name)),
-                    ("dropped", Json::Bool(false)),
-                    ("would_drop", Json::Bool(would_drop)),
-                    ("merged_tree", Json::text(merged.tree.render())),
-                    (
-                        "conflicts",
-                        Json::Array(conflict_strings.iter().map(Json::text).collect()),
-                    ),
-                ]),
-            );
-            return write_stdout(ctx, &body);
+            return json::print_success_stream(ctx, cmd_name, |w| {
+                w.object(|obj| {
+                    obj.field_bool("dry_run", true);
+                    obj.field_str("name", &shelf.name);
+                    obj.field_bool("dropped", false);
+                    obj.field_bool("would_drop", would_drop);
+                    obj.field_str("merged_tree", &merged.tree.render());
+                    obj.field_array("conflicts", |arr| {
+                        for path in &conflict_strings {
+                            arr.str(path);
+                        }
+                    });
+                });
+            });
         }
 
         let header = if would_drop {
@@ -740,19 +743,19 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
         let repo = ctx.open_repo(LockMode::Read)?;
         refuse_git_in_progress(&repo, args.force)?;
         let shelf = load_shelf(&repo, &args.name)?;
-        let output = if ctx.is_json() {
-            json::success(
-                "shelve drop",
-                Json::Object(vec![
-                    ("dry_run", Json::Bool(true)),
-                    ("name", Json::text(&shelf.name)),
-                    ("dropped", Json::Bool(false)),
-                ]),
-            )
-        } else {
-            format!("would drop shelf {}\n", escape(shelf.name.as_bytes()))
-        };
-        return write_stdout(ctx, &output);
+        if ctx.is_json() {
+            return json::print_success_stream(ctx, "shelve drop", |w| {
+                w.object(|obj| {
+                    obj.field_bool("dry_run", true);
+                    obj.field_str("name", &shelf.name);
+                    obj.field_bool("dropped", false);
+                });
+            });
+        }
+        return write_stdout(
+            ctx,
+            &format!("would drop shelf {}\n", escape(shelf.name.as_bytes())),
+        );
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -761,17 +764,17 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
     let _ = load_shelf(&repo, &args.name)?;
     delete_shelf(&repo, &args.name)?;
 
-    let output = if ctx.is_json() {
-        json::success(
-            "shelve drop",
-            Json::Object(vec![
-                ("dry_run", Json::Bool(false)),
-                ("name", Json::text(&args.name)),
-                ("dropped", Json::Bool(true)),
-            ]),
-        )
-    } else {
-        format!("dropped shelf {}\n", escape(args.name.as_bytes()))
-    };
-    write_stdout(ctx, &output)
+    if ctx.is_json() {
+        return json::print_success_stream(ctx, "shelve drop", |w| {
+            w.object(|obj| {
+                obj.field_bool("dry_run", false);
+                obj.field_str("name", &args.name);
+                obj.field_bool("dropped", true);
+            });
+        });
+    }
+    write_stdout(
+        ctx,
+        &format!("dropped shelf {}\n", escape(args.name.as_bytes())),
+    )
 }

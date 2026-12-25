@@ -257,10 +257,11 @@ pub(crate) fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), C
     );
 
     if ctx.is_json() {
-        return ctx.print_stdout(&json::success(
-            "range-diff",
-            render::range_diff_json(&left_revs, &right_revs, &entries, args.stat),
-        ));
+        return json::print_success_stream(ctx, "range-diff", |w| {
+            w.object(|obj| {
+                render::write_range_diff_json(obj, &left_revs, &right_revs, &entries, args.stat);
+            });
+        });
     }
 
     let style = ctx.presentation().style();

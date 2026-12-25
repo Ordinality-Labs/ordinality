@@ -17,7 +17,7 @@ use super::{current_view, resolve_run};
 use crate::commands::{self, BridgeContext, RunContext};
 use crate::error::CliError;
 use crate::helpers::corrupt;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::{device_signer, existing_device_signer, Signer, SignerProvider};
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -303,30 +303,22 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
     }
 
     if ctx.is_json() {
-        let items = closed
-            .iter()
-            .map(|entry| {
-                Json::Object(vec![
-                    ("run_id", Json::text(entry.run_id.clone())),
-                    ("op_id", Json::text(entry.op_id.render())),
-                    ("snapshot", Json::Bool(entry.revision.is_some())),
-                    (
-                        "revision",
-                        entry
-                            .revision
-                            .as_ref()
-                            .map_or(Json::Null, |id| Json::text(id.render())),
-                    ),
-                ])
-            })
-            .collect();
-        return crate::commands::log::print(
-            &json::success(
-                "agent close",
-                Json::Object(vec![("closed", Json::Array(items))]),
-            ),
-            ctx,
-        );
+        return json::print_success_stream(ctx, "agent close", |w| {
+            w.object(|obj| {
+                obj.field_array("closed", |arr| {
+                    for entry in &closed {
+                        let op_id = entry.op_id.render();
+                        let rev = entry.revision.as_ref().map(|id| id.render());
+                        arr.object(|item| {
+                            item.field_str("run_id", &entry.run_id);
+                            item.field_str("op_id", &op_id);
+                            item.field_bool("snapshot", entry.revision.is_some());
+                            item.field_opt_str("revision", rev.as_deref());
+                        });
+                    }
+                });
+            });
+        });
     }
 
     let mut out = String::new();

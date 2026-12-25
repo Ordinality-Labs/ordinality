@@ -20,16 +20,14 @@ pub struct VersionArgs {}
 /// file name alone.
 pub fn version(_args: &VersionArgs, ctx: &super::RunContext) -> Result<(), CliError> {
     if ctx.is_json() {
-        let text = json::success_stream("version", 256, |w| {
-            w.object(|data| {
-                data.field_str("product", "Ordinality");
-                data.field_str("binary", "ord");
-                data.field_str("version", env!("CARGO_PKG_VERSION"));
-                data.field_str("package", env!("CARGO_PKG_NAME"));
+        return json::print_success_stream(ctx, "version", |w| {
+            w.object(|obj| {
+                obj.field_str("product", "Ordinality");
+                obj.field_str("binary", "ord");
+                obj.field_str("version", env!("CARGO_PKG_VERSION"));
+                obj.field_str("package", env!("CARGO_PKG_NAME"));
             });
         });
-        ctx.print_stdout(&text)
-    } else {
-        ctx.print_human(&format!("{VERSION_BANNER}\n"))
     }
+    ctx.print_human(&format!("{VERSION_BANNER}\n"))
 }

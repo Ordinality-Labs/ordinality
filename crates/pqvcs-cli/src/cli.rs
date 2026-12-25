@@ -846,7 +846,7 @@ fn finish_exit_code(
                 return *exit_code;
             }
             if let Some(command) = json_cmd {
-                ctx.write_stderr_line(crate::json::error(command, &e).trim_end());
+                crate::json::eprint_error_stream(ctx, command, &e);
                 return 1;
             }
             if is_proof_verify && matches!(e, CliError::Io { .. }) {

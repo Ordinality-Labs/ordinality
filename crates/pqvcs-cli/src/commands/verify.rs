@@ -46,12 +46,12 @@ use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::verify::{BorrowedLocalOp, Verifier};
 use pqvcs_kernel::{DelegationError, KernelError};
 
-use super::agent::uncovered_paths;
 pub use super::verify_output::{
     render, render_styled, summary_json, tail_warning, ObjectKindCounts,
 };
 use super::verify_repair::RepairDiagnosis;
 use super::RunContext;
+use super::{agent::uncovered_paths, verify_output::write_summary_json};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::colocate;
@@ -154,7 +154,7 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
         enforce_trusted_only(&summary)?;
     }
     if is_json {
-        ctx.print_stdout(&json::success("verify", summary_json(&summary)))?;
+        json::print_success_stream(ctx, "verify", |w| write_summary_json(w, &summary))?;
     } else {
         ctx.print_human(&render_styled(&summary, ctx.presentation().style()))?;
     }

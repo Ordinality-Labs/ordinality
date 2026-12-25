@@ -2,7 +2,8 @@
 
 use crate::git::import::ImportSummary;
 use crate::git::sync::{ExportSummary, RefChangeKind};
-use crate::json::{self, Json};
+use crate::json;
+use crate::CliError;
 
 use super::FetchArgs;
 
@@ -15,22 +16,30 @@ pub(crate) const GIT_FETCH_JSON_SCHEMA: &str = "pqvcs/git-fetch/v1";
 /// Stable schema tag for `ord git push --json` payloads.
 pub(crate) const GIT_PUSH_JSON_SCHEMA: &str = "pqvcs/git-push/v1";
 
-pub(super) fn format_mapping_json(entries: Vec<(String, String)>, warnings: &[&str]) -> String {
-    let entries = entries
-        .into_iter()
-        .map(|(git, revision)| {
-            Json::Object(vec![
-                ("git", Json::text(git)),
-                ("revision", Json::text(revision)),
-            ])
-        })
-        .collect();
-    let mut fields = vec![("entries", Json::Array(entries))];
-    if !warnings.is_empty() {
-        let warnings = warnings.iter().map(|w| Json::text(*w)).collect();
-        fields.push(("warnings", Json::Array(warnings)));
-    }
-    json::success("git mapping", Json::Object(fields))
+pub(super) fn print_mapping_json(
+    ctx: &super::RunContext,
+    entries: &[(String, String)],
+    warnings: &[&str],
+) -> Result<(), CliError> {
+    json::print_success_stream(ctx, "git mapping", |w| {
+        w.object(|obj| {
+            obj.field_array("entries", |arr| {
+                for (git, revision) in entries {
+                    arr.object(|item| {
+                        item.field_str("git", git);
+                        item.field_str("revision", revision);
+                    });
+                }
+            });
+            if !warnings.is_empty() {
+                obj.field_array("warnings", |arr| {
+                    for warning in warnings {
+                        arr.str(warning);
+                    }
+                });
+            }
+        });
+    })
 }
 
 pub(super) fn format_colocate_json(already_colocated: bool) -> String {

@@ -206,13 +206,13 @@ fn list(_args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     if ctx.is_json() {
-        let capacity = 128usize.saturating_add(items.len().saturating_mul(256));
-        let body = json::success_stream("key list", capacity, |w| {
-            w.object(|data| {
-                data.field_array("keys", |arr| {
+        return json::print_success_stream(ctx, "key list", |w| {
+            w.object(|obj| {
+                obj.field_array("keys", |arr| {
                     for (id, item) in &items {
+                        let key_id = hex::encode(id.as_bytes());
                         arr.object(|entry| {
-                            entry.field_str("key_id", &hex::encode(id.as_bytes()));
+                            entry.field_str("key_id", &key_id);
                             entry.field_opt_str("label", item.label.as_deref());
                             entry.field_bool("trusted", item.trusted);
                             entry.field_str("scope", item.scope.as_str());
@@ -223,7 +223,6 @@ fn list(_args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 });
             });
         });
-        return print(&body, ctx);
     }
 
     if items.is_empty() {

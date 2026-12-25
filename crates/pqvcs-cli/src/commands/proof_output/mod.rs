@@ -14,7 +14,7 @@ use pqvcs_wire_proofs::proof_composition::ProofDependency;
 
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json::{self, Json, JsonArray, JsonObject, JsonSink, JsonWriter};
 use crate::term::Style;
 
 /// Verified witness-quorum status for an accepted proof.
@@ -53,21 +53,19 @@ pub(crate) fn legacy_proof_json() -> bool {
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
-fn budget_json() -> Json {
-    Json::Object(vec![
-        ("max_bytes", Json::Number(268_435_456)),
-        ("max_framed_items", Json::Number(65_536)),
-        ("max_paths", Json::Number(4_096)),
-        ("max_objects", Json::Number(4_096)),
-        ("max_path_bytes", Json::Number(4_096)),
-        ("max_path_segment_bytes", Json::Number(255)),
-        ("max_nesting", Json::Number(32)),
-        ("max_proof_path_nodes", Json::Number(64)),
-        ("max_proof_work", Json::Number(65_536)),
-    ])
+fn write_budget<S: JsonSink>(w: &mut JsonObject<'_, S>) {
+    w.field_u64("max_bytes", 268_435_456);
+    w.field_u64("max_framed_items", 65_536);
+    w.field_u64("max_paths", 4_096);
+    w.field_u64("max_objects", 4_096);
+    w.field_u64("max_path_bytes", 4_096);
+    w.field_u64("max_path_segment_bytes", 255);
+    w.field_u64("max_nesting", 32);
+    w.field_u64("max_proof_path_nodes", 64);
+    w.field_u64("max_proof_work", 65_536);
 }
 
-fn input_json(version: ProofVersion) -> Json {
+fn write_input<S: JsonSink>(w: &mut JsonObject<'_, S>, version: ProofVersion) {
     let (format, digest_basis) = match version {
         ProofVersion::V1 => (
             "pqvcs/change-proof/v1",
@@ -78,30 +76,26 @@ fn input_json(version: ProofVersion) -> Json {
             "pqvcs/change-proof/envelope-digest/v2",
         ),
     };
-    Json::Object(vec![
-        ("format", Json::text(format)),
-        ("canonical", Json::Bool(true)),
-        ("digest_basis", Json::text(digest_basis)),
-    ])
+    w.field_str("format", format);
+    w.field_bool("canonical", true);
+    w.field_str("digest_basis", digest_basis);
 }
 
-fn evidence(status: &str) -> Json {
-    Json::Object(vec![("status", Json::text(status))])
-}
-
-fn evidence_map(statuses: [&str; 8]) -> Json {
+fn write_evidence_map<S: JsonSink>(w: &mut JsonObject<'_, S>, statuses: [&str; 8]) {
     let [repository, proposal, policy, warrant, authorization, integration, durability, publication] =
         statuses;
-    Json::Object(vec![
-        ("repository", evidence(repository)),
-        ("proposal", evidence(proposal)),
-        ("policy", evidence(policy)),
-        ("warrant", evidence(warrant)),
-        ("authorization", evidence(authorization)),
-        ("integration", evidence(integration)),
-        ("durability", evidence(durability)),
-        ("publication", evidence(publication)),
-    ])
+    for (name, status) in [
+        ("repository", repository),
+        ("proposal", proposal),
+        ("policy", policy),
+        ("warrant", warrant),
+        ("authorization", authorization),
+        ("integration", integration),
+        ("durability", durability),
+        ("publication", publication),
+    ] {
+        w.field_object(name, |obj| obj.field_str("status", status));
+    }
 }
 
 fn refusal_evidence_statuses(field: &str) -> [&'static str; 8] {
@@ -140,19 +134,16 @@ fn refusal_evidence_statuses(field: &str) -> [&'static str; 8] {
     statuses
 }
 
-fn sorted_scope_json(expected_scope: &[Vec<u8>]) -> Json {
+fn write_sorted_scope<S: JsonSink>(arr: &mut JsonArray<'_, S>, expected_scope: &[Vec<u8>]) {
     let mut ordered: Vec<&[u8]> = expected_scope.iter().map(Vec::as_slice).collect();
     ordered.sort_unstable();
-    Json::Array(
-        ordered
-            .into_iter()
-            .map(|path| Json::text(String::from_utf8_lossy(path).into_owned()))
-            .collect(),
-    )
+    for path in ordered {
+        arr.str(&String::from_utf8_lossy(path));
+    }
 }
 
-fn digest(bytes: &[u8; 48]) -> Json {
-    Json::text(format!("sha384:{}", hex::encode(bytes)))
+fn format_digest(bytes: &[u8; 48]) -> String {
+    format!("sha384:{}", hex::encode(bytes))
 }
 
 fn missing_dependency_field(item: &MissingDependency) -> &'static str {
@@ -211,27 +202,24 @@ fn incomplete_primary(missing: &BTreeSet<MissingDependency>) -> (RefusalCode, &'
     }
 }
 
-fn missing_json(missing: &BTreeSet<MissingDependency>) -> Json {
-    Json::Array(
-        missing
-            .iter()
-            .map(|item| match item {
-                MissingDependency::Object { field, object_id } => Json::Object(vec![
-                    ("category", Json::text("object")),
-                    ("field", Json::text(*field)),
-                    ("object_id", Json::text(hex::encode(object_id))),
-                ]),
-                MissingDependency::CapsuleSection(section) => Json::Object(vec![
-                    ("category", Json::text("capsule-section")),
-                    ("section", Json::Number(*section)),
-                ]),
-                other => Json::Object(vec![
-                    ("category", Json::text(other.category())),
-                    ("field", Json::text(missing_dependency_field(other))),
-                ]),
-            })
-            .collect(),
-    )
+fn write_missing<S: JsonSink>(arr: &mut JsonArray<'_, S>, missing: &BTreeSet<MissingDependency>) {
+    for item in missing {
+        arr.object(|obj| match item {
+            MissingDependency::Object { field, object_id } => {
+                obj.field_str("category", "object");
+                obj.field_str("field", field);
+                obj.field_str("object_id", &hex::encode(object_id));
+            }
+            MissingDependency::CapsuleSection(section) => {
+                obj.field_str("category", "capsule-section");
+                obj.field_u64("section", *section);
+            }
+            other => {
+                obj.field_str("category", other.category());
+                obj.field_str("field", missing_dependency_field(other));
+            }
+        });
+    }
 }
 
 const ACW_REQUIRED_HUMAN_NEXT_ACTION: &str = "ord proof warrant --run <run_id> --output <path>";
@@ -281,48 +269,53 @@ pub(crate) fn format_create_refusal_styled(
         let path_text = refusal
             .path
             .as_ref()
-            .map(|path| String::from_utf8_lossy(path).into_owned());
+            .map(|path| String::from_utf8_lossy(path));
         let next_action = create_refusal_next_action(refusal, path_text.as_deref(), true);
-        let mut extra = vec![
-            ("contract", Json::text(VERIFY_CONTRACT)),
-            ("accepted", Json::Bool(false)),
-            ("status", Json::text("refused")),
-            ("code", Json::text(refusal.code_str())),
-            ("field", Json::text(refusal.field)),
-            ("path", path_text.clone().map_or(Json::Null, Json::text)),
-        ];
-        if refusal.code == RefusalCode::AcwScope {
-            extra.push(("rule", Json::text("canonical-path-coverage")));
-            extra.push(("expected_scope", sorted_scope_json(expected_scope)));
-        }
-        extra.extend([
-            ("next_action", Json::text(next_action)),
-            (
-                "evidence",
-                evidence_map(refusal_evidence_statuses(refusal.field)),
-            ),
-            ("missing_dependencies", Json::Array(Vec::new())),
-            ("resource_budget", budget_json()),
-            ("evaluation_time", Json::Null),
-            ("input", input_json(ProofVersion::V1)),
-            (
-                "offset",
-                refusal
-                    .offset
-                    .map_or(Json::Null, |offset| Json::Number(offset as u64)),
-            ),
-            ("cause", Json::Null),
-        ]);
+        let write_fields = |obj: &mut JsonObject<'_, String>| {
+            obj.field_str("contract", VERIFY_CONTRACT);
+            obj.field_bool("accepted", false);
+            obj.field_str("status", "refused");
+            obj.field_str("code", refusal.code_str());
+            obj.field_str("field", refusal.field);
+            obj.field_opt_str("path", path_text.as_deref());
+            if refusal.code == RefusalCode::AcwScope {
+                obj.field_str("rule", "canonical-path-coverage");
+                obj.field_array("expected_scope", |arr| {
+                    write_sorted_scope(arr, expected_scope);
+                });
+            }
+            obj.field_str("next_action", &next_action);
+            obj.field_object("evidence", |ev| {
+                write_evidence_map(ev, refusal_evidence_statuses(refusal.field));
+            });
+            obj.field_array("missing_dependencies", |_| {});
+            obj.field_object("resource_budget", write_budget);
+            obj.field_null("evaluation_time");
+            obj.field_object("input", |inp| write_input(inp, ProofVersion::V1));
+            obj.field_opt_u64("offset", refusal.offset.map(|offset| offset as u64));
+            obj.field_null("cause");
+        };
         if legacy_proof_json() {
-            let mut legacy = vec![("schema", Json::text(REFUSAL_SCHEMA))];
-            legacy.extend(extra);
-            return Json::Object(legacy).render() + "\n";
+            let mut w = JsonWriter::with_capacity(1024);
+            w.object(|obj| {
+                obj.field_str("schema", REFUSAL_SCHEMA);
+                write_fields(obj);
+            });
+            w.newline();
+            return w.into_string();
         }
         let mut message = format!("proof refused: {} at {}", refusal.code_str(), refusal.field);
         if let Some(path) = &path_text {
             let _ = write!(message, " (path: {path})");
         }
-        return json::error_with_fields("proof create", "proof_refused", &message, extra);
+        return pqvcs_kernel::json::error_envelope_stream(
+            json::SCHEMA,
+            "proof create",
+            "proof_refused",
+            &message,
+            1024,
+            write_fields,
+        );
     }
 
     let escaped_path = refusal.path.as_deref().map(escape);
@@ -364,6 +357,121 @@ pub(crate) fn create_refused(output: String, json: bool) -> CliError {
     }
 }
 
+/// Inputs for formatting an accepted `ord proof create` JSON result.
+pub(crate) struct CreateAcceptedSummary<'a> {
+    pub(crate) human: bool,
+    pub(crate) warrant_id: &'a [u8],
+    pub(crate) warrant_digest: Option<&'a [u8]>,
+    pub(crate) reported_proof_path: &'a str,
+    pub(crate) proof_digest: &'a [u8],
+    pub(crate) capsule_digest: &'a [u8],
+    pub(crate) operation_digest: &'a [u8],
+    pub(crate) save_position: u64,
+    pub(crate) repository: &'a crate::proof::RepositorySnapshot,
+    pub(crate) policy: &'a crate::proof::PolicySnapshot,
+}
+
+fn format_digest_slice(bytes: &[u8]) -> String {
+    format!("sha384:{}", hex::encode(bytes))
+}
+
+/// Formats an `ord proof warrant --json` result.
+pub(crate) fn format_warrant_created(warrant_id: &[u8], warrant_path: &str) -> String {
+    json::success_stream("proof warrant", 256, |w| {
+        w.object(|obj| {
+            obj.field_str("warrant_id", &hex::encode(warrant_id));
+            obj.field_str("warrant_path", warrant_path);
+        });
+    })
+}
+
+/// Formats an accepted `ord proof create --json` result.
+pub(crate) fn format_create_accepted(summary: &CreateAcceptedSummary<'_>) -> String {
+    let write_fields = |obj: &mut JsonObject<'_, String>| {
+        obj.field_bool("accepted", true);
+        obj.field_str("code", "OK");
+        if summary.human {
+            obj.field_null("warrant_id");
+        } else {
+            obj.field_str("warrant_id", &hex::encode(summary.warrant_id));
+        }
+        match summary.warrant_digest {
+            Some(digest) => obj.field_str(
+                "warrant_path",
+                &format!(".ord/proofs/warrants/{}.acw", hex::encode(digest)),
+            ),
+            None => obj.field_null("warrant_path"),
+        }
+        obj.field_str("proof_path", summary.reported_proof_path);
+        obj.field_str("proof_digest", &format_digest_slice(summary.proof_digest));
+        obj.field_str(
+            "capsule_digest",
+            &format_digest_slice(summary.capsule_digest),
+        );
+        obj.field_object("durable_receipt", |dr| {
+            dr.field_str("operation_id", &hex::encode(summary.operation_digest));
+            dr.field_u64("position", summary.save_position);
+        });
+        obj.field_object("git_mapping", |gm| {
+            gm.field_bool("present", summary.repository.git.present);
+            gm.field_str(
+                "branch",
+                &String::from_utf8_lossy(&summary.repository.git.branch),
+            );
+        });
+        obj.field_object("evidence", |ev| {
+            ev.field_object("repository", |repo_ev| {
+                repo_ev.field_str("status", "verified");
+                repo_ev.field_str(
+                    "repository_id",
+                    &hex::encode(summary.repository.repository_id),
+                );
+                repo_ev.field_str(
+                    "authoritative_revision",
+                    &format_digest_slice(&summary.repository.previous_revision),
+                );
+                repo_ev.field_str(
+                    "authoritative_tree",
+                    &format_digest_slice(&summary.repository.previous_tree),
+                );
+            });
+            ev.field_object("proposal", |p| p.field_str("status", "verified"));
+            ev.field_object("policy", |pol| {
+                pol.field_str("status", "verified");
+                pol.field_str("policy_id", &hex::encode(&summary.policy.fields.policy_id));
+                pol.field_u64("policy_epoch", summary.policy.fields.epoch);
+                pol.field_str(
+                    "policy_digest",
+                    &format_digest_slice(&summary.policy.fields.policy_digest),
+                );
+            });
+            ev.field_object("warrant", |w_ev| {
+                w_ev.field_str("status", "verified");
+                if summary.human {
+                    w_ev.field_bool("present", false);
+                    w_ev.field_str("absence", "explicit_human_device");
+                }
+            });
+            ev.field_object("authorization", |p| p.field_str("status", "verified"));
+            ev.field_object("integration", |p| p.field_str("status", "verified"));
+            ev.field_object("durability", |p| p.field_str("status", "verified"));
+            ev.field_object("publication", |p| p.field_str("status", "verified"));
+        });
+    };
+    if legacy_proof_json() {
+        let mut w = JsonWriter::with_capacity(1024);
+        w.object(|obj| {
+            obj.field_str("schema", CREATE_SCHEMA);
+            write_fields(obj);
+        });
+        w.newline();
+        return w.into_string();
+    }
+    json::success_stream("proof create", 1024, |w| {
+        w.object(write_fields);
+    })
+}
+
 /// Formats an accepted `ord proof verify` result in either JSON or plain human text.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn format_verify_accepted(
@@ -395,36 +503,39 @@ pub(crate) fn format_verify_accepted_styled(
     if !json {
         return format!("{}\n", style.ok("proof accepted"));
     }
-    let fields = vec![
-        ("contract", Json::text(VERIFY_CONTRACT)),
-        ("accepted", Json::Bool(true)),
-        ("status", Json::text("accepted")),
-        ("code", Json::text("OK")),
-        ("proof_digest", digest(&digests.change_proof_envelope)),
-        ("capsule_digest", digest(&digests.capsule)),
-        ("evidence", evidence_map(["verified"; 8])),
-        (
-            "verifier_status",
-            Json::Object(vec![
-                ("integrity", Json::text("verified")),
-                ("authorization", Json::text("verified")),
-                ("witness_quorum", Json::text(witness_quorum.as_str())),
-            ]),
-        ),
-        ("missing_dependencies", Json::Array(Vec::new())),
-        ("resource_budget", budget_json()),
-        (
-            "evaluation_time",
-            evaluation_time.map_or(Json::Null, Json::Number),
-        ),
-        ("input", input_json(version)),
-    ];
+    let write_fields = |obj: &mut JsonObject<'_, String>| {
+        obj.field_str("contract", VERIFY_CONTRACT);
+        obj.field_bool("accepted", true);
+        obj.field_str("status", "accepted");
+        obj.field_str("code", "OK");
+        obj.field_str(
+            "proof_digest",
+            &format_digest(&digests.change_proof_envelope),
+        );
+        obj.field_str("capsule_digest", &format_digest(&digests.capsule));
+        obj.field_object("evidence", |ev| write_evidence_map(ev, ["verified"; 8]));
+        obj.field_object("verifier_status", |vs| {
+            vs.field_str("integrity", "verified");
+            vs.field_str("authorization", "verified");
+            vs.field_str("witness_quorum", witness_quorum.as_str());
+        });
+        obj.field_array("missing_dependencies", |_| {});
+        obj.field_object("resource_budget", write_budget);
+        obj.field_opt_u64("evaluation_time", evaluation_time);
+        obj.field_object("input", |inp| write_input(inp, version));
+    };
     if legacy_proof_json() {
-        let mut legacy = vec![("schema", Json::text(VERIFY_RESULT_SCHEMA))];
-        legacy.extend(fields);
-        return Json::Object(legacy).render() + "\n";
+        let mut w = JsonWriter::with_capacity(1024);
+        w.object(|obj| {
+            obj.field_str("schema", VERIFY_RESULT_SCHEMA);
+            write_fields(obj);
+        });
+        w.newline();
+        return w.into_string();
     }
-    json::success("proof verify", Json::Object(fields))
+    json::success_stream("proof verify", 1024, |w| {
+        w.object(write_fields);
+    })
 }
 
 /// Formats an `ord proof verify` refusal (including parse failures) in either JSON or plain human text.
@@ -459,58 +570,55 @@ pub(crate) fn format_verify_refusal_styled(
     style: Style,
 ) -> String {
     if json {
-        let mut fields = vec![
-            ("contract", Json::text(VERIFY_CONTRACT)),
-            ("accepted", Json::Bool(false)),
-            ("status", Json::text("refused")),
-            ("code", Json::text(refusal.code_str())),
-            ("field", Json::text(refusal.field)),
-            (
-                "path",
-                refusal
-                    .path
-                    .as_ref()
-                    .map_or(Json::Null, |path| Json::text(String::from_utf8_lossy(path))),
-            ),
-        ];
-        if refusal.code == RefusalCode::AcwScope {
-            fields.push(("rule", Json::text("canonical-path-coverage")));
-            fields.push((
-                "expected_scope",
-                sorted_scope_json(expected_scope.unwrap_or(&[])),
-            ));
-        }
-        fields.extend([
-            ("next_action", Json::text(refusal.next_action())),
-            (
-                "evidence",
-                evidence_map(refusal_evidence_statuses(refusal.field)),
-            ),
-            ("missing_dependencies", Json::Array(Vec::new())),
-            ("resource_budget", budget_json()),
-            (
-                "evaluation_time",
-                evaluation_time.map_or(Json::Null, Json::Number),
-            ),
-            ("input", input_json(version)),
-            (
-                "offset",
-                refusal
-                    .offset
-                    .map_or(Json::Null, |offset| Json::Number(offset as u64)),
-            ),
-            ("cause", cause.unwrap_or(Json::Null)),
-        ]);
+        let path_text = refusal.path.as_deref().map(String::from_utf8_lossy);
+        let write_fields = |obj: &mut JsonObject<'_, String>| {
+            obj.field_str("contract", VERIFY_CONTRACT);
+            obj.field_bool("accepted", false);
+            obj.field_str("status", "refused");
+            obj.field_str("code", refusal.code_str());
+            obj.field_str("field", refusal.field);
+            obj.field_opt_str("path", path_text.as_deref());
+            if refusal.code == RefusalCode::AcwScope {
+                obj.field_str("rule", "canonical-path-coverage");
+                obj.field_array("expected_scope", |arr| {
+                    write_sorted_scope(arr, expected_scope.unwrap_or(&[]));
+                });
+            }
+            obj.field_str("next_action", refusal.next_action());
+            obj.field_object("evidence", |ev| {
+                write_evidence_map(ev, refusal_evidence_statuses(refusal.field));
+            });
+            obj.field_array("missing_dependencies", |_| {});
+            obj.field_object("resource_budget", write_budget);
+            obj.field_opt_u64("evaluation_time", evaluation_time);
+            obj.field_object("input", |inp| write_input(inp, version));
+            obj.field_opt_u64("offset", refusal.offset.map(|offset| offset as u64));
+            match cause.as_ref() {
+                Some(cause) => obj.field_value("cause", cause),
+                None => obj.field_null("cause"),
+            }
+        };
         if legacy_proof_json() {
-            let mut legacy = vec![("schema", Json::text(REFUSAL_SCHEMA))];
-            legacy.extend(fields);
-            return Json::Object(legacy).render() + "\n";
+            let mut w = JsonWriter::with_capacity(1024);
+            w.object(|obj| {
+                obj.field_str("schema", REFUSAL_SCHEMA);
+                write_fields(obj);
+            });
+            w.newline();
+            return w.into_string();
         }
         let mut message = format!("proof refused: {} at {}", refusal.code_str(), refusal.field);
-        if let Some(path) = &refusal.path {
-            let _ = write!(message, " (path: {})", String::from_utf8_lossy(path));
+        if let Some(path) = &path_text {
+            let _ = write!(message, " (path: {path})");
         }
-        return json::error_with_fields("proof verify", "proof_refused", &message, fields);
+        return pqvcs_kernel::json::error_envelope_stream(
+            json::SCHEMA,
+            "proof verify",
+            "proof_refused",
+            &message,
+            1024,
+            write_fields,
+        );
     }
 
     let mut out = String::new();
@@ -555,35 +663,40 @@ pub(crate) fn format_verify_incomplete_styled(
 ) -> String {
     if json {
         let (code, field) = incomplete_primary(&incomplete.missing);
-        let extra = vec![
-            ("contract", Json::text(VERIFY_CONTRACT)),
-            ("accepted", Json::Bool(false)),
-            ("status", Json::text("incomplete")),
-            ("code", Json::text(code.as_str())),
-            ("field", Json::text(field)),
-            ("path", Json::Null),
-            ("next_action", Json::text(code.next_action())),
-            ("evidence", evidence_map(["not_checked"; 8])),
-            ("missing_dependencies", missing_json(&incomplete.missing)),
-            ("resource_budget", budget_json()),
-            (
-                "evaluation_time",
-                evaluation_time.map_or(Json::Null, Json::Number),
-            ),
-            ("input", input_json(version)),
-            ("offset", Json::Null),
-            ("cause", Json::Null),
-        ];
+        let write_fields = |obj: &mut JsonObject<'_, String>| {
+            obj.field_str("contract", VERIFY_CONTRACT);
+            obj.field_bool("accepted", false);
+            obj.field_str("status", "incomplete");
+            obj.field_str("code", code.as_str());
+            obj.field_str("field", field);
+            obj.field_null("path");
+            obj.field_str("next_action", code.next_action());
+            obj.field_object("evidence", |ev| write_evidence_map(ev, ["not_checked"; 8]));
+            obj.field_array("missing_dependencies", |arr| {
+                write_missing(arr, &incomplete.missing);
+            });
+            obj.field_object("resource_budget", write_budget);
+            obj.field_opt_u64("evaluation_time", evaluation_time);
+            obj.field_object("input", |inp| write_input(inp, version));
+            obj.field_null("offset");
+            obj.field_null("cause");
+        };
         if legacy_proof_json() {
-            let mut legacy = vec![("schema", Json::text(INCOMPLETE_SCHEMA))];
-            legacy.extend(extra);
-            return Json::Object(legacy).render() + "\n";
+            let mut w = JsonWriter::with_capacity(1024);
+            w.object(|obj| {
+                obj.field_str("schema", INCOMPLETE_SCHEMA);
+                write_fields(obj);
+            });
+            w.newline();
+            return w.into_string();
         }
-        return json::error_with_fields(
+        return pqvcs_kernel::json::error_envelope_stream(
+            json::SCHEMA,
             "proof verify",
             "proof_incomplete",
             "proof incomplete: supply the missing evidence",
-            extra,
+            1024,
+            write_fields,
         );
     }
 

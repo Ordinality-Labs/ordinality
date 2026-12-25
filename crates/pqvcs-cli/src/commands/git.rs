@@ -204,7 +204,7 @@ fn mapping(_args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
             pqvcs_cli_git::git::import::stale_git_warning_with_mapping(&repo, &idx, &mapping)
                 .into_iter()
                 .collect();
-        super::log::print(&json_output::format_mapping_json(entries, &warnings), ctx)
+        json_output::print_mapping_json(ctx, &entries, &warnings)
     } else {
         pqvcs_cli_git::git::import::warn_if_git_stale_with_mapping(&repo, &idx, &mapping);
         let mut lines = String::new();
