@@ -33,8 +33,8 @@ commands, and preview limitations.
   source-available composite GitHub Action for verifying `.ocp` proof bundles
   offline with `ord proof verify` (starter workflow:
   [`examples/ci/verify-proofs.yml`](../examples/ci/verify-proofs.yml)).
-- [Five-minute proof demo and demand-test kit](m5/demand-test-kit.md) —
-  automated demo walkthrough and plain-English talk track.
+- [Five-minute proof demo guide](guides/five-minute-demo.md) —
+  automated demo walkthrough, offline verification steps, and archive options.
 - [Isolated Sentry telemetry sidecar](../sidecars/sentry-telemetry/README.md) —
   optional standalone outer-process wrapper for capturing CLI traces.
 
