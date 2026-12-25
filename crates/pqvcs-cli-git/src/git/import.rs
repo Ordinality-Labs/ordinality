@@ -73,7 +73,7 @@ const IMPORT_LIMIT: usize = 10_000;
 const IMPORT_LIMIT_ENV: &str = "ORD_TEST_IMPORT_LIMIT";
 
 fn print_warning(message: &str) {
-    pqvcs_cli_core::stderr::write_line(&format!("ord: warning: {message}"));
+    pqvcs_cli_core::helpers::write_warning(message);
 }
 
 mod fast_files;

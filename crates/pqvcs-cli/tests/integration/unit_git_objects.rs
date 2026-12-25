@@ -6,7 +6,10 @@ use std::process::Command;
 
 use pqvcs_cli::error::CliError;
 use pqvcs_cli::git::binary::Git;
-use pqvcs_cli::git::objects::*;
+use pqvcs_cli::git::objects::{
+    commit_body, parse_tree, read_blob_source, tree_body, CatFile, CatFileCheck, GitTreeEntry,
+    LooseWriter, NewCommit,
+};
 use pqvcs_kernel::chunk::{store_file, ChunkerParams, CHUNK_THRESHOLD};
 use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::git::{git_object_id, parse_commit_body, GitObjectType, ObjectFormat};

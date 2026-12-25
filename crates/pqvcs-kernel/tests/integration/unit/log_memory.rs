@@ -1,5 +1,5 @@
 use pqvcs_kernel::error::KernelError;
-use pqvcs_kernel::log::*;
+use pqvcs_kernel::log::{LogStorage, MemoryLogStorage};
 
 use crate::unit::log::entry;
 

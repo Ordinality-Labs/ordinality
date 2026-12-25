@@ -2,7 +2,9 @@ use pqvcs_server_foundation::config::{Profile, ProfileSet};
 use pqvcs_server_foundation::wire::WireErrorKind;
 
 // Feature: m4-server-core, Property AT-13/AT-C11: checkpoint/v2 strict grammar
-use pqvcs_server_identity::checkpoint_v2::*;
+use pqvcs_server_identity::checkpoint_v2::{
+    check_cert_kind, check_successor, decode, CheckpointKind, CheckpointPin, CheckpointV2, TAG,
+};
 use pqvcs_wire_test_support::wire as e;
 
 #[derive(Clone)]

@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::io::Write;
-use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_cli_core::wc::portable::portability_warnings;
@@ -19,7 +18,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::integrate::load_change;
-use super::log::{prefix, print};
+use super::log::prefix;
 use super::{open_index_read_only, BridgeContext, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
@@ -50,12 +49,8 @@ pub struct StatusArgs {
 
 /// Snapshots the working copy and shows what changed.
 pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
-    status_with_output(args, ctx, |text| {
-        if args.json {
-            print(text, ctx)
-        } else {
-            ctx.print_human(text)
-        }
+    status_with_output(args, ctx, |report| {
+        status_render::print_status(report, args.json, ctx)
     })
 }
 
@@ -66,19 +61,15 @@ pub fn status_to_writer(
     ctx: &RunContext,
     out: &mut impl Write,
 ) -> Result<(), CliError> {
-    status_with_output(args, ctx, |text| {
-        out.write_all(text.as_bytes())
-            .map_err(|source| CliError::Io {
-                path: PathBuf::from("<status output>"),
-                source,
-            })
+    status_with_output(args, ctx, |report| {
+        status_render::write_status(report, args.json, ctx, out)
     })
 }
 
 fn status_with_output(
     args: &StatusArgs,
     ctx: &RunContext,
-    mut emit: impl FnMut(&str) -> Result<(), CliError>,
+    mut emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
     if args.no_snapshot {
@@ -125,7 +116,7 @@ fn status_with_output(
             bridge.set_wc_state(WcState::load(&repo)?);
         }
         let status_report = collect_status(&repo, &idx, &report, &mut bridge, warnings)?;
-        status_render::emit_status(&status_report, args.json, ctx, &mut emit)?;
+        emit(&status_report)?;
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
     })();
     if let Err(source) = result {
@@ -144,7 +135,7 @@ fn status_with_output(
 fn status_read_only(
     args: &StatusArgs,
     ctx: &RunContext,
-    mut emit: impl FnMut(&str) -> Result<(), CliError>,
+    mut emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
@@ -163,7 +154,7 @@ fn status_read_only(
         &mut bridge,
         warnings,
     )?;
-    status_render::emit_status(&status_report, args.json, ctx, &mut emit)
+    emit(&status_report)
 }
 
 fn emit_scan_warnings(
