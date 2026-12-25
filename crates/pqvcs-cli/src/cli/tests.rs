@@ -33,8 +33,20 @@ fn fast_path_matches_exact_commands() {
         Some(FastPath::Version { json: true })
     );
     assert_eq!(
+        match_fast_path(&os_args(&["--json", "version"])),
+        Some(FastPath::Version { json: true })
+    );
+    assert_eq!(
         match_fast_path(&os_args(&["status"])),
-        Some(FastPath::Status)
+        Some(FastPath::Status { json: false })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["status", "--json"])),
+        Some(FastPath::Status { json: true })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["--json", "status"])),
+        Some(FastPath::Status { json: true })
     );
     assert_eq!(
         match_fast_path(&os_args(&["config", "list"])),
@@ -45,11 +57,19 @@ fn fast_path_matches_exact_commands() {
         Some(FastPath::ConfigList { json: true })
     );
     assert_eq!(
+        match_fast_path(&os_args(&["--json", "config", "list"])),
+        Some(FastPath::ConfigList { json: true })
+    );
+    assert_eq!(
         match_fast_path(&os_args(&["config", "path"])),
         Some(FastPath::ConfigPath { json: false })
     );
     assert_eq!(
         match_fast_path(&os_args(&["config", "path", "--json"])),
+        Some(FastPath::ConfigPath { json: true })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["--json", "config", "path"])),
         Some(FastPath::ConfigPath { json: true })
     );
 }
@@ -63,7 +83,6 @@ fn fast_path_falls_through_for_flags_help_and_extra_args() {
         &["version", "--help"],
         &["version", "-h"],
         &["version", "--json", "--json"],
-        &["--json", "version"],
         &["-C", ".", "version"],
         &["-C", ".", "--version"],
         &["-C", ".", "-V"],
@@ -72,7 +91,6 @@ fn fast_path_falls_through_for_flags_help_and_extra_args() {
         &["-R", ".", "version"],
         &["--repository", ".", "version"],
         &["status", "--help"],
-        &["status", "--json"],
         &["-q", "version"],
         &["--quiet", "version"],
         &["-v", "version"],

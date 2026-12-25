@@ -396,10 +396,6 @@ def load_ord_cli_schema(
         raise FileNotFoundError(f"CLI definition not found: {cli_rs}")
     structs, enums = _parse_rust_structs_and_enums(cli_rs, commands_dir)
 
-    global_flags: dict[str, bool] = {"-h": False, "--help": False, "-V": False, "--version": False}
-    if "Cli" in structs:
-        global_flags.update(structs["Cli"].flags)
-
     def resolve_struct(
         struct_name: str, seen: set[str] | None = None
     ) -> tuple[dict[str, bool], bool, str | None, str | None]:
@@ -421,6 +417,11 @@ def load_ord_cli_schema(
             if sub_enum is None:
                 sub_enum = fsub
         return merged_flags, has_pos, pos_req, sub_enum
+
+    global_flags: dict[str, bool] = {"-h": False, "--help": False, "-V": False, "--version": False}
+    if "Cli" in structs:
+        cli_flags, _, _, _ = resolve_struct("Cli")
+        global_flags.update(cli_flags)
 
     def build_enum_commands(enum_name: str, seen_enums: set[str] | None = None) -> dict[str, CommandSpec]:
         visited = set() if seen_enums is None else set(seen_enums)

@@ -63,9 +63,6 @@ pub(crate) struct PrArgs {
     /// Show only pull request metadata without fetching the unified diff.
     #[arg(long)]
     pub no_diff: bool,
-    /// Emit machine-readable JSON in the `ordinality.cli.v1` envelope.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord rehearse inventory`.
@@ -96,10 +93,6 @@ pub(crate) struct InventoryArgs {
         value_parser = clap::value_parser!(u16).range(1..=1024).map(usize::from)
     )]
     pub limit: usize,
-    /// Emit machine-readable JSON (`pqvcs/rehearsal-inventory/v1` in the
-    /// `ordinality.cli.v1` envelope).
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Output format for `ord rehearse pairs`.
@@ -158,10 +151,6 @@ pub(crate) struct PairsArgs {
         conflicts_with = "json"
     )]
     pub format: PairsFormat,
-    /// Emit machine-readable JSON (`pqvcs/rehearsal/v1` in the
-    /// `ordinality.cli.v1` envelope).
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord rehearse plan`.
@@ -226,10 +215,6 @@ pub(crate) struct PlanArgs {
         value_parser = clap::value_parser!(u16).range(1..=10000).map(usize::from)
     )]
     pub max_groups: usize,
-    /// Emit machine-readable JSON (`pqvcs/rehearsal/v1`, stage `plan`, in the
-    /// `ordinality.cli.v1` envelope).
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord rehearse package`.
@@ -303,10 +288,6 @@ pub(crate) struct PackageArgs {
         value_parser = clap::value_parser!(u16).range(1..=10000).map(usize::from)
     )]
     pub max_groups: usize,
-    /// Emit machine-readable JSON (`pqvcs/repair-package/v1` in the
-    /// `ordinality.cli.v1` envelope).
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Dispatches an `ord rehearse` subcommand.
@@ -416,7 +397,7 @@ fn pr(args: &PrArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let repo_label = target.repo_arg();
 
-    if args.json {
+    if ctx.is_json() {
         let data = Json::Object(vec![
             ("forge", Json::text(target.kind.as_str())),
             ("repo", Json::text(&repo_label)),
@@ -487,7 +468,7 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
         limit: args.limit.clamp(1, MAX_LIMIT),
     };
     let listing = inventory::collect(&repo, &request)?;
-    if args.json {
+    if ctx.is_json() {
         crate::json::print_success_stream(ctx, "rehearse inventory", |w| {
             w.object(|obj| render::write_json(obj, &listing));
         })
@@ -518,7 +499,7 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
         cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
     };
     let result = pairs::rehearse(&repo, &request)?;
-    if args.json {
+    if ctx.is_json() {
         crate::json::print_success_stream(ctx, "rehearse pairs", |w| {
             w.object(|obj| pairs_render::write_json(obj, &result));
         })?;
@@ -574,7 +555,7 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
         },
     };
     let result = plan::rehearse(&repo, &request)?;
-    if args.json {
+    if ctx.is_json() {
         ctx.print_stdout(&plan_render::json(&result))?;
     } else {
         ctx.print_human(&plan_render::text(&result))?;
@@ -636,7 +617,7 @@ fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
     let pkg = package::build(&repo, &request)?;
     match &args.output {
         Some(path) => {
-            let body = if args.json {
+            let body = if ctx.is_json() {
                 package_render::json(&pkg)
             } else {
                 package_render::text(&pkg)
@@ -647,7 +628,7 @@ fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
             })
         }
         None => {
-            if args.json {
+            if ctx.is_json() {
                 ctx.print_stdout(&package_render::json(&pkg))
             } else {
                 ctx.print_human(&package_render::text(&pkg))

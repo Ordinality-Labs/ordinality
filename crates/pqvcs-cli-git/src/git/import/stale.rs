@@ -91,26 +91,41 @@ fn has_pending_import_inner(
         && matches!(state.head, HeadState::Unborn(_))))
 }
 
+const STALE_GIT_WARNING: &str =
+    "colocated Git state has moved since the last sync; run 'ord git sync' to update";
+
+/// Returns a warning message when colocated `.git` `HEAD` or managed refs
+/// moved past the last recorded `GitSyncRecord`, without mutating the repo.
+pub fn stale_git_warning(repo: &Repo, idx: &OpIndex) -> Option<&'static str> {
+    matches!(has_pending_import(repo, idx), Ok(true)).then_some(STALE_GIT_WARNING)
+}
+
+/// Like [`stale_git_warning`], reusing an already-loaded [`Mapping`].
+pub fn stale_git_warning_with_mapping(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: &Mapping,
+) -> Option<&'static str> {
+    matches!(
+        has_pending_import_with_mapping(repo, idx, mapping),
+        Ok(true)
+    )
+    .then_some(STALE_GIT_WARNING)
+}
+
 /// Checks whether colocated `.git` `HEAD` or managed refs moved past the last
 /// recorded `GitSyncRecord` without mutating `.ord`, the working copy,
 /// or `.git`, and writes a warning to `stderr` when stale.
 pub fn warn_if_git_stale(repo: &Repo, idx: &OpIndex) {
-    if matches!(has_pending_import(repo, idx), Ok(true)) {
-        print_warning(
-            "colocated Git state has moved since the last sync; run 'ord git sync' to update",
-        );
+    if let Some(warning) = stale_git_warning(repo, idx) {
+        print_warning(warning);
     }
 }
 
 /// Like [`warn_if_git_stale`], but reuses an already-loaded [`Mapping`] so
 /// callers such as `ord git mapping` read `.ord/git/mapping-cache` at most once.
 pub fn warn_if_git_stale_with_mapping(repo: &Repo, idx: &OpIndex, mapping: &Mapping) {
-    if matches!(
-        has_pending_import_with_mapping(repo, idx, mapping),
-        Ok(true)
-    ) {
-        print_warning(
-            "colocated Git state has moved since the last sync; run 'ord git sync' to update",
-        );
+    if let Some(warning) = stale_git_warning_with_mapping(repo, idx, mapping) {
+        print_warning(warning);
     }
 }

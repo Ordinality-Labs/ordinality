@@ -83,7 +83,10 @@ use fast_files::{
 };
 #[doc(hidden)]
 pub use stale::has_pending_import_with_mapping;
-pub use stale::{has_pending_import, warn_if_git_stale, warn_if_git_stale_with_mapping};
+pub use stale::{
+    has_pending_import, stale_git_warning, stale_git_warning_with_mapping, warn_if_git_stale,
+    warn_if_git_stale_with_mapping,
+};
 
 #[doc(hidden)]
 pub fn load<T: Canonical>(object_store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {

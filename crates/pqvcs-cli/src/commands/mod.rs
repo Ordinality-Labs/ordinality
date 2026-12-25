@@ -90,20 +90,19 @@ use pqvcs_cli_git::git::binary::{override_executable, GitExecutableGuard};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+pub use self::bridge_finish::finish;
+use self::bridge_finish::has_colocated_git;
+#[cfg(test)]
+use self::bridge_finish::load_object;
+pub(crate) use self::bridge_finish::{finish_sync_with_context, finish_with_context};
+pub use self::lifecycle::{prepare, prepare_before_snapshot};
+pub(crate) use self::lifecycle::{prepare_for_recovery, prepare_for_status, prepare_sync};
 pub use crate::bridge_context::BridgeContext;
 use crate::error::CliError;
 use crate::keys::VerifiedKeyStore;
 pub(crate) use crate::ops::{open_index_read_only, open_index_write};
 use crate::repo::{LockMode, Repo};
 use crate::term::Presentation;
-
-pub use self::bridge_finish::finish;
-use self::bridge_finish::has_colocated_git;
-#[cfg(test)]
-use self::bridge_finish::load_object;
-pub(crate) use self::bridge_finish::{finish_sync_with_context, finish_with_context};
-pub use lifecycle::{prepare, prepare_before_snapshot};
-pub(crate) use lifecycle::{prepare_for_recovery, prepare_for_status, prepare_sync};
 
 /// Shared in-memory byte buffer used by [`RunContext`] to capture stdout or
 /// stderr during in-process execution.
@@ -376,9 +375,27 @@ impl RunContext {
         self
     }
 
-    /// Resolved terminal presentation settings (color, pager, and timestamp format).
+    /// Enables or disables machine-readable JSON output on this run context.
+    pub const fn with_json(mut self, json: bool) -> Self {
+        self.presentation = if json {
+            Presentation::json()
+        } else {
+            Presentation {
+                json: false,
+                ..self.presentation
+            }
+        };
+        self
+    }
+
+    /// Resolved terminal presentation settings (color, pager, timestamp format, and JSON mode).
     pub const fn presentation(&self) -> Presentation {
         self.presentation
+    }
+
+    /// Whether machine-readable JSON output (`--json`) is active.
+    pub const fn is_json(&self) -> bool {
+        self.presentation.json
     }
 
     /// Attaches explicit in-memory capture buffers for stdout and stderr.

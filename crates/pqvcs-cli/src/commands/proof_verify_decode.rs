@@ -53,7 +53,8 @@ pub(crate) fn map_bundle_decode_error(
                     json,
                     style,
                 ),
-                2,
+                3,
+                json,
             )
         }
         OfflineBundleError::IncompleteEvidence { field, offset } => {
@@ -75,6 +76,7 @@ pub(crate) fn map_bundle_decode_error(
                     style,
                 ),
                 1,
+                json,
             )
         }
         OfflineBundleError::ResourceLimit {
@@ -106,6 +108,7 @@ pub(crate) fn map_bundle_decode_error(
                     style,
                 ),
                 1,
+                json,
             )
         }
         OfflineBundleError::Wire(wire_err) => {
@@ -139,6 +142,7 @@ pub(crate) fn map_bundle_decode_error(
                     style,
                 ),
                 1,
+                json,
             )
         }
         OfflineBundleError::Proof(mut refusal) => {
@@ -177,6 +181,7 @@ pub(crate) fn map_bundle_decode_error(
                     style,
                 ),
                 1,
+                json,
             )
         }
         OfflineBundleError::InvalidInput(detail) => {
@@ -198,6 +203,7 @@ pub(crate) fn map_bundle_decode_error(
                     style,
                 ),
                 1,
+                json,
             )
         }
         OfflineBundleError::Storage(failure) => {
@@ -217,6 +223,7 @@ pub(crate) fn map_bundle_decode_error(
                     style,
                 ),
                 1,
+                json,
             )
         }
         OfflineBundleError::SpoolDigestMismatch { .. } => {
@@ -236,6 +243,7 @@ pub(crate) fn map_bundle_decode_error(
                     style,
                 ),
                 1,
+                json,
             )
         }
         OfflineBundleError::PublicationIndeterminate { stage, failure } => {
@@ -256,6 +264,7 @@ pub(crate) fn map_bundle_decode_error(
                     style,
                 ),
                 1,
+                json,
             )
         }
     }

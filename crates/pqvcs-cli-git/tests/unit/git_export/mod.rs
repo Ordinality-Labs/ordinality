@@ -57,10 +57,9 @@ impl Scratch {
         let root = fixture.repo.root();
         let out = real_git(root, &["init", "--template=", "-qb", "main"]);
         assert!(out.status.success(), "git init: {out:?}");
-        let git = Git::find(root).unwrap();
         let scratch = Self {
+            git: Git::find(root).unwrap(),
             fixture,
-            git,
             _env: env,
         };
         scratch.git(&["config", "user.name", "Export Test"]);

@@ -52,7 +52,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return undo_run_dry_run(args, ctx);
     }
-    if args.json && !args.yes {
+    if ctx.is_json() && !args.yes {
         return Err(CliError::NeedsYes);
     }
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -84,7 +84,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
-        if args.json {
+        if ctx.is_json() {
             let out = render_plan_json(&PlanJson {
                 mode: "run",
                 dry_run: false,
@@ -102,7 +102,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         return write_stdout(ctx, &text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
     let style = ctx.presentation().style();
-    if !args.json {
+    if !ctx.is_json() {
         let preview = render_preview(&prepared.plans, style);
         if let Err(e) = write_stdout(ctx, &preview) {
             return Err(after_snapshot(snapshot_op.as_ref(), e));
@@ -121,7 +121,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         ));
     }
     let mut diff_cache = PlanDiffCache::new(repo.store(), &prepared.plans);
-    if !args.json && (args.stat || args.patch) {
+    if !ctx.is_json() && (args.stat || args.patch) {
         let extra = render_preview_diffs(&mut diff_cache, args.stat, args.patch, style)
             .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
         if let Err(e) = write_stdout(ctx, &extra) {
@@ -171,7 +171,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     })?;
     bridge.set_wc_state(wc_state);
 
-    if args.json {
+    if ctx.is_json() {
         let out = render_plan_json(&PlanJson {
             mode: "run",
             dry_run: false,
@@ -223,7 +223,7 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             .iter()
             .find(|plan| plan.action == Action::Refuse)
         {
-            if !args.json {
+            if !ctx.is_json() {
                 let preview = render_preview(&prepared.plans, style);
                 write_stdout(ctx, &preview)?;
             }
@@ -231,7 +231,7 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
                 path: escape(&plan.path),
             });
         }
-        if args.json {
+        if ctx.is_json() {
             let out = render_plan_json(&PlanJson {
                 mode: "run",
                 dry_run: true,
