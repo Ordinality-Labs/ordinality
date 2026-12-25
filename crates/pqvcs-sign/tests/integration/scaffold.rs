@@ -74,8 +74,10 @@ fn help_states_preview_security_caveats_and_command_side_effects() {
     let help = stdout(&out);
     for needle in [
         "developer preview",
-        "software-only key storage",
-        "no transparency log",
+        "OS keychain",
+        "PKCS#11",
+        "cloud KMS",
+        "transparency log",
         "FIPS",
         "CNSA 2.0",
         "creates a laptop key",

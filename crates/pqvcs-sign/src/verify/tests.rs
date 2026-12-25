@@ -187,6 +187,12 @@ fn backend_batch_verify_single_and_multi_worker_match_for_mixed_inputs() {
         oidc_repo: None,
         oidc_jwks: None,
         oidc_attestation: None,
+        offline: true,
+        ca_bundle: None,
+        tlog_proof: None,
+        tlog_key: None,
+        tlog_root: None,
+        tsa_cert: None,
         revocation_file: None,
         sig: None,
         sig_dir: None,
@@ -203,6 +209,10 @@ fn backend_batch_verify_single_and_multi_worker_match_for_mixed_inputs() {
         revocations: None,
         oidc_jwks: None,
         oidc_mode: false,
+        tsa_cert: None,
+        tlog_key: None,
+        tlog_root: None,
+        require_tlog: false,
     };
 
     let seq = verify_batch_with_workers(&files, &ctx, &args, 1);
@@ -335,6 +345,12 @@ fn backend_batch_verify_large_files_last_and_non_regular_match_single_worker() {
         oidc_repo: None,
         oidc_jwks: None,
         oidc_attestation: None,
+        offline: true,
+        ca_bundle: None,
+        tlog_proof: None,
+        tlog_key: None,
+        tlog_root: None,
+        tsa_cert: None,
         revocation_file: None,
         sig: None,
         sig_dir: None,
@@ -352,6 +368,10 @@ fn backend_batch_verify_large_files_last_and_non_regular_match_single_worker() {
         revocations: None,
         oidc_jwks: None,
         oidc_mode: false,
+        tsa_cert: None,
+        tlog_key: None,
+        tlog_root: None,
+        require_tlog: false,
     };
 
     let seq = verify_batch_with_workers(&files, &ctx, &args, 1);

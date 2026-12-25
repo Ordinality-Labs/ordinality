@@ -20,8 +20,7 @@
 //!    (Requirements 8.7, 8.9). On a failure, stop and list what was signed
 //!    and what was not (Requirement 8.8).
 
-use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -29,23 +28,29 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use clap::{Args, ValueEnum};
 use pqvcs_kernel::artifact::{
-    verify_artifact, verify_artifact_with_parsed_key, ArtifactDigest, Claims, ParsedVerifyKey,
-    SignatureFile, VerifyOptions, VerifyScratch,
+    verify_artifact, verify_artifact_with_parsed_key, ArtifactDigest, ParsedVerifyKey,
+    SignatureFile, VerifyScratch,
 };
-use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::{ArtifactError, SigError};
 use pqvcs_kernel::hash::HashAlgorithm;
+use pqvcs_keystore::SignerBackend;
 
 use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
 use crate::keys::{
-    create_temp, profile_name, select_key_with_env_and_mode, sync_dir, ProfileArg, SelectedKey,
+    create_temp, profile_name, select_key_with_env_and_mode, select_signer_with_env_and_mode,
+    sync_dir, ProfileArg, SelectedKey, SelectedSigner, SignerBackendArg,
 };
 use crate::output::{BatchOut, OutputMode};
 use crate::regular_file::{open_regular_file, read_signature_regular_file};
+pub(crate) use crate::sign_plan::name_bytes;
+use crate::sign_plan::{build_claims, io_error, plan, report_partial, shell_quote, verify_options};
+use crate::tlog::{
+    default_tlog_proof_path, submit_statement_to_tlog, write_tlog_proof_atomic, TLOG_URL_VAR,
+};
 use crate::verify::lpt_order;
 
 /// The Signature_File suffix (Requirement 7.3).
@@ -102,28 +107,40 @@ pub struct SignArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
+    /// Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11`, `cloud-kms`).
+    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND")]
+    pub signer_backend: Option<SignerBackendArg>,
+    /// Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...`, `kms://...`).
+    #[arg(long = "key-uri", value_name = "URI")]
+    pub key_uri: Option<String>,
+    /// Submit signed statements to this HTTPS transparency log and write <FILE>.pqsig.tlog.json.
+    #[arg(long = "tlog-url", value_name = "URL")]
+    pub tlog_url: Option<String>,
+    /// Trusted PEM CA bundle for HTTPS cloud KMS or transparency log endpoints.
+    #[arg(long = "ca-bundle", value_name = "PATH")]
+    pub ca_bundle: Option<PathBuf>,
     /// The profile the key must have.
     #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
 }
 
 /// One input and where its Signature_File goes.
-struct Plan<'a> {
-    input: &'a Path,
+pub(crate) struct Plan<'a> {
+    pub(crate) input: &'a Path,
     /// The artifact name to sign.
-    name: Vec<u8>,
+    pub(crate) name: Vec<u8>,
     /// The output directory.
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     /// `<dir>/<file name>.pqsig`.
-    out: PathBuf,
+    pub(crate) out: PathBuf,
 }
 
 /// A planned signing item together with its canonical output directory for
 /// deduplicated directory synchronization in multi-file batches.
-struct BatchPlan<'a> {
-    plan: Plan<'a>,
-    canonical_dir: PathBuf,
-    size: u64,
+pub(crate) struct BatchPlan<'a> {
+    pub(crate) plan: Plan<'a>,
+    pub(crate) canonical_dir: PathBuf,
+    pub(crate) size: u64,
 }
 
 /// A signed and verified temporary `.pqsig` file ready to be linked or renamed
@@ -140,11 +157,39 @@ pub fn sign(args: &SignArgs) -> Result<(), ToolError> {
 
 /// Like [`sign`], formatting output according to `mode`.
 pub fn sign_with_mode(args: &SignArgs, mode: OutputMode) -> Result<(), ToolError> {
-    sign_with_env_and_mode(args, |name| std::env::var_os(name), mode).map(|_| ())
+    sign_with_signer_env_and_mode(args, |name| std::env::var_os(name), mode).map(|_| ())
+}
+
+/// Like [`sign`], selecting any pluggable [`SignerBackend`] via `env` and
+/// returning [`SelectedSigner`].
+pub(crate) fn sign_with_signer_env_and_mode(
+    args: &SignArgs,
+    env: impl Fn(&str) -> Option<OsString>,
+    mode: OutputMode,
+) -> Result<SelectedSigner, ToolError> {
+    if args.name.is_some() && args.files.len() != 1 {
+        clap::Error::raw(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--name can be used only with one file\n",
+        )
+        .exit();
+    }
+    let tlog_url = resolve_tlog_url(args, &env)?;
+    let selected = select_signer_with_env_and_mode(
+        args.signer_backend,
+        args.key_uri.as_deref(),
+        args.key_file.as_deref(),
+        args.ca_bundle.as_deref(),
+        args.profile.map(Profile::from),
+        env,
+        mode,
+    )?;
+    sign_with_backend(selected.signer.as_ref(), args, tlog_url.as_deref(), mode)?;
+    Ok(selected)
 }
 
 /// Like [`sign`], but reads environment variables from `env` and returns the
-/// selected key so tests can run in-process without spawning the binary.
+/// selected software key so existing tests can run in-process.
 pub fn sign_with_env(
     args: &SignArgs,
     env: impl Fn(&str) -> Option<OsString>,
@@ -165,13 +210,39 @@ pub fn sign_with_env_and_mode(
         )
         .exit();
     }
+    let tlog_url = resolve_tlog_url(args, &env)?;
     let selected = select_key_with_env_and_mode(
         args.key_file.as_deref(),
         args.profile.map(Profile::from),
         env,
         mode,
     )?;
-    let key = &selected.pair;
+    sign_with_backend(&selected.pair, args, tlog_url.as_deref(), mode)?;
+    Ok(selected)
+}
+
+fn resolve_tlog_url(
+    args: &SignArgs,
+    env: &impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<String>, ToolError> {
+    if let Some(url) = &args.tlog_url {
+        return Ok(Some(url.clone()));
+    }
+    match env(TLOG_URL_VAR).filter(|v| !v.is_empty()) {
+        Some(v) => v
+            .into_string()
+            .map(Some)
+            .map_err(|_| ToolError::TlogVerification(format!("{TLOG_URL_VAR} is not valid UTF-8"))),
+        None => Ok(None),
+    }
+}
+
+fn sign_with_backend(
+    key: &dyn SignerBackend,
+    args: &SignArgs,
+    tlog_url: Option<&str>,
+    mode: OutputMode,
+) -> Result<(), ToolError> {
     let mut input_sizes: Vec<u64> = Vec::with_capacity(args.files.len());
     for input in &args.files {
         let meta = fs::metadata(input).map_err(|source| io_error(input, source))?;
@@ -240,6 +311,25 @@ pub fn sign_with_env_and_mode(
             &mut json_files,
         )?;
     }
+
+    if let Some(url) = tlog_url {
+        for sig_path in &signatures {
+            let sig_bytes = read_signature_regular_file(sig_path)?;
+            let (proof_json, verified) =
+                submit_statement_to_tlog(url, &sig_bytes, args.ca_bundle.as_deref())?;
+            let proof_path = default_tlog_proof_path(sig_path);
+            write_tlog_proof_atomic(&proof_path, &proof_json)?;
+            if mode == OutputMode::Human {
+                out.line(format_args!(
+                    "  tlog {} (index {}, tree_size {})",
+                    proof_path.display(),
+                    verified.log_index,
+                    verified.tree_size
+                ));
+            }
+        }
+    }
+
     let upload_command = args.tag.as_ref().map(|tag| {
         let mut command = String::from("gh release upload -- ");
         command.push_str(&shell_quote(tag));
@@ -261,11 +351,13 @@ pub fn sign_with_env_and_mode(
         OutputMode::Quiet => {}
         OutputMode::Json => {
             let alg = escape(key.alg().id());
+            let backend = key.kind().as_str();
             json::write_success_stream("sign", |w| {
                 w.object(|obj| {
                     obj.field_str("key_id", &key_id_hex);
                     obj.field_str("profile", profile_name(key.profile()));
                     obj.field_str("algorithm", &alg);
+                    obj.field_str("backend", backend);
                     obj.field_array("files", |arr| {
                         for entry in &json_files {
                             let file_str = entry.input.display().to_string();
@@ -282,7 +374,7 @@ pub fn sign_with_env_and_mode(
             })?;
         }
     }
-    Ok(selected)
+    Ok(())
 }
 
 struct SignedJsonEntry<'a> {
@@ -344,7 +436,7 @@ fn report_batch_failure(
 #[allow(clippy::too_many_arguments)]
 fn sign_batch<'a>(
     plans: &'a [BatchPlan<'a>],
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     args: &SignArgs,
     mode: OutputMode,
     key_id_hex: &str,
@@ -353,7 +445,7 @@ fn sign_batch<'a>(
     signatures: &mut Vec<&'a Path>,
     json_files: &mut Vec<SignedJsonEntry<'a>>,
 ) -> Result<(), ToolError> {
-    let parsed_key = ParsedVerifyKey::from_public_key(key.public());
+    let parsed_key = ParsedVerifyKey::from_public_key(key.public_key());
     let staged = stage_batch(plans, key, &parsed_key, args);
 
     struct PublishedItem<'a> {
@@ -495,7 +587,7 @@ fn cleanup_remaining_staged<'a>(
 
 fn stage_batch(
     plans: &[BatchPlan<'_>],
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
 ) -> Vec<Result<StagedSignature, ToolError>> {
@@ -508,7 +600,7 @@ fn stage_batch(
 
 fn stage_batch_with_workers(
     plans: &[BatchPlan<'_>],
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
     workers: usize,
@@ -563,7 +655,7 @@ fn stage_worker(
     plans: &[BatchPlan<'_>],
     order: &[usize],
     next: &AtomicUsize,
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
 ) -> Vec<(usize, Result<StagedSignature, ToolError>)> {
@@ -602,7 +694,7 @@ fn stage_worker(
 
 fn stage_chunk(
     chunk: &[BatchPlan<'_>],
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
 ) -> Vec<Result<StagedSignature, ToolError>> {
@@ -623,7 +715,7 @@ fn stage_chunk(
 
 fn stage_one(
     p: &Plan<'_>,
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     scratch: &mut VerifyScratch,
     args: &SignArgs,
@@ -634,7 +726,10 @@ fn stage_one(
             .map_err(|source| io_error(p.input, source))?;
     let rendered = digest.render();
     let claims = build_claims(p, args);
-    let bytes = SignatureFile::sign(key, digest, length, claims)?.encode()?;
+    let bytes = SignatureFile::sign_with(key.public_key(), digest, length, claims, |msg| {
+        key.sign(msg)
+    })?
+    .encode()?;
 
     let mut prefix = OsString::from(".");
     prefix.push(p.out.file_name().unwrap_or_default());
@@ -666,7 +761,7 @@ fn stage_one(
 #[allow(clippy::too_many_arguments)]
 fn write_and_verify_staged(
     p: &Plan<'_>,
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     scratch: &mut VerifyScratch,
     args: &SignArgs,
@@ -720,142 +815,8 @@ fn place_staged(p: &Plan<'_>, force: bool, tmp: &Path) -> Result<(), ToolError> 
     }
 }
 
-/// Lists the signed, uncertain and unsigned inputs on standard error
-/// (Requirement 8.8). An uncertain input's signature file exists but cannot
-/// be reported as either durably signed or safely unpublished.
-fn report_partial(signed: &[&Path], uncertain: &[&Path], not_signed: &[&Path]) {
-    let mut text = String::from("signed:");
-    if signed.is_empty() {
-        text.push_str(" none");
-    }
-    for p in signed {
-        text.push_str(&format!("\n  {}", p.display()));
-    }
-    if !uncertain.is_empty() {
-        text.push_str("\npublished but durability uncertain:");
-        for p in uncertain {
-            text.push_str(&format!("\n  {}", p.display()));
-        }
-    }
-    text.push_str("\nnot signed:");
-    for p in not_signed {
-        text.push_str(&format!("\n  {}", p.display()));
-    }
-    errln!("{text}");
-}
-
-/// Computes every output path and checks them before anything is written
-/// (Requirement 8.4).
-fn plan<'a>(args: &'a SignArgs, input_sizes: &[u64]) -> Result<Vec<BatchPlan<'a>>, ToolError> {
-    let mut plans = Vec::with_capacity(args.files.len());
-    // Canonical forms, so `a` and `./a` are seen as one path.
-    let mut seen_outputs: HashSet<PathBuf> = HashSet::with_capacity(args.files.len());
-    let mut inputs: HashSet<PathBuf> = HashSet::with_capacity(args.files.len());
-    for input in &args.files {
-        inputs.insert(fs::canonicalize(input).map_err(|source| io_error(input, source))?);
-    }
-    let canonical_out_dir = match &args.out_dir {
-        Some(d) if !args.files.is_empty() => {
-            Some(fs::canonicalize(d).map_err(|source| io_error(d, source))?)
-        }
-        _ => None,
-    };
-    let mut canonical_dirs: HashMap<PathBuf, PathBuf> = HashMap::new();
-    for (idx, input) in args.files.iter().enumerate() {
-        let file_name = input
-            .file_name()
-            .ok_or_else(|| ToolError::NotRegularFile(input.clone()))?;
-        let mut out_name = OsString::from(file_name);
-        out_name.push(SIGNATURE_SUFFIX);
-        let (dir, out) = match (&args.out_dir, input.parent()) {
-            (Some(d), _) => (d.clone(), d.join(&out_name)),
-            (None, Some(p)) if !p.as_os_str().is_empty() => (p.to_path_buf(), p.join(&out_name)),
-            (None, _) => (PathBuf::from("."), PathBuf::from(&out_name)),
-        };
-        // shortcut: on case-insensitive filesystems `A` and `a` aren't seen
-        // as colliding here; the no-replace move still refuses the second.
-        let canonical_dir = if let Some(out_dir) = &canonical_out_dir {
-            out_dir.clone()
-        } else if let Some(cached) = canonical_dirs.get(&dir) {
-            cached.clone()
-        } else {
-            let canonical = fs::canonicalize(&dir).map_err(|source| io_error(&dir, source))?;
-            canonical_dirs.insert(dir.clone(), canonical.clone());
-            canonical
-        };
-        let canonical_out = canonical_dir.join(&out_name);
-        if inputs.contains(&canonical_out) || !seen_outputs.insert(canonical_out) {
-            return Err(ToolError::OutputCollision(out));
-        }
-        let name = match &args.name {
-            Some(n) => n.as_bytes().to_vec(),
-            None => name_bytes(file_name),
-        };
-        plans.push(BatchPlan {
-            plan: Plan {
-                input,
-                name,
-                dir,
-                out,
-            },
-            canonical_dir,
-            size: input_sizes.get(idx).copied().unwrap_or(0),
-        });
-    }
-    if !args.force
-        && let Some(bp) = plans
-            .iter()
-            .find(|bp| fs::symlink_metadata(&bp.plan.out).is_ok())
-    {
-        return Err(ToolError::OutputExists(bp.plan.out.clone()));
-    }
-    Ok(plans)
-}
-
-/// A file name's bytes, as the artifact name claim and as `verify` expects it.
-pub fn name_bytes(file_name: &OsStr) -> Vec<u8> {
-    file_name.as_encoded_bytes().to_vec()
-}
-
-fn build_claims(p: &Plan<'_>, args: &SignArgs) -> Claims {
-    let mut claims = Claims::new(SystemClock.now()).with_name(p.name.clone());
-    if let Some(v) = &args.repo {
-        claims = claims.with_source_repository(v.as_bytes());
-    }
-    if let Some(v) = &args.revision {
-        claims = claims.with_source_revision(v.as_bytes());
-    }
-    if let Some(v) = &args.tag {
-        claims = claims.with_release_tag(v.as_bytes());
-    }
-    if let Some(v) = &args.run {
-        claims = claims.with_ci_run(v.as_bytes());
-    }
-    claims
-}
-
-fn verify_options<'a>(
-    p: &'a Plan<'a>,
-    args: &'a SignArgs,
-    pins: &'a [pqvcs_kernel::crypto::KeyId],
-) -> VerifyOptions<'a> {
-    fn non_empty(v: &Option<String>) -> Option<&[u8]> {
-        v.as_deref().map(str::as_bytes).filter(|b| !b.is_empty())
-    }
-    VerifyOptions {
-        pins,
-        profile: None,
-        digest_pin: None,
-        expected_name: &p.name,
-        expected_repo: non_empty(&args.repo),
-        expected_revision: non_empty(&args.revision),
-        expected_tag: non_empty(&args.tag),
-        expected_run: non_empty(&args.run),
-    }
-}
-
 /// Signs one input; returns its rendered Artifact_Digest.
-fn sign_one(p: &Plan<'_>, key: &KeyPair, args: &SignArgs) -> Result<String, ToolError> {
+fn sign_one(p: &Plan<'_>, key: &dyn SignerBackend, args: &SignArgs) -> Result<String, ToolError> {
     let mut input_file = open_regular_file(p.input)?;
     let (digest, length) =
         ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file))
@@ -863,7 +824,10 @@ fn sign_one(p: &Plan<'_>, key: &KeyPair, args: &SignArgs) -> Result<String, Tool
     let rendered = digest.render();
 
     let claims = build_claims(p, args);
-    let bytes = SignatureFile::sign(key, digest, length, claims)?.encode()?;
+    let bytes = SignatureFile::sign_with(key.public_key(), digest, length, claims, |msg| {
+        key.sign(msg)
+    })?
+    .encode()?;
 
     let mut prefix = OsString::from(".");
     prefix.push(p.out.file_name().unwrap_or_default());
@@ -882,7 +846,7 @@ fn sign_one(p: &Plan<'_>, key: &KeyPair, args: &SignArgs) -> Result<String, Tool
 /// and moves them to `p.out`.
 fn write_and_place(
     p: &Plan<'_>,
-    key: &KeyPair,
+    key: &dyn SignerBackend,
     args: &SignArgs,
     bytes: &[u8],
     tmp: &Path,
@@ -943,49 +907,6 @@ fn sync_dir_for_publish(dir: &Path) -> io::Result<()> {
         };
     }
     sync_dir(dir)
-}
-
-fn io_error(path: &Path, source: io::Error) -> ToolError {
-    ToolError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
-/// Quotes `s` for a POSIX shell: unchanged if it has only safe characters,
-/// otherwise in single quotes with each `'` written as `'\''`.
-pub fn shell_quote(s: &str) -> String {
-    let safe = !s.is_empty()
-        && s.bytes().all(|b| {
-            b.is_ascii_alphanumeric()
-                || matches!(
-                    b,
-                    b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-'
-                )
-        });
-    if safe {
-        s.to_owned()
-    } else {
-        format!("'{}'", s.replace('\'', r"'\''"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shell_quoting() {
-        assert_eq!(shell_quote("v1.0"), "v1.0");
-        assert_eq!(
-            shell_quote("dist/app-1.0.tar.gz.pqsig"),
-            "dist/app-1.0.tar.gz.pqsig"
-        );
-        assert_eq!(shell_quote(""), "''");
-        assert_eq!(shell_quote("a b"), "'a b'");
-        assert_eq!(shell_quote("it's"), r"'it'\''s'");
-        assert_eq!(shell_quote("$(rm -rf /)"), "'$(rm -rf /)'");
-    }
 }
 
 #[cfg(test)]

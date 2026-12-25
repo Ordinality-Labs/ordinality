@@ -24,9 +24,14 @@
 
 pub mod error;
 pub mod file;
+pub mod signer;
 
 pub use error::KeyStoreError;
 pub use file::{device_entry_name, durability_marker_name, Created, KeyStore};
+pub use signer::{
+    CloudKmsSigner, KeyUri, OsKeychainSigner, Pkcs11Signer, SignerBackend, SignerBackendKind,
+    SoftwareSigner,
+};
 
 #[cfg(test)]
 mod backend_file_store_hooks;
