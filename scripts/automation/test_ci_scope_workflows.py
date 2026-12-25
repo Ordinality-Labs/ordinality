@@ -347,7 +347,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         windows_body = self._extract_check_workflow_job_body(workflow_text, "windows")
         self.assertIn(
-            "needs: [scope, windows_build, windows_static, windows_secondary_build, windows_secondary_shard, windows_shard, windows_sentry_sidecar]",
+            "needs: [scope, windows_build, windows_static, windows_pr_core, windows_secondary_build, windows_secondary_shard, windows_shard, windows_sentry_sidecar]",
             windows_body,
         )
 
