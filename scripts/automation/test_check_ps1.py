@@ -57,6 +57,10 @@ class CheckPs1ActiveUnitsTest(
                         archive.write_bytes(b"stub-nextest-archive")
                 raise SystemExit(0)
 
+            if len(args) >= 2 and args[0] == "nextest" and args[1] == "run":
+                print("Summary [   0.010s] 1 tests run: 1 passed, 0 skipped", file=sys.stderr)
+                raise SystemExit(0)
+
             if args and args[0] == "test" and "--message-format=json" in args:
                 records = [
                     {
