@@ -28,25 +28,23 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
-PUBLIC_DOC_FILES = (
-    Path("README.md"),
-    Path("CONTRIBUTING.md"),
-    Path("SECURITY.md"),
+PUBLIC_DOC_FILES = tuple(Path(p) for p in ("README.md", "CONTRIBUTING.md", "SECURITY.md"))
+PUBLIC_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"))
+PUBLIC_DOC_DIRS = tuple(
+    Path(p)
+    for p in (
+        "docs/format-spec", "docs/onramp", "docs/guides", "docs/prototypes",
+        "docs/m2", "docs/m3", "docs/m4", "docs/m5", "docs/m6", "docs/m7",
+        "docs/m8", "docs/m9", "sidecars",
+    )
 )
-PUBLIC_DOC_DIRS = (
-    Path("docs/format-spec"),
-    Path("docs/onramp"),
-    Path("docs/guides"),
-    Path("docs/prototypes"),
-    Path("docs/m2"),
-    Path("docs/m3"),
-    Path("docs/m4"),
-    Path("docs/m5"),
-    Path("docs/m6"),
-    Path("docs/m7"),
-    Path("docs/m8"),
-    Path("docs/m9"),
-    Path("sidecars"),
+LOCK_MODE_RE = re.compile(r"\bLockMode::\w+")
+MERGE_CONFLICT_MARKER_RE = re.compile(r"^(?:<{7}\s|\|{7}\s|={7}\s*$|>{7}\s)")
+DEMAND_TEST_KIT_RE = re.compile(r"demand-test-kit\.md", re.IGNORECASE)
+INTERNAL_MILESTONE_LABEL_RE = re.compile(r"\bM[1-9]\b")
+INTERNAL_PLANNING_NOTE_RE = re.compile(
+    r"\bName\s+pending\s+decision\s+D\d+\b|docs/m9/(?:corpus_tool\.py|schemas/)",
+    re.IGNORECASE,
 )
 SPEC_PATH_CHECK_DIRS = tuple(
     Path(p) for p in ("docs/format-spec", "docs/m2", "docs/m3", "docs/m4", "docs/m5")
@@ -391,6 +389,38 @@ def _first_matching_line(
     return block[0][0]
 
 
+def _is_public_entry_or_guide(rel_path: str) -> bool:
+    return rel_path in ("README.md", "docs/README.md") or rel_path.startswith("docs/guides/")
+
+
+def _is_public_user_guide_or_onramp(rel_path: str) -> bool:
+    return (
+        rel_path in ("README.md", "docs/m2/README.md", "docs/m3/README.md")
+        or rel_path.startswith(("docs/guides/", "docs/onramp/"))
+    )
+
+
+def scan_hygiene_lines(rel_path: str, text: str) -> list[str]:
+    """Scan a markdown document for internal engineering leaks and merge markers."""
+    violations: list[str] = []
+    check_entry_or_guide = _is_public_entry_or_guide(rel_path)
+    check_user_guide = _is_public_user_guide_or_onramp(rel_path)
+
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if (check_user_guide or check_entry_or_guide) and LOCK_MODE_RE.search(line):
+            violations.append(f"{rel_path}:{lineno}: exposes internal Rust identifier `LockMode::`; use plain-English lock descriptions")
+        if MERGE_CONFLICT_MARKER_RE.match(line):
+            violations.append(f"{rel_path}:{lineno}: stray merge conflict marker")
+        if check_entry_or_guide and DEMAND_TEST_KIT_RE.search(line):
+            violations.append(f"{rel_path}:{lineno}: public entry point or guide links to internal `demand-test-kit.md`; link to `docs/guides/five-minute-demo.md` instead")
+        if check_user_guide and INTERNAL_MILESTONE_LABEL_RE.search(line):
+            violations.append(f"{rel_path}:{lineno}: internal milestone label (`M1`–`M9`) in public user guide or on-ramp doc")
+        if check_user_guide and INTERNAL_PLANNING_NOTE_RE.search(line):
+            violations.append(f"{rel_path}:{lineno}: internal planning note or internal `docs/m9/` tooling/schema reference in public user guide")
+
+    return violations
+
+
 def scan_markdown_text(
     rel_path: str,
     text: str,
@@ -505,6 +535,9 @@ def scan_markdown_text(
                     )
                     break
 
+    # 4. Check internal engineering leaks, merge markers, and public entry-point links.
+    violations.extend(scan_hygiene_lines(rel_path, text))
+
     return violations
 
 
@@ -514,7 +547,9 @@ def scan_repository(repo_root: Path) -> list[str]:
     release_distribution_present = (repo_root / RELEASE_WORKFLOW_REL_PATH).is_file()
     homebrew_formula_present = (repo_root / HOMEBREW_FORMULA_REL_PATH).is_file()
     violations: list[str] = []
+    scanned: set[Path] = set()
     for rel in iter_public_markdown_files(repo_root):
+        scanned.add(rel)
         content = (repo_root / rel).read_text(encoding="utf-8")
         violations.extend(
             scan_markdown_text(
@@ -525,6 +560,10 @@ def scan_repository(repo_root: Path) -> list[str]:
                 homebrew_formula_present=homebrew_formula_present,
             )
         )
+    for rel in PUBLIC_ENTRY_POINT_FILES:
+        if rel not in scanned and (repo_root / rel).is_file():
+            content = (repo_root / rel).read_text(encoding="utf-8")
+            violations.extend(scan_hygiene_lines(rel.as_posix(), content))
     return violations
 
 
@@ -601,7 +640,9 @@ class DocHonestyRepositoryTests(unittest.TestCase):
         self.assertIn(Path("SECURITY.md"), files)
         self.assertIn(Path("docs/format-spec/03-keys-and-signatures.md"), files)
         self.assertIn(Path("docs/onramp/README.md"), files)
+        self.assertIn(Path("docs/guides/five-minute-demo.md"), files)
         self.assertIn(Path("docs/guides/integration-and-conflicts.md"), files)
+        self.assertIn(Path("docs/guides/proofs-and-hosted.md"), files)
         self.assertIn(Path("docs/prototypes/README.md"), files)
         self.assertIn(Path("sidecars/sentry-telemetry/README.md"), files)
         violations = scan_repository(REPO)
@@ -727,92 +768,33 @@ class DocHonestySyntheticTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "docs/format-spec").mkdir(parents=True)
-            (root / "README.md").write_text(
-                "- The default composite profile is not represented as CNSA 2.0 compliant.\n",
-                encoding="utf-8",
-            )
-            (root / "docs/format-spec/03-keys-and-signatures.md").write_text(
-                "| Strict (CNSA 2.0) | `pqvcs-profile-strict-v1` |\n",
-                encoding="utf-8",
-            )
+            (root / "README.md").write_text("- The default composite profile is not represented as CNSA 2.0 compliant.\n", encoding="utf-8")
+            (root / "docs/format-spec/03-keys-and-signatures.md").write_text("| Strict (CNSA 2.0) | `pqvcs-profile-strict-v1` |\n", encoding="utf-8")
             violations = scan_repository(root)
             self.assertEqual(len(violations), 2)
             self.assertTrue(any(v.startswith("README.md:1:") for v in violations))
-            self.assertTrue(
-                any(
-                    v.startswith("docs/format-spec/03-keys-and-signatures.md:1:")
-                    for v in violations
-                )
-            )
+            self.assertTrue(any(v.startswith("docs/format-spec/03-keys-and-signatures.md:1:") for v in violations))
 
-    def test_rejects_unqualified_platform_and_capability_claims_in_expanded_surfaces(
-        self,
-    ) -> None:
+    def test_rejects_unqualified_platform_and_capability_claims_in_expanded_surfaces(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "docs/guides").mkdir(parents=True)
             (root / "docs/prototypes").mkdir(parents=True)
-
-            (root / "CONTRIBUTING.md").write_text(
-                "Install with `brew install ord` on Intel macOS.\n",
-                encoding="utf-8",
-            )
-            (root / "SECURITY.md").write_text(
-                "Ordinality is SOC 2 certified and uses hardware-backed keys via HSM.\n",
-                encoding="utf-8",
-            )
-            (root / "docs/guides/integration-and-conflicts.md").write_text(
-                "Ordinality ships a background daemon and supports Linux, macOS, and Windows.\n",
-                encoding="utf-8",
-            )
-            (root / "docs/prototypes/README.md").write_text(
-                "Start the server with `ord forge --port 8080`.\n",
-                encoding="utf-8",
-            )
-
+            (root / "CONTRIBUTING.md").write_text("Install with `brew install ord` on Intel macOS.\n", encoding="utf-8")
+            (root / "SECURITY.md").write_text("Ordinality is SOC 2 certified and uses hardware-backed keys via HSM.\n", encoding="utf-8")
+            (root / "docs/guides/integration-and-conflicts.md").write_text("Ordinality ships a background daemon and supports Linux, macOS, and Windows.\n", encoding="utf-8")
+            (root / "docs/prototypes/README.md").write_text("Start the server with `ord forge --port 8080`.\n", encoding="utf-8")
             violations = scan_repository(root)
-            self.assertTrue(
-                any(v.startswith("CONTRIBUTING.md:1:") for v in violations),
-                violations,
+            expected = (
+                ("CONTRIBUTING.md:1:", ""),
+                ("SECURITY.md:1:", "certification"),
+                ("SECURITY.md:1:", "hardware-backed"),
+                ("docs/guides/integration-and-conflicts.md:1:", "daemon"),
+                ("docs/guides/integration-and-conflicts.md:1:", "platform"),
+                ("docs/prototypes/README.md:1:", "forge --port"),
             )
-            self.assertTrue(
-                any(
-                    v.startswith("SECURITY.md:1:") and "certification" in v
-                    for v in violations
-                ),
-                violations,
-            )
-            self.assertTrue(
-                any(
-                    v.startswith("SECURITY.md:1:") and "hardware-backed" in v
-                    for v in violations
-                ),
-                violations,
-            )
-            self.assertTrue(
-                any(
-                    v.startswith("docs/guides/integration-and-conflicts.md:1:")
-                    and "daemon" in v
-                    for v in violations
-                ),
-                violations,
-            )
-            self.assertTrue(
-                any(
-                    v.startswith("docs/guides/integration-and-conflicts.md:1:")
-                    and "platform" in v
-                    for v in violations
-                ),
-                violations,
-            )
-            self.assertTrue(
-                any(
-                    v.startswith("docs/prototypes/README.md:1:")
-                    and "forge --port" in v
-                    for v in violations
-                ),
-                violations,
-            )
+            for prefix, needle in expected:
+                self.assertTrue(any(v.startswith(prefix) and needle in v for v in violations), violations)
 
     def test_allows_explicit_platform_and_capability_disclaimers(self) -> None:
         sample = (
@@ -905,35 +887,57 @@ class DocHonestySyntheticTests(unittest.TestCase):
             root = Path(tmp)
             (root / ".github/workflows").mkdir(parents=True)
             (root / "docs/onramp").mkdir(parents=True)
-            (root / ".github/workflows/check.yml").write_text(
-                "jobs:\n"
-                "  macos:\n"
-                "    if: github.event_name == 'workflow_dispatch' && needs.scope.outputs.skip != 'true'\n"
-                "    runs-on: macos-15\n",
-                encoding="utf-8",
-            )
-            (root / "README.md").write_text(
-                "- Native source builds are validated in CI on Linux and Apple Silicon macOS (`macos-15`).\n",
-                encoding="utf-8",
-            )
-            (root / "docs/onramp/README.md").write_text(
-                "- CI tests `pqvcs-sign` on Linux and Windows. macOS is not a supported or CI-validated platform in this preview.\n",
-                encoding="utf-8",
-            )
-
+            wf = root / ".github/workflows/check.yml"
+            wf.write_text("jobs:\n  macos:\n    if: github.event_name == 'workflow_dispatch' && needs.scope.outputs.skip != 'true'\n    runs-on: macos-15\n", encoding="utf-8")
+            (root / "README.md").write_text("- Native source builds are validated in CI on Linux and Apple Silicon macOS (`macos-15`).\n", encoding="utf-8")
+            (root / "docs/onramp/README.md").write_text("- CI tests `pqvcs-sign` on Linux and Windows. macOS is not a supported or CI-validated platform in this preview.\n", encoding="utf-8")
             violations = scan_repository(root)
             self.assertEqual(len(violations), 1)
             self.assertTrue(violations[0].startswith("README.md:1:"))
-
-            # If macOS CI becomes continuous (no workflow_dispatch gate), the claim is allowed.
-            (root / ".github/workflows/check.yml").write_text(
-                "jobs:\n"
-                "  macos:\n"
-                "    if: needs.scope.outputs.skip != 'true'\n"
-                "    runs-on: macos-15\n",
-                encoding="utf-8",
-            )
+            wf.write_text("jobs:\n  macos:\n    if: needs.scope.outputs.skip != 'true'\n    runs-on: macos-15\n", encoding="utf-8")
             self.assertEqual(scan_repository(root), [])
+
+    def test_rejects_lock_mode_identifiers_in_public_docs(self) -> None:
+        sample = (
+            "Opens the repository with an exclusive write lock (`LockMode::Write`).\n"
+            "Read-only commands take a shared read lock (`LockMode::Read`).\n"
+        )
+        violations = scan_markdown_text("docs/guides/proofs-and-hosted.md", sample)
+        self.assertEqual(len(violations), 2)
+        self.assertIn("docs/guides/proofs-and-hosted.md:1:", violations[0])
+        self.assertIn("LockMode::", violations[0])
+        self.assertIn("docs/guides/proofs-and-hosted.md:2:", violations[1])
+
+    def test_rejects_stray_merge_markers_but_allows_inline_marker_docs(self) -> None:
+        violations = scan_markdown_text("docs/m2/README.md", "Some text\n||||||| 1f7e7988\nMore text\n")
+        self.assertEqual(len(violations), 1)
+        self.assertIn("docs/m2/README.md:2:", violations[0])
+        self.assertIn("merge conflict marker", violations[0])
+        good = "A text conflict uses marker lines `<<<<<<< current`, `||||||| after agent run`, `=======` and `>>>>>>> before agent run`.\n"
+        self.assertEqual(scan_markdown_text("docs/m2/README.md", good), [])
+
+    def test_rejects_demand_test_kit_links_in_public_entry_points_and_guides(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs/guides").mkdir(parents=True)
+            (root / "README.md").write_text("See [demo](docs/m5/demand-test-kit.md).\n", encoding="utf-8")
+            (root / "docs/README.md").write_text("- [Demo](m5/demand-test-kit.md)\n", encoding="utf-8")
+            (root / "docs/guides/five-minute-demo.md").write_text("Based on docs/m5/demand-test-kit.md.\n", encoding="utf-8")
+            violations = scan_repository(root)
+            self.assertEqual(len(violations), 3)
+            for prefix in ("README.md:1:", "docs/README.md:1:", "docs/guides/five-minute-demo.md:1:"):
+                self.assertTrue(any(v.startswith(prefix) for v in violations))
+
+    def test_rejects_internal_milestone_and_planning_jargon_in_public_guides(self) -> None:
+        guide_sample = "This format is not frozen until M8.\nName pending decision D5.\nRun `python docs/m9/corpus_tool.py replay`.\n"
+        violations = scan_markdown_text("docs/m2/README.md", guide_sample)
+        self.assertEqual(len(violations), 3)
+        for line_no in (1, 2, 3):
+            self.assertIn(f"docs/m2/README.md:{line_no}:", violations[line_no - 1])
+        onramp_violations = scan_markdown_text("docs/onramp/format.md", "Uses the M1 canonical encoding.\n")
+        self.assertEqual(len(onramp_violations), 1)
+        self.assertIn("docs/onramp/format.md:1:", onramp_violations[0])
+        self.assertEqual(scan_markdown_text("docs/format-spec/01-encoding.md", "Not frozen until M8.\n"), [])
 
     def test_spec_path_check_rejects_missing_paths_broken_links_and_forbidden_refs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

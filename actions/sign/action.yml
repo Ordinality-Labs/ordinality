@@ -160,19 +160,17 @@ runs:
           fi
         fi
         dest="$RUNNER_TEMP/pqvcs-sign-prebuilt"
-        bin="$(
-          env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
-            "$GITHUB_ACTION_PATH/../../scripts/fetch-release-binary.sh" \
-            --tool pqvcs-sign \
-            --dest "$dest" \
-            --version "$version" \
-            --verify-attestation "$INPUT_VERIFY_ATTESTATION"
-        )"
-        echo "bin=$bin" >> "$GITHUB_OUTPUT"
+        env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+          "$GITHUB_ACTION_PATH/../../scripts/fetch-release-binary.sh" \
+          --tool pqvcs-sign \
+          --dest "$dest" \
+          --version "$version" \
+          --verify-attestation "$INPUT_VERIFY_ATTESTATION" \
+          --allow-fallback >/dev/null
 
     - name: Resolve cache keys (opt-in)
       id: cache_keys
-      if: inputs.build-from-source == 'true' && inputs.cache == 'true' && steps.prebuilt.outputs.prebuilt-hit != 'true'
+      if: inputs.cache == 'true' && steps.prebuilt.outputs.prebuilt-hit != 'true' && steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true'
       shell: bash
       run: |
         set -euo pipefail
@@ -195,7 +193,7 @@ runs:
 
     - name: Restore pqvcs-sign build cache (opt-in)
       id: build_cache
-      if: inputs.build-from-source == 'true' && inputs.cache == 'true' && steps.prebuilt.outputs.prebuilt-hit != 'true'
+      if: inputs.cache == 'true' && steps.prebuilt.outputs.prebuilt-hit != 'true' && steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -209,7 +207,7 @@ runs:
 
     - name: Build pqvcs-sign (from source)
       id: build
-      if: inputs.build-from-source == 'true' && steps.prebuilt.outputs.prebuilt-hit != 'true'
+      if: steps.prebuilt.outputs.prebuilt-hit != 'true' && steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true'
       shell: bash
       env:
         BUILD_CACHE_HIT: ${{ steps.build_cache.outputs.cache-hit }}
@@ -217,6 +215,9 @@ runs:
         set -euo pipefail
         target="$RUNNER_TEMP/pqvcs-sign-target"
         bin="$target/release-dist/pqvcs-sign"
+        if [[ ! -x "$bin" && -x "${bin}.exe" ]]; then
+          bin="${bin}.exe"
+        fi
         if [[ "$BUILD_CACHE_HIT" == "true" && -x "$bin" ]]; then
           echo "Restored cached pqvcs-sign binary from $bin"
           echo "bin=$bin" >> "$GITHUB_OUTPUT"
@@ -229,10 +230,13 @@ runs:
         # the caller put one in the job environment.
         env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
           cargo build --profile release-dist --locked -p pqvcs-sign --target-dir "$target"
+        if [[ ! -x "$bin" && -x "${bin}.exe" ]]; then
+          bin="${bin}.exe"
+        fi
         echo "bin=$bin" >> "$GITHUB_OUTPUT"
 
     - name: Save pqvcs-sign build cache (opt-in)
-      if: inputs.build-from-source == 'true' && inputs.cache == 'true' && steps.prebuilt.outputs.prebuilt-hit != 'true' && steps.build_cache.outputs.cache-hit != 'true'
+      if: inputs.cache == 'true' && steps.prebuilt.outputs.prebuilt-hit != 'true' && steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true' && steps.build_cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
@@ -262,5 +266,5 @@ runs:
         INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
         RELEASE_TAG: ${{ github.event.release.tag_name }}
         GH_TOKEN: ${{ inputs.token }}
-        PQVCS_SIGN_BIN: ${{ steps.prebuilt.outputs.prebuilt-hit == 'true' && steps.prebuilt.outputs.bin || (steps.preview_prebuilt.outputs.used-binary == 'true' && steps.preview_prebuilt.outputs.bin) || steps.download.outputs.bin || steps.build.outputs.bin }}
+        PQVCS_SIGN_BIN: ${{ steps.prebuilt.outputs.prebuilt-hit == 'true' && steps.prebuilt.outputs.bin || (steps.preview_prebuilt.outputs.used-binary == 'true' && steps.preview_prebuilt.outputs.bin) || (steps.download.outputs.used-binary == 'true' && steps.download.outputs.bin) || steps.build.outputs.bin }}
       run: '"$GITHUB_ACTION_PATH/run.sh"'

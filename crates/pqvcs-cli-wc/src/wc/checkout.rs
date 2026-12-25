@@ -1217,8 +1217,8 @@ struct Ctx<'a> {
     other_alias_checks: usize,
     #[cfg(test)]
     force_link_fallback: bool,
-    /// Reusable bounded worker pool for fallback/non-Linux file and directory
-    /// syncs, lazily initialized only when needed and joined on drop.
+    /// Handle to the lazily initialized process-wide bounded worker pool for
+    /// fallback/non-Linux file and directory syncs.
     sync_pool: SyncPool,
     /// On Linux, whether `syncfs(2)` batch barriers are still enabled for this
     /// checkout. Flipped to `false` if the kernel/sandbox returns `ENOSYS` or
@@ -1297,7 +1297,7 @@ impl<'a> Ctx<'a> {
             other_alias_checks: 0,
             #[cfg(test)]
             force_link_fallback: false,
-            sync_pool: SyncPool::new(),
+            sync_pool: SyncPool::shared(),
             #[cfg(target_os = "linux")]
             syncfs_enabled: true,
             dir_cache,
