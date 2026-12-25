@@ -507,8 +507,8 @@
       "path": "docs/m4/standalone-format/manifest.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 4515,
-      "sha384": "sha384:0d9bcdafff4dab7768bfc04b775da767a4c50092d496ada72d0cfed8dc4886c850606a6428fd22d1d3f085e36838e0c4",
+      "bytes": 4519,
+      "sha384": "sha384:b85a65d41f209fe33bc74a614c5c91cd2155d1d01e048e5812e05b47adcb2454c0a51a69b6b0e6bbd11b717beb21c429",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -914,8 +914,8 @@
       "path": "docs/m4/standalone_format.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 38837,
-      "sha384": "sha384:0b74d4b6cb96afe110331c88b68fe2220fd6611639488224f29867af49e5900995c1ad3787dcfff440c7969eb69ef8d4",
+      "bytes": 38841,
+      "sha384": "sha384:82e5f206a40077344510584caec2bce4093cd4da2a885b5922902dac0e59d6f1c9b902d039f47ba1aad9aff8d8d36e09",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1040,8 +1040,8 @@
       "path": "docs/m5/demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 54389,
-      "sha384": "sha384:ff48e987e271cc047097d07e0c318db0e460fb8aa5ec72f969a778a95e043634038300581622dfd28611efa4b8b7a806",
+      "bytes": 54923,
+      "sha384": "sha384:fb078cb78c6b4fdf06ef733e1097e81e7067671bacae316bdcb99286d03154e4425b716d72cb3c3967edfaccd36db978",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1076,8 +1076,8 @@
       "path": "docs/m6/local_baseline.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 30906,
-      "sha384": "sha384:c49f16daa38883f7483789e103f6de33effdc42470c5bcb192778c31d3e707a338fa59b590c7d312bb35b20239be23fe",
+      "bytes": 31652,
+      "sha384": "sha384:0bf4bf8792c6264cc4f0548dcc17bf65ae996dbb04ee0b63ee2d310ab85efeb94fe8a521e57ea789906160883b0488e7",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {

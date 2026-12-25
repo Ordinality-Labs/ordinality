@@ -439,31 +439,11 @@ fn rejects_30_level_shared_subtree_dag_during_export() {
         );
     }
 
-    let cfg = config::read(&scratch.git, repo).unwrap();
-    let empty = tree(repo, vec![]);
-    let mut attrs_loader = AttributesLoader::new(repo, &cfg);
-    let attrs = attrs_loader.load(repo, &empty).unwrap();
-    let mut scratch_attr = AttributeScratch::new(repo, &cfg);
-    let mut objects = Objects {
-        repo,
-        store: repo.store(),
-        git: &scratch.git,
-        cfg: &cfg,
-        writer: scratch.writer(),
-        reader: None,
-        checker: None,
-    };
-    let mut builder = TreeBuilder::new(
-        &mut objects,
-        &mut attrs_loader,
-        &attrs,
-        None,
-        &mut scratch_attr,
-        &[],
-    );
-    let direct_err = builder
-        .directory(b"", Some(&subtree), None, &[])
-        .unwrap_err();
+    let direct_err = with_tree_builder(&scratch, |builder, _| {
+        builder
+            .directory(b"", Some(&subtree), None, &[])
+            .unwrap_err()
+    });
     assert!(
         matches!(
             direct_err,
@@ -504,31 +484,30 @@ fn rejects_300_level_nested_ord_and_foreign_trees_during_export() {
         subtree = tree(repo, vec![entry(b"d", EntryKind::Directory, subtree)]);
     }
 
-    let cfg = config::read(&scratch.git, repo).unwrap();
-    let empty = tree(repo, vec![]);
-    let mut attrs_loader = AttributesLoader::new(repo, &cfg);
-    let attrs = attrs_loader.load(repo, &empty).unwrap();
-    let mut scratch_attr = AttributeScratch::new(repo, &cfg);
-    let mut objects = Objects {
-        repo,
-        store: repo.store(),
-        git: &scratch.git,
-        cfg: &cfg,
-        writer: scratch.writer(),
-        reader: None,
-        checker: None,
-    };
-    let mut builder = TreeBuilder::new(
-        &mut objects,
-        &mut attrs_loader,
-        &attrs,
-        None,
-        &mut scratch_attr,
-        &[],
-    );
-    let direct_err = builder
-        .directory(b"", Some(&subtree), None, &[])
-        .unwrap_err();
+    let (direct_err, foreign_err) = with_tree_builder(&scratch, |builder, empty| {
+        let direct_err = builder
+            .directory(b"", Some(&subtree), None, &[])
+            .unwrap_err();
+        let foreign_blob = builder
+            .objects
+            .writer
+            .write(GitObjectType::Blob, b"foreign\n")
+            .unwrap();
+        let mut deep_path = Vec::new();
+        for _ in 0..300 {
+            deep_path.extend_from_slice(b"d/");
+        }
+        deep_path.extend_from_slice(b".ord");
+        let foreign = [ForeignEntry {
+            path: deep_path,
+            mode: 0o100644,
+            id: foreign_blob,
+        }];
+        let foreign_err = builder
+            .directory(b"", Some(empty), None, &foreign)
+            .unwrap_err();
+        (direct_err, foreign_err)
+    });
     assert!(
         matches!(
             direct_err,
@@ -540,25 +519,6 @@ fn rejects_300_level_nested_ord_and_foreign_trees_during_export() {
         ),
         "unexpected error: {direct_err:?}"
     );
-
-    let foreign_blob = builder
-        .objects
-        .writer
-        .write(GitObjectType::Blob, b"foreign\n")
-        .unwrap();
-    let mut deep_path = Vec::new();
-    for _ in 0..300 {
-        deep_path.extend_from_slice(b"d/");
-    }
-    deep_path.extend_from_slice(b".ord");
-    let foreign = [ForeignEntry {
-        path: deep_path,
-        mode: 0o100644,
-        id: foreign_blob,
-    }];
-    let foreign_err = builder
-        .directory(b"", Some(&empty), None, &foreign)
-        .unwrap_err();
     assert!(
         matches!(
             foreign_err,

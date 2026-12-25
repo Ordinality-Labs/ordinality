@@ -283,3 +283,153 @@ fn export_reuses_unchanged_git_lfs_subtrees_and_blobs_without_scratch_writes() {
         b"CUSTOM-LFS\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn export_reuses_unchanged_custom_filter_and_respects_config_change_and_opt_out() {
+    let mut scratch = Scratch::new();
+    scratch.git(&["config", "filter.upper.clean", "tr a-z A-Z"]);
+    scratch.git(&["config", "filter.upper.required", "true"]);
+
+    let (rev1, attr_blob, unchanged_dir, keep_entries) = {
+        let repo = &scratch.fixture.repo;
+        let attr_blob = blob(repo, b"*.up filter=upper\n");
+        let unchanged_dir = tree(
+            repo,
+            (0..8_usize)
+                .map(|i| {
+                    entry(
+                        format!("u_{i:02}.up").as_bytes(),
+                        EntryKind::File,
+                        blob(repo, format!("unchanged {i}\n").as_bytes()),
+                    )
+                })
+                .collect(),
+        );
+        let keep_entries: Vec<TreeEntry> = (0..8_usize)
+            .map(|i| {
+                entry(
+                    format!("k_{i:02}.up").as_bytes(),
+                    EntryKind::File,
+                    blob(repo, format!("keep {i}\n").as_bytes()),
+                )
+            })
+            .collect();
+        let mut mixed_entries = keep_entries.clone();
+        mixed_entries.push(entry(b"edit.up", EntryKind::File, blob(repo, b"v1\n")));
+        let mixed_dir = tree(repo, mixed_entries);
+        let root_tree = tree(
+            repo,
+            vec![
+                entry(b".gitattributes", EntryKind::File, attr_blob.clone()),
+                entry(b"mixed", EntryKind::Directory, mixed_dir),
+                entry(b"unchanged", EntryKind::Directory, unchanged_dir.clone()),
+            ],
+        );
+        (
+            scratch.revision(1, &root_tree, &[]),
+            attr_blob,
+            unchanged_dir,
+            keep_entries,
+        )
+    };
+    let view1 = scratch.save(&rev1, &[(b"main", &rev1)]);
+    let report1 = scratch.plan();
+    scratch.remember_export(&view1, &report1);
+
+    // Commit 2: edit only mixed/edit.up; unchanged/ and mixed/k_*.up must be reused.
+    let rev2 = {
+        let repo = &scratch.fixture.repo;
+        let mut mixed_entries = keep_entries.clone();
+        mixed_entries.push(entry(b"edit.up", EntryKind::File, blob(repo, b"v2\n")));
+        let mixed_dir = tree(repo, mixed_entries);
+        let root_tree = tree(
+            repo,
+            vec![
+                entry(b".gitattributes", EntryKind::File, attr_blob.clone()),
+                entry(b"mixed", EntryKind::Directory, mixed_dir),
+                entry(b"unchanged", EntryKind::Directory, unchanged_dir.clone()),
+            ],
+        );
+        scratch.revision(2, &root_tree, &[rev1])
+    };
+    let view2 = scratch.save(&rev2, &[(b"main", &rev2)]);
+    let _ = super::convert::take_clean_with_git_calls();
+    let _ = take_export_git_tree_reads();
+    let report2 = scratch.plan();
+    scratch.remember_export(&view2, &report2);
+    assert_eq!(
+        super::convert::take_clean_with_git_calls(),
+        1,
+        "only the single edited custom-filtered file should be cleaned"
+    );
+    assert!(
+        take_export_git_tree_reads() <= 2,
+        "unchanged custom-filtered subtree should be reused without reading its Git tree"
+    );
+    let record2 = scratch.record_of(&report2.commits[0]);
+    let git_root2 = parse_commit_body(FORMAT, &record2.body).unwrap().tree;
+    let mixed2 = scratch.tree_of(&get(&scratch.tree_of(&git_root2), b"mixed").id);
+    assert_eq!(scratch.raw("blob", &get(&mixed2, b"edit.up").id), b"V2\n");
+    assert_eq!(
+        scratch.raw("blob", &get(&mixed2, b"k_00.up").id),
+        b"KEEP 0\n"
+    );
+
+    // Commit 3: opt out via `filter.upper.deterministic = false`; all files must be re-cleaned.
+    scratch.git(&["config", "filter.upper.deterministic", "false"]);
+    let rev3 = {
+        let repo = &scratch.fixture.repo;
+        let mut mixed_entries = keep_entries.clone();
+        mixed_entries.push(entry(b"edit.up", EntryKind::File, blob(repo, b"v2\n")));
+        let mixed_dir = tree(repo, mixed_entries);
+        let root_tree = tree(
+            repo,
+            vec![
+                entry(b".gitattributes", EntryKind::File, attr_blob.clone()),
+                entry(b"mixed", EntryKind::Directory, mixed_dir),
+                entry(b"note.txt", EntryKind::File, blob(repo, b"touch\n")),
+                entry(b"unchanged", EntryKind::Directory, unchanged_dir.clone()),
+            ],
+        );
+        scratch.revision(3, &root_tree, &[rev2])
+    };
+    let view3 = scratch.save(&rev3, &[(b"main", &rev3)]);
+    let _ = super::convert::take_clean_with_git_calls();
+    let report3 = scratch.plan();
+    scratch.remember_export(&view3, &report3);
+    assert!(
+        super::convert::take_clean_with_git_calls() >= 1,
+        "filter.upper.deterministic = false must force re-cleaning"
+    );
+
+    // Re-enable determinism and change the filter command; reuse must be invalidated.
+    scratch.git(&["config", "--unset", "filter.upper.deterministic"]);
+    scratch.git(&["config", "filter.upper.clean", "tr a-z n-za-m"]);
+    let rev4 = {
+        let repo = &scratch.fixture.repo;
+        let mut mixed_entries = keep_entries;
+        mixed_entries.push(entry(b"edit.up", EntryKind::File, blob(repo, b"v2\n")));
+        let mixed_dir = tree(repo, mixed_entries);
+        let root_tree = tree(
+            repo,
+            vec![
+                entry(b".gitattributes", EntryKind::File, attr_blob),
+                entry(b"mixed", EntryKind::Directory, mixed_dir),
+                entry(b"note.txt", EntryKind::File, blob(repo, b"touch2\n")),
+                entry(b"unchanged", EntryKind::Directory, unchanged_dir),
+            ],
+        );
+        scratch.revision(4, &root_tree, &[rev3])
+    };
+    let view4 = scratch.save(&rev4, &[(b"main", &rev4)]);
+    let report4 = scratch.plan();
+    scratch.remember_export(&view4, &report4);
+    let record4 = scratch.record_of(&report4.commits[0]);
+    let git_root4 = parse_commit_body(FORMAT, &record4.body).unwrap().tree;
+    let unchanged4 = scratch.tree_of(&get(&scratch.tree_of(&git_root4), b"unchanged").id);
+    assert_eq!(
+        scratch.raw("blob", &get(&unchanged4, b"u_00.up").id),
+        b"hapunatrq 0\n"
+    );
+}

@@ -25,6 +25,8 @@ jobs:
         with:
           files: |
             proofs/**/*.ocp
+          trust-anchors: |
+            .ord/signers
       - name: Show verification status
         if: always()
         env:
@@ -40,7 +42,8 @@ Pin this action—and every external action in your workflow—to a full 40-char
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `files` | (required) | Glob patterns or file paths of `.ocp` proof bundles, one per line, relative to the workspace. `**` matches any depth. Each pattern must match at least one regular file, or the step fails and names the pattern. |
-| `repo` | empty | Optional read-only repository path passed to `ord proof verify --repo`. |
+| `repo` | empty | Optional read-only repository path passed to `ord proof verify --repo` (supplies `.ord/signers` trust anchors). At least one of `trust-anchors` or `repo` is required. |
+| `trust-anchors` | empty | Optional trusted signer public key files or directories (such as `.ord/signers`), one per line, passed as repeatable `--trust-anchors` flags. At least one of `trust-anchors` or `repo` is required. |
 | `object-roots` | empty | Optional read-only content-addressed object roots, one per line, passed as repeatable `--object-root` flags. |
 | `witness-trust-anchors` | empty | Optional path to a pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`). |
 | `evaluation-time` | empty | Optional logical evaluation time in milliseconds for warrant predicates (`--evaluation-time`). |
@@ -63,7 +66,7 @@ The action also writes a Markdown summary table with per-file verification statu
 
 ## What it does
 
-1. Validates all inputs and required tools (`files`, `repo`, `object-roots`, `witness-trust-anchors`, `evaluation-time`, `json`, `cache`, `build-from-source`, `verify-attestation`, and `jq` on `PATH`) before downloading or building, failing immediately if any check fails.
+1. Validates all inputs and required tools (`files`, `repo`, `trust-anchors`, `object-roots`, `witness-trust-anchors`, `evaluation-time`, `json`, `cache`, `build-from-source`, `verify-attestation`, and `jq` on `PATH`) before downloading or building, failing immediately if any check fails or if neither `trust-anchors` nor `repo` is configured.
 2. By default (`build-from-source: "false"`), downloads the matching `ord` archive from GitHub Releases (supporting `v0.1.0-preview.N` preview archives verified against `SHA256SUMS.txt` or standard release archives verified against `SHA256SUMS` and GitHub build provenance attestation), fails closed on any checksum or attestation mismatch, and extracts `ord` without invoking `cargo build`.
 3. When `build-from-source: "true"`, restores the compiled `ord` release binary (when `cache: "true"`, keyed by `runner.os`, `runner.arch`, `rust-toolchain.toml`, `Cargo.lock`, and the `pqvcs-cli` transitive workspace crate source hashes, and restores the pinned Rust toolchain only when the binary cache misses and the toolchain is not already installed) or compiles `ord` (`cargo build --release --locked -p pqvcs-cli --bin ord`) and saves the cache.
 4. Runs `ord proof verify --json` offline against every matched `.ocp` file (without network access and without taking a repository write lock), records outputs and the step summary, and fails the step on exit codes `1` (refused/malformed), `2` (incomplete proof or usage error), or `74` (I/O error).

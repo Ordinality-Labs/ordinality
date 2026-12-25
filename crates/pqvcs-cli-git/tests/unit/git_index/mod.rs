@@ -154,6 +154,8 @@ fn test_config(sparse_checkout: bool) -> GitConfig {
         hooks_path: None,
         lfs_storage: None,
         filters: std::collections::BTreeMap::new(),
+        filter_required: std::collections::BTreeSet::new(),
+        non_deterministic_filters: std::collections::BTreeSet::new(),
     }
 }
 

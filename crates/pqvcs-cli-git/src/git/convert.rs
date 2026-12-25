@@ -2,22 +2,39 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
-use std::io::{BufRead, ErrorKind, Read, Write};
+use std::fs;
+use std::io::ErrorKind;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use pqvcs_kernel::git::{GitId, ObjectFormat};
-use pqvcs_kernel::history::{check_entry_name, ChangeId};
+use pqvcs_kernel::history::check_entry_name;
 
 use super::attributes::{Attributes, CrlfAttr, PathAttrs, Text};
-use super::binary::{Batch, Git, WORK_TREE_ENV};
+use super::binary::{Git, WORK_TREE_ENV};
 use super::config::{AutoCrlf, Eol, GitConfig};
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::portable::windows_name_problem;
 use pqvcs_cli_core::CliError;
+
+mod cat_file;
+mod filter_state;
+mod workers;
+
+#[doc(hidden)]
+pub use self::cat_file::{FilteredCatFile, MarkerSearcher};
+#[doc(hidden)]
+pub use self::filter_state::{
+    compute_driver_fingerprints, snapshot_for_attrs, FilterReusePolicy, FilterState,
+};
+use self::workers::parse_hash_object_id;
+#[doc(hidden)]
+pub use self::workers::{
+    clean_batch_with_git, smudge_batch_with_attributes, smudge_with_attributes,
+    work_tree_matches_attributes,
+};
 
 /// The result of deciding how to convert working-tree bytes to a Git blob.
 #[derive(Debug)]
@@ -150,11 +167,10 @@ fn is_git_lfs_process_command(cmd: &[u8]) -> bool {
     )
 }
 
-/// Reports whether the named Git filter is classified as a deterministic clean
-/// filter (currently standard Git LFS) under `cfg.filters`, so unchanged blobs
-/// can be reused on export without invoking `git hash-object`.
+/// Reports whether the named Git filter is configured as a standard Git LFS
+/// clean/process command under `cfg.filters`.
 #[doc(hidden)]
-pub fn is_deterministic_clean_filter(name: &[u8], cfg: &GitConfig) -> bool {
+pub fn is_standard_git_lfs_clean_filter(name: &[u8], cfg: &GitConfig) -> bool {
     if name.is_empty() {
         return false;
     }
@@ -188,6 +204,13 @@ pub fn is_deterministic_clean_filter(name: &[u8], cfg: &GitConfig) -> bool {
         (None, Some(clean_cmd)) => is_git_lfs_clean_command(clean_cmd),
         (None, None) => false,
     }
+}
+
+/// Reports whether the named Git filter is classified as a deterministic clean
+/// filter (standard Git LFS) under `cfg.filters`.
+#[doc(hidden)]
+pub fn is_deterministic_clean_filter(name: &[u8], cfg: &GitConfig) -> bool {
+    is_standard_git_lfs_clean_filter(name, cfg)
 }
 
 #[cfg(all(debug_assertions, unix))]
@@ -303,181 +326,6 @@ fn path_arg(path: &OsStr) -> OsString {
     arg
 }
 
-const FILTERED_CAT_FILE_HEADER_LIMIT: usize = 128;
-const FILTERED_CAT_FILE_OBJECT_LIMIT: usize = 256 * 1024 * 1024;
-
-/// A batch smudge reader backed by a single `git --no-replace-objects cat-file
-/// --batch --filters` process running in a scratch work tree.
-///
-/// Drop this reader after any stream error or `.gitattributes` change.
-#[derive(Debug)]
-#[doc(hidden)]
-pub struct FilteredCatFile {
-    batch: Batch,
-}
-
-impl FilteredCatFile {
-    /// Starts a `cat-file --batch --filters` child in `work_tree` with `index`
-    /// and any leading `-c` overrides in `leading_args`.
-    pub(crate) fn start(
-        git: &Git,
-        work_tree: &Path,
-        index: &Path,
-        leading_args: &[OsString],
-    ) -> Result<Self, CliError> {
-        let mut args: Vec<OsString> = leading_args.to_vec();
-        args.extend(
-            ["--no-replace-objects", "cat-file", "--batch", "--filters"].map(OsString::from),
-        );
-        let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
-        let batch = git.batch_in(work_tree, index, &args)?;
-        Ok(Self { batch })
-    }
-
-    /// Reads the filtered (smudged) bytes for `blob` at `path`.
-    ///
-    /// Because `git cat-file --batch --filters` reports the raw (unfiltered)
-    /// blob size in its header, each request is followed by a fresh 128-bit
-    /// random sentinel request (`<sentinel>\n`) whose `<sentinel> missing\n`
-    /// line frames the exact filtered payload regardless of size changes.
-    pub(crate) fn read(&mut self, blob: &GitId, path: &[u8]) -> Result<Vec<u8>, CliError> {
-        let hex = hex::encode(blob.bytes());
-        let sentinel = format!("ord-batch-sentinel-{}", hex::encode(ChangeId::random()?.0));
-        self.batch
-            .write_all(hex.as_bytes())
-            .and_then(|()| self.batch.write_all(b" "))
-            .and_then(|()| self.batch.write_all(path))
-            .and_then(|()| self.batch.write_all(b"\n"))
-            .and_then(|()| self.batch.write_all(sentinel.as_bytes()))
-            .and_then(|()| self.batch.write_all(b"\n"))
-            .and_then(|()| self.batch.flush())
-            .map_err(|_| CliError::GitData("could not send filtered cat-file request"))?;
-
-        let header = read_filtered_header(&mut self.batch)?;
-        parse_filtered_header(&header, hex.as_bytes())?;
-
-        let marker = format!("\n{sentinel} missing\n").into_bytes();
-        read_until_marker(&mut self.batch, &marker)
-    }
-}
-
-fn read_filtered_header(input: &mut impl BufRead) -> Result<Vec<u8>, CliError> {
-    let mut header = Vec::with_capacity(FILTERED_CAT_FILE_HEADER_LIMIT);
-    let read = Read::take(&mut *input, FILTERED_CAT_FILE_HEADER_LIMIT as u64)
-        .read_until(b'\n', &mut header)
-        .map_err(|_| CliError::GitData("incomplete filtered cat-file header"))?;
-    if header.last() == Some(&b'\n') {
-        header.pop();
-        return Ok(header);
-    }
-    if read == FILTERED_CAT_FILE_HEADER_LIMIT {
-        return Err(CliError::GitData(
-            "filtered cat-file header exceeds size limit",
-        ));
-    }
-    Err(CliError::GitData("incomplete filtered cat-file header"))
-}
-
-fn parse_filtered_header(header: &[u8], requested_hex: &[u8]) -> Result<(), CliError> {
-    let pos = header
-        .iter()
-        .position(|&byte| byte == b' ')
-        .ok_or(CliError::GitData("malformed filtered cat-file header"))?;
-    let (hex, tail) = header
-        .split_at_checked(pos)
-        .ok_or(CliError::GitData("malformed filtered cat-file header"))?;
-    let rest = tail
-        .get(1..)
-        .ok_or(CliError::GitData("malformed filtered cat-file header"))?;
-    if hex != requested_hex {
-        return Err(CliError::GitData(
-            "filtered cat-file object ID did not match request",
-        ));
-    }
-    if rest == b"missing" {
-        return Err(CliError::GitData("Git object is missing"));
-    }
-    let ty_pos = rest
-        .iter()
-        .position(|&byte| byte == b' ')
-        .ok_or(CliError::GitData("malformed filtered cat-file header"))?;
-    let (ty, size_tail) = rest
-        .split_at_checked(ty_pos)
-        .ok_or(CliError::GitData("malformed filtered cat-file header"))?;
-    let size = size_tail
-        .get(1..)
-        .ok_or(CliError::GitData("malformed filtered cat-file header"))?;
-    if ty != b"blob" {
-        return Err(CliError::GitData(
-            "unexpected filtered cat-file object type",
-        ));
-    }
-    let valid_size = !size.is_empty() && size.iter().all(u8::is_ascii_digit);
-    if !valid_size {
-        return Err(CliError::GitData("invalid filtered cat-file object size"));
-    }
-    Ok(())
-}
-
-fn read_until_marker(input: &mut impl BufRead, marker: &[u8]) -> Result<Vec<u8>, CliError> {
-    let max_bytes = FILTERED_CAT_FILE_OBJECT_LIMIT.saturating_add(marker.len());
-    let mut out = Vec::new();
-    loop {
-        let available = input
-            .fill_buf()
-            .map_err(|_| CliError::GitData("could not read filtered cat-file body"))?;
-        if available.is_empty() {
-            return Err(CliError::GitData(
-                "filtered cat-file stream terminated unexpectedly",
-            ));
-        }
-        let prev_len = out.len();
-        let remaining = max_bytes.saturating_sub(prev_len);
-        let take = available.len().min(remaining);
-        let chunk = available
-            .get(..take)
-            .ok_or(CliError::GitData("could not read filtered cat-file body"))?;
-        out.extend_from_slice(chunk);
-        let search_start = prev_len.saturating_sub(marker.len().saturating_sub(1));
-        if let Some(rel_pos) = out
-            .get(search_start..)
-            .and_then(|tail| find_subslice(tail, marker))
-        {
-            let match_start = search_start.saturating_add(rel_pos);
-            let match_end = match_start.saturating_add(marker.len());
-            let consumed = match_end.saturating_sub(prev_len);
-            input.consume(consumed);
-            out.truncate(match_start);
-            return Ok(out);
-        }
-        input.consume(take);
-        if out.len() >= max_bytes {
-            return Err(CliError::GitData(
-                "filtered cat-file object exceeds size limit",
-            ));
-        }
-    }
-}
-
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
-/// Whether `path` can be framed on a single line of `cat-file --batch --filters`
-/// (`<blob_hex> <path>\n`) without ambiguity.
-fn batch_smudge_path_is_safe(path: &[u8]) -> bool {
-    !path.is_empty()
-        && !path.contains(&b'\n')
-        && !path.contains(&b'\r')
-        && !path.contains(&0)
-        && !matches!(path.first(), Some(b' ' | b'\t'))
-}
-
 /// A scratch work tree holding a Tree's `.gitattributes` files, so that
 /// [`clean_with_git`], [`clean_batch_with_git`], and [`smudge_with_attributes`]
 /// make Git read that Tree's attributes instead of the checkout's. Git still
@@ -497,6 +345,8 @@ pub struct AttributeScratch {
     created: bool,
     #[doc(hidden)]
     pub batch_smudge: Option<FilteredCatFile>,
+    batch_smudge_direct: bool,
+    batch_smudge_tree_files: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 impl AttributeScratch {
@@ -516,6 +366,8 @@ impl AttributeScratch {
             written: BTreeMap::new(),
             created: false,
             batch_smudge: None,
+            batch_smudge_direct: false,
+            batch_smudge_tree_files: Vec::new(),
         }
     }
 
@@ -741,6 +593,17 @@ pub fn clean_with_git(
 ) -> Result<GitId, CliError> {
     #[cfg(all(debug_assertions, unix))]
     record_clean_with_git_call();
+    if work_tree_matches_attributes(git.work_tree(), attrs, std::iter::once(path)) {
+        let args = [
+            OsString::from("hash-object"),
+            OsString::from("-w"),
+            OsString::from("--stdin"),
+            path_arg(os_path(path)?),
+        ];
+        let args_ref: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+        let output = git.run_in(git.work_tree(), &scratch.index(), &args_ref, bytes)?;
+        return parse_hash_object_id(format, &output);
+    }
     scratch.sync_attributes(attrs)?;
     let mut args = scratch.common_args()?;
     args.extend(["hash-object", "-w", "--stdin"].map(OsString::from));
@@ -748,198 +611,4 @@ pub fn clean_with_git(
     let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
     let output = git.run_in(&scratch.work_tree(), &scratch.index(), &args, bytes)?;
     parse_hash_object_id(format, &output)
-}
-
-fn parse_hash_object_id(format: ObjectFormat, line: &[u8]) -> Result<GitId, CliError> {
-    let digest = hex::decode(line.trim_ascii_end())
-        .map_err(|_| CliError::GitData("hash-object returned an invalid object ID"))?;
-    GitId::new(format, &digest).map_err(|_| CliError::GitData("unexpected hash-object ID length"))
-}
-
-struct StagedCleanup {
-    root: PathBuf,
-    files: Vec<PathBuf>,
-}
-
-impl Drop for StagedCleanup {
-    fn drop(&mut self) {
-        for file in self.files.drain(..) {
-            let _ = fs::remove_file(&file);
-            if let Some(parent) = file.parent() {
-                remove_empty_parents(&self.root, parent);
-            }
-        }
-    }
-}
-
-/// Batches multiple [`Cleaned::AskGit`] conversions for one commit through a
-/// single `git hash-object -w --stdin-paths` call using staged files under the
-/// scratch work tree. Paths that are unsafe for the host filesystem, name
-/// `.gitattributes` (case-insensitively), or cannot be staged cleanly fall
-/// back to per-file [`clean_with_git`].
-#[doc(hidden)]
-pub fn clean_batch_with_git(
-    git: &Git,
-    scratch: &mut AttributeScratch,
-    attrs: &Attributes,
-    format: ObjectFormat,
-    items: &[(&[u8], &[u8])],
-) -> Result<Vec<GitId>, CliError> {
-    if items.is_empty() {
-        return Ok(Vec::new());
-    }
-    if let &[(path, bytes)] = items {
-        return Ok(vec![clean_with_git(
-            git, scratch, attrs, format, path, bytes,
-        )?]);
-    }
-    scratch.sync_attributes(attrs)?;
-    let work_tree = scratch.work_tree();
-    let mut results: Vec<Option<GitId>> = vec![None; items.len()];
-    let mut staged_indices = Vec::new();
-    let mut fallback_indices = Vec::new();
-    let mut stdin_paths = Vec::new();
-    let mut cleanup = StagedCleanup {
-        root: work_tree.clone(),
-        files: Vec::new(),
-    };
-
-    for (index, &(path, bytes)) in items.iter().enumerate() {
-        if !stage_path_is_safe(path) {
-            fallback_indices.push(index);
-            continue;
-        }
-        let Ok(rel) = os_path(path) else {
-            fallback_indices.push(index);
-            continue;
-        };
-        let target = work_tree.join(rel);
-        if let Some(parent) = target.parent()
-            && let Err(source) = fs::create_dir_all(parent)
-        {
-            return Err(CliError::io(parent, source));
-        }
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-        {
-            Ok(mut file) => {
-                cleanup.files.push(target.clone());
-                #[cfg(all(debug_assertions, unix))]
-                record_clean_scratch_write();
-                file.write_all(bytes)
-                    .map_err(|source| CliError::io(target.as_path(), source))?;
-                staged_indices.push(index);
-                stdin_paths.extend_from_slice(path);
-                stdin_paths.push(b'\n');
-            }
-            Err(source) if source.kind() == ErrorKind::AlreadyExists => {
-                fallback_indices.push(index);
-            }
-            Err(source) => return Err(CliError::io(target.as_path(), source)),
-        }
-    }
-
-    if !staged_indices.is_empty() {
-        #[cfg(all(debug_assertions, unix))]
-        record_clean_with_git_call();
-        let mut args = scratch.common_args()?;
-        args.extend(["hash-object", "-w", "--stdin-paths"].map(OsString::from));
-        let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
-        let output = git.run_in(&work_tree, &scratch.index(), &args, &stdin_paths)?;
-        let lines: Vec<&[u8]> = output
-            .split(|&byte| byte == b'\n')
-            .filter(|line| !line.is_empty())
-            .collect();
-        if lines.len() != staged_indices.len() {
-            return Err(CliError::GitData(
-                "hash-object returned unexpected number of object IDs",
-            ));
-        }
-        for (idx, line) in staged_indices.into_iter().zip(lines) {
-            let slot = results
-                .get_mut(idx)
-                .ok_or(CliError::GitData("missing cleaned object ID slot"))?;
-            *slot = Some(parse_hash_object_id(format, line)?);
-        }
-    }
-
-    drop(cleanup);
-
-    for idx in fallback_indices {
-        let &(path, bytes) = items
-            .get(idx)
-            .ok_or(CliError::GitData("missing clean fallback item"))?;
-        let slot = results
-            .get_mut(idx)
-            .ok_or(CliError::GitData("missing cleaned object ID slot"))?;
-        *slot = Some(clean_with_git(git, scratch, attrs, format, path, bytes)?);
-    }
-
-    results
-        .into_iter()
-        .map(|id| id.ok_or(CliError::GitData("missing cleaned object ID")))
-        .collect()
-}
-
-/// Answers [`Smudged::AskGit`] at import: Git's smudged bytes for `blob` at
-/// `path`, converted under `attrs`, the imported Tree's attributes. Uses a
-/// persistent [`FilteredCatFile`] batch process whenever `path` can use
-/// line-delimited batch framing, and falls back to single-file `cat-file
-/// --filters` otherwise.
-#[doc(hidden)]
-pub fn smudge_with_attributes(
-    git: &Git,
-    scratch: &mut AttributeScratch,
-    attrs: &Attributes,
-    path: &[u8],
-    blob: &GitId,
-) -> Result<Vec<u8>, CliError> {
-    scratch.sync_attributes(attrs)?;
-    if !batch_smudge_path_is_safe(path) {
-        return smudge_single_with_attributes(git, scratch, path, blob);
-    }
-    if scratch.batch_smudge.is_none() {
-        let leading = scratch.common_args()?;
-        let reader = FilteredCatFile::start(git, &scratch.work_tree(), &scratch.index(), &leading)?;
-        scratch.batch_smudge = Some(reader);
-    }
-    let result = match scratch.batch_smudge.as_mut() {
-        Some(reader) => reader.read(blob, path),
-        None => unreachable!(),
-    };
-    if result.is_err() {
-        // Never reuse a batch child after a stream or filter error.
-        scratch.batch_smudge = None;
-    }
-    result
-}
-
-fn smudge_single_with_attributes(
-    git: &Git,
-    scratch: &mut AttributeScratch,
-    path: &[u8],
-    blob: &GitId,
-) -> Result<Vec<u8>, CliError> {
-    let mut args = scratch.common_args()?;
-    args.extend(["--no-replace-objects", "cat-file", "--filters"].map(OsString::from));
-    args.push(path_arg(os_path(path)?));
-    args.push(OsString::from(hex::encode(blob.bytes())));
-    let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
-    git.run_in(&scratch.work_tree(), &scratch.index(), &args, &[])
-}
-
-/// Answers [`Smudged::AskGit`] for the checkout, using the path to select Git's filters.
-pub fn smudge_with_git(git: &Git, path: &OsStr, blob: &GitId) -> Result<Vec<u8>, CliError> {
-    git.run(
-        &[
-            "--no-replace-objects".as_ref(),
-            "cat-file".as_ref(),
-            "--filters".as_ref(),
-            &path_arg(path),
-            hex::encode(blob.bytes()).as_ref(),
-        ],
-        &[],
-    )
 }

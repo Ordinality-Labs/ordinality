@@ -875,6 +875,8 @@ fn sequential_import_parses_each_changed_tree_once_and_loads_disk_attributes_onc
         scratch: &mut scratch,
         foreign: Vec::new(),
         warnings: Vec::new(),
+        pending_smudge: Vec::new(),
+        pending_trees: Vec::new(),
     };
     let _ = conversion
         .directory(&c1_tree, b"", Some(&c0_tree), Some(&c0_ord_tree), &c1_id)

@@ -799,3 +799,5 @@ fn clean_batch_with_git_routes_case_variants_to_fallback_and_keeps_normal_batche
         "nested case-variant should use stdin fallback: {mixed_spawns}"
     );
 }
+
+mod worker_tests;

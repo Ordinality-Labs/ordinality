@@ -3,7 +3,7 @@ use pqvcs_cli_core::CliError;
 use pqvcs_cli_git::git::attributes::AttributesLoader;
 use pqvcs_cli_git::git::binary::Git;
 use pqvcs_cli_git::git::config::{self, RefStorage};
-use pqvcs_cli_git::git::convert::AttributeScratch;
+use pqvcs_cli_git::git::convert::{self, AttributeScratch, FilterReusePolicy, FilterState};
 use pqvcs_cli_git::git::export::format::git_hex;
 use pqvcs_cli_git::git::export::rehydrate::rehydrate_commits;
 use pqvcs_cli_git::git::objects::{
@@ -294,6 +294,40 @@ fn collect_object_files(objects_dir: &std::path::Path) -> BTreeSet<std::path::Pa
         }
     }
     out
+}
+
+fn with_tree_builder<R>(
+    scratch: &Scratch,
+    f: impl FnOnce(&mut TreeBuilder<'_, '_>, &ObjectId) -> R,
+) -> R {
+    let repo = &scratch.fixture.repo;
+    let cfg = config::read(&scratch.git, repo).unwrap();
+    let empty = tree(repo, vec![]);
+    let mut attrs_loader = AttributesLoader::new(repo, &cfg);
+    let attrs = attrs_loader.load(repo, &empty).unwrap();
+    let mut scratch_attr = AttributeScratch::new(repo, &cfg);
+    let mut objects = Objects {
+        repo,
+        store: repo.store(),
+        git: &scratch.git,
+        cfg: &cfg,
+        writer: scratch.writer(),
+        reader: None,
+        checker: None,
+    };
+    let driver_fingerprints = convert::compute_driver_fingerprints(repo.root(), &cfg);
+    let current_snapshot = convert::snapshot_for_attrs(&attrs, &driver_fingerprints);
+    let filter_policy = FilterReusePolicy::new(&cfg, &current_snapshot, None);
+    let mut builder = TreeBuilder::new(
+        &mut objects,
+        &mut attrs_loader,
+        &attrs,
+        None,
+        &filter_policy,
+        &mut scratch_attr,
+        &[],
+    );
+    f(&mut builder, &empty)
 }
 
 mod case_fold_tests;

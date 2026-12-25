@@ -52,6 +52,11 @@ fn export_batch_reads_staged_parent_records_and_flushes_atomically() {
             },
             attrs_loader: AttributesLoader::new(&scratch.fixture.repo, &cfg),
             scratch: AttributeScratch::new(&scratch.fixture.repo, &cfg),
+            filter_state: FilterState::load(&scratch.fixture.repo),
+            driver_fingerprints: convert::compute_driver_fingerprints(
+                scratch.fixture.repo.root(),
+                &cfg,
+            ),
             idx: &scratch.fixture.idx,
             signer: &scratch.fixture.device,
             mapping: &mapping,

@@ -147,11 +147,15 @@ pub fn rehydrate_commits(
             None => None,
         };
         let built = {
+            let driver_fingerprints = convert::compute_driver_fingerprints(repo.root(), cfg);
+            let current_snapshot = convert::snapshot_for_attrs(&attrs, &driver_fingerprints);
+            let filter_policy = FilterReusePolicy::new(cfg, &current_snapshot, None);
             let mut trees = TreeBuilder::new(
                 &mut objects,
                 &mut attrs_loader,
                 &attrs,
                 parent_attrs.as_deref(),
+                &filter_policy,
                 &mut scratch,
                 inherited,
             );

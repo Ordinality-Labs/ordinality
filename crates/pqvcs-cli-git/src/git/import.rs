@@ -20,7 +20,7 @@ use pqvcs_kernel::KernelError;
 use super::attributes::{Attributes, AttributesLoader};
 use super::binary::Git;
 use super::config::{self, FoundGitConfig, GitConfig, RefStorage};
-use super::convert::{self, AttributeScratch, Smudged};
+use super::convert::{self, AttributeScratch, FilterReusePolicy, Smudged};
 use super::drift::{
     base_for_parked_branch, base_for_ref, branch_for_ref, parked_message, ref_for_branch,
     ref_for_tag, tag_for_ref, Parked,
@@ -557,331 +557,9 @@ fn convert_git_leaf(
     }
 }
 #[doc(hidden)]
-#[allow(missing_debug_implementations)]
-pub enum AttrReuse<'a> {
-    /// Keep Git checkout semantics: reuse any entry whose raw Git `(mode, id)`
-    /// matches the previous tree, regardless of attribute changes.
-    #[cfg(debug_assertions)]
-    Ignore,
-    /// Gate directory and file reuse on attribute equivalence and absence of
-    /// delegated conversion rules.
-    Check {
-        parent_attrs: Option<&'a Attributes>,
-        changed_dirs: &'a HashSet<Vec<u8>>,
-    },
-}
+pub mod conversion;
 #[doc(hidden)]
-#[allow(missing_debug_implementations)]
-pub struct Conversion<'a> {
-    #[doc(hidden)]
-    pub repo: &'a Repo,
-    #[doc(hidden)]
-    pub store: &'a dyn ObjectStore,
-    #[doc(hidden)]
-    pub git: &'a Git,
-    #[doc(hidden)]
-    pub cfg: &'a GitConfig,
-    #[doc(hidden)]
-    pub attrs: &'a Attributes,
-    #[doc(hidden)]
-    pub attr_reuse: AttrReuse<'a>,
-    #[doc(hidden)]
-    pub reader: &'a mut CatFile,
-    #[doc(hidden)]
-    pub budget_cache: &'a mut TreeBudgetCache,
-    #[doc(hidden)]
-    pub tree_cache: &'a mut ParsedGitTreeCache,
-    /// The first parent's foreign entries, carried into reused directories.
-    #[doc(hidden)]
-    pub inherited: &'a [ForeignEntry],
-    #[doc(hidden)]
-    pub scratch: &'a mut AttributeScratch,
-    #[doc(hidden)]
-    pub foreign: Vec<ForeignEntry>,
-    #[doc(hidden)]
-    pub warnings: Vec<String>,
-}
-
-impl Conversion<'_> {
-    fn foreign(&mut self, path: Vec<u8>, mode: u64, id: GitId, commit: &GitId) {
-        if let Some(warning) = foreign_warning(&path, commit) {
-            self.warnings.push(warning);
-        }
-        self.foreign.push(ForeignEntry {
-            path,
-            mode: u32::try_from(mode).unwrap_or(u32::MAX),
-            id,
-        });
-    }
-
-    /// Keeps the first parent's foreign entries below the unchanged
-    /// directory `dir`: equal Git tree IDs mean equal contents.
-    fn carry_foreign(&mut self, dir: &[u8], commit: &GitId) {
-        let prefix = join(dir, b"");
-        let inherited = self.inherited;
-        for entry in inherited
-            .iter()
-            .filter(|entry| entry.path.starts_with(&prefix))
-        {
-            self.foreign(
-                entry.path.clone(),
-                u64::from(entry.mode),
-                entry.id.clone(),
-                commit,
-            );
-        }
-    }
-
-    fn convert_leaf(
-        &mut self,
-        path: &[u8],
-        entry: &super::objects::GitTreeEntry,
-    ) -> Result<TreeEntry, CliError> {
-        convert_git_leaf(
-            self.repo,
-            self.store,
-            self.git,
-            self.cfg,
-            self.attrs,
-            self.reader,
-            self.scratch,
-            path,
-            entry,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn enter_directory(
-        &mut self,
-        budget: &mut TreeBudget,
-        parent_name: Option<Vec<u8>>,
-        tree_id: &GitId,
-        prefix: Vec<u8>,
-        depth: usize,
-        parent_git: Option<&GitId>,
-        parent_ord: Option<&ObjectId>,
-        ancestor_attr_changed: bool,
-    ) -> Result<ConvertFrame, CliError> {
-        #[cfg(debug_assertions)]
-        record_conversion_dir_enter();
-        let entries = self
-            .tree_cache
-            .get_or_parse(self.reader, self.cfg.object_format, tree_id)?;
-        budget.enter_raw(
-            depth,
-            prefix.len(),
-            entries.iter().map(|entry| entry.name.len()),
-        )?;
-        let parent_git_entries = parent_git
-            .map(|id| {
-                self.tree_cache
-                    .get_or_parse(self.reader, self.cfg.object_format, id)
-            })
-            .transpose()?
-            .map(|entries| {
-                entries
-                    .iter()
-                    .map(|entry| (entry.name.clone(), (entry.mode, entry.id.clone())))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let parent_ord_tree = parent_ord
-            .map(|id| load::<Tree>(self.store, id))
-            .transpose()?
-            .unwrap_or_default();
-        Ok(ConvertFrame {
-            parent_name,
-            prefix,
-            depth,
-            ancestor_attr_changed,
-            entries,
-            entry_index: 0,
-            parent_git_entries,
-            parent_ord_tree,
-            converted: Vec::new(),
-        })
-    }
-
-    #[doc(hidden)]
-    pub fn directory(
-        &mut self,
-        tree_id: &GitId,
-        prefix: &[u8],
-        parent_git: Option<&GitId>,
-        parent_ord: Option<&ObjectId>,
-        commit: &GitId,
-    ) -> Result<ObjectId, CliError> {
-        validate_git_tree_budget(
-            self.reader,
-            self.cfg.object_format,
-            tree_id,
-            prefix,
-            true,
-            self.budget_cache,
-            self.tree_cache,
-        )?;
-        let mut budget = TreeBudget::default();
-        let initial_depth = if prefix.is_empty() {
-            0
-        } else {
-            prefix.split(|&b| b == b'/').count()
-        };
-        let root_attr_changed = match self.attr_reuse {
-            #[cfg(debug_assertions)]
-            AttrReuse::Ignore => false,
-            AttrReuse::Check { changed_dirs, .. } => changed_dirs.contains(prefix),
-        };
-        let root = self.enter_directory(
-            &mut budget,
-            None,
-            tree_id,
-            prefix.to_vec(),
-            initial_depth,
-            parent_git,
-            parent_ord,
-            root_attr_changed,
-        )?;
-        let mut stack = vec![root];
-        loop {
-            let mut next_child = None;
-            {
-                let Some(frame) = stack.last_mut() else {
-                    return Err(CliError::GitData("empty Git tree conversion stack"));
-                };
-                while let Some(entry) = frame.entries.get(frame.entry_index) {
-                    frame.entry_index = frame.entry_index.saturating_add(1);
-                    let path = join(&frame.prefix, &entry.name);
-                    let valid = check_entry_name(&entry.name).is_ok();
-                    let supported = is_supported_git_mode(entry.mode);
-                    if !valid || !supported {
-                        self.foreign(path, entry.mode, entry.id.clone(), commit);
-                        continue;
-                    }
-                    let parent_entry = frame.parent_git_entries.get(&entry.name);
-                    let parent_ord_entry = frame.parent_ord_tree.get(&entry.name);
-                    if parent_entry.is_some_and(|(mode, id)| *mode == entry.mode && *id == entry.id)
-                        && let Some(parent_ord_entry) = parent_ord_entry
-                    {
-                        let can_reuse = match self.attr_reuse {
-                            #[cfg(debug_assertions)]
-                            AttrReuse::Ignore => true,
-                            AttrReuse::Check { parent_attrs, .. } => {
-                                if entry.mode == 0o040000 {
-                                    !frame.ancestor_attr_changed
-                                        && !self.attrs.has_delegated_rules_in_subtree(&path)
-                                } else if matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) {
-                                    if !frame.ancestor_attr_changed
-                                        && !self.attrs.has_delegated_rules_for_dir(&frame.prefix)
-                                    {
-                                        true
-                                    } else {
-                                        let path_attrs = self.attrs.for_path(&path)?;
-                                        if convert::asks_git(&path_attrs) {
-                                            false
-                                        } else if let Some(parent_attrs) = parent_attrs {
-                                            parent_attrs.for_path(&path)? == path_attrs
-                                        } else {
-                                            false
-                                        }
-                                    }
-                                } else {
-                                    true
-                                }
-                            }
-                        };
-                        if can_reuse {
-                            if entry.mode == 0o040000 {
-                                self.carry_foreign(&path, commit);
-                            }
-                            frame.converted.push(parent_ord_entry.clone());
-                            continue;
-                        }
-                    }
-                    if entry.mode == 0o040000 {
-                        let child_parent_git = parent_entry
-                            .filter(|(mode, _)| *mode == 0o040000)
-                            .map(|(_, id)| id.clone());
-                        let child_parent_ord = parent_ord_entry
-                            .filter(|entry| entry.kind == EntryKind::Directory)
-                            .map(|entry| entry.target.clone());
-                        let child_attr_changed = match self.attr_reuse {
-                            #[cfg(debug_assertions)]
-                            AttrReuse::Ignore => false,
-                            AttrReuse::Check { changed_dirs, .. } => {
-                                frame.ancestor_attr_changed || changed_dirs.contains(&path)
-                            }
-                        };
-                        next_child = Some((
-                            entry.name.clone(),
-                            entry.id.clone(),
-                            path,
-                            frame.depth.saturating_add(1),
-                            child_parent_git,
-                            child_parent_ord,
-                            child_attr_changed,
-                        ));
-                        break;
-                    }
-                    let converted_entry = self.convert_leaf(&path, entry)?;
-                    frame.converted.push(converted_entry);
-                }
-            }
-            if let Some((
-                name,
-                id,
-                path,
-                depth,
-                child_parent_git,
-                child_parent_ord,
-                child_attr_changed,
-            )) = next_child
-            {
-                let child = self.enter_directory(
-                    &mut budget,
-                    Some(name),
-                    &id,
-                    path,
-                    depth,
-                    child_parent_git.as_ref(),
-                    child_parent_ord.as_ref(),
-                    child_attr_changed,
-                )?;
-                stack.push(child);
-                continue;
-            }
-            let Some(mut frame) = stack.pop() else {
-                return Err(CliError::GitData("empty Git tree conversion stack"));
-            };
-            frame.converted.sort_by(|a, b| a.name.cmp(&b.name));
-            let tree = Tree::new(frame.converted)?;
-            let target = store(self.store, &tree)?;
-            if let Some(parent) = stack.last_mut() {
-                let name = frame
-                    .parent_name
-                    .ok_or(CliError::GitData("missing directory entry name"))?;
-                parent.converted.push(TreeEntry {
-                    name,
-                    kind: EntryKind::Directory,
-                    target,
-                });
-            } else {
-                return Ok(target);
-            }
-        }
-    }
-}
-
-struct ConvertFrame {
-    parent_name: Option<Vec<u8>>,
-    prefix: Vec<u8>,
-    depth: usize,
-    ancestor_attr_changed: bool,
-    entries: Rc<[GitTreeEntry]>,
-    entry_index: usize,
-    parent_git_entries: HashMap<Vec<u8>, (u64, GitId)>,
-    parent_ord_tree: Tree,
-    converted: Vec<TreeEntry>,
-}
+pub use self::conversion::{AttrReuse, Conversion};
 
 #[derive(Default)]
 #[doc(hidden)]
@@ -1453,13 +1131,24 @@ pub fn prepare_import(
                 } else {
                     None
                 };
-                let dir_has_delegated = |dir: &[u8]| {
-                    attrs.has_delegated_rules_in_subtree(dir)
-                        || parent_attrs
-                            .as_deref()
-                            .is_some_and(|parent| parent.has_delegated_rules_in_subtree(dir))
+                let current_snapshot =
+                    convert::snapshot_for_attrs(&attrs, &caches.driver_fingerprints);
+                let parent_snapshot = parent_git_tree
+                    .as_ref()
+                    .and_then(|tree| caches.filter_state.get_import(tree));
+                let filter_policy = FilterReusePolicy::new(cfg, &current_snapshot, parent_snapshot);
+                let dir_has_non_reusable = |dir: &[u8]| {
+                    !filter_policy.external_attrs_match()
+                        || attrs.has_non_reusable_delegated_rules_in_subtree(dir, &filter_policy)
+                        || parent_attrs.as_deref().is_some_and(|parent| {
+                            parent.has_non_reusable_delegated_rules_in_subtree(dir, &filter_policy)
+                        })
                 };
-                if probe.pruned_dirs.iter().any(|dir| dir_has_delegated(dir)) {
+                if probe
+                    .pruned_dirs
+                    .iter()
+                    .any(|dir| dir_has_non_reusable(dir))
+                {
                     let scoped_probe = probe_attributes_with_filter(
                         repo,
                         object_store,
@@ -1471,7 +1160,7 @@ pub fn prepare_import(
                         &mut caches.probe_cache,
                         &mut caches.tree_cache,
                         false,
-                        &dir_has_delegated,
+                        &dir_has_non_reusable,
                     )?;
                     let scoped_attrs_tree = scoped_probe
                         .tree
@@ -1489,6 +1178,7 @@ pub fn prepare_import(
                     attr_reuse: AttrReuse::Check {
                         parent_attrs: parent_attrs.as_deref(),
                         changed_dirs: &probe.changed_attr_dirs,
+                        filter_policy: Some(&filter_policy),
                     },
                     reader: cat_file,
                     budget_cache: &mut caches.budget_cache,
@@ -1497,6 +1187,8 @@ pub fn prepare_import(
                     scratch: &mut caches.scratch,
                     foreign: Vec::new(),
                     warnings: Vec::new(),
+                    pending_smudge: Vec::new(),
+                    pending_trees: Vec::new(),
                 };
                 let tree = conversion.directory(
                     &parsed.tree,
@@ -1505,6 +1197,10 @@ pub fn prepare_import(
                     parent_tree.as_ref(),
                     git_id,
                 )?;
+                caches
+                    .filter_state
+                    .record_import(&parsed.tree, current_snapshot.clone());
+                caches.filter_state.record_export(&tree, current_snapshot);
                 for warning in &conversion.warnings {
                     print_warning(warning);
                 }
@@ -1552,6 +1248,7 @@ pub fn prepare_import(
                 commits.push(record_id);
                 revisions.push(revision);
             }
+            caches.filter_state.save_best_effort(repo);
         }
     }
 

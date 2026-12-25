@@ -256,8 +256,7 @@ fn reset_falls_back_to_git_refresh_for_dirc_v4_and_filtered_repos() {
     let status = run_git(&scratch, &["status", "--porcelain"]);
     assert!(status.stdout.is_empty(), "{status:?}");
 
-    // Case 3: DIRC v2 index with a delegated filter on a zeroed path must fall
-    // back to `git update-index -q --refresh`.
+    // Case 3: delegated filter uses targeted hash-object, not full-tree update-index.
     commit_file(
         &scratch,
         ".gitattributes",
@@ -284,11 +283,12 @@ fn reset_falls_back_to_git_refresh_for_dirc_v4_and_filtered_repos() {
     assert_eq!(outcome, ResetOutcome::Updated);
     let spawns = fs::read_to_string(&log_path).unwrap();
     assert!(
-        spawns.contains("update-index -q --refresh"),
-        "delegated filter repo must fall back to git update-index -q --refresh: {spawns}"
+        !spawns.contains("update-index") && spawns.contains("hash-object --stdin-paths"),
+        "expected targeted hash-object without update-index: {spawns}"
     );
-    let status = run_git(&scratch, &["status", "--porcelain"]);
-    assert!(status.stdout.is_empty(), "{status:?}");
+    assert!(run_git(&scratch, &["status", "--porcelain"])
+        .stdout
+        .is_empty());
 }
 
 #[test]

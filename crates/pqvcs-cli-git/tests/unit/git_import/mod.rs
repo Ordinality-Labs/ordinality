@@ -312,6 +312,8 @@ fn reference_checkout_tree_for_move(
         scratch: &mut scratch,
         foreign: Vec::new(),
         warnings: Vec::new(),
+        pending_smudge: Vec::new(),
+        pending_trees: Vec::new(),
     };
     let converted = conversion
         .directory(
@@ -505,6 +507,7 @@ fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Opt
     }
 }
 
+mod filter_reuse_tests;
 mod lazy_tests;
 mod part_1;
 mod part_2;

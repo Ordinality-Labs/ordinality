@@ -88,6 +88,8 @@ fn default_git_config() -> GitConfig {
         worktree: None,
         bare: false,
         filters: BTreeMap::new(),
+        filter_required: std::collections::BTreeSet::new(),
+        non_deterministic_filters: std::collections::BTreeSet::new(),
     }
 }
 
