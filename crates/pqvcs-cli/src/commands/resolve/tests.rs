@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide};
+use pqvcs_keystore::KeyStore;
 
 use crate::wc::state::WcRecord;
 

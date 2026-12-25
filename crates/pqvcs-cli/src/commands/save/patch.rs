@@ -16,22 +16,23 @@ use super::{empty_tree_id, file_stamp, resolve_signer_kind, PreEditorScan, SaveA
 use crate::bridge_context::BridgeContext;
 use crate::error::CliError;
 use crate::helpers::load_view;
+use crate::keys::VerifiedKeyStore;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::wc::scan::RevisionScan;
 
 /// Scans the working copy under a short-lived read lock, drops the lock, and
 /// prompts the user to select hunks for `ord save -p/--patch`.
-pub(super) fn prompt_save_hunk_selection(
+pub(super) fn prompt_save_hunk_selection<'a>(
     args: &SaveArgs,
     ctx: &RunContext,
-    key_store: &KeyStore,
+    key_store: &'a KeyStore,
     input: &mut dyn BufRead,
-) -> Result<(HunkSelection, PreEditorScan, ObjectId), CliError> {
-    let (candidates, pre_scan, pre_tree) = {
+) -> Result<(HunkSelection, PreEditorScan, ObjectId, VerifiedKeyStore<'a>), CliError> {
+    let (candidates, pre_scan, pre_tree, verified_key_store) = {
         let repo = ctx.open_repo(LockMode::Read)?;
         super::super::bisect::refuse_bisect_in_progress(&repo)?;
-        let signer_kind = resolve_signer_kind(ctx, &repo, key_store)?;
+        let (signer_kind, verified_key_store) = resolve_signer_kind(ctx, &repo, key_store)?;
         if args.no_verify && signer_kind == crate::hooks::SignerKind::Agent {
             return Err(CliError::AgentNoVerify);
         }
@@ -85,7 +86,7 @@ pub(super) fn prompt_save_hunk_selection(
             wc_state_stamp,
             wc_journal_stamp,
         };
-        (candidates, pre_scan, current.tree)
+        (candidates, pre_scan, current.tree, verified_key_store)
     };
     // `repo` and its read lock are dropped before interactive hunk prompting.
     let mut out_writer = ctx.stdout_writer();
@@ -93,7 +94,7 @@ pub(super) fn prompt_save_hunk_selection(
     if !selection.has_accepted() && !args.allow_empty {
         return Err(CliError::NothingToSave);
     }
-    Ok((selection, pre_scan, pre_tree))
+    Ok((selection, pre_scan, pre_tree, verified_key_store))
 }
 
 /// Re-scans the working copy when the fast stat check cannot reuse `pre` during
