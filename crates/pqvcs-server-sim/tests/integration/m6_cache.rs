@@ -711,3 +711,103 @@ fn produced_proof_disk_cache_round_trips_recovers_from_corruption_and_invalidate
     assert_eq!(hash_v2, hex_bytes(&sha384(b"ord-v2-rebuilt")));
     assert_ne!(hash_v1, hash_v2);
 }
+
+/// Validates that `signers` resolves inside the staged working `directory`
+/// (after canonicalizing symlinks and platform path aliases such as Windows
+/// 8.3 short paths) and returns the relative path argument for `--trust-anchors`.
+pub(crate) fn resolve_staged_trust_anchors(
+    directory: &Path,
+    signers: &Path,
+) -> Result<String, String> {
+    let canonical_dir = fs::canonicalize(directory).map_err(|err| {
+        format!(
+            "failed to canonicalize staged directory {}: {err}",
+            directory.display()
+        )
+    })?;
+    let candidate = if signers.is_absolute() {
+        signers.to_path_buf()
+    } else {
+        directory.join(signers)
+    };
+    let canonical_signers = fs::canonicalize(&candidate).map_err(|err| {
+        format!(
+            "failed to canonicalize trust-anchors path {}: {err}",
+            signers.display()
+        )
+    })?;
+    let relative = canonical_signers
+        .strip_prefix(&canonical_dir)
+        .map_err(|_| {
+            format!(
+                "trust-anchors path is outside the staged working directory: {} (staged root: {})",
+                signers.display(),
+                directory.display()
+            )
+        })?;
+    if relative.as_os_str().is_empty() {
+        Ok(".".to_owned())
+    } else {
+        Ok(relative.to_string_lossy().into_owned())
+    }
+}
+
+pub(crate) fn staged_trust_anchors_arg(directory: &Path, signers: &Path) -> String {
+    resolve_staged_trust_anchors(directory, signers).unwrap_or_else(|err| panic!("{err}"))
+}
+
+#[test]
+fn staged_trust_anchors_containment_and_escape_protection() {
+    let root = crate::m6_export::TestDir::new("staged-anchors-root");
+    let signers = root.path().join("signers");
+    let nested = root.path().join("nested").join("signers");
+    fs::create_dir_all(&signers).unwrap();
+    fs::create_dir_all(&nested).unwrap();
+
+    // Absolute and relative paths inside the staged working directory normalize to relative args.
+    assert_eq!(
+        resolve_staged_trust_anchors(root.path(), &signers).unwrap(),
+        "signers"
+    );
+    assert_eq!(
+        resolve_staged_trust_anchors(root.path(), Path::new("signers")).unwrap(),
+        "signers"
+    );
+    assert_eq!(
+        resolve_staged_trust_anchors(root.path(), root.path()).unwrap(),
+        "."
+    );
+    assert_eq!(
+        resolve_staged_trust_anchors(root.path(), &nested).unwrap(),
+        Path::new("nested").join("signers").to_string_lossy()
+    );
+
+    // Sibling directory outside the staged working directory must fail closed.
+    let outside = crate::m6_export::TestDir::new("staged-anchors-outside");
+    let err = resolve_staged_trust_anchors(root.path(), outside.path()).unwrap_err();
+    assert!(
+        err.contains("outside the staged working directory"),
+        "unexpected error: {err}"
+    );
+
+    // Parent traversal escaping the staged working directory must fail closed.
+    let sibling_name = outside.path().file_name().unwrap();
+    let traversal = Path::new("..").join(sibling_name);
+    let err = resolve_staged_trust_anchors(root.path(), &traversal).unwrap_err();
+    assert!(
+        err.contains("outside the staged working directory"),
+        "unexpected traversal error: {err}"
+    );
+
+    // Symlink inside the staged directory pointing outside must fail closed.
+    #[cfg(unix)]
+    {
+        let link = root.path().join("escape-signers");
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        let err = resolve_staged_trust_anchors(root.path(), &link).unwrap_err();
+        assert!(
+            err.contains("outside the staged working directory"),
+            "unexpected symlink escape error: {err}"
+        );
+    }
+}
