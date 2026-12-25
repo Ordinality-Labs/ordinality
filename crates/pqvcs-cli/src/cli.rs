@@ -7,9 +7,12 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::error::ErrorKind;
-use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand};
+use clap::{ArgAction, Args, Command as ClapCommand, CommandFactory, Parser, Subcommand};
 
 mod alias;
+mod color;
+#[cfg(test)]
+mod color_tests;
 mod dispatch;
 mod in_process;
 #[cfg(test)]
@@ -69,6 +72,7 @@ use crate::commands::workspace::{self, WorkspaceCommand};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
+use pqvcs_cli_core::helpers;
 
 const CLI_AFTER_HELP: &str = "\
 Additional help topics:
@@ -403,8 +407,8 @@ enum Command {
     Bugreport(BugreportArgs),
 }
 
-/// Builds the full `clap::Command` definition for `ord` (used by `ord completions`).
-pub(crate) fn build_cli_command() -> clap::Command {
+/// Builds the full top-level `clap::Command` definition for `ord`.
+pub(crate) fn build_cli_command() -> ClapCommand {
     Cli::command()
 }
 
@@ -460,25 +464,13 @@ fn run_fast_path(fast: FastPath, ctx: &RunContext) -> (Result<(), CliError>, Opt
             version::version(&VersionArgs { json }, ctx),
             json.then_some("version"),
         ),
-        FastPath::Status => {
-            let presentation = Presentation::resolve_with_tty(
-                ColorChoice::Auto,
-                false,
-                None,
-                false,
-                Verbosity::Normal,
-                ctx.stdout_is_terminal(),
-            );
-            (
-                status::status(
-                    &StatusArgs::default(),
-                    &ctx.clone()
-                        .with_presentation(presentation)
-                        .with_command_label("status"),
-                ),
-                None,
-            )
-        }
+        FastPath::Status => (
+            status::status(
+                &StatusArgs::default(),
+                &ctx.clone().with_command_label("status"),
+            ),
+            None,
+        ),
         FastPath::ConfigList { json } => (
             config::config(
                 &ConfigCommand::List(ConfigListArgs {
@@ -504,10 +496,20 @@ fn run_fast_path(fast: FastPath, ctx: &RunContext) -> (Result<(), CliError>, Opt
     }
 }
 
+fn fast_path_is_json(fast: FastPath) -> bool {
+    matches!(
+        fast,
+        FastPath::Version { json: true }
+            | FastPath::ConfigList { json: true }
+            | FastPath::ConfigPath { json: true }
+    )
+}
+
 fn run_with_sinks(
     cli: &Cli,
     caller_cwd: Option<&Path>,
     sinks: Option<(OutputBuffer, OutputBuffer)>,
+    presentation: Presentation,
 ) -> Result<(), CliError> {
     if let Command::Version(a) = &cli.command {
         let presentation = Presentation {
@@ -555,21 +557,10 @@ fn run_with_sinks(
     let ctx = match sinks {
         Some((stdout, stderr)) => resolved.with_output_buffers(stdout, stderr),
         None => resolved,
-    };
-    let is_json = json_command(&cli.command).is_some();
-    let verbosity = Verbosity::from_flags(cli.global.quiet && !is_json, cli.global.verbose);
-    let presentation = Presentation::resolve_with_tty(
-        cli.global.color,
-        cli.global.no_pager,
-        cli.global.time,
-        is_json,
-        verbosity,
-        ctx.stdout_is_terminal(),
-    );
-    let ctx = ctx
-        .with_presentation(presentation)
-        .with_lock_timeout(cli.global.lock_timeout)
-        .with_command_label(command_label(&cli.command));
+    }
+    .with_presentation(presentation)
+    .with_lock_timeout(cli.global.lock_timeout)
+    .with_command_label(command_label(&cli.command));
     presentation.verbose(&format!(
         "working directory: {}",
         crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
@@ -808,6 +799,11 @@ fn json_command(command: &Command) -> Option<&'static str> {
     }
 }
 
+fn write_cli_error(ctx: &RunContext, e: &CliError) {
+    let rendered = e.diagnostic().render_terminal();
+    ctx.write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
+}
+
 fn finish_exit_code(
     result: Result<(), CliError>,
     json_cmd: Option<&'static str>,
@@ -828,13 +824,13 @@ fn finish_exit_code(
                 return *exit_code;
             }
             if is_proof_verify && matches!(e, CliError::Io { .. }) {
-                ctx.write_stderr_line(&e.diagnostic().render_terminal());
+                write_cli_error(ctx, &e);
                 return 74;
             }
             if let Some(command) = json_cmd {
-                ctx.write_stderr_line(crate::json::error(command, &e).trim_end());
+                crate::json::eprint_error_stream(ctx, command, &e);
             } else {
-                ctx.write_stderr_line(&e.diagnostic().render_terminal());
+                write_cli_error(ctx, &e);
             }
             1
         }
@@ -867,10 +863,15 @@ pub fn run_binary() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         if let Some(fast) = match_fast_path(rest) {
+            let is_json = fast_path_is_json(fast);
+            let presentation =
+                Presentation::resolve(ColorChoice::Auto, false, None, is_json, Verbosity::Normal);
+            let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
             let ctx = match RunContext::current() {
-                Ok(ctx) => ctx,
+                Ok(ctx) => ctx.with_presentation(presentation),
                 Err(e) => {
-                    eprintln!("ord: {e}");
+                    let rendered = e.diagnostic().render_terminal();
+                    helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
                     return ExitCode::FAILURE;
                 }
             };
@@ -879,10 +880,14 @@ pub fn run_binary() -> ExitCode {
         }
     }
 
+    let (early_color, early_json) = color::scan_color_and_json(&raw_args);
     let expanded_args = match expand_cli_aliases_from(None, raw_args) {
         Ok(args) => args,
         Err(e) => {
-            eprintln!("{}", e.diagnostic().render_terminal());
+            let stderr_color = Presentation::resolve_stderr_color(early_color, early_json);
+            let _stderr_guard = helpers::set_stderr_color_guard(stderr_color);
+            let rendered = e.diagnostic().render_terminal();
+            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
             return ExitCode::FAILURE;
         }
     };
@@ -911,16 +916,30 @@ pub fn run_binary() -> ExitCode {
         )
         .exit();
     }
+    let verbosity =
+        Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
+    let presentation = Presentation::resolve(
+        cli.global.color,
+        cli.global.no_pager,
+        cli.global.time,
+        json_cmd.is_some(),
+        verbosity,
+    );
+    let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
     let ctx = RunContext::current();
     match ctx {
-        Ok(ctx) => ExitCode::from(finish_exit_code(
-            run_with_sinks(&cli, None, None),
-            json_cmd,
-            is_proof_verify,
-            &ctx,
-        )),
+        Ok(ctx) => {
+            let ctx = ctx.with_presentation(presentation);
+            ExitCode::from(finish_exit_code(
+                run_with_sinks(&cli, None, None, presentation),
+                json_cmd,
+                is_proof_verify,
+                &ctx,
+            ))
+        }
         Err(e) => {
-            eprintln!("ord: {e}");
+            let rendered = e.diagnostic().render_terminal();
+            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
             ExitCode::FAILURE
         }
     }

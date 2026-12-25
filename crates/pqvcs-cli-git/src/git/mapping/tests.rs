@@ -5,9 +5,18 @@ mod git_tests {
     use pqvcs_kernel::history::{ChangeId, View};
     use pqvcs_kernel::record::op_type;
 
-    use super::super::*;
+    use super::super::{
+        cache_path, encode_cache, full_cache_read_count, header_cache_read_count,
+        last_header_read_bytes, load, load_cached_sync_point, load_read_only,
+        load_read_only_with_store, load_single_pass, read_cache, reset_cache_read_counts,
+        write_cache, CliError, GitCommitRecord, GitId, GitSyncRecord, LockMode, ObjectId, OpIndex,
+        Repo, MAX_MAPPING_CACHE_BYTES,
+    };
     use pqvcs_cli_core::ops::record;
-    use pqvcs_cli_core::ops::test_support::*;
+    use pqvcs_cli_core::ops::test_support::{fixture, init, revision, undo, view, Fixture};
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::error::KernelError;
+    use pqvcs_kernel::store::ObjectStore;
 
     const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -796,5 +805,48 @@ mod git_tests {
             .filter(|name| name.contains(".tmp-"))
             .collect();
         assert!(leftover.is_empty(), "leftover temp files: {leftover:?}");
+    }
+
+    #[test]
+    fn write_cache_performs_no_file_sync_or_dir_flush() {
+        use crate::git::atomic_write::file_sync_log;
+
+        let mut f = fixture();
+        let wc = init(&mut f);
+        let rev = revision(&f.repo, ChangeId([91; 16]), None, b"rev");
+        let (git1, rec1) = store_commit(&f, &rev, "c1", Origin::Observed);
+        let sync1 = GitSyncRecord::new(
+            FORMAT,
+            HeadState::Detached(git1),
+            vec![],
+            vec![rec1],
+            vec![rev.clone()],
+        )
+        .unwrap();
+        let view1 = view(&wc, Some(&rev));
+        let sync_id = record_sync(&mut f, op_type::GIT_IMPORT, &view1, &sync1);
+
+        file_sync_log::take();
+        pqvcs_cli_core::repo::dir_flush_log::take();
+        let mapping = load(&f.repo, &f.idx).unwrap();
+        assert!(cache_path(&f.repo).exists());
+        assert!(
+            file_sync_log::take().is_empty(),
+            "mapping-cache write must not call File::sync_all"
+        );
+        assert!(
+            pqvcs_cli_core::repo::dir_flush_log::take().is_empty(),
+            "mapping-cache write must not flush parent directory"
+        );
+
+        write_cache(&f.repo, 1, &sync_id, &mapping).unwrap();
+        assert!(
+            file_sync_log::take().is_empty(),
+            "direct write_cache must not call File::sync_all"
+        );
+        assert!(
+            pqvcs_cli_core::repo::dir_flush_log::take().is_empty(),
+            "direct write_cache must not flush parent directory"
+        );
     }
 }

@@ -70,7 +70,7 @@ The `ord git` subcommands manage and inspect the colocated Git bridge:
 - `ord git lfs <pull | fetch | push | checkout | status> [<args>...]`: delegates Git LFS operations to `git lfs` and keeps Ordinality synchronized after working-tree updates.
 - `ord git submodule <init | update | sync | status | add> [<args>...]`: delegates Git submodule operations to `git submodule` and keeps Ordinality synchronized afterward.
 
-- `ord git mapping [--json]`: lists every Git commit recorded in the replayed bridge mapping with its corresponding `ord` revision, sorted as `<Git_ID> <Revision>` lines (including commits from older and undone exports and imports). It opens the repository under a shared read lock (`LockMode::Read`), takes no snapshot, and never reads `.git`. Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `data.entries` (`[{"git":"<hex>","revision":"<revision>"}]`):
+- `ord git mapping [--json]`: lists every Git commit recorded in the replayed bridge mapping with its corresponding `ord` revision, sorted as `<Git_ID> <Revision>` lines (including commits from older and undone exports and imports). It opens the repository under a shared read lock, takes no snapshot, and never reads `.git`. Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `data.entries` (`[{"git":"<hex>","revision":"<revision>"}]`):
 
   ```console
   ord git mapping

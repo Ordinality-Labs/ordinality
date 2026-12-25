@@ -33,7 +33,7 @@ use super::undo::{refuse_git_in_progress, working_copy_tree};
 use super::{open_index_read_only, open_index_write, prepare_for_recovery, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, JsonArray, JsonObject};
+use crate::json;
 use crate::keys::LazySigner;
 use crate::op_resolve::resolve_op_or_latest;
 use crate::ops::{record, IndexedOp};
@@ -169,10 +169,10 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
         let count = idx.ops().len().min(limit);
         let capacity = 128usize.saturating_add(count.saturating_mul(512));
         let body = json::try_success_stream("op log", capacity, |w| {
-            w.object(|data| -> Result<(), CliError> {
-                data.field_array("operations", |arr| -> Result<(), CliError> {
+            w.object(|root| -> Result<(), CliError> {
+                root.field_array("operations", |arr| -> Result<(), CliError> {
                     for op in idx.ops().iter().rev().take(limit) {
-                        arr.object(|item| write_op_metadata_fields(item, &mut listing, op))?;
+                        arr.object(|obj| write_op_metadata_fields(obj, &mut listing, op))?;
                     }
                     Ok(())
                 })
@@ -236,29 +236,33 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             .saturating_add(target.created.len().saturating_mul(224))
             .saturating_add(branches.len().saturating_mul(256))
             .saturating_add(stat_bytes);
+        let before_str = before_wc.as_ref().map(ObjectId::render);
+        let after_str = after_wc.render();
         let body = json::try_success_stream("op show", capacity, |w| {
-            w.object(|data| -> Result<(), CliError> {
-                write_op_metadata_fields(data, &mut listing, &target)?;
-                data.field_array("created_revisions", |arr| -> Result<(), CliError> {
+            w.object(|obj| -> Result<(), CliError> {
+                write_op_metadata_fields(obj, &mut listing, &target)?;
+                obj.field_array("created_revisions", |arr| -> Result<(), CliError> {
                     for rev_id in &target.created {
                         let change = listing.change(rev_id)?;
+                        let change_id = change.id.render();
+                        let rev_str = rev_id.render();
+                        let desc = crate::display::escape_cow(&change.description);
                         arr.object(|item| {
-                            item.field_str("change_id", &change.id.render());
-                            item.field_str("revision", &rev_id.render());
-                            item.field_str("description", &escape(&change.description));
+                            item.field_str("change_id", &change_id);
+                            item.field_str("revision", &rev_str);
+                            item.field_str("description", &desc);
                         });
                     }
                     Ok(())
                 })?;
-                data.field_object("working_copy", |wc| {
-                    let before_rendered = before_wc.as_ref().map(ObjectId::render);
-                    wc.field_opt_str("before", before_rendered.as_deref());
-                    wc.field_str("after", &after_wc.render());
+                obj.field_object("working_copy", |wc| {
+                    wc.field_opt_str("before", before_str.as_deref());
+                    wc.field_str("after", &after_str);
                     wc.field_bool("changed", wc_changed);
                 });
-                data.field_array("branches", |arr| write_branch_deltas_json(arr, &branches));
+                obj.field_array("branches", |arr| write_branch_deltas_json(arr, &branches));
                 if let Some(files) = &diffs {
-                    data.field_array("stat", |arr| write_file_diffs_json(arr, files, args.patch));
+                    obj.field_array("stat", |arr| write_file_diffs_json(arr, files, args.patch));
                 }
                 Ok(())
             })
@@ -408,22 +412,24 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         let capacity = 1024usize
             .saturating_add(branches.len().saturating_mul(256))
             .saturating_add(stat_bytes);
+        let before_str = from_view.working_copy.render();
+        let after_str = to_view.working_copy.render();
         let body = json::try_success_stream("op diff", capacity, |w| {
-            w.object(|data| -> Result<(), CliError> {
-                data.field_object("from", |from| {
-                    write_op_metadata_fields(from, &mut listing, &from_op)
+            w.object(|obj| -> Result<(), CliError> {
+                obj.field_object("from", |from_obj| {
+                    write_op_metadata_fields(from_obj, &mut listing, &from_op)
                 })?;
-                data.field_object("to", |to| {
-                    write_op_metadata_fields(to, &mut listing, &to_op)
+                obj.field_object("to", |to_obj| {
+                    write_op_metadata_fields(to_obj, &mut listing, &to_op)
                 })?;
-                data.field_object("working_copy", |wc| {
-                    wc.field_str("before", &from_view.working_copy.render());
-                    wc.field_str("after", &to_view.working_copy.render());
+                obj.field_object("working_copy", |wc| {
+                    wc.field_str("before", &before_str);
+                    wc.field_str("after", &after_str);
                     wc.field_bool("changed", wc_changed);
                 });
-                data.field_array("branches", |arr| write_branch_deltas_json(arr, &branches));
+                obj.field_array("branches", |arr| write_branch_deltas_json(arr, &branches));
                 if let Some(files) = &diffs {
-                    data.field_array("stat", |arr| write_file_diffs_json(arr, files, args.patch));
+                    obj.field_array("stat", |arr| write_file_diffs_json(arr, files, args.patch));
                 }
                 Ok(())
             })
@@ -488,7 +494,7 @@ fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let (report, _) = prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
     for warning in &report.warnings {
-        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
+        ctx.write_warning(&warning.to_string());
     }
 
     let (target, view, from, to) = (|| -> Result<_, CliError> {
@@ -764,8 +770,8 @@ fn write_stat_changes(out: &mut String, diffs: &[FileDiff], style: Style) {
     render_stat_summary_styled(out, diffs, style);
 }
 
-pub(super) fn write_op_metadata_fields(
-    obj: &mut JsonObject<'_>,
+pub(super) fn write_op_metadata_fields<S: json::JsonSink>(
+    obj: &mut json::JsonObject<'_, S>,
     listing: &mut Listing<'_>,
     op: &IndexedOp,
 ) -> Result<(), CliError> {
@@ -777,70 +783,84 @@ pub(super) fn write_op_metadata_fields(
         .and_then(|run| listing.workload(op, run))
         .map(|w| escape(&w));
     let git_sync = listing.git_operation_info(op)?;
+
+    let op_id = op.op_id.render();
+    let timestamp = format_time(time);
+    let signer_key_id = hex::encode(op.signer.as_bytes());
     let agent_run = op.run.as_deref().map(hex::encode);
     let input_view = op.input_view.as_ref().map(ObjectId::render);
+    let output_view = op.output_view.render();
     let second_input = op.second_input.as_ref().map(ObjectId::render);
 
-    obj.field_str("op_id", &op.op_id.render());
+    obj.field_str("op_id", &op_id);
     obj.field_u64("position", u64::try_from(op.position).unwrap_or(u64::MAX));
     obj.field_u64("time", time);
-    obj.field_str("timestamp", &format_time(time));
+    obj.field_str("timestamp", &timestamp);
     obj.field_str("op_type", &type_name(op.op_type));
     obj.field_str("signer", &signer);
-    obj.field_str("signer_key_id", &hex::encode(op.signer.as_bytes()));
+    obj.field_str("signer_key_id", &signer_key_id);
     obj.field_opt_str("agent_run", agent_run.as_deref());
     obj.field_opt_str("workload", workload.as_deref());
     obj.field_opt_str("input_view", input_view.as_deref());
-    obj.field_str("output_view", &op.output_view.render());
+    obj.field_str("output_view", &output_view);
     obj.field_opt_str("second_input", second_input.as_deref());
     obj.field_array("created", |arr| {
         for id in &op.created {
-            arr.str(&id.render());
+            let id_str = id.render();
+            arr.str(&id_str);
         }
     });
     obj.field_bool("undone", op.undone);
     match git_sync {
-        Some(info) => {
-            obj.field_object("git_sync", |gs| {
-                gs.field_u64("commits", u64::try_from(info.commits).unwrap_or(u64::MAX));
-                gs.field_array("refs_since_previous_sync", |arr| {
-                    for r in &info.refs_since_previous_sync {
-                        arr.str(&escape(r));
-                    }
-                });
+        Some(info) => obj.field_object("git_sync", |gs| {
+            gs.field_u64("commits", u64::try_from(info.commits).unwrap_or(u64::MAX));
+            gs.field_array("refs_since_previous_sync", |arr| {
+                for r in &info.refs_since_previous_sync {
+                    let r_esc = crate::display::escape_cow(r);
+                    arr.str(&r_esc);
+                }
             });
-        }
+        }),
         None => obj.field_null("git_sync"),
     }
     Ok(())
 }
 
-fn write_branch_deltas_json(arr: &mut JsonArray<'_>, deltas: &[BranchDelta]) {
+fn write_branch_deltas_json<S: json::JsonSink>(
+    arr: &mut json::JsonArray<'_, S>,
+    deltas: &[BranchDelta],
+) {
     for d in deltas {
+        let name = crate::display::escape_cow(&d.name);
         let before = d.before.as_ref().map(ObjectId::render);
         let after = d.after.as_ref().map(ObjectId::render);
-        arr.object(|item| {
-            item.field_str("name", &escape(&d.name));
-            item.field_str("status", d.kind.as_str());
-            item.field_opt_str("before", before.as_deref());
-            item.field_opt_str("after", after.as_deref());
+        arr.object(|obj| {
+            obj.field_str("name", &name);
+            obj.field_str("status", d.kind.as_str());
+            obj.field_opt_str("before", before.as_deref());
+            obj.field_opt_str("after", after.as_deref());
         });
     }
 }
 
-fn write_file_diffs_json(arr: &mut JsonArray<'_>, diffs: &[FileDiff], include_patch: bool) {
+fn write_file_diffs_json<S: json::JsonSink>(
+    arr: &mut json::JsonArray<'_, S>,
+    diffs: &[FileDiff],
+    include_patch: bool,
+) {
     for d in diffs {
+        let path = crate::display::escape_cow(&d.path);
         arr.object(|item| {
             item.field_str("status", d.change.as_str());
-            item.field_str("path", &escape(&d.path));
-            match d.insertions {
-                Some(n) => item.field_u64("insertions", u64::try_from(n).unwrap_or(u64::MAX)),
-                None => item.field_null("insertions"),
-            }
-            match d.deletions {
-                Some(n) => item.field_u64("deletions", u64::try_from(n).unwrap_or(u64::MAX)),
-                None => item.field_null("deletions"),
-            }
+            item.field_str("path", &path);
+            item.field_opt_u64(
+                "insertions",
+                d.insertions.map(|n| u64::try_from(n).unwrap_or(u64::MAX)),
+            );
+            item.field_opt_u64(
+                "deletions",
+                d.deletions.map(|n| u64::try_from(n).unwrap_or(u64::MAX)),
+            );
             item.field_bool("binary", d.binary);
             if include_patch {
                 item.field_opt_str("patch", d.patch.as_deref());

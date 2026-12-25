@@ -7,7 +7,7 @@ use pqvcs_server_foundation::wire::{WireError, WireErrorKind};
 // changes exactly one field of a valid record and asserts kind and offset.
 
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_identity::identity_v2::*;
+use pqvcs_server_identity::identity_v2::{decode, IdentityKind, IdentityPin, IdentityV2, TAG};
 use pqvcs_wire_test_support::wire as e;
 
 #[derive(Clone)]

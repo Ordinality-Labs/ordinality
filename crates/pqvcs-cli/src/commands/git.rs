@@ -218,7 +218,7 @@ fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
         .collect();
     entries.sort_unstable();
     if args.json {
-        super::log::print(&json_output::format_mapping_json(entries), ctx)
+        json_output::print_mapping_json(ctx, &entries)
     } else {
         let mut lines = String::new();
         for (git, revision) in entries {
@@ -500,7 +500,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         git_args.push(OsStr::new("--set-upstream"));
     }
     if args.no_verify {
-        ctx.write_stderr_line("ord: warning: skipping pre-push hooks (--no-verify)");
+        ctx.write_warning("skipping pre-push hooks (--no-verify)");
         git_args.push(OsStr::new("--no-verify"));
     }
     git_args.push(OsStr::new(remote.as_str()));
@@ -527,8 +527,8 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if !args.no_verify {
         crate::hooks::run_pre_push(&repo_root, &repo_config, signer_kind)?;
         if !push_hooks_enabled && crate::hooks::has_git_hook(&repo_root, "pre-push") {
-            ctx.write_stderr_line(
-                "ord: warning: skipping Git pre-push hook (run `ord config set git_pre_push_hook true` to enable)",
+            ctx.write_warning(
+                "skipping Git pre-push hook (run `ord config set git_pre_push_hook true` to enable)",
             );
         }
     }

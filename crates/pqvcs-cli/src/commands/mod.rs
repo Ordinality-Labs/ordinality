@@ -265,10 +265,14 @@ impl RunContext {
             )
             .into());
         }
-        let caller_abs = std::path::absolute(caller_cwd).map_err(|source| CliError::Io {
-            path: caller_cwd.to_path_buf(),
-            source,
-        })?;
+        let caller_abs = if crate::repo::is_clean_absolute_path(caller_cwd) {
+            caller_cwd.to_path_buf()
+        } else {
+            std::path::absolute(caller_cwd).map_err(|source| CliError::Io {
+                path: caller_cwd.to_path_buf(),
+                source,
+            })?
+        };
         if !directories.is_empty() {
             let mut effective = caller_abs;
             for dir in directories {
@@ -478,6 +482,18 @@ impl RunContext {
         let _ = self.stderr.write_all_and_flush(b"\n");
     }
 
+    /// Writes a warning line to stderr (best-effort), styling the
+    /// `ord: warning:` prefix when interactive stderr color is active.
+    pub(crate) fn write_warning(&self, text: &str) {
+        self.write_stderr_line(&self.presentation.stderr_style().format_warning(text));
+    }
+
+    /// Writes an error line to stderr (best-effort), styling the `ord:`
+    /// prefix when interactive stderr color is active.
+    pub(crate) fn write_error(&self, text: &str) {
+        self.write_stderr_line(&self.presentation.stderr_style().format_error(text));
+    }
+
     /// Attaches an optional CLI `--lock-timeout` override to this run context.
     pub const fn with_lock_timeout(mut self, lock_timeout: Option<Duration>) -> Self {
         self.lock_timeout = lock_timeout;
@@ -504,6 +520,18 @@ impl RunContext {
     /// timeout override and command label.
     pub fn open_repo(&self, mode: LockMode) -> Result<Repo, CliError> {
         Repo::open_with_options(self.repo_dir(), mode, self.lock_timeout, self.command_label)
+    }
+
+    /// Opens the repository at [`Self::repo_dir`] using this context's lock
+    /// timeout override and command label while deferring `.ord/oplog`
+    /// ownership verification until [`Repo::verify_oplog_owner`] is called.
+    pub(crate) fn open_repo_without_oplog_check(&self, mode: LockMode) -> Result<Repo, CliError> {
+        Repo::open_without_oplog_check_with_options(
+            self.repo_dir(),
+            mode,
+            self.lock_timeout,
+            self.command_label,
+        )
     }
 
     /// Attaches an explicit device key-store directory, bypassing

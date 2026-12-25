@@ -3,7 +3,7 @@ const MAX_TAIL: u64 = (MAX_OP_RECORD as u64) + FRAME_OVERHEAD;
 const STORED_RECORD_PREFIX: &[u8] = b"pqvcs/storedrecord/v1\0";
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::KernelError;
-use pqvcs_kernel::log::*;
+use pqvcs_kernel::log::{OpLogFile, MAX_OP_RECORD};
 use pqvcs_kernel::record::{LocalOperationRecord, StoredRecord};
 use std::path::Path;
 

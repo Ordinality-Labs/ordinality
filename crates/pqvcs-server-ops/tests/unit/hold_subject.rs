@@ -1,7 +1,7 @@
 use pqvcs_server_foundation::rec_codec::{RecordError, RecordErrorKind, TypedId};
 use pqvcs_server_ops::policy_receipt::Provenance;
 
-use pqvcs_server_ops::hold_subject::*;
+use pqvcs_server_ops::hold_subject::{HoldSubject, TAG};
 use pqvcs_wire_test_support::rec_codec::{self as e, Parts};
 
 // Feature: m4-server-core, Property AT-13/AT-C11: holdsubject/v1 positive and single-field negatives

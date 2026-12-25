@@ -1,7 +1,9 @@
 use pqvcs_server_error::error::RefusalReason;
 
 // Feature: m4-server-core, AT-13/AT-C11: reserved families refuse exactly.
-use pqvcs_server_ops::reserved::*;
+use pqvcs_server_ops::reserved::{
+    capsule_kind, refuse_reserved, CapsuleKind, ReservedFamily, ReservedRefusalKind,
+};
 
 fn kind(input: &[u8]) -> (ReservedRefusalKind, usize) {
     let r = refuse_reserved(input);
