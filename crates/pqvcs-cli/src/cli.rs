@@ -47,6 +47,7 @@ use crate::commands::key::{self, KeyCommand};
 use crate::commands::log::{self, LogArgs};
 use crate::commands::merge::{self, MergeArgs};
 use crate::commands::op::{self, OpCommand};
+use crate::commands::pr::{self, PrCommand};
 use crate::commands::proof_show::{self, ProofCommand};
 use crate::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
 use crate::commands::range_diff::{self, RangeDiffArgs};
@@ -297,6 +298,9 @@ enum Command {
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
+    /// List, view, create, review, or merge pull/merge requests across GitHub and GitLab.
+    #[command(subcommand)]
+    Pr(PrCommand),
     /// Inspect files at any revision without modifying the working copy.
     #[command(subcommand)]
     File(FileCommand),
@@ -545,6 +549,13 @@ fn command_name(command: &Command) -> &'static str {
             GitCommand::Submodule(_) => "git submodule",
             GitCommand::Mapping(_) => "git mapping",
         },
+        Command::Pr(cmd) => match cmd {
+            PrCommand::List(_) => "pr list",
+            PrCommand::View(_) => "pr view",
+            PrCommand::Create(_) => "pr create",
+            PrCommand::Review(_) => "pr review",
+            PrCommand::Merge(_) => "pr merge",
+        },
         Command::File(cmd) => match cmd {
             FileCommand::Annotate(_) => "file annotate",
             FileCommand::Show(_) => "file show",
@@ -747,6 +758,7 @@ fn run_with_sinks(
         Command::Agent(a) => agent::agent(a, &ctx),
         Command::Hosted(command) => hosted::hosted(command, &ctx),
         Command::Git(command) => git::git(command, &ctx),
+        Command::Pr(command) => pr::pr(command, &ctx),
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
         Command::Tag(command) => tag::tag(command, &ctx),
@@ -794,6 +806,7 @@ fn command_label(command: &Command) -> &'static str {
         Command::Agent(_) => "agent",
         Command::Hosted(_) => "hosted",
         Command::Git(_) => "git",
+        Command::Pr(_) => "pr",
         Command::File(_) => "file",
         Command::Blame(_) => "blame",
         Command::Branch(_) => "branch",

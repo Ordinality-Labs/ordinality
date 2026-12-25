@@ -38,7 +38,7 @@
       "additionalProperties": false,
       "required": ["source", "name", "head", "wave", "paths", "reason"],
       "properties": {
-        "source": {"enum": ["explicit", "ord-branch", "git-ref", "github-pr"]},
+        "source": {"enum": ["explicit", "ord-branch", "git-ref", "github-pr", "gitlab-mr"]},
         "name": {"type": "string", "minLength": 1},
         "head": {"type": "string", "minLength": 1},
         "wave": {"type": ["integer", "null"], "minimum": 1},
@@ -90,7 +90,7 @@
           "additionalProperties": false,
           "required": ["source", "name", "head", "state"],
           "properties": {
-            "source": {"enum": ["explicit", "ord-branch", "git-ref", "github-pr"]},
+            "source": {"enum": ["explicit", "ord-branch", "git-ref", "github-pr", "gitlab-mr"]},
             "name": {"type": "string", "minLength": 1},
             "head": {"type": "string", "minLength": 1},
             "state": {"enum": ["rehearsed", "conflicts-with-base"]}

@@ -721,7 +721,7 @@ pub(crate) fn format_colocation_interop_notices(
     Ok(out)
 }
 
-fn current_attached_branch(git: &Git) -> Option<String> {
+pub(crate) fn current_attached_branch(git: &Git) -> Option<String> {
     let out = git
         .run(
             &[
@@ -736,7 +736,7 @@ fn current_attached_branch(git: &Git) -> Option<String> {
     full.strip_prefix("refs/heads/").map(str::to_owned)
 }
 
-fn resolve_push_remote(
+pub(crate) fn resolve_push_remote(
     git: &Git,
     explicit: Option<&str>,
     current_branch: Option<&str>,
@@ -781,7 +781,7 @@ fn resolve_push_remote(
     })
 }
 
-fn resolve_remote_trunk(git: &Git, remote: &str) -> Option<String> {
+pub(crate) fn resolve_remote_trunk(git: &Git, remote: &str) -> Option<String> {
     let head_ref = format!("refs/remotes/{remote}/HEAD");
     let out = git
         .run(
@@ -800,14 +800,14 @@ fn resolve_remote_trunk(git: &Git, remote: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn is_excluded_trunk(branch: &str, remote_trunk: Option<&str>) -> bool {
+pub(crate) fn is_excluded_trunk(branch: &str, remote_trunk: Option<&str>) -> bool {
     match remote_trunk {
         Some(trunk) => branch == trunk,
         None => matches!(branch, "main" | "master"),
     }
 }
 
-fn collect_stack_branches(
+pub(crate) fn collect_stack_branches(
     repo: &Repo,
     idx: &OpIndex,
     git: &Git,

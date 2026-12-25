@@ -39,6 +39,7 @@ use crate::commands::key::KeyCommand;
 use crate::commands::log::LogArgs;
 use crate::commands::merge::MergeArgs;
 use crate::commands::op::OpCommand;
+use crate::commands::pr::PrCommand;
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::provenance::ProvenanceArgs;
 use crate::commands::range_diff::RangeDiffArgs;
@@ -102,6 +103,7 @@ pub(super) enum TopCommand {
     Agent,
     Hosted,
     Git,
+    Pr,
     File,
     Blame,
     Tag,
@@ -154,6 +156,7 @@ impl TopCommand {
             "agent" => Some(Self::Agent),
             "hosted" => Some(Self::Hosted),
             "git" => Some(Self::Git),
+            "pr" => Some(Self::Pr),
             "file" => Some(Self::File),
             "blame" => Some(Self::Blame),
             "tag" => Some(Self::Tag),
@@ -207,6 +210,7 @@ impl TopCommand {
             Self::Agent => "agent",
             Self::Hosted => "hosted",
             Self::Git => "git",
+            Self::Pr => "pr",
             Self::File => "file",
             Self::Blame => "blame",
             Self::Tag => "tag",
@@ -228,6 +232,7 @@ impl TopCommand {
                 | Self::Proof
                 | Self::Hosted
                 | Self::Git
+                | Self::Pr
                 | Self::File
                 | Self::Tag
                 | Self::Key
@@ -352,6 +357,9 @@ impl TopCommand {
                 .long_about("Manage local-only enrollment pins, signed policies, and sync gates (no remote server).\n\nThese subcommands manage local pins and policy state and never contact a remote host."),
             Self::Git => cmd
                 .about("Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository")
+                .long_about(None),
+            Self::Pr => cmd
+                .about("List, view, create, review, or merge pull/merge requests across GitHub and GitLab")
                 .long_about(None),
             Self::File => cmd
                 .about("Inspect files at any revision without modifying the working copy")
@@ -538,6 +546,9 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Git => GitCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
+            TopCommand::Pr => PrCommand::augment_subcommands(
+                base.subcommand_required(true).arg_required_else_help(true),
+            ),
             TopCommand::File => FileCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
@@ -635,6 +646,7 @@ fn extract_top_command(
             Command::Hosted(Box::new(HostedCommand::from_arg_matches(sub_matches)?))
         }
         TopCommand::Git => Command::Git(GitCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Pr => Command::Pr(PrCommand::from_arg_matches(sub_matches)?),
         TopCommand::File => Command::File(FileCommand::from_arg_matches(sub_matches)?),
         TopCommand::Blame => Command::Blame(FileAnnotateArgs::from_arg_matches(sub_matches)?),
         TopCommand::Tag => Command::Tag(TagCommand::from_arg_matches(sub_matches)?),

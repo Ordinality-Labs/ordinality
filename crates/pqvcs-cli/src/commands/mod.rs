@@ -41,6 +41,7 @@ pub mod merge;
 pub(crate) mod mergetool;
 pub mod op;
 pub(crate) mod orphan;
+pub(crate) mod pr;
 pub(crate) mod proof_create;
 pub(crate) mod proof_output;
 pub(crate) mod proof_protect;

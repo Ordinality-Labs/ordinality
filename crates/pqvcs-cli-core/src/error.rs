@@ -255,6 +255,9 @@ pub enum CliError {
     /// `ord rehearse` was given an argument it cannot use.
     #[error("{0}")]
     Rehearse(String),
+    /// A forge or pull/merge request operation (`ord pr`) failed.
+    #[error("{0}")]
+    Forge(String),
     /// `ord bisect` failed due to invalid arguments, state, or run abort.
     #[error("{0}")]
     Bisect(String),
@@ -471,6 +474,7 @@ impl CliError {
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",
             Self::Rehearse(_) => "rehearse_error",
+            Self::Forge(_) => "forge_error",
             Self::Bisect(_) => "bisect_error",
             Self::BisectInProgress => "bisect_in_progress",
             Self::AgentEnv(_) => "agent_environment",
