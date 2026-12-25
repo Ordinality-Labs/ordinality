@@ -124,18 +124,16 @@ runs:
           fi
         fi
         dest="$RUNNER_TEMP/ord-verify-proof-prebuilt"
-        bin="$(
-          "$GITHUB_ACTION_PATH/../../scripts/fetch-release-binary.sh" \
-            --tool ord \
-            --dest "$dest" \
-            --version "$version" \
-            --verify-attestation "$INPUT_VERIFY_ATTESTATION"
-        )"
-        echo "bin=$bin" >> "$GITHUB_OUTPUT"
+        "$GITHUB_ACTION_PATH/../../scripts/fetch-release-binary.sh" \
+          --tool ord \
+          --dest "$dest" \
+          --version "$version" \
+          --verify-attestation "$INPUT_VERIFY_ATTESTATION" \
+          --allow-fallback >/dev/null
 
     - name: Resolve cache keys and toolchain path
       id: cache_keys
-      if: inputs.build-from-source == 'true' && inputs.cache == 'true'
+      if: inputs.cache == 'true' && steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true'
       shell: bash
       run: |
         set -euo pipefail
@@ -195,7 +193,7 @@ runs:
 
     - name: Restore pqvcs-cli build cache
       id: build_cache
-      if: inputs.build-from-source == 'true' && inputs.cache == 'true' && steps.cache_keys.outputs.local-bin-hit != 'true'
+      if: inputs.cache == 'true' && steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true' && steps.cache_keys.outputs.local-bin-hit != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/ord-verify-proof-target/release-dist/ord
@@ -204,8 +202,9 @@ runs:
     - name: Restore pinned Rust toolchain cache
       id: toolchain_cache
       if: >-
-        inputs.build-from-source == 'true' &&
         inputs.cache == 'true' &&
+        steps.preview_prebuilt.outputs.used-binary != 'true' &&
+        steps.download.outputs.used-binary != 'true' &&
         steps.cache_keys.outputs.local-bin-hit != 'true' &&
         steps.build_cache.outputs.cache-hit != 'true' &&
         steps.cache_keys.outputs.toolchain-dir != '' &&
@@ -217,7 +216,7 @@ runs:
 
     - name: Build ord (pqvcs-cli, from source)
       id: build
-      if: inputs.build-from-source == 'true'
+      if: steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true'
       shell: bash
       env:
         LOCAL_BIN_HIT: ${{ steps.cache_keys.outputs.local-bin-hit }}
@@ -229,6 +228,9 @@ runs:
         set -euo pipefail
         target="$RUNNER_TEMP/ord-verify-proof-target"
         bin="$target/release-dist/ord"
+        if [[ ! -x "$bin" && -x "${bin}.exe" ]]; then
+          bin="${bin}.exe"
+        fi
         stamp_file="$target/release-dist/ord.cache-stamp"
         if [[ "$LOCAL_BIN_HIT" == "true" && -x "$bin" ]]; then
           echo "Reusing local ord binary from $bin"
@@ -250,6 +252,9 @@ runs:
         fi
         rm -f "$stamp_file"
         cargo build --profile release-dist --locked -p pqvcs-cli --bin ord --target-dir "$target"
+        if [[ ! -x "$bin" && -x "${bin}.exe" ]]; then
+          bin="${bin}.exe"
+        fi
         if [[ -n "$BUILD_STAMP" ]]; then
           printf '%s\n' "$BUILD_STAMP" > "$stamp_file"
         fi
@@ -257,8 +262,9 @@ runs:
 
     - name: Save pinned Rust toolchain cache
       if: >-
-        inputs.build-from-source == 'true' &&
         inputs.cache == 'true' &&
+        steps.preview_prebuilt.outputs.used-binary != 'true' &&
+        steps.download.outputs.used-binary != 'true' &&
         steps.cache_keys.outputs.local-bin-hit != 'true' &&
         steps.build_cache.outputs.cache-hit != 'true' &&
         steps.cache_keys.outputs.toolchain-dir != '' &&
@@ -273,8 +279,9 @@ runs:
 
     - name: Save pqvcs-cli build cache
       if: >-
-        inputs.build-from-source == 'true' &&
         inputs.cache == 'true' &&
+        steps.preview_prebuilt.outputs.used-binary != 'true' &&
+        steps.download.outputs.used-binary != 'true' &&
         steps.cache_keys.outputs.local-bin-hit != 'true' &&
         steps.build_cache.outputs.cache-hit != 'true' &&
         (github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
@@ -298,5 +305,5 @@ runs:
         INPUT_CACHE: ${{ inputs.cache }}
         INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
         INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
-        ORD_BIN: ${{ steps.preview_prebuilt.outputs.used-binary == 'true' && steps.preview_prebuilt.outputs.bin || steps.download.outputs.bin || steps.build.outputs.bin }}
+        ORD_BIN: ${{ steps.preview_prebuilt.outputs.used-binary == 'true' && steps.preview_prebuilt.outputs.bin || (steps.download.outputs.used-binary == 'true' && steps.download.outputs.bin) || steps.build.outputs.bin }}
       run: '"$GITHUB_ACTION_PATH/run.sh"'

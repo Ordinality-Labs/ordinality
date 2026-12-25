@@ -1330,14 +1330,14 @@ fn m7_crash_before_or_after_every_storage_operation_recovers_one_exact_publicati
             Ok(WitnessQuorumV2Outcome::Duplicate(_)) => duplicates = duplicates.saturating_add(1),
             Err(_) => explicit_refusals = explicit_refusals.saturating_add(1),
         }
-        if let Ok(Some(floor)) = v2_publisher(&mut fs).read_global_floor() {
-            if floor.size == frame.head.tree_size {
-                let receipt_path = v2_paths()
-                    .receipt_path(0, frame.head.tree_size)
-                    .expect("receipt path");
-                if let Some(bytes) = fs.durable_bytes(&receipt_path) {
-                    assert_eq!(sha384_array(&bytes), floor.receipt_digest);
-                }
+        if let Ok(Some(floor)) = v2_publisher(&mut fs).read_global_floor()
+            && floor.size == frame.head.tree_size
+        {
+            let receipt_path = v2_paths()
+                .receipt_path(0, frame.head.tree_size)
+                .expect("receipt path");
+            if let Some(bytes) = fs.durable_bytes(&receipt_path) {
+                assert_eq!(sha384_array(&bytes), floor.receipt_digest);
             }
         }
     }

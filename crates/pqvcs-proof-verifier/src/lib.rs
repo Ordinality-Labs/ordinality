@@ -247,15 +247,15 @@ impl ProofSignatureVerifier for KernelProofSignatureVerifier {
         if requests.is_empty() {
             return Vec::new();
         }
-        if requests.len() == 1 {
-            if let Some(req) = requests.first() {
-                return vec![self.verify_signature(
-                    req.algorithm,
-                    req.public_key,
-                    req.payload,
-                    req.signature,
-                )];
-            }
+        if requests.len() == 1
+            && let Some(req) = requests.first()
+        {
+            return vec![self.verify_signature(
+                req.algorithm,
+                req.public_key,
+                req.payload,
+                req.signature,
+            )];
         }
 
         struct PreparedRequest<'a> {

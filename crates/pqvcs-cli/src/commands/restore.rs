@@ -73,16 +73,15 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
-    if let Some(from_expr) = args.from.as_deref() {
-        if let Some(view_id) = idx.current_view() {
-            let current_view = load_view(repo.store(), view_id)?;
-            if let Ok(source_revision) =
-                revset::resolve_with(&repo, repo.store(), &idx, Some(&current_view), from_expr)
-            {
-                if source_revision == *repo.workspace_working_copy(&current_view)? {
-                    return Err(CliError::RestoreFromWorkingCopy);
-                }
-            }
+    if let Some(from_expr) = args.from.as_deref()
+        && let Some(view_id) = idx.current_view()
+    {
+        let current_view = load_view(repo.store(), view_id)?;
+        if let Ok(source_revision) =
+            revset::resolve_with(&repo, repo.store(), &idx, Some(&current_view), from_expr)
+            && source_revision == *repo.workspace_working_copy(&current_view)?
+        {
+            return Err(CliError::RestoreFromWorkingCopy);
         }
     }
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
@@ -623,12 +622,11 @@ impl RestoreResolver {
             match matcher {
                 Component::Exact(exact) => {
                     let tree = cache.load(dir_id)?;
-                    if let Some(entry) = tree.get(exact) {
-                        if entry.kind == EntryKind::Directory
-                            && cache.try_load(&entry.target)?.is_some()
-                        {
-                            next.push(entry.target.clone());
-                        }
+                    if let Some(entry) = tree.get(exact)
+                        && entry.kind == EntryKind::Directory
+                        && cache.try_load(&entry.target)?.is_some()
+                    {
+                        next.push(entry.target.clone());
                     }
                 }
                 Component::Folded(key) => {

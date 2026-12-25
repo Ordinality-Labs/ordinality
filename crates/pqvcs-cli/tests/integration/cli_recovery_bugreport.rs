@@ -375,10 +375,11 @@ fn bugreport_generates_sanitized_markdown_json_and_file_without_leaking_secrets(
     assert!(!md.contains(&repo_abs), "leaked repo path in:\n{md}");
     assert!(!md.contains("Secret_Key_Text"), "{md}");
     assert!(!md.contains("pqvcs/secretkey/"), "{md}");
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() && home != "/" {
-            assert!(!md.contains(&home), "leaked HOME path in:\n{md}");
-        }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+        && home != "/"
+    {
+        assert!(!md.contains(&home), "leaked HOME path in:\n{md}");
     }
 
     // JSON stdout

@@ -123,16 +123,16 @@ pub(super) fn save_editor_template(ctx: &SaveTemplateContext<'_>) -> String {
         }
     }
 
-    if let Some(patches) = ctx.verbose_diff {
-        if !patches.is_empty() {
-            out.push_str(editor::SCISSOR_LINE);
-            out.push('\n');
-            out.push_str(
-                "# Do not modify or remove the line above.\n\
-                 # Everything below it will be ignored.\n",
-            );
-            out.push_str(patches);
-        }
+    if let Some(patches) = ctx.verbose_diff
+        && !patches.is_empty()
+    {
+        out.push_str(editor::SCISSOR_LINE);
+        out.push('\n');
+        out.push_str(
+            "# Do not modify or remove the line above.\n\
+             # Everything below it will be ignored.\n",
+        );
+        out.push_str(patches);
     }
 
     out

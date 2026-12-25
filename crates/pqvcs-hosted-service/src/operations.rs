@@ -515,16 +515,15 @@ where
             ));
         }
         let scope = *chain.scope_digest();
-        if let Some(existing) = target.get(&scope) {
-            if chain.event_count() < existing.event_count()
+        if let Some(existing) = target.get(&scope)
+            && (chain.event_count() < existing.event_count()
                 || chain.last_time_ms() < existing.last_time_ms()
                 || (chain.event_count() == existing.event_count()
-                    && chain.head_digest() != existing.head_digest())
-            {
-                return Err(ServiceOperationsError::InvalidInput(
-                    "audit chain sync regression",
-                ));
-            }
+                    && chain.head_digest() != existing.head_digest()))
+        {
+            return Err(ServiceOperationsError::InvalidInput(
+                "audit chain sync regression",
+            ));
         }
         target.insert(scope, chain);
         Ok(())

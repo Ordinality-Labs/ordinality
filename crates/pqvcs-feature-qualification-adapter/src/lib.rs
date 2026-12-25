@@ -978,43 +978,41 @@ fn execute_lane_raw(
     let mut effective_partition = partition;
     let mut skip_empty_weighted_shard = false;
 
-    if let Some(spec) = partition {
-        if spec.strategy == PartitionStrategy::Weighted {
-            if let Some(weights) = ShardWeights::load_optional(shard_weights) {
-                let assigned = plan_weighted_shard(&listing, spec, Some(&weights));
-                if assigned.is_empty() {
-                    skip_empty_weighted_shard = true;
-                } else {
-                    let workspace_root = match archive {
-                        Some(
-                            ArchiveSource::Extract { workspace_root, .. }
-                            | ArchiveSource::Extracted { workspace_root, .. },
-                        ) => workspace_root.to_path_buf(),
-                        None => {
-                            std::env::current_dir().map_err(io_error("resolve workspace root"))?
-                        }
-                    };
-                    let guard = TempDirGuard::create("pqvcs-weighted-shard-config")?;
-                    let config_path = guard.path().join("nextest-weighted-shard.toml");
-                    write_weighted_nextest_config(
-                        &config_path,
-                        &workspace_root,
-                        ci_profile,
-                        &assigned,
-                    )?;
-                    weighted_config_path = Some(config_path);
-                    weighted_config_guard = Some(guard);
-                    effective_partition = None;
-                }
+    if let Some(spec) = partition
+        && spec.strategy == PartitionStrategy::Weighted
+    {
+        if let Some(weights) = ShardWeights::load_optional(shard_weights) {
+            let assigned = plan_weighted_shard(&listing, spec, Some(&weights));
+            if assigned.is_empty() {
+                skip_empty_weighted_shard = true;
             } else {
-                // Cleanly degrade to deterministic hash partitioning when timing
-                // weights are absent, unreadable, malformed, or empty.
-                effective_partition = Some(PartitionSpec {
-                    strategy: PartitionStrategy::Hash,
-                    index: spec.index,
-                    total: spec.total,
-                });
+                let workspace_root = match archive {
+                    Some(
+                        ArchiveSource::Extract { workspace_root, .. }
+                        | ArchiveSource::Extracted { workspace_root, .. },
+                    ) => workspace_root.to_path_buf(),
+                    None => std::env::current_dir().map_err(io_error("resolve workspace root"))?,
+                };
+                let guard = TempDirGuard::create("pqvcs-weighted-shard-config")?;
+                let config_path = guard.path().join("nextest-weighted-shard.toml");
+                write_weighted_nextest_config(
+                    &config_path,
+                    &workspace_root,
+                    ci_profile,
+                    &assigned,
+                )?;
+                weighted_config_path = Some(config_path);
+                weighted_config_guard = Some(guard);
+                effective_partition = None;
             }
+        } else {
+            // Cleanly degrade to deterministic hash partitioning when timing
+            // weights are absent, unreadable, malformed, or empty.
+            effective_partition = Some(PartitionSpec {
+                strategy: PartitionStrategy::Hash,
+                index: spec.index,
+                total: spec.total,
+            });
         }
     }
 

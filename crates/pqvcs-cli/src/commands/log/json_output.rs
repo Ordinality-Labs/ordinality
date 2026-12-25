@@ -35,21 +35,21 @@ impl<'a> Listing<'a, FsStore> {
                 break;
             }
             let op_type_label = type_name(op.op_type);
-            if let Some(ref want) = want_op_type {
-                if normalize_op_type(&op_type_label) != *want {
-                    continue;
-                }
+            if let Some(ref want) = want_op_type
+                && normalize_op_type(&op_type_label) != *want
+            {
+                continue;
             }
             let time = self.time(op);
-            if let Some(since) = query.since_ms {
-                if time < since {
-                    continue;
-                }
+            if let Some(since) = query.since_ms
+                && time < since
+            {
+                continue;
             }
-            if let Some(until) = query.until_ms {
-                if time > until {
-                    continue;
-                }
+            if let Some(until) = query.until_ms
+                && time > until
+            {
+                continue;
             }
             let signer = self.signer(op);
             if let Some(ref needle) = author_needle {

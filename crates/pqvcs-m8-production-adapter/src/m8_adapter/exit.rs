@@ -73,17 +73,17 @@ fn resolve_ord_binary(request: &Value) -> Result<PathBuf, String> {
         }
     }
     let exe_name = if cfg!(windows) { "ord.exe" } else { "ord" };
-    if let Ok(current) = env::current_exe() {
-        if let Some(dir) = current.parent() {
-            let sibling = dir.join(exe_name);
-            if sibling.is_file() {
-                return Ok(sibling);
-            }
-            if let Some(parent) = dir.parent() {
-                let target_sibling = parent.join(exe_name);
-                if target_sibling.is_file() {
-                    return Ok(target_sibling);
-                }
+    if let Ok(current) = env::current_exe()
+        && let Some(dir) = current.parent()
+    {
+        let sibling = dir.join(exe_name);
+        if sibling.is_file() {
+            return Ok(sibling);
+        }
+        if let Some(parent) = dir.parent() {
+            let target_sibling = parent.join(exe_name);
+            if target_sibling.is_file() {
+                return Ok(target_sibling);
             }
         }
     }

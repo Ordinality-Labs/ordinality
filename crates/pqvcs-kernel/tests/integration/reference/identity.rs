@@ -156,10 +156,10 @@ pub fn admins_approve(policy: &Policy, entry_id: &[u8], approvals: &[Approval]) 
 /// The authorization predicate (Requirement 11.2 and the 11.1 rules): whether
 /// `e` is accepted after the events in `accepted`.
 pub fn authorized(accepted: &[Event], policy: &Policy, e: &Event) -> bool {
-    if let Some(last) = accepted.last() {
-        if e.index <= last.index {
-            return false;
-        }
+    if let Some(last) = accepted.last()
+        && e.index <= last.index
+    {
+        return false;
     }
     let i = e.index;
     let admin_ok = admins_approve(policy, &e.entry_id, &e.approvals);

@@ -1,0 +1,3 @@
+# Isolate Rust Edition 2024 rustfmt style churn from the edition migration.
+# Remove in a dedicated follow-up formatting PR once ready to adopt Edition 2024 style.
+style_edition = "2021"

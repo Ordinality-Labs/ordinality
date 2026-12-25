@@ -285,23 +285,20 @@ impl HostedArchiveService {
                 };
                 self.remove_pending_entry(scope, *proof_id);
                 if let Some(intake_keys) = self.pending_intakes.remove(&(scope.clone(), *proof_id))
+                    && let Some(scope_intakes) = self.intakes.get_mut(scope)
                 {
-                    if let Some(scope_intakes) = self.intakes.get_mut(scope) {
-                        for intake_key in intake_keys {
-                            if let Some(record) = scope_intakes.get_mut(&intake_key) {
-                                if let IntakeRecord::Pending {
-                                    input_digest,
-                                    proof_id: pending_proof,
-                                } = record
-                                {
-                                    if *pending_proof == *proof_id {
-                                        *record = IntakeRecord::Completed {
-                                            input_digest: *input_digest,
-                                            receipt: receipt.clone(),
-                                        };
-                                    }
-                                }
-                            }
+                    for intake_key in intake_keys {
+                        if let Some(record) = scope_intakes.get_mut(&intake_key)
+                            && let IntakeRecord::Pending {
+                                input_digest,
+                                proof_id: pending_proof,
+                            } = record
+                            && *pending_proof == *proof_id
+                        {
+                            *record = IntakeRecord::Completed {
+                                input_digest: *input_digest,
+                                receipt: receipt.clone(),
+                            };
                         }
                     }
                 }

@@ -10,7 +10,7 @@ const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change
 
 #[test]
 fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
-    let dir = TestDir::new_on_disk("proof-verify-m5-contract");
+    let dir = TestDir::new("proof-verify-m5-contract");
 
     // 1. JSON projection -> exit 1, ERR_PCC_SCHEMA_UNSUPPORTED with offset and cause.
     let json_projection = dir.path().join("projection.json");
@@ -61,31 +61,35 @@ fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
     }
 
     // 3. Over-budget v2 bundle (> PCC_V2_MAX_BYTES) -> exit 1, ERR_PCC_RESOURCE_LIMIT with cause and v2 input metadata.
-    let over_budget = dir.path().join("over-budget-v2.ocp");
-    let mut oversized = Vec::with_capacity(change_proof::PCC_V2_MAX_BYTES + 1);
-    oversized.extend_from_slice(change_proof::CHANGE_PROOF_TAG_V2);
-    oversized.resize(change_proof::PCC_V2_MAX_BYTES + 1, 0u8);
-    fs::write(&over_budget, &oversized).unwrap();
-    let budget_out = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(&over_budget)
-        .arg("--json")
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
-    assert_eq!(budget_out.status.code(), Some(1));
-    let budget_text = String::from_utf8(budget_out.stdout).unwrap();
-    for needle in [
-        "\"schema\":\"pqvcs/proof-refusal/v1\"",
-        "\"code\":\"ERR_PCC_RESOURCE_LIMIT\"",
-        "\"format\":\"pqvcs/change-proof/v2\"",
-        "\"cause\":{",
-        "\"category\":\"resource_limit\"",
-    ] {
-        assert!(
-            budget_text.contains(needle),
-            "missing {needle}: {budget_text}"
-        );
+    // Place only this 16 MiB fixture in a scoped disk temp dir so small `/dev/shm` mounts never hit ENOSPC.
+    {
+        let over_budget_dir = TestDir::new_on_disk("proof-verify-m5-over-budget");
+        let over_budget = over_budget_dir.path().join("over-budget-v2.ocp");
+        let mut oversized = Vec::with_capacity(change_proof::PCC_V2_MAX_BYTES + 1);
+        oversized.extend_from_slice(change_proof::CHANGE_PROOF_TAG_V2);
+        oversized.resize(change_proof::PCC_V2_MAX_BYTES + 1, 0u8);
+        fs::write(&over_budget, &oversized).unwrap();
+        let budget_out = std::process::Command::new(binary())
+            .args(["proof", "verify"])
+            .arg(&over_budget)
+            .arg("--json")
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(budget_out.status.code(), Some(1));
+        let budget_text = String::from_utf8(budget_out.stdout).unwrap();
+        for needle in [
+            "\"schema\":\"pqvcs/proof-refusal/v1\"",
+            "\"code\":\"ERR_PCC_RESOURCE_LIMIT\"",
+            "\"format\":\"pqvcs/change-proof/v2\"",
+            "\"cause\":{",
+            "\"category\":\"resource_limit\"",
+        ] {
+            assert!(
+                budget_text.contains(needle),
+                "missing {needle}: {budget_text}"
+            );
+        }
     }
 
     // 4. ERR_ACW_SCOPE verification refusal -> rule, expected_scope, path, cause, exact next_action token.
