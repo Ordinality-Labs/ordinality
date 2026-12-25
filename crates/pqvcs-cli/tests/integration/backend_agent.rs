@@ -31,7 +31,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use crate::common::{binary, git as git_test, OrdHarness};
+use pqvcs_cli_test_support::{binary, git as git_test, OrdHarness};
 
 #[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) {
@@ -397,23 +397,27 @@ fn proof_scope_child(work: &Path) {
     );
     let positive_json = String::from_utf8(positive.stdout).unwrap();
     let warrant = json_string_field(&positive_json, "warrant_path")
-        .expect("positive proof output carries warrant_path")
+        .unwrap()
         .to_owned();
     assert!(work.join(&warrant).is_file());
     let proof = json_string_field(&positive_json, "proof_path")
-        .expect("positive proof output carries proof_path")
+        .unwrap()
         .to_owned();
+    let env =
+        pqvcs_wire_proofs::change_proof::decode(&fs::read(work.join(&proof)).unwrap()).unwrap();
+    let eval_time = env
+        .record(pqvcs_wire_proofs::change_proof::RecordKind::Warrant)
+        .unwrap()
+        .uint(pqvcs_wire_proofs::change_proof::W_NOT_BEFORE)
+        .unwrap()
+        .to_string();
     let verified = Command::new(binary())
-        .args(["proof", "verify", &proof, "--json"])
+        .args(["proof", "verify", &proof, "--repo", "."])
+        .args(["--evaluation-time", &eval_time, "--json"])
         .current_dir(work)
         .output()
         .unwrap();
-    assert!(
-        verified.status.success(),
-        "fresh-process proof verification failed: {}{}",
-        String::from_utf8_lossy(&verified.stdout),
-        String::from_utf8_lossy(&verified.stderr)
-    );
+    assert!(verified.status.success(), "{:?}", verified.stderr);
 
     let before = mutation_oracle(work);
     fs::write(demo.join("out-of-scope.txt"), b"first refused path\n").unwrap();
@@ -421,18 +425,13 @@ fn proof_scope_child(work: &Path) {
     let negative = Command::new(binary())
         .args(["proof", "create", "--json", "--warrant", &warrant])
         .current_dir(work)
-        // When the binary has fault injection, reaching even the first Git
-        // export fault point would prove the refusal happened too late.
         .env("ORD_TEST_FAULT", "index-done")
         .env("ORD_TEST_FAULT_DIR", &fault_dir)
         .output()
         .unwrap();
     let _ = fs::remove_file(demo.join("out-of-scope.txt"));
     let _ = fs::remove_file(demo.join("zz-scope.txt"));
-    assert!(
-        !negative.status.success(),
-        "out-of-scope proof create unexpectedly succeeded"
-    );
+    assert!(!negative.status.success(), "out-of-scope succeeded");
     let refusal = String::from_utf8(negative.stdout).unwrap();
     for needle in [
         "\"schema\":\"pqvcs/proof-refusal/v1\"",
@@ -1769,7 +1768,7 @@ fn proof_warrant_torn_tail_child(work: &Path) {
     };
     let before_entries = dir_entries();
 
-    let out_dir = crate::common::TestDir::new("proof-warrant-torn-tail-out");
+    let out_dir = pqvcs_cli_test_support::TestDir::new("proof-warrant-torn-tail-out");
     let warrant_path = out_dir.path().join("torn-tail.acw");
     let issue = Command::new(binary())
         .args(["proof", "warrant", "--run", &run_hex, "--output"])

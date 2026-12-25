@@ -7,10 +7,10 @@ use std::process::Output;
 use std::sync::OnceLock;
 
 use crate::cli_git_colocate::{git_ok, ord_command};
-use crate::common::git::{init_git, RepoTemplate};
-use crate::common::git_in_process::{init_default_in_process, save_message_in_process};
-use crate::common::{shared_keys, OrdHarness};
 use crate::m9_support::{digest_diff, tree_digest};
+use pqvcs_cli_test_support::git::{init_git, RepoTemplate};
+use pqvcs_cli_test_support::git_in_process::{init_default_in_process, save_message_in_process};
+use pqvcs_cli_test_support::{shared_keys, OrdHarness};
 
 fn stdout(out: &Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
@@ -90,7 +90,7 @@ fn branch(ord: &OrdHarness, from: &str, name: &str, files: &[(&str, Vec<u8>)]) {
 fn pairs(ord: &OrdHarness, base: &str, extra: &[&str]) -> Output {
     let mut args = vec!["rehearse", "pairs", "--json", "--base", base];
     args.extend_from_slice(extra);
-    crate::common::git::run_ord_in_process(ord, &args)
+    pqvcs_cli_test_support::git::run_ord_in_process(ord, &args)
 }
 
 /// The JSON object text of every item of the top-level array `key`.

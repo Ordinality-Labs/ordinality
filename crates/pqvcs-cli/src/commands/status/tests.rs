@@ -24,6 +24,8 @@ fn test_config(autocrlf: AutoCrlf) -> GitConfig {
         worktree: None,
         bare: false,
         filters: std::collections::BTreeMap::new(),
+        filter_required: std::collections::BTreeSet::new(),
+        non_deterministic_filters: std::collections::BTreeSet::new(),
         lfs_storage: None,
         hooks_path: None,
     }

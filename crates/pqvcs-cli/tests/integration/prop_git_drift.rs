@@ -22,17 +22,18 @@ use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::history::View;
 use proptest::prelude::*;
 
-use crate::common::fixture::copy_dir_linking_objects;
-use crate::common::git::{
-    git_id_from_hex as git_id, git_ok, git_refs as refs, git_sync_in_process,
-    init_default_in_process, save_message_in_process, try_git_sync_in_process,
-    try_save_with_git_shim_in_process, write_loose_commit,
-};
-use crate::common::{current_view as load_view, trimmed_text as text, OrdHarness};
 use crate::git_common::{init_git, isolate_git, test_git_shim};
 use crate::reference::drift_model::{
     self, branch_for_ref, Commit, CommitGraph, Head, Input, State,
 };
+use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
+use pqvcs_cli_test_support::git::{
+    git_id_from_hex as git_id, git_ok, git_refs as refs, git_sync_in_process,
+    init_default_in_process, save_message_in_process, try_git_sync_in_process,
+    try_save_with_git_shim_in_process, write_loose_commit,
+};
+use pqvcs_cli_test_support::run_property_shard;
+use pqvcs_cli_test_support::{current_view as load_view, trimmed_text as text, OrdHarness};
 
 const CASES: u32 = 100;
 const BASE: Commit = 1;
@@ -229,7 +230,7 @@ fn race_git() -> PathBuf {
 }
 
 fn real_git() -> PathBuf {
-    crate::common::git::git_executable().to_path_buf()
+    pqvcs_cli_test_support::git::git_executable().to_path_buf()
 }
 
 struct RaceGit {
@@ -849,11 +850,11 @@ const DRIFT_SHARD_SEEDS: [u64; 8] = [
 
 fn drift_never_loses_a_commit_shard(shard: usize) {
     let count = u32::try_from(
-        crate::common::shard_indices_with_offset(
-            crate::common::cases(CASES),
+        pqvcs_cli_test_support::shard_indices_with_offset(
+            pqvcs_cli_test_support::cases(CASES),
             shard,
             DRIFT_SHARD_SEEDS.len(),
-            crate::common::shard_offset("prop_git_drift"),
+            pqvcs_cli_test_support::shard_offset("prop_git_drift"),
         )
         .len(),
     )
@@ -862,7 +863,7 @@ fn drift_never_loses_a_commit_shard(shard: usize) {
         return;
     }
     let template = template();
-    crate::common::run_property_shard(count, DRIFT_SHARD_SEEDS[shard], case_input, |case| {
+    run_property_shard(count, DRIFT_SHARD_SEEDS[shard], case_input, |case| {
         run_case(template, case)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));

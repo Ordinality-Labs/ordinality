@@ -5,7 +5,7 @@ use std::path::Path;
 
 use pqvcs_cli::repo::Config;
 
-use crate::common::{stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 fn assert_no_config_temps(repo_root: &Path) {
     let temps: Vec<_> = fs::read_dir(repo_root.join(".ord"))

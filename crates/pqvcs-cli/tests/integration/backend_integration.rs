@@ -11,6 +11,3 @@ mod backend_prop_no_panic;
 mod backend_revset;
 mod backend_verify;
 mod cli_backend_smoke;
-// This crate uses a subset of `common`; `cli_core_integration` checks the full module.
-#[allow(dead_code)]
-mod common;

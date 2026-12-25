@@ -429,6 +429,8 @@ if test_acw:
         let mut cmd = Command::new(&self.ord_bin);
         cmd.args(["proof", "verify"])
             .arg(artifact.join("proof.ocp"));
+        cmd.arg("--trust-anchors")
+            .arg(self.work.join(".ord/signers"));
         if let Some(root) = object_root {
             cmd.arg("--object-root").arg(root);
         }
@@ -436,9 +438,7 @@ if test_acw:
         if trust_anchors.is_file() {
             cmd.arg("--witness-trust-anchors").arg(&trust_anchors);
         }
-        cmd.arg("--evaluation-time")
-            .arg(&eval_ms)
-            .arg("--json")
+        cmd.args(["--evaluation-time", &eval_ms, "--json"])
             .current_dir(artifact);
         cmd.output()
             .map_err(|err| format!("ERR_M8_ADAPTER_PREREQUISITE: ord proof verify failed: {err}"))
