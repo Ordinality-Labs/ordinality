@@ -1,7 +1,9 @@
 use pqvcs_server_foundation::rec_codec::{Reader, RecordError, RecordErrorKind, TypedId};
 
 use pqvcs_server_foundation::rec_codec::MAX_RECORD_BYTES;
-use pqvcs_server_ops::intent::*;
+use pqvcs_server_ops::intent::{
+    decode_intent_field, encode_intent_field, Intent, MAX_TEXT_BYTES, TAG,
+};
 use pqvcs_wire_test_support::rec_codec::{self as e, Parts};
 
 // Feature: m4-server-core, Property AT-13/AT-C11: intent/v1 positive and single-field negatives

@@ -87,6 +87,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             "provenance",
             "completions",
             "bugreport",
+            "workspace",
         ):
             self.assertIn(cmd, visible_surface)
         self.assertEqual(

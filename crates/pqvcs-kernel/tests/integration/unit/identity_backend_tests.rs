@@ -1,6 +1,9 @@
 use pqvcs_kernel::crypto::{KeyId, Profile, PublicKey};
 use pqvcs_kernel::error::{DelegationError, KernelError};
-use pqvcs_kernel::identity::*;
+use pqvcs_kernel::identity::{
+    delegation_covers, path_matches, split_scope_patterns, verify_delegation, Approval, KeyState,
+    KeyStateModel, RecoveryPolicy, MAX_DELEGATION_MS,
+};
 use pqvcs_kernel::record::{
     ActionRecord, ApprovalRecord, ApproverRole, DelegationRecord, DelegationScope, IdentityChange,
     IdentityRecord, SignedRecord,

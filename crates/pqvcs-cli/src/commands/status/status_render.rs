@@ -1,25 +1,14 @@
 //! Human-readable rendering for `ord status`.
 
+use std::io::Write;
+use std::path::PathBuf;
+
 use super::{line, render_git_section, status_json, StatusReport};
 use crate::commands::log::prefix;
 use crate::commands::RunContext;
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::term::{shortest_unique_prefixes, Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
-
-pub(super) fn emit_status(
-    report: &StatusReport,
-    json: bool,
-    ctx: &RunContext,
-    emit: &mut impl FnMut(&str) -> Result<(), CliError>,
-) -> Result<(), CliError> {
-    let text = if json {
-        status_json::render_status_json(report)
-    } else {
-        render_status_text(report, ctx.presentation().style())
-    };
-    emit(&text)
-}
 
 pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String {
     let mut visible_changes: Vec<&str> = vec![status.working_copy.as_str()];
@@ -224,4 +213,35 @@ pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String 
         }
     }
     out
+}
+
+pub(super) fn print_status(
+    report: &StatusReport,
+    json: bool,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
+    if json {
+        status_json::print_status_json(ctx, report)
+    } else {
+        let text = render_status_text(report, ctx.presentation().style());
+        ctx.print_human(&text)
+    }
+}
+
+pub(super) fn write_status(
+    report: &StatusReport,
+    json: bool,
+    ctx: &RunContext,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
+    if json {
+        status_json::write_status_json(out, report)
+    } else {
+        let text = render_status_text(report, ctx.presentation().style());
+        out.write_all(text.as_bytes())
+            .map_err(|source| CliError::Io {
+                path: PathBuf::from("<status output>"),
+                source,
+            })
+    }
 }
