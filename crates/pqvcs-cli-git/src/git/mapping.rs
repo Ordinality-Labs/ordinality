@@ -22,32 +22,36 @@ use pqvcs_cli_core::CliError;
 /// This file is a purely derived cache with no format stability guarantee.
 const CACHE_MAGIC: &[u8; 8] = b"ORDMAP\x00\x02";
 
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 std::thread_local! {
     static FULL_CACHE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static HEADER_CACHE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LAST_HEADER_READ_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
-pub(crate) fn reset_cache_read_counts() {
+/// Resets thread-local mapping-cache read counters for tests.
+#[cfg(any(test, debug_assertions))]
+pub fn reset_cache_read_counts() {
     FULL_CACHE_READS.with(|c| c.set(0));
     HEADER_CACHE_READS.with(|c| c.set(0));
     LAST_HEADER_READ_BYTES.with(|c| c.set(0));
 }
 
-#[cfg(test)]
-pub(crate) fn full_cache_read_count() -> usize {
+/// Returns the number of full `.ord/git/mapping-cache` reads on the current thread.
+#[cfg(any(test, debug_assertions))]
+pub fn full_cache_read_count() -> usize {
     FULL_CACHE_READS.with(std::cell::Cell::get)
 }
 
-#[cfg(test)]
-pub(crate) fn header_cache_read_count() -> usize {
+/// Returns the number of header-only `.ord/git/mapping-cache` reads on the current thread.
+#[cfg(any(test, debug_assertions))]
+pub fn header_cache_read_count() -> usize {
     HEADER_CACHE_READS.with(std::cell::Cell::get)
 }
 
-#[cfg(test)]
-pub(crate) fn last_header_read_bytes() -> usize {
+/// Returns the byte count of the last header-only `.ord/git/mapping-cache` read.
+#[cfg(any(test, debug_assertions))]
+pub fn last_header_read_bytes() -> usize {
     LAST_HEADER_READ_BYTES.with(std::cell::Cell::get)
 }
 
@@ -155,12 +159,18 @@ pub fn load_read_only_with_store<S: ObjectStore>(
 
 /// Like [`load`], reusing a pre-read `.ord/git/config` [`ObjectFormat`] when
 /// the caller already loaded [`BridgeConfig`](colocate::BridgeConfig).
-pub(crate) fn load_with_format(
+pub fn load_with_format(
     repo: &Repo,
     idx: &OpIndex,
     config_format: Option<ObjectFormat>,
 ) -> Result<Mapping, CliError> {
-    load_inner(repo, repo.store(), idx, true, Some(config_format))
+    load_inner(
+        repo,
+        repo.store(),
+        idx,
+        repo.lock_mode() == LockMode::Write,
+        Some(config_format),
+    )
 }
 
 /// Reads only the checksummed sync-point header prefix from
@@ -490,7 +500,7 @@ fn read_cache_header(repo: &Repo) -> Option<CachedSyncPointHeader> {
     header_buf.resize(total_header_len, 0);
     file.read_exact(header_buf.get_mut(prefix_len..)?).ok()?;
 
-    #[cfg(test)]
+    #[cfg(any(test, debug_assertions))]
     {
         HEADER_CACHE_READS.with(|c| c.set(c.get().saturating_add(1)));
         LAST_HEADER_READ_BYTES.with(|c| c.set(total_header_len));
@@ -514,7 +524,7 @@ fn read_cache(repo: &Repo) -> Option<CachedMappingFile> {
     let BoundedFile::Bytes(bytes) = read_bounded(&path, MAX_MAPPING_CACHE_BYTES).ok()? else {
         return None;
     };
-    #[cfg(test)]
+    #[cfg(any(test, debug_assertions))]
     FULL_CACHE_READS.with(|c| c.set(c.get().saturating_add(1)));
     parse_cache(repo, &bytes)
 }

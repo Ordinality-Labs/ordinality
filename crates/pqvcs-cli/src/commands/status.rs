@@ -293,6 +293,7 @@ fn collect_status_with_store_and_view(
     bridge: &mut BridgeContext,
     warnings: Vec<String>,
 ) -> Result<StatusReport, CliError> {
+    let cache_view_change = view_override.is_none();
     let snapshot::ResolvedStatusSnapshot {
         view,
         change,
@@ -309,7 +310,7 @@ fn collect_status_with_store_and_view(
     let git = observe_git(repo, idx, bridge)?;
     let mut lazy_attrs = match &git {
         Some(GitObservation::Active { config, .. }) => {
-            Some(LazyStatusAttributes::new(repo, &change.tree, config))
+            Some(LazyStatusAttributes::new(repo, &current_entries, config))
         }
         _ => None,
     };
@@ -409,7 +410,7 @@ fn collect_status_with_store_and_view(
         })
         .collect();
     let lfs_missing = if let Some(lazy) = lazy_attrs.as_mut() {
-        if let Some((attrs, config)) = lazy.get(&mut cache)? {
+        if let Some((attrs, config)) = lazy.get(store)? {
             if attrs.has_lfs_filter() {
                 let lfs_git_dir = crate::git::colocate::resolve_git_dirs(repo.root())
                     .map(|d| d.common_dir)
@@ -436,12 +437,30 @@ fn collect_status_with_store_and_view(
 
     let working_copy = change.id.render();
     let working_copy_prefix = prefix(&working_copy, CHANGE_PREFIX).to_owned();
+    let git_report = if cache_view_change {
+        if let Some(view_id) = idx.current_view() {
+            match git {
+                Some(observation) => {
+                    bridge.set_view_change(view_id.clone(), view.clone(), change);
+                    Some((observation, view))
+                }
+                None => {
+                    bridge.set_view_change(view_id.clone(), view, change);
+                    None
+                }
+            }
+        } else {
+            git.map(|observation| (observation, view))
+        }
+    } else {
+        git.map(|observation| (observation, view))
+    };
     Ok(StatusReport {
         working_copy,
         working_copy_prefix,
         parent: parent_revision.as_ref().map(revision_full),
         parent_prefix: parent_revision.as_ref().map(revision_prefix),
-        git: git.map(|observation| (observation, view)),
+        git: git_report,
         changes,
         conflicts,
         unmaterialized,
@@ -455,20 +474,20 @@ fn collect_status_with_store_and_view(
     })
 }
 
-/// Lazily loads Git attributes for line-ending-only status annotations so
-/// clean working copies and non-line-ending edits avoid full tree walks.
+/// Lazily loads Git attributes from already-flattened working-copy entries
+/// without walking directory [`Tree`](pqvcs_kernel::history::Tree) objects.
 struct LazyStatusAttributes<'a> {
     repo: &'a Repo,
-    tree: &'a ObjectId,
+    entries: &'a BTreeMap<Vec<u8>, Entry>,
     config: &'a GitConfig,
     loaded: Option<Option<Attributes>>,
 }
 
 impl<'a> LazyStatusAttributes<'a> {
-    fn new(repo: &'a Repo, tree: &'a ObjectId, config: &'a GitConfig) -> Self {
+    fn new(repo: &'a Repo, entries: &'a BTreeMap<Vec<u8>, Entry>, config: &'a GitConfig) -> Self {
         Self {
             repo,
-            tree,
+            entries,
             config,
             loaded: None,
         }
@@ -476,10 +495,15 @@ impl<'a> LazyStatusAttributes<'a> {
 
     fn get(
         &mut self,
-        cache: &mut TreeCache<'_>,
+        store: &dyn ObjectStore,
     ) -> Result<Option<(&Attributes, &GitConfig)>, CliError> {
         if self.loaded.is_none() {
-            self.loaded = Some(status_attributes(self.repo, cache, self.tree, self.config)?);
+            self.loaded = Some(status_attributes(
+                self.repo,
+                store,
+                self.entries,
+                self.config,
+            )?);
         }
         Ok(self
             .loaded
@@ -495,12 +519,11 @@ impl<'a> LazyStatusAttributes<'a> {
 /// line-endings label instead of failing.
 fn status_attributes(
     repo: &Repo,
-    cache: &mut TreeCache<'_>,
-    tree: &ObjectId,
+    store: &dyn ObjectStore,
+    entries: &BTreeMap<Vec<u8>, Entry>,
     config: &GitConfig,
 ) -> Result<Option<Attributes>, CliError> {
-    let store = cache.store();
-    match Attributes::from_tree_cached_in(repo, cache, store, tree, config) {
+    match Attributes::from_entries_in(repo, store, entries, config) {
         Ok(attrs) => Ok(Some(attrs)),
         Err(CliError::Io { .. }) => Ok(None),
         Err(other) => Err(other),
@@ -1086,7 +1109,7 @@ fn line_endings(
         return Ok(LineEndings::No);
     }
     if let Some(lazy) = git {
-        if let Some((attrs, config)) = lazy.get(cache)? {
+        if let Some((attrs, config)) = lazy.get(store)? {
             let (Ok(before), Ok(after)) =
                 (read_file(store, &old.target), read_file(store, &new.target))
             else {

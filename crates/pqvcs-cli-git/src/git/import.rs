@@ -1736,6 +1736,8 @@ fn import_impl(
                         if let Some(ctx) = ctx.as_deref_mut() {
                             if let Some(mapping) = mapping {
                                 ctx.set_mapping(idx, mapping);
+                            } else if let Some(sync) = cached_sync {
+                                ctx.set_sync_point(idx, sync);
                             }
                             ctx.set_git_state(state.clone());
                         }
@@ -1801,6 +1803,8 @@ fn import_impl(
             if let Some(ctx) = ctx.as_deref_mut() {
                 if let Some(mapping) = mapping {
                     ctx.set_mapping(idx, mapping);
+                } else if let Some(sync) = cached_sync {
+                    ctx.set_sync_point(idx, sync);
                 }
                 ctx.set_git(git);
                 ctx.set_config(cfg);

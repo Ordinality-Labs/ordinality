@@ -1,7 +1,7 @@
 //! Git attributes used at the import and export boundary.
 
 use std::borrow::Cow;
-use std::collections::{hash_map::Entry, HashMap, HashSet};
+use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -22,9 +22,8 @@ use super::MAX_ATTRIBUTES_FILE_BYTES;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::ignore::IgnoreRules;
 use pqvcs_cli_core::wc::portable::is_hfs_repository_alias;
-use pqvcs_cli_core::wc::tree::{
-    join, validate_ord_tree_budget_cached, TreeBudget, TreeCache, TreeStats,
-};
+use pqvcs_cli_core::wc::state::Entry as WcEntry;
+use pqvcs_cli_core::wc::tree::{join, TreeBudget, TreeCache, TreeStats};
 use pqvcs_cli_core::CliError;
 
 mod scope;
@@ -155,12 +154,40 @@ fn append_child_attrs(
     }
 }
 
+fn gitattributes_dir(path: &[u8]) -> Option<&[u8]> {
+    if path == b".gitattributes" {
+        Some(b"")
+    } else {
+        path.strip_suffix(b"/.gitattributes")
+    }
+}
+
 /// Validates that the expanded Ordinality tree rooted at `root_id` fits within
 /// [`TreeBudget`] while collecting `.gitattributes` entries in a single
 /// post-order DAG traversal, memoizing per-subtree [`TreeStats`] and
 /// `.gitattributes` findings in `cache`.
 fn scan_ord_tree(
     store: &dyn ObjectStore,
+    root_id: &ObjectId,
+    prefix: &[u8],
+    cache: &mut HashMap<ObjectId, OrdTreeAttrScan>,
+) -> Result<(), CliError> {
+    scan_ord_tree_with(
+        &mut |id| {
+            #[cfg(test)]
+            record_ord_attr_tree_decode();
+            Ok(Rc::new(
+                Tree::decode(&store.get(id)?).map_err(KernelError::from)?,
+            ))
+        },
+        root_id,
+        prefix,
+        cache,
+    )
+}
+
+fn scan_ord_tree_with(
+    load_tree: &mut impl FnMut(&ObjectId) -> Result<Rc<Tree>, CliError>,
     root_id: &ObjectId,
     prefix: &[u8],
     cache: &mut HashMap<ObjectId, OrdTreeAttrScan>,
@@ -184,12 +211,10 @@ fn scan_ord_tree(
         return Ok(());
     }
     let budget = TreeBudget::default();
-    let enter =
+    let mut enter =
         |id: ObjectId, parent_name: Option<Vec<u8>>, depth: usize| -> Result<Frame, CliError> {
             budget.check_depth(depth)?;
-            #[cfg(test)]
-            record_ord_attr_tree_decode();
-            let tree = Tree::decode(&store.get(&id)?).map_err(KernelError::from)?;
+            let tree = load_tree(&id)?;
             let mut stats = TreeStats::default();
             let mut attr_files = Vec::new();
             let mut pending_dirs = Vec::new();
@@ -411,6 +436,44 @@ impl Attributes {
         Self::from_tree_cached_with_blobs(repo, cache, blob_store, tree, cfg)
     }
 
+    /// Loads rules from already-flattened working-copy entries and Git's
+    /// attribute files, reading `.gitattributes` blobs from `blob_store`
+    /// without walking or decoding [`Tree`] objects.
+    pub fn from_entries_in(
+        repo: &Repo,
+        blob_store: &dyn ObjectStore,
+        entries: &BTreeMap<Vec<u8>, WcEntry>,
+        cfg: &GitConfig,
+    ) -> Result<Self, CliError> {
+        let mut attrs = Self::new(cfg.ignorecase);
+        if let Some(file) = &cfg.attributes_file {
+            let global = read_optional(&repo.root().join(file), true)?;
+            if !global.is_empty() {
+                attrs.global_bytes = global.clone();
+                attrs.add_file(b"", &global);
+            }
+        }
+        let mut blob_cache: HashMap<ObjectId, Vec<u8>> = HashMap::new();
+        for (path, entry) in entries {
+            if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
+                continue;
+            }
+            let Some(dir) = gitattributes_dir(path) else {
+                continue;
+            };
+            let contents = match blob_cache.entry(entry.target.clone()) {
+                Entry::Occupied(cached) => cached.into_mut(),
+                Entry::Vacant(slot) => slot.insert(read_file(blob_store, &entry.target)?),
+            };
+            attrs.add_file(dir, contents);
+            attrs.tree_files.push((dir.to_vec(), contents.clone()));
+        }
+        let info = read_optional(&info_attributes_path(repo.root()), false)?;
+        attrs.info_bytes = info.clone();
+        attrs.info = attrs.parse(&info, true);
+        Ok(attrs)
+    }
+
     fn from_tree_cached_with_blobs(
         repo: &Repo,
         cache: &mut TreeCache<'_>,
@@ -418,31 +481,28 @@ impl Attributes {
         tree: &ObjectId,
         cfg: &GitConfig,
     ) -> Result<Self, CliError> {
-        validate_ord_tree_budget_cached(cache, tree, b"")?;
+        let mut subtree_cache = HashMap::new();
+        scan_ord_tree_with(&mut |id| cache.load(id), tree, b"", &mut subtree_cache)?;
         let mut attrs = Self::new(cfg.ignorecase);
         if let Some(file) = &cfg.attributes_file {
             let global = read_optional(&repo.root().join(file), true)?;
-            attrs.global_bytes = global.clone();
-            attrs.add_file(b"", &global);
-        }
-        let mut pending = vec![(Vec::new(), tree.clone())];
-        let mut budget = TreeBudget::default();
-        while let Some((dir, id)) = pending.pop() {
-            let tree = cache.load(&id)?;
-            budget.enter(&tree, &dir)?;
-            for entry in tree.entries() {
-                match entry.kind {
-                    EntryKind::Directory => {
-                        pending.push((join(&dir, &entry.name), entry.target.clone()));
-                    }
-                    EntryKind::File | EntryKind::Executable if entry.name == b".gitattributes" => {
-                        let contents = read_file(blob_store, &entry.target)?;
-                        attrs.add_file(&dir, &contents);
-                        attrs.tree_files.push((dir.clone(), contents));
-                    }
-                    _ => {}
-                }
+            if !global.is_empty() {
+                attrs.global_bytes = global.clone();
+                attrs.add_file(b"", &global);
             }
+        }
+        let attr_files = subtree_cache
+            .get(tree)
+            .map(|scan| scan.attr_files.as_slice())
+            .unwrap_or_default();
+        let mut blob_cache: HashMap<ObjectId, Vec<u8>> = HashMap::new();
+        for (dir, blob_id) in attr_files {
+            let contents = match blob_cache.entry(blob_id.clone()) {
+                Entry::Occupied(cached) => cached.into_mut(),
+                Entry::Vacant(slot) => slot.insert(read_file(blob_store, blob_id)?),
+            };
+            attrs.add_file(dir, contents);
+            attrs.tree_files.push((dir.clone(), contents.clone()));
         }
         let info = read_optional(&info_attributes_path(repo.root()), false)?;
         attrs.info_bytes = info.clone();

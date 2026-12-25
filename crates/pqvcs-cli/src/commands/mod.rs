@@ -816,8 +816,16 @@ fn mapping_lacks_exportable_revision(
     idx: &OpIndex,
     mapping: &Mapping,
     view: &View,
+    working_copy: Option<&Change>,
 ) -> Result<bool, CliError> {
-    let working: Change = load_object(repo, repo.workspace_working_copy(view)?)?;
+    let loaded_working;
+    let working = match working_copy {
+        Some(change) => change,
+        None => {
+            loaded_working = load_object(repo, repo.workspace_working_copy(view)?)?;
+            &loaded_working
+        }
+    };
     let mut work: Vec<ObjectId> = working.parents.clone();
     work.extend(view.branches().iter().map(|(_, revision)| revision.clone()));
     work.extend(view.tags().iter().map(|(_, revision)| revision.clone()));
@@ -838,6 +846,58 @@ fn mapping_lacks_exportable_revision(
         return Ok(true);
     }
     Ok(false)
+}
+
+/// Fast-path check that avoids loading `.ord/git/mapping-cache` or decoding
+/// `View`/`Change` when cheap preconditions prove no Git export is needed:
+/// a header-only `sync_point` is present, no export is pending, no explicit
+/// `desired_head` is set, the latest Git sync operation is `GIT_EXPORT` with
+/// `output_view == current_view`, and skip-worktree marks are up to date.
+fn can_skip_export_without_mapping(
+    repo: &Repo,
+    idx: &OpIndex,
+    mut ctx: Option<&mut BridgeContext>,
+) -> Result<bool, CliError> {
+    let Some(ctx_ref) = ctx.as_deref() else {
+        return Ok(false);
+    };
+    if ctx_ref.sync_point(idx).is_none() || ctx_ref.desired_head().is_some() {
+        return Ok(false);
+    }
+    let current_id = idx.current_view().ok_or(KernelError::InvalidParams(
+        "Git export needs a current view",
+    ))?;
+    let exported_current_view = idx
+        .ops()
+        .iter()
+        .rev()
+        .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+        .is_some_and(|op| op.op_type == op_type::GIT_EXPORT && op.output_view == *current_id);
+    if !exported_current_view {
+        return Ok(false);
+    }
+    if ctx.as_deref_mut().is_some_and(|c| c.export_pending(repo)) {
+        return Ok(false);
+    }
+    let wc_state = ctx.as_deref().and_then(BridgeContext::wc_state);
+    let bridge_marked = ctx.as_deref().and_then(BridgeContext::bridge_marked);
+    Ok(!crate::git::sync::marks_need_update_with_cache(
+        repo,
+        wc_state,
+        bridge_marked,
+    )?)
+}
+
+fn load_mapping_with_context(
+    repo: &Repo,
+    idx: &OpIndex,
+    ctx: Option<&mut BridgeContext>,
+) -> Result<Mapping, CliError> {
+    let config_format = match ctx {
+        Some(ctx) => ctx.bridge_config(repo)?.map(|bridge| bridge.object_format),
+        None => crate::git::colocate::read_config(repo)?.map(|bridge| bridge.object_format),
+    };
+    mapping::load_with_format(repo, idx, config_format)
 }
 
 /// Whether this successful writing command needs a Git export: the first
@@ -880,8 +940,11 @@ fn export_needed(
     {
         return Ok(true);
     }
+    if let Some((view, working_copy)) = ctx.as_deref().and_then(|c| c.view_change(current_id)) {
+        return mapping_lacks_exportable_revision(repo, idx, mapping, view, Some(working_copy));
+    }
     let view: View = load_object(repo, current_id)?;
-    mapping_lacks_exportable_revision(repo, idx, mapping, &view)
+    mapping_lacks_exportable_revision(repo, idx, mapping, &view, None)
 }
 
 /// Completes a successful writing command while its repository lock is held:
@@ -911,9 +974,12 @@ pub(crate) fn finish_with_context(
         return Ok(());
     }
     let cached_mapping = ctx.as_deref_mut().and_then(|c| c.take_mapping(idx));
+    if cached_mapping.is_none() && can_skip_export_without_mapping(repo, idx, ctx.as_deref_mut())? {
+        return Ok(());
+    }
     let mapping = match cached_mapping {
         Some(mapping) => mapping,
-        None => mapping::load(repo, idx)?,
+        None => load_mapping_with_context(repo, idx, ctx.as_deref_mut())?,
     };
     if export_needed(repo, idx, &mapping, ctx.as_deref_mut())? {
         if let Some(ctx) = ctx.as_deref_mut() {
@@ -949,7 +1015,7 @@ pub(crate) fn finish_sync_with_context(
     let cached_mapping = ctx.as_deref_mut().and_then(|c| c.take_mapping(idx));
     let mapping = match cached_mapping {
         Some(mapping) => mapping,
-        None => mapping::load(repo, idx)?,
+        None => load_mapping_with_context(repo, idx, ctx.as_deref_mut())?,
     };
     if let Some(ctx) = ctx.as_deref_mut() {
         ctx.invalidate_export_pending();
