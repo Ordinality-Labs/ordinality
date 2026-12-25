@@ -1,6 +1,12 @@
 use std::collections::BTreeSet;
 
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
+
 use super::*;
+use crate::git::mapping::Mapping;
 use crate::git::refs::GitState;
 use crate::keys::Signer;
 use crate::wc::state::WcState;
