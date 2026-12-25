@@ -218,7 +218,7 @@ fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
         .collect();
     entries.sort_unstable();
     if args.json {
-        super::log::print(&json_output::format_mapping_json(entries), ctx)
+        json_output::print_mapping_json(ctx, &entries)
     } else {
         let mut lines = String::new();
         for (git, revision) in entries {
