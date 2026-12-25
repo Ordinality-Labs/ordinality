@@ -34,7 +34,7 @@ use pqvcs_wire::wire::{ALG_COMPOSITE_INTERIM, ALG_COMPOSITE_RFC, ALG_STRICT};
 /// Exact candidate descriptor tag, including its terminal NUL.
 pub const WITNESS_EVIDENCE_TAG: &[u8] = b"pqvcs/witnessevidence/v1\0";
 /// Exact canonical trust-anchors file tag, including its terminal NUL.
-pub const WITNESS_TRUST_ANCHORS_TAG: &[u8] = b"pqvcs/witness-trust-anchors/v1\0";
+pub(crate) const WITNESS_TRUST_ANCHORS_TAG: &[u8] = b"pqvcs/witness-trust-anchors/v1\0";
 /// Exact strict-witness statement tag, including its terminal NUL.
 pub const STRICT_WITNESS_TAG: &[u8] = b"pqvcs/strict-witness/v1\0";
 /// Maximum entries in one evidence descriptor.
