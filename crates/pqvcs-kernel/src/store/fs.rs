@@ -12,14 +12,12 @@
 //! Requirement 5.8). Windows has no portable directory fsync, so there these
 //! syncs do nothing (the M1 gap the M2 design names).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
-#[cfg(test)]
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 mod batch;
 
@@ -455,6 +453,10 @@ impl FsStore {
 /// and targeted `sync_dir` calls.
 const MAX_SYNC_WORKERS: usize = 8;
 
+/// Maximum number of file or directory sync items executed inline on the
+/// calling thread before dispatching to the shared `FsStore` sync worker pool.
+const SYNC_INLINE_THRESHOLD: usize = 4;
+
 /// Records every parent directory that will receive a new subdirectory entry
 /// when `dir` is created via [`fs::create_dir_all`], walking up to the first
 /// already-existing ancestor.
@@ -473,11 +475,234 @@ fn record_missing_parents(dir: &Path, parents: &mut HashSet<PathBuf>) -> io::Res
     Ok(())
 }
 
+pub(super) enum FsSyncTask {
+    File(File),
+    #[cfg(target_os = "linux")]
+    TempPath(PathBuf),
+    #[cfg(unix)]
+    Dir(PathBuf),
+}
+
+fn run_fs_sync_task(task: FsSyncTask) -> io::Result<()> {
+    match task {
+        FsSyncTask::File(file) => {
+            #[cfg(target_os = "linux")]
+            let res = batch::sync_staged_file(&file);
+            #[cfg(not(target_os = "linux"))]
+            let res = file.sync_data();
+            drop(file);
+            res
+        }
+        #[cfg(target_os = "linux")]
+        FsSyncTask::TempPath(temp) => {
+            let file = File::open(&temp)?;
+            let res = batch::sync_staged_file(&file);
+            drop(file);
+            res
+        }
+        #[cfg(unix)]
+        FsSyncTask::Dir(dir) => sync_dir(&dir),
+    }
+}
+
+struct FsSyncBatchState {
+    remaining: usize,
+    first_err: Option<io::Error>,
+}
+
+struct FsSyncBatch {
+    aborted: AtomicBool,
+    state: Mutex<FsSyncBatchState>,
+    done_cv: Condvar,
+    #[cfg(test)]
+    synced_ctx: Arc<Mutex<Vec<PathBuf>>>,
+    #[cfg(all(test, target_os = "linux"))]
+    sync_data_ctx: sync_data_hook::Context,
+}
+
+impl FsSyncBatch {
+    fn new(total: usize) -> Self {
+        Self {
+            aborted: AtomicBool::new(false),
+            state: Mutex::new(FsSyncBatchState {
+                remaining: total,
+                first_err: None,
+            }),
+            done_cv: Condvar::new(),
+            #[cfg(test)]
+            synced_ctx: synced::current(),
+            #[cfg(all(test, target_os = "linux"))]
+            sync_data_ctx: sync_data_hook::current(),
+        }
+    }
+
+    fn finish_one(&self, result: io::Result<()>) {
+        if result.is_err() {
+            self.aborted.store(true, Ordering::Release);
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(err) = result {
+            if state.first_err.is_none() {
+                state.first_err = Some(err);
+            }
+        }
+        state.remaining = state.remaining.saturating_sub(1);
+        if state.remaining == 0 {
+            self.done_cv.notify_one();
+        }
+    }
+
+    fn wait(&self) -> io::Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while state.remaining > 0 {
+            state = self
+                .done_cv
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        match state.first_err.take() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+}
+
+struct QueuedFsSyncTask {
+    batch: Arc<FsSyncBatch>,
+    task: FsSyncTask,
+}
+
+struct FsSyncQueue {
+    queue: VecDeque<QueuedFsSyncTask>,
+}
+
+struct FsSyncPoolCore {
+    queue_lock: Mutex<FsSyncQueue>,
+    work_cv: Condvar,
+}
+
+impl FsSyncPoolCore {
+    fn worker_loop(self: Arc<Self>) {
+        loop {
+            let queued = {
+                let mut state = self
+                    .queue_lock
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                loop {
+                    if let Some(queued) = state.queue.pop_front() {
+                        break queued;
+                    }
+                    state = self
+                        .work_cv
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            };
+
+            if queued.batch.aborted.load(Ordering::Acquire) {
+                drop(queued.task);
+                queued.batch.finish_one(Ok(()));
+                continue;
+            }
+
+            #[cfg(test)]
+            synced::set_current(Arc::clone(&queued.batch.synced_ctx));
+            #[cfg(all(test, target_os = "linux"))]
+            sync_data_hook::set_current(queued.batch.sync_data_ctx.clone());
+
+            let res = run_fs_sync_task(queued.task);
+            queued.batch.finish_one(res);
+        }
+    }
+}
+
+struct SharedFsSyncPool {
+    core: Arc<FsSyncPoolCore>,
+    worker_count: AtomicUsize,
+    workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+impl SharedFsSyncPool {
+    fn new() -> Self {
+        Self {
+            core: Arc::new(FsSyncPoolCore {
+                queue_lock: Mutex::new(FsSyncQueue {
+                    queue: VecDeque::new(),
+                }),
+                work_cv: Condvar::new(),
+            }),
+            worker_count: AtomicUsize::new(0),
+            workers: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn ensure_workers(&self, needed: usize) -> usize {
+        let target = needed.min(MAX_SYNC_WORKERS);
+        let current = self.worker_count.load(Ordering::Acquire);
+        if current >= target {
+            return current;
+        }
+        let mut workers = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
+        while workers.len() < target {
+            let core = Arc::clone(&self.core);
+            match std::thread::Builder::new()
+                .name(format!("ord-fs-sync-{}", workers.len()))
+                .spawn(move || core.worker_loop())
+            {
+                Ok(handle) => {
+                    workers.push(handle);
+                    self.worker_count.store(workers.len(), Ordering::Release);
+                }
+                Err(_) => break,
+            }
+        }
+        workers.len()
+    }
+
+    fn run_tasks(&self, tasks: Vec<FsSyncTask>) -> io::Result<()> {
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        if tasks.len() <= SYNC_INLINE_THRESHOLD || self.ensure_workers(tasks.len()) == 0 {
+            for task in tasks {
+                run_fs_sync_task(task)?;
+            }
+            return Ok(());
+        }
+        let batch = Arc::new(FsSyncBatch::new(tasks.len()));
+        {
+            let mut state = self
+                .core
+                .queue_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for task in tasks {
+                state.queue.push_back(QueuedFsSyncTask {
+                    batch: Arc::clone(&batch),
+                    task,
+                });
+            }
+        }
+        self.core.work_cv.notify_all();
+        batch.wait()
+    }
+}
+
+static SHARED_FS_SYNC_POOL: OnceLock<SharedFsSyncPool> = OnceLock::new();
+
+pub(super) fn run_fs_sync_tasks(tasks: Vec<FsSyncTask>) -> io::Result<()> {
+    SHARED_FS_SYNC_POOL
+        .get_or_init(SharedFsSyncPool::new)
+        .run_tasks(tasks)
+}
+
+#[cfg(test)]
 fn run_bounded_parallel<T: Sync>(
     items: &[T],
     f: impl Fn(&T) -> io::Result<()> + Sync,
 ) -> io::Result<()> {
-    if items.len() <= 1 {
+    if items.len() <= SYNC_INLINE_THRESHOLD {
         for item in items {
             f(item)?;
         }
@@ -486,22 +711,19 @@ fn run_bounded_parallel<T: Sync>(
     let worker_count = items.len().min(MAX_SYNC_WORKERS);
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
-    #[cfg(test)]
     let synced_ctx = synced::current();
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     let sync_data_ctx = sync_data_hook::current();
     let (next, failed, f) = (&next, &failed, &f);
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
-            #[cfg(test)]
             let synced_ctx = Arc::clone(&synced_ctx);
-            #[cfg(all(test, target_os = "linux"))]
-            let sync_data_ctx = Arc::clone(&sync_data_ctx);
+            #[cfg(target_os = "linux")]
+            let sync_data_ctx = sync_data_ctx.clone();
             handles.push(scope.spawn(move || -> io::Result<()> {
-                #[cfg(test)]
                 synced::set_current(synced_ctx);
-                #[cfg(all(test, target_os = "linux"))]
+                #[cfg(target_os = "linux")]
                 sync_data_hook::set_current(sync_data_ctx);
                 while !failed.load(Ordering::Relaxed) {
                     let idx = next.fetch_add(1, Ordering::Relaxed);
@@ -540,12 +762,13 @@ fn run_bounded_parallel<T: Sync>(
 }
 
 #[cfg(unix)]
-fn sync_dirs(dirs: &[PathBuf]) -> io::Result<()> {
-    run_bounded_parallel(dirs, |dir| sync_dir(dir))
+fn sync_dirs(dirs: Vec<PathBuf>) -> io::Result<()> {
+    let tasks = dirs.into_iter().map(FsSyncTask::Dir).collect();
+    run_fs_sync_tasks(tasks)
 }
 
 #[cfg(not(unix))]
-fn sync_dirs(_dirs: &[PathBuf]) -> io::Result<()> {
+fn sync_dirs(_dirs: Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 

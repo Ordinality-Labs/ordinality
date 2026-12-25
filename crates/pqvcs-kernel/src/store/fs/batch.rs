@@ -11,7 +11,7 @@ use super::super::pack_cache::{PackIndexSnapshot, PackReadSnapshot};
 use super::super::{try_map_parallel, verified, ObjectStore, PreparedObject};
 use super::{
     check_object_len, create_temp, object_too_large, publish_immutable_object, read_object,
-    record_missing_parents, run_bounded_parallel, sync_dir, sync_dirs, FsStore,
+    record_missing_parents, run_fs_sync_tasks, sync_dir, sync_dirs, FsStore, FsSyncTask,
 };
 use crate::error::KernelError;
 use crate::hash::ObjectId;
@@ -43,10 +43,7 @@ pub(super) struct StagedWrite {
     pub(super) temp: PathBuf,
     pub(super) target: PathBuf,
     pub(super) dir: PathBuf,
-    #[cfg(target_os = "linux")]
     pub(super) file: Option<File>,
-    #[cfg(not(target_os = "linux"))]
-    pub(super) file: File,
 }
 
 #[derive(Default)]
@@ -118,7 +115,7 @@ impl<'a> FsStoreBatch<'a> {
     /// the stored objects.
     #[cfg(target_os = "linux")]
     pub fn finish(self) -> Result<(), KernelError> {
-        let (staged, mut touched_dirs, mut parents) = {
+        let (mut staged, mut touched_dirs, mut parents) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.staged.is_empty() {
                 return Ok(());
@@ -134,10 +131,14 @@ impl<'a> FsStoreBatch<'a> {
         if staged.len() < LINUX_SYNCFS_THRESHOLD {
             // Phase 1: make all staged file payloads durable in parallel before
             // publishing any content-addressed entry via rename.
-            let sync_res = run_bounded_parallel(&staged, |item| match item.file.as_ref() {
-                Some(file) => sync_staged_file(file),
-                None => File::open(&item.temp).and_then(|file| sync_staged_file(&file)),
-            });
+            let sync_tasks: Vec<FsSyncTask> = staged
+                .iter_mut()
+                .map(|item| match item.file.take() {
+                    Some(file) => FsSyncTask::File(file),
+                    None => FsSyncTask::TempPath(item.temp.clone()),
+                })
+                .collect();
+            let sync_res = run_fs_sync_tasks(sync_tasks);
             if let Err(e) = sync_res {
                 cleanup_staged(staged);
                 return Err(e.into());
@@ -163,7 +164,7 @@ impl<'a> FsStoreBatch<'a> {
             }
             let dirs: Vec<PathBuf> = touched_dirs.into_iter().collect();
 
-            sync_dirs(&dirs)?;
+            sync_dirs(dirs)?;
             parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
             for parent in &parents {
                 sync_dir(parent)?;
@@ -227,7 +228,7 @@ impl<'a> FsStoreBatch<'a> {
             )
         };
 
-        sync_dirs(&dirs)?;
+        sync_dirs(dirs)?;
         // Sync lazily created directory parents deepest-first so each new
         // subdirectory entry is durable in its parent after its own entries.
         parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
@@ -360,7 +361,7 @@ impl<'a> FsStoreBatch<'a> {
                         temp,
                         target,
                         dir,
-                        file,
+                        file: Some(file),
                     });
                     state.staged.len() >= BATCH_CHUNK_SIZE
                 }
@@ -377,7 +378,7 @@ impl<'a> FsStoreBatch<'a> {
 
     #[cfg(not(target_os = "linux"))]
     fn flush_staged(&self) -> io::Result<()> {
-        let staged = {
+        let mut staged = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.staged.is_empty() {
                 return Ok(());
@@ -385,7 +386,11 @@ impl<'a> FsStoreBatch<'a> {
             std::mem::take(&mut state.staged)
         };
 
-        let sync_result = run_bounded_parallel(&staged, |item| item.file.sync_data());
+        let sync_tasks: Vec<FsSyncTask> = staged
+            .iter_mut()
+            .filter_map(|item| item.file.take().map(FsSyncTask::File))
+            .collect();
+        let sync_result = run_fs_sync_tasks(sync_tasks);
 
         if let Err(e) = sync_result {
             {
@@ -593,7 +598,7 @@ fn cleanup_staged(staged: impl IntoIterator<Item = StagedWrite>) {
 }
 
 #[cfg(target_os = "linux")]
-fn sync_staged_file(file: &File) -> io::Result<()> {
+pub(super) fn sync_staged_file(file: &File) -> io::Result<()> {
     #[cfg(test)]
     sync_data_hook::before_call()?;
     file.sync_data()
@@ -663,12 +668,15 @@ pub(super) mod sync_data_hook {
             RefCell::new(Arc::new(Mutex::new(State::default())));
     }
 
-    pub(in crate::store::fs) fn current() -> Arc<Mutex<State>> {
-        STATE.with(|s| Arc::clone(&s.borrow()))
+    #[derive(Clone)]
+    pub(in crate::store::fs) struct Context(Arc<Mutex<State>>);
+
+    pub(in crate::store::fs) fn current() -> Context {
+        STATE.with(|s| Context(Arc::clone(&s.borrow())))
     }
 
-    pub(in crate::store::fs) fn set_current(ctx: Arc<Mutex<State>>) {
-        STATE.with(|s| *s.borrow_mut() = ctx);
+    pub(in crate::store::fs) fn set_current(ctx: Context) {
+        STATE.with(|s| *s.borrow_mut() = ctx.0);
     }
 
     pub(in crate::store::fs) fn reset() {
