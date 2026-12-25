@@ -2,7 +2,9 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 // Feature: m4-server-core, Property AT-C16: deterministic DAG bases
-use pqvcs_server_ops::dag_bases::*;
+use pqvcs_server_ops::dag_bases::{
+    compare_entry_ids, maximal_common_bases, DagBaseError, DagBaseErrorKind, DagLimits,
+};
 use std::collections::BTreeSet;
 
 type TestDag = BTreeMap<Vec<u8>, Vec<Vec<u8>>>;

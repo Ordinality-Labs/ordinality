@@ -9,12 +9,13 @@
 
 use std::ffi::{OsStr, OsString};
 
-use clap::{Args, Command as ClapCommand, FromArgMatches, Parser, Subcommand};
+use clap::{Args, Command as ClapCommand, CommandFactory, FromArgMatches, Subcommand};
 
 mod nested;
 
 pub(super) use nested::NestedChild;
 
+use super::color::{apply_clap_color, resolve_clap_color_choice};
 use super::{Cli, Command, GlobalArgs};
 use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
@@ -643,8 +644,9 @@ pub(super) fn targets_proof_verify(args: &[OsString]) -> bool {
 }
 
 pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
+    let clap_color = resolve_clap_color_choice(args);
     if let Some(stage_one) = scan_stage_one(args) {
-        let cmd = build_scoped_command(stage_one);
+        let cmd = apply_clap_color(build_scoped_command(stage_one), clap_color);
         let matches = cmd.try_get_matches_from(args)?;
         let global = GlobalArgs::from_arg_matches(&matches)?;
         if let Some((_, sub_matches)) = matches.subcommand()
@@ -653,5 +655,6 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
             return Ok(Cli { global, command });
         }
     }
-    Cli::try_parse_from(args)
+    let matches = apply_clap_color(Cli::command(), clap_color).try_get_matches_from(args)?;
+    Cli::from_arg_matches(&matches)
 }

@@ -1,4 +1,4 @@
-use pqvcs_kernel::record::hosted_policy::*;
+use pqvcs_kernel::record::hosted_policy::{HostedPolicyDecision, HostedPolicyRelease};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::Payload;

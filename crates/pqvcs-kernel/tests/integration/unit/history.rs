@@ -10,7 +10,10 @@ fn encode_optional_object_id(
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::error::{DecodeError, KernelError};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::*;
+use pqvcs_kernel::history::{
+    check_entry_name, fold, Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind,
+    Tree, TreeEntry, View,
+};
 
 use pqvcs_kernel::hash::HashAlgorithm;
 

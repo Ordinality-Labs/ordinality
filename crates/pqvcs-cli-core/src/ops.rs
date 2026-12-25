@@ -206,10 +206,9 @@ impl IndexData {
 }
 
 impl OpIndex {
-    /// Opens `.ord/oplog` (the Requirement 4 recovery rules apply) and
-    /// replays it in a single streaming pass. A record whose payload doesn't
-    /// decode, or that has no output View, is [`KernelError::Corrupt`] at its
-    /// position. Git sync Operations must also name a decodable Git_Sync_Record.
+    /// Opens `.ord/oplog` (Requirement 4 recovery rules) and replays it in one streaming pass.
+    /// Records with undecodable payloads or no output View fail with [`KernelError::Corrupt`].
+    /// Git sync Operations must also name a decodable Git_Sync_Record.
     pub fn open(repo: &Repo) -> Result<(Self, OpenReport), CliError> {
         if repo.lock_mode() != LockMode::Write {
             return Err(KernelError::InvalidParams(
@@ -217,6 +216,7 @@ impl OpIndex {
             )
             .into());
         }
+        repo.verify_oplog_owner()?;
         let _oplog_lock = repo.lock_oplog(LockMode::Write)?;
         let path = repo.dir().join("oplog");
         let mut index = IndexData::default();
@@ -240,11 +240,11 @@ impl OpIndex {
         ))
     }
 
-    /// Replays `.ord/oplog` without changing it, for readers holding the
-    /// shared lock: the same Operations [`open`](Self::open) would give, but a
-    /// torn tail is left in place and reported, a missing log is
-    /// [`CliError::Io`], and [`record`] on the result fails without writing.
+    /// Replays `.ord/oplog` without changing it, for readers holding the shared lock: the same
+    /// Operations [`open`](Self::open) would give, but a torn tail is left in place and reported,
+    /// a missing log is [`CliError::Io`], and [`record`] on the result fails without writing.
     pub fn open_read_only(repo: &Repo) -> Result<(Self, ReadReport), CliError> {
+        repo.verify_oplog_owner()?;
         let _oplog_lock = repo.lock_oplog(LockMode::Read)?;
         let path = repo.dir().join("oplog");
         let mut index = IndexData::default();
@@ -812,8 +812,8 @@ pub fn record_batch(
 pub fn open_index_read_only(repo: &Repo) -> Result<OpIndex, CliError> {
     let (idx, report) = OpIndex::open_read_only(repo)?;
     if report.unrecovered_tail_bytes > 0 {
-        crate::stderr::write_line(&format!(
-            "ord: warning: the operation log ends in {} bytes of an unfinished operation, not shown; \
+        crate::helpers::write_warning(&format!(
+            "the operation log ends in {} bytes of an unfinished operation, not shown; \
              the next command that writes moves them to a sidecar",
             report.unrecovered_tail_bytes
         ));
@@ -827,8 +827,8 @@ pub fn open_index_read_only(repo: &Repo) -> Result<OpIndex, CliError> {
 pub fn open_index_write(repo: &Repo) -> Result<OpIndex, CliError> {
     let (idx, report) = OpIndex::open(repo)?;
     if report.discarded_tail_bytes > 0 {
-        crate::stderr::write_line(&format!(
-            "ord: warning: discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
+        crate::helpers::write_warning(&format!(
+            "discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
             report.discarded_tail_bytes
         ));
     }

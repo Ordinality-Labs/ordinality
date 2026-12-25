@@ -10,7 +10,7 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::super::*;
+use super::super::{ProductionMutationGate, RecoveryCoordinator};
 use super::concurrency_harness::{
     fixture_scope, run_with_timeout, signed_policy_request, test_operator_bindings,
     test_ops_adapter, ConcurrencyStore, HookedCoverage, NoopHandler,

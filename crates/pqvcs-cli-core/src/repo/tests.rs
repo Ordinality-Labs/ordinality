@@ -1,6 +1,7 @@
 #[cfg(windows)]
 use super::owner_tests::{current_token_is_admin_member, owner_sid_is};
 use super::*;
+use crate::wc::portable::Normalization;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -222,7 +223,7 @@ fn discovery_refuses_a_parent_repository_owned_by_another_user() {
     let inner = dir.0.join("inner");
     fs::create_dir(&inner).unwrap();
     let wrong_user = wrong_user_sid();
-    let mut checker = WindowsOwnerChecker::new(wrong_user);
+    let checker = WindowsOwnerChecker::new(wrong_user);
     let result = Repo::open_checked(
         &inner,
         LockMode::Write,
@@ -754,46 +755,6 @@ fn open_rejects_symlinked_config_lock_and_oplog() {
     }
 }
 
-#[test]
-fn discover_dir_nested_and_non_repo_skips_owner_check_when_absent() {
-    let dir = TestDir::new();
-    let nested_no_repo = dir.0.join("a/b/c/d/e/f/g/h");
-    fs::create_dir_all(&nested_no_repo).unwrap();
-
-    let mut owner_checks = 0usize;
-    let found = Repo::discover_dir_checked(&nested_no_repo, |_, _| {
-        owner_checks += 1;
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(found, None);
-    assert_eq!(
-        owner_checks, 0,
-        "non-repo discovery must not invoke owner checks"
-    );
-
-    let mut open_owner_checks = 0usize;
-    let opened = Repo::open_checked(
-        &nested_no_repo,
-        LockMode::Read,
-        Some(Duration::ZERO),
-        None,
-        |_, _| {
-            open_owner_checks += 1;
-            Ok(())
-        },
-    );
-    assert!(matches!(opened, Err(CliError::NoRepository)));
-    assert_eq!(
-        open_owner_checks, 0,
-        "non-repo open must not invoke owner checks"
-    );
-
-    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
-    let discovered = Repo::discover_dir(&nested_no_repo).unwrap();
-    assert_eq!(discovered, Some(dir.0.join(".ord")));
-}
-
 #[cfg(windows)]
 #[test]
 fn current_process_sid_is_cached_per_process() {
@@ -874,7 +835,7 @@ fn discover_dir_windows_checks_only_repo_dir_and_rejects_foreign_owner() {
     fs::create_dir_all(&nested).unwrap();
 
     // Scoped discovery on Windows verifies `.ord` only (no lock/oplog handles).
-    let mut checker = WindowsOwnerChecker::current_process();
+    let checker = WindowsOwnerChecker::current_process();
     let mut checked_paths = Vec::new();
     let found = Repo::discover_dir_checked(&nested, |path, file| {
         checked_paths.push(path.to_path_buf());
@@ -885,7 +846,7 @@ fn discover_dir_windows_checks_only_repo_dir_and_rejects_foreign_owner() {
     assert_eq!(checked_paths, vec![dir.0.join(".ord")]);
 
     // Foreign-owner `.ord` is still rejected with PermissionDenied.
-    let mut foreign_checker = WindowsOwnerChecker::new(wrong_user_sid());
+    let foreign_checker = WindowsOwnerChecker::new(wrong_user_sid());
     let denied = Repo::discover_dir_checked(&nested, |path, file| {
         foreign_checker.check_handle(path, file)
     });

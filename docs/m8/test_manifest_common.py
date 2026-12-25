@@ -10,11 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-_M8_DIR = str(Path(__file__).resolve().parent)
-if _M8_DIR not in sys.path:
-    sys.path.insert(0, _M8_DIR)
-
-import manifest_common as mc  # noqa: E402
+from docs.m8 import manifest_common as mc
 
 
 class CustomManifestError(ValueError):

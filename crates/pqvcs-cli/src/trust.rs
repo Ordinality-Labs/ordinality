@@ -16,7 +16,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
+#[cfg(test)]
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
@@ -316,39 +318,42 @@ impl TrustStore {
     /// back to repo-local or empty entries if the global key store or trust store
     /// cannot be read.
     pub fn load_merged_or_warn(repo: &Repo) -> Self {
-        let mut buf = Vec::new();
-        let store = Self::load_merged_or_warn_with(repo, crate::keys::device_key_store(), &mut buf);
-        if !buf.is_empty() {
-            let text = String::from_utf8_lossy(&buf);
-            for line in text.lines() {
-                pqvcs_cli_core::stderr::write_line(line);
-            }
-        }
-        store
+        Self::load_merged_or_warn_with_sink(repo, crate::keys::device_key_store(), |msg| {
+            crate::helpers::write_warning(msg);
+        })
     }
 
+    #[cfg(test)]
     fn load_merged_or_warn_with(
         repo: &Repo,
         global_store: Result<KeyStore, pqvcs_keystore::KeyStoreError>,
         err_out: &mut dyn Write,
     ) -> Self {
+        Self::load_merged_or_warn_with_sink(repo, global_store, |msg| {
+            let _ = writeln!(err_out, "ord: warning: {msg}");
+        })
+    }
+
+    fn load_merged_or_warn_with_sink(
+        repo: &Repo,
+        global_store: Result<KeyStore, pqvcs_keystore::KeyStoreError>,
+        mut warn: impl FnMut(&str),
+    ) -> Self {
         let global_store = match global_store {
             Ok(store) => Some(store),
             Err(e) => {
-                let _ = writeln!(
-                    err_out,
-                    "ord: warning: can't locate the global key store, so global signer labels are not shown: {e}"
-                );
+                warn(&format!(
+                    "can't locate the global key store, so global signer labels are not shown: {e}"
+                ));
                 None
             }
         };
         match Self::load_merged(Some(repo), global_store.as_ref()) {
             Ok(store) => store,
             Err(e) => {
-                let _ = writeln!(
-                    err_out,
-                    "ord: warning: can't read the local trust store, so signer labels are not shown: {e}"
-                );
+                warn(&format!(
+                    "can't read the local trust store, so signer labels are not shown: {e}"
+                ));
                 Self::default()
             }
         }

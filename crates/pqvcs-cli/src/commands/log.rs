@@ -375,8 +375,8 @@ pub(crate) fn warn_unreadable_key(repo: &Repo, ctx: &RunContext) -> Option<KeyId
     match found {
         Ok(key) => key.map(|(id, _)| id),
         Err(e) => {
-            ctx.write_stderr_line(&format!(
-                "ord: warning: can't read the device key, so no signer is shown as you: {e}"
+            ctx.write_warning(&format!(
+                "can't read the device key, so no signer is shown as you: {e}"
             ));
             None
         }
