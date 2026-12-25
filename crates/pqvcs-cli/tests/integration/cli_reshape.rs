@@ -12,7 +12,7 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::{
+use pqvcs_cli_test_support::{
     current_view, init_repo_with_snapshot as init_repo, inspect, load as get, ok_output as ok,
     op_types, read_work, set_case_insensitive, stderr, stdout, with_write_repo,
     write_work as write, OrdHarness,
@@ -211,7 +211,7 @@ fn partial_save_under_scoped_agent_ignores_unrelated_wc_edits() {
     // Agent edit inside scope.
     write(&ord, "src/lib.rs", b"pub fn a() -> i32 { 1 }\n");
 
-    let ord_bin = crate::common::binary();
+    let ord_bin = pqvcs_cli_test_support::binary();
     let ord_bin = ord_bin.to_str().unwrap();
 
     // Saving the in-scope path succeeds despite unrelated out-of-scope edits in @.

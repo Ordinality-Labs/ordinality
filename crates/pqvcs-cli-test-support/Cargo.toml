@@ -1,0 +1,19 @@
+[package]
+name = "pqvcs-cli-test-support"
+description = "Dev-only shared integration test harness for pqvcs-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+# Keep default-features = false so --no-default-features builds never
+# re-enable mldsa-context through this dev-only support crate.
+pqvcs-cli = { path = "../pqvcs-cli", default-features = false }
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
+hex.workspace = true
+proptest.workspace = true

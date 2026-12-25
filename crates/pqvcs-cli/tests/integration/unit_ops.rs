@@ -4,10 +4,12 @@ mod git_tests {
     use pqvcs_kernel::git::{HeadState, ObjectFormat};
     use pqvcs_kernel::history::ChangeId;
 
-    use crate::common::lib_fixture::{fixture, init, revision, snapshot, undo, view, Fixture};
     use pqvcs_cli::error::CliError;
     use pqvcs_cli::ops::{record, OpIndex};
     use pqvcs_cli::revset;
+    use pqvcs_cli_test_support::lib_fixture::{
+        fixture, init, revision, snapshot, undo, view, Fixture,
+    };
     use pqvcs_kernel::encoding::Canonical;
     use pqvcs_kernel::git::GitSyncRecord;
     use pqvcs_kernel::hash::ObjectId;
