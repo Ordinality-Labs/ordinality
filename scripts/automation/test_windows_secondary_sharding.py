@@ -277,8 +277,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
                 "crates/pqvcs-sign/src/lib.rs",
                 ["NoDefaultTests"],
                 [
-                    {"lane": "NoDefaultTests", "shard": 1, "shard_count": 2},
-                    {"lane": "NoDefaultTests", "shard": 2, "shard_count": 2},
+                    {"lane": "NoDefaultTests", "shard": 1, "shard_count": 1},
                 ],
             ),
             (
@@ -286,12 +285,9 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
                 "crates/pqvcs-cli/src/main.rs",
                 ["NoDefaultTests", "FaultTests"],
                 [
-                    {"lane": "NoDefaultTests", "shard": 1, "shard_count": 2},
-                    {"lane": "NoDefaultTests", "shard": 2, "shard_count": 2},
-                    {"lane": "FaultTests", "shard": 1, "shard_count": 4},
-                    {"lane": "FaultTests", "shard": 2, "shard_count": 4},
-                    {"lane": "FaultTests", "shard": 3, "shard_count": 4},
-                    {"lane": "FaultTests", "shard": 4, "shard_count": 4},
+                    {"lane": "NoDefaultTests", "shard": 1, "shard_count": 1},
+                    {"lane": "FaultTests", "shard": 1, "shard_count": 2},
+                    {"lane": "FaultTests", "shard": 2, "shard_count": 2},
                 ],
             ),
         )
