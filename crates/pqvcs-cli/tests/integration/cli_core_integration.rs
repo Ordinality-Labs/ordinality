@@ -64,8 +64,6 @@ mod cli_verify;
 mod cli_verify_batch;
 mod cli_verify_scope;
 mod cli_workspace;
-#[allow(dead_code)]
-mod common;
 mod common_tests;
 mod git_commands;
 #[allow(dead_code)]

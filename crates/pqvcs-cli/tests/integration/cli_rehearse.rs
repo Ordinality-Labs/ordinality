@@ -7,12 +7,12 @@ use std::process::Output;
 use std::sync::OnceLock;
 
 use crate::cli_git_colocate::{git_ok, ord_command};
-use crate::common::git::{git_stdin, git_text, init_git, RepoTemplate};
-use crate::common::git_in_process::{
+use crate::m9_support::{digest_diff, tree_digest};
+use pqvcs_cli_test_support::git::{git_stdin, git_text, init_git, RepoTemplate};
+use pqvcs_cli_test_support::git_in_process::{
     init_default_in_process, init_in_process, save_message_in_process,
 };
-use crate::common::{shared_keys, stdout, OrdHarness, TestDir};
-use crate::m9_support::{digest_diff, tree_digest};
+use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness, TestDir};
 
 const OID_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -43,7 +43,7 @@ fn colocated(name: &str) -> OrdHarness {
 fn inventory(ord: &OrdHarness, extra: &[&str]) -> Output {
     let mut args = vec!["rehearse", "inventory", "--json"];
     args.extend_from_slice(extra);
-    crate::common::git::run_ord_in_process(ord, &args)
+    pqvcs_cli_test_support::git::run_ord_in_process(ord, &args)
 }
 
 /// `(source, name, state)` of every candidate in a JSON listing.
@@ -148,7 +148,7 @@ fn m9_rehearse_inventory_reports_a_shallow_base_and_never_calls_it_available() {
     let source = TestDir::new("m9-inv-shallow-src");
     let src = source.path().to_str().unwrap().to_owned();
     git_ok(&ord, &["init", "--quiet", "--template=", &src]);
-    crate::common::git::disable_git_maintenance_at(source.path());
+    pqvcs_cli_test_support::git::disable_git_maintenance_at(source.path());
     let at = |args: &[&str]| {
         let mut full = vec!["-C", src.as_str()];
         full.extend_from_slice(args);
@@ -180,8 +180,8 @@ fn m9_rehearse_inventory_reports_a_shallow_base_and_never_calls_it_available() {
             &work,
         ],
     );
-    crate::common::git::disable_git_maintenance_at(&ord.work());
-    crate::common::git::ok_ord_in_process(&ord, &["init"]);
+    pqvcs_cli_test_support::git::disable_git_maintenance_at(&ord.work());
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init"]);
 
     let json = stdout(&inventory(&ord, &[]));
     let rows = rows(&json);
@@ -414,7 +414,7 @@ fn many(ord: &OrdHarness, count: usize, extra: &[&str]) -> String {
     let mut args = vec!["rehearse", "inventory", "--json"];
     args.extend(names.iter().map(String::as_str));
     args.extend_from_slice(extra);
-    let out = crate::common::git::run_ord_in_process(ord, &args);
+    let out = pqvcs_cli_test_support::git::run_ord_in_process(ord, &args);
     assert!(out.status.success(), "{out:?}");
     stdout(&out)
 }
@@ -509,7 +509,10 @@ fn m9_rehearse_inventory_leaves_the_working_tree_ord_directory_git_and_refs_unch
 
     let plain = standalone("m9-inv-readonly-standalone");
     let before = tree_digest(&plain.work());
-    crate::common::git::ok_ord_in_process(&plain, &["rehearse", "inventory", "--candidate", "@-"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(
+        &plain,
+        &["rehearse", "inventory", "--candidate", "@-"],
+    );
     assert_eq!(
         digest_diff(&before, &tree_digest(&plain.work())),
         Vec::<String>::new()

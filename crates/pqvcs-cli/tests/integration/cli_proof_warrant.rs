@@ -10,7 +10,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{op_type, AgentChangeWarrant, StoredRecord};
 use pqvcs_keystore::KeyStore;
 
-use crate::common::{stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 #[test]
 fn proof_warrant_resolves_prefixes_latest_and_rejects_ambiguous_or_missing_runs() {
@@ -69,8 +69,9 @@ fn proof_warrant_resolves_prefixes_latest_and_rejects_ambiguous_or_missing_runs(
         let mut idx = open_index_write(&repo).unwrap();
         let key_store = KeyStore::file(ord.key_dir());
         let device = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
-        let view = crate::common::current_view(&repo, &idx);
-        let signer_a = crate::common::agent_signer(&repo, &device, run_a, b"local:bot-a", true);
+        let view = pqvcs_cli_test_support::current_view(&repo, &idx);
+        let signer_a =
+            pqvcs_cli_test_support::agent_signer(&repo, &device, run_a, b"local:bot-a", true);
         record(
             &repo,
             &mut idx,
@@ -133,8 +134,9 @@ fn proof_warrant_resolves_prefixes_latest_and_rejects_ambiguous_or_missing_runs(
         let mut idx = open_index_write(&repo).unwrap();
         let key_store = KeyStore::file(ord.key_dir());
         let device = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
-        let view = crate::common::current_view(&repo, &idx);
-        let signer_b = crate::common::agent_signer(&repo, &device, run_b, b"local:bot-b", true);
+        let view = pqvcs_cli_test_support::current_view(&repo, &idx);
+        let signer_b =
+            pqvcs_cli_test_support::agent_signer(&repo, &device, run_b, b"local:bot-b", true);
         record(
             &repo,
             &mut idx,

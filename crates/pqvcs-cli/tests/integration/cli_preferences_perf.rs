@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::common::{stderr, stdout, OrdHarness, TestDir};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
 
 fn canonicalize_entry(path: &Path) -> PathBuf {
     assert!(
