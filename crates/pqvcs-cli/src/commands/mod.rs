@@ -44,6 +44,7 @@ pub(crate) mod proof_create;
 pub(crate) mod proof_output;
 pub(crate) mod proof_protect;
 pub(crate) mod proof_show;
+pub(crate) mod proof_trust;
 pub(crate) mod proof_verify;
 pub(crate) mod proof_verify_decode;
 pub mod provenance;
