@@ -29,6 +29,7 @@ std::thread_local! {
     static LAST_HEADER_READ_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Resets thread-local mapping-cache read counters for tests.
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub fn reset_cache_read_counts() {
@@ -37,18 +38,21 @@ pub fn reset_cache_read_counts() {
     LAST_HEADER_READ_BYTES.with(|c| c.set(0));
 }
 
+/// Returns the number of full `.ord/git/mapping-cache` reads on the current thread.
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub fn full_cache_read_count() -> usize {
     FULL_CACHE_READS.with(std::cell::Cell::get)
 }
 
+/// Returns the number of header-only `.ord/git/mapping-cache` reads on the current thread.
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub fn header_cache_read_count() -> usize {
     HEADER_CACHE_READS.with(std::cell::Cell::get)
 }
 
+/// Returns the byte count of the last header-only `.ord/git/mapping-cache` read.
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub fn last_header_read_bytes() -> usize {
@@ -163,12 +167,18 @@ pub fn load_read_only_with_store<S: ObjectStore>(
 
 /// Like [`load`], reusing a pre-read `.ord/git/config` [`ObjectFormat`] when
 /// the caller already loaded [`BridgeConfig`](colocate::BridgeConfig).
-pub(crate) fn load_with_format(
+pub fn load_with_format(
     repo: &Repo,
     idx: &OpIndex,
     config_format: Option<ObjectFormat>,
 ) -> Result<Mapping, CliError> {
-    load_inner(repo, repo.store(), idx, true, Some(config_format))
+    load_inner(
+        repo,
+        repo.store(),
+        idx,
+        repo.lock_mode() == LockMode::Write,
+        Some(config_format),
+    )
 }
 
 /// Reads only the checksummed sync-point header prefix from

@@ -1,4 +1,5 @@
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::state::Entry as WcEntry;
 use pqvcs_cli_core::wc::tree::TreeCache;
 use pqvcs_cli_core::CliError;
 use pqvcs_cli_git::git::config::{Eol, GitConfig};
@@ -9,6 +10,7 @@ use pqvcs_kernel::history::{EntryKind, Tree};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use std::collections::BTreeMap;
 use std::fs;
 
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
@@ -619,4 +621,113 @@ fn delegated_rule_scopes_isolate_sibling_directories_and_prefix_boundaries() {
     let mut info_attrs = Attributes::new(false);
     info_attrs.info = info_attrs.parse(b"*.x filter=demo\n", true);
     assert!(info_attrs.has_opaque_delegated_rules_in_subtree(b"other", &lfs_cfg));
+}
+
+#[test]
+fn from_entries_in_matches_from_tree_with_zero_tree_decodes() {
+    struct CountingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        gets: std::cell::RefCell<Vec<ObjectId>>,
+    }
+    impl ObjectStore for CountingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, pqvcs_kernel::KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, pqvcs_kernel::KernelError> {
+            self.gets.borrow_mut().push(id.clone());
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, pqvcs_kernel::KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let dir = TestDir::new();
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let root_attr = attr_entry(&repo, EntryKind::File, b"*.txt text\n*.bin filter=lfs\n");
+    let nested_attr = attr_entry(
+        &repo,
+        EntryKind::Executable,
+        b"*.txt -text\n*.dat filter=lfs\n",
+    );
+    let symlink_attr = attr_entry(&repo, EntryKind::Symlink, b"*.sym filter=lfs\n");
+    let sub_tree = tree(&repo, vec![nested_attr.clone()]);
+    let sym_tree = tree(&repo, vec![symlink_attr.clone()]);
+    let root_id = tree(
+        &repo,
+        vec![
+            root_attr.clone(),
+            TreeEntry {
+                name: b"nested".to_vec(),
+                kind: EntryKind::Directory,
+                target: sub_tree.clone(),
+            },
+            TreeEntry {
+                name: b"symdir".to_vec(),
+                kind: EntryKind::Directory,
+                target: sym_tree.clone(),
+            },
+        ],
+    );
+
+    let ext_path = repo.root().join("ext.gitattributes");
+    std::fs::write(&ext_path, b"*.ext filter=lfs\n").unwrap();
+    let info_path = repo.root().join(".git/info/attributes");
+    std::fs::create_dir_all(info_path.parent().unwrap()).unwrap();
+    std::fs::write(&info_path, b"*.info filter=lfs\n").unwrap();
+
+    let mut cfg = config(AutoCrlf::False, Eol::Lf);
+    cfg.attributes_file = Some(ext_path);
+
+    let mut entries = BTreeMap::new();
+    entries.insert(
+        b".gitattributes".to_vec(),
+        WcEntry {
+            kind: EntryKind::File,
+            target: root_attr.target.clone(),
+        },
+    );
+    entries.insert(
+        b"nested/.gitattributes".to_vec(),
+        WcEntry {
+            kind: EntryKind::Executable,
+            target: nested_attr.target.clone(),
+        },
+    );
+    entries.insert(
+        b"symdir/.gitattributes".to_vec(),
+        WcEntry {
+            kind: EntryKind::Symlink,
+            target: symlink_attr.target.clone(),
+        },
+    );
+
+    let counting = CountingStore {
+        inner: repo.store(),
+        gets: std::cell::RefCell::new(Vec::new()),
+    };
+    let from_entries = Attributes::from_entries_in(&repo, &counting, &entries, &cfg).unwrap();
+    let from_tree = Attributes::from_tree(&repo, &root_id, &cfg).unwrap();
+
+    for path in [
+        &b"a.txt"[..],
+        b"nested/a.txt",
+        b"asset.bin",
+        b"nested/asset.dat",
+        b"symdir/a.sym",
+        b"a.ext",
+        b"a.info",
+    ] {
+        assert_eq!(
+            from_entries.for_path(path).unwrap(),
+            from_tree.for_path(path).unwrap(),
+            "attributes mismatch for {}",
+            String::from_utf8_lossy(path)
+        );
+    }
+    let gets = counting.gets.borrow();
+    assert!(!gets.contains(&root_id));
+    assert!(!gets.contains(&sub_tree));
+    assert!(!gets.contains(&sym_tree));
+    assert_eq!(gets.len(), 2, "must read only the two .gitattributes blobs");
 }
