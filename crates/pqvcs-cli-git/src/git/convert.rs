@@ -23,16 +23,18 @@ mod cat_file;
 mod filter_state;
 mod workers;
 
-pub(crate) use self::cat_file::FilteredCatFile;
-#[cfg(test)]
-use self::cat_file::MarkerSearcher;
-pub(crate) use self::filter_state::{
+#[doc(hidden)]
+pub use self::cat_file::{FilteredCatFile, MarkerSearcher};
+#[doc(hidden)]
+pub use self::filter_state::{
     compute_driver_fingerprints, snapshot_for_attrs, FilterReusePolicy, FilterState,
 };
-pub(crate) use self::workers::{
+use self::workers::parse_hash_object_id;
+#[doc(hidden)]
+pub use self::workers::{
     clean_batch_with_git, smudge_batch_with_attributes, smudge_with_attributes,
+    work_tree_matches_attributes,
 };
-use self::workers::{parse_hash_object_id, work_tree_matches_attributes};
 
 /// The result of deciding how to convert working-tree bytes to a Git blob.
 #[derive(Debug)]
@@ -45,7 +47,8 @@ pub enum Cleaned {
 
 /// The result of deciding how to convert a Git blob to working-tree bytes.
 #[derive(Debug)]
-pub(crate) enum Smudged {
+#[doc(hidden)]
+pub enum Smudged {
     /// The bytes to write to a working file.
     Bytes(Vec<u8>),
     /// Git must perform the conversion.
@@ -166,7 +169,8 @@ fn is_git_lfs_process_command(cmd: &[u8]) -> bool {
 
 /// Reports whether the named Git filter is configured as a standard Git LFS
 /// clean/process command under `cfg.filters`.
-pub(crate) fn is_standard_git_lfs_clean_filter(name: &[u8], cfg: &GitConfig) -> bool {
+#[doc(hidden)]
+pub fn is_standard_git_lfs_clean_filter(name: &[u8], cfg: &GitConfig) -> bool {
     if name.is_empty() {
         return false;
     }
@@ -204,34 +208,36 @@ pub(crate) fn is_standard_git_lfs_clean_filter(name: &[u8], cfg: &GitConfig) -> 
 
 /// Reports whether the named Git filter is classified as a deterministic clean
 /// filter (standard Git LFS) under `cfg.filters`.
-#[cfg(test)]
-pub(crate) fn is_deterministic_clean_filter(name: &[u8], cfg: &GitConfig) -> bool {
+#[doc(hidden)]
+pub fn is_deterministic_clean_filter(name: &[u8], cfg: &GitConfig) -> bool {
     is_standard_git_lfs_clean_filter(name, cfg)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(debug_assertions, unix))]
 std::thread_local! {
     static CLEAN_WITH_GIT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CLEAN_SCRATCH_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(debug_assertions, unix))]
 fn record_clean_with_git_call() {
     CLEAN_WITH_GIT_CALLS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(all(test, unix))]
-pub(super) fn take_clean_with_git_calls() -> usize {
+#[cfg(all(debug_assertions, unix))]
+#[doc(hidden)]
+pub fn take_clean_with_git_calls() -> usize {
     CLEAN_WITH_GIT_CALLS.with(|count| count.replace(0))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(debug_assertions, unix))]
 fn record_clean_scratch_write() {
     CLEAN_SCRATCH_WRITES.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(all(test, unix))]
-pub(super) fn take_clean_scratch_writes() -> usize {
+#[cfg(all(debug_assertions, unix))]
+#[doc(hidden)]
+pub fn take_clean_scratch_writes() -> usize {
     CLEAN_SCRATCH_WRITES.with(|count| count.replace(0))
 }
 
@@ -287,7 +293,8 @@ fn has_text_crlf(blob: &[u8]) -> bool {
 }
 
 /// Converts bytes for the working tree, never doubling existing CRLFs.
-pub(crate) fn smudge(attrs: &PathAttrs, cfg: &GitConfig, blob: &[u8]) -> Result<Smudged, CliError> {
+#[doc(hidden)]
+pub fn smudge(attrs: &PathAttrs, cfg: &GitConfig, blob: &[u8]) -> Result<Smudged, CliError> {
     if asks_git(attrs) {
         return Ok(Smudged::AskGit);
     }
@@ -328,14 +335,16 @@ fn path_arg(path: &OsStr) -> OsString {
 /// directory is created on first use, reused across commits with incremental
 /// `.gitattributes` synchronization, and removed on drop.
 #[derive(Debug)]
-pub(crate) struct AttributeScratch {
+#[doc(hidden)]
+pub struct AttributeScratch {
     dir: PathBuf,
     attributes_file: Option<PathBuf>,
     filter_commands: BTreeMap<Vec<u8>, Vec<u8>>,
     filters: Option<Vec<OsString>>,
     written: BTreeMap<Vec<u8>, Vec<u8>>,
     created: bool,
-    batch_smudge: Option<FilteredCatFile>,
+    #[doc(hidden)]
+    pub batch_smudge: Option<FilteredCatFile>,
     batch_smudge_direct: bool,
     batch_smudge_tree_files: Vec<(Vec<u8>, Vec<u8>)>,
 }
@@ -362,7 +371,8 @@ impl AttributeScratch {
         }
     }
 
-    fn work_tree(&self) -> PathBuf {
+    #[doc(hidden)]
+    pub fn work_tree(&self) -> PathBuf {
         self.dir.join("tree")
     }
 
@@ -374,7 +384,8 @@ impl AttributeScratch {
     /// the real work tree, with its work tree and index, as Git runs them
     /// without the scratch context (filters may name repository-relative
     /// scripts). Emits nothing when no `filter.*` commands are configured.
-    fn filter_settings(&mut self) -> Result<&[OsString], CliError> {
+    #[doc(hidden)]
+    pub fn filter_settings(&mut self) -> Result<&[OsString], CliError> {
         if self.filters.is_none() {
             let mut settings = Vec::new();
             for (key, command) in &self.filter_commands {
@@ -461,8 +472,9 @@ impl AttributeScratch {
     }
 
     /// Makes the scratch work tree hold the safe `.gitattributes` files of `attrs`.
-    #[cfg(all(test, windows))]
-    fn prepare(&mut self, attrs: &Attributes, _path: &[u8]) -> Result<(), CliError> {
+    #[cfg(all(debug_assertions, windows))]
+    #[doc(hidden)]
+    pub fn prepare(&mut self, attrs: &Attributes, _path: &[u8]) -> Result<(), CliError> {
         self.sync_attributes(attrs)
     }
 }
@@ -492,7 +504,8 @@ const UNREPRESENTABLE_FILTER: &str = "Git filter setting is not representable";
 
 /// Whether Git resolves a configured path from its work tree: relative to
 /// Git, and not a `~` or `%(prefix)/` path that Git expands itself.
-fn from_work_tree(file: &Path) -> bool {
+#[doc(hidden)]
+pub fn from_work_tree(file: &Path) -> bool {
     let bytes = file.as_os_str().as_encoded_bytes();
     let rooted = cfg!(windows) && matches!(bytes.first(), Some(b'/' | b'\\'));
     file.is_relative()
@@ -520,7 +533,8 @@ fn is_gitattributes_path(path: &[u8]) -> bool {
 
 /// Whether a file path is safe to stage under the scratch work tree and pass
 /// line-delimited to `git hash-object -w --stdin-paths`.
-fn stage_path_is_safe(path: &[u8]) -> bool {
+#[doc(hidden)]
+pub fn stage_path_is_safe(path: &[u8]) -> bool {
     !path.is_empty()
         && !path.contains(&b'\n')
         && !path.contains(&b'\r')
@@ -549,7 +563,8 @@ fn attribute_dir_is_safe(dir: &[u8]) -> bool {
 }
 
 /// A `/`-separated Tree path as a path Git and the host accept.
-pub(crate) fn os_path(path: &[u8]) -> Result<&OsStr, CliError> {
+#[doc(hidden)]
+pub fn os_path(path: &[u8]) -> Result<&OsStr, CliError> {
     os_str(path, "path for Git clean conversion is not representable")
 }
 
@@ -567,7 +582,8 @@ fn os_str<'a>(bytes: &'a [u8], what: &'static str) -> Result<&'a OsStr, CliError
 
 /// Answers [`Cleaned::AskGit`] at export: store the filtered blob and return
 /// its ID, converted under `attrs`, the exported Tree's attributes.
-pub(crate) fn clean_with_git(
+#[doc(hidden)]
+pub fn clean_with_git(
     git: &Git,
     scratch: &mut AttributeScratch,
     attrs: &Attributes,
@@ -575,7 +591,7 @@ pub(crate) fn clean_with_git(
     path: &[u8],
     bytes: &[u8],
 ) -> Result<GitId, CliError> {
-    #[cfg(all(test, unix))]
+    #[cfg(all(debug_assertions, unix))]
     record_clean_with_git_call();
     if work_tree_matches_attributes(git.work_tree(), attrs, std::iter::once(path)) {
         let args = [
@@ -596,6 +612,3 @@ pub(crate) fn clean_with_git(
     let output = git.run_in(&scratch.work_tree(), &scratch.index(), &args, bytes)?;
     parse_hash_object_id(format, &output)
 }
-
-#[cfg(test)]
-mod tests;

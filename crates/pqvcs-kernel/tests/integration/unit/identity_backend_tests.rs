@@ -1,13 +1,15 @@
-use pqvcs_kernel::crypto::{KeyId, Profile, PublicKey};
+use pqvcs_kernel::crypto::{KeyId, Profile};
 use pqvcs_kernel::error::{DelegationError, KernelError};
 use pqvcs_kernel::identity::{
     delegation_covers, path_matches, split_scope_patterns, verify_delegation, Approval, KeyState,
     KeyStateModel, RecoveryPolicy, MAX_DELEGATION_MS,
 };
 use pqvcs_kernel::record::{
-    ActionRecord, ApprovalRecord, ApproverRole, DelegationRecord, DelegationScope, IdentityChange,
-    IdentityRecord, SignedRecord,
+    ActionRecord, ApprovalRecord, ApproverRole, DelegationRecord, IdentityChange, IdentityRecord,
+    SignedRecord,
 };
+
+use pqvcs_kernel::crypto::PublicKey;
 
 fn key(n: u8) -> KeyId {
     KeyId([n; 48])
@@ -99,7 +101,7 @@ fn admin_key_ids_are_derived_from_the_typed_keys() {
     // A Key_ID that merely looks like an admin's names no key.
     assert_eq!(p.admin_key(&key(200)), None);
     // The same key bytes under the two composite bindings are two admin keys.
-    let ecdsa = crate::unit::test_helpers::test_ecdsa_point(3);
+    let ecdsa = pqvcs_kernel::crypto::keys::test_ecdsa_point(3);
     let bound = |alg| PublicKey::composite(alg, &[3; 2592], &ecdsa).unwrap();
     let two = [
         bound(pqvcs_kernel::crypto::SigAlgorithm::CompositeMlDsa87EcdsaP384),
@@ -205,7 +207,7 @@ fn device_addition_by_a_valid_device_of_the_same_account() {
 fn component_keys_are_not_reused_across_bindings() {
     use pqvcs_kernel::crypto::SigAlgorithm;
     let p = policy();
-    let ecdsa = crate::unit::test_helpers::test_ecdsa_point(7);
+    let ecdsa = pqvcs_kernel::crypto::keys::test_ecdsa_point(7);
     let composite = |alg, mldsa: &[u8]| PublicKey::composite(alg, mldsa, &ecdsa).unwrap();
     let rfc = composite(SigAlgorithm::CompositeMlDsa87EcdsaP384, &[7; 2592]);
     let interim = composite(SigAlgorithm::InterimMlDsa87EcdsaP384, &[7; 2592]);
@@ -485,7 +487,7 @@ fn many_stars_stay_fast() {
 }
 
 use pqvcs_kernel::crypto::KeyPair;
-use pqvcs_kernel::record::{ActionScope, ActionType};
+use pqvcs_kernel::record::{ActionScope, ActionType, DelegationScope};
 
 fn delegation(not_before: u64, expiry: u64) -> DelegationRecord {
     DelegationRecord {

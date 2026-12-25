@@ -46,9 +46,6 @@ pub struct WhoArgs {
     /// Show at most this many matching revisions (requires `<PATH>`).
     #[arg(short = 'n', requires = "path")]
     pub count: Option<u64>,
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
     /// Show who changed this path, instead of this computer's key.
     pub path: Option<PathBuf>,
 }
@@ -59,7 +56,7 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
-    if args.json {
+    if ctx.is_json() {
         let out = match &args.path {
             None => {
                 if crate::git::colocate::is_colocated(&repo)

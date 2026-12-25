@@ -15,6 +15,7 @@ use super::github::{self, PullRequest};
 use super::types::{Candidate, Inventory, Probe, Source, State};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::forge::ForgeKind;
 use crate::helpers::{load_change_from_store as load_change, load_view};
 use crate::ops::{open_index_read_only, OpIndex};
 use crate::repo::Repo;
@@ -25,13 +26,28 @@ pub(crate) const DEFAULT_LIMIT: usize = 256;
 /// The largest bound a caller may ask for.
 pub(crate) const MAX_LIMIT: usize = 1024;
 
+/// Pre-fetched read-only forge candidate listing (collected while no repository
+/// lock is held so external forge CLIs never block concurrent `ord` commands).
+#[derive(Debug, Clone)]
+pub(crate) struct ForgeCandidates {
+    /// Forge kind (GitHub or GitLab).
+    pub kind: ForgeKind,
+    /// Display repository identifier (`OWNER/REPO` or `[HOST/]GROUP/PROJECT`).
+    pub repo_label: String,
+    /// Listed open requests, or the human-readable failure reason.
+    pub result: Result<Vec<PullRequest>, String>,
+}
+
 /// What to list.
 #[derive(Debug, Clone)]
 pub(crate) struct Request {
     /// `--candidate` arguments.
     pub explicit: Vec<String>,
-    /// `--github OWNER/REPO`, the only switch that may touch the network.
+    /// `--github OWNER/REPO`, the legacy switch that may touch the network.
     pub github: Option<String>,
+    /// Pre-fetched multi-forge candidates (from `--forge` or `--github`),
+    /// always read-only and collected without holding a repository lock.
+    pub forge_candidates: Option<ForgeCandidates>,
     /// The bound, at most [`MAX_LIMIT`].
     pub limit: usize,
 }
@@ -41,7 +57,7 @@ enum Pending {
     Explicit(String),
     OrdBranch(String, ObjectId),
     GitRef(String, String),
-    Pr(PullRequest),
+    Pr(ForgeKind, PullRequest),
     /// An adapter that could not list anything, shown as one `unknown` row.
     Note(Source, String, String, String),
 }
@@ -52,7 +68,8 @@ impl Pending {
             Self::Explicit(_) => Source::Explicit,
             Self::OrdBranch(..) => Source::OrdBranch,
             Self::GitRef(..) => Source::GitRef,
-            Self::Pr(_) => Source::GithubPr,
+            Self::Pr(ForgeKind::GitHub, _) => Source::GithubPr,
+            Self::Pr(ForgeKind::GitLab, _) => Source::GitlabMr,
             Self::Note(source, ..) => *source,
         }
     }
@@ -63,13 +80,13 @@ impl Pending {
             Self::OrdBranch(name, _) | Self::GitRef(name, _) | Self::Note(_, name, ..) => {
                 name.clone()
             }
-            Self::Pr(pr) => format!("#{} {}", pr.number, escape(pr.branch.as_bytes())),
+            Self::Pr(_, pr) => format!("#{} {}", pr.number, escape(pr.branch.as_bytes())),
         }
     }
 
     fn sort_key(&self) -> (Source, u64, String) {
         let number = match self {
-            Self::Pr(pr) => pr.number,
+            Self::Pr(_, pr) => pr.number,
             _ => 0,
         };
         (self.source(), number, self.name())
@@ -151,11 +168,35 @@ fn enumerate(
             )),
         },
     }
-    if let Some(repo_spec) = &request.github {
+    if let Some(forge_candidates) = &request.forge_candidates {
+        let (source, auth_hint) = match forge_candidates.kind {
+            ForgeKind::GitHub => (
+                Source::GithubPr,
+                "Install gh and run `gh auth login`, check the network, then run this command again.",
+            ),
+            ForgeKind::GitLab => (
+                Source::GitlabMr,
+                "Install glab and run `glab auth login`, check the network, then run this command again.",
+            ),
+        };
+        match &forge_candidates.result {
+            Ok(prs) => pending.extend(
+                prs.iter()
+                    .cloned()
+                    .map(|pr| Pending::Pr(forge_candidates.kind, pr)),
+            ),
+            Err(reason) => pending.push(unknown_adapter(
+                source,
+                &forge_candidates.repo_label,
+                reason.clone(),
+                auth_hint,
+            )),
+        }
+    } else if let Some(repo_spec) = &request.github {
         github::validate_repo(repo_spec)?;
         // One past the bound, so a longer list is seen as truncated.
         match github::list(repo_spec, MAX_LIMIT.saturating_add(1)) {
-            Ok(prs) => pending.extend(prs.into_iter().map(Pending::Pr)),
+            Ok(prs) => pending.extend(prs.into_iter().map(|pr| Pending::Pr(ForgeKind::GitHub, pr))),
             Err(reason) => pending.push(unknown_adapter(
                 Source::GithubPr,
                 repo_spec,
@@ -179,11 +220,16 @@ fn probe(item: &Pending, repo: &Repo, idx: &OpIndex, git: &GitAccess) -> Probe {
             GitAccess::Ready(ctx) => ctx.probe(oid, &fetch_for_ref(name, oid)),
             _ => no_git(Some(oid.clone())),
         },
-        Pending::Pr(pr) => match git {
-            GitAccess::Ready(ctx) => ctx.probe(
-                &pr.head,
-                &format!("git fetch origin pull/{}/head", pr.number),
-            ),
+        Pending::Pr(kind, pr) => match git {
+            GitAccess::Ready(ctx) => {
+                let fetch_hint = match kind {
+                    ForgeKind::GitHub => format!("git fetch origin pull/{}/head", pr.number),
+                    ForgeKind::GitLab => {
+                        format!("git fetch origin merge-requests/{}/head", pr.number)
+                    }
+                };
+                ctx.probe(&pr.head, &fetch_hint)
+            }
             _ => no_git(Some(pr.head.clone())),
         },
         Pending::Note(_, _, reason, next) => {

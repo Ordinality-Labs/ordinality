@@ -35,6 +35,7 @@ mod cli_key;
 mod cli_lock_timeout;
 mod cli_log_export;
 mod cli_log_who;
+mod cli_pr;
 mod cli_preferences;
 mod cli_preferences_perf;
 mod cli_presentation;

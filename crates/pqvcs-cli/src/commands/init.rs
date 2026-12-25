@@ -54,9 +54,6 @@ pub struct InitArgs {
     /// Use SHA-512 instead of SHA-384 for object IDs.
     #[arg(long)]
     pub sha512: bool,
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
     /// Directory to initialize (defaults to the current directory).
     #[arg(value_name = "DIRECTORY")]
     pub directory: Option<PathBuf>,
@@ -113,7 +110,15 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| CliError::io(staging.as_path(), source))?;
-        finish_snapshot(&root, &op, &signer, !args.no_git, preflight, args.json, ctx)
+        finish_snapshot(
+            &root,
+            &op,
+            &signer,
+            !args.no_git,
+            preflight,
+            ctx.is_json(),
+            ctx,
+        )
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {

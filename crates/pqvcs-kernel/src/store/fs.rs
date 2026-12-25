@@ -16,23 +16,29 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-#[cfg(test)]
+#[cfg(debug_assertions)]
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-#[cfg(test)]
-use std::sync::{Mutex, PoisonError};
 
 mod batch;
 mod sync_pool;
 
 pub use batch::FsStoreBatch;
-#[cfg(test)]
-use batch::{batch_get_hook, stage_write_hook, BATCH_CHUNK_SIZE};
-#[cfg(all(test, target_os = "linux"))]
-use batch::{sync_data_hook, syncfs_hook, LINUX_SYNCFS_THRESHOLD};
+#[cfg(any(debug_assertions, not(target_os = "linux")))]
+#[doc(hidden)]
+pub use batch::BATCH_CHUNK_SIZE;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use batch::LINUX_SYNCFS_THRESHOLD;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use batch::{batch_get_hook, stage_write_hook};
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[doc(hidden)]
+pub use batch::{sync_data_hook, syncfs_hook};
 use sync_pool::{run_fs_sync_tasks, FsSyncTask};
-#[cfg(test)]
+#[cfg(debug_assertions)]
 use sync_pool::{MAX_SYNC_WORKERS, SYNC_INLINE_THRESHOLD};
 
 use super::pack::{self, PackSummary};
@@ -45,7 +51,8 @@ use crate::object::check_object;
 use crate::regular_file;
 
 // Store chunks are at most 16 MiB; metadata can describe much larger trees.
-pub(super) const MAX_OBJECT_LEN: u64 = 256 << 20;
+#[doc(hidden)]
+pub const MAX_OBJECT_LEN: u64 = 256 << 20;
 
 pub(super) fn object_too_large() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB")
@@ -63,7 +70,8 @@ fn read_object(path: &Path) -> io::Result<Vec<u8>> {
     read_object_from(file, metadata.len())
 }
 
-fn read_object_from(mut reader: impl Read, hinted_len: u64) -> io::Result<Vec<u8>> {
+#[doc(hidden)]
+pub fn read_object_from(mut reader: impl Read, hinted_len: u64) -> io::Result<Vec<u8>> {
     check_object_len(hinted_len)?;
     let hinted_usize = usize::try_from(hinted_len).map_err(|_| {
         io::Error::new(
@@ -113,7 +121,8 @@ fn read_object_from(mut reader: impl Read, hinted_len: u64) -> io::Result<Vec<u8
 }
 
 /// Temporary file names start with this; object file names are pure hex, so they never collide.
-const TEMP_PREFIX: &str = ".tmp-";
+#[doc(hidden)]
+pub const TEMP_PREFIX: &str = ".tmp-";
 
 /// Distinguishes temporary files made by one process.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -191,7 +200,8 @@ impl FsStore {
         self.pack_cache.revalidate()
     }
 
-    fn get_with_snapshot(
+    #[doc(hidden)]
+    pub fn get_with_snapshot(
         &self,
         id: &ObjectId,
         snapshot: &PackReadSnapshot<'_>,
@@ -206,8 +216,9 @@ impl FsStore {
         }
     }
 
-    #[cfg(test)]
-    fn pack_cache(&self) -> &PackCache {
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn pack_cache(&self) -> &PackCache {
         &self.pack_cache
     }
 
@@ -460,7 +471,8 @@ impl FsStore {
 /// Records every parent directory that will receive a new subdirectory entry
 /// when `dir` is created via [`fs::create_dir_all`], walking up to the first
 /// already-existing ancestor.
-fn record_missing_parents(dir: &Path, parents: &mut HashSet<PathBuf>) -> io::Result<()> {
+#[doc(hidden)]
+pub fn record_missing_parents(dir: &Path, parents: &mut HashSet<PathBuf>) -> io::Result<()> {
     let mut cur = dir;
     while let Some(parent) = cur.parent() {
         if parent.as_os_str().is_empty() {
@@ -475,8 +487,10 @@ fn record_missing_parents(dir: &Path, parents: &mut HashSet<PathBuf>) -> io::Res
     Ok(())
 }
 
-#[cfg(test)]
-fn run_bounded_parallel<T: Sync>(
+/// Runs `f` across `items` using bounded worker threads.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn run_bounded_parallel<T: Sync>(
     items: &[T],
     f: impl Fn(&T) -> io::Result<()> + Sync,
 ) -> io::Result<()> {
@@ -551,13 +565,15 @@ fn sync_dirs(_dirs: Vec<PathBuf>) -> io::Result<()> {
 }
 
 /// Creates a new, uniquely named temporary file in `dir`.
-pub(super) fn create_temp(dir: &Path) -> io::Result<(PathBuf, File)> {
+#[doc(hidden)]
+pub fn create_temp(dir: &Path) -> io::Result<(PathBuf, File)> {
     create_temp_with(dir, |path| {
         OpenOptions::new().write(true).create_new(true).open(path)
     })
 }
 
-fn create_temp_with(
+#[doc(hidden)]
+pub fn create_temp_with(
     dir: &Path,
     open: impl Fn(&Path) -> io::Result<File>,
 ) -> io::Result<(PathBuf, File)> {
@@ -592,11 +608,13 @@ fn publish_immutable_object(temp: &Path, target: &Path) -> io::Result<()> {
     )
 }
 
-fn is_existing_regular_file(path: &Path) -> bool {
+#[doc(hidden)]
+pub fn is_existing_regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
-fn publish_immutable_object_with(
+#[doc(hidden)]
+pub fn publish_immutable_object_with(
     temp: &Path,
     target: &Path,
     rename_op: impl FnOnce(&Path, &Path) -> io::Result<()>,
@@ -616,7 +634,8 @@ fn publish_immutable_object_with(
 }
 
 /// Writes `bytes` to `target` through a fsynced temporary file and a rename.
-fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
+#[doc(hidden)]
+pub fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = target
         .parent()
         .ok_or_else(|| io::Error::other("object path has no parent directory"))?;
@@ -636,7 +655,8 @@ fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
 /// each directory it creates so the new entry survives a power cut. A
 /// directory another process created first is synced the same way, since its
 /// entry may not be durable yet.
-pub(super) fn create_dirs_durably(dir: &Path) -> io::Result<()> {
+#[doc(hidden)]
+pub fn create_dirs_durably(dir: &Path) -> io::Result<()> {
     let missing: Vec<&Path> = dir
         .ancestors()
         .take_while(|d| !d.as_os_str().is_empty() && !d.is_dir())
@@ -661,8 +681,9 @@ pub(super) fn create_dirs_durably(dir: &Path) -> io::Result<()> {
 
 /// Makes a new directory entry durable. Windows offers no portable way to
 /// fsync a directory, so there it does nothing.
-pub(super) fn sync_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(test)]
+#[doc(hidden)]
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(debug_assertions)]
     synced::record(dir);
     #[cfg(unix)]
     return File::open(dir)?.sync_all();
@@ -675,8 +696,9 @@ pub(super) fn sync_dir(dir: &Path) -> io::Result<()> {
 
 /// Test hook: the directories this thread (and any scoped sync workers it
 /// spawns) passed to [`sync_dir`].
-#[cfg(test)]
-mod synced {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod synced {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, PoisonError};
@@ -704,7 +726,8 @@ mod synced {
     }
 
     /// Returns and clears the list.
-    pub(super) fn take() -> Vec<PathBuf> {
+    #[doc(hidden)]
+    pub fn take() -> Vec<PathBuf> {
         SYNCED.with(|s| {
             let ctx = s.borrow();
             let mut guard = ctx.lock().unwrap_or_else(PoisonError::into_inner);
@@ -780,10 +803,3 @@ impl ObjectStore for FsStore {
         try_map_parallel(ids, |id| self.get_with_snapshot(id, &pack_snapshot))
     }
 }
-
-#[cfg(test)]
-mod batch_tests;
-#[cfg(test)]
-mod snapshot_tests;
-#[cfg(test)]
-mod tests;

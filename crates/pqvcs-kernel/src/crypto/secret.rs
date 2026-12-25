@@ -45,15 +45,18 @@ pub const SECRET_KEY_TEXT_PREFIX: &str = "pqvcs-secret-key-v1:";
 
 /// The bytes before the scalar in the 64-byte RFC 5915 form: SEQUENCE (62
 /// bytes), INTEGER 1, OCTET STRING (48 bytes).
-const ECDSA_FORM_PREFIX: [u8; 7] = [0x30, 0x3e, 0x02, 0x01, 0x01, 0x04, 0x30];
+#[doc(hidden)]
+pub const ECDSA_FORM_PREFIX: [u8; 7] = [0x30, 0x3e, 0x02, 0x01, 0x01, 0x04, 0x30];
 /// The bytes after the scalar: `[0]` with the `secp384r1` OID, no public key.
-const ECDSA_FORM_SUFFIX: [u8; 9] = [0xa0, 0x07, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
+#[doc(hidden)]
+pub const ECDSA_FORM_SUFFIX: [u8; 9] = [0xa0, 0x07, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
 /// ECDSA P-384 scalar length.
 const ECDSA_SCALAR_LEN: usize = 48;
 /// The whole 64-byte RFC 5915 form.
 const ECDSA_FORM_LEN: usize = 64;
 /// The P-384 group order n (SEC 2, section 2.5.1), big-endian.
-const P384_ORDER: [u8; ECDSA_SCALAR_LEN] = [
+#[doc(hidden)]
+pub const P384_ORDER: [u8; ECDSA_SCALAR_LEN] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, //
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, //
     0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37, 0x2d, 0xdf, 0x58, 0x1a, 0x0d, 0xb2, //
@@ -62,7 +65,8 @@ const P384_ORDER: [u8; ECDSA_SCALAR_LEN] = [
 
 /// Longest Secret_Key encoding (an interim-bound composite key), so text
 /// longer than twice this is refused before anything is allocated.
-const MAX_ENCODED_LEN: usize = 214;
+#[doc(hidden)]
+pub const MAX_ENCODED_LEN: usize = 214;
 
 /// The private key length for `alg`: 96 bytes composite, 32 bytes strict.
 fn private_len(alg: SigAlgorithm) -> usize {
@@ -75,7 +79,8 @@ fn private_len(alg: SigAlgorithm) -> usize {
 
 /// The exact Secret_Key encoding length for `alg`: 203 bytes for an RFC-bound
 /// composite key, 214 interim-bound, 120 strict.
-fn encoded_len(alg: SigAlgorithm) -> usize {
+#[doc(hidden)]
+pub fn encoded_len(alg: SigAlgorithm) -> usize {
     let tag = DomainTag::SECRET_KEY.name().len().saturating_add(1);
     let field = |n: usize| n.saturating_add(4);
     tag.saturating_add(field(alg.id().len()))
@@ -83,14 +88,17 @@ fn encoded_len(alg: SigAlgorithm) -> usize {
         .saturating_add(field(KeyId::LEN))
 }
 
-const ERR_ECDSA_FORM: &str = "ECDSA private key is not the 64-byte RFC 5915 form";
-const ERR_ECDSA_SCALAR: &str = "ECDSA private key is 0 or not below the P-384 group order";
+#[doc(hidden)]
+pub const ERR_ECDSA_FORM: &str = "ECDSA private key is not the 64-byte RFC 5915 form";
+#[doc(hidden)]
+pub const ERR_ECDSA_SCALAR: &str = "ECDSA private key is 0 or not below the P-384 group order";
 
 /// Checks that `form` is exactly the 64-byte RFC 5915 form with a scalar `s`,
 /// `0 < s < n` (Requirement 2.12). This runs before AWS-LC sees the bytes,
 /// because `EcdsaKeyPair::from_private_key_der` also accepts PKCS#8, trailing
 /// bytes and shorter scalars, which would give one key several encodings.
-fn check_ecdsa_form(form: &[u8]) -> Result<(), &'static str> {
+#[doc(hidden)]
+pub fn check_ecdsa_form(form: &[u8]) -> Result<(), &'static str> {
     let scalar = form
         .strip_prefix(ECDSA_FORM_PREFIX.as_slice())
         .and_then(|rest| rest.strip_suffix(ECDSA_FORM_SUFFIX.as_slice()))
@@ -104,17 +112,20 @@ fn check_ecdsa_form(form: &[u8]) -> Result<(), &'static str> {
 }
 
 /// Private key bytes, cleared when dropped. `Debug` prints nothing of them.
-struct SecretBytes(Zeroizing<Vec<u8>>);
+#[doc(hidden)]
+pub struct SecretBytes(#[doc(hidden)] pub Zeroizing<Vec<u8>>);
 
 impl SecretBytes {
     /// A copy of `b` in a buffer of exactly its length.
-    fn copy_of(b: &[u8]) -> Self {
+    #[doc(hidden)]
+    pub fn copy_of(b: &[u8]) -> Self {
         let mut v = Zeroizing::new(Vec::with_capacity(b.len()));
         v.extend_from_slice(b);
         Self(v)
     }
 
-    fn as_slice(&self) -> &[u8] {
+    #[doc(hidden)]
+    pub fn as_slice(&self) -> &[u8] {
         self.0.as_slice()
     }
 }
@@ -127,7 +138,7 @@ impl fmt::Debug for SecretBytes {
 
 /// A Secret_Key_Text, cleared when dropped. `Debug` prints nothing of it, and
 /// it has no `Display`.
-pub struct SecretText(Zeroizing<String>);
+pub struct SecretText(#[doc(hidden)] pub Zeroizing<String>);
 
 impl SecretText {
     /// The text: [`SECRET_KEY_TEXT_PREFIX`] and lowercase hex, no line ending.
@@ -147,9 +158,12 @@ impl fmt::Debug for SecretText {
 /// Made only by [`KeyPair::generate_exportable`] or by decoding. `Debug`
 /// prints only the Key_ID (Requirement 2.9).
 pub struct SecretKey {
-    alg: SigAlgorithm,
-    private: SecretBytes,
-    key_id: KeyId,
+    #[doc(hidden)]
+    pub alg: SigAlgorithm,
+    #[doc(hidden)]
+    pub private: SecretBytes,
+    #[doc(hidden)]
+    pub key_id: KeyId,
 }
 
 impl fmt::Debug for SecretKey {
@@ -454,6 +468,3 @@ impl KeyPair {
         Ok((generated, secret))
     }
 }
-
-#[cfg(test)]
-mod backend_tests;

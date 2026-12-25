@@ -12,7 +12,8 @@ use crate::ci_coordinator::Verdict;
 
 /// Role of a job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum JobRole {
+#[doc(hidden)]
+pub enum JobRole {
     /// Runs the candidate's code. Untrusted.
     Candidate,
     /// Reads the candidate's result and signs it. Trusted.
@@ -21,7 +22,8 @@ pub(crate) enum JobRole {
 
 /// A secret a job may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Secret {
+#[doc(hidden)]
+pub enum Secret {
     /// The runner signing key.
     SigningKey,
     /// A provider access token.
@@ -30,7 +32,8 @@ pub(crate) enum Secret {
 
 /// One declared job.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Job {
+#[doc(hidden)]
+pub struct Job {
     /// Unique job name.
     pub name: String,
     /// Role.
@@ -47,14 +50,16 @@ pub(crate) struct Job {
 
 /// A declared workflow.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Workflow {
+#[doc(hidden)]
+pub struct Workflow {
     /// Jobs in declaration order.
     pub jobs: Vec<Job>,
 }
 
 /// A refused workflow. Each carries the job name it concerns.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum WorkflowError {
+#[doc(hidden)]
+pub enum WorkflowError {
     /// Two jobs share a name.
     DuplicateJob(String),
     /// No candidate job.
@@ -77,22 +82,22 @@ pub(crate) enum WorkflowError {
 
 /// Proof that a workflow passed [`validate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Validated {
+#[doc(hidden)]
+pub struct Validated {
     attester: String,
 }
 
 impl Validated {
     /// Name of the attester job.
-    pub(crate) fn attester(&self) -> &str {
+    #[doc(hidden)]
+    pub fn attester(&self) -> &str {
         &self.attester
     }
 }
 
 /// Checks the separation rules; the first failure wins.
-pub(crate) fn validate(
-    workflow: &Workflow,
-    enrolled: &[[u8; 16]],
-) -> Result<Validated, WorkflowError> {
+#[doc(hidden)]
+pub fn validate(workflow: &Workflow, enrolled: &[[u8; 16]]) -> Result<Validated, WorkflowError> {
     let mut seen = BTreeSet::new();
     for job in &workflow.jobs {
         if !seen.insert(job.name.as_str()) {
@@ -151,7 +156,8 @@ pub(crate) fn validate(
 
 /// What the attester does with a coordinator verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AttestDecision {
+#[doc(hidden)]
+pub enum AttestDecision {
     /// Sign a statement for the completed run.
     Sign,
     /// Sign nothing; the run produced no result for the candidate.
@@ -159,105 +165,10 @@ pub(crate) enum AttestDecision {
 }
 
 /// A provider failure is never attested; every completed run is.
-pub(crate) fn attest_decision(_workflow: &Validated, verdict: Verdict) -> AttestDecision {
+#[doc(hidden)]
+pub fn attest_decision(_workflow: &Validated, verdict: Verdict) -> AttestDecision {
     match verdict {
         Verdict::ProviderFailed(_) => AttestDecision::Withhold,
         Verdict::Passed | Verdict::CodeFailed | Verdict::Skipped => AttestDecision::Sign,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ci_coordinator::ProviderFailure;
-
-    // Feature: m4-server-core, Property AT-C03/AT-08: signing key never in the candidate job
-
-    const ACCT: [u8; 16] = [30; 16];
-
-    fn job(name: &str, role: JobRole) -> Job {
-        Job {
-            name: name.into(),
-            role,
-            secrets: vec![],
-            runs_candidate_code: role == JobRole::Candidate,
-            needs: vec![],
-            account: None,
-        }
-    }
-    fn good() -> Workflow {
-        let mut attest = job("attest", JobRole::Attester);
-        attest.secrets = vec![Secret::SigningKey];
-        attest.needs = vec!["test".into()];
-        attest.account = Some(ACCT);
-        let mut test = job("test", JobRole::Candidate);
-        test.secrets = vec![Secret::ProviderToken];
-        Workflow {
-            jobs: vec![test, attest],
-        }
-    }
-    fn mutant(f: impl FnOnce(&mut Workflow)) -> Result<Validated, WorkflowError> {
-        let mut w = good();
-        f(&mut w);
-        validate(&w, &[ACCT])
-    }
-
-    #[test]
-    fn separated_workflow_is_accepted() {
-        let v = validate(&good(), &[ACCT]).unwrap();
-        assert_eq!(v.attester(), "attest");
-    }
-
-    #[test]
-    fn each_broken_rule_is_refused_with_the_job_name() {
-        use WorkflowError as E;
-        let s = |x: &str| x.to_string();
-        assert_eq!(
-            mutant(|w| w.jobs[0].secrets.push(Secret::SigningKey)),
-            Err(E::SigningKeyInCandidate(s("test")))
-        );
-        assert_eq!(
-            mutant(|w| w.jobs[1].runs_candidate_code = true),
-            Err(E::AttesterRunsCandidateCode(s("attest")))
-        );
-        assert_eq!(
-            mutant(|w| w.jobs[1].needs.clear()),
-            Err(E::AttesterIgnoresCandidate(s("test")))
-        );
-        assert_eq!(
-            mutant(|w| w.jobs[0].needs.push(s("attest"))),
-            Err(E::CandidateWaitsOnAttester(s("test")))
-        );
-        assert_eq!(
-            mutant(|w| w.jobs[1].secrets.clear()),
-            Err(E::AttesterKey(s("attest")))
-        );
-        assert_eq!(
-            mutant(|w| w.jobs[1].account = Some([1; 16])),
-            Err(E::AttesterNotEnrolled(s("attest")))
-        );
-        assert_eq!(
-            mutant(|w| w.jobs[1].account = None),
-            Err(E::AttesterNotEnrolled(s("attest")))
-        );
-        assert_eq!(mutant(|w| w.jobs.truncate(1)), Err(E::AttesterCount(0)));
-        assert_eq!(
-            mutant(|w| w.jobs = vec![w.jobs[1].clone()]),
-            Err(E::NoCandidate)
-        );
-        assert_eq!(
-            mutant(|w| w.jobs[1].name = s("test")),
-            Err(E::DuplicateJob(s("test")))
-        );
-    }
-
-    #[test]
-    fn provider_failures_are_not_attested() {
-        let v = validate(&good(), &[ACCT]).unwrap();
-        for ok in [Verdict::Passed, Verdict::CodeFailed, Verdict::Skipped] {
-            assert_eq!(attest_decision(&v, ok), AttestDecision::Sign);
-        }
-        let bad = Verdict::ProviderFailed(ProviderFailure::TimedOut);
-        assert_eq!(attest_decision(&v, bad), AttestDecision::Withhold);
     }
 }

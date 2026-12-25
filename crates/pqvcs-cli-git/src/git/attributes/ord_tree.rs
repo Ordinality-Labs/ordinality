@@ -19,18 +19,19 @@ pub(super) struct OrdTreeAttrScan {
     pub(super) attr_files: Vec<(Vec<u8>, ObjectId)>,
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 std::thread_local! {
     static ORD_ATTR_TREE_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_ord_attr_tree_decode() {
     ORD_ATTR_TREE_DECODES.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-pub(in crate::git) fn take_ord_attr_tree_decodes() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_ord_attr_tree_decodes() -> usize {
     ORD_ATTR_TREE_DECODES.with(|count| count.replace(0))
 }
 
@@ -69,7 +70,7 @@ pub(super) fn scan_ord_tree(
 ) -> Result<(), CliError> {
     scan_ord_tree_with(
         &mut |id| {
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             record_ord_attr_tree_decode();
             Ok(Rc::new(
                 Tree::decode(&store.get(id)?).map_err(KernelError::from)?,

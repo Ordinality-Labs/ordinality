@@ -46,7 +46,7 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
     if args.dry_run {
         return undo_selective_dry_run(args, ctx);
     }
-    if args.json && !args.yes {
+    if ctx.is_json() && !args.yes {
         return Err(CliError::NeedsYes);
     }
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -65,7 +65,7 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
     let prepared = prepare_selective(repo.store(), &idx, args, None)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
-        if args.json {
+        if ctx.is_json() {
             let out = render_plan_json(&PlanJson {
                 mode: "selective",
                 dry_run: false,
@@ -83,7 +83,7 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
         return write_stdout(ctx, &text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
     let style = ctx.presentation().style();
-    if !args.json {
+    if !ctx.is_json() {
         let preview = render_preview(&prepared.plans, style);
         if let Err(e) = write_stdout(ctx, &preview) {
             return Err(after_snapshot(snapshot_op.as_ref(), e));
@@ -143,7 +143,7 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
         source: Box::new(source),
     })?;
 
-    if args.json {
+    if ctx.is_json() {
         let out = render_plan_json(&PlanJson {
             mode: "selective",
             dry_run: false,
@@ -189,7 +189,7 @@ fn undo_selective_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliEr
             .iter()
             .find(|plan| plan.action == Action::Refuse)
         {
-            if !args.json {
+            if !ctx.is_json() {
                 let preview = render_preview(&prepared.plans, style);
                 write_stdout(ctx, &preview)?;
             }
@@ -197,7 +197,7 @@ fn undo_selective_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliEr
                 path: escape(&plan.path),
             });
         }
-        if args.json {
+        if ctx.is_json() {
             let out = render_plan_json(&PlanJson {
                 mode: "selective",
                 dry_run: true,

@@ -25,16 +25,17 @@ const MAX_TREE_DEPTH: usize = 256;
 
 /// Cached filesystem stat metadata stored in a DIRC v2/v3 index entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) struct StatFields {
-    pub(super) ctime_sec: u32,
-    pub(super) ctime_nsec: u32,
-    pub(super) mtime_sec: u32,
-    pub(super) mtime_nsec: u32,
-    pub(super) dev: u32,
-    pub(super) ino: u32,
-    pub(super) uid: u32,
-    pub(super) gid: u32,
-    pub(super) file_size: u32,
+#[doc(hidden)]
+pub struct StatFields {
+    pub ctime_sec: u32,
+    pub ctime_nsec: u32,
+    pub mtime_sec: u32,
+    pub mtime_nsec: u32,
+    pub dev: u32,
+    pub ino: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub file_size: u32,
 }
 
 impl StatFields {
@@ -75,7 +76,8 @@ impl StatFields {
         stat_fields_from_mtime(meta.modified().ok()?, meta.len())
     }
 
-    pub(super) fn smudge_if_racy(&mut self, index_write_sec: u32) {
+    #[doc(hidden)]
+    pub fn smudge_if_racy(&mut self, index_write_sec: u32) {
         if self.mtime_sec >= index_write_sec {
             self.file_size = 0;
         }
@@ -124,8 +126,9 @@ impl StatFields {
     }
 }
 
-#[cfg(any(not(unix), test))]
-pub(super) fn stat_fields_from_mtime(mtime: SystemTime, file_size: u64) -> Option<StatFields> {
+#[cfg(any(not(unix), debug_assertions))]
+#[doc(hidden)]
+pub fn stat_fields_from_mtime(mtime: SystemTime, file_size: u64) -> Option<StatFields> {
     let mtime = mtime.duration_since(UNIX_EPOCH).ok()?;
     let mtime_sec = u32::try_from(mtime.as_secs()).ok()?;
     let mtime_nsec = mtime.subsec_nanos();
@@ -173,41 +176,45 @@ fn write_u32_be(buf: &mut [u8], offset: usize, value: u32) -> Option<()> {
 
 /// A borrowed entry parsed from a validated DIRC v2/v3 index buffer.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct DircEntryRef<'a> {
+#[doc(hidden)]
+pub struct DircEntryRef<'a> {
     pub(super) offset: usize,
-    pub(super) stat: StatFields,
-    pub(super) mode: u32,
-    pub(super) oid: &'a [u8],
+    pub stat: StatFields,
+    pub mode: u32,
+    pub oid: &'a [u8],
     pub(super) stage: u8,
     pub(super) assume_valid: bool,
     pub(super) skip_worktree: bool,
     pub(super) intent_to_add: bool,
-    pub(super) path: &'a [u8],
+    pub path: &'a [u8],
 }
 
 /// A validated DIRC v2/v3 index parsed from raw bytes.
 #[derive(Debug)]
-pub(super) struct ParsedDirc<'a> {
+#[doc(hidden)]
+pub struct ParsedDirc<'a> {
     pub(super) format: ObjectFormat,
     pub(super) body_end: usize,
-    pub(super) entries: Vec<DircEntryRef<'a>>,
-    pub(super) tree_extension: Option<&'a [u8]>,
+    pub entries: Vec<DircEntryRef<'a>>,
+    pub tree_extension: Option<&'a [u8]>,
     pub(super) has_non_zero_stage: bool,
     pub(super) has_intent_to_add: bool,
 }
 
 /// An owned DIRC v2 entry ready for serialization.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DircEntry {
-    pub(super) stat: StatFields,
-    pub(super) mode: u32,
-    pub(super) oid: Vec<u8>,
-    pub(super) path: Vec<u8>,
+#[doc(hidden)]
+pub struct DircEntry {
+    pub stat: StatFields,
+    pub mode: u32,
+    pub oid: Vec<u8>,
+    pub path: Vec<u8>,
 }
 
 /// Parses and validates a DIRC v2/v3 index buffer for `format`, rejecting
 /// DIRC v4, split-index (`"link"`), bad checksums, and malformed layouts.
-pub(super) fn parse_dirc(format: ObjectFormat, buf: &[u8]) -> Option<ParsedDirc<'_>> {
+#[doc(hidden)]
+pub fn parse_dirc(format: ObjectFormat, buf: &[u8]) -> Option<ParsedDirc<'_>> {
     let oid_len = format.digest_len();
     let min_len = 12usize.checked_add(oid_len)?;
     if buf.len() < min_len {
@@ -364,7 +371,8 @@ pub(super) fn parse_dirc_auto(
 
 /// Serializes `entries` into a valid DIRC v2 index with trailing checksum and
 /// no `TREE` or `REUC` extensions. Entries are sorted in raw path byte order.
-pub(super) fn serialize_dirc(format: ObjectFormat, entries: &[DircEntry]) -> Option<Vec<u8>> {
+#[doc(hidden)]
+pub fn serialize_dirc(format: ObjectFormat, entries: &[DircEntry]) -> Option<Vec<u8>> {
     let oid_len = format.digest_len();
     let num_entries = u32::try_from(entries.len()).ok()?;
     let mut sorted: Vec<&DircEntry> = entries.iter().collect();
@@ -427,7 +435,8 @@ pub(super) fn compute_staged_tree_for_snapshot(
 ///
 /// Uses the root `TREE` cache-tree extension when it covers all entries, or
 /// hashes hierarchical `GitTreeEntry` lists with `tree_body` and `git_object_id`.
-pub(super) fn compute_staged_tree(parsed: &ParsedDirc<'_>) -> Option<GitId> {
+#[doc(hidden)]
+pub fn compute_staged_tree(parsed: &ParsedDirc<'_>) -> Option<GitId> {
     if parsed.has_non_zero_stage || parsed.has_intent_to_add {
         return None;
     }

@@ -53,11 +53,7 @@ pub enum GitCommand {
 
 /// Arguments of `ord git colocate`.
 #[derive(Debug, Default, Args)]
-pub struct ColocateArgs {
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
-}
+pub struct ColocateArgs {}
 
 /// Arguments of `ord git sync`.
 #[derive(Debug, Default, Args)]
@@ -65,9 +61,6 @@ pub struct SyncArgs {
     /// Exit 0 with a degraded status message when Git is unavailable or refuses repository ownership.
     #[arg(long = "allow-unavailable")]
     pub allow_unavailable: bool,
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord git fetch`.
@@ -79,9 +72,6 @@ pub struct FetchArgs {
     /// Fetch all configured remotes.
     #[arg(long, conflicts_with = "remote")]
     pub all: bool,
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
     /// Remote name to fetch from (defaults to Git's configured remote).
     pub remote: Option<String>,
     /// Optional refspecs to fetch.
@@ -109,9 +99,6 @@ pub struct PushArgs {
     /// Skip repository `pre-push` hooks (allowed for human device signers only; refused in `ord agent` runs).
     #[arg(long)]
     pub no_verify: bool,
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
     /// Remote name to push to (defaults to the branch's configured remote or `origin`).
     pub remote: Option<String>,
     /// Optional refspecs to push (defaults to the current branch).
@@ -174,11 +161,7 @@ pub struct GitPassthroughArgs {
 
 /// Arguments of `ord git mapping`.
 #[derive(Debug, Args)]
-pub struct MappingArgs {
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
-}
+pub struct MappingArgs {}
 
 /// Runs a Git bridge command.
 pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
@@ -220,19 +203,23 @@ fn open_write(ctx: &RunContext) -> Result<(Repo, OpIndex, KeyStore), CliError> {
 /// replayed Mapping, including commits of older and undone exports and imports.
 /// Reads under the shared lock, like `ord log`, and warns on stderr if `.git`
 /// has moved ahead of the last sync without mutating the repository.
-fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn mapping(_args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let mapping = crate::git::mapping::load_read_only(&repo, &idx)?;
-    pqvcs_cli_git::git::import::warn_if_git_stale_with_mapping(&repo, &idx, &mapping);
     let mut entries: Vec<(String, String)> = mapping
         .commits()
         .map(|(git, revision)| (hex::encode(git.bytes()), revision.render()))
         .collect();
     entries.sort_unstable();
-    if args.json {
-        json_output::print_mapping_json(ctx, &entries)
+    if ctx.is_json() {
+        let warnings: Vec<&'static str> =
+            pqvcs_cli_git::git::import::stale_git_warning_with_mapping(&repo, &idx, &mapping)
+                .into_iter()
+                .collect();
+        json_output::print_mapping_json(ctx, &entries, &warnings)
     } else {
+        pqvcs_cli_git::git::import::warn_if_git_stale_with_mapping(&repo, &idx, &mapping);
         let mut lines = String::new();
         for (git, revision) in entries {
             lines.push_str(&format!("{git} {revision}\n"));
@@ -241,11 +228,11 @@ fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 }
 
-fn colocate(args: &ColocateArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn colocate(_args: &ColocateArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (repo, mut idx, key_store) = open_write(ctx)?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     if crate::git::colocate::read_config(&repo)?.is_some() {
-        if args.json {
+        if ctx.is_json() {
             return super::save::write_stdout(ctx, &json_output::format_colocate_json(true));
         }
         return super::save::write_stdout(ctx, "already colocated with Git; nothing to do\n");
@@ -257,7 +244,7 @@ fn colocate(args: &ColocateArgs, ctx: &RunContext) -> Result<(), CliError> {
     let git_dir = bridge.git().map(|g| g.git_dir().to_path_buf());
     let git_config = bridge.config().cloned();
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
-    if args.json {
+    if ctx.is_json() {
         return super::save::write_stdout(ctx, &json_output::format_colocate_json(false));
     }
     let notices =
@@ -292,7 +279,7 @@ fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge), policy)?
     };
-    if args.json {
+    if ctx.is_json() {
         let out = json_output::format_sync_json(&import_summary, &export_summary);
         return super::save::write_stdout(ctx, &out);
     }
@@ -358,7 +345,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
     drop(signer);
     drop(idx);
     drop(repo);
-    if args.json {
+    if ctx.is_json() {
         let _ = git.run(&git_args, b"")?;
     } else {
         git.run_interactive(&git_args)?;
@@ -374,7 +361,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
         &signer,
         &mut post_bridge,
     )?;
-    if args.json {
+    if ctx.is_json() {
         let out = json_output::format_fetch_json(args, &imported);
         return super::save::write_stdout(ctx, &out);
     }
@@ -431,7 +418,7 @@ fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     crate::git::import::warn_if_git_stale(&repo, &idx);
 
     let plan = resolve_push_plan(&repo, &idx, args)?;
-    if args.json {
+    if ctx.is_json() {
         let up_to_date = args.stack && plan.push_specs.is_empty();
         let out = json_output::format_push_json(
             true,
@@ -497,7 +484,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         use_force_with_lease,
     } = resolve_push_plan(&repo, &idx, args)?;
     if args.stack && push_specs.is_empty() {
-        if args.json {
+        if ctx.is_json() {
             let out = json_output::format_push_json(
                 false,
                 true,
@@ -551,7 +538,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
             );
         }
     }
-    if args.json {
+    if ctx.is_json() {
         if run_push_hooks {
             let _ = git.run_with_hooks(&git_args, b"")?;
         } else {
@@ -573,7 +560,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         &signer,
         &mut post_bridge,
     )?;
-    if args.json {
+    if ctx.is_json() {
         let out = json_output::format_push_json(
             false,
             false,
@@ -734,7 +721,7 @@ pub(crate) fn format_colocation_interop_notices(
     Ok(out)
 }
 
-fn current_attached_branch(git: &Git) -> Option<String> {
+pub(crate) fn current_attached_branch(git: &Git) -> Option<String> {
     let out = git
         .run(
             &[
@@ -749,7 +736,7 @@ fn current_attached_branch(git: &Git) -> Option<String> {
     full.strip_prefix("refs/heads/").map(str::to_owned)
 }
 
-fn resolve_push_remote(
+pub(crate) fn resolve_push_remote(
     git: &Git,
     explicit: Option<&str>,
     current_branch: Option<&str>,
@@ -794,7 +781,7 @@ fn resolve_push_remote(
     })
 }
 
-fn resolve_remote_trunk(git: &Git, remote: &str) -> Option<String> {
+pub(crate) fn resolve_remote_trunk(git: &Git, remote: &str) -> Option<String> {
     let head_ref = format!("refs/remotes/{remote}/HEAD");
     let out = git
         .run(
@@ -813,14 +800,14 @@ fn resolve_remote_trunk(git: &Git, remote: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn is_excluded_trunk(branch: &str, remote_trunk: Option<&str>) -> bool {
+pub(crate) fn is_excluded_trunk(branch: &str, remote_trunk: Option<&str>) -> bool {
     match remote_trunk {
         Some(trunk) => branch == trunk,
         None => matches!(branch, "main" | "master"),
     }
 }
 
-fn collect_stack_branches(
+pub(crate) fn collect_stack_branches(
     repo: &Repo,
     idx: &OpIndex,
     git: &Git,

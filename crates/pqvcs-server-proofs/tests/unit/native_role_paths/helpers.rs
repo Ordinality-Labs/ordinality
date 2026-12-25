@@ -1,40 +1,5 @@
 use super::*;
 
-pub(super) fn consistency_item(
-    role: NativeProofRole,
-    to_head: TypedId,
-    log: [u8; 16],
-    tree: &[Vec<u8>],
-    old_size: usize,
-    new_size: usize,
-) -> Vec<u8> {
-    proof_envelope(
-        role,
-        NativeProofKind::Consistency,
-        to_head,
-        mth(tree, 0, old_size),
-        NativeProofBody::Consistency(NativeConsistencyPath {
-            log,
-            old_size: old_size as u64,
-            new_size: new_size as u64,
-            siblings: consistency_path(tree, old_size, new_size),
-        }),
-    )
-}
-
-pub(super) fn manifest_bytes(kind: u64, seq: u64, index: u64) -> Vec<u8> {
-    let mut manifest = e::u(kind);
-    manifest.extend(e::b(&DOMAIN));
-    manifest.extend(e::b(&REPO));
-    manifest.extend(id_bytes(&[0x21; 48]));
-    manifest.extend(id_bytes(&[0x22; 48]));
-    manifest.extend(e::u(seq));
-    manifest.extend(e::u(index));
-    manifest.extend(e::list(&[]));
-    manifest.extend(e::list(&[]));
-    manifest
-}
-
 pub(super) fn capsule_bytes_ordered(
     subject_kind: u64,
     seq: u64,
@@ -71,16 +36,6 @@ pub(super) fn capsule_bytes_ordered(
     out.extend(e::k(0x77));
     out.extend(e::list(&sections));
     out
-}
-
-pub(super) fn capsule_bytes(
-    subject_kind: u64,
-    seq: u64,
-    index: u64,
-    heads: &[Vec<u8>],
-    proofs: &[Vec<u8>],
-) -> Vec<u8> {
-    capsule_bytes_ordered(subject_kind, seq, index, heads, proofs, true)
 }
 
 pub(super) struct Fixture {
@@ -384,14 +339,8 @@ pub(super) fn fixture_with_cut(
     }
 }
 
-pub(super) struct TestAdapters<'a> {
-    pub(super) usage: &'a dyn CheckpointUsageVerifier,
-    pub(super) signatures: &'a dyn NativeHeadSignatureVerifier,
-    pub(super) receipt_prefix_size: Option<u64>,
-}
-
 impl TestAdapters<'static> {
-    fn accepting() -> Self {
+    pub(super) fn accepting() -> Self {
         Self {
             usage: &USAGE,
             signatures: &SIGNATURES,

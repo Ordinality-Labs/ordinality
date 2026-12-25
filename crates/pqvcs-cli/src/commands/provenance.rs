@@ -69,16 +69,6 @@ pub struct ProvenanceArgs {
         conflicts_with = "json"
     )]
     pub format: ProvenanceFormat,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
-    #[arg(long, conflicts_with = "format")]
-    pub json: bool,
-}
-
-impl ProvenanceArgs {
-    /// Whether JSON output is active (via `--json` or `--format json`).
-    pub const fn is_json(&self) -> bool {
-        self.json || matches!(self.format, ProvenanceFormat::Json)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,7 +128,7 @@ impl ProvenanceReport {
 /// Runs `ord provenance <REVSET>` under a shared read lock without taking a
 /// working-copy snapshot.
 pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let is_json = args.is_json();
+    let is_json = ctx.is_json() || args.format == ProvenanceFormat::Json;
     let repo = ctx.open_repo(LockMode::Read)?;
     let verification = verify::verify_repo(&repo)?;
     let mut warnings = Vec::new();

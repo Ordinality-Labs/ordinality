@@ -488,7 +488,8 @@ fn oracle_hash(
     }
 }
 
-fn leaf_digest(
+#[doc(hidden)]
+pub fn leaf_digest(
     hasher: &dyn NativeHasher,
     alg: HashAlg,
     leaf: &[u8],

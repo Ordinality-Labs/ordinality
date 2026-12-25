@@ -1,12 +1,12 @@
-const SH_PROFILE_CONTENT_OFFSET: usize = 26;
 use pqvcs_server_error::error::{DomainError, RefusalReason};
-use pqvcs_server_foundation::config::{Profile, ProfileSet};
+use pqvcs_server_foundation::config::ProfileSet;
 
 // Feature: m4-server-core, Property AT-13/AT-C11: http-request/v1 wire codec and admission
+use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_identity::field_wire::{test_b, MIN_KEY_ID_ITEM_LEN};
 use pqvcs_server_identity::http_request::{
     BodyId, Ctx, ErrorLabel, Expect, HashAlgorithm, HttpRequest, Method, SignatureAlgorithm,
-    SignedHeader, WireError, KEY_ID_LEN, TAG,
+    SignedHeader, WireError, KEY_ID_LEN, SH_PROFILE_CONTENT_OFFSET, TAG,
 };
 use pqvcs_wire_test_support::rec_codec::Parts;
 

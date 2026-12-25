@@ -86,7 +86,8 @@ pub(super) fn walk_commits(
     Ok(Walk { order, bodies })
 }
 
-pub(super) fn object(
+#[doc(hidden)]
+pub fn object(
     reader: &mut CatFile,
     id: &GitId,
     expected: GitObjectType,
@@ -120,7 +121,8 @@ fn ord_alias_in_path(path: &[u8]) -> bool {
     path.split(|&b| b == b'/').any(ord_alias)
 }
 
-pub(super) fn foreign_warning(path: &[u8], commit: &GitId) -> Option<String> {
+#[doc(hidden)]
+pub fn foreign_warning(path: &[u8], commit: &GitId) -> Option<String> {
     ord_alias_in_path(path).then(|| {
         format!(
             "imported commit {} leaves Git path {} inside .ord as a foreign entry",

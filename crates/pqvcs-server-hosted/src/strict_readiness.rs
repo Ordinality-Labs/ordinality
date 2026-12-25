@@ -319,7 +319,8 @@ pub fn verify_strict_public_chain(
     Ok(VerifiedStrictPublicChain { certificate })
 }
 
-fn validate_strict_log_key_id(
+#[doc(hidden)]
+pub fn validate_strict_log_key_id(
     certificate: &pqvcs_server_identity::logkeycert_v2::LogKeyCertV2,
 ) -> Result<(), StrictReadinessError> {
     let (log_key_id, _) = pqvcs_server_identity::certificate_lifecycle::typed_key_ids(
@@ -411,6 +412,3 @@ where
         policy,
     )?)
 }
-
-#[cfg(test)]
-mod tests;

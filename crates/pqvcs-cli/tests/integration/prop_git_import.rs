@@ -1161,7 +1161,6 @@ fn run_case(seed: u64, template: &RepoTemplate, base: &str) -> Result<(), TestCa
                     no_verify: false,
                     verbose: false,
                     patch: false,
-                    json: false,
                     paths: Vec::new(),
                 },
             );

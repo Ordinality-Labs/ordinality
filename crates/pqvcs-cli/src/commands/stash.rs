@@ -78,11 +78,7 @@ pub(crate) struct StashPopArgs {
 
 /// Arguments of `ord stash list`.
 #[derive(Debug, Args)]
-pub(crate) struct StashListArgs {
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
-}
+pub(crate) struct StashListArgs {}
 
 /// Arguments of `ord stash drop`.
 #[derive(Debug, Args)]
@@ -104,7 +100,7 @@ pub(crate) struct ActiveStash {
 /// Dispatches an `ord stash` invocation.
 pub(crate) fn stash(args: &StashArgs, ctx: &RunContext) -> Result<(), CliError> {
     match &args.subcommand {
-        None => list(&StashListArgs { json: false }, ctx),
+        None => list(&StashListArgs {}, ctx),
         Some(StashCommand::Push(a)) => push(a, ctx),
         Some(StashCommand::Pop(a)) => pop(a, ctx),
         Some(StashCommand::List(a)) => list(a, ctx),
@@ -512,12 +508,12 @@ fn pop_dry_run(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
     })
 }
 
-fn list(args: &StashListArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn list(_args: &StashListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let stashes = active_stashes(&idx);
 
-    if args.json {
+    if ctx.is_json() {
         let mut items = Vec::with_capacity(stashes.len());
         for (i, entry) in stashes.iter().enumerate() {
             let change = load_change(repo.store(), &entry.revision)?;

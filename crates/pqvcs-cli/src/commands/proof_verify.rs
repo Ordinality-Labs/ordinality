@@ -43,9 +43,6 @@ pub struct ProofVerifyArgs {
     /// Logical evaluation time for warrant predicates.
     #[arg(long)]
     pub evaluation_time: Option<u64>,
-    /// Emit the stable JSON result projection (`pqvcs/proof-verify-result/v1`).
-    #[arg(long)]
-    pub json: bool,
 }
 
 const MAX_OBJECT_ROOT_FILE_BYTES: u64 = 256 << 20;
@@ -556,7 +553,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 &[],
                 args.evaluation_time,
                 ProofVersion::V1,
-                args.json,
+                ctx.is_json(),
                 style,
             ));
         }
@@ -576,7 +573,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 &bytes,
                 args.evaluation_time,
                 detected_version,
-                args.json,
+                ctx.is_json(),
                 style,
             )
         })?;
@@ -601,10 +598,11 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                     None,
                     args.evaluation_time,
                     version,
-                    args.json,
+                    ctx.is_json(),
                     style,
                 ),
                 1,
+                ctx.is_json(),
             ));
         }
         let objects_dir = repo.join(".ord").join("objects");
@@ -695,10 +693,10 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 witness_quorum,
                 args.evaluation_time,
                 version,
-                args.json,
+                ctx.is_json(),
                 style,
             );
-            if args.json {
+            if ctx.is_json() {
                 ctx.print_stdout(&output)?;
             } else {
                 ctx.print_human(&output)?;
@@ -721,10 +719,11 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                     None,
                     args.evaluation_time,
                     version,
-                    args.json,
+                    ctx.is_json(),
                     style,
                 ),
                 1,
+                ctx.is_json(),
             ))
         }
         ProofVerdict::Incomplete(incomplete) => Err(proof_output::verify_error(
@@ -732,10 +731,11 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 &incomplete,
                 args.evaluation_time,
                 version,
-                args.json,
+                ctx.is_json(),
                 style,
             ),
-            2,
+            3,
+            ctx.is_json(),
         )),
     }
 }
@@ -773,7 +773,9 @@ mod tests {
         let refusal = PccRefusal::new(RefusalCode::PccSchemaUnsupported, "header.schema");
         let output =
             proof_output::format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, true);
-        assert!(output.contains("pqvcs/proof-refusal/v1"));
+        assert!(output.contains("\"schema\":\"ordinality.cli.v1\""));
+        assert!(output.contains("\"ok\":false"));
+        assert!(output.contains("\"kind\":\"proof_refused\""));
         assert!(output.contains("ERR_PCC_SCHEMA_UNSUPPORTED"));
         assert!(output.contains("\"cause\":null"));
         assert!(output.ends_with('\n'));

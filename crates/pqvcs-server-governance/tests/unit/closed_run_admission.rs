@@ -1,17 +1,9 @@
 mod tests {
-    const POSITION_GUARD: usize = 1;
-    const POSITION_SHAPE: usize = 2;
-    const POSITION_SCOPE: usize = 3;
-    const POSITION_CURRENT: usize = 4;
-    const POSITION_DEVICE: usize = 5;
-    const POSITION_TERMINAL: usize = 6;
-    const POSITION_CONSUMPTION: usize = 7;
-    const POSITION_APPLY: usize = 8;
     use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
     use pqvcs_server_foundation::time::TimeIntervalMs;
     use pqvcs_server_governance::observed_run_recorder::MATCHES_DEVICE_BOUNDARY;
     use pqvcs_server_identity::action_v2::ActionV2;
-    use pqvcs_server_identity::agentrun::{AgentRun, TERMINAL_RUN_CLOSED, TERMINAL_RUN_END};
+    use pqvcs_server_identity::agentrun::AgentRun;
     use pqvcs_server_identity::delegation_v2::{ActionType, DelegationV2};
     use pqvcs_server_identity::run_delegation_guard::{
         DeviceKeyFacts, GuardVerdict, TerminalEvidence,
@@ -24,10 +16,13 @@ mod tests {
     use pqvcs_server_governance::closed_run_admission::{
         ClosedRunAdmission, ClosedRunAdmissionErrorKind, ClosedRunAdmissionInput,
         ClosedRunAgentFacts, ClosedRunConsumptionPlan, ClosedRunKeyRole, ClosedRunNonConsumption,
-        ClosedRunTransition, RunAttemptDisposition, RUN_ALREADY_CONSUMED_HTTP_STATUS,
-        RUN_ALREADY_CONSUMED_STATE_ERROR, SIGNED_BY_DEVICE_FOR_AGENT,
+        ClosedRunTransition, RunAttemptDisposition, POSITION_APPLY, POSITION_CONSUMPTION,
+        POSITION_CURRENT, POSITION_DEVICE, POSITION_GUARD, POSITION_SCOPE, POSITION_SHAPE,
+        POSITION_TERMINAL, RUN_ALREADY_CONSUMED_HTTP_STATUS, RUN_ALREADY_CONSUMED_STATE_ERROR,
+        SIGNED_BY_DEVICE_FOR_AGENT,
     };
     use pqvcs_server_identity::action_v2::Scope;
+    use pqvcs_server_identity::agentrun::{TERMINAL_RUN_CLOSED, TERMINAL_RUN_END};
     use pqvcs_server_identity::delegation_v2::{
         AgentKey, Ctx as DelegationCtx, DelegationScope, SignatureAlgorithm,
         SignedHeader as DelegationHeader,
@@ -260,14 +255,14 @@ mod tests {
         let plan = consume_first(&mut index, &fixture);
 
         assert_eq!(index.len(), 1);
-        assert_eq!(plan.record().journal_seq, JSEQ);
-        assert_eq!(plan.record().request_outcome, OUTCOME);
-        assert_eq!(plan.record().attribution(), SIGNED_BY_DEVICE_FOR_AGENT);
-        assert_eq!(plan.record().assurance(), MATCHES_DEVICE_BOUNDARY);
-        assert!(!plan.record().independent_observation());
+        assert_eq!(plan.record.journal_seq, JSEQ);
+        assert_eq!(plan.record.request_outcome, OUTCOME);
+        assert_eq!(plan.record.attribution(), SIGNED_BY_DEVICE_FOR_AGENT);
+        assert_eq!(plan.record.assurance(), MATCHES_DEVICE_BOUNDARY);
+        assert!(!plan.record.independent_observation());
         assert_ne!(index, before);
         assert_eq!(
-            plan.key_preimage(),
+            plan.key_preimage,
             fixture.boundary.consumption_key(HashAlg::Sha384).unwrap()
         );
 
@@ -278,7 +273,7 @@ mod tests {
         let ClosedRunTransition::Retry(record) = retry else {
             panic!("same action ID must return the original outcome");
         };
-        assert_eq!(record, *plan.record());
+        assert_eq!(record, plan.record);
         assert_eq!(record.request_outcome, OUTCOME);
         assert_eq!(index, state_after_first);
     }
@@ -293,7 +288,7 @@ mod tests {
         let mut index = ClosedRunAdmission::default();
 
         let plan = consume_first(&mut index, &fixture);
-        assert_eq!(plan.record().key.scope.run, fixture.run);
+        assert_eq!(plan.record.key.scope.run, fixture.run);
         assert_eq!(index.len(), 1);
     }
 
@@ -332,7 +327,7 @@ mod tests {
         assert_eq!(
             refusal.kind,
             ClosedRunAdmissionErrorKind::RunAlreadyConsumed {
-                existing_action_id: plan.record().action_id.clone(),
+                existing_action_id: plan.record.action_id.clone(),
                 attempted_action_id: different_action,
             }
         );
@@ -564,7 +559,7 @@ mod tests {
         retry_input.guard = None;
         let retry = index.transition(retry_input).unwrap();
 
-        assert_eq!(retry, ClosedRunTransition::Retry(plan.record().clone()));
+        assert_eq!(retry, ClosedRunTransition::Retry(plan.record));
         assert_eq!(index, before);
     }
 
@@ -660,16 +655,16 @@ mod tests {
         let mut index = ClosedRunAdmission::default();
         let plan = consume_first(&mut index, &fixture);
 
-        let rebuilt = ClosedRunAdmission::rebuild(vec![plan.record().clone()]).unwrap();
+        let rebuilt = ClosedRunAdmission::rebuild(vec![plan.record.clone()]).unwrap();
         assert_eq!(rebuilt, index);
         let retry = rebuilt
             .transition(fixture.input(RunAttemptDisposition::Land))
             .unwrap();
-        assert_eq!(ClosedRunTransition::Retry(plan.record().clone()), retry);
+        assert_eq!(ClosedRunTransition::Retry(plan.record.clone()), retry);
 
         let mut replay = ClosedRunAdmission::default();
-        replay.insert_replayed(plan.record().clone()).unwrap();
-        let refusal = replay.insert_replayed(plan.record().clone()).unwrap_err();
+        replay.insert_replayed(plan.record.clone()).unwrap();
+        let refusal = replay.insert_replayed(plan.record).unwrap_err();
         assert_eq!(refusal.kind, ClosedRunAdmissionErrorKind::RebuildConflict);
         assert_eq!(refusal.position, POSITION_APPLY);
     }
@@ -681,21 +676,15 @@ mod tests {
         let winner = consume_first(&mut index, &fixture);
         let before = index.clone();
 
-        let mut alt_fixture = fixture;
-        alt_fixture.action_id = typed(81);
-        let ClosedRunTransition::Consume(losing) = ClosedRunAdmission::default()
-            .transition(alt_fixture.input(RunAttemptDisposition::Land))
-            .unwrap()
-        else {
-            panic!("alternate land must produce a plan");
-        };
+        let mut losing = winner.clone();
+        losing.record.action_id = typed(81);
         let refusal = index.apply(&losing).unwrap_err();
         assert_eq!(refusal.kind, ClosedRunAdmissionErrorKind::ApplyConflict);
         assert_eq!(refusal.position, POSITION_APPLY);
         assert_eq!(index, before);
         assert_eq!(
-            index.get(&winner.record().key).unwrap().action_id,
-            winner.record().action_id
+            index.get(&winner.record.key).unwrap().action_id,
+            winner.record.action_id
         );
     }
 }

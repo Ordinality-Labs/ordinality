@@ -13,7 +13,8 @@ use crate::git::binary::Git;
 use crate::git::config::{GitConfig, RefStorage};
 use pqvcs_cli_core::error::CliError;
 
-pub(super) fn parse_symbolic_ref(data: &[u8]) -> Result<Vec<u8>, CliError> {
+#[doc(hidden)]
+pub fn parse_symbolic_ref(data: &[u8]) -> Result<Vec<u8>, CliError> {
     let lines = byte_lines(data);
     if lines.len() != 1 {
         return Err(CliError::GitData("malformed Git symbolic-ref output"));
@@ -58,7 +59,8 @@ fn trim_ascii_whitespace(mut data: &[u8]) -> &[u8] {
     data
 }
 
-pub(super) fn parse_head_file(data: &[u8]) -> Result<HeadLink, CliError> {
+#[doc(hidden)]
+pub fn parse_head_file(data: &[u8]) -> Result<HeadLink, CliError> {
     let data = trim_ascii_whitespace(data);
     if let Some(target) = data.strip_prefix(b"ref:") {
         let target = trim_ascii_whitespace(target);
@@ -72,7 +74,8 @@ pub(super) fn parse_head_file(data: &[u8]) -> Result<HeadLink, CliError> {
         .ok_or(CliError::GitData("malformed Git HEAD"))
 }
 
-pub(super) fn read_files_head_link(git_dir: &Path) -> Result<HeadLink, CliError> {
+#[doc(hidden)]
+pub fn read_files_head_link(git_dir: &Path) -> Result<HeadLink, CliError> {
     let path = git_dir.join("HEAD");
     let data = match read_bounded(&path, MAX_REF_FILE_BYTES) {
         Ok(BoundedFile::Bytes(data)) => data,
@@ -91,11 +94,8 @@ pub(super) fn read_files_head_link(git_dir: &Path) -> Result<HeadLink, CliError>
 }
 
 /// Reads what `HEAD` names, one level deep, without following a symbolic branch.
-pub(super) fn read_head_link(
-    git_dir: &Path,
-    cfg: &GitConfig,
-    git: &Git,
-) -> Result<HeadLink, CliError> {
+#[doc(hidden)]
+pub fn read_head_link(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<HeadLink, CliError> {
     match &cfg.ref_storage {
         RefStorage::Files => read_files_head_link(git_dir),
         // Reftable needs Git 2.45 or later, so `--no-recurse` (Git 2.39) is always there.
@@ -141,7 +141,8 @@ pub(super) fn rev_parse_head_commit(
     }
 }
 
-pub(super) fn read_head_fallback(
+#[doc(hidden)]
+pub fn read_head_fallback(
     git_dir: &Path,
     cfg: &GitConfig,
     git: &Git,

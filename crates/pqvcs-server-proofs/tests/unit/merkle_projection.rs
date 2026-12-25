@@ -1,5 +1,3 @@
-const HEAD_TAG: &[u8] = b"pqvcs/projection-head/v1\0";
-const LEAF_PREFIX: u8 = 0x00;
 use pqvcs_server_foundation::rec_codec::{put_b, put_u64, HashAlg, TypedId};
 use pqvcs_server_identity::endorsement::{Package, Role};
 use pqvcs_server_ops::envelope_v2::NativeHash;
@@ -13,7 +11,7 @@ use pqvcs_server_proofs::bounded_proof_harness::{merkle_root_oracle, HarnessLimi
 use pqvcs_server_proofs::merkle_projection::{
     decode_projection_packages, encode_projected_record, encode_projection_packages,
     merkle_root_from_leaf_hashes, rebuild_verified_tiles, LeafCut, ProjectedRecord,
-    ProjectionError, ProjectionHead, TileReference, MERKLE_TILE_HASHES,
+    ProjectionError, ProjectionHead, TileReference, HEAD_TAG, LEAF_PREFIX, MERKLE_TILE_HASHES,
 };
 use pqvcs_wire_test_support::wire as e;
 

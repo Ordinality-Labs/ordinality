@@ -318,11 +318,16 @@ impl RequestIndexOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct StoredLink {
-    scope: RequestScope,
-    token: RequestToken,
-    payload_digest: Digest48,
-    record_digest: Digest48,
+#[doc(hidden)]
+pub struct StoredLink {
+    #[doc(hidden)]
+    pub scope: RequestScope,
+    #[doc(hidden)]
+    pub token: RequestToken,
+    #[doc(hidden)]
+    pub payload_digest: Digest48,
+    #[doc(hidden)]
+    pub record_digest: Digest48,
 }
 
 fn fixed_array16(bytes: &[u8]) -> [u8; REQUEST_SCOPE_ID_LEN] {
@@ -346,7 +351,8 @@ fn tagged_bytes(tag: &[u8], fields: &[&[u8]]) -> Result<Vec<u8>, DomainError> {
     Ok(out)
 }
 
-fn encode_record(
+#[doc(hidden)]
+pub fn encode_record(
     scope: RequestScope,
     token: RequestToken,
     payload_digest: Digest48,
@@ -365,7 +371,8 @@ fn encode_record(
     )
 }
 
-fn encode_link(link: StoredLink) -> Result<Vec<u8>, DomainError> {
+#[doc(hidden)]
+pub fn encode_link(link: StoredLink) -> Result<Vec<u8>, DomainError> {
     tagged_bytes(
         LINK_TAG,
         &[
@@ -379,7 +386,8 @@ fn encode_link(link: StoredLink) -> Result<Vec<u8>, DomainError> {
     )
 }
 
-fn corrupted() -> DomainError {
+#[doc(hidden)]
+pub fn corrupted() -> DomainError {
     DomainError::Storage(StorageFailure::Corrupted)
 }
 
@@ -387,7 +395,8 @@ fn record_corrupted(_: RecordError) -> DomainError {
     corrupted()
 }
 
-fn decode_link(bytes: &[u8]) -> Result<StoredLink, DomainError> {
+#[doc(hidden)]
+pub fn decode_link(bytes: &[u8]) -> Result<StoredLink, DomainError> {
     let mut reader = Reader::new(bytes);
     reader.tag(LINK_TAG).map_err(record_corrupted)?;
     let domain = reader.d().map_err(record_corrupted)?;
@@ -407,7 +416,8 @@ fn decode_link(bytes: &[u8]) -> Result<StoredLink, DomainError> {
     })
 }
 
-fn decode_record(
+#[doc(hidden)]
+pub fn decode_record(
     bytes: &[u8],
     max_intent_bytes: usize,
 ) -> Result<(RequestScope, RequestToken, Digest48, Vec<u8>), DomainError> {
@@ -739,89 +749,4 @@ fn record_nonce(record_digest: Digest48) -> CasNonce {
     let (first, _) = record_digest.as_bytes().split_at(CasNonce::LEN);
     nonce.copy_from_slice(first);
     CasNonce::from_array(nonce)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn scope(fill: u8) -> RequestScope {
-        RequestScope::new(
-            [fill; 16],
-            [fill.wrapping_add(1); 16],
-            [fill.wrapping_add(2); 16],
-        )
-    }
-
-    // Feature: m4-server-core, Property AT-08/AT-C08: immutable request index codecs are exact
-    #[test]
-    fn request_index_positive_record_and_link_roundtrip_are_exact() {
-        let payload_digest = Digest48::from_array([7; 48]);
-        let record_digest = Digest48::from_array([8; 48]);
-        let record = encode_record(
-            scope(3),
-            RequestToken::from_u64(9),
-            payload_digest,
-            b"signed first intent",
-        )
-        .expect("encode record");
-        let decoded = decode_record(&record, 1024).expect("decode record");
-        assert_eq!(decoded.0, scope(3));
-        assert_eq!(decoded.1, RequestToken::from_u64(9));
-        assert_eq!(decoded.2, payload_digest);
-        assert_eq!(decoded.3, b"signed first intent");
-
-        let link = StoredLink {
-            scope: scope(3),
-            token: RequestToken::from_u64(9),
-            payload_digest,
-            record_digest,
-        };
-        let encoded = encode_link(link).expect("encode link");
-        assert_eq!(decode_link(&encoded).expect("decode link"), link);
-    }
-
-    // Feature: m4-server-core, Property AT-C08: malformed immutable index bytes fail closed
-    #[test]
-    fn request_index_negative_malformed_link_and_record_are_storage_corruption() {
-        assert_eq!(decode_link(b""), Err(corrupted()));
-        assert_eq!(decode_link(b"not a link"), Err(corrupted()));
-        assert_eq!(decode_record(b"", 32), Err(corrupted()));
-
-        let payload_digest = Digest48::from_array([7; 48]);
-        let mut record = encode_record(scope(4), RequestToken::from_u64(4), payload_digest, b"x")
-            .expect("encode record");
-        record.pop();
-        assert_eq!(decode_record(&record, 32), Err(corrupted()));
-    }
-
-    #[test]
-    fn request_index_positive_action_expect_scope_preserves_field_order() {
-        let expect = pqvcs_server_identity::action_v2::Expect {
-            domain: [1; 16],
-            repo_log: [2; 16],
-            repo_id: [3; 16],
-            native: pqvcs_server_foundation::rec_codec::HashAlg::Sha384,
-        };
-        let scoped = RequestScope::from(&expect);
-        assert_eq!(scoped.domain(), &[1; 16]);
-        assert_eq!(scoped.repo_log(), &[2; 16]);
-        assert_eq!(scoped.repo_id(), &[3; 16]);
-    }
-
-    #[test]
-    fn request_index_negative_empty_signed_intent_and_bad_token_width_are_refused() {
-        assert_eq!(
-            RequestIntent::new(scope(1), RequestToken::from_u64(1), Vec::new(), Vec::new()),
-            Err(DomainError::refused(RefusalReason::MalformedInput))
-        );
-        assert_eq!(
-            RequestToken::from_slice(b"short"),
-            Err(DomainError::refused(RefusalReason::MalformedInput))
-        );
-        assert_eq!(
-            RequestIndexLimits::new(0, 1),
-            Err(DomainError::refused(RefusalReason::BoundExceeded))
-        );
-    }
 }

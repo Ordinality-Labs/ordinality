@@ -10,7 +10,8 @@ use crate::error::{DecodeError, KernelError};
 use crate::hash::ObjectId;
 use crate::history::ChangeId;
 
-fn invalid(field: &'static str) -> DecodeError {
+#[doc(hidden)]
+pub fn invalid(field: &'static str) -> DecodeError {
     DecodeError::InvalidValue { field }
 }
 
