@@ -16,6 +16,8 @@ pub const DEFAULT_MAX_NEW_FILE_SIZE: u64 = 1_048_576;
 pub const DEFAULT_GIT_PROVENANCE_TRAILERS: bool = false;
 /// Default execution timeout in seconds for local lifecycle hooks (`0` disables timeout).
 pub const DEFAULT_HOOK_TIMEOUT_SECONDS: u64 = 60;
+/// Test-only: the hook execution timeout in milliseconds, in place of `hook_timeout_seconds`.
+pub const HOOK_TIMEOUT_ENV: &str = "ORD_TEST_HOOK_TIMEOUT_MS";
 /// Default loose-object count threshold for automatic post-save packing (`0` disables).
 pub const DEFAULT_AUTO_PACK_LOOSE_OBJECTS: u64 = 256;
 /// Default total loose-object byte threshold for automatic post-save packing (32 MiB; `0` disables).
@@ -116,7 +118,7 @@ impl Config {
     pub fn hook_timeout(&self) -> Option<Duration> {
         resolve_hook_timeout(
             self.hook_timeout_seconds,
-            std::env::var(super::HOOK_TIMEOUT_ENV).ok().as_deref(),
+            std::env::var(HOOK_TIMEOUT_ENV).ok().as_deref(),
         )
     }
 
