@@ -383,8 +383,9 @@ pub(super) fn try_apply_files_transaction(
             match read_loose_ref(&lock.target_path, cfg.object_format).map_err(RefError::Cli)? {
                 LooseRefRead::Direct(id) => Some(id),
                 LooseRefRead::Missing => packed.get(&update.name).cloned(),
-                LooseRefRead::Symbolic => return Err(RefError::Moved),
-                LooseRefRead::Malformed => return Ok(FilesTxnOutcome::FallbackToGit),
+                LooseRefRead::Symbolic | LooseRefRead::Malformed => {
+                    return Ok(FilesTxnOutcome::FallbackToGit);
+                }
             };
         if current != update.old {
             return Err(RefError::Moved);
