@@ -313,7 +313,7 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ## Command reference
 
-The `ord` CLI ships 44 local commands covering everyday version control,
+The `ord` CLI ships 46 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -321,6 +321,8 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | Command | Description |
 | --- | --- |
 | `ord init` | Create an Ordinality repository in the current or target directory (colocated with Git by default, or standalone with `--no-git`). |
+| `ord clone` | Clone a Git repository and initialize Ordinality colocation in one step (supports `--branch`, `--depth`, `--recursive`, and `--json`). |
+| `ord pull` | Fetch from a Git remote and integrate upstream changes into the current branch (`--ff-only` by default, or `--rebase` / `--merge`, plus `--dry-run` and `--json`). |
 | `ord workspace` | Manage linked working copies sharing one `.ord` object store and signed operation log (`add`, `list`, `forget`, `update-stale`). |
 | `ord status` | Show what changed in the working copy. |
 | `ord diff` | Show line-level changes in the working copy or between revisions. |

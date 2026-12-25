@@ -32,7 +32,7 @@ use crate::commands::duplicate::DuplicateArgs;
 use crate::commands::evolog::EvologArgs;
 use crate::commands::file::{FileAnnotateArgs, FileCommand};
 use crate::commands::gc::GcArgs;
-use crate::commands::git::GitCommand;
+use crate::commands::git::{CloneArgs, GitCommand, PullArgs};
 use crate::commands::hosted::HostedCommand;
 use crate::commands::init::InitArgs;
 use crate::commands::key::KeyCommand;
@@ -66,6 +66,8 @@ use crate::commands::workspace::WorkspaceCommand;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopCommand {
     Init,
+    Clone,
+    Pull,
     Status,
     Diff,
     Show,
@@ -117,6 +119,8 @@ impl TopCommand {
     pub(super) fn from_name(name: &str) -> Option<Self> {
         match name {
             "init" => Some(Self::Init),
+            "clone" => Some(Self::Clone),
+            "pull" => Some(Self::Pull),
             "status" => Some(Self::Status),
             "diff" => Some(Self::Diff),
             "show" => Some(Self::Show),
@@ -169,6 +173,8 @@ impl TopCommand {
     pub(super) fn cli_name(self) -> &'static str {
         match self {
             Self::Init => "init",
+            Self::Clone => "clone",
+            Self::Pull => "pull",
             Self::Status => "status",
             Self::Diff => "diff",
             Self::Show => "show",
@@ -240,6 +246,12 @@ impl TopCommand {
         match self {
             Self::Init => cmd
                 .about("Create a repository in the current or target directory")
+                .long_about(None),
+            Self::Clone => cmd
+                .about("Clone a Git repository and initialize Ordinality colocation in one step")
+                .long_about(None),
+            Self::Pull => cmd
+                .about("Fetch from a Git remote and integrate upstream commits into the active branch")
                 .long_about(None),
             Self::Status => cmd
                 .about("Show what changed in the working copy")
@@ -482,6 +494,8 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
     } else {
         match top {
             TopCommand::Init => InitArgs::augment_args(base),
+            TopCommand::Clone => CloneArgs::augment_args(base),
+            TopCommand::Pull => PullArgs::augment_args(base),
             TopCommand::Status => StatusArgs::augment_args(base),
             TopCommand::Diff => DiffArgs::augment_args(base),
             TopCommand::Show => ShowArgs::augment_args(base),
@@ -588,6 +602,8 @@ fn extract_top_command(
     }
     let command = match stage_one.top {
         TopCommand::Init => Command::Init(InitArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Clone => Command::Clone(CloneArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Pull => Command::Pull(PullArgs::from_arg_matches(sub_matches)?),
         TopCommand::Status => Command::Status(StatusArgs::from_arg_matches(sub_matches)?),
         TopCommand::Diff => Command::Diff(DiffArgs::from_arg_matches(sub_matches)?),
         TopCommand::Show => Command::Show(ShowArgs::from_arg_matches(sub_matches)?),

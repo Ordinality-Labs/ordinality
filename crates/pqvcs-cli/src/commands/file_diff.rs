@@ -6,6 +6,11 @@
 //! pairs for lines unchanged between `parent` and `child`, and building
 //! unified diff hunks and insertion/deletion counts on top of those matches.
 
+pub(crate) mod hunk_select;
+mod hunks;
+
+pub(crate) use hunks::diff_text_hunks;
+
 use std::fmt::Write as _;
 
 use crate::display::{escape, escape_preserving_tabs};

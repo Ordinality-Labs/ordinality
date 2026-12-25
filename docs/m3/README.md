@@ -35,6 +35,31 @@ To keep Git out of a new repository, run:
 ord init --no-git
 ```
 
+### `ord clone [--branch <branch>] [--depth <n>] [--recursive] [--json] <url> [<directory>]`
+
+Clones a Git repository and initializes Ordinality colocation in one step (equivalent to `ord git clone`):
+
+```console
+ord clone https://example.com/org/repo.git
+ord clone --branch main --depth 1 --recursive <url> <directory>
+ord clone --json <url> <directory>
+```
+
+Pass `--recursive` to initialize and clone submodules, or `--json` to emit the `ordinality.cli.v1` JSON envelope (`pqvcs/clone/v1`). If colocated initialization fails after `git clone`, `ord clone` removes the newly created directory before returning the error.
+
+### `ord pull [--rebase | --merge | --ff-only] [-n | --dry-run] [--json] [<remote>] [<branch>]`
+
+Fetches from a Git remote and integrates upstream changes into the current branch (equivalent to `ord git pull`; exclusive write lock):
+
+```console
+ord pull
+ord pull --rebase origin main
+ord pull --merge origin main
+ord pull --dry-run --json
+```
+
+By default `ord pull` uses fast-forward-only integration (`--ff-only`) and suggests `ord pull --rebase` or `ord pull --merge` if the local branch has diverged. Pass `--rebase` to replay local changes on top of the fetched tip, `--merge` to create a native Ordinality merge revision, `-n` / `--dry-run` to preview without modifying history, or `--json` to emit the `ordinality.cli.v1` JSON envelope (`pqvcs/pull/v1`).
+
 ### `ord git <colocate | sync | fetch | push | lfs | submodule | mapping>`
 
 The `ord git` subcommands manage and inspect the colocated Git bridge:

@@ -97,7 +97,18 @@ impl Pending {
 pub(crate) fn collect(repo: &Repo, request: &Request) -> Result<Inventory, CliError> {
     let idx = open_index_read_only(repo)?;
     let git = GitAccess::open(repo);
-    let mut pending = enumerate(repo, &idx, &git, request)?;
+    collect_with(repo, &idx, &git, request)
+}
+
+/// Lists the candidates and probes each one using caller-owned `OpIndex` and
+/// `GitAccess` instances. Writes nothing.
+pub(super) fn collect_with(
+    repo: &Repo,
+    idx: &OpIndex,
+    git: &GitAccess,
+    request: &Request,
+) -> Result<Inventory, CliError> {
+    let mut pending = enumerate(repo, idx, git, request)?;
     pending.sort_by_cached_key(Pending::sort_key);
     pending.dedup_by(|a, b| a.sort_key() == b.sort_key());
     let total = pending.len();
@@ -107,7 +118,7 @@ pub(crate) fn collect(repo: &Repo, request: &Request) -> Result<Inventory, CliEr
         .map(|item| Candidate {
             source: item.source(),
             name: item.name(),
-            probe: probe(&item, repo, &idx, &git),
+            probe: probe(&item, repo, idx, git),
         })
         .collect();
     Ok(Inventory {
