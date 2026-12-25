@@ -136,6 +136,10 @@ pub fn current_executable_override() -> Option<PathBuf> {
     EXECUTABLE_OVERRIDE.with(|cell| cell.borrow().clone())
 }
 
+pub(crate) fn has_executable_override() -> bool {
+    EXECUTABLE_OVERRIDE.with(|cell| cell.borrow().is_some())
+}
+
 pub(crate) fn effective_ord_git() -> Option<OsString> {
     current_executable_override()
         .map(PathBuf::into_os_string)

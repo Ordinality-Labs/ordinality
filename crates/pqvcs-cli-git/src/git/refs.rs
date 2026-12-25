@@ -19,6 +19,7 @@ use pqvcs_cli_core::CliError;
 
 #[doc(hidden)]
 pub mod barriers;
+mod files_txn;
 #[doc(hidden)]
 pub mod txn;
 
@@ -1367,20 +1368,17 @@ pub fn transaction(
     transaction_reporting_atomic(cfg, git, updates, head, message).map(|_| ())
 }
 
-/// Same as [`transaction`], returning `true` when all requested updates
-/// ran in a single atomic transaction (or no updates were needed) and `false`
-/// when ref updates and `HEAD` were applied in separate steps.
-pub(crate) fn transaction_reporting_atomic(
+pub(crate) use files_txn::transaction_reporting_atomic;
+
+pub(crate) fn transaction_reporting_atomic_with_barrier(
     cfg: &GitConfig,
     git: &Git,
     updates: &[RefUpdate],
     head: Option<&HeadUpdate>,
     message: &str,
+    defer_barrier: bool,
 ) -> Result<bool, RefError> {
-    if updates
-        .iter()
-        .any(|update| !valid_update_name(&update.name))
-    {
+    if updates.iter().any(|u| !valid_update_name(&u.name)) {
         return Err(RefError::Cli(CliError::GitData(
             "ref update is not a Managed_Ref",
         )));
@@ -1388,8 +1386,15 @@ pub(crate) fn transaction_reporting_atomic(
     if updates.is_empty() && head.is_none() {
         return Ok(true);
     }
-    let snapshot = BarrierSnapshot::capture(cfg, git.git_dir(), updates);
+    let snapshot = (!defer_barrier).then(|| BarrierSnapshot::capture(cfg, git.git_dir(), updates));
     let reason = format!("ord: {message}");
+
+    if let files_txn::FilesTxnOutcome::Applied =
+        files_txn::try_apply_files_transaction(cfg, git, updates, head, &reason)?
+    {
+        files_txn::finish_txn_barriers(cfg, git, updates, head, snapshot.as_ref(), defer_barrier)?;
+        return Ok(true);
+    }
 
     if !is_mixed_case_head(cfg, git, head)? && can_unify_transaction(git, updates, head) {
         let head_op = head.and_then(|h| plan_unified_head(updates, h));
@@ -1428,16 +1433,7 @@ pub(crate) fn transaction_reporting_atomic(
             let input = transaction_input_with_head(updates, head_op.as_ref());
             run_update_ref_stdin(git, &input, &reason)?;
         }
-        if !updates.is_empty() {
-            super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
-                .map_err(RefError::Cli)?;
-        }
-        if head.is_some() {
-            super::sync::fault::hit(super::sync::fault::Point::BeforeHeadBarrier)
-                .map_err(RefError::Cli)?;
-        }
-        flush_transaction_dirs_scoped(cfg, git, updates, head, Some(&snapshot))
-            .map_err(RefError::Cli)?;
+        files_txn::finish_txn_barriers(cfg, git, updates, head, snapshot.as_ref(), defer_barrier)?;
         return Ok(true);
     }
 
@@ -1464,7 +1460,9 @@ pub(crate) fn transaction_reporting_atomic(
         super::sync::fault::hit(super::sync::fault::Point::BeforeHeadBarrier)
             .map_err(RefError::Cli)?;
     }
-    flush_transaction_dirs_scoped(cfg, git, updates, head, Some(&snapshot))
-        .map_err(RefError::Cli)?;
+    if !defer_barrier {
+        flush_transaction_dirs_scoped(cfg, git, updates, head, snapshot.as_ref())
+            .map_err(RefError::Cli)?;
+    }
     Ok(updates.is_empty() || head.is_none())
 }

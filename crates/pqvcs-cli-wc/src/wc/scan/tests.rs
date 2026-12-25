@@ -361,26 +361,19 @@ fn clean_snapshot_skips_noop_wc_state_save_and_upgrades_freshness() {
     assert!(!stale_written.is_fresh(&rec, rec.size, rec.mtime_ns, rec.fingerprint));
     stale_written.save(&f.repo).unwrap();
 
-    // Snapshot now sees the record newly satisfy WcState::is_fresh -> saves wc-state.
-    let _ = pqvcs_cli_core::repo::dir_flush_log::take();
+    // Snapshot now sees the record newly satisfy WcState::is_fresh -> saves wc-state
+    // without a separate directory flush (rebuildable cache; oplog owns durability).
     let report = snap(&mut f);
     assert!(report.op.is_none());
-    let flushes = pqvcs_cli_core::repo::dir_flush_log::take();
-    assert!(
-        !flushes.is_empty(),
-        "expected wc-state save when record gains fast-path freshness"
-    );
     let upgraded = state(&f);
     assert!(upgraded.written_ms > stale_written.written_ms);
     assert!(upgraded.is_fresh(&rec, rec.size, rec.mtime_ns, rec.fingerprint));
 
     // Missing wc-state on disk must still be written even with no tree change.
     fs::remove_file(crate::wc::state::path(&f.repo)).unwrap();
-    let _ = pqvcs_cli_core::repo::dir_flush_log::take();
     let report = snap(&mut f);
     assert!(report.op.is_none());
     assert!(crate::wc::state::path(&f.repo).exists());
-    assert!(!pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
 }
 
 #[test]

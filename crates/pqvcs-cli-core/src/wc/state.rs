@@ -33,7 +33,7 @@ use pqvcs_kernel::history::{check_entry_name, EntryKind};
 use pqvcs_kernel::{DecodeError, KernelError};
 
 use crate::error::CliError;
-use crate::repo::{flush_dir, Repo};
+use crate::repo::Repo;
 use crate::temp_name;
 
 mod journal;
@@ -437,7 +437,7 @@ impl WcState {
         let (temp, mut file) =
             temp_name::create_prefixed_temp_file(dir, temp_name::WC_STATE_TEMP_PREFIX)
                 .map_err(|(path, source)| CliError::io(path, source))?;
-        let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+        let written = file.write_all(&bytes);
         drop(file);
         let renamed =
             written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
@@ -452,7 +452,6 @@ impl WcState {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(CliError::io(jpath, e)),
         }
-        flush_dir(dir)?;
         Ok(JournalMeta {
             base_len,
             base_written_ms: self.written_ms,
@@ -494,7 +493,6 @@ impl WcState {
             match OpenOptions::new().append(true).open(&jpath) {
                 Ok(mut file) => {
                     file.write_all(&frame)
-                        .and_then(|()| file.sync_data())
                         .map_err(|e| CliError::io(jpath.as_path(), e))?;
                     self.journal_meta = Some(JournalMeta {
                         journal_exists: true,
@@ -513,15 +511,15 @@ impl WcState {
             }
         }
         // Creating a new journal file: write header + first frame to a staging
-        // temp file, sync, atomically rename, and flush `.ord`.
+        // temp file and atomically rename. As a rebuildable cache, it relies on
+        // the oplog durability boundary instead of blocking fsyncs.
         let header = encode_header(meta.base_len, meta.base_written_ms, meta.base_crc32c);
         let (temp, mut file) =
             temp_name::create_prefixed_temp_file(dir, temp_name::WC_STATE_JOURNAL_TEMP_PREFIX)
                 .map_err(|(path, source)| CliError::io(path, source))?;
         let written = file
             .write_all(&header)
-            .and_then(|()| file.write_all(&frame))
-            .and_then(|()| file.sync_all());
+            .and_then(|()| file.write_all(&frame));
         drop(file);
         let renamed =
             written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &jpath));
@@ -529,7 +527,6 @@ impl WcState {
             let _ = fs::remove_file(&temp);
             return Err(CliError::io(jpath, e));
         }
-        flush_dir(dir)?;
         self.journal_meta = Some(JournalMeta {
             journal_exists: true,
             journal_len: (JOURNAL_HEADER_LEN as u64).saturating_add(frame.len() as u64),

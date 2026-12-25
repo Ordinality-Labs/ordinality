@@ -32,7 +32,7 @@ const MAX_SYNC_WORKERS: usize = 8;
 /// two-phase `syncfs(2)` on `.git/objects`.
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub const LINUX_SYNCFS_THRESHOLD: usize = 4;
+pub const LINUX_SYNCFS_THRESHOLD: usize = 2;
 
 #[derive(Debug)]
 struct StagedObject {
@@ -229,6 +229,31 @@ impl LooseWriter {
             }
         }
         Ok(id)
+    }
+
+    /// Returns whether this writer has any staged objects or pending directory
+    /// flushes awaiting publication.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn has_pending_work(&self) -> bool {
+        let state = self.state.borrow();
+        !state.staged.is_empty()
+            || !state.touched_dirs.is_empty()
+            || !state.created_parents.is_empty()
+    }
+
+    /// Publishes staged loose objects without issuing its own `syncfs(2)`
+    /// barriers. The caller MUST have already issued Phase 1 `syncfs(2)` on
+    /// the same filesystem mount before calling this and MUST issue Phase 2
+    /// `syncfs(2)` afterward.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn publish_without_sync(&self) -> Result<(), CliError> {
+        let mut state = self.state.borrow_mut();
+        let staged = std::mem::take(&mut state.staged);
+        state.staged_objects.clear();
+        publish_staged_objects(staged, &mut state.touched_dirs)?;
+        state.touched_dirs.clear();
+        state.created_parents.clear();
+        Ok(())
     }
 
     /// Flushes any staged objects in two durability phases and makes all
