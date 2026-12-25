@@ -319,6 +319,14 @@ fn every_keystore_error_variant_maps_to_plain_language_and_ord_key_dir() {
             },
             true,
         ),
+        (
+            "Backend",
+            KeyStoreError::Backend {
+                backend: "pkcs11",
+                reason: "token locked\x1b[31m\nretry".to_owned(),
+            },
+            false,
+        ),
     ];
 
     for (label, err, expects_ord_key_dir) in errors {
