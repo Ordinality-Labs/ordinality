@@ -2,7 +2,7 @@ use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::{HashAlg, RecordError, RecordErrorKind};
 
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_identity::action_v2::*;
+use pqvcs_server_identity::action_v2::{classify, ActionV2, Expect, Version, TAG, V1_TAG};
 use pqvcs_wire_test_support::rec_codec::{self as e, Parts};
 
 // Feature: m4-server-core, Property AT-04/AT-05: action/v2 binds domain, log and scope

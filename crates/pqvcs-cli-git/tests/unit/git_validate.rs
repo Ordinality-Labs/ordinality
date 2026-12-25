@@ -1,5 +1,7 @@
 use pqvcs_cli_git::git::mapping::Mapping;
-use pqvcs_cli_git::git::validate::*;
+use pqvcs_cli_git::git::validate::{
+    validate_commit_record, validate_git_link, validate_sync_revisions, BridgeViolation,
+};
 use pqvcs_kernel::git::{
     git_object_id, GitCommitRecord, GitId, GitLink, GitObjectType, GitSyncRecord, ObjectFormat,
     Origin,

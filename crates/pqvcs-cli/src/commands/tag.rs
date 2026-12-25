@@ -297,6 +297,6 @@ fn format_object_id(id: &ObjectId) -> String {
 
 fn print_snapshot_warnings(ctx: &RunContext, report: &SnapshotReport) {
     for warning in &report.warnings {
-        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
+        ctx.write_warning(&warning.to_string());
     }
 }

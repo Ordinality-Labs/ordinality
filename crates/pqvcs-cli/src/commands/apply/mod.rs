@@ -157,7 +157,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             if signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
             }
-            ctx.write_stderr_line("ord: warning: skipping pre-save hooks (--no-verify)");
+            ctx.write_warning("skipping pre-save hooks (--no-verify)");
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
             if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {

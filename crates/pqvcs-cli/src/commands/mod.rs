@@ -493,6 +493,18 @@ impl RunContext {
         let _ = self.stderr.write_all_and_flush(b"\n");
     }
 
+    /// Writes a warning line to stderr (best-effort), styling the
+    /// `ord: warning:` prefix when interactive stderr color is active.
+    pub(crate) fn write_warning(&self, text: &str) {
+        self.write_stderr_line(&self.presentation.stderr_style().format_warning(text));
+    }
+
+    /// Writes an error line to stderr (best-effort), styling the `ord:`
+    /// prefix when interactive stderr color is active.
+    pub(crate) fn write_error(&self, text: &str) {
+        self.write_stderr_line(&self.presentation.stderr_style().format_error(text));
+    }
+
     /// Attaches an optional CLI `--lock-timeout` override to this run context.
     pub const fn with_lock_timeout(mut self, lock_timeout: Option<Duration>) -> Self {
         self.lock_timeout = lock_timeout;

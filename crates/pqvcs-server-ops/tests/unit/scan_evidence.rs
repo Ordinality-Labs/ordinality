@@ -1,7 +1,9 @@
 use pqvcs_server_foundation::rec_codec::{RecordError, RecordErrorKind};
 
 use pqvcs_server_foundation::rec_codec::MAX_RECORD_BYTES;
-use pqvcs_server_ops::scan_evidence::*;
+use pqvcs_server_ops::scan_evidence::{
+    ScanEvidence, Verdict, MAX_PATH_BYTES, MAX_RULE_ID_BYTES, TAG,
+};
 use pqvcs_wire_test_support::rec_codec::{self as e, Parts};
 
 // Feature: m4-server-core, Property AT-13/AT-C11: scanevidence/v1 positive and single-field negatives

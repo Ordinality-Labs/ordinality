@@ -534,8 +534,8 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         for path in &skipped_conflicted {
             let escaped = escape(path);
             let quoted = shell_quote(&escaped);
-            ctx.write_stderr_line(&format!(
-                "ord: warning: skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
+            ctx.write_warning(&format!(
+                "skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
             ));
         }
         return ctx.print_stdout(&out);
@@ -570,8 +570,8 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     for path in &skipped_conflicted {
         let escaped = escape(path);
         let quoted = shell_quote(&escaped);
-        ctx.write_stderr_line(&format!(
-            "ord: warning: skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
+        ctx.write_warning(&format!(
+            "skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
         ));
     }
     print_paged(&out, ctx)

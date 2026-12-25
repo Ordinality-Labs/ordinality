@@ -4,7 +4,9 @@ mod tests {
 
     use pqvcs_server_foundation::config::{Profile, ProfileSet};
     use pqvcs_server_foundation::rec_codec::{HashAlg, RecordError, RecordErrorKind};
-    use pqvcs_server_identity::agentrun_boundary::*;
+    use pqvcs_server_identity::agentrun_boundary::{
+        order_preimage, verify_boundary, Boundary, BoundaryMismatch, Evidence, Expect, TAG,
+    };
     use pqvcs_wire_test_support::rec_codec::{self as e, Parts};
 
     // Feature: m4-server-core, Property AT-17/AT-C19: device boundary kind 3 refuses wrong run, order and terminal

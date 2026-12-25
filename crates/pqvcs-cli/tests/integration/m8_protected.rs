@@ -158,19 +158,55 @@ fn write_replay_export(
     export
 }
 
-fn run_replay_runner(root: &Path, exports: &[PathBuf]) -> Output {
-    static ORD_SHA384_PIN: OnceLock<String> = OnceLock::new();
-    let ord = binary();
-    let ord_pin = ORD_SHA384_PIN.get_or_init(|| {
+#[cfg(unix)]
+fn pinned_ord_binary() -> (&'static Path, &'static str) {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    static SHIM: OnceLock<(TestDir, PathBuf, String)> = OnceLock::new();
+    let (_, path, pin) = SHIM.get_or_init(|| {
+        let dir = TestDir::new_executable("m8-replay-ord-shim");
+        let shim_path = dir.path().join("ord");
+        let ord = binary();
+        let ord = std::path::absolute(&ord).unwrap_or(ord);
+        let mut script = Vec::from(&b"#!/bin/sh\nexec '"[..]);
+        for &byte in ord.as_os_str().as_bytes() {
+            if byte == b'\'' {
+                script.extend_from_slice(b"'\\''");
+            } else {
+                script.push(byte);
+            }
+        }
+        script.extend_from_slice(b"' \"$@\"\n");
+        fs::write(&shim_path, &script).unwrap();
+        fs::set_permissions(&shim_path, fs::Permissions::from_mode(0o755)).unwrap();
+        let ord_digest = digest::digest(&digest::SHA384, &script);
+        let pin = format!("sha384:{}", hex::encode(ord_digest.as_ref()));
+        (dir, shim_path, pin)
+    });
+    (path.as_path(), pin.as_str())
+}
+
+#[cfg(not(unix))]
+fn pinned_ord_binary() -> (&'static Path, &'static str) {
+    static ORD_SHA384_PIN: OnceLock<(PathBuf, String)> = OnceLock::new();
+    let (path, pin) = ORD_SHA384_PIN.get_or_init(|| {
+        let ord = binary();
         let ord_bytes = fs::read(&ord).unwrap();
         let ord_digest = digest::digest(&digest::SHA384, &ord_bytes);
-        format!("sha384:{}", hex::encode(ord_digest.as_ref()))
+        let pin = format!("sha384:{}", hex::encode(ord_digest.as_ref()));
+        (ord, pin)
     });
+    (path.as_path(), pin.as_str())
+}
+
+fn run_replay_runner(root: &Path, exports: &[PathBuf]) -> Output {
+    let (ord, ord_pin) = pinned_ord_binary();
     let mut command = Command::new("python3");
     command
         .arg(root.join("scripts/m8_replay.py"))
         .arg("--ord-binary")
-        .arg(&ord)
+        .arg(ord)
         .arg("--ord-sha384")
         .arg(ord_pin);
     for export in exports {
@@ -190,11 +226,7 @@ struct PreparedV1Case {
 fn prepare_v1_case(dir: &TestDir, name: &str, evidence: &[u8]) -> PreparedV1Case {
     let case = dir.path().join(name);
     fs::create_dir_all(&case).unwrap();
-    let ord = OrdHarness::new(name);
-    crate::git_common::init_git(&ord, "true");
-    let mut init = ord.command(["init", "--git"]);
-    crate::git_common::isolate_git(&mut init, &ord);
-    assert!(init.output().unwrap().status.success());
+    let ord = crate::git_common::colocated_repo(name);
     fs::write(ord.work().join("human.txt"), evidence).unwrap();
     let mut create = ord.command(["proof", "create", "--json"]);
     crate::git_common::isolate_git(&mut create, &ord);
@@ -654,16 +686,14 @@ fn m8_protected_refuses_forged_signatures_and_missing_trust_anchors() {
 
 #[test]
 fn proof_protect_exits_zero_on_broken_pipe() {
-    let root = workspace_root();
     let dir = TestDir::new("m8-protect-broken-pipe");
-    let case = prepare_v1_case(&dir, "pipe", b"pipe-protected\n");
-    let artifact = case.case_dir.join("artifact");
-    run_evidence_helper(&root, &case.v1, &case.git_evidence, &artifact, true);
+    let (v1, artifact, trust_anchors) =
+        prepare_case_native(&dir, "pipe", true, b"pipe-protected\n");
     let out_path = dir.path().join("protected-pipe.ocp");
 
     let mut child = Command::new(binary())
         .args(["proof", "protect"])
-        .arg(&case.v1)
+        .arg(&v1)
         .arg("--descriptor")
         .arg(artifact.join("descriptor.bin"))
         .arg("--reconciliation")
@@ -671,7 +701,7 @@ fn proof_protect_exits_zero_on_broken_pipe() {
         .arg("--evaluation-time")
         .arg("150")
         .arg("--trust-anchors")
-        .arg(&case.trust_anchors)
+        .arg(&trust_anchors)
         .arg("--witness-trust-anchors")
         .arg(artifact.join("trust-anchors.bin"))
         .arg("-o")
