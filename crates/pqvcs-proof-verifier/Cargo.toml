@@ -16,6 +16,3 @@ mldsa-context = ["pqvcs-kernel/mldsa-context"]
 [dependencies]
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 pqvcs-wire-proofs.workspace = true
-
-[dev-dependencies]
-pqvcs-dev-feature-unify.workspace = true

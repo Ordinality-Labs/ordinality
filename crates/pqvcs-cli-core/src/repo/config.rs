@@ -16,6 +16,8 @@ pub const DEFAULT_MAX_NEW_FILE_SIZE: u64 = 1_048_576;
 pub const DEFAULT_GIT_PROVENANCE_TRAILERS: bool = false;
 /// Default execution timeout in seconds for local lifecycle hooks (`0` disables timeout).
 pub const DEFAULT_HOOK_TIMEOUT_SECONDS: u64 = 60;
+/// Test-only: the hook execution timeout in milliseconds, in place of `hook_timeout_seconds`.
+pub const HOOK_TIMEOUT_ENV: &str = "ORD_TEST_HOOK_TIMEOUT_MS";
 /// Default loose-object count threshold for automatic post-save packing (`0` disables).
 pub const DEFAULT_AUTO_PACK_LOOSE_OBJECTS: u64 = 256;
 /// Default total loose-object byte threshold for automatic post-save packing (32 MiB; `0` disables).
@@ -114,7 +116,10 @@ impl Config {
     }
     /// Configured hook execution timeout, or `None` when disabled (`0`).
     pub fn hook_timeout(&self) -> Option<Duration> {
-        (self.hook_timeout_seconds > 0).then(|| Duration::from_secs(self.hook_timeout_seconds))
+        resolve_hook_timeout(
+            self.hook_timeout_seconds,
+            std::env::var(HOOK_TIMEOUT_ENV).ok().as_deref(),
+        )
     }
 
     /// The config text: the keys of Requirement 6.2 in order, LF endings,
@@ -376,4 +381,45 @@ pub fn parse_hook_command(s: &str) -> Option<String> {
         return None;
     }
     Some(s.to_owned())
+}
+
+fn resolve_hook_timeout(hook_timeout_seconds: u64, env_var: Option<&str>) -> Option<Duration> {
+    if hook_timeout_seconds == 0 {
+        return None;
+    }
+    if let Some(ms) = env_var
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&ms| ms > 0)
+    {
+        return Some(Duration::from_millis(ms));
+    }
+    Some(Duration::from_secs(hook_timeout_seconds))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_hook_timeout_honors_disabled_and_valid_ms_override() {
+        assert_eq!(resolve_hook_timeout(0, None), None);
+        assert_eq!(resolve_hook_timeout(0, Some("100")), None);
+        assert_eq!(resolve_hook_timeout(5, None), Some(Duration::from_secs(5)));
+        assert_eq!(
+            resolve_hook_timeout(5, Some("100")),
+            Some(Duration::from_millis(100))
+        );
+        assert_eq!(
+            resolve_hook_timeout(5, Some("0")),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            resolve_hook_timeout(5, Some("invalid")),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            resolve_hook_timeout(5, Some("-10")),
+            Some(Duration::from_secs(5))
+        );
+    }
 }
