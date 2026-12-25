@@ -1,0 +1,52 @@
+[package]
+name = "pqvcs-cli-agent"
+description = "Coding-agent run supervision, policy, diff, close, and undo-run commands for pqvcs-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+default = [
+    "mldsa-context",
+    "pqvcs-cli-engine/default",
+    "pqvcs-cli-runtime/default",
+    "pqvcs-cli-core/default",
+    "pqvcs-cli-wc/default",
+    "pqvcs-cli-git/default",
+    "pqvcs-kernel/default",
+    "pqvcs-keystore/default",
+]
+mldsa-context = [
+    "pqvcs-cli-engine/mldsa-context",
+    "pqvcs-cli-runtime/mldsa-context",
+    "pqvcs-cli-core/mldsa-context",
+    "pqvcs-cli-wc/mldsa-context",
+    "pqvcs-cli-git/mldsa-context",
+    "pqvcs-kernel/mldsa-context",
+    "pqvcs-keystore/mldsa-context",
+]
+fault-injection = ["pqvcs-cli-engine/fault-injection", "pqvcs-cli-wc/fault-injection", "pqvcs-cli-git/fault-injection"]
+
+[dependencies]
+pqvcs-cli-engine = { path = "../pqvcs-cli-engine", default-features = false }
+pqvcs-cli-runtime = { path = "../pqvcs-cli-runtime", default-features = false }
+pqvcs-cli-core = { path = "../pqvcs-cli-core", default-features = false }
+pqvcs-cli-wc = { path = "../pqvcs-cli-wc", default-features = false }
+pqvcs-cli-git = { path = "../pqvcs-cli-git", default-features = false }
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
+clap.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
