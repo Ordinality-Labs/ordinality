@@ -317,6 +317,7 @@ fn styled_preview_header_and_wizard_preserve_strip_ansi_parity() {
         stderr_color: true,
         pager: false,
         time: TimeFormat::Utc,
+        json: false,
         verbosity: crate::term::Verbosity::Normal,
     });
 

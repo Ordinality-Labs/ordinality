@@ -402,7 +402,8 @@ fn hex_bytes(hex: &'static str, field: &'static str) -> Result<Vec<u8>, StrictCe
     Ok(out)
 }
 
-fn fixed<const N: usize>(
+#[doc(hidden)]
+pub fn fixed<const N: usize>(
     hex: &'static str,
     field: &'static str,
 ) -> Result<[u8; N], StrictCertFixtureError> {

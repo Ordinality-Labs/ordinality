@@ -14,7 +14,8 @@ use super::{
     GitConfig, RefStorage, MAX_GIT_CONFIG_BYTES,
 };
 
-pub(super) fn read_cache(path: &Path) -> Option<Cache> {
+#[doc(hidden)]
+pub fn read_cache(path: &Path) -> Option<Cache> {
     let BoundedFile::Bytes(bytes) = read_bounded(path, MAX_GIT_CONFIG_BYTES).ok()? else {
         return None;
     };
@@ -22,7 +23,8 @@ pub(super) fn read_cache(path: &Path) -> Option<Cache> {
 }
 
 /// Writes the cache deterministically as `key = value` lines.
-pub(super) fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
     // The cache is rebuildable from Git, so it does not pay for file and
     // directory fsyncs. The rename is still atomic to concurrent readers;
     // after a power loss a missing, zero-filled, or tail-truncated file fails
@@ -32,7 +34,8 @@ pub(super) fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 
 /// Renders the cache. Arbitrary bytes use `display::escape_ascii`, so the text
 /// is printable ASCII even when a path or identity is not.
-pub(super) fn render_cache(cache: &Cache) -> String {
+#[doc(hidden)]
+pub fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
     line(&mut out, "format", "6");
     line(
@@ -217,7 +220,8 @@ fn render_candidate(candidate: &CandidateFile) -> String {
 }
 
 /// Parses a cache file. Anything unexpected makes the whole cache invalid.
-pub(super) fn parse_cache(bytes: &[u8]) -> Option<Cache> {
+#[doc(hidden)]
+pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let text = std::str::from_utf8(bytes).ok()?;
     let body = text.strip_suffix('\n')?;
     let mut format = None;

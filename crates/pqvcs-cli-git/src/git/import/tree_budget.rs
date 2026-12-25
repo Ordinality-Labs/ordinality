@@ -10,25 +10,28 @@ use super::tree_cache::ParsedGitTreeCache;
 use pqvcs_cli_core::wc::tree::{TreeBudget, TreeStats};
 use pqvcs_cli_core::CliError;
 
-pub(super) type TreeBudgetCache = HashMap<(GitId, bool), TreeStats>;
+#[doc(hidden)]
+pub type TreeBudgetCache = HashMap<(GitId, bool), TreeStats>;
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 std::thread_local! {
     static TREE_BUDGET_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_tree_budget_read() {
     TREE_BUDGET_READS.with(|count| count.set(count.get().saturating_add(1)));
     super::record_checkout_move_git_tree_read_if_active();
 }
 
-#[cfg(test)]
-pub(super) fn take_tree_budget_reads() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_tree_budget_reads() -> usize {
     TREE_BUDGET_READS.with(|count| count.replace(0))
 }
 
-pub(super) fn validate_git_tree_budget(
+#[doc(hidden)]
+pub fn validate_git_tree_budget(
     reader: &mut CatFile,
     format: ObjectFormat,
     tree_id: &GitId,
@@ -62,7 +65,7 @@ pub(super) fn validate_git_tree_budget(
                  depth: usize|
      -> Result<Frame, CliError> {
         budget.check_depth(depth)?;
-        #[cfg(test)]
+        #[cfg(debug_assertions)]
         record_tree_budget_read();
         let entries = tree_cache.get_or_parse(reader, format, &id)?;
         let mut stats = TreeStats::default();

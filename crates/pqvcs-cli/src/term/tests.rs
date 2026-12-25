@@ -122,7 +122,7 @@ fn color_precedence_respects_json_flags_and_env() {
         Verbosity::Normal,
         true,
     );
-    assert_eq!(json_pres, Presentation::plain());
+    assert_eq!(json_pres, Presentation::json());
 
     let json_verbose = Presentation::resolve_with_tty(
         ColorChoice::Always,
@@ -135,6 +135,7 @@ fn color_precedence_respects_json_flags_and_env() {
     assert!(!json_verbose.color);
     assert!(!json_verbose.pager);
     assert_eq!(json_verbose.time, TimeFormat::Utc);
+    assert!(json_verbose.json);
     assert_eq!(json_verbose.verbosity, Verbosity::Verbose);
 }
 
@@ -421,7 +422,7 @@ fn vt_enablement_fallback_disables_auto_color_on_failed_console_only() {
             VtEnableResult::Failed
         },
     );
-    assert_eq!(json_mode, Presentation::plain());
+    assert_eq!(json_mode, Presentation::json());
     assert_eq!(calls.get(), 0);
 
     env.set("NO_COLOR", "1");
@@ -646,7 +647,7 @@ fn resolve_skips_tty_probe_when_json_or_settings_are_fixed() {
 
     // JSON mode never probes TTY, even when flags would otherwise ask for it.
     let (pres, calls) = probe(ColorChoice::Auto, false, None, true, true);
-    assert_eq!(pres, Presentation::plain());
+    assert_eq!(pres, Presentation::json());
     assert_eq!(calls, 0);
 
     // Explicit flags disabling color, pager, and fixing time never probe TTY.

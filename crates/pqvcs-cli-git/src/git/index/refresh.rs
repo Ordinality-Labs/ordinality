@@ -21,8 +21,9 @@ use crate::git::binary::Git;
 use crate::git::config::GitConfig;
 use crate::git::convert::{self, Cleaned};
 
-#[cfg(test)]
-use super::dirc::stat_fields_from_mtime;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use super::dirc::stat_fields_from_mtime;
 use super::dirc::{parse_dirc, system_time_to_u32_secs, StatFields};
 
 /// Upper bound on file size read in process for blob-OID verification.
@@ -32,7 +33,8 @@ const MAX_IN_PROCESS_REFRESH_BYTES: u64 = 64 * 1024 * 1024;
 /// Outcome of attempting an in-process targeted stat refresh on a temporary
 /// Git index buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TargetedRefresh {
+#[doc(hidden)]
+pub enum TargetedRefresh {
     /// The index was verified in process and required no byte changes.
     Unchanged,
     /// One or more zeroed entries were refreshed in place and the trailing
@@ -55,7 +57,8 @@ struct ZeroedEntry {
 /// split-index, malformed data, unreadable/missing tracked attribute files, or
 /// delegated Git filters (`filter`, `ident`, `working-tree-encoding`) apply to
 /// a zeroed path.
-pub(super) fn refresh_zeroed_entries(
+#[doc(hidden)]
+pub fn refresh_zeroed_entries(
     git: &Git,
     cfg: &GitConfig,
     buf: &mut [u8],
@@ -287,7 +290,6 @@ fn relative_index_path(bytes: &[u8]) -> Option<PathBuf> {
     }
     Some(path.to_path_buf())
 }
-
 fn is_safe_stdin_path(path: &[u8]) -> bool {
     !path.is_empty()
         && !path.starts_with(b"-")
@@ -395,6 +397,3 @@ fn verify_delegated_entries(
 
     Some(matched)
 }
-
-#[cfg(test)]
-mod tests;

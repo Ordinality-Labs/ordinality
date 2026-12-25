@@ -61,7 +61,8 @@ pub struct FileLogStorage {
     file: File,
     frames: Vec<Frame>,
     /// Where the next frame goes: the end of the last acknowledged frame.
-    end: u64,
+    #[doc(hidden)]
+    pub end: u64,
     append_state: AppendState,
 }
 

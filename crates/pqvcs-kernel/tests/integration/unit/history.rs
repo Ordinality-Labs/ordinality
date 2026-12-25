@@ -1,19 +1,11 @@
-fn encode_optional_object_id(
-    e: &mut pqvcs_kernel::encoding::Encoder,
-    id: Option<&pqvcs_kernel::hash::ObjectId>,
-) {
-    match id {
-        Some(id) => id.encode_into(e),
-        None => e.absent(),
-    }
-}
-use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
+use pqvcs_kernel::encoding::{Canonical, Decoder, DomainTag, Encoder};
 use pqvcs_kernel::error::{DecodeError, KernelError};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{
     check_entry_name, fold, Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind,
-    Tree, TreeEntry, View,
+    MultiConflict, Tree, TreeEntry, View,
 };
+use pqvcs_kernel::record::action::encode_optional_object_id;
 
 use pqvcs_kernel::hash::HashAlgorithm;
 
@@ -272,6 +264,29 @@ fn view_sorts_and_rejects_repeats() {
 }
 
 #[test]
+fn conflict_side_may_hold_a_submodule() {
+    let side = ConflictSide::entry(EntryKind::Submodule, id(3));
+    let c = Conflict {
+        origin: ConflictOrigin::UndoRun,
+        base: ConflictSide::absent(),
+        current: side.clone(),
+        other: ConflictSide::entry(EntryKind::Directory, id(4)),
+    };
+    assert_eq!(Conflict::decode(&c.encode().unwrap()).unwrap(), c);
+
+    // The side on its own: kind 6 on the wire, then the target, and the
+    // decoder gives back the same value.
+    let mut e = Encoder::new(DomainTag::CONFLICT);
+    side.encode_into(&mut e);
+    let enc = e.finish().unwrap();
+    let tag = b"pqvcs/conflict/v1\0".len();
+    assert_eq!(enc.get(tag..tag + 8), Some(&6u64.to_be_bytes()[..]));
+    let mut d = Decoder::new(&enc, DomainTag::CONFLICT).unwrap();
+    assert_eq!(ConflictSide::decode_from(&mut d).unwrap(), side);
+    assert_eq!(d.finish(), Ok(()));
+}
+
+#[test]
 fn conflict_sides_must_agree() {
     let c = Conflict {
         origin: ConflictOrigin::UndoRun,
@@ -329,4 +344,142 @@ fn conflict_sides_must_agree() {
             field: "conflict origin"
         })
     );
+}
+
+#[test]
+fn multi_conflict_round_trips_and_validates_invariants() {
+    let mc = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![
+            ConflictSide::entry(EntryKind::File, id(1)),
+            ConflictSide::entry(EntryKind::File, id(1)),
+        ],
+        adds: vec![
+            ConflictSide::entry(EntryKind::File, id(2)),
+            ConflictSide::entry(EntryKind::File, id(3)),
+            ConflictSide::absent(),
+        ],
+    };
+    assert!(mc.is_multi_sided());
+    assert!(mc.to_v1().is_none());
+
+    let encoded = mc.encode().unwrap();
+    assert!(encoded.starts_with(b"pqvcs/conflict/v2\0"));
+    assert_eq!(MultiConflict::decode(&encoded).unwrap(), mc);
+    assert_eq!(MultiConflict::decode_any(&encoded).unwrap(), mc);
+    assert_eq!(mc.encode_minimal().unwrap(), encoded);
+
+    // A 3-term MultiConflict encodes minimally as v1 and decodes back via decode_any.
+    let three_term = MultiConflict {
+        origin: ConflictOrigin::Rebase,
+        bases: vec![ConflictSide::entry(EntryKind::File, id(1))],
+        adds: vec![
+            ConflictSide::entry(EntryKind::File, id(2)),
+            ConflictSide::entry(EntryKind::File, id(3)),
+        ],
+    };
+    assert!(!three_term.is_multi_sided());
+    let minimal = three_term.encode_minimal().unwrap();
+    assert!(minimal.starts_with(b"pqvcs/conflict/v1\0"));
+    assert_eq!(MultiConflict::decode_any(&minimal).unwrap(), three_term);
+
+    // Nested EntryKind::Conflict inside any side is refused.
+    let nested = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![ConflictSide::entry(EntryKind::File, id(1))],
+        adds: vec![
+            ConflictSide::entry(EntryKind::Conflict, id(2)),
+            ConflictSide::entry(EntryKind::File, id(3)),
+        ],
+    };
+    assert!(matches!(
+        nested.encode(),
+        Err(KernelError::InvalidParams(_))
+    ));
+
+    // Invalid term counts are rejected on both encode and decode.
+    for (bases, adds) in [
+        (vec![], vec![ConflictSide::absent()]),
+        (vec![ConflictSide::absent()], vec![ConflictSide::absent()]),
+        (
+            vec![ConflictSide::absent()],
+            vec![
+                ConflictSide::absent(),
+                ConflictSide::absent(),
+                ConflictSide::absent(),
+            ],
+        ),
+    ] {
+        let bad = MultiConflict {
+            origin: ConflictOrigin::Merge,
+            bases: bases.clone(),
+            adds: adds.clone(),
+        };
+        assert!(matches!(bad.encode(), Err(KernelError::InvalidParams(_))));
+
+        let mut e = Encoder::new(DomainTag::CONFLICT_V2);
+        e.u64(ConflictOrigin::Merge.code());
+        e.list(&bases, |e, s| s.encode_into(e));
+        e.list(&adds, |e, s| s.encode_into(e));
+        assert!(matches!(
+            MultiConflict::decode(&e.finish().unwrap()),
+            Err(DecodeError::InvalidValue {
+                field: "multi-conflict term counts"
+            })
+        ));
+    }
+}
+
+#[test]
+fn view_v3_workspaces_round_trip_and_compat() {
+    let ws_id = |byte: u8| ObjectId::of_encoded(HashAlgorithm::Sha384, &[byte]);
+    let v3 = View::new_with_workspaces(
+        ws_id(1),
+        vec![(b"main".to_vec(), ws_id(2))],
+        vec![(b"v1".to_vec(), ws_id(3))],
+        vec![
+            (b"agent-b".to_vec(), ws_id(5)),
+            (b"agent-a".to_vec(), ws_id(4)),
+        ],
+    )
+    .unwrap();
+    let encoded = v3.encode().unwrap();
+    assert!(encoded.starts_with(b"pqvcs/view/v3\0"));
+    let decoded = View::decode(&encoded).unwrap();
+    assert_eq!(decoded, v3);
+    assert_eq!(decoded.workspace(b"default"), Some(&ws_id(1)));
+    assert_eq!(decoded.workspace(b"agent-a"), Some(&ws_id(4)));
+    assert_eq!(decoded.workspace(b"agent-b"), Some(&ws_id(5)));
+    assert_eq!(decoded.workspace(b"missing"), None);
+
+    // Removing all secondary workspaces reverts canonical encoding to v2/v1.
+    let back_to_v2 = v3
+        .without_workspace(b"agent-a")
+        .unwrap()
+        .without_workspace(b"agent-b")
+        .unwrap();
+    assert!(back_to_v2.encode().unwrap().starts_with(b"pqvcs/view/v2\0"));
+    let updated = v3.with_workspace_revision(b"agent-a", ws_id(9)).unwrap();
+    assert_eq!(updated.workspace(b"agent-a"), Some(&ws_id(9)));
+    assert_eq!(updated.workspace(b"agent-b"), Some(&ws_id(5)));
+
+    // Reject duplicate, empty, or "default" secondary workspace names.
+    assert!(View::new_with_workspaces(
+        ws_id(1),
+        vec![],
+        vec![],
+        vec![(b"default".to_vec(), ws_id(2))]
+    )
+    .is_err());
+    assert!(
+        View::new_with_workspaces(ws_id(1), vec![], vec![], vec![(b"".to_vec(), ws_id(2))])
+            .is_err()
+    );
+    assert!(View::new_with_workspaces(
+        ws_id(1),
+        vec![],
+        vec![],
+        vec![(b"ws".to_vec(), ws_id(2)), (b"ws".to_vec(), ws_id(3))]
+    )
+    .is_err());
 }

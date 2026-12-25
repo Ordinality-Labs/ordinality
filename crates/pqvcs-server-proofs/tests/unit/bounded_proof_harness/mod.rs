@@ -6,7 +6,7 @@ use pqvcs_server_proofs::bounded_proof_harness::{
     allocation_ceiling, check_accepted_canonical, check_allocator_observation,
     check_consistency_candidate, check_generated_canonical, check_inclusion_candidate,
     compile_harness_publication, consistency_oracle, full_tile_bytes, inclusion_oracle,
-    merkle_root_oracle, try_check_accepted_canonical, try_check_generated_canonical,
+    leaf_digest, merkle_root_oracle, try_check_accepted_canonical, try_check_generated_canonical,
     validate_full_tile, verify_consistency_oracle, verify_inclusion_oracle, AllocatorObservation,
     ArtifactRef, ConsistencyCandidate, ConsistencyProofInput, CounterexampleWitness,
     HarnessErrorKind, HarnessLimits, InclusionCandidate, InclusionProofInput, OracleCaseResult,
@@ -97,10 +97,13 @@ const SHA384_ROOTS: [&str; 9] = [
 ];
 
 fn leaf_hash_for_test(leaf: &[u8]) -> Vec<u8> {
-    let mut input = Vec::with_capacity(1 + leaf.len());
-    input.push(0x00);
-    input.extend_from_slice(leaf);
-    TestHasher.hash(HashAlg::Sha384, &input).unwrap()
+    leaf_digest(
+        &TestHasher,
+        HashAlg::Sha384,
+        leaf,
+        OracleKind::MerkleInclusionPath,
+    )
+    .unwrap()
 }
 
 fn tool() -> ToolPin {
@@ -157,4 +160,4 @@ fn failed_run() -> RandomizedRunSummary {
     }
 }
 
-mod part1;
+mod part_1;

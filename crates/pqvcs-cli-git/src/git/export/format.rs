@@ -5,7 +5,8 @@ use pqvcs_kernel::git::GitId;
 
 use super::super::config::GitConfig;
 
-pub(super) fn replace_tree_and_parents(body: &[u8], tree: &GitId, parents: &[GitId]) -> Vec<u8> {
+#[doc(hidden)]
+pub fn replace_tree_and_parents(body: &[u8], tree: &GitId, parents: &[GitId]) -> Vec<u8> {
     let lines = body.split_inclusive(|&byte| byte == b'\n').skip(1);
     let mut out = format!("tree {}\n", git_hex(tree)).into_bytes();
     for parent in parents {
@@ -17,11 +18,13 @@ pub(super) fn replace_tree_and_parents(body: &[u8], tree: &GitId, parents: &[Git
     out
 }
 
-pub(super) fn git_hex(id: &GitId) -> String {
+#[doc(hidden)]
+pub fn git_hex(id: &GitId) -> String {
     hex::encode(id.bytes())
 }
 
-pub(super) fn identity(cfg: &GitConfig, key: KeyId) -> (Vec<u8>, Vec<u8>) {
+#[doc(hidden)]
+pub fn identity(cfg: &GitConfig, key: KeyId) -> (Vec<u8>, Vec<u8>) {
     let prefix: String = hex::encode(key.as_bytes()).chars().take(12).collect();
     let name = cfg
         .name

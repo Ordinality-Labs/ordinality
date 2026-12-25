@@ -167,7 +167,7 @@ pub struct ResolveArgs {
         value_name = "TOOL",
         num_args = 0..=1,
         default_missing_value = "",
-        conflicts_with_all = ["list", "show", "extract", "side", "take", "mark_resolved"]
+        conflicts_with_all = ["list", "show", "extract", "side", "take", "mark_resolved", "json"]
     )]
     pub tool: Option<String>,
 
@@ -179,10 +179,6 @@ pub struct ResolveArgs {
     #[arg(short = 'f', long)]
     pub force: bool,
 
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long, conflicts_with = "tool")]
-    pub json: bool,
-
     /// Conflicted paths to inspect or resolve.
     pub paths: Vec<PathBuf>,
 }
@@ -191,13 +187,13 @@ pub struct ResolveArgs {
 pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let rev_expr = args.revision.as_deref();
     if args.list {
-        return list_conflicts(ctx, rev_expr, args.json);
+        return list_conflicts(ctx, rev_expr, ctx.is_json());
     }
     if args.show {
-        return show_conflicts(ctx, rev_expr, args.all, &args.paths, args.json);
+        return show_conflicts(ctx, rev_expr, args.all, &args.paths, ctx.is_json());
     }
     if let (Some(dest), Some(side)) = (&args.extract, args.side) {
-        return extract_side(ctx, rev_expr, dest, side, &args.paths, args.json);
+        return extract_side(ctx, rev_expr, dest, side, &args.paths, ctx.is_json());
     }
     if let Some(side) = args.take {
         return apply_resolution(
@@ -207,7 +203,7 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             args.all,
             &args.paths,
             ResolutionMode::Take(side),
-            args.json,
+            ctx.is_json(),
         );
     }
     if args.mark_resolved {
@@ -220,10 +216,10 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             ResolutionMode::MarkResolved {
                 allow_markers: args.allow_markers,
             },
-            args.json,
+            ctx.is_json(),
         );
     }
-    if args.json {
+    if ctx.is_json() {
         return Err(CliError::Resolve(
             "--json requires an explicit non-interactive mode (--list, --show, --extract, --take, or --mark-resolved)".to_owned(),
         ));

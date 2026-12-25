@@ -41,7 +41,7 @@ pub(super) fn agent_diff(args: &AgentDiffArgs, ctx: &RunContext) -> Result<(), C
         include_patch,
     )?;
 
-    if args.json {
+    if ctx.is_json() {
         return json::print_success_stream(ctx, "agent diff", |w| {
             w.object(|obj| {
                 obj.field_str("run_id", &run_id);

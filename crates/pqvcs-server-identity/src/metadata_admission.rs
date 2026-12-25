@@ -71,7 +71,8 @@ pub struct MetadataError {
 }
 
 impl MetadataError {
-    const fn new(reason: Reason, field: &'static str, index: usize) -> Self {
+    #[doc(hidden)]
+    pub const fn new(reason: Reason, field: &'static str, index: usize) -> Self {
         Self {
             reason,
             field,

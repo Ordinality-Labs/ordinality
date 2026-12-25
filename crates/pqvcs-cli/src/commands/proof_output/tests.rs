@@ -9,7 +9,10 @@ fn create_refusal_formats_human_and_json_modes() {
 
     let json = format_create_refusal(&refusal, &scope, true);
     assert!(json.starts_with('{'));
-    assert!(json.contains("\"schema\":\"pqvcs/proof-refusal/v1\""));
+    assert!(json.contains("\"schema\":\"ordinality.cli.v1\""));
+    assert!(json.contains("\"command\":\"proof create\""));
+    assert!(json.contains("\"ok\":false"));
+    assert!(json.contains("\"kind\":\"proof_refused\""));
     assert!(json.contains("\"code\":\"ERR_ACW_SCOPE\""));
 
     let human = format_create_refusal(&refusal, &scope, false);
@@ -25,7 +28,8 @@ fn create_refusal_formats_human_and_json_modes() {
 fn verify_refusal_and_incomplete_format_human_and_json_modes() {
     let refusal = PccRefusal::new(RefusalCode::PccCapsuleMismatch, "envelope.bytes");
     let json = format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, true);
-    assert!(json.contains("pqvcs/proof-refusal/v1"));
+    assert!(json.contains("\"schema\":\"ordinality.cli.v1\""));
+    assert!(json.contains("\"kind\":\"proof_refused\""));
     assert!(json.contains("pqvcs/change-proof/v1"));
     assert!(json.contains("\"cause\":null"), "{json}");
     let json_v2 = format_verify_refusal(&refusal, None, None, None, ProofVersion::V2, true);
@@ -77,7 +81,8 @@ fn verify_refusal_and_incomplete_format_human_and_json_modes() {
     });
     let incomplete = IncompleteProof { missing };
     let inc_json = format_verify_incomplete(&incomplete, None, ProofVersion::V1, true);
-    assert!(inc_json.contains("pqvcs/proof-incomplete/v1"));
+    assert!(inc_json.contains("\"schema\":\"ordinality.cli.v1\""));
+    assert!(inc_json.contains("\"kind\":\"proof_incomplete\""));
     assert!(
         inc_json.contains("\"code\":\"ERR_PCC_MISSING_OBJECT\""),
         "{inc_json}"

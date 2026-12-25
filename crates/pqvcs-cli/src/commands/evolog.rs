@@ -77,9 +77,6 @@ pub struct EvologArgs {
     /// Show unified diff patches between each revision and its first predecessor.
     #[arg(short = 'p', long = "patch")]
     pub patch: bool,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Lists the predecessor evolution history of a Change read-only.
@@ -107,7 +104,7 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
     ordered.truncate(limit);
 
     let want_diffs = args.stat || args.patch;
-    let mut tree_cache = (want_diffs || !args.json).then(|| TreeCache::new(repo.store()));
+    let mut tree_cache = (want_diffs || !ctx.is_json()).then(|| TreeCache::new(repo.store()));
     let mut diffs_by_rev: HashMap<ObjectId, Vec<FileDiff>> = HashMap::new();
     if want_diffs && let Some(cache) = tree_cache.as_mut() {
         for id in &ordered {
@@ -128,7 +125,7 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
 
-    if args.json {
+    if ctx.is_json() {
         let start_rev = start_id.render();
         return json::print_success_stream(ctx, "evolog", |w| {
             w.object(|root| {

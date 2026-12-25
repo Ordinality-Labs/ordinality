@@ -1,11 +1,12 @@
 mod tests {
-    use pqvcs_server_foundation::rec_codec::{Ctx, HashAlg, SignedHeader, TypedId};
+    use pqvcs_server_foundation::rec_codec::{Ctx, HashAlg, TypedId};
     use pqvcs_server_identity::agentrun::{TERMINAL_RUN_CLOSED, TERMINAL_RUN_END};
     use pqvcs_server_identity::agentrun_boundary::order_preimage;
     use pqvcs_server_identity::e5_attachment::PresentedOp;
     use pqvcs_server_identity::run_delegation_guard::{OP_RESCUE, OP_RUN_START};
 
     use pqvcs_server_foundation::config::Profile;
+    use pqvcs_server_foundation::rec_codec::SignedHeader;
     use pqvcs_server_governance::observed_run_recorder::{
         InterruptedObservation, InterruptionCause, ObservationClose, ObservationProvenance,
         ObservationReceipt, ObservedBoundary, ObservedOperation, ObservedRunRecorder,

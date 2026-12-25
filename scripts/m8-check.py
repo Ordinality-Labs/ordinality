@@ -1695,7 +1695,7 @@ def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary
     _run_replay_process([binary, "init", "--git"], work, "replay repository initialization", env=env)
     (work / "human.txt").write_text(f"m8 replay {name} evidence\n", encoding="utf-8")
     created = json.loads(_run_replay_process([binary, "proof", "create", "--json"], work, "replay source proof creation", timeout=120, env=env).stdout)
-    proof_text = created.get("proof_path")
+    proof_text = (created.get("data") if isinstance(created, dict) and isinstance(created.get("data"), dict) else created).get("proof_path") if isinstance(created, dict) else None
     if not isinstance(proof_text, str) or not proof_text or Path(proof_text).is_absolute() or ".." in Path(proof_text).parts:
         fail(ERR_PREREQUISITE, "replay source proof path is missing or unsafe", "$.commands.replay.sourceProof")
     source_proof = work / proof_text
@@ -1771,7 +1771,7 @@ def _validate_replay_runner_result(result: Any, ord_sha384: str) -> dict[str, An
             if row.get("unchangedFiles") is not True:
                 invalid()
         if index == 0:
-            if rows[0].get("exitCode") != 2 or rows[1].get("exitCode") != 0 or rows[2].get("exitCode") != 2 or rows[3].get("exitCode") == 0:
+            if rows[0].get("exitCode") != 3 or rows[1].get("exitCode") != 0 or rows[2].get("exitCode") != 3 or rows[3].get("exitCode") == 0:
                 invalid()
         elif rows[0].get("exitCode") != 0:
             invalid()

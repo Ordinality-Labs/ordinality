@@ -1,10 +1,11 @@
-use pqvcs_server_foundation::rec_codec::{Ctx, HashAlg, TypedId};
+use pqvcs_server_foundation::rec_codec::Ctx;
 use pqvcs_server_identity::hard_authorization::PolicyDecision;
 use pqvcs_server_identity::verify::{
     FreshnessStatus, IntegrityStatus, StrictWitnessStatus, TimeTier, WitnessQuorumStatus,
 };
 use pqvcs_server_ops::merge::{
-    MergeInput, MergeOutcome, MergedTree, TreeSnapshot, MERGE_ENGINE_ID, MERGE_ENGINE_VERSION,
+    merge_base_set, MergeInput, MergeOutcome, MergedTree, TreeSnapshot, MERGE_ENGINE_ID,
+    MERGE_ENGINE_VERSION,
 };
 use pqvcs_server_ops::merge_conflict::MergeConflict as MergeConflictObject;
 use pqvcs_server_proofs::proof_composition::{
@@ -14,33 +15,33 @@ use pqvcs_server_proofs::proof_composition::{
 use pqvcs_server_qualification::m5_handoff::M5BuildEvidenceInput;
 use std::collections::BTreeSet;
 
-use pqvcs_server_foundation::rec_codec::{put_b, put_id, put_n, put_u64};
+use pqvcs_server_foundation::rec_codec::{put_b, put_id, put_n, put_u64, HashAlg, TypedId};
 use pqvcs_server_ops::merge::{BaseSnapshot, MergeLimits, TreeEntry, TreeObjectMode};
 use pqvcs_server_proofs::change_proof::{
-    capture_integration, check_witness_intake_reconciliation, compute_evidence_digest, decode,
-    domain_digest, durability_digest, durability_record, encode, encode_record_body, evaluate,
-    evaluate_at, evaluate_decoded, evaluate_pcc, integration_digest, integration_record,
-    list_field, missing_dependencies, projected_envelope_digest, proposal_digest, proposal_record,
-    publication_digest, publication_record, record_field, repository_record, sha384, use_key,
-    Digest384, DigestDomain, DurabilityRecordFields, IntegrationCaptureInput,
-    IntegrationConflictContext, IntegrationRecordFields, IntegrationTreeHash, MissingDependency,
-    PccAuthorizationFacts, PccDecisionOutcome, PccDurabilityFacts, PccDurabilityOutcome,
-    PccEvaluationInput, PccField, PccIntegrationEvaluation, PccPolicyEvaluation,
-    PccPublicationFacts, PccPublicationOutcome, PccRefusal, PccValue, PccWarrantDecision,
-    ProofEnvelope, ProofRecord, ProofVerdict, ProofVersion, ProposalRecordFields,
-    PublicationRecordFields, RecordKind, RefusalCode, RepositoryRecordFields,
-    AGENT_CHANGE_WARRANT_SCHEMA, A_ACTION_TYPE, A_AGENT_RUN_ID, A_DECISION, A_DELEGATION_BYTES,
-    A_DELEGATION_ID, A_DIGEST, CHANGE_PROOF_SCHEMA, CHANGE_PROOF_TAG, C_BYTES, C_CAPSULE_DIGEST,
-    C_KIND, C_REQUESTED_PROFILE, DURABILITY_FIELDS, D_APPEND_OPERATION_ID, D_DIGEST,
-    D_OPERATION_ID, H_FORMAT, H_HASH_ALGORITHM, H_PROFILE, H_REPOSITORY_ID, H_SCHEMA, I_BASE_TREE,
-    I_DIGEST, I_INTEGRATED_RESULT_ID, I_INTEGRATED_TREE, PCC_MAX_OBJECTS, PCC_MAX_PATHS,
-    POLICY_BYTES, POLICY_DIGEST, POLICY_EPOCH, PUBLICATION_FIELDS, PUB_DIGEST, PUB_MAPPING_RECORD,
-    PUB_ORDINAL_HEAD, P_AGENT_RUN_ID, P_CHANGE_ID, P_DELEGATION_ID, P_DIGEST, P_INPUT_OBJECTS,
-    P_OUTPUT_OBJECTS, P_PATHS, REPOSITORY_FIELDS, R_GIT_MAPPING, R_GIT_ORDINAL_REVISION,
-    R_GIT_PRESENT, R_PREVIOUS_REVISION, R_PREVIOUS_TREE, R_REPOSITORY_ID, STRICT_PROFILE, W_ACTION,
-    W_DELEGATION_ID, W_DIGEST, W_EXPIRY, W_ID, W_NOT_BEFORE, W_PATHS, W_POLICY_DIGEST,
-    W_POLICY_EPOCH, W_PRESENT, W_PREVIOUS_REVISION, W_PREVIOUS_TREE, W_PROPOSAL_DIGEST,
-    W_REPOSITORY_ID, W_RUN_ID, W_SCHEMA, W_USE_KEY,
+    capture_integration, check_integration_facts, check_witness_intake_reconciliation,
+    compute_evidence_digest, decode, domain_digest, durability_digest, durability_record, encode,
+    encode_record_body, evaluate, evaluate_at, evaluate_decoded, evaluate_pcc, fixed16,
+    integration_digest, integration_record, list_field, missing_dependencies,
+    projected_envelope_digest, proposal_digest, proposal_record, publication_digest,
+    publication_record, record_field, repository_record, sha384, use_key, Digest384, DigestDomain,
+    DurabilityRecordFields, IntegrationCaptureInput, IntegrationConflictContext,
+    IntegrationRecordFields, IntegrationTreeHash, MissingDependency, PccAuthorizationFacts,
+    PccDecisionOutcome, PccDurabilityFacts, PccDurabilityOutcome, PccEvaluationInput, PccField,
+    PccIntegrationEvaluation, PccPolicyEvaluation, PccPublicationFacts, PccPublicationOutcome,
+    PccRefusal, PccValue, PccWarrantDecision, ProofEnvelope, ProofRecord, ProofVerdict,
+    ProofVersion, ProposalRecordFields, PublicationRecordFields, RecordKind, RefusalCode,
+    RepositoryRecordFields, AGENT_CHANGE_WARRANT_SCHEMA, A_ACTION_TYPE, A_AGENT_RUN_ID, A_DECISION,
+    A_DELEGATION_BYTES, A_DELEGATION_ID, A_DIGEST, CHANGE_PROOF_SCHEMA, CHANGE_PROOF_TAG, C_BYTES,
+    C_CAPSULE_DIGEST, C_KIND, C_REQUESTED_PROFILE, DURABILITY_FIELDS, D_APPEND_OPERATION_ID,
+    D_DIGEST, D_OPERATION_ID, H_FORMAT, H_HASH_ALGORITHM, H_PROFILE, H_REPOSITORY_ID, H_SCHEMA,
+    I_BASE_TREE, I_DIGEST, I_INTEGRATED_RESULT_ID, I_INTEGRATED_TREE, PCC_MAX_OBJECTS,
+    PCC_MAX_PATHS, POLICY_BYTES, POLICY_DIGEST, POLICY_EPOCH, PUBLICATION_FIELDS, PUB_DIGEST,
+    PUB_MAPPING_RECORD, PUB_ORDINAL_HEAD, P_AGENT_RUN_ID, P_CHANGE_ID, P_DELEGATION_ID, P_DIGEST,
+    P_INPUT_OBJECTS, P_OUTPUT_OBJECTS, P_PATHS, REPOSITORY_FIELDS, R_GIT_MAPPING,
+    R_GIT_ORDINAL_REVISION, R_GIT_PRESENT, R_PREVIOUS_REVISION, R_PREVIOUS_TREE, R_REPOSITORY_ID,
+    STRICT_PROFILE, W_ACTION, W_DELEGATION_ID, W_DIGEST, W_EXPIRY, W_ID, W_NOT_BEFORE, W_PATHS,
+    W_POLICY_DIGEST, W_POLICY_EPOCH, W_PRESENT, W_PREVIOUS_REVISION, W_PREVIOUS_TREE,
+    W_PROPOSAL_DIGEST, W_REPOSITORY_ID, W_RUN_ID, W_SCHEMA, W_USE_KEY,
 };
 use pqvcs_server_proofs::witness_intake_reconciliation::{
     ProtectedWriteEvaluation, ProtectedWriteRefusal, ReconciliationClockStatus,
@@ -654,6 +655,31 @@ pub(crate) fn positive_bytes() -> Vec<u8> {
     encode(&positive_envelope()).unwrap()
 }
 
+pub(crate) fn positive_durable_acceptance(
+) -> pqvcs_server_proofs::durable_acceptance::CapturedDurableAcceptance {
+    let envelope = positive_envelope();
+    let record = envelope.record(RecordKind::Durability).unwrap().clone();
+    let facts = PccDurabilityFacts {
+        outcome: PccDurabilityOutcome::Durable,
+        operation_id: record.bytes(1).unwrap().to_vec(),
+        operation_position: record.uint(2).unwrap(),
+        object_ids: record.bytes_list(3).unwrap().to_vec(),
+        append_operation_id: record.bytes(4).unwrap().to_vec(),
+        append_journal_sequence: record.uint(5).unwrap(),
+        append_reread: record.bytes(6).unwrap().to_vec(),
+        append_status: record.bytes(7).unwrap().to_vec(),
+        generation_writer: record.bytes(8).unwrap().to_vec(),
+        generation: record.uint(9).unwrap(),
+        fence: record.uint(10).unwrap(),
+        compared: record.bool(11).unwrap(),
+        data_sync: record.bool(12).unwrap(),
+        directory_sync: record.bool(13).unwrap(),
+        staged_reread: record.bytes(14).unwrap().to_vec(),
+        published_reread: record.bytes(15).unwrap().to_vec(),
+    };
+    pqvcs_server_proofs::durable_acceptance::CapturedDurableAcceptance { record, facts }
+}
+
 fn encode_unvalidated(records: &[ProofRecord]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(CHANGE_PROOF_TAG);
@@ -932,14 +958,5 @@ fn handoff_build_evidence(median_land_ms: u64) -> M5BuildEvidenceInput {
     }
 }
 
-mod part1;
-mod part2;
-mod part3;
-
-fn fixed16(bytes: &[u8]) -> [u8; 16] {
-    let mut out = [0u8; 16];
-    for (target, source) in out.iter_mut().zip(bytes.iter().copied()) {
-        *target = source;
-    }
-    out
-}
+mod part_1;
+mod part_2;

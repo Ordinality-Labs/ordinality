@@ -19,7 +19,8 @@ use std::fmt;
 use crate::error::{DecodeError, KernelError};
 
 /// Most tag bytes kept in [`DecodeError::UnknownRecord`]. Real tags are far shorter.
-const MAX_REPORTED_TAG: usize = 64;
+#[doc(hidden)]
+pub const MAX_REPORTED_TAG: usize = 64;
 
 /// A domain tag: `pqvcs/<record type>/v<version>`, written followed by one zero byte.
 ///

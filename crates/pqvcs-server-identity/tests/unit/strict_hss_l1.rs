@@ -1,10 +1,9 @@
-const SIG_Q_OFFSET: usize = 4;
-
 // Feature: m4-server-core, Property AT-06/AT-07/AT-13: strict HSS L=1 primitive verification
 use pqvcs_server_identity::strict_hss_l1::{
     verify_hss_l1, HssL1Error, HssL1ErrorKind, HssL1PublicKey, HssL1Signature, StrictHssL1Verifier,
     HSS_L1_LEAVES, HSS_L1_LEVELS, HSS_L1_NSPK, HSS_L1_PUBLIC_KEY_LEN, HSS_L1_SIGNATURE_LEN,
     HSS_L1_SIGNATURE_LMS_TYPE_OFFSET, LMOTS_SHA256_N32_W8_TYPE, LMS_SHA256_M32_H15_TYPE,
+    SIG_Q_OFFSET,
 };
 
 // Positive-vector provenance: NIST ACVP LMS sigVer `internalProjection.json`
@@ -374,18 +373,10 @@ fn rfc8554_multi_level_vector_is_rejected_without_fallback() {
 
 #[test]
 fn error_display_and_codes_are_stable() {
-    let err = hss_err(HssL1ErrorKind::TrailingBytes, "trailing", 60);
+    let err = HssL1Error::new(HssL1ErrorKind::TrailingBytes, "trailing", 60);
     assert_eq!(err.code(), "ERR_HSS_L1_TRAILING_BYTES");
     assert_eq!(
         err.to_string(),
         "ERR_HSS_L1_TRAILING_BYTES in trailing at byte 60"
     );
-}
-
-fn hss_err(kind: HssL1ErrorKind, field: &'static str, offset: usize) -> HssL1Error {
-    HssL1Error {
-        kind,
-        offset,
-        field,
-    }
 }

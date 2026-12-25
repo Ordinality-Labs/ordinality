@@ -53,7 +53,8 @@ pub const MAX_TOMBSTONE_LOG_BYTES: usize = 16_777_216;
 
 const EMPTY_PIN_CONTEXT: &[u8] = b"pqvcs/tombstone-empty/1\0";
 const ENTRY_PIN_CONTEXT: &[u8] = b"pqvcs/tombstone-entry/1\0";
-const HEADER_LEN: usize = 12;
+#[doc(hidden)]
+pub const HEADER_LEN: usize = 12;
 const FRAME_CRC_LEN: usize = 4;
 const INDEX_LEN: usize = 8;
 const B_LEN: usize = 4;
@@ -85,7 +86,12 @@ fn put_context_u64(out: &mut Vec<u8>, context: &[u8], value: u64) {
     put_u64(out, value);
 }
 
-fn entry_preimage(index: u64, previous: &[u8], payload: &[u8]) -> Result<Vec<u8>, TombstoneError> {
+#[doc(hidden)]
+pub fn entry_preimage(
+    index: u64,
+    previous: &[u8],
+    payload: &[u8],
+) -> Result<Vec<u8>, TombstoneError> {
     let mut out = Vec::new();
     out.extend_from_slice(ENTRY_PIN_CONTEXT);
     put_u64(&mut out, index);
@@ -634,7 +640,8 @@ fn validate_next(
     Ok(())
 }
 
-fn frame_encode(index: u64, payload: &[u8]) -> Result<Vec<u8>, TombstoneError> {
+#[doc(hidden)]
+pub fn frame_encode(index: u64, payload: &[u8]) -> Result<Vec<u8>, TombstoneError> {
     let mut body = Vec::new();
     put_u64(&mut body, index);
     put_b(&mut body, payload).map_err(|_| TombstoneError::InvalidInput("frame payload bound"))?;
@@ -646,13 +653,15 @@ fn frame_encode(index: u64, payload: &[u8]) -> Result<Vec<u8>, TombstoneError> {
     Ok(frame)
 }
 
-fn log_header(alg: HashAlg) -> Vec<u8> {
+#[doc(hidden)]
+pub fn log_header(alg: HashAlg) -> Vec<u8> {
     let mut out = Vec::from(TOMBSTONE_LOG_TAG);
     put_u64(&mut out, alg_code(alg));
     out
 }
 
-fn parse_frame<'a>(
+#[doc(hidden)]
+pub fn parse_frame<'a>(
     bytes: &'a [u8],
     position: &mut usize,
 ) -> Result<(u64, &'a [u8], usize), TombstoneError> {
@@ -690,7 +699,8 @@ fn parse_frame<'a>(
     Ok((index, payload, frame_len))
 }
 
-fn decode_log(
+#[doc(hidden)]
+pub fn decode_log(
     bytes: &[u8],
     pins: &TombstoneReplayPins,
     hasher: &dyn NativeHasher,
@@ -1170,6 +1180,3 @@ impl<S: StorageFs> TombstoneStore<S> {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

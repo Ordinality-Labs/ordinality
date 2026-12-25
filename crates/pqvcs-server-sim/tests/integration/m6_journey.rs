@@ -245,7 +245,8 @@ pub(crate) fn activate(
 
 pub(crate) fn evidence_projection(output: &[u8]) -> Value {
     let value: Value = serde_json::from_slice(output).expect("ord JSON output");
-    let evidence = value
+    let payload = value.get("data").unwrap_or(&value);
+    let evidence = payload
         .get("evidence")
         .and_then(Value::as_object)
         .expect("evidence object");
@@ -262,8 +263,8 @@ pub(crate) fn evidence_projection(output: &[u8]) -> Value {
     }
     json!({
         "schema": value.get("schema"),
-        "accepted": value.get("accepted"),
-        "code": value.get("code"),
+        "accepted": payload.get("accepted"),
+        "code": payload.get("code"),
         "evidence": categories,
     })
 }
@@ -770,14 +771,14 @@ fn m6_journey_complete_exit_path_rehearsal() {
         ));
 
     let replay = TestDir::new("journey-disconnected-replay");
-    let signers = TestDir::new("journey-disconnected-signers");
-    write_signer_files(&unenrolled.signer_files, signers.path());
     materialize_export(&export_artifact, replay.path());
     assert!(inventory_mismatches(&export_artifact, replay.path()).is_empty());
+    let signers = replay.path().join("signers");
+    write_signer_files(&unenrolled.signer_files, &signers);
     make_read_only(replay.path());
     let before = snapshot(replay.path());
-    let self_contained = verify_in(replay.path(), false, signers.path());
-    let with_objects = verify_in(replay.path(), true, signers.path());
+    let self_contained = verify_in(replay.path(), false, &signers);
+    let with_objects = verify_in(replay.path(), true, &signers);
     for output in [&self_contained, &with_objects] {
         assert_eq!(
             output.status.code(),

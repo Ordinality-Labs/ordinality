@@ -14,7 +14,7 @@ use pqvcs_wire_proofs::proof_composition::ProofDependency;
 
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{Json, JsonArray, JsonObject, JsonSink, JsonWriter};
+use crate::json::{self, Json, JsonArray, JsonObject, JsonSink, JsonWriter};
 use crate::term::Style;
 
 /// Verified witness-quorum status for an accepted proof.
@@ -41,6 +41,17 @@ const VERIFY_CONTRACT: &str = "pqvcs/read-only-verifier-contract/v1";
 const VERIFY_RESULT_SCHEMA: &str = "pqvcs/proof-verify-result/v1";
 const REFUSAL_SCHEMA: &str = "pqvcs/proof-refusal/v1";
 const INCOMPLETE_SCHEMA: &str = "pqvcs/proof-incomplete/v1";
+
+/// Returns whether the compatibility switch `ORD_LEGACY_PROOF_JSON=1` is active.
+///
+/// When enabled, `ord proof create` and `ord proof verify` emit the legacy
+/// `pqvcs/proof-*-v1` JSON objects directly to stdout instead of wrapping them
+/// in `ordinality.cli.v1`.
+pub(crate) fn legacy_proof_json() -> bool {
+    crate::env::var_os("ORD_LEGACY_PROOF_JSON")
+        .and_then(|v| v.into_string().ok())
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
 
 fn write_budget<S: JsonSink>(w: &mut JsonObject<'_, S>) {
     w.field_u64("max_bytes", 268_435_456);
@@ -260,9 +271,7 @@ pub(crate) fn format_create_refusal_styled(
             .as_ref()
             .map(|path| String::from_utf8_lossy(path));
         let next_action = create_refusal_next_action(refusal, path_text.as_deref(), true);
-        let mut w = JsonWriter::with_capacity(1024);
-        w.object(|obj| {
-            obj.field_str("schema", REFUSAL_SCHEMA);
+        let write_fields = |obj: &mut JsonObject<'_, String>| {
             obj.field_str("contract", VERIFY_CONTRACT);
             obj.field_bool("accepted", false);
             obj.field_str("status", "refused");
@@ -285,9 +294,28 @@ pub(crate) fn format_create_refusal_styled(
             obj.field_object("input", |inp| write_input(inp, ProofVersion::V1));
             obj.field_opt_u64("offset", refusal.offset.map(|offset| offset as u64));
             obj.field_null("cause");
-        });
-        w.newline();
-        return w.into_string();
+        };
+        if legacy_proof_json() {
+            let mut w = JsonWriter::with_capacity(1024);
+            w.object(|obj| {
+                obj.field_str("schema", REFUSAL_SCHEMA);
+                write_fields(obj);
+            });
+            w.newline();
+            return w.into_string();
+        }
+        let mut message = format!("proof refused: {} at {}", refusal.code_str(), refusal.field);
+        if let Some(path) = &path_text {
+            let _ = write!(message, " (path: {path})");
+        }
+        return pqvcs_kernel::json::error_envelope_stream(
+            json::SCHEMA,
+            "proof create",
+            "proof_refused",
+            &message,
+            1024,
+            write_fields,
+        );
     }
 
     let escaped_path = refusal.path.as_deref().map(escape);
@@ -320,10 +348,13 @@ pub(crate) fn format_create_refusal_styled(
     out
 }
 
-/// Prints a formatted `ord proof create` refusal and returns exit code 1.
-pub(crate) fn create_refused(ctx: &super::RunContext, output: String) -> CliError {
-    let _ = ctx.print_stdout(&output);
-    CliError::ProofCreate { exit_code: 1 }
+/// Wraps a formatted `ord proof create` refusal in [`CliError::ProofCreate`].
+pub(crate) fn create_refused(output: String, json: bool) -> CliError {
+    CliError::ProofCreate {
+        output,
+        exit_code: 1,
+        to_stderr: json && !legacy_proof_json(),
+    }
 }
 
 /// Inputs for formatting an accepted `ord proof create` JSON result.
@@ -346,20 +377,17 @@ fn format_digest_slice(bytes: &[u8]) -> String {
 
 /// Formats an `ord proof warrant --json` result.
 pub(crate) fn format_warrant_created(warrant_id: &[u8], warrant_path: &str) -> String {
-    let mut w = JsonWriter::with_capacity(256);
-    w.object(|obj| {
-        obj.field_str("warrant_id", &hex::encode(warrant_id));
-        obj.field_str("warrant_path", warrant_path);
-    });
-    w.newline();
-    w.into_string()
+    json::success_stream("proof warrant", 256, |w| {
+        w.object(|obj| {
+            obj.field_str("warrant_id", &hex::encode(warrant_id));
+            obj.field_str("warrant_path", warrant_path);
+        });
+    })
 }
 
 /// Formats an accepted `ord proof create --json` result.
 pub(crate) fn format_create_accepted(summary: &CreateAcceptedSummary<'_>) -> String {
-    let mut w = JsonWriter::with_capacity(1024);
-    w.object(|obj| {
-        obj.field_str("schema", CREATE_SCHEMA);
+    let write_fields = |obj: &mut JsonObject<'_, String>| {
         obj.field_bool("accepted", true);
         obj.field_str("code", "OK");
         if summary.human {
@@ -429,9 +457,19 @@ pub(crate) fn format_create_accepted(summary: &CreateAcceptedSummary<'_>) -> Str
             ev.field_object("durability", |p| p.field_str("status", "verified"));
             ev.field_object("publication", |p| p.field_str("status", "verified"));
         });
-    });
-    w.newline();
-    w.into_string()
+    };
+    if legacy_proof_json() {
+        let mut w = JsonWriter::with_capacity(1024);
+        w.object(|obj| {
+            obj.field_str("schema", CREATE_SCHEMA);
+            write_fields(obj);
+        });
+        w.newline();
+        return w.into_string();
+    }
+    json::success_stream("proof create", 1024, |w| {
+        w.object(write_fields);
+    })
 }
 
 /// Formats an accepted `ord proof verify` result in either JSON or plain human text.
@@ -465,9 +503,7 @@ pub(crate) fn format_verify_accepted_styled(
     if !json {
         return format!("{}\n", style.ok("proof accepted"));
     }
-    let mut w = JsonWriter::with_capacity(1024);
-    w.object(|obj| {
-        obj.field_str("schema", VERIFY_RESULT_SCHEMA);
+    let write_fields = |obj: &mut JsonObject<'_, String>| {
         obj.field_str("contract", VERIFY_CONTRACT);
         obj.field_bool("accepted", true);
         obj.field_str("status", "accepted");
@@ -487,9 +523,19 @@ pub(crate) fn format_verify_accepted_styled(
         obj.field_object("resource_budget", write_budget);
         obj.field_opt_u64("evaluation_time", evaluation_time);
         obj.field_object("input", |inp| write_input(inp, version));
-    });
-    w.newline();
-    w.into_string()
+    };
+    if legacy_proof_json() {
+        let mut w = JsonWriter::with_capacity(1024);
+        w.object(|obj| {
+            obj.field_str("schema", VERIFY_RESULT_SCHEMA);
+            write_fields(obj);
+        });
+        w.newline();
+        return w.into_string();
+    }
+    json::success_stream("proof verify", 1024, |w| {
+        w.object(write_fields);
+    })
 }
 
 /// Formats an `ord proof verify` refusal (including parse failures) in either JSON or plain human text.
@@ -525,9 +571,7 @@ pub(crate) fn format_verify_refusal_styled(
 ) -> String {
     if json {
         let path_text = refusal.path.as_deref().map(String::from_utf8_lossy);
-        let mut w = JsonWriter::with_capacity(1024);
-        w.object(|obj| {
-            obj.field_str("schema", REFUSAL_SCHEMA);
+        let write_fields = |obj: &mut JsonObject<'_, String>| {
             obj.field_str("contract", VERIFY_CONTRACT);
             obj.field_bool("accepted", false);
             obj.field_str("status", "refused");
@@ -553,9 +597,28 @@ pub(crate) fn format_verify_refusal_styled(
                 Some(cause) => obj.field_value("cause", cause),
                 None => obj.field_null("cause"),
             }
-        });
-        w.newline();
-        return w.into_string();
+        };
+        if legacy_proof_json() {
+            let mut w = JsonWriter::with_capacity(1024);
+            w.object(|obj| {
+                obj.field_str("schema", REFUSAL_SCHEMA);
+                write_fields(obj);
+            });
+            w.newline();
+            return w.into_string();
+        }
+        let mut message = format!("proof refused: {} at {}", refusal.code_str(), refusal.field);
+        if let Some(path) = &path_text {
+            let _ = write!(message, " (path: {path})");
+        }
+        return pqvcs_kernel::json::error_envelope_stream(
+            json::SCHEMA,
+            "proof verify",
+            "proof_refused",
+            &message,
+            1024,
+            write_fields,
+        );
     }
 
     let mut out = String::new();
@@ -600,9 +663,7 @@ pub(crate) fn format_verify_incomplete_styled(
 ) -> String {
     if json {
         let (code, field) = incomplete_primary(&incomplete.missing);
-        let mut w = JsonWriter::with_capacity(1024);
-        w.object(|obj| {
-            obj.field_str("schema", INCOMPLETE_SCHEMA);
+        let write_fields = |obj: &mut JsonObject<'_, String>| {
             obj.field_str("contract", VERIFY_CONTRACT);
             obj.field_bool("accepted", false);
             obj.field_str("status", "incomplete");
@@ -619,9 +680,24 @@ pub(crate) fn format_verify_incomplete_styled(
             obj.field_object("input", |inp| write_input(inp, version));
             obj.field_null("offset");
             obj.field_null("cause");
-        });
-        w.newline();
-        return w.into_string();
+        };
+        if legacy_proof_json() {
+            let mut w = JsonWriter::with_capacity(1024);
+            w.object(|obj| {
+                obj.field_str("schema", INCOMPLETE_SCHEMA);
+                write_fields(obj);
+            });
+            w.newline();
+            return w.into_string();
+        }
+        return pqvcs_kernel::json::error_envelope_stream(
+            json::SCHEMA,
+            "proof verify",
+            "proof_incomplete",
+            "proof incomplete: supply the missing evidence",
+            1024,
+            write_fields,
+        );
     }
 
     let mut out = format!(
@@ -664,8 +740,12 @@ pub(crate) fn format_verify_incomplete_styled(
 }
 
 /// Wraps a formatted verifier failure in [`CliError::ProofVerify`].
-pub(crate) fn verify_error(output: String, exit_code: u8) -> CliError {
-    CliError::ProofVerify { output, exit_code }
+pub(crate) fn verify_error(output: String, exit_code: u8, json: bool) -> CliError {
+    CliError::ProofVerify {
+        output,
+        exit_code,
+        to_stderr: json && !legacy_proof_json(),
+    }
 }
 
 #[cfg(test)]

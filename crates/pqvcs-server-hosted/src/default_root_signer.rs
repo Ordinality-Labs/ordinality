@@ -196,9 +196,9 @@ fn validate_ecdsa_secret_form(form: &[u8]) -> Result<(), DomainError> {
     Ok(())
 }
 
-#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
-enum CompositeSignatureCorruption {
+#[doc(hidden)]
+pub enum CompositeSignatureCorruption {
     MlDsa,
     Ecdsa,
 }
@@ -209,7 +209,6 @@ struct SoftwareCompositeKey {
     public_key: Vec<u8>,
     algorithm: Vec<u8>,
     key_id: [u8; 48],
-    #[cfg(test)]
     corrupt_signature: Option<CompositeSignatureCorruption>,
 }
 
@@ -249,7 +248,6 @@ impl SoftwareCompositeKey {
             public_key,
             algorithm: provisioned.algorithm().to_vec(),
             key_id,
-            #[cfg(test)]
             corrupt_signature: None,
         })
     }
@@ -269,13 +267,17 @@ impl SoftwareCompositeKey {
             .sign(&SystemRandom::new(), &message)
             .map_err(|_| backend_protocol())?;
         signature.extend_from_slice(ecdsa.as_ref());
-        #[cfg(test)]
         if let Some(corruption) = self.corrupt_signature {
             match corruption {
-                CompositeSignatureCorruption::MlDsa => signature[0] ^= 1,
+                CompositeSignatureCorruption::MlDsa => {
+                    if let Some(first) = signature.first_mut() {
+                        *first ^= 1;
+                    }
+                }
                 CompositeSignatureCorruption::Ecdsa => {
-                    let last = signature.len() - 1;
-                    signature[last] ^= 1;
+                    if let Some(last) = signature.last_mut() {
+                        *last ^= 1;
+                    }
                 }
             }
         }
@@ -526,8 +528,11 @@ impl DefaultRootSigner {
         Ok(retired)
     }
 
-    #[cfg(test)]
-    fn inject_signature_corruption_for_test(&mut self, corruption: CompositeSignatureCorruption) {
+    #[doc(hidden)]
+    pub fn inject_signature_corruption_for_test(
+        &mut self,
+        corruption: CompositeSignatureCorruption,
+    ) {
         self.inner.backend_mut().key.corrupt_signature = Some(corruption);
     }
 
@@ -597,6 +602,3 @@ impl CompositeCertificateVerifier for DefaultCompositeCertificateVerifier {
             .map_err(|_| refuse())
     }
 }
-
-#[cfg(test)]
-mod tests;

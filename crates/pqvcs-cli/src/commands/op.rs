@@ -61,9 +61,6 @@ pub struct OpLogArgs {
     /// Show at most this many operations.
     #[arg(short = 'n', value_name = "COUNT")]
     pub count: Option<u64>,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord op show`.
@@ -78,9 +75,6 @@ pub struct OpShowArgs {
     /// Show unified diff patches for working-copy changes in this operation.
     #[arg(short = 'p', long = "patch")]
     pub patch: bool,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord op diff`.
@@ -98,9 +92,6 @@ pub struct OpDiffArgs {
     /// Show unified diff patches for working-copy changes between the two operations.
     #[arg(short = 'p', long = "patch")]
     pub patch: bool,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord op restore`.
@@ -165,7 +156,7 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
 
-    if args.json {
+    if ctx.is_json() {
         let count = idx.ops().len().min(limit);
         let capacity = 128usize.saturating_add(count.saturating_mul(512));
         let body = json::try_success_stream("op log", capacity, |w| {
@@ -225,7 +216,7 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
 
-    if args.json {
+    if ctx.is_json() {
         let stat_bytes = diffs.as_ref().map_or(0, |files| {
             files.iter().fold(0usize, |acc, f| {
                 acc.saturating_add(128)
@@ -402,7 +393,7 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
 
-    if args.json {
+    if ctx.is_json() {
         let stat_bytes = diffs.as_ref().map_or(0, |files| {
             files.iter().fold(0usize, |acc, f| {
                 acc.saturating_add(128)

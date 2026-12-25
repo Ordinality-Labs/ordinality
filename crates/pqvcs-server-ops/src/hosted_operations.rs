@@ -911,7 +911,8 @@ pub struct AuditEvent {
 }
 
 impl AuditEvent {
-    fn new(
+    #[doc(hidden)]
+    pub fn new(
         fact: AuditEventFact,
         prior_event_digest: [u8; 48],
     ) -> Result<Self, HostedOperationsError> {
@@ -1165,7 +1166,8 @@ pub struct AuditCheckpoint {
 }
 
 impl AuditCheckpoint {
-    fn new(
+    #[doc(hidden)]
+    pub fn new(
         scope_digest: [u8; 48],
         head_digest: [u8; 48],
         event_count: u64,
@@ -2057,7 +2059,8 @@ impl AlarmDetector {
         Ok(total)
     }
 
-    fn trailing_healthy_windows(&self) -> u32 {
+    #[doc(hidden)]
+    pub fn trailing_healthy_windows(&self) -> u32 {
         let mut count = 0u32;
         for window in self.windows.iter().rev() {
             if window.is_detection_healthy(&self.config) {
@@ -2412,6 +2415,3 @@ pub fn summarize_availability(
         phase_percentiles_ms,
     })
 }
-
-#[cfg(test)]
-mod tests;

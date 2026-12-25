@@ -43,9 +43,6 @@ pub struct AgentCloseArgs {
     /// Snapshot the current working copy into `RUN_CLOSED` instead of recording a zero-revision close.
     #[arg(long)]
     pub snapshot: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Records a run closed Operation, signed by the Device_Key from
@@ -334,7 +331,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
         )?;
     }
 
-    if args.json {
+    if ctx.is_json() {
         return json::print_success_stream(ctx, "agent close", |w| {
             w.object(|obj| {
                 obj.field_array("closed", |arr| {
