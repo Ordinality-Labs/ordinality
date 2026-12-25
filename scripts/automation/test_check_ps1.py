@@ -58,6 +58,10 @@ class CheckPs1ActiveUnitsTest(
                         archive.write_bytes(b"stub-nextest-archive")
                 raise SystemExit(0)
 
+            if len(args) >= 2 and args[0] == "nextest" and args[1] == "run":
+                print("Summary [   0.010s] 1 tests run: 1 passed, 0 skipped", file=sys.stderr)
+                raise SystemExit(0)
+
             if args and args[0] == "test" and "--message-format=json" in args:
                 records = [
                     {
@@ -150,6 +154,47 @@ class CheckPs1ActiveUnitsTest(
         for needle in ("[switch]$CiDoctests", 'DocTests = "doctests"', 'if ($CiDoctests) { return ($owner -eq "doctests") }', '} elseif ($CiDoctests) {'):
             self.assertIn(needle, text)
         self.assertNotIn('DocTests = "lane:E5"', text)
+
+    def test_check_ps1_declares_ci_pr_core_mode_with_core_crates_and_proptest_cases(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        for needle in (
+            "[switch]$CiPrCore",
+            'if ($CiPrCore -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "32" }',
+            "} elseif ($CiPrCore) {",
+            '"-p", "pqvcs-kernel"',
+            '"-p", "pqvcs-keystore"',
+            '"-p", "pqvcs-sign"',
+            '"-p", "pqvcs-cli-core"',
+            '"-p", "pqvcs-cli-wc"',
+            '"-p", "pqvcs-cli-git"',
+            '"-p", "pqvcs-cli"',
+            '"-p", "pqvcs-proof-verifier"',
+        ):
+            self.assertIn(needle, text)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
+    def test_ci_pr_core_invokes_nextest_for_core_crates(self) -> None:
+        bin_dir, log_path = self._install_cargo_stubs()
+        proc = self._run_check_ps1(bin_dir, log_path, ["-CiPrCore"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        invocations = [
+            json.loads(line)
+            for line in log_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(len(invocations), 1, invocations)
+        self.assertEqual(invocations[0][:3], ["nextest", "run", "--locked"])
+        for crate in (
+            "pqvcs-kernel",
+            "pqvcs-keystore",
+            "pqvcs-sign",
+            "pqvcs-cli-core",
+            "pqvcs-cli-wc",
+            "pqvcs-cli-git",
+            "pqvcs-cli",
+            "pqvcs-proof-verifier",
+        ):
+            self.assertIn(crate, invocations[0])
 
     @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
     def test_ci_build_with_active_units_file_records_json_units(self) -> None:

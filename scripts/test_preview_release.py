@@ -274,6 +274,13 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("--prerelease", text)
         self.assertIn("ghcr.io/ordinality-labs/ordinality", text)
         self.assertIn(":preview", text)
+        self.assertIn("build_macos:", text)
+        self.assertIn("runs-on: macos-15", text)
+        self.assertIn("ordinality-${TAG}-aarch64-apple-darwin", text)
+        self.assertIn("name: preview-macos-archive", text)
+        self.assertIn("needs: [resolve, build_linux, build_macos, verify_windows_repro]", text)
+        self.assertIn("ad-hoc signed / unsigned", text)
+        self.assertNotIn("Prebuilt macOS binaries are not published", text)
 
     def test_cold_runner_jobs_omit_setup_rust_toolchain(self) -> None:
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")

@@ -19,8 +19,8 @@ use super::convert::{self, AttributeScratch, Cleaned, FilterReusePolicy, FilterS
 use super::drift::{ref_for_branch, ref_for_tag};
 use super::mapping::Mapping;
 use super::objects::{
-    commit_body, loose_object_exists, parse_tree, read_blob_source, tree_body, CatFile,
-    CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
+    commit_body, loose_object_exists, parse_tree, read_blob_source, read_loose_stored_object,
+    tree_body, CatFile, CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
 };
 use super::refs::{self, GitState, RefUpdate};
 use crate::bridge_context::DesiredHead;
@@ -50,36 +50,27 @@ pub fn export(
     export_with_config(repo, idx, signer, mapping, git, &cfg, None)
 }
 
-/// Plans an export with the configuration already read by the sync boundary.
-/// Keeping the read there ensures a refused ownership check turns the bridge
-/// off before any export object is written, never after the command's own
-/// Operation was recorded.
+mod batch;
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
-pub fn export_with_config(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    mapping: &Mapping,
-    git: &Git,
-    cfg: &GitConfig,
-    observed: Option<GitState>,
-) -> Result<ExportReport, CliError> {
-    export_with_config_and_head(repo, idx, signer, mapping, git, cfg, observed, None)
-}
+pub use batch::export_with_config;
+pub(crate) use batch::flush_export_batch_and_writer;
 
-/// Plans an export with an optional explicit `HEAD` attachment preference.
+/// Stages all Git loose objects and Ordinality `GitCommitRecord` objects for
+/// `view` into the caller's `FsStoreBatch` and a returned `LooseWriter`,
+/// without flushing either yet so callers can coalesce durability barriers.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn export_with_config_and_head(
+pub(crate) fn stage_export_with_batch(
     repo: &Repo,
-    idx: &mut OpIndex,
+    idx: &OpIndex,
     signer: &(impl SignerProvider + ?Sized),
     mapping: &Mapping,
     git: &Git,
     cfg: &GitConfig,
     observed: Option<GitState>,
     desired_head: Option<&DesiredHead>,
-) -> Result<ExportReport, CliError> {
+    batch: &pqvcs_kernel::store::FsStoreBatch,
+    view: &View,
+) -> Result<(ExportReport, LooseWriter), CliError> {
     let observed = match observed {
         Some(state) => state,
         None => refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?,
@@ -92,17 +83,12 @@ pub(crate) fn export_with_config_and_head(
         commits: Vec::new(),
         warnings: Vec::new(),
     };
-    let Some(view_id) = idx.current_view() else {
-        return Ok(report);
-    };
-    let batch = repo.store().batch();
-    let view: View = load_from(&batch, view_id)?;
-    let active_wc = repo.workspace_working_copy(&view)?;
-    let wc: Change = load_from(&batch, active_wc)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let wc: Change = load_from(batch, active_wc)?;
     let mut exporter = Exporter {
         objects: Objects {
             repo,
-            store: &batch,
+            store: batch,
             git,
             cfg,
             writer: LooseWriter::new(git.common_dir().join("objects"), cfg.object_format),
@@ -134,7 +120,7 @@ pub(crate) fn export_with_config_and_head(
         idx,
         mapping,
         cfg,
-        &view,
+        view,
         wc.parents.first(),
         &exporter.resolved,
         desired_head,
@@ -148,15 +134,13 @@ pub(crate) fn export_with_config_and_head(
             ));
         }
     }
-    exporter.objects.writer.flush()?;
     exporter.filter_state.save_best_effort(repo);
     report
         .warnings
         .extend(std::mem::take(&mut exporter.warnings));
     report.commits = std::mem::take(&mut exporter.commits);
-    drop(exporter);
-    batch.finish()?;
-    Ok(report)
+    let writer = exporter.objects.writer;
+    Ok((report, writer))
 }
 
 fn load_from<T: Canonical>(store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
@@ -563,6 +547,15 @@ impl Objects<'_> {
             record_export_git_tree_read();
         }
         if let Some((kind, body)) = self.writer.read_staged(id)? {
+            return if kind == expected {
+                Ok(Some(body))
+            } else {
+                Err(CliError::GitData(
+                    "unexpected Git object type during export",
+                ))
+            };
+        }
+        if let Some((kind, body)) = read_loose_stored_object(self.git, id) {
             return if kind == expected {
                 Ok(Some(body))
             } else {
