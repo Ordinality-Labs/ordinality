@@ -22,7 +22,10 @@ from typing import Any, Iterator, Mapping
 
 sys.dont_write_bytecode = True  # must precede the local fixture-reader import
 
-import proof_fixture_reader as fixture_reader
+try:
+    from docs.m5 import proof_fixture_reader as fixture_reader
+except ModuleNotFoundError:
+    import proof_fixture_reader as fixture_reader
 
 VERIFY_SCHEMA = "pqvcs/proof-verify-result/v1"
 REFUSAL_SCHEMA = "pqvcs/proof-refusal/v1"

@@ -156,6 +156,9 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/naming-guard-baseline.json",
     "scripts/check-no-path-attrs.py",
     "scripts/check-wildcard-reexports.py",
+    "scripts/test_check_wildcard_reexports.py",
+    "scripts/check-python-imports.py",
+    "scripts/test_check_python_imports.py",
     "scripts/check-cli-mldsa-cfg.py",
     "scripts/check-file-size-ratchet.py",
     "scripts/file-size-ratchet-baseline.json",
@@ -610,14 +613,7 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
         if candidate.is_file():
             existing_files.append(path)
             parts = path.split("/")
-            if (
-                len(parts) >= 4
-                and parts[0] == "crates"
-                and parts[2] == "src"
-                and parts[-1].endswith(".rs")
-                and parts[-1] != "tests.rs"
-                and "tests" not in parts[3:-1]
-            ):
+            if len(parts) >= 3 and parts[0] == "crates" and parts[-1].endswith(".rs"):
                 wildcard_files.append(path)
 
     if fail_closed:

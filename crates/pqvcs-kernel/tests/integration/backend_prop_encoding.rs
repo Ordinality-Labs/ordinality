@@ -11,7 +11,10 @@ use pqvcs_kernel::{DecodeError, KernelError};
 use proptest::prelude::*;
 use reference::encoding::{self as spec, Field};
 use reference::keys as spec_keys;
-use strategies::*;
+use strategies::{
+    action_payload, any_record, hash_algorithm, local_operation_record, non_empty_bytes, object_id,
+    payload_of, tag_index, Record, Value,
+};
 
 /// Encoding properties are cheap, so they run 256 cases.
 fn cheap() -> ProptestConfig {

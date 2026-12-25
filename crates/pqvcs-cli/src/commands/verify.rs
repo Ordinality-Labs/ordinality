@@ -150,7 +150,7 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     })?;
     if let Some(warning) = tail_warning(&summary.report).filter(|_| !args.json) {
-        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
+        ctx.write_warning(&warning);
     }
     if args.trusted_only {
         enforce_trusted_only(&summary)?;
