@@ -1,6 +1,6 @@
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::store::*;
+use pqvcs_kernel::store::{FsStore, MemoryStore, ObjectStore};
 
 use crate::test_dir::TestDir;
 use pqvcs_kernel::encoding::Canonical;

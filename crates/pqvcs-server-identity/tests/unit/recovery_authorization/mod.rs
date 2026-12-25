@@ -14,7 +14,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_identity::identity_v2::{decode, IdentityPin, TAG};
-use pqvcs_server_identity::recovery_authorization::*;
+use pqvcs_server_identity::recovery_authorization::{
+    authorize_recovery, FactorState, ManagedAdmin, RecoveryAuthorizationError,
+    RecoveryAuthorizationErrorKind, RecoveryAuthorizationInput, RecoveryCredential,
+    RecoveryExclusions, RecoveryMode, RecoveryPrestate, RecoveryScope, VerifiedRecoverySignature,
+    PURPOSE_RECOVERY,
+};
 use pqvcs_wire_test_support::wire as e;
 
 const DOMAIN: [u8; 16] = [0xd0; 16];

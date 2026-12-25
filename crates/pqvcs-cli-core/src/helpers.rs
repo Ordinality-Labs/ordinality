@@ -1,6 +1,7 @@
 //! Shared helpers for `pqvcs-cli` workspace crates.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -81,9 +82,67 @@ pub fn corrupt(position: usize) -> CliError {
     .into()
 }
 
-/// Writes a warning line to standard error (best-effort).
+thread_local! {
+    static STDERR_COLOR: Cell<bool> = const { Cell::new(false) };
+}
+
+/// RAII guard restoring the previous thread-local standard error color setting.
+#[derive(Debug)]
+struct StderrColorGuard {
+    previous: bool,
+}
+
+impl Drop for StderrColorGuard {
+    fn drop(&mut self) {
+        STDERR_COLOR.with(|flag| flag.set(self.previous));
+    }
+}
+
+/// Enables or disables styled standard error output on the current thread until
+/// the returned guard is dropped.
+pub fn set_stderr_color_guard(enabled: bool) -> impl Drop {
+    let previous = STDERR_COLOR.with(|flag| flag.replace(enabled));
+    StderrColorGuard { previous }
+}
+
+/// Returns whether styled standard error output is currently enabled on this thread.
+fn stderr_color_enabled() -> bool {
+    STDERR_COLOR.with(Cell::get)
+}
+
+/// Formats an `ord: <text>` error line, highlighting the `ord:` prefix in bold
+/// red (`\x1b[1;31m`, matching `Style::conflict`) when `color` is true.
+fn format_error_line(text: &str, color: bool) -> String {
+    if color {
+        format!("\x1b[1;31mord:\x1b[0m {text}")
+    } else {
+        format!("ord: {text}")
+    }
+}
+
+/// Formats an `ord: warning: <text>` line, highlighting the `ord: warning:`
+/// prefix in bold yellow (`\x1b[1;33m`, matching `Style::warning`) when `color`
+/// is true.
+fn format_warning_line(text: &str, color: bool) -> String {
+    if color {
+        format!("\x1b[1;33mord: warning:\x1b[0m {text}")
+    } else {
+        format!("ord: warning: {text}")
+    }
+}
+
+/// Writes an error line to standard error (best-effort), styling the `ord:`
+/// prefix when interactive stderr color is active.
+pub fn write_error(text: &str) {
+    let line = format_error_line(text, stderr_color_enabled());
+    crate::stderr::write_line(&line);
+}
+
+/// Writes a warning line to standard error (best-effort), styling the
+/// `ord: warning:` prefix when interactive stderr color is active.
 pub fn write_warning(text: &str) {
-    crate::stderr::write_line(&format!("ord: warning: {text}"));
+    let line = format_warning_line(text, stderr_color_enabled());
+    crate::stderr::write_line(&line);
 }
 
 /// Strips the Windows verbatim path prefix (`\\?\` for drive paths and

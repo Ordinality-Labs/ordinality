@@ -1,4 +1,11 @@
-use pqvcs_server_ops::profile_promotion::*;
+use pqvcs_server_ops::profile_promotion::{
+    evaluate_before_startup, evaluate_profile_promotion, CapabilityDagNode, CapabilityDagSignature,
+    CapabilityOutcome, CapabilityProducer, EvidenceClaim, EvidenceKind, EvidenceReference,
+    EvidenceResolution, ProductionEnablement, ProfileExit, ProfilePromotionError,
+    ProfilePromotionIncomplete, ProfilePromotionInput, ProfilePromotionPermit, SignedCapabilityDag,
+    StartupTarget, TaskPin, CAPABILITY_DAG_SCHEMA_VERSION, ERR_PROFILE_PROMOTION_INCOMPLETE,
+    PROFILE_PROMOTION_SCHEMA_VERSION,
+};
 // Feature: m4-server-core, Property AT-C11/AT-C21: signed capability-DAG exact closure and refusal mutants
 
 const PROFILE: &str = "production";

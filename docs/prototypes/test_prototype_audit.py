@@ -10,10 +10,8 @@ from pathlib import Path
 
 PROTOTYPES_DIR = Path(__file__).resolve().parent
 _LEGACY_TOKEN = "s" + "or"
-if str(PROTOTYPES_DIR) not in sys.path:
-    sys.path.insert(0, str(PROTOTYPES_DIR))
 
-from prototype_audit import (
+from docs.prototypes.prototype_audit import (
     ASSET_FILES,
     StructuralA11yParser,
     audit,

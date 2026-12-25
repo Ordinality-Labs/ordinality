@@ -1,4 +1,8 @@
-use pqvcs_kernel::artifact::*;
+use pqvcs_kernel::artifact::{
+    verify_artifact, verify_artifact_with_parsed_key, ArtifactDigest, ArtifactStatement,
+    ArtifactVerifier, ArtifactVerifyScratch, Claims, SignatureFile, VerifiedArtifact,
+    VerifyOptions, MAX_SIGNATURE_FILE_LEN,
+};
 use pqvcs_kernel::crypto::sign::{ParsedVerifyKey, VerifyScratch};
 use pqvcs_kernel::crypto::{KeyPair, Profile, SigAlgorithm, Signature};
 use pqvcs_kernel::encoding::Canonical;

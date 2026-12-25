@@ -4,7 +4,10 @@ use pqvcs_server_foundation::config::{Profile, ProfileSet};
 
 // Feature: m4-server-core, Property AT-13/AT-C11: http-request/v1 wire codec and admission
 use pqvcs_server_identity::field_wire::{test_b, MIN_KEY_ID_ITEM_LEN};
-use pqvcs_server_identity::http_request::*;
+use pqvcs_server_identity::http_request::{
+    BodyId, Ctx, ErrorLabel, Expect, HashAlgorithm, HttpRequest, Method, SignatureAlgorithm,
+    SignedHeader, WireError, KEY_ID_LEN, TAG,
+};
 use pqvcs_wire_test_support::rec_codec::Parts;
 
 fn test_n(value: usize) -> Vec<u8> {
