@@ -44,7 +44,7 @@ use crate::https::{https_get_utf8, https_post_json_utf8};
 use crate::json::{self, Json};
 use crate::json_parse::{parse_json, JsonValue};
 use crate::oidc::{self, AttestOidcArgs};
-use crate::output::{self, OutputMode};
+use crate::output::OutputMode;
 use crate::revocation::{self, KeyRevokeArgs, KeyRotateArgs};
 use crate::version::interim_key_note;
 
@@ -590,19 +590,17 @@ pub fn key_with_mode(args: &KeyArgs, mode: OutputMode) -> Result<(), ToolError> 
             let key_id_hex = hex::encode(selected.signer.key_id().as_bytes());
             let algorithm = escape(selected.signer.alg().id());
             let backend = selected.signer.kind().as_str();
-            let capacity = 416usize.saturating_add(source_path.as_ref().map_or(0, String::len));
-            let rendered = json::success_stream("key", capacity, |w| {
-                w.object(|data| {
-                    data.field_str("key_id", &key_id_hex);
-                    data.field_str("profile", profile_name(selected.signer.profile()));
-                    data.field_str("algorithm", &algorithm);
-                    data.field_str("backend", backend);
-                    data.field_str("source_kind", source_kind);
-                    data.field_opt_str("source_path", source_path.as_deref());
-                    data.field_bool("created", created);
+            json::write_success_stream("key", |w| {
+                w.object(|obj| {
+                    obj.field_str("key_id", &key_id_hex);
+                    obj.field_str("profile", profile_name(selected.signer.profile()));
+                    obj.field_str("algorithm", &algorithm);
+                    obj.field_str("backend", backend);
+                    obj.field_str("source_kind", source_kind);
+                    obj.field_opt_str("source_path", source_path.as_deref());
+                    obj.field_bool("created", created);
                 });
-            });
-            output::write_raw_out(&rendered)
+            })
         }
     }
 }

@@ -1,6 +1,6 @@
 use pqvcs_server_foundation::rec_codec::{RecordError, RecordErrorKind};
 
-use pqvcs_server_ops::policy_receipt::*;
+use pqvcs_server_ops::policy_receipt::{PolicyReceipt, Provenance, TAG};
 use pqvcs_wire_test_support::rec_codec::{self as e, Parts};
 
 // Feature: m4-server-core, Property AT-13/AT-C11: policyreceipt/v1 positive and single-field negatives
