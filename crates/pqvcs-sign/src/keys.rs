@@ -25,16 +25,24 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
-use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretKey};
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel::crypto::{
+    KeyId, KeyPair, Profile, PublicKey, SecretKey, SigAlgorithm, Signature,
+};
+use pqvcs_kernel::{KernelError, SigError};
 use pqvcs_keystore::error::{DAMAGED, NO_ATOMIC_CREATE, PERMISSIONS, WRONG_OWNER};
 use pqvcs_keystore::file::read_private_key_file;
-use pqvcs_keystore::{Created, KeyStore, KeyStoreError};
+use pqvcs_keystore::{
+    CloudKmsSigner, Created, KeyStore, KeyStoreError, KeyUri, OsKeychainSigner, Pkcs11Signer,
+    SignerBackend, SignerBackendKind, SoftwareSigner,
+};
 use zeroize::Zeroizing;
 
+use crate::base64::{decode_standard_whitespace, encode_standard};
 use crate::display::escape;
 use crate::error::ToolError;
-use crate::json;
+use crate::https::{https_get_utf8, https_post_json_utf8};
+use crate::json::{self, Json};
+use crate::json_parse::{parse_json, JsonValue};
 use crate::oidc::{self, AttestOidcArgs};
 use crate::output::OutputMode;
 use crate::revocation::{self, KeyRevokeArgs, KeyRotateArgs};
@@ -45,12 +53,46 @@ pub(crate) use pqvcs_keystore::file::{create_private, create_temp, sync_dir, wri
 
 /// The environment variable that carries a CI_Key's Secret_Key_Text.
 pub const SIGNING_KEY_VAR: &str = "PQVCS_SIGNING_KEY";
+/// The environment variable that carries a pluggable signer key URI (`keychain://`, `pkcs11:`, `kms://`).
+pub(crate) const SIGNING_KEY_URI_VAR: &str = "PQVCS_SIGNING_KEY_URI";
+/// The environment variable that carries an HTTPS cloud KMS endpoint URL.
+pub(crate) const KMS_ENDPOINT_VAR: &str = "PQVCS_KMS_ENDPOINT";
+/// Optional bearer token for authenticating to `PQVCS_KMS_ENDPOINT`.
+pub(crate) const KMS_BEARER_TOKEN_VAR: &str = "PQVCS_KMS_BEARER_TOKEN";
 /// The environment variable that overrides the Key_Store directory.
 pub const KEY_DIR_VAR: &str = "PQVCS_SIGN_KEY_DIR";
 /// The Key_Store directory's name under the per-user data directory.
 pub const KEY_DIR_NAME: &str = "pqvcs-sign";
 /// The Laptop_Key file's name inside the Key_Store.
 pub const KEY_FILE_NAME: &str = "signing-key";
+/// Maximum response size from an HTTPS KMS endpoint (64 KiB).
+const MAX_KMS_RESPONSE_BYTES: usize = 64 * 1024;
+
+/// A `--signer-backend` value selecting which signing backend to use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SignerBackendArg {
+    /// Local software key (`--key-file`, `PQVCS_SIGNING_KEY`, or laptop key).
+    Software,
+    /// Operating-system keychain (`keychain://...`).
+    #[value(name = "os-keychain")]
+    OsKeychain,
+    /// PKCS#11 HSM or smart card (`pkcs11:...`).
+    Pkcs11,
+    /// Cloud KMS provider (`kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...`).
+    #[value(name = "cloud-kms")]
+    CloudKms,
+}
+
+impl From<SignerBackendArg> for SignerBackendKind {
+    fn from(arg: SignerBackendArg) -> Self {
+        match arg {
+            SignerBackendArg::Software => SignerBackendKind::Software,
+            SignerBackendArg::OsKeychain => SignerBackendKind::OsKeychain,
+            SignerBackendArg::Pkcs11 => SignerBackendKind::Pkcs11,
+            SignerBackendArg::CloudKms => SignerBackendKind::CloudKms,
+        }
+    }
+}
 
 /// A `--profile` value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -80,11 +122,12 @@ pub fn profile_name(p: Profile) -> &'static str {
 
 /// `default (id-MLDSA87-ECDSA-P384-SHA512)`: a key's profile and algorithm ID.
 pub fn profile_label(pair: &KeyPair) -> String {
-    format!(
-        "{} ({})",
-        profile_name(pair.profile()),
-        escape(pair.alg().id())
-    )
+    profile_label_for(pair.profile(), pair.alg())
+}
+
+/// Formats `<profile> (<algorithm id>)` for any [`SignerBackend`] or [`PublicKey`].
+pub fn profile_label_for(profile: Profile, alg: SigAlgorithm) -> String {
+    format!("{} ({})", profile_name(profile), escape(alg.id()))
 }
 
 /// Flags for `pqvcs-sign key`.
@@ -93,6 +136,15 @@ pub struct KeyArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
+    /// Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11`, `cloud-kms`).
+    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND")]
+    pub signer_backend: Option<SignerBackendArg>,
+    /// Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...`, `kms://...`).
+    #[arg(long = "key-uri", value_name = "URI")]
+    pub key_uri: Option<String>,
+    /// Trusted PEM CA bundle for HTTPS cloud KMS endpoints.
+    #[arg(long = "ca-bundle", value_name = "PATH")]
+    pub ca_bundle: Option<PathBuf>,
     /// The profile the key must have.
     #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
@@ -126,6 +178,12 @@ pub enum KeySource {
         /// Whether this run created it.
         created: bool,
     },
+    /// OS keychain URI (`keychain://...`).
+    OsKeychain(String),
+    /// PKCS#11 HSM URI (`pkcs11:...`).
+    Pkcs11(String),
+    /// Cloud KMS URI (`kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...`).
+    CloudKms(String),
 }
 
 impl KeySource {
@@ -135,17 +193,286 @@ impl KeySource {
             Self::KeyFile(p) => format!("key file {}", p.display()),
             Self::Environment => SIGNING_KEY_VAR.to_owned(),
             Self::LaptopKey { path, .. } => format!("laptop key {}", path.display()),
+            Self::OsKeychain(uri) => format!("os-keychain {uri}"),
+            Self::Pkcs11(uri) => format!("pkcs11 {uri}"),
+            Self::CloudKms(uri) => format!("cloud-kms {uri}"),
+        }
+    }
+
+    /// The backend kind for this source.
+    pub fn backend_kind(&self) -> SignerBackendKind {
+        match self {
+            Self::KeyFile(_) | Self::Environment | Self::LaptopKey { .. } => {
+                SignerBackendKind::Software
+            }
+            Self::OsKeychain(_) => SignerBackendKind::OsKeychain,
+            Self::Pkcs11(_) => SignerBackendKind::Pkcs11,
+            Self::CloudKms(_) => SignerBackendKind::CloudKms,
         }
     }
 }
 
-/// The key a command signs with.
+/// The key a command signs with (legacy software `KeyPair` handle).
 #[derive(Debug)]
 pub struct SelectedKey {
     /// The key pair.
     pub pair: KeyPair,
     /// Where it came from.
     pub source: KeySource,
+}
+
+/// A pluggable signer selected by a signing command without requiring raw
+/// `KeyPair` bytes in memory.
+#[derive(Debug)]
+pub(crate) struct SelectedSigner {
+    /// The active signer backend.
+    pub signer: Box<dyn SignerBackend>,
+    /// Where the key handle came from.
+    pub source: KeySource,
+}
+
+/// HTTPS cloud KMS [`SignerBackend`] that signs payloads remotely over TLS
+/// without ever holding private key material in `pqvcs-sign` memory.
+#[derive(Debug)]
+struct HttpsKmsSigner {
+    uri: String,
+    endpoint: String,
+    provider: String,
+    key_id_path: String,
+    ca_bundle: Option<PathBuf>,
+    bearer_token: Option<Zeroizing<String>>,
+    public: PublicKey,
+}
+
+impl HttpsKmsSigner {
+    fn open(
+        endpoint: &str,
+        provider: &str,
+        key_id_path: &str,
+        uri: &str,
+        ca_bundle: Option<&Path>,
+        bearer_token: Option<Zeroizing<String>>,
+    ) -> Result<Self, ToolError> {
+        let base = endpoint.trim_end_matches('/');
+        let pk_url = format!("{base}/v1/keys/{provider}/{key_id_path}");
+        let resp = https_get_utf8(
+            &pk_url,
+            MAX_KMS_RESPONSE_BYTES,
+            ca_bundle,
+            bearer_token.as_deref().map(String::as_str),
+        )
+        .map_err(|e| ToolError::SignerBackend(format!("cloud-kms public key fetch failed: {e}")))?;
+        let root = parse_json(&resp).map_err(|e| {
+            ToolError::SignerBackend(format!("cloud-kms public key response invalid JSON: {e}"))
+        })?;
+        let obj = root.as_object().ok_or_else(|| {
+            ToolError::SignerBackend(
+                "cloud-kms public key response must be a JSON object".to_owned(),
+            )
+        })?;
+        let alg_str = obj
+            .get("algorithm")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(|| {
+                ToolError::SignerBackend("cloud-kms response missing algorithm".to_owned())
+            })?;
+        let pk_hex = obj
+            .get("public_key")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(|| {
+                ToolError::SignerBackend("cloud-kms response missing public_key".to_owned())
+            })?;
+        let alg = SigAlgorithm::from_id(alg_str.as_bytes()).ok_or_else(|| {
+            ToolError::SignerBackend(format!(
+                "cloud-kms returned unsupported algorithm '{alg_str}'"
+            ))
+        })?;
+        let pk_bytes = hex::decode(pk_hex).map_err(|_| {
+            ToolError::SignerBackend("cloud-kms returned invalid hex in public_key".to_owned())
+        })?;
+        let public = PublicKey::from_encoded(alg, &pk_bytes).map_err(|_| {
+            ToolError::SignerBackend("cloud-kms returned invalid encoded public_key".to_owned())
+        })?;
+        Ok(Self {
+            uri: uri.to_owned(),
+            endpoint: base.to_owned(),
+            provider: provider.to_owned(),
+            key_id_path: key_id_path.to_owned(),
+            ca_bundle: ca_bundle.map(Path::to_path_buf),
+            bearer_token,
+            public,
+        })
+    }
+}
+
+impl SignerBackend for HttpsKmsSigner {
+    fn kind(&self) -> SignerBackendKind {
+        SignerBackendKind::CloudKms
+    }
+
+    fn describe(&self) -> String {
+        format!("cloud-kms {} ({})", self.uri, self.endpoint)
+    }
+
+    fn public_key(&self) -> &PublicKey {
+        &self.public
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Signature, KernelError> {
+        let sign_url = format!(
+            "{}/v1/keys/{}/{}/sign",
+            self.endpoint, self.provider, self.key_id_path
+        );
+        let req =
+            Json::Object(vec![("message_b64", Json::text(encode_standard(message)))]).render();
+        let resp = https_post_json_utf8(
+            &sign_url,
+            &req,
+            MAX_KMS_RESPONSE_BYTES,
+            self.ca_bundle.as_deref(),
+            self.bearer_token.as_deref().map(String::as_str),
+        )
+        .map_err(|_| KernelError::from(SigError::Malformed))?;
+        let root = parse_json(&resp).map_err(|_| KernelError::from(SigError::Malformed))?;
+        let obj = root
+            .as_object()
+            .ok_or_else(|| KernelError::from(SigError::Malformed))?;
+        let sig_bytes = if let Some(b64) = obj.get("signature_b64").and_then(JsonValue::as_str) {
+            decode_standard_whitespace(b64).map_err(|_| KernelError::from(SigError::Malformed))?
+        } else if let Some(hex_str) = obj.get("signature").and_then(JsonValue::as_str) {
+            hex::decode(hex_str).map_err(|_| KernelError::from(SigError::Malformed))?
+        } else {
+            return Err(SigError::Malformed.into());
+        };
+        Ok(Signature::new(self.public.alg(), sig_bytes))
+    }
+}
+
+/// Chooses a pluggable [`SelectedSigner`] using `--signer-backend`, `--key-uri`
+/// (or `PQVCS_SIGNING_KEY_URI`), `--key-file`, `PQVCS_SIGNING_KEY`, or the
+/// Laptop_Key.
+pub(crate) fn select_signer_with_env_and_mode(
+    signer_backend: Option<SignerBackendArg>,
+    key_uri: Option<&str>,
+    key_file: Option<&Path>,
+    ca_bundle: Option<&Path>,
+    profile: Option<Profile>,
+    env: impl Fn(&str) -> Option<OsString>,
+    mode: OutputMode,
+) -> Result<SelectedSigner, ToolError> {
+    let requested_kind = signer_backend.map(SignerBackendKind::from);
+    let effective_uri: Option<String> = match key_uri {
+        Some(u) => Some(u.to_owned()),
+        None => env(SIGNING_KEY_URI_VAR)
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                v.into_string().map_err(|_| {
+                    ToolError::SignerBackend(format!("{SIGNING_KEY_URI_VAR} is not valid UTF-8"))
+                })
+            })
+            .transpose()?,
+    };
+
+    let selected = if let Some(uri_str) = effective_uri {
+        if key_file.is_some() {
+            return Err(ToolError::SignerBackend(
+                "--key-uri cannot be combined with --key-file".to_owned(),
+            ));
+        }
+        let parsed =
+            KeyUri::parse(&uri_str).map_err(|e| ToolError::SignerBackend(e.to_string()))?;
+        if let Some(want) = requested_kind
+            && parsed.backend_kind() != want
+        {
+            return Err(ToolError::SignerBackend(format!(
+                "--signer-backend {want} does not match key URI '{uri_str}' (implies {})",
+                parsed.backend_kind()
+            )));
+        }
+        match parsed {
+            KeyUri::File(path) => {
+                let pair = load_key_file(&path, mode)?;
+                let source = KeySource::KeyFile(path);
+                let signer: Box<dyn SignerBackend> =
+                    Box::new(SoftwareSigner::new(pair, source.describe()));
+                SelectedSigner { signer, source }
+            }
+            KeyUri::OsKeychain {
+                service,
+                account,
+                raw,
+            } => {
+                let signer = OsKeychainSigner::open(&service, &account, &raw, &env)
+                    .map_err(|e| ToolError::SignerBackend(e.to_string()))?;
+                SelectedSigner {
+                    signer: Box::new(signer),
+                    source: KeySource::OsKeychain(raw),
+                }
+            }
+            KeyUri::Pkcs11 {
+                token, object, raw, ..
+            } => {
+                let signer = Pkcs11Signer::open(token.as_deref(), &object, &raw, &env)
+                    .map_err(|e| ToolError::SignerBackend(e.to_string()))?;
+                SelectedSigner {
+                    signer: Box::new(signer),
+                    source: KeySource::Pkcs11(raw),
+                }
+            }
+            KeyUri::CloudKms {
+                provider,
+                key_id,
+                raw,
+            } => {
+                let signer: Box<dyn SignerBackend> = if let Some(ep) =
+                    env(KMS_ENDPOINT_VAR).filter(|v| !v.is_empty())
+                {
+                    let ep_str = ep.into_string().map_err(|_| {
+                        ToolError::SignerBackend(format!("{KMS_ENDPOINT_VAR} is not valid UTF-8"))
+                    })?;
+                    let bearer = env(KMS_BEARER_TOKEN_VAR)
+                        .filter(|v| !v.is_empty())
+                        .and_then(|v| v.into_string().ok())
+                        .map(Zeroizing::new);
+                    Box::new(HttpsKmsSigner::open(
+                        &ep_str, &provider, &key_id, &raw, ca_bundle, bearer,
+                    )?)
+                } else {
+                    let kms = CloudKmsSigner::open(&provider, &key_id, &raw, &env)
+                        .map_err(|e| ToolError::SignerBackend(e.to_string()))?;
+                    Box::new(kms)
+                };
+                SelectedSigner {
+                    signer,
+                    source: KeySource::CloudKms(raw),
+                }
+            }
+        }
+    } else {
+        if let Some(want) = requested_kind
+            && want != SignerBackendKind::Software
+        {
+            return Err(ToolError::SignerBackend(format!(
+                "--signer-backend {want} requires --key-uri <URI> (or {SIGNING_KEY_URI_VAR})"
+            )));
+        }
+        let sw = select_key_with_env_and_mode(key_file, profile, env, mode)?;
+        let desc = sw.source.describe();
+        SelectedSigner {
+            signer: Box::new(SoftwareSigner::new(sw.pair, desc)),
+            source: sw.source,
+        }
+    };
+
+    if let Some(asked) = profile
+        && selected.signer.profile() != asked
+    {
+        return Err(ToolError::ProfileFixed {
+            key: selected.signer.profile(),
+            asked,
+        });
+    }
+    Ok(selected)
 }
 
 /// Chooses the signing key (Requirements 3.1, 3.6, 3.8, 3.9, 4.6, 4.7),
@@ -221,8 +548,11 @@ pub fn key_with_mode(args: &KeyArgs, mode: OutputMode) -> Result<(), ToolError> 
             KeyCommand::AttestOidc(a) => oidc::attest_oidc_with_mode(a, mode),
         };
     }
-    let selected = select_key_with_env_and_mode(
+    let selected = select_signer_with_env_and_mode(
+        args.signer_backend,
+        args.key_uri.as_deref(),
         args.key_file.as_deref(),
+        args.ca_bundle.as_deref(),
         args.profile.map(Profile::from),
         |name| std::env::var_os(name),
         mode,
@@ -231,9 +561,13 @@ pub fn key_with_mode(args: &KeyArgs, mode: OutputMode) -> Result<(), ToolError> 
         OutputMode::Human => {
             outln!(
                 "key      {}",
-                hex::encode(selected.pair.key_id().as_bytes())
+                hex::encode(selected.signer.key_id().as_bytes())
             );
-            outln!("profile  {}", profile_label(&selected.pair));
+            outln!(
+                "profile  {}",
+                profile_label_for(selected.signer.profile(), selected.signer.alg())
+            );
+            outln!("backend  {}", selected.signer.kind());
             outln!("source   {}", selected.source.describe());
             Ok(())
         }
@@ -245,14 +579,19 @@ pub fn key_with_mode(args: &KeyArgs, mode: OutputMode) -> Result<(), ToolError> 
                 KeySource::LaptopKey { path, created } => {
                     ("laptop_key", Some(path.display().to_string()), *created)
                 }
+                KeySource::OsKeychain(uri) => ("os_keychain", Some(uri.clone()), false),
+                KeySource::Pkcs11(uri) => ("pkcs11", Some(uri.clone()), false),
+                KeySource::CloudKms(uri) => ("cloud_kms", Some(uri.clone()), false),
             };
-            let key_id = hex::encode(selected.pair.key_id().as_bytes());
-            let alg = escape(selected.pair.alg().id());
+            let key_id_hex = hex::encode(selected.signer.key_id().as_bytes());
+            let algorithm = escape(selected.signer.alg().id());
+            let backend = selected.signer.kind().as_str();
             json::write_success_stream("key", |w| {
                 w.object(|obj| {
-                    obj.field_str("key_id", &key_id);
-                    obj.field_str("profile", profile_name(selected.pair.profile()));
-                    obj.field_str("algorithm", &alg);
+                    obj.field_str("key_id", &key_id_hex);
+                    obj.field_str("profile", profile_name(selected.signer.profile()));
+                    obj.field_str("algorithm", &algorithm);
+                    obj.field_str("backend", backend);
                     obj.field_str("source_kind", source_kind);
                     obj.field_opt_str("source_path", source_path.as_deref());
                     obj.field_bool("created", created);
@@ -422,6 +761,9 @@ fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError
             path: key_path.to_path_buf(),
             reason: NO_ATOMIC_CREATE,
         },
+        KeyStoreError::Backend { backend, reason } => {
+            ToolError::SignerBackend(format!("{backend}: {reason}"))
+        }
     }
 }
 

@@ -399,8 +399,12 @@ history editing, agent attribution, portable proofs, and Git colocation.
 - Agent attribution is cooperative within the local user account. Device keys
   are software keys protected by filesystem permissions and disk encryption,
   not hardware-backed keys.
-- `pqvcs-sign` signatures do not yet have a witnessed transparency log, trusted
-  timestamp, revocation mechanism, or completeness proof.
+- `pqvcs-sign` supports pluggable signer backends (software keys, OS keychain,
+  PKCS#11 HSM, cloud KMS), online/offline OIDC JWKS verification, signed
+  revocation manifests (`--revocation-file`), RFC 3161 TSA verification
+  (`--tsa-cert`), and opt-in transparency log proofs (`--tlog-url` /
+  `--tlog-key`); no hosted public transparency log service is operated by
+  default in this preview.
 - Neither the default composite profile nor the strict ML-DSA-87 profile is
   represented as CNSA 2.0 compliant, and no FIPS-validated build or
   cryptographic certification is offered.

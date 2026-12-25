@@ -100,4 +100,13 @@ pub enum KeyStoreError {
         /// Why the directory synchronization failed.
         source: std::io::Error,
     },
+    /// A pluggable signer backend (OS keychain, PKCS#11 HSM, or cloud KMS)
+    /// failed to parse a URI, locate a key handle, or sign a payload.
+    #[error("{backend} signer backend: {reason}")]
+    Backend {
+        /// The backend kind name (e.g. `os-keychain`, `pkcs11`, `cloud-kms`).
+        backend: &'static str,
+        /// Safe error description (never includes secret key material).
+        reason: String,
+    },
 }
