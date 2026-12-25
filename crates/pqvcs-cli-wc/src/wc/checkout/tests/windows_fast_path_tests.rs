@@ -131,9 +131,10 @@ fn non_unix_flush_dirty_dirs_records_log_without_spawning_sync_pool_workers() {
     assert_eq!(flushed.len(), 2);
     assert!(flushed.contains(&wc_root.join("a")));
     assert!(flushed.contains(&wc_root.join("b")));
-    assert!(
-        ctx.sync_pool.workers.is_empty(),
-        "non-Unix flush_dirty_dirs must not spawn SyncPool workers"
+    assert_eq!(
+        ctx.sync_pool.dispatched_batches(),
+        0,
+        "non-Unix flush_dirty_dirs must not dispatch to SyncPool workers"
     );
 }
 

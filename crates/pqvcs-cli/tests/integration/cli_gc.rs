@@ -789,8 +789,8 @@ fn count_pack_idx_files(repo_root: &Path) -> usize {
 
 #[test]
 fn save_auto_packs_loose_objects_past_threshold_and_reduces_disk_blocks() {
-    let packed_ord = OrdHarness::new("auto-pack-26-saves");
-    let loose_ord = OrdHarness::new("auto-pack-disabled-26-saves");
+    let packed_ord = OrdHarness::shared("auto-pack-26-saves");
+    let loose_ord = OrdHarness::shared("auto-pack-disabled-26-saves");
     assert_ok(&packed_ord.run(["init", "--no-git"]), "init packed");
     assert_ok(&loose_ord.run(["init", "--no-git"]), "init loose");
 
@@ -804,7 +804,7 @@ fn save_auto_packs_loose_objects_past_threshold_and_reduces_disk_blocks() {
         "disable byte threshold",
     );
 
-    for ord in [&packed_ord, &loose_ord] {
+    let populate_and_save = |ord: &OrdHarness| {
         let src_dir = ord.work().join("src");
         fs::create_dir_all(&src_dir).unwrap();
         for i in 0..20 {
@@ -816,19 +816,20 @@ fn save_auto_packs_loose_objects_past_threshold_and_reduces_disk_blocks() {
             }
             fs::write(src_dir.join(format!("mod_{i:02}.rs")), content).unwrap();
         }
-        assert_ok(&ord.run(["save", "-m", "initial tree"]), "initial save");
+        common::git::save_message_in_process(ord, "initial tree", false);
         // 30 more saves (31 total) cross the default 256 loose-object threshold.
         for save_idx in 1..=30 {
             let target = src_dir.join(format!("mod_{:02}.rs", save_idx % 20));
             let mut text = fs::read_to_string(&target).unwrap();
             text.push_str(&format!("// edit {save_idx}\n"));
             fs::write(&target, text).unwrap();
-            assert_ok(
-                &ord.run(["save", "-m", &format!("save {save_idx}")]),
-                "followup save",
-            );
+            common::git::save_message_in_process(ord, &format!("save {save_idx}"), false);
         }
-    }
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| populate_and_save(&packed_ord));
+        scope.spawn(|| populate_and_save(&loose_ord));
+    });
 
     assert!(
         count_pack_idx_files(&packed_ord.work()) >= 1,

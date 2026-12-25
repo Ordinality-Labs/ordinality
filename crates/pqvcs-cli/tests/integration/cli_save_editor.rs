@@ -53,6 +53,7 @@ fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
         no_verify: false,
         amend: false,
         verbose: false,
+        patch: false,
         json: false,
         paths: Vec::new(),
     };
@@ -138,6 +139,7 @@ fn save_tty_verbose_template_includes_headers_and_strips_scissor_diff() {
         no_verify: false,
         amend: false,
         verbose: true,
+        patch: false,
         json: false,
         paths: Vec::new(),
     };

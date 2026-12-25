@@ -806,4 +806,47 @@ mod git_tests {
             .collect();
         assert!(leftover.is_empty(), "leftover temp files: {leftover:?}");
     }
+
+    #[test]
+    fn write_cache_performs_no_file_sync_or_dir_flush() {
+        use crate::git::atomic_write::file_sync_log;
+
+        let mut f = fixture();
+        let wc = init(&mut f);
+        let rev = revision(&f.repo, ChangeId([91; 16]), None, b"rev");
+        let (git1, rec1) = store_commit(&f, &rev, "c1", Origin::Observed);
+        let sync1 = GitSyncRecord::new(
+            FORMAT,
+            HeadState::Detached(git1),
+            vec![],
+            vec![rec1],
+            vec![rev.clone()],
+        )
+        .unwrap();
+        let view1 = view(&wc, Some(&rev));
+        let sync_id = record_sync(&mut f, op_type::GIT_IMPORT, &view1, &sync1);
+
+        file_sync_log::take();
+        pqvcs_cli_core::repo::dir_flush_log::take();
+        let mapping = load(&f.repo, &f.idx).unwrap();
+        assert!(cache_path(&f.repo).exists());
+        assert!(
+            file_sync_log::take().is_empty(),
+            "mapping-cache write must not call File::sync_all"
+        );
+        assert!(
+            pqvcs_cli_core::repo::dir_flush_log::take().is_empty(),
+            "mapping-cache write must not flush parent directory"
+        );
+
+        write_cache(&f.repo, 1, &sync_id, &mapping).unwrap();
+        assert!(
+            file_sync_log::take().is_empty(),
+            "direct write_cache must not call File::sync_all"
+        );
+        assert!(
+            pqvcs_cli_core::repo::dir_flush_log::take().is_empty(),
+            "direct write_cache must not flush parent directory"
+        );
+    }
 }
