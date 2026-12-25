@@ -1,7 +1,6 @@
 //! FD-17's stable JSON envelope and exit-code contract examples.
 
-use crate::in_process_helpers::OrdHarnessInProcessExt;
-use pqvcs_cli_test_support::common::{stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 #[test]
 fn version_identifies_ordinality_in_text_and_json() {
@@ -608,7 +607,7 @@ fn git_bridge_commands_emit_json_envelopes() {
     let bare = ord.dir().join("remote.git");
 
     let mut git_init_bare = std::process::Command::new("git");
-    pqvcs_cli_test_support::common::git::isolate_git(&mut git_init_bare, &ord);
+    pqvcs_cli_test_support::git::isolate_git(&mut git_init_bare, &ord);
     assert!(git_init_bare
         .args([
             "init",
@@ -620,9 +619,9 @@ fn git_bridge_commands_emit_json_envelopes() {
         .status()
         .unwrap()
         .success());
-    pqvcs_cli_test_support::common::git::disable_git_maintenance_at(&bare);
+    pqvcs_cli_test_support::git::disable_git_maintenance_at(&bare);
 
-    pqvcs_cli_test_support::common::git::init_git_on_branch(&ord, "main");
+    pqvcs_cli_test_support::git::init_git_on_branch(&ord, "main");
 
     std::fs::write(ord.work().join("README.md"), b"hello\n").unwrap();
     for args in [
@@ -631,7 +630,7 @@ fn git_bridge_commands_emit_json_envelopes() {
         vec!["remote", "add", "origin", bare.to_str().unwrap()],
     ] {
         let mut cmd = std::process::Command::new("git");
-        pqvcs_cli_test_support::common::git::isolate_git(&mut cmd, &ord);
+        pqvcs_cli_test_support::git::isolate_git(&mut cmd, &ord);
         assert!(cmd
             .current_dir(ord.work())
             .args(args)
@@ -644,7 +643,7 @@ fn git_bridge_commands_emit_json_envelopes() {
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
 
     let mut colocate_cmd = ord.command(["git", "colocate", "--json"]);
-    pqvcs_cli_test_support::common::git::isolate_git(&mut colocate_cmd, &ord);
+    pqvcs_cli_test_support::git::isolate_git(&mut colocate_cmd, &ord);
     let colocate = colocate_cmd.output().unwrap();
     assert_eq!(colocate.status.code(), Some(0), "{}", stderr(&colocate));
     assert!(colocate.stderr.is_empty(), "{}", stderr(&colocate));
@@ -663,7 +662,7 @@ fn git_bridge_commands_emit_json_envelopes() {
 
     // `ord git sync --json`
     let mut sync_cmd = ord.command(["git", "sync", "--json"]);
-    pqvcs_cli_test_support::common::git::isolate_git(&mut sync_cmd, &ord);
+    pqvcs_cli_test_support::git::isolate_git(&mut sync_cmd, &ord);
     let sync = sync_cmd.output().unwrap();
     assert_eq!(sync.status.code(), Some(0), "{}", stderr(&sync));
     assert!(sync.stderr.is_empty(), "{}", stderr(&sync));
@@ -677,7 +676,7 @@ fn git_bridge_commands_emit_json_envelopes() {
 
     // `ord git push --dry-run --json` and `ord git push --json`
     let mut push_dry_cmd = ord.command(["git", "push", "origin", "main", "--dry-run", "--json"]);
-    pqvcs_cli_test_support::common::git::isolate_git(&mut push_dry_cmd, &ord);
+    pqvcs_cli_test_support::git::isolate_git(&mut push_dry_cmd, &ord);
     let push_dry = push_dry_cmd.output().unwrap();
     assert_eq!(push_dry.status.code(), Some(0), "{}", stderr(&push_dry));
     assert!(
@@ -687,7 +686,7 @@ fn git_bridge_commands_emit_json_envelopes() {
     );
 
     let mut push_cmd = ord.command(["git", "push", "origin", "main", "--json"]);
-    pqvcs_cli_test_support::common::git::isolate_git(&mut push_cmd, &ord);
+    pqvcs_cli_test_support::git::isolate_git(&mut push_cmd, &ord);
     let push = push_cmd.output().unwrap();
     assert_eq!(push.status.code(), Some(0), "{}", stderr(&push));
     assert!(push.stderr.is_empty(), "{}", stderr(&push));
@@ -699,7 +698,7 @@ fn git_bridge_commands_emit_json_envelopes() {
 
     // `ord git fetch --json`
     let mut fetch_cmd = ord.command(["git", "fetch", "origin", "--json"]);
-    pqvcs_cli_test_support::common::git::isolate_git(&mut fetch_cmd, &ord);
+    pqvcs_cli_test_support::git::isolate_git(&mut fetch_cmd, &ord);
     let fetch = fetch_cmd.output().unwrap();
     assert_eq!(fetch.status.code(), Some(0), "{}", stderr(&fetch));
     assert!(fetch.stderr.is_empty(), "{}", stderr(&fetch));

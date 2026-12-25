@@ -13,10 +13,10 @@ mod tests {
     use pqvcs_kernel::store::ObjectStore;
 
     use crate::git_common::git;
-    use pqvcs_cli_test_support::common::git::{
+    use pqvcs_cli_test_support::git::{
         git_text as git_ok, init_git, init_git_on_branch, RepoTemplate,
     };
-    use pqvcs_cli_test_support::common::{shared_keys, stderr, stdout, OrdHarness};
+    use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness};
 
     static MIXED_GIT_HISTORY: OnceLock<RepoTemplate> = OnceLock::new();
 
@@ -25,9 +25,9 @@ mod tests {
             .get_or_init(|| {
                 RepoTemplate::sharing_keys("git-verify-mixed-template", shared_keys(), |ord| {
                     init_git(ord, "false");
-                    crate::in_process_helpers::ok_ord_in_process(ord, &["init"]);
+                    pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
                     fs::write(ord.work().join("exported.txt"), b"exported\n").unwrap();
-                    crate::in_process_helpers::ok_ord_in_process(
+                    pqvcs_cli_test_support::git::ok_ord_in_process(
                         ord,
                         &["save", "-m", "exported save"],
                     );
@@ -36,7 +36,7 @@ mod tests {
                     assert!(add.status.success(), "{add:?}");
                     let commit = git(ord, ["commit", "-q", "-m", "observed git commit"]);
                     assert!(commit.status.success(), "{commit:?}");
-                    crate::in_process_helpers::ok_ord_in_process(ord, &["git", "sync"]);
+                    pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
                 })
             })
             .instantiate(name)
@@ -77,11 +77,11 @@ mod tests {
     #[test]
     fn verify_passes_offline_after_git_is_removed() {
         let ord = mixed_git_history("git-verify-offline-pass");
-        let online = crate::in_process_helpers::ok_ord_in_process(&ord, &["verify"]);
+        let online = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
         assert!(stdout(&online).starts_with("verified "), "{online:?}");
 
         move_git_away(&ord);
-        let offline = crate::in_process_helpers::ok_ord_in_process(&ord, &["verify"]);
+        let offline = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
         assert!(stdout(&offline).starts_with("verified "), "{offline:?}");
         assert_eq!(stdout(&online), stdout(&offline));
     }
@@ -98,7 +98,7 @@ mod tests {
         }
         move_git_away(&ord);
 
-        let out = crate::in_process_helpers::run_ord_in_process(&ord, &["verify"]);
+        let out = pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["verify"]);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         let err = stderr(&out);
         assert!(
@@ -133,7 +133,7 @@ mod tests {
         )
         .unwrap();
 
-        crate::in_process_helpers::ok_ord_in_process(&ord, &["init"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init"]);
 
         // Confirm the shallow commit's GitCommitRecord explicitly recorded `base_sha` as a boundary parent.
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
@@ -172,10 +172,10 @@ mod tests {
             "expected shallow commit record for {tip_sha}"
         );
 
-        let online = crate::in_process_helpers::ok_ord_in_process(&ord, &["verify"]);
+        let online = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
         assert!(stdout(&online).starts_with("verified "), "{online:?}");
         move_git_away(&ord);
-        let offline = crate::in_process_helpers::ok_ord_in_process(&ord, &["verify"]);
+        let offline = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
         assert!(stdout(&offline).starts_with("verified "), "{offline:?}");
     }
 
@@ -194,15 +194,15 @@ mod tests {
         let tip_sha = git_ok(&ord, &["rev-parse", "HEAD"]);
 
         // Initial colocated init uses tips_only, importing only `tip_sha` with `base_sha` as a boundary parent.
-        crate::in_process_helpers::ok_ord_in_process(&ord, &["init"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init"]);
 
         // Now import an older branch pointing to `base_sha` so `base_sha` becomes mapped.
         git_ok(&ord, &["branch", "older", &base_sha]);
-        crate::in_process_helpers::ok_ord_in_process(&ord, &["git", "sync"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
 
         // Advance `main` with a new save, then prune the loose `tip_sha` commit object in Git.
         fs::write(ord.work().join("file.txt"), b"next\n").unwrap();
-        crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "next commit"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "next commit"]);
         let tip_obj_path = ord
             .work()
             .join(".git")
@@ -216,17 +216,17 @@ mod tests {
         fs::remove_file(&tip_obj_path).unwrap();
 
         // Undo the save so the bridge re-exports `tip_sha` with its exact original body and boundary_parents.
-        crate::in_process_helpers::ok_ord_in_process(&ord, &["undo"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo"]);
         let restored_sha = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
         assert_eq!(
             restored_sha, tip_sha,
             "re-export must preserve original Git commit ID"
         );
 
-        let online = crate::in_process_helpers::ok_ord_in_process(&ord, &["verify"]);
+        let online = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
         assert!(stdout(&online).starts_with("verified "), "{online:?}");
         move_git_away(&ord);
-        let offline = crate::in_process_helpers::ok_ord_in_process(&ord, &["verify"]);
+        let offline = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
         assert!(stdout(&offline).starts_with("verified "), "{offline:?}");
     }
 }

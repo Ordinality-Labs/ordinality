@@ -29,7 +29,7 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use pqvcs_cli_test_support::common::{self, join, Rng, TestDir};
+use pqvcs_cli_test_support::{self as common, join, Rng, TestDir};
 
 struct Fixture<'a> {
     _dir: TestDir,

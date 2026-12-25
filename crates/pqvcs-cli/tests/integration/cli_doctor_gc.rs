@@ -18,7 +18,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use pqvcs_cli_test_support::common::{self, OrdHarness};
+use pqvcs_cli_test_support::{self as common, OrdHarness};
 
 fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut out = BTreeMap::new();
@@ -496,8 +496,8 @@ fn gc_force_refused_in_agent_env_and_records_rescue_for_human() {
 fn doctor_colocated_git_reports_reachability_for_exported_and_parked_commits() {
     let ord = OrdHarness::new("doctor-colocated-reachability");
     // Initialize a Git repository and colocate ord.
-    pqvcs_cli_test_support::common::git::init_git_on_branch(&ord, "main");
-    pqvcs_cli_test_support::common::git::append_git_config(
+    pqvcs_cli_test_support::git::init_git_on_branch(&ord, "main");
+    pqvcs_cli_test_support::git::append_git_config(
         &ord,
         "\n[user]\n\tname = Test User\n\temail = test@example.com\n",
     );

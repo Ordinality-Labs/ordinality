@@ -1,7 +1,7 @@
 //! Integration tests for caret diagnostics, styled `ord log -T` templates,
 //! and built-in DSL help (`ord log --help`, `ord help revsets`, `ord help templates`).
 
-use pqvcs_cli_test_support::common::{ok_output as ok, stdout as text, OrdHarness};
+use pqvcs_cli_test_support::{ok_output as ok, stdout as text, OrdHarness};
 
 fn strip_ansi_escapes(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

@@ -12,8 +12,8 @@ use pqvcs_kernel::history::{Change, ChangeId, Conflict, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use pqvcs_cli_test_support::common::fixture::ord_store_snapshot;
-use pqvcs_cli_test_support::common::{
+use pqvcs_cli_test_support::fixture::ord_store_snapshot;
+use pqvcs_cli_test_support::{
     inspect, load_change, load_view, read_work, with_write_repo, OrdHarness,
 };
 
@@ -179,10 +179,10 @@ fn undo_revision_resolves_change_id_tag_and_parent_revset() {
 #[test]
 fn undo_revision_dry_run_is_byte_identical_in_colocated_git_repo() {
     let ord = OrdHarness::new("undo-rev-dry-run-colocated");
-    pqvcs_cli_test_support::common::git::init_git(&ord, "false");
+    pqvcs_cli_test_support::git::init_git(&ord, "false");
     let run_isolated = |args: &[&str]| {
         let mut cmd = ord.command(args);
-        pqvcs_cli_test_support::common::git::isolate_git(&mut cmd, &ord);
+        pqvcs_cli_test_support::git::isolate_git(&mut cmd, &ord);
         cmd.output().unwrap()
     };
 
@@ -475,7 +475,7 @@ fn undo_revision_path_filters_exclude_and_case_insensitive_matching() {
     assert!(ord.work().join("other.txt").exists());
 
     // Enable case_insensitive in repo config and verify uppercase path filter matches `other.txt`.
-    pqvcs_cli_test_support::common::set_case_insensitive(&ord, true);
+    pqvcs_cli_test_support::set_case_insensitive(&ord, true);
 
     let ci_out = run_ok(&ord, &["undo", "-r", &rev_hex, "--yes", "OTHER.TXT"]);
     assert!(ci_out.contains("remove other.txt\n"), "{ci_out}");
@@ -528,10 +528,10 @@ fn undo_revision_refuses_existing_conflict_without_mutating_state() {
 #[test]
 fn undo_revision_requires_yes_off_terminal_and_respects_git_in_progress_guard() {
     let ord = OrdHarness::new("undo-rev-guards");
-    pqvcs_cli_test_support::common::git::init_git(&ord, "false");
+    pqvcs_cli_test_support::git::init_git(&ord, "false");
     let run_isolated = |args: &[&str]| {
         let mut cmd = ord.command(args);
-        pqvcs_cli_test_support::common::git::isolate_git(&mut cmd, &ord);
+        pqvcs_cli_test_support::git::isolate_git(&mut cmd, &ord);
         cmd.output().unwrap()
     };
 

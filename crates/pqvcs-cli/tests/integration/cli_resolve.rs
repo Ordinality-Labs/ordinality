@@ -2,22 +2,22 @@
 
 use std::fs;
 
-use crate::in_process_helpers::OrdHarnessInProcessExt;
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
 use pqvcs_cli::wc::state::{PathState, WcState};
-use pqvcs_cli_test_support::common::{
-    agent_signer as build_agent_signer, init_repo, inspect, text, with_write_repo, write_work,
-    OrdHarness, TestDir,
-};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
+
+use pqvcs_cli_test_support::{
+    agent_signer as build_agent_signer, init_repo, inspect, text, with_write_repo, write_work,
+    OrdHarness, TestDir,
+};
 
 fn current_tree(repo: &Repo, idx: &OpIndex) -> Tree {
     let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
@@ -409,7 +409,7 @@ fn resolve_list_reports_no_conflicts_when_clean() {
 
 #[test]
 fn resolve_refuses_while_colocated_git_operation_is_in_progress_without_force() {
-    let ord = pqvcs_cli_test_support::common::git::colocated_repo("resolve-git-in-progress");
+    let ord = pqvcs_cli_test_support::git::colocated_repo("resolve-git-in-progress");
     write_work(&ord, "blob.bin", b"\x00before");
     with_write_repo(&ord, |repo, idx, device| {
         scan::snapshot(repo, idx, device).unwrap();

@@ -29,8 +29,8 @@ use pqvcs_cli::ops::{self, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_cli::wc::scan;
-use pqvcs_cli_test_support::common::git::{git, git_ok, init_git_on_branch, ord_ok, RepoTemplate};
-use pqvcs_cli_test_support::common::{self, OrdHarness};
+use pqvcs_cli_test_support::git::{git, git_ok, init_git_on_branch, ord_ok, RepoTemplate};
+use pqvcs_cli_test_support::{self as common, OrdHarness};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -127,8 +127,7 @@ fn save_in_process(ord: &OrdHarness, signer: &Signer, git_config: &GitConfig, me
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
     let mut bridge = seeded_bridge_context(ord, git_config);
     let rules = pqvcs_cli_git::git_wc_rules(&repo, Some(&mut bridge)).unwrap();
-    pqvcs_cli_wc::wc::scan::snapshot_with_rules(&repo, &mut idx, signer, &[], &[], rules, None)
-        .unwrap();
+    scan::snapshot_with_rules(&repo, &mut idx, signer, &[], &[], rules, None).unwrap();
     let view_id = idx.current_view().unwrap().clone();
     let view = View::decode(&repo.store().get(&view_id).unwrap()).unwrap();
     let current = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();

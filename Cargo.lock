@@ -888,9 +888,7 @@ name = "pqvcs-cli-test-support"
 version = "0.1.0"
 dependencies = [
  "hex",
- "pqvcs-cli-core",
- "pqvcs-cli-git",
- "pqvcs-cli-wc",
+ "pqvcs-cli",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "proptest",

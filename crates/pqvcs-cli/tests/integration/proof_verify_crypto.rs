@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 
 use pqvcs_wire_proofs::change_proof::{self, PccValue, RecordKind, W_NOT_BEFORE};
 
-use pqvcs_cli_test_support::common::{binary, OrdHarness, TestDir};
+use pqvcs_cli_test_support::{binary, OrdHarness, TestDir};
 
 const AUTH_SIGNATURE_BYTES_FIELD: u64 = 12;
 const WARRANT_DEVICE_SIGNATURE_BYTES_FIELD: u64 = 24;

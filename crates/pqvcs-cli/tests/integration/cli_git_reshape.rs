@@ -4,8 +4,8 @@
 use pqvcs_kernel::history::Change;
 
 use crate::cli_git_colocate::git_ok;
-use pqvcs_cli_test_support::common::git::colocated_repo;
-use pqvcs_cli_test_support::common::{
+use pqvcs_cli_test_support::git::colocated_repo;
+use pqvcs_cli_test_support::{
     current_view, inspect_read_only, load_change, ok_output as ok, text, write_work,
 };
 

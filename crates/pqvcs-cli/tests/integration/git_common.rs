@@ -1,10 +1,16 @@
 //! Isolated scratch Git repositories for bridge integration tests.
 
 #[allow(unused_imports)]
-pub(super) use pqvcs_cli_test_support::common::git::{
-    append_git_config, cat_file_batch, cat_file_batch_all, colocated_repo,
-    colocated_with_save_repo, format_git_filter_command, git, git_executable, init_git,
-    init_git_on_branch, isolate_git, parse_cat_file_batch, test_git_shim, verify_git_version,
+pub(super) use pqvcs_cli_test_support::git::{
+    append_git_config, append_git_config_at, cat_file_batch, cat_file_batch_all, colocated_repo,
+    colocated_with_save_repo, format_git_filter_command, git, git_executable, git_id_from_hex,
+    git_ok, git_refs, git_stdin, git_sync_ids, git_sync_in_process, git_text,
+    init_default_in_process, init_git, init_git_on_branch, isolate_git, isolate_git_env, ok,
+    ok_ord_in_process, ord_command, ord_ok, parse_cat_file_batch, run_agent_in_process,
+    run_ord_in_process, save_in_process, save_message_in_process, status_in_process,
+    status_output_in_process, sync_records, test_git_shim, try_git_sync_in_process,
+    try_save_with_git_shim_in_process, try_status_with_git_shim_in_process, undo_in_process,
+    undo_run_in_process, verify_git_version, write_loose_commit, AutoCrlfSpec, EolSpec, GitProbe,
     RepoTemplate,
 };
 
@@ -14,11 +20,11 @@ mod tests {
 
     use super::*;
     use ::pqvcs_kernel::record::op_type;
-    use pqvcs_cli_test_support::common::{op_types, OrdHarness};
+    use pqvcs_cli_test_support::{op_types, OrdHarness};
     use std::fs;
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
-        crate::in_process_helpers::run_ord_in_process(ord, args)
+        pqvcs_cli_test_support::git::run_ord_in_process(ord, args)
     }
 
     #[test]

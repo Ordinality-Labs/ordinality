@@ -42,7 +42,7 @@ struct PreparedSelective {
 
 /// Selectively reverts a single operation's file changes via 3-way merge,
 /// preserving newer operations and recording overlapping edits as conflicts.
-pub(crate) fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return undo_selective_dry_run(args, ctx);
     }

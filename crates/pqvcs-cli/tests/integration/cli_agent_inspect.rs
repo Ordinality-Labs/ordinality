@@ -2,20 +2,20 @@
 
 use std::fs::{self, File, OpenOptions};
 
-use crate::in_process_helpers::OrdHarnessInProcessExt;
 use pqvcs_cli::keys::{publish_delegation, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
-use pqvcs_cli_test_support::common::{
-    agent_signer as build_agent_signer, current_view, init_repo, with_write_repo, OrdHarness,
-};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
+
+use pqvcs_cli_test_support::{
+    agent_signer as build_agent_signer, current_view, init_repo, with_write_repo, OrdHarness,
+};
 
 fn agent_signer(repo: &Repo, device: &Signer, run: [u8; 16], workload: &[u8]) -> Signer {
     build_agent_signer(repo, device, run, workload, true)

@@ -9,14 +9,13 @@ use pqvcs_cli_git::{git_wc_rules, git_wc_rules_read_only, BridgeContext};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
-pub(crate) use pqvcs_cli_wc::wc::scan::record_scan_returning_state;
 #[cfg(any(test, debug_assertions))]
 pub use pqvcs_cli_wc::wc::scan::{file_open_count, reset_file_open_count};
-use pqvcs_cli_wc::wc::scan::{
-    scan_revision_with_rules, scan_revision_with_store_and_rules, snapshot_with_rules,
-    snapshot_with_rules_and_options, verify_wc_matches_state,
+pub use pqvcs_cli_wc::wc::scan::{
+    record_scan, record_scan_returning_state, scan_revision_with_rules,
+    scan_revision_with_store_and_rules, snapshot_with_rules, snapshot_with_rules_and_options,
+    verify_wc_matches_state, RevisionScan, SnapshotReport, Warning,
 };
-pub use pqvcs_cli_wc::wc::scan::{RevisionScan, SnapshotReport, Warning};
 
 /// Reads the working copy and records a snapshot Operation if it changed
 /// (design.md, "CLI: snapshot"). Returns the Op_ID, or `None` when nothing

@@ -1447,6 +1447,7 @@ pub(in crate::git::export) mod export {
         );
         let rev1 = scratch.revision(1, &tree1, &[]);
         scratch.save(&rev1, &[(b"Main", &rev1)]);
+
         let mut cfg = config::read(&scratch.git, &scratch.fixture.repo).unwrap();
         cfg.ref_storage = RefStorage::Files;
         cfg.ignorecase = true;
@@ -1485,6 +1486,7 @@ pub(in crate::git::export) mod export {
             &mut report,
         )
         .unwrap();
+
         assert!(report.updates.is_empty(), "{:?}", report.updates);
         assert!(
             report.warnings.iter().any(|w| {

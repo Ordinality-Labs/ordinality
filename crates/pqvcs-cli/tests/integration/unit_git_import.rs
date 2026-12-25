@@ -11,16 +11,17 @@ use pqvcs_cli::git::import::import;
 use pqvcs_cli::ops::record;
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::state::{Entry, PathState, WcRecord, WcState};
-use pqvcs_cli_test_support::common::lib_fixture::{
-    apply_to_command, fake_git, fixture, init, isolate_git_env, real_git, root, EnvGuard, Fixture,
-};
-use pqvcs_cli_test_support::common::trimmed_text as text;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitObjectType, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
+
+use pqvcs_cli_test_support::lib_fixture::{
+    apply_to_command, fake_git, fixture, init, isolate_git_env, real_git, root, EnvGuard, Fixture,
+};
+use pqvcs_cli_test_support::{lib_fixture::GitTestDir, trimmed_text as text};
 
 fn store<T: Canonical>(repo: &Repo, value: &T) -> Result<ObjectId, CliError> {
     let bytes = value.encode()?;
@@ -66,7 +67,7 @@ fn git(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
 }
 
 fn git_stdin(root: &std::path::Path, args: &[&str], input: &[u8]) -> Vec<u8> {
-    let mut command = Command::new(pqvcs_cli_test_support::common::git::git_executable());
+    let mut command = Command::new(pqvcs_cli_test_support::git::git_executable());
     apply_to_command(&mut command);
     let mut child = command
         .current_dir(root)
@@ -117,7 +118,7 @@ fn import_now(f: &mut Fixture) {
 }
 
 fn latest_sync(f: &Fixture) -> GitSyncRecord {
-    let ids = pqvcs_cli_test_support::common::git::git_sync_ids(&f.idx);
+    let ids = pqvcs_cli_test_support::git::git_sync_ids(&f.idx);
     let id = ids.last().unwrap();
     GitSyncRecord::decode(&f.repo.store().get(id).unwrap()).unwrap()
 }
@@ -278,7 +279,7 @@ fn mapped_git(f: &Fixture, revision: &ObjectId) -> String {
 
 fn init_git_at(root: &std::path::Path) {
     git(root, &["init", "--template=", "-q", "-b", "main"]);
-    pqvcs_cli_test_support::common::git::append_git_config_at(
+    pqvcs_cli_test_support::git::append_git_config_at(
         root,
         "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
     );
@@ -737,8 +738,7 @@ fn equal_observed_state_records_nothing_and_does_not_start_git() {
         "@echo off\r\necho started>>\"{}\"\r\nexit /b 1\r\n",
         marker.display()
     );
-    let bin_dir =
-        pqvcs_cli_test_support::common::lib_fixture::GitTestDir::new_executable("import-no-start");
+    let bin_dir = GitTestDir::new_executable("import-no-start");
     let fake = fake_git(bin_dir.path(), "git-no-start", &unix, &windows);
     env.set("ORD_GIT", &fake);
     import_now(&mut f);

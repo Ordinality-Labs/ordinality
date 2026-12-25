@@ -16,8 +16,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::in_process_helpers::OrdHarnessInProcessExt;
-use pqvcs_cli_test_support::common::{self, OrdHarness};
+use pqvcs_cli_test_support::{self as common, OrdHarness};
 
 fn dir_usage(root: &Path) -> (u64, u64) {
     let mut bytes = 0u64;
@@ -817,18 +816,14 @@ fn save_auto_packs_loose_objects_past_threshold_and_reduces_disk_blocks() {
             }
             fs::write(src_dir.join(format!("mod_{i:02}.rs")), content).unwrap();
         }
-        crate::in_process_helpers::save_message_in_process(ord, "initial tree", false);
+        common::git::save_message_in_process(ord, "initial tree", false);
         // 30 more saves (31 total) cross the default 256 loose-object threshold.
         for save_idx in 1..=30 {
             let target = src_dir.join(format!("mod_{:02}.rs", save_idx % 20));
             let mut text = fs::read_to_string(&target).unwrap();
             text.push_str(&format!("// edit {save_idx}\n"));
             fs::write(&target, text).unwrap();
-            crate::in_process_helpers::save_message_in_process(
-                ord,
-                &format!("save {save_idx}"),
-                false,
-            );
+            common::git::save_message_in_process(ord, &format!("save {save_idx}"), false);
         }
     };
     std::thread::scope(|scope| {

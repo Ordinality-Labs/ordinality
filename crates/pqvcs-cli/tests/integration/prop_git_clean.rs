@@ -14,12 +14,12 @@ use pqvcs_kernel::git::{git_object_id, GitObjectType, ObjectFormat};
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
-use pqvcs_cli_test_support::common::git::{
+use crate::git_common::{
     append_git_config, format_git_filter_command, git, init_git_on_branch, test_git_shim,
     RepoTemplate,
 };
-use pqvcs_cli_test_support::common::git::{git_stdin, AutoCrlfSpec, EolSpec};
-use pqvcs_cli_test_support::common::{assert_checked_action, OrdHarness};
+use pqvcs_cli_test_support::git::{git_stdin, AutoCrlfSpec, EolSpec};
+use pqvcs_cli_test_support::{assert_checked_action, OrdHarness};
 
 const CASES: u32 = 100;
 const FILES_PER_CASE: usize = 4;
@@ -573,11 +573,11 @@ fn run_clean_cases(
 
 fn clean_conversion_matches_git_add_shard(shard: usize) {
     let cases = u32::try_from(
-        pqvcs_cli_test_support::common::shard_indices_with_offset(
-            pqvcs_cli_test_support::common::cases(CASES),
+        pqvcs_cli_test_support::shard_indices_with_offset(
+            pqvcs_cli_test_support::cases(CASES),
             shard,
             CLEAN_SHARD_SEEDS.len(),
-            pqvcs_cli_test_support::common::shard_offset("prop_git_clean"),
+            pqvcs_cli_test_support::shard_offset("prop_git_clean"),
         )
         .len(),
     )

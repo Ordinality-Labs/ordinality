@@ -16,7 +16,7 @@ use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScop
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use pqvcs_cli_test_support::common::OrdHarness;
+use pqvcs_cli_test_support::OrdHarness;
 
 fn stdout(out: &std::process::Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
@@ -853,7 +853,7 @@ fn run_ord_in_pty(
     let slave_out = slave.try_clone().unwrap();
     let slave_err = slave.try_clone().unwrap();
 
-    let mut cmd = Command::new(pqvcs_cli_test_support::common::binary());
+    let mut cmd = Command::new(pqvcs_cli_test_support::binary());
     cmd.args(args)
         .current_dir(ord.work())
         .stdin(Stdio::from(slave))

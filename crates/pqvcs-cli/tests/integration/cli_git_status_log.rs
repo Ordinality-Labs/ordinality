@@ -6,12 +6,12 @@ mod tests {
 
     use crate::cli_git_colocate::{git_ok, ok, ord_command};
     use crate::git_common::{git, init_git, isolate_git};
-    use pqvcs_cli_test_support::common::git::{colocated_repo, colocated_with_save_repo};
-    use pqvcs_cli_test_support::common::{stderr, stdout, OrdHarness};
+    use pqvcs_cli_test_support::git::{colocated_repo, colocated_with_save_repo};
+    use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
     fn save(ord: &OrdHarness, path: &str, bytes: &[u8], message: &str) {
         fs::write(ord.work().join(path), bytes).unwrap();
-        crate::in_process_helpers::ok_ord_in_process(ord, &["save", "-m", message]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["save", "-m", message]);
     }
 
     fn git_prefix(ord: &OrdHarness, rev: &str) -> String {
@@ -24,11 +24,11 @@ mod tests {
     fn status_labels_a_crlf_only_change_git_sees_as_unchanged() {
         let ord = OrdHarness::shared("git-status-crlf-only");
         init_git(&ord, "true");
-        crate::in_process_helpers::ok_ord_in_process(&ord, &["init"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init"]);
         save(&ord, "a.txt", b"one\ntwo\n", "LF bytes");
         fs::write(ord.work().join("a.txt"), b"one\r\ntwo\r\n").unwrap();
 
-        let out = crate::in_process_helpers::ok_ord_in_process(&ord, &["status"]);
+        let out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
         let text = stdout(&out);
         assert!(
             text.contains("  modified a.txt (line endings only (Git sees no change))\n"),
@@ -46,14 +46,14 @@ mod tests {
         let ord = colocated_with_save_repo("git-status-head-state");
         let prefix = git_prefix(&ord, "HEAD");
 
-        let attached = crate::in_process_helpers::ok_ord_in_process(&ord, &["status"]);
+        let attached = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
         let text = stdout(&attached);
         assert!(text.contains("  branch: main\n"), "{text}");
         assert!(text.contains(&format!("  HEAD: {prefix}\n")), "{text}");
 
         let detach = git(&ord, ["checkout", "-q", "--detach", "HEAD"]);
         assert!(detach.status.success(), "{detach:?}");
-        let detached = crate::in_process_helpers::ok_ord_in_process(&ord, &["status"]);
+        let detached = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
         let text = stdout(&detached);
         assert!(
             text.contains(&format!("  detached HEAD: {prefix}\n")),
@@ -78,14 +78,14 @@ mod tests {
         let checkout = git(&ord, ["checkout", "-q", "-b", "feature-é"]);
         assert!(checkout.status.success(), "{checkout:?}");
 
-        let status = crate::in_process_helpers::ok_ord_in_process(&ord, &["status"]);
+        let status = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
         let text = stdout(&status);
         assert!(text.contains("  branch: feature-é\n"), "{text}");
         assert!(!text.contains("\\xc3\\xa9"), "{text}");
 
         let bidi = git(&ord, ["checkout", "-q", "-b", "feature-\u{202e}spoof"]);
         assert!(bidi.status.success(), "{bidi:?}");
-        let status = crate::in_process_helpers::ok_ord_in_process(&ord, &["status"]);
+        let status = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
         let text = stdout(&status);
         assert!(
             text.contains("  branch: feature-\\xe2\\x80\\xaespoof\n"),
@@ -119,7 +119,7 @@ mod tests {
             "{text}"
         );
         fs::remove_file(&lock).unwrap();
-        crate::in_process_helpers::ok_ord_in_process(&ord, &["git", "sync"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
     }
 
     #[test]
@@ -133,7 +133,7 @@ mod tests {
         assert!(mark.status.success(), "{mark:?}");
         fs::remove_file(ord.work().join("outside.txt")).unwrap();
 
-        let status = crate::in_process_helpers::ok_ord_in_process(&ord, &["status"]);
+        let status = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
         let text = stdout(&status);
         assert!(
             text.contains("  outside Git's sparse checkout:\n"),
@@ -153,7 +153,7 @@ mod tests {
         assert!(add.status.success(), "{add:?}");
         let commit = git(ord, ["commit", "-q", "-m", "losing git commit"]);
         assert!(commit.status.success(), "{commit:?}");
-        crate::in_process_helpers::ok_ord_in_process(ord, &["git", "sync"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
     }
 
     #[test]
@@ -162,7 +162,7 @@ mod tests {
         make_drift(&ord);
         let prefix = git_prefix(&ord, "refs/ord/parked/main/1");
 
-        let status = crate::in_process_helpers::ok_ord_in_process(&ord, &["status"]);
+        let status = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
         let text = stdout(&status);
         assert!(
             text.contains(&format!(
@@ -171,7 +171,7 @@ mod tests {
             "{text}"
         );
 
-        let ops = crate::in_process_helpers::ok_ord_in_process(&ord, &["log", "--ops"]);
+        let ops = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["log", "--ops"]);
         let text = stdout(&ops);
         assert!(text.contains("git import"), "{text}");
         assert!(text.contains("imported 1 commit"), "{text}");
@@ -276,10 +276,10 @@ mod tests {
         let commit = commit.output().unwrap();
         assert!(commit.status.success(), "{commit:?}");
         let prefix = git_prefix(&ord, "HEAD");
-        crate::in_process_helpers::ok_ord_in_process(&ord, &["git", "sync"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
 
         for args in [&["log"][..], &["who", "seen.txt"][..]] {
-            let out = crate::in_process_helpers::ok_ord_in_process(&ord, args);
+            let out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, args);
             let text = stdout(&out);
             let git_id = format!(" git:{prefix} ");
             let row = text
@@ -300,7 +300,7 @@ mod tests {
             assert!(!text.contains('\u{1b}'), "{text}");
         }
 
-        let ops = crate::in_process_helpers::ok_ord_in_process(&ord, &["log", "--ops"]);
+        let ops = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["log", "--ops"]);
         let text = stdout(&ops);
         assert!(text.contains("git import"), "{text}");
         assert!(text.contains("imported 1 commit"), "{text}");
@@ -324,7 +324,7 @@ mod tests {
             .env("GIT_COMMITTER_NAME", "René 日本語");
         let commit = commit.output().unwrap();
         assert!(commit.status.success(), "{commit:?}");
-        crate::in_process_helpers::ok_ord_in_process(&ord, &["git", "sync"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
 
         for args in [
             &["log", "--author", "rené"][..],
@@ -336,7 +336,7 @@ mod tests {
             &["log", "--grep", "CAFÉ"][..],
             &["log", "-r", "description(\"café\")"][..],
         ] {
-            let out = crate::in_process_helpers::ok_ord_in_process(&ord, args);
+            let out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, args);
             let text = stdout(&out);
             assert!(
                 text.contains("René 日本語 <author@ord.invalid>"),
@@ -435,7 +435,7 @@ mod tests {
             .status
             .success());
 
-        crate::in_process_helpers::ok_ord_in_process(&ord, &["init", "--git"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init", "--git"]);
 
         let log_path = ord.dir().join("status-reftable-spawns.log");
         let wrapper = make_counting_git_wrapper(ord.dir(), &log_path);

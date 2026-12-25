@@ -21,11 +21,9 @@ use pqvcs_kernel::record::{
     op_type, LocalOperationRecord, PublicKeyFile, SignedRecord, StoredRecord,
 };
 
-use crate::in_process_helpers::OrdHarnessInProcessExt;
-use crate::verify_helpers::{verify_at, VerifyExt as _};
-use fixture::{frames, write_frames, Hist, Item};
-pub(crate) use pqvcs_cli_test_support::common::fixture;
-use pqvcs_cli_test_support::common::{OrdHarness, TestDir};
+use fixture::{frames, verify_at, write_frames, Hist, Item};
+pub(crate) use pqvcs_cli_test_support::fixture;
+use pqvcs_cli_test_support::{OrdHarness, TestDir};
 
 /// The failure position and reason, or a panic if verify passed or failed otherwise.
 fn failure(r: Result<Summary, CliError>) -> (u64, String) {

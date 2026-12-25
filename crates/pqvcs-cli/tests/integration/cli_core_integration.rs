@@ -71,7 +71,6 @@ mod git_common;
 #[cfg(windows)]
 mod git_windows;
 mod golden_wc_state;
-mod in_process_helpers;
 mod m8_evidence;
 mod m8_protected;
 mod m9_schema;
@@ -102,6 +101,8 @@ mod prop_undo_revision;
 mod prop_undo_run;
 mod prop_unmaterialized;
 mod prop_verify;
+#[allow(dead_code)]
+mod reference;
 mod undo_revision;
 mod undo_run;
 mod undo_run_preview;
@@ -115,6 +116,5 @@ mod unit_repo;
 mod unit_wc_checkout;
 mod unit_wc_portable;
 mod unit_wc_scan;
-mod verify_helpers;
 #[cfg(windows)]
 mod wc_windows;

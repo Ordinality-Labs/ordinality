@@ -23,8 +23,8 @@ use self::feature_graph::FeatureGraph;
 use self::support_crates::{check_dev_only_support_crates, check_server_sim};
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
 const DEV_ONLY_SUPPORT_CRATES: [&str; 4] = [
-    "pqvcs-cli-test-support",
     "pqvcs-wire-test-support",
+    "pqvcs-cli-test-support",
     "pqvcs-sign-test-support",
     "pqvcs-server-sim-test-support",
 ];
@@ -1467,15 +1467,15 @@ fn check_server_core(
             });
         }
         for (path, source) in roots {
-            if !source.text.contains("#![forbid(unsafe_code)]") {
-                let compact: String = source
+            let has_forbid = source.text.contains("#![forbid(unsafe_code)]")
+                || source
                     .text
                     .chars()
                     .filter(|ch| !ch.is_whitespace())
-                    .collect();
-                if !compact.contains("#![forbid(unsafe_code)]") {
-                    out.push(Violation::ServerCoreUnsafe { path });
-                }
+                    .collect::<String>()
+                    .contains("#![forbid(unsafe_code)]");
+            if !has_forbid {
+                out.push(Violation::ServerCoreUnsafe { path });
             }
         }
     }

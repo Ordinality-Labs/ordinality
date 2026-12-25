@@ -9,8 +9,7 @@ use std::process::{Output, Stdio};
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 
-use crate::in_process_helpers::OrdHarnessInProcessExt;
-use pqvcs_cli_test_support::common::{
+use pqvcs_cli_test_support::{
     binary, init_repo_with_snapshot as init_repo, inspect, load as get, ok_output as ok,
     read_work as read, stdout, write_work as write, OrdHarness,
 };

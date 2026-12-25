@@ -20,13 +20,15 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry};
 use proptest::prelude::*;
 
-use crate::in_process_helpers::{init_default_in_process, status_in_process};
-use pqvcs_cli_test_support::common::fixture::copy_dir_linking_objects;
-use pqvcs_cli_test_support::common::git::{
+use crate::git_common::{
     append_git_config, format_git_filter_command, git_executable, init_git, init_git_on_branch,
-    isolate_git, ord_command, sync_records, test_git_shim, AutoCrlfSpec, EolSpec, RepoTemplate,
+    isolate_git, test_git_shim, RepoTemplate,
 };
-use pqvcs_cli_test_support::common::{self, checked_action, join, load, OrdHarness};
+use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
+use pqvcs_cli_test_support::git::{
+    init_default_in_process, ord_command, status_in_process, sync_records, AutoCrlfSpec, EolSpec,
+};
+use pqvcs_cli_test_support::{self as common, checked_action, join, load, OrdHarness};
 
 const CASES: u32 = 100;
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;

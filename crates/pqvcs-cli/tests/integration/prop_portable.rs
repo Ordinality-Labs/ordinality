@@ -11,9 +11,7 @@ use pqvcs_cli::wc::portable::{
 };
 use proptest::prelude::*;
 
-use pqvcs_cli_test_support::reference::windows_names::{
-    clash_losers, warning, windows_problem, Why,
-};
+use crate::reference::windows_names::{clash_losers, warning, windows_problem, Why};
 
 fn why(p: Problem) -> Why {
     match p {
@@ -112,7 +110,7 @@ fn name() -> impl Strategy<Value = Vec<u8>> {
 }
 
 fn portable_config() -> ProptestConfig {
-    ProptestConfig::with_cases(pqvcs_cli_test_support::common::cases(256))
+    ProptestConfig::with_cases(pqvcs_cli_test_support::cases(256))
 }
 
 proptest! {

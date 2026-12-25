@@ -25,7 +25,7 @@ use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 
-use pqvcs_cli_test_support::common::TestDir;
+use pqvcs_cli_test_support::TestDir;
 
 const CONTROL: [&str; 3] = ["control/a.txt", "control/b.txt", "control/c.txt"];
 
@@ -99,11 +99,11 @@ const UNMATERIALIZED_SHARD_SEEDS: [u64; 8] = [
 ];
 
 fn shard_case_count(shard: usize) -> u32 {
-    pqvcs_cli_test_support::common::shard_case_count(
+    pqvcs_cli_test_support::shard_case_count(
         CASES,
         shard,
         UNMATERIALIZED_SHARD_SEEDS.len(),
-        pqvcs_cli_test_support::common::shard_offset("prop_unmaterialized"),
+        pqvcs_cli_test_support::shard_offset("prop_unmaterialized"),
     )
 }
 

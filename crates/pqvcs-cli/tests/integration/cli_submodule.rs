@@ -10,8 +10,8 @@ mod tests {
     use std::sync::OnceLock;
 
     use crate::git_common::{git, git_executable, init_git, isolate_git};
-    use pqvcs_cli_test_support::common::git::{colocated_repo, ok, ord_command, RepoTemplate};
-    use pqvcs_cli_test_support::common::{shared_keys, stdout, OrdHarness};
+    use pqvcs_cli_test_support::git::{colocated_repo, ok, ord_command, RepoTemplate};
+    use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness};
 
     fn git_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> String {
         let mut command = Command::new(git_executable());
@@ -55,7 +55,7 @@ mod tests {
                     &ord.work(),
                     &["commit", "--quiet", "-m", "add submodule"],
                 );
-                crate::in_process_helpers::ok_ord_in_process(ord, &["init"]);
+                pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
             });
             (template, first)
         });
@@ -67,14 +67,14 @@ mod tests {
         let (ord, first) = super_with_submodule("submodule-round-trip");
         let gitmodules = git_in(&ord, &ord.work(), &["show", "HEAD:.gitmodules"]);
 
-        let status = stdout(&crate::in_process_helpers::ok_ord_in_process(
+        let status = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
             &ord,
             &["status"],
         ));
         assert!(!status.contains("submodules"), "{status}");
 
         fs::write(ord.work().join("top.txt"), b"changed\n").unwrap();
-        crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "edit top"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "edit top"]);
 
         let entry = git_in(&ord, &ord.work(), &["ls-tree", "HEAD", "libs/sub"]);
         assert!(
@@ -102,7 +102,7 @@ mod tests {
         );
         let second = git_in(&ord, &sub, &["rev-parse", "HEAD"]);
 
-        let status = stdout(&crate::in_process_helpers::ok_ord_in_process(
+        let status = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
             &ord,
             &["status"],
         ));
@@ -113,7 +113,7 @@ mod tests {
         );
         assert!(status.contains(&expected), "{status}");
 
-        crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "no submodule edit"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "no submodule edit"]);
         let entry = git_in(&ord, &ord.work(), &["ls-tree", "HEAD", "libs/sub"]);
         assert!(
             entry.contains(&first),
@@ -135,7 +135,7 @@ mod tests {
             &["submodule", "deinit", "--quiet", "-f", "libs/sub"],
         );
 
-        let status = stdout(&crate::in_process_helpers::ok_ord_in_process(
+        let status = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
             &ord,
             &["status"],
         ));
@@ -183,9 +183,9 @@ mod tests {
         );
         git_in(&ord, &ord.work(), &["add", "-A"]);
         git_in(&ord, &ord.work(), &["commit", "--quiet", "-m", "nested"]);
-        crate::in_process_helpers::ok_ord_in_process(&ord, &["init"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init"]);
         fs::write(ord.work().join("top.txt"), b"x\n").unwrap();
-        crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "edit"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "edit"]);
 
         let entry = git_in(&ord, &ord.work(), &["ls-tree", "-r", "HEAD", "libs"]);
         assert_eq!(entry.lines().count(), 1, "{entry}");
@@ -204,9 +204,9 @@ mod tests {
         let attributes = "*.bin filter=lfs diff=lfs merge=lfs -text\n";
         fs::write(ord.work().join(".gitattributes"), attributes).unwrap();
         fs::write(ord.work().join("a.bin"), pointer()).unwrap();
-        crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "pointer"]);
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "pointer"]);
 
-        let status = stdout(&crate::in_process_helpers::ok_ord_in_process(
+        let status = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
             &ord,
             &["status"],
         ));
@@ -227,7 +227,7 @@ mod tests {
         let object = ord.work().join(".git/lfs/objects/aa/aa").join(OID);
         fs::create_dir_all(object.parent().unwrap()).unwrap();
         fs::write(&object, b"large").unwrap();
-        let after = stdout(&crate::in_process_helpers::ok_ord_in_process(
+        let after = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
             &ord,
             &["status"],
         ));
@@ -338,7 +338,7 @@ mod tests {
         let fake_bin = ord.dir().join("fake-bin");
         fs::create_dir_all(&fake_bin).unwrap();
         let args_log = ord.dir().join("git-lfs-args.log");
-        let ord_bin = pqvcs_cli_test_support::common::binary();
+        let ord_bin = pqvcs_cli_test_support::binary();
         let script = format!(
             "#!/bin/sh\nset -e\n\
              printf '%s\\n' \"$*\" >> '{}'\n\

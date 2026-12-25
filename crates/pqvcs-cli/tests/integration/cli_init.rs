@@ -10,9 +10,8 @@ use pqvcs_kernel::history::{Change, Tree};
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::in_process_helpers::OrdHarnessInProcessExt;
-use pqvcs_cli_test_support::common::git::{git, init_git, isolate_git};
-use pqvcs_cli_test_support::common::{text, OrdHarness};
+use pqvcs_cli_test_support::git::{git, init_git, isolate_git};
+use pqvcs_cli_test_support::{text, OrdHarness};
 
 fn assert_no_init_leftovers(ord: &OrdHarness) {
     let leftovers: Vec<_> = fs::read_dir(ord.work())

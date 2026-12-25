@@ -22,8 +22,8 @@ use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 use std::io::Write;
 
-use pqvcs_cli_test_support::common::git::{cat_file_batch, git, git_executable, isolate_git};
-use pqvcs_cli_test_support::common::OrdHarness;
+use crate::git_common::{cat_file_batch, git, git_executable, isolate_git};
+use pqvcs_cli_test_support::OrdHarness;
 
 struct ScratchRepo {
     ord: OrdHarness,
@@ -699,11 +699,11 @@ const OBJECT_SHARD_SEEDS: [u64; 8] = [
 ];
 
 fn shard_case_count(shard: usize) -> u32 {
-    pqvcs_cli_test_support::common::shard_case_count(
+    pqvcs_cli_test_support::shard_case_count(
         100,
         shard,
         OBJECT_SHARD_SEEDS.len(),
-        pqvcs_cli_test_support::common::shard_offset("prop_git_objects"),
+        pqvcs_cli_test_support::shard_offset("prop_git_objects"),
     )
 }
 

@@ -19,9 +19,8 @@ use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::in_process_helpers::OrdHarnessInProcessExt;
-use pqvcs_cli_test_support::common::fixture::{ord_store_snapshot, Hist, OrdStoreSnapshot};
-use pqvcs_cli_test_support::common::{
+use pqvcs_cli_test_support::fixture::{ord_store_snapshot, Hist, OrdStoreSnapshot};
+use pqvcs_cli_test_support::{
     agent_signer, inspect, load_change, load_view, read_work, with_write_repo, OrdHarness,
 };
 
@@ -656,10 +655,10 @@ fn undo_op_dry_run_includes_unsaved_files_without_mutation() {
 #[test]
 fn undo_dry_run_refuses_active_git_operation_unless_forced() {
     let ord = OrdHarness::shared("undo-dry-run-git-in-progress");
-    pqvcs_cli_test_support::common::git::init_git(&ord, "false");
+    pqvcs_cli_test_support::git::init_git(&ord, "false");
     let run_isolated = |args: &[&str]| {
         let mut cmd = ord.command(args);
-        pqvcs_cli_test_support::common::git::isolate_git(&mut cmd, &ord);
+        pqvcs_cli_test_support::git::isolate_git(&mut cmd, &ord);
         cmd.output().unwrap()
     };
 
@@ -711,10 +710,10 @@ fn undo_dry_run_refuses_active_git_operation_unless_forced() {
 #[test]
 fn undo_dry_run_warns_on_pending_markers_and_colocated_git_drift() {
     let ord = OrdHarness::shared("undo-dry-run-preflight-warnings");
-    pqvcs_cli_test_support::common::git::init_git(&ord, "false");
+    pqvcs_cli_test_support::git::init_git(&ord, "false");
     let run_isolated = |args: &[&str]| {
         let mut cmd = ord.command(args);
-        pqvcs_cli_test_support::common::git::isolate_git(&mut cmd, &ord);
+        pqvcs_cli_test_support::git::isolate_git(&mut cmd, &ord);
         cmd.output().unwrap()
     };
 
@@ -727,10 +726,9 @@ fn undo_dry_run_warns_on_pending_markers_and_colocated_git_drift() {
 
     // Advance Git externally so colocated Git refs drift from the last sync point.
     write_work(&ord, "git_only.txt", b"from git\n");
-    let add = pqvcs_cli_test_support::common::git::git(&ord, ["add", "git_only.txt"]);
+    let add = pqvcs_cli_test_support::git::git(&ord, ["add", "git_only.txt"]);
     assert!(add.status.success(), "{add:?}");
-    let commit =
-        pqvcs_cli_test_support::common::git::git(&ord, ["commit", "-m", "external git commit"]);
+    let commit = pqvcs_cli_test_support::git::git(&ord, ["commit", "-m", "external git commit"]);
     assert!(commit.status.success(), "{commit:?}");
 
     // Also plant pending checkout and export markers to verify read-only warnings.
@@ -894,10 +892,10 @@ fn redo_reverses_repeated_undo_chain_and_stops_when_superseded() {
 #[test]
 fn redo_dry_run_warns_with_command_name_and_respects_git_in_progress() {
     let ord = OrdHarness::shared("redo-dry-run-preflight");
-    pqvcs_cli_test_support::common::git::init_git(&ord, "false");
+    pqvcs_cli_test_support::git::init_git(&ord, "false");
     let run_isolated = |args: &[&str]| {
         let mut cmd = ord.command(args);
-        pqvcs_cli_test_support::common::git::isolate_git(&mut cmd, &ord);
+        pqvcs_cli_test_support::git::isolate_git(&mut cmd, &ord);
         cmd.output().unwrap()
     };
 

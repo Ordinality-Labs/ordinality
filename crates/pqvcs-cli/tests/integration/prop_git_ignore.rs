@@ -20,9 +20,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use pqvcs_cli::commands::status::StatusArgs;
 use proptest::prelude::*;
 
-use crate::in_process_helpers::{init_default_in_process, status_output_in_process};
-use pqvcs_cli_test_support::common::git::{append_git_config, git_stdin, init_git, RepoTemplate};
-use pqvcs_cli_test_support::common::{self, OrdHarness};
+use crate::git_common::{append_git_config, init_git, RepoTemplate};
+use pqvcs_cli_test_support::git::{git_stdin, init_default_in_process, status_output_in_process};
+use pqvcs_cli_test_support::{self as common, OrdHarness};
 
 const CASES: u32 = 100;
 

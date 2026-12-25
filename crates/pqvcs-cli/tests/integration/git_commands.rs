@@ -1,25 +1,27 @@
-use crate::cli_git_colocate::git_ok;
-#[cfg(unix)]
-use crate::cli_git_colocate::ord_command;
-use crate::git_common::{append_git_config, init_git, isolate_git, RepoTemplate};
+use std::ffi::OsString;
+use std::fs;
+use std::process::{Command, Output};
+use std::sync::OnceLock;
+
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli_test_support::common::git::{colocated_repo, colocated_with_save_repo};
-use pqvcs_cli_test_support::common::{binary, shared_keys, OrdHarness};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
-use std::ffi::OsString;
-use std::fs;
-use std::process::{Command, Output};
-use std::sync::OnceLock;
+
+use crate::cli_git_colocate::git_ok;
+#[cfg(unix)]
+use crate::cli_git_colocate::ord_command;
+use crate::git_common::{append_git_config, init_git, isolate_git, RepoTemplate};
+use pqvcs_cli_test_support::git::{colocated_repo, colocated_with_save_repo, ok_ord_in_process};
+use pqvcs_cli_test_support::{binary, shared_keys, OrdHarness};
 
 pub(crate) fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
-    crate::in_process_helpers::run_ord_in_process(ord, args)
+    pqvcs_cli_test_support::git::run_ord_in_process(ord, args)
 }
 
 fn colocated_with_save(name: &str) -> OrdHarness {
@@ -27,8 +29,11 @@ fn colocated_with_save(name: &str) -> OrdHarness {
 }
 
 fn merge_in_progress(ord: &OrdHarness) {
-    let path = ord.work().join(".git/MERGE_HEAD");
-    fs::write(path, b"0123456789012345678901234567890123456789\n").unwrap();
+    fs::write(
+        ord.work().join(".git/MERGE_HEAD"),
+        b"0123456789012345678901234567890123456789\n",
+    )
+    .unwrap();
 }
 
 fn assert_merge_refusal(out: &Output) {
@@ -89,7 +94,7 @@ fn undo_run_refuses_during_git_operation_unless_forced() {
 fn undo_in_a_noncolocated_repository_ignores_git_markers() {
     let ord = OrdHarness::shared("git-undo-no-git");
     init_git(&ord, "false");
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["init", "--no-git"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init", "--no-git"]);
     assert!(!ord.work().join(".ord/git/config").exists());
     merge_in_progress(&ord);
 
@@ -147,7 +152,7 @@ fn save_moves_the_attached_sync_point_branch_instead_of_main() {
     add_attached_topic_sync_point(&ord, git_id(&first));
 
     fs::write(ord.work().join("note.txt"), b"two\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "two"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "two"]);
 
     let main = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
     let topic = git_ok(&ord, &["rev-parse", "refs/heads/topic"]);
@@ -398,7 +403,7 @@ fn status_rejects_leading_hyphen_symbolic_head_in_reftable_repo() {
     );
     git_ok(&ord, &["config", "--local", "core.autocrlf", "false"]);
     git_ok(&ord, &["commit", "--allow-empty", "-q", "-m", "initial"]);
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["init"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init"]);
 
     let reftable_dir = ord.work().join(".git").join("reftable");
     let old_target = b"refs/heads/main";
@@ -470,8 +475,8 @@ fn colocated_with_backend(name: &str, ref_format: &str) -> OrdHarness {
                 fs::write(ord.work().join("note.txt"), b"one\n").unwrap();
                 git_ok(ord, &["add", "note.txt"]);
                 git_ok(ord, &["commit", "-q", "-m", "one"]);
-                crate::in_process_helpers::ok_ord_in_process(ord, &["init"]);
-                crate::in_process_helpers::ok_ord_in_process(ord, &["git", "sync"]);
+                pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
+                pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
             },
         )
     })
@@ -492,7 +497,7 @@ fn assert_orphan_branch_flow(name: &str, ref_format: &str) {
     let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
 
     git_ok(&ord, &["switch", "--orphan", "fresh"]);
-    let status_out = crate::in_process_helpers::ok_ord_in_process(&ord, &["status"]);
+    let status_out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
     let status_text = String::from_utf8_lossy(&status_out.stdout);
     assert!(
         status_text.contains("  branch: fresh (unborn)\n"),
@@ -512,7 +517,7 @@ fn assert_orphan_branch_flow(name: &str, ref_format: &str) {
     );
 
     fs::write(ord.work().join("fresh.txt"), b"hello fresh\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "first on fresh"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "first on fresh"]);
 
     assert_eq!(
         git_ok(&ord, &["symbolic-ref", "HEAD"]),
@@ -523,7 +528,7 @@ fn assert_orphan_branch_flow(name: &str, ref_format: &str) {
     assert_eq!(head_commit, fresh_commit);
     assert_ne!(fresh_commit, main_before);
     assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["verify"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
 }
 
 fn assert_unmanaged_symbolic_head_flow(name: &str, ref_format: &str) {
@@ -540,7 +545,7 @@ fn assert_unmanaged_symbolic_head_flow(name: &str, ref_format: &str) {
     git_ok(&ord, &["update-ref", "refs/custom/feature", &feature_hex]);
     git_ok(&ord, &["symbolic-ref", "HEAD", "refs/custom/feature"]);
 
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["git", "sync"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
 
     assert_eq!(
         git_ok(&ord, &["symbolic-ref", "HEAD"]),
@@ -559,7 +564,7 @@ fn assert_unmanaged_symbolic_head_flow(name: &str, ref_format: &str) {
     }
 
     let ops_after_sync = op_count(&ord);
-    let status_out = crate::in_process_helpers::ok_ord_in_process(&ord, &["status"]);
+    let status_out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
     let status_text = String::from_utf8_lossy(&status_out.stdout);
     assert!(
         status_text.contains("  branch: refs/custom/feature\n"),
@@ -589,7 +594,7 @@ fn assert_unmanaged_symbolic_head_flow(name: &str, ref_format: &str) {
         feature_commit_2
     );
 
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["git", "sync"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
     assert_eq!(
         git_ok(&ord, &["symbolic-ref", "HEAD"]),
         b"refs/custom/feature\n"
@@ -608,7 +613,7 @@ fn assert_unmanaged_symbolic_head_flow(name: &str, ref_format: &str) {
     // Saving in Ordinality while on an unmanaged symbolic HEAD must detach HEAD
     // at the new exported commit without modifying refs/custom/feature.
     fs::write(ord.work().join("feature.txt"), b"saved via ord\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "save from unmanaged"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "save from unmanaged"]);
 
     let mut sym = Command::new("git");
     sym.current_dir(ord.work())
@@ -626,7 +631,7 @@ fn assert_unmanaged_symbolic_head_flow(name: &str, ref_format: &str) {
         feature_commit_2,
         "unmanaged ref must never be modified by ord export"
     );
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["verify"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
@@ -671,7 +676,7 @@ fn git_in(dir: &std::path::Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
 }
 
 fn ok_stdout(ord: &OrdHarness, args: &[&str]) -> String {
-    let out = crate::in_process_helpers::ok_ord_in_process(ord, args);
+    let out = pqvcs_cli_test_support::git::ok_ord_in_process(ord, args);
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -687,7 +692,7 @@ pub(crate) fn setup_colocated_with_bare_remote(
 
     git_ok(&ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
     git_ok(&ord, &["push", "-q", "-u", "origin", "main"]);
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["git", "sync"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
 
     git_in(
         &base,
@@ -721,7 +726,7 @@ fn remote_fetch_imports_refs_for_log_rebase_and_keeps_remotes_readonly() {
     // Create a local feature branch with a commit before fetching.
     git_ok(&ord, &["checkout", "-q", "-b", "feat"]);
     fs::write(ord.work().join("feat.txt"), b"feature work\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "feature commit"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "feature commit"]);
 
     // Fetch via ord git fetch: imports fetched commits and refs/remotes/origin/main.
     let fetch_out = run_ord(&ord, &["git", "fetch"]);
@@ -769,7 +774,7 @@ fn status_reports_upstream_ahead_behind_counts() {
 
     // Local commit -> ahead 1.
     fs::write(ord.work().join("local.txt"), b"local\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "local one"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "local one"]);
     let status_ahead = ok_stdout(&ord, &["status"]);
     assert!(
         status_ahead.contains("tracking origin/main, ahead 1)"),
@@ -781,7 +786,7 @@ fn status_reports_upstream_ahead_behind_counts() {
     git_in(&peer, &ord, &["add", "remote.txt"]);
     git_in(&peer, &ord, &["commit", "-q", "-m", "remote one"]);
     git_in(&peer, &ord, &["push", "-q", "origin", "main"]);
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["git", "fetch"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "fetch"]);
 
     let status_diverged = ok_stdout(&ord, &["status"]);
     assert!(
@@ -828,7 +833,7 @@ fn readonly_commands_warn_on_stderr_when_git_is_stale_without_mutating_repo() {
     assert_eq!(op_count(&ord), ops_before);
 
     // After syncing, read-only commands emit no staleness warning.
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["git", "sync"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
     let clean_log = run_ord(&ord, &["log"]);
     assert!(clean_log.status.success(), "{clean_log:?}");
     let clean_stderr = String::from_utf8_lossy(&clean_log.stderr);
@@ -844,7 +849,7 @@ fn git_push_and_git_push_stack_export_and_update_remote_refs() {
 
     // 1. Single-branch `ord git push` exports local save and updates bare remote + remote-tracking ref.
     fs::write(ord.work().join("pushed.txt"), b"hello\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "push main"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "push main"]);
     let push_out = run_ord(&ord, &["git", "push"]);
     assert!(push_out.status.success(), "{push_out:?}");
     let local_main = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/main"]))
@@ -865,11 +870,11 @@ fn git_push_and_git_push_stack_export_and_update_remote_refs() {
     // 2. Build a 2-branch stack (feat-1 -> feat-2) and push both.
     git_ok(&ord, &["checkout", "-q", "-b", "feat-1"]);
     fs::write(ord.work().join("f1.txt"), b"f1\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "feat 1"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "feat 1"]);
     git_ok(&ord, &["checkout", "-q", "-b", "feat-2"]);
     fs::write(ord.work().join("f2.txt"), b"f2\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "feat 2"]);
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["git", "push", "--stack"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "feat 2"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "push", "--stack"]);
 
     // Advance origin/main on the remote via peer.
     git_in(&peer, &ord, &["pull", "-q", "origin", "main"]);
@@ -879,11 +884,8 @@ fn git_push_and_git_push_stack_export_and_update_remote_refs() {
     git_in(&peer, &ord, &["push", "-q", "origin", "main"]);
 
     // Fetch and rebase the stack onto origin/main.
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["git", "fetch"]);
-    crate::in_process_helpers::ok_ord_in_process(
-        &ord,
-        &["rebase", "-s", "feat-1", "-d", "origin/main"],
-    );
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "fetch"]);
+    ok_ord_in_process(&ord, &["rebase", "-s", "feat-1", "-d", "origin/main"]);
 
     // Push the rewritten stack with `ord git push --stack` (uses --force-with-lease).
     let stack_push = run_ord(&ord, &["git", "push", "--stack"]);
@@ -1046,7 +1048,7 @@ fn concurrent_reads_succeed_while_fetch_and_push_block_on_slow_remote() {
     // 2. Slow `ord git push`: concurrent `ord status` and `ord log` complete within 1s.
     git_ok(&ord, &["checkout", "-q", "-b", "feat-slow"]);
     fs::write(ord.work().join("slow-push.txt"), b"slow push\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "slow push commit"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "slow push commit"]);
 
     let push_started = ord.work().parent().unwrap().join("push.started");
     let push_release = ord.work().parent().unwrap().join("push.release");
@@ -1146,7 +1148,7 @@ fn remote_fetch_and_push_preserve_stderr_on_exit_zero() {
 
     git_ok(&ord, &["checkout", "-q", "-b", "feat-banner"]);
     fs::write(ord.work().join("banner.txt"), b"banner\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "banner commit"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "banner commit"]);
 
     let mut push_cmd = ord_command(&ord, &["git", "push", "-u", "origin", "feat-banner"]);
     push_cmd.env("ORD_GIT", &wrapper);
@@ -1170,7 +1172,7 @@ fn git_push_stack_excludes_trunk_by_default_and_supports_dry_run_and_include_tru
 
     // Advance local `main` ahead of `origin/main` so trunk is eligible unless excluded.
     fs::write(ord.work().join("local-main.txt"), b"local main commit\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "local main ahead"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "local main ahead"]);
     let local_main = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/main"]))
         .unwrap()
         .trim()
@@ -1180,10 +1182,10 @@ fn git_push_stack_excludes_trunk_by_default_and_supports_dry_run_and_include_tru
     // Build a 2-branch stack on top of local `main`.
     git_ok(&ord, &["checkout", "-q", "-b", "feat-1"]);
     fs::write(ord.work().join("f1.txt"), b"f1\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "feat 1"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "feat 1"]);
     git_ok(&ord, &["checkout", "-q", "-b", "feat-2"]);
     fs::write(ord.work().join("f2.txt"), b"f2\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "feat 2"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "feat 2"]);
 
     // `--dry-run` and `-n` preview the remote, non-trunk branches, and `--force-with-lease`
     // without touching the bare remote.
@@ -1264,8 +1266,8 @@ fn git_push_stack_excludes_custom_remote_head_trunk() {
     // Create a custom `develop` trunk branch on origin and point `refs/remotes/origin/HEAD` at it.
     git_ok(&ord, &["checkout", "-q", "-b", "develop"]);
     fs::write(ord.work().join("dev-base.txt"), b"dev base\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "dev base"]);
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["git", "push", "-u", "origin", "develop"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "dev base"]);
+    ok_ord_in_process(&ord, &["git", "push", "-u", "origin", "develop"]);
     git_ok(
         &ord,
         &[
@@ -1282,10 +1284,10 @@ fn git_push_stack_excludes_custom_remote_head_trunk() {
 
     // Advance local `develop` ahead of `origin/develop`, then branch `feat-dev` off it.
     fs::write(ord.work().join("dev-local.txt"), b"dev local\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "dev local ahead"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "dev local ahead"]);
     git_ok(&ord, &["checkout", "-q", "-b", "feat-dev"]);
     fs::write(ord.work().join("feat-dev.txt"), b"feat dev\n").unwrap();
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "feat dev"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "feat dev"]);
 
     let stack_out = run_ord(&ord, &["git", "push", "--stack"]);
     assert!(stack_out.status.success(), "{stack_out:?}");

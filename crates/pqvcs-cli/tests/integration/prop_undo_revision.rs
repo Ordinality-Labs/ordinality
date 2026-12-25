@@ -19,8 +19,8 @@ use pqvcs_kernel::history::{Conflict, EntryKind, Tree};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use pqvcs_cli_test_support::common::fixture::ord_store_snapshot;
-use pqvcs_cli_test_support::common::{inspect, load_change, load_view, OrdHarness, Rng};
+use pqvcs_cli_test_support::fixture::ord_store_snapshot;
+use pqvcs_cli_test_support::{inspect, load_change, load_view, OrdHarness, Rng};
 
 fn run_stdout(ord: &OrdHarness, args: &[&str]) -> String {
     let out = ord.run(args);

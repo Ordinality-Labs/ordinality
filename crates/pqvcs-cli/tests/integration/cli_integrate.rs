@@ -2,17 +2,9 @@
 
 use std::fs;
 
-use crate::cli_git_colocate::git_ok;
-use crate::in_process_helpers::OrdHarnessInProcessExt;
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli_test_support::common::fixture::Hist;
-use pqvcs_cli_test_support::common::git::colocated_repo;
-use pqvcs_cli_test_support::common::{
-    current_view, inspect_read_only, load_change as load_change_from_repo, read_work, text,
-    write_work, OrdHarness,
-};
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -23,6 +15,14 @@ use pqvcs_kernel::history::{
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
+
+use crate::cli_git_colocate::git_ok;
+use pqvcs_cli_test_support::fixture::Hist;
+use pqvcs_cli_test_support::git::{colocated_repo, ok_ord_in_process};
+use pqvcs_cli_test_support::{
+    current_view, inspect_read_only, load_change as load_change_from_repo, read_work, text,
+    write_work, OrdHarness,
+};
 
 fn init_repo(ord: &OrdHarness) {
     let mut hist = Hist::for_ord(ord);
@@ -712,11 +712,11 @@ fn colocated_git_exports_merge_commit_and_rebased_commits() {
     let ord = colocated_repo("colocated-integrate");
 
     write_work(&ord, "shared.txt", b"a\nb\nc\n");
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "base"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "base"]);
     let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     write_work(&ord, "shared.txt", b"a-main\nb\nc\n");
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["save", "-m", "main edit"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "main edit"]);
 
     let feat_id = create_commit(
         &ord,
@@ -730,7 +730,7 @@ fn colocated_git_exports_merge_commit_and_rebased_commits() {
     set_branch_and_wc(&ord, b"feat", feat_id, None);
 
     // Merge in ord and verify Git sees a real 2-parent merge commit on HEAD.
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["merge", "feat", "-m", "ord merge feat"]);
+    ok_ord_in_process(&ord, &["merge", "feat", "-m", "ord merge feat"]);
     let parents_line =
         String::from_utf8(git_ok(&ord, &["rev-list", "--parents", "-n", "1", "HEAD"])).unwrap();
     let hashes: Vec<&str> = parents_line.split_whitespace().collect();
@@ -754,7 +754,7 @@ fn colocated_git_exports_merge_commit_and_rebased_commits() {
         "side work",
     );
     set_branch_and_wc(&ord, b"side", side_id.clone(), Some(side_id));
-    crate::in_process_helpers::ok_ord_in_process(&ord, &["rebase", "-s", "side", "-d", "main"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["rebase", "-s", "side", "-d", "main"]);
     assert_eq!(read_work(&ord, "side.txt"), b"side\n");
     assert_eq!(read_work(&ord, "feat.txt"), b"feat\n");
     let side_parents = String::from_utf8(git_ok(
@@ -1425,10 +1425,10 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
     );
     set_branch_and_wc(&ord, b"side", side_id, None);
 
-    let helper_dir = pqvcs_cli_test_support::common::TestDir::new("merge-editor-script");
+    let helper_dir = pqvcs_cli_test_support::TestDir::new("merge-editor-script");
     let template_dump = helper_dir.path().join("template.txt");
     let script = helper_dir.path().join("fake-merge-editor.sh");
-    let ord_bin = pqvcs_cli_test_support::common::binary();
+    let ord_bin = pqvcs_cli_test_support::binary();
     fs::write(
         &script,
         format!(
@@ -1502,7 +1502,7 @@ fn merge_tty_abort_and_missing_editor_leave_oplog_unchanged() {
 
     let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
     let key_store = KeyStore::file(ord.key_dir());
-    let helper_dir = pqvcs_cli_test_support::common::TestDir::new("merge-abort-helpers");
+    let helper_dir = pqvcs_cli_test_support::TestDir::new("merge-abort-helpers");
     let merge_args = MergeArgs {
         revisions: vec!["side".to_owned()],
         message: None,

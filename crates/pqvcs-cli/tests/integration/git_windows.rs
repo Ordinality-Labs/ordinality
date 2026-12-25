@@ -12,7 +12,7 @@ mod tests {
 
     use crate::cli_git_colocate::{git_ok, ok, ord_command};
     use crate::git_common::{colocated_repo, git, init_git};
-    use pqvcs_cli_test_support::common::{stderr, OrdHarness};
+    use pqvcs_cli_test_support::{stderr, OrdHarness};
 
     fn save(ord: &OrdHarness, path: &str, bytes: &[u8], message: &str) {
         fs::write(ord.work().join(path), bytes).unwrap();

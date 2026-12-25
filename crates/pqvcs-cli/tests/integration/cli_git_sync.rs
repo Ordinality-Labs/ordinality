@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use pqvcs_cli_test_support::common::git::{colocated_repo, ord_command, GitProbe};
+use pqvcs_cli_test_support::git::{colocated_repo, ord_command, GitProbe};
 
 #[test]
 fn git_sync_fails_when_git_unavailable_unless_allow_unavailable_is_passed() {

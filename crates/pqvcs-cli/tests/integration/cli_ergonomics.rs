@@ -4,8 +4,8 @@
 
 use std::fs;
 
-use pqvcs_cli_test_support::common::git::{git, init_git, isolate_git};
-use pqvcs_cli_test_support::common::{stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::git::{git, init_git, isolate_git};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 #[test]
 fn typo_hints_exit_2_and_suggest_similar_commands_and_flags() {

@@ -125,7 +125,7 @@ fn byte() -> impl Strategy<Value = u8> {
 }
 
 fn display_config() -> ProptestConfig {
-    ProptestConfig::with_cases(pqvcs_cli_test_support::common::cases(256))
+    ProptestConfig::with_cases(pqvcs_cli_test_support::cases(256))
 }
 
 proptest! {

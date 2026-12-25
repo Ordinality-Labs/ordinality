@@ -10,8 +10,8 @@ mod test_dir_tests {
     use std::path::Path;
 
     #[cfg(target_os = "linux")]
-    use pqvcs_cli_test_support::common::disk_tmp_requested;
-    use pqvcs_cli_test_support::common::{
+    use pqvcs_cli_test_support::disk_tmp_requested;
+    use pqvcs_cli_test_support::{
         disk_tmp_disabled, shard_indices, shard_indices_with_offset, shard_offset, shard_range,
         shard_range_with_offset, workers_from, OrdHarness, TestDir, SHARDED_PROPERTY_SCHEDULE,
     };
@@ -160,7 +160,7 @@ mod test_dir_tests {
 
     #[test]
     fn git_test_dir_routes_executable_to_disk_and_default_to_temp_root() {
-        use pqvcs_cli_test_support::common::lib_fixture::{shared_device_signer, GitTestDir};
+        use pqvcs_cli_test_support::lib_fixture::{shared_device_signer, GitTestDir};
 
         let exe = GitTestDir::new_executable("git-exe-check");
         let exe_path = exe.path().to_path_buf();
@@ -185,17 +185,6 @@ mod test_dir_tests {
         assert!(!default_path.exists());
 
         assert!(std::ptr::eq(shared_device_signer(), shared_device_signer()));
-    }
-
-    #[test]
-    fn hist_new_uses_shared_hist_signer() {
-        use pqvcs_cli_test_support::common::fixture::{Hist, HistSigner};
-        use pqvcs_kernel::crypto::Profile;
-        use pqvcs_kernel::hash::HashAlgorithm;
-
-        let dir = TestDir::new("hist-signer-check");
-        let h = Hist::new(dir.path(), HashAlgorithm::Sha384, Profile::Default);
-        assert!(matches!(h.device, HistSigner::Shared(_)));
     }
 
     #[test]
@@ -442,7 +431,7 @@ mod helper_tests {
     use std::panic::catch_unwind;
     use std::process::{ExitStatus, Output};
 
-    use pqvcs_cli_test_support::common::{
+    use pqvcs_cli_test_support::{
         assert_checked_action, checked, checked_action, checked_args, join, panic_text, Rng,
     };
 

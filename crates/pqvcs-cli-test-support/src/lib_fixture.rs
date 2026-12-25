@@ -9,15 +9,13 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 
-use pqvcs_cli_core::keys::Signer;
-use pqvcs_cli_core::ops::{record, OpIndex};
-use pqvcs_cli_core::repo::Repo;
-pub use pqvcs_cli_core::test_env::{apply_to_command, EnvGuard};
-use pqvcs_cli_wc::wc::checkout::{self, CheckoutReport};
-use pqvcs_cli_wc::wc::scan::SnapshotReport;
-use pqvcs_cli_wc::wc::state::Entry;
-
-use super::snapshot_with;
+use pqvcs_cli::keys::Signer;
+use pqvcs_cli::ops::{record, OpIndex};
+use pqvcs_cli::repo::Repo;
+pub use pqvcs_cli::test_env::{apply_to_command, EnvGuard};
+use pqvcs_cli::wc::checkout::{self, CheckoutReport};
+use pqvcs_cli::wc::scan::{snapshot_with, SnapshotReport};
+use pqvcs_cli::wc::state::Entry;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -48,7 +46,7 @@ impl OpsTestDir {
 
     pub fn new_named(prefix: &str) -> Self {
         let n = OPS_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = pqvcs_cli_core::test_tmp::temp_root().join(format!(
+        let path = pqvcs_cli::test_tmp::temp_root().join(format!(
             "{prefix}-{}-{n}-{}",
             std::process::id(),
             hex::encode(ChangeId::random().unwrap().0)
@@ -198,7 +196,7 @@ impl GitTestDir {
     /// `ORD_TEST_DISK_TMP` is set, falling back to [`Self::new_executable`].
     pub fn new(name: &str) -> Self {
         let n = GIT_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = pqvcs_cli_core::test_tmp::temp_root()
+        let path = pqvcs_cli::test_tmp::temp_root()
             .join(format!("pqvcs-git-ext-{}-{n}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         if fs::create_dir_all(&path).is_ok() {
@@ -212,7 +210,7 @@ impl GitTestDir {
     /// `noexec`.
     pub fn new_executable(name: &str) -> Self {
         let n = GIT_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = pqvcs_cli_core::test_tmp::executable_root()
+        let path = pqvcs_cli::test_tmp::executable_root()
             .join(format!("pqvcs-git-ext-{}-{n}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
@@ -265,7 +263,7 @@ pub fn isolate_git_env(env: &mut EnvGuard, home: &Path) {
 
 /// Runs the real Git binary in a scratch repository with thread-local env overrides.
 pub fn real_git(dir: &Path, args: &[&str]) -> Output {
-    let mut command = Command::new(crate::common::git::git_executable());
+    let mut command = Command::new(crate::git::git_executable());
     apply_to_command(&mut command);
     command.current_dir(dir).args(args).output().unwrap()
 }
@@ -276,7 +274,7 @@ pub fn flatten_tree(
     store: &dyn ObjectStore,
     tree: &Tree,
     prefix: &[u8],
-    out: &mut std::collections::BTreeMap<Vec<u8>, pqvcs_cli_wc::wc::state::Entry>,
+    out: &mut std::collections::BTreeMap<Vec<u8>, pqvcs_cli::wc::state::Entry>,
 ) {
     for entry in tree.entries() {
         let mut path = prefix.to_vec();
@@ -293,7 +291,7 @@ pub fn flatten_tree(
         }
         out.insert(
             path,
-            pqvcs_cli_wc::wc::state::Entry {
+            pqvcs_cli::wc::state::Entry {
                 kind: entry.kind,
                 target: entry.target.clone(),
             },

@@ -13,10 +13,12 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use pqvcs_cli_core::keys::{delegation_path, device_signer, Signer, SignerProvider};
-use pqvcs_cli_core::ops::{record, OpIndex};
-use pqvcs_cli_core::repo::{LockMode, Repo};
-use pqvcs_cli_core::CliError;
+use pqvcs_cli::commands::verify::verify_repo;
+use pqvcs_cli::keys::{delegation_path, device_signer, Signer, SignerProvider};
+use pqvcs_cli::ops::{record, OpIndex};
+use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::wc::scan;
+use pqvcs_cli::CliError;
 use pqvcs_kernel::chunk::{read_file, ChunkerParams, CHUNKER_ID};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyPair, Profile};
@@ -33,11 +35,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-mod built;
-
-pub use built::{Built, By};
-
-use super::{join, key_store, shared_keys, snapshot_with, OrdHarness};
+use super::{join, key_store, shared_keys, OrdHarness};
 
 static CACHED_DEFAULT_SIGNER: LazyLock<Signer> =
     LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()));
@@ -47,7 +45,7 @@ static CACHED_OTHER_DEFAULT_SIGNER: LazyLock<Signer> =
     LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()));
 static CACHED_OTHER_STRICT_SIGNER: LazyLock<Signer> =
     LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Strict).unwrap()));
-pub(super) static SHARED_ORD_SIGNER: LazyLock<Signer> = LazyLock::new(|| {
+pub(crate) static SHARED_ORD_SIGNER: LazyLock<Signer> = LazyLock::new(|| {
     let alg = default_composite_algorithm();
     let (secret, _) = key_store(shared_keys())
         .load_or_create(device_entry_name(alg), Profile::Default)
@@ -55,14 +53,14 @@ pub(super) static SHARED_ORD_SIGNER: LazyLock<Signer> = LazyLock::new(|| {
     Signer::Device(secret.key_pair().unwrap())
 });
 
-pub(super) fn cached_signer(profile: Profile) -> &'static Signer {
+pub(crate) fn cached_signer(profile: Profile) -> &'static Signer {
     match profile {
         Profile::Default => &CACHED_DEFAULT_SIGNER,
         Profile::Strict => &CACHED_STRICT_SIGNER,
     }
 }
 
-pub(super) fn cached_other_signer(profile: Profile) -> &'static Signer {
+pub(crate) fn cached_other_signer(profile: Profile) -> &'static Signer {
     match profile {
         Profile::Default => &CACHED_OTHER_DEFAULT_SIGNER,
         Profile::Strict => &CACHED_OTHER_STRICT_SIGNER,
@@ -387,7 +385,7 @@ impl Hist {
         let op = self.init();
         let repo = self.repo.as_ref().unwrap();
         let idx = self.idx.as_mut().unwrap();
-        snapshot_with(repo, idx, &self.device, &[]).unwrap();
+        scan::snapshot_with(repo, idx, &self.device, &[]).unwrap();
         op
     }
 
@@ -398,7 +396,7 @@ impl Hist {
         {
             let repo = self.repo.as_ref().unwrap();
             let idx = self.idx.as_mut().unwrap();
-            snapshot_with(repo, idx, &self.device, &[]).unwrap();
+            scan::snapshot_with(repo, idx, &self.device, &[]).unwrap();
         }
         let view = self.view();
         let current: Change = self.get(&view.working_copy);
@@ -588,6 +586,20 @@ impl Hist {
         drop(log);
         self.idx = Some(OpIndex::open(self.repo()).unwrap().0);
     }
+
+    /// `ord verify`'s result on the repository as it is now.
+    pub fn verify(&self) -> Result<pqvcs_cli::commands::verify::Summary, CliError> {
+        match &self.repo {
+            Some(repo) => verify_repo(repo),
+            None => verify_at(&self.root),
+        }
+    }
+}
+
+/// `ord verify`'s result for the repository at `root`, opened read-only.
+pub fn verify_at(root: &Path) -> Result<pqvcs_cli::commands::verify::Summary, CliError> {
+    let repo = Repo::open(root, LockMode::Read).unwrap();
+    verify_repo(&repo)
 }
 
 /// The bodies of the Operation_Log's frames.
@@ -884,3 +896,5 @@ pub fn ord_store_snapshot(ord: &OrdHarness) -> OrdStoreSnapshot {
         objects,
     }
 }
+
+pub use crate::fixture_built::{Built, By};

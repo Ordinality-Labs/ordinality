@@ -18,10 +18,8 @@ use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, SignedRecord, StoredRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::in_process_helpers::OrdHarnessInProcessExt;
-use crate::verify_helpers::VerifyExt as _;
-use pqvcs_cli_test_support::common::fixture::{frames, write_frames, Hist, Item};
-use pqvcs_cli_test_support::common::{OrdHarness, TestDir};
+use pqvcs_cli_test_support::fixture::{frames, write_frames, Hist, HistSigner, Item};
+use pqvcs_cli_test_support::{OrdHarness, TestDir};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -150,7 +148,7 @@ fn an_unreadable_delegator_signer_file_is_reported_as_unreadable_not_missing() {
     let delegator = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
     ensure_signer_file(h.repo(), delegator.key().public()).unwrap();
     let path = signer_path(h.repo(), &delegator.key().key_id());
-    let device = std::mem::replace(&mut h.device, delegator.into());
+    let device = std::mem::replace(&mut h.device, HistSigner::from(delegator));
     let agent = h.agent([9; 16], 8);
     h.device = device;
     h.run_start(&agent);

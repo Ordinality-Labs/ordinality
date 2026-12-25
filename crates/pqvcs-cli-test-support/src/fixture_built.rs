@@ -1,12 +1,12 @@
-//! Direct library-built repository fixture ([`Built`] and [`By`]).
+//! Library-backed repository builder (`Built`) for CLI integration tests.
 
 #![allow(dead_code)]
 
 use std::fs;
 
-use pqvcs_cli_core::keys::{delegation_path, Signer};
-use pqvcs_cli_core::ops::{record, OpIndex};
-use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli::keys::{delegation_path, Signer};
+use pqvcs_cli::ops::{record, OpIndex};
+use pqvcs_cli::repo::Repo;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -19,8 +19,8 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::device_entry_name;
 
-use super::{cached_other_signer, cached_signer, HistSigner, SHARED_ORD_SIGNER};
-use crate::common::{key_store, OrdHarness};
+use crate::fixture::{cached_other_signer, cached_signer, HistSigner, SHARED_ORD_SIGNER};
+use crate::{key_store, OrdHarness};
 
 /// Who signs an Operation in a [`Built`] repository fixture.
 #[derive(Clone, Copy)]

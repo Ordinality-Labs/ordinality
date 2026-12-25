@@ -14,8 +14,8 @@ use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::store::ObjectStore;
 
-use pqvcs_cli_test_support::common::git::{colocated_repo, git_ok, ok, ord_command};
-use pqvcs_cli_test_support::common::{stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::git::{colocated_repo, git_ok, ok, ord_command};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 fn ord_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> Command {
     let mut cmd = ord_command(ord, args);

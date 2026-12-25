@@ -30,11 +30,10 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 
-use crate::verify_helpers::{verify_at, VerifyExt as _};
-use pqvcs_cli_test_support::common::fixture::{
-    copy_dir_linking_objects, frames, write_frames, Hist, Item,
+use pqvcs_cli_test_support::fixture::{
+    copy_dir_linking_objects, frames, verify_at, write_frames, Hist, Item,
 };
-use pqvcs_cli_test_support::common::TestDir;
+use pqvcs_cli_test_support::TestDir;
 use proptest::prelude::*;
 use proptest::sample::Index;
 use proptest::test_runner::RngSeed;
@@ -52,11 +51,11 @@ const VERIFY_SHARD_SEEDS: [u64; 8] = [
 ];
 
 fn shard_case_count(shard: usize) -> u32 {
-    pqvcs_cli_test_support::common::shard_case_count(
+    pqvcs_cli_test_support::shard_case_count(
         CASES,
         shard,
         VERIFY_SHARD_SEEDS.len(),
-        pqvcs_cli_test_support::common::shard_offset("prop_verify"),
+        pqvcs_cli_test_support::shard_offset("prop_verify"),
     )
 }
 

@@ -7,7 +7,7 @@ mod git_tests {
     use pqvcs_cli::error::CliError;
     use pqvcs_cli::ops::{record, OpIndex};
     use pqvcs_cli::revset;
-    use pqvcs_cli_test_support::common::lib_fixture::{
+    use pqvcs_cli_test_support::lib_fixture::{
         fixture, init, revision, snapshot, undo, view, Fixture,
     };
     use pqvcs_kernel::encoding::Canonical;
