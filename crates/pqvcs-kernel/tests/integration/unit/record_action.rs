@@ -11,7 +11,7 @@ use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::{DomainTag, Encoder};
 use pqvcs_kernel::error::DecodeError;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::record::action::*;
+use pqvcs_kernel::record::action::{ActionRecord, ActionScope, ActionType, Base};
 
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;

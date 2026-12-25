@@ -866,15 +866,12 @@ Identifies this binary as Ordinality's `ord` without opening or locking a reposi
 
 ### `ord completions <bash | zsh | fish | powershell>`
 
-Generates a shell completion script for `ord` on standard output without opening or requiring a repository.
+Generates a shell completion script for `bash`, `zsh`, `fish`, or `powershell` on standard output without opening or requiring a repository.
 
-Supported shells: `bash`, `zsh`, `fish`, and `powershell`.
-
-Example:
-
-```console
-ord completions bash > ~/.local/share/bash-completion/completions/ord
-```
+- `ord completions bash` writes a Bash completion script suitable for `eval "$(ord completions bash)"` or saving to `~/.local/share/bash-completion/completions/ord`.
+- `ord completions zsh` writes a Zsh `#compdef ord` script suitable for `fpath` or `eval "$(ord completions zsh)"`.
+- `ord completions fish` writes Fish `complete -c ord` rules suitable for `~/.config/fish/completions/ord.fish`.
+- `ord completions powershell` writes a `Register-ArgumentCompleter` script suitable for your PowerShell `$PROFILE`.
 
 ### `ord file <annotate | show | list | search>`
 

@@ -926,6 +926,7 @@ mod tests {
         let abort_editor = helper_dir.path().join("git-abort-editor.sh");
         fs::write(&abort_editor, "#!/bin/sh\nexit 1\n").unwrap();
         fs::set_permissions(&abort_editor, fs::Permissions::from_mode(0o755)).unwrap();
+
         let ok_editor = helper_dir.path().join("git-ok-editor.sh");
         fs::write(
             &ok_editor,
@@ -933,6 +934,7 @@ mod tests {
         )
         .unwrap();
         fs::set_permissions(&ok_editor, fs::Permissions::from_mode(0o755)).unwrap();
+
         // Point Git's `core.editor` at the aborting script first.
         git_ok(
             &ord,
@@ -953,14 +955,15 @@ mod tests {
             json: false,
             paths: Vec::new(),
         };
-        {
+        let run_save = || {
             let mut env = EnvGuard::new();
             env.set("ORD_CONFIG_HOME", helper_dir.path().as_os_str());
             env.remove("VISUAL");
             env.remove("EDITOR");
-            let err = save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap_err();
-            assert!(err.to_string().contains("aborting"), "{err}");
-        }
+            save_with_terminal_for_test(&args, &ctx, &key_store, true)
+        };
+        let err = run_save().unwrap_err();
+        assert!(err.to_string().contains("aborting"), "{err}");
         assert!(
             !cache_path.exists(),
             "colocated git core.editor lookup must not write config-cache"
@@ -971,13 +974,7 @@ mod tests {
             &ord,
             &["config", "core.editor", ok_editor.to_str().unwrap()],
         );
-        {
-            let mut env = EnvGuard::new();
-            env.set("ORD_CONFIG_HOME", helper_dir.path().as_os_str());
-            env.remove("VISUAL");
-            env.remove("EDITOR");
-            save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
-        }
+        run_save().unwrap();
         let log_out = crate::common::git::run_ord_in_process(&ord, &["log"]);
         assert!(log_out.status.success());
         let log_text = String::from_utf8_lossy(&log_out.stdout);

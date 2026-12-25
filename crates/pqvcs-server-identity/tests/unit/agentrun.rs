@@ -4,7 +4,9 @@ mod tests {
 
     use pqvcs_server_foundation::config::Profile;
     use pqvcs_server_foundation::rec_codec::MAX_RECORD_BYTES;
-    use pqvcs_server_identity::agentrun::*;
+    use pqvcs_server_identity::agentrun::{
+        AgentRun, Expect, TAG, TERMINAL_RUN_CLOSED, TERMINAL_RUN_END,
+    };
     use pqvcs_wire_test_support::rec_codec::{self as e, Parts};
 
     // Feature: m4-server-core, Property AT-13/AT-C11: agentrun/v1 positive and single-field negatives

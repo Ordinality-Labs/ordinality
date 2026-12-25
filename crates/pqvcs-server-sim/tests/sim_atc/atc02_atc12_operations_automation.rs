@@ -22,7 +22,9 @@ use pqvcs_server_proofs::offline_bundle::{
 };
 use pqvcs_server_sim::SimStorageFs;
 
-use crate::common::closure_backup::*;
+use crate::common::closure_backup::{
+    fixture, list, paths, receipt_verifier, verification_input, ClosureFixture, FixtureReceipts,
+};
 
 use crate::common::AcceptMarkers;
 static ACCEPT_MARKERS: AcceptMarkers = AcceptMarkers;

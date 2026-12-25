@@ -1,8 +1,10 @@
 use crate::support::{git_hex, load, store, MAIN_REF};
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_git::git::binary::Git;
-use pqvcs_cli_git::git::export::*;
-use pqvcs_cli_git::git::objects::*;
+use pqvcs_cli_git::git::export::{export, ExportReport, ExportedCommit};
+use pqvcs_cli_git::git::objects::{
+    commit_body, parse_tree, tree_body, CatFile, GitTreeEntry, LooseWriter, NewCommit,
+};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType, Origin,
