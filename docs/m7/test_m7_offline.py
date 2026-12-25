@@ -326,16 +326,16 @@ class HarnessPropagationTests(unittest.TestCase):
             self.assertEqual(actual[3:], command)
 
     def test_rust_integration_paths_use_shared_isolation_helper(self) -> None:
-        export = (REPO / "crates/pqvcs-server-sim/tests/sim_kernel/m6_export.rs").read_text(encoding="utf-8")
-        journey = (REPO / "crates/pqvcs-server-sim/tests/sim_kernel/m6_journey.rs").read_text(encoding="utf-8")
-        pilot = (REPO / "crates/pqvcs-server-sim/tests/sim_kernel/m6_pilot.rs").read_text(encoding="utf-8")
+        export = (REPO / "crates/pqvcs-server-sim/tests/integration/m6_export.rs").read_text(encoding="utf-8")
+        journey = (REPO / "crates/pqvcs-server-sim/tests/integration/m6_journey.rs").read_text(encoding="utf-8")
+        pilot = (REPO / "crates/pqvcs-server-sim/tests/integration/m6_pilot.rs").read_text(encoding="utf-8")
         self.assertIn("ORD_M6_OFFLINE_RUNNER", export)
         self.assertIn("ORD_M5_OFFLINE_RUNNER", export)
         self.assertIn("ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE", export)
         self.assertIn("verify_in_isolated", export)
         self.assertIn("--offline-runner", journey)
         self.assertIn("offline_runner_setting", journey)
-        self.assertIn("verify_in_isolated(directory, object_root)", pilot)
+        self.assertIn("verify_in_isolated(directory, object_root, signers)", pilot)
         self.assertNotIn('"process-environment-only-no-network-namespace".to_owned', pilot)
 
     def test_base_env_preserves_offline_isolation_controls(self) -> None:

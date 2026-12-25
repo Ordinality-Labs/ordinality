@@ -1,14 +1,90 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_cli_core::head::LocalHead;
+use pqvcs_cli_core::ops::OpIndex;
+use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState};
+use pqvcs_kernel::history::View;
+use pqvcs_kernel::record::op_type;
 
-use super::MAIN_REF;
+use super::{load, MAIN_REF};
 use crate::bridge_context::DesiredHead;
-use crate::git::drift::ref_for_branch;
+use crate::git::drift::{branch_for_ref, ref_for_branch, tag_for_ref};
 use crate::git::mapping::Mapping;
 use crate::git::refs::{self, GitState};
+
+fn view_has_ref_branch(view: &View, name: &[u8]) -> bool {
+    if let Some(branch) = branch_for_ref(name) {
+        view.branch(&branch).is_some()
+    } else if let Some(tag) = tag_for_ref(name) {
+        view.tag(&tag).is_some()
+    } else {
+        false
+    }
+}
+
+/// Finds observed refs whose absence from the View is a Repository-side
+/// deletion. A sync boundary normally ends the search, but a ref still present
+/// in the Sync_Point was never physically deleted; for those refs the search
+/// crosses git sync Operations until it finds either the Repository operation
+/// that removed the branch or the operation that created this incarnation.
+pub(super) fn repository_deletion_intent(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: &Mapping,
+    candidates: &BTreeSet<Vec<u8>>,
+) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    if candidates.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let sync_refs: BTreeSet<Vec<u8>> = mapping
+        .sync_point()
+        .map(|sync| sync.refs().iter().map(|(name, _)| name.clone()).collect())
+        .unwrap_or_default();
+    let mut undecided = candidates.clone();
+    let mut deletions = BTreeSet::new();
+    for op in idx.ops().iter().rev() {
+        if undecided.is_empty() {
+            break;
+        }
+        if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
+            undecided.retain(|name| sync_refs.contains(name));
+            if undecided.is_empty() {
+                break;
+            }
+        }
+        let before_has = if let Some(input) = &op.input_view {
+            let before: View = load(repo, input)?;
+            undecided
+                .iter()
+                .map(|name| (name.clone(), view_has_ref_branch(&before, name)))
+                .collect::<BTreeMap<_, _>>()
+        } else {
+            BTreeMap::new()
+        };
+        let after: View = load(repo, &op.output_view)?;
+        let remaining = undecided.iter().cloned().collect::<Vec<_>>();
+        for name in remaining {
+            let before = before_has.get(&name).copied().unwrap_or(false);
+            let after = view_has_ref_branch(&after, &name);
+            if before && !after {
+                if op.op_type == op_type::GIT_IMPORT {
+                    // A Git-side deletion is not Repository-side deletion
+                    // intent. Keep looking through it: if Git later recreated
+                    // the ref, that creation will end the search instead.
+                } else {
+                    deletions.insert(name.clone());
+                    undecided.remove(&name);
+                }
+            } else if !before && after {
+                undecided.remove(&name);
+            }
+        }
+    }
+    Ok(deletions)
+}
 
 pub(super) fn unborn_head(observed: &HeadState, sync: Option<&GitSyncRecord>) -> HeadState {
     if let HeadState::Unborn(name) = observed {

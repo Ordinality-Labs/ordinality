@@ -6,9 +6,11 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 
 use clap::Args;
+use pqvcs_cli_core::keys::{existing_device_signer_verified, VerifiedKeyStore};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::KernelError;
+#[cfg(test)]
 use pqvcs_keystore::KeyStore;
 
 use super::metadata::{write_run_metadata, RunMetadata};
@@ -18,7 +20,9 @@ use crate::commands::{self, BridgeContext, RunContext};
 use crate::error::CliError;
 use crate::helpers::corrupt;
 use crate::json;
-use crate::keys::{device_signer, existing_device_signer, Signer, SignerProvider};
+#[cfg(test)]
+use crate::keys::existing_device_signer;
+use crate::keys::{device_signer, Signer, SignerProvider};
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc;
@@ -54,11 +58,36 @@ pub struct AgentCloseArgs {
 /// exists in the key store, but otherwise leave recovery to a device-mode
 /// command: an agent-accessible key-store location must not mint or plant a
 /// substitute device identity.
-pub fn close_dead_runs(
+#[cfg(test)]
+pub(crate) fn close_dead_runs(
     repo: &Repo,
     idx: &mut OpIndex,
     key_store: &KeyStore,
     current_signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
+    close_dead_runs_with(repo, idx, current_signer, || {
+        existing_device_signer(repo, key_store)
+    })
+}
+
+/// Like [`close_dead_runs`], reusing a [`VerifiedKeyStore`] proof without
+/// repeating key-store canonicalization.
+pub(crate) fn close_dead_runs_verified(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    key_store: &VerifiedKeyStore<'_>,
+    current_signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
+    close_dead_runs_with(repo, idx, current_signer, || {
+        existing_device_signer_verified(repo, key_store)
+    })
+}
+
+fn close_dead_runs_with(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    current_signer: &(impl SignerProvider + ?Sized),
+    load_existing_device: impl FnOnce() -> Result<Option<Signer>, CliError>,
 ) -> Result<(), CliError> {
     struct OpenRun {
         start: ObjectId,
@@ -105,7 +134,7 @@ pub fn close_dead_runs(
                 .decode_record()
                 .map_err(KernelError::from)?
                 .delegator;
-            let Some(signer) = existing_device_signer(repo, key_store)? else {
+            let Some(signer) = load_existing_device()? else {
                 return Err(CliError::DeadRunRecovery);
             };
             if signer.key().key_id() != delegator {

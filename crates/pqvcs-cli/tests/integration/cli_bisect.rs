@@ -16,9 +16,9 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 #[cfg(unix)]
-use crate::common::agent_signer as build_agent_signer;
-use crate::common::git::colocated_repo;
-use crate::common::{current_view, key_store, stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::agent_signer as build_agent_signer;
+use pqvcs_cli_test_support::git::colocated_repo;
+use pqvcs_cli_test_support::{current_view, key_store, stderr, stdout, OrdHarness};
 
 /// Recursively snapshots all file contents under `dir` (or a single file) so we
 /// can assert byte-for-byte equality of `.ord/oplog` and `.ord/objects`.

@@ -11,11 +11,12 @@ use pqvcs_wire_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
 
-use crate::common::{binary, TestDir};
+use pqvcs_cli_test_support::{binary, TestDir};
 
+#[cfg(unix)]
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
 
-fn snapshot(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+pub(crate) fn snapshot(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     fn collect(directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
         for entry in fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
@@ -32,59 +33,7 @@ fn snapshot(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 
-#[test]
-fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory() {
-    let producer = TestDir::new("proof-producer");
-    let producer_cwd = producer.path().join("producer");
-    fs::create_dir(&producer_cwd).unwrap();
-    let original = producer.path().join("positive.ocp");
-    fs::write(&original, POSITIVE_BUNDLE).unwrap();
-
-    // This process records the producer-side result, then exits before the
-    // verifier subprocess is started. The accepted proof's result record and
-    // the CLI projection are both checked against the second process output.
-    let recorded = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(&original)
-        .arg("--json")
-        .current_dir(&producer_cwd)
-        .output()
-        .expect("run producer-side proof evaluation");
-    assert!(
-        recorded.status.success(),
-        "producer-side proof evaluation failed: {}",
-        String::from_utf8_lossy(&recorded.stderr)
-    );
-    let recorded_result = String::from_utf8(recorded.stdout).unwrap();
-    assert!(recorded_result.contains("\"accepted\":true"));
-    assert!(recorded_result.contains("\"code\":\"OK\""));
-    assert!(recorded_result.contains("pqvcs/proof-verify-result/v1"));
-
-    let verifier_dir = producer.path().join("verifier-only");
-    fs::create_dir(&verifier_dir).unwrap();
-    let copied = verifier_dir.join("copied-proof.ocp");
-    fs::copy(&original, &copied).unwrap();
-    let producer_before = snapshot(producer.path());
-    let verifier_before = snapshot(&verifier_dir);
-
-    let verified = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(&copied)
-        .arg("--json")
-        .current_dir(&verifier_dir)
-        .output()
-        .expect("run independent verifier process");
-    assert!(
-        verified.status.success(),
-        "independent verifier failed: {}",
-        String::from_utf8_lossy(&verified.stderr)
-    );
-    assert_eq!(verified.stdout, recorded_result.as_bytes());
-    assert_eq!(snapshot(producer.path()), producer_before);
-    assert_eq!(snapshot(&verifier_dir), verifier_before);
-}
-
-fn proof_path(output: &[u8]) -> String {
+pub(crate) fn proof_path(output: &[u8]) -> String {
     let text = String::from_utf8(output.to_vec()).unwrap();
     let marker = "\"proof_path\":\"";
     let start = text.find(marker).unwrap() + marker.len();
@@ -124,7 +73,7 @@ fn decode_publication(path: &Path) -> DecodedPublication {
     }
 }
 
-fn create_colocated_proof(ord: &crate::common::OrdHarness) -> String {
+fn create_colocated_proof(ord: &pqvcs_cli_test_support::OrdHarness) -> String {
     let mut command = ord.command(["proof", "create", "--json"]);
     crate::git_common::isolate_git(&mut command, ord);
     let create = command.output().unwrap();
@@ -136,11 +85,20 @@ fn create_colocated_proof(ord: &crate::common::OrdHarness) -> String {
     proof_path(&create.stdout)
 }
 
-fn verify_proof_output(ord: &crate::common::OrdHarness, proof: &str) {
-    let verified = ord.run_in_process(["proof", "verify", proof, "--json"]);
+fn verify_proof_output(ord: &pqvcs_cli_test_support::OrdHarness, proof: &str) {
+    let signers = ord.work().join(".ord").join("signers");
+    let verified = ord.run_in_process([
+        "proof",
+        "verify",
+        proof,
+        "--trust-anchors",
+        signers.to_str().unwrap(),
+        "--json",
+    ]);
     assert!(
         verified.status.success(),
-        "proof verify: {}",
+        "proof verify: {}{}",
+        String::from_utf8_lossy(&verified.stdout),
         String::from_utf8_lossy(&verified.stderr)
     );
     assert!(String::from_utf8_lossy(&verified.stdout).contains("\"accepted\":true"));
@@ -163,14 +121,23 @@ fn assert_human_create_json(output: &[u8], git_present: bool) {
 }
 
 fn copied_verify_matches(
-    ord: &crate::common::OrdHarness,
+    ord: &pqvcs_cli_test_support::OrdHarness,
     relative_proof: &str,
     label: &str,
 ) -> (Vec<u8>, Vec<u8>) {
-    let original_verify = ord.run_in_process(["proof", "verify", relative_proof, "--json"]);
+    let signers = ord.work().join(".ord").join("signers");
+    let original_verify = ord.run_in_process([
+        "proof",
+        "verify",
+        relative_proof,
+        "--trust-anchors",
+        signers.to_str().unwrap(),
+        "--json",
+    ]);
     assert!(
         original_verify.status.success(),
-        "{label} original verify: {}",
+        "{label} original verify: {}{}",
+        String::from_utf8_lossy(&original_verify.stdout),
         String::from_utf8_lossy(&original_verify.stderr)
     );
     let outside = ord.dir().join(format!("{label}-verifier"));
@@ -180,12 +147,15 @@ fn copied_verify_matches(
     let copied_verify = ord
         .command_in(&outside, ["proof", "verify"])
         .arg(&copied)
+        .arg("--trust-anchors")
+        .arg(&signers)
         .arg("--json")
         .output()
         .unwrap();
     assert!(
         copied_verify.status.success(),
-        "{label} copied verify: {}",
+        "{label} copied verify: {}{}",
+        String::from_utf8_lossy(&copied_verify.stdout),
         String::from_utf8_lossy(&copied_verify.stderr)
     );
     assert_eq!(copied_verify.stdout, original_verify.stdout);
@@ -194,7 +164,7 @@ fn copied_verify_matches(
 
 #[test]
 fn human_proof_create_and_verify_work_in_a_standalone_repository() {
-    let ord = crate::common::OrdHarness::shared("proof-human-standalone");
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-human-standalone");
     let init = ord.run_in_process(["init", "--no-git"]);
     assert!(
         init.status.success(),
@@ -224,7 +194,7 @@ fn human_proof_create_and_verify_work_in_a_standalone_repository() {
 
 #[test]
 fn human_proof_create_and_verify_work_in_a_colocated_repository() {
-    let ord = crate::common::OrdHarness::shared("proof-human-colocated");
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-human-colocated");
     crate::git_common::init_git(&ord, "true");
     let mut init_command = ord.command(["init", "--git"]);
     crate::git_common::isolate_git(&mut init_command, &ord);
@@ -250,7 +220,7 @@ fn human_proof_create_and_verify_work_in_a_colocated_repository() {
 
 #[test]
 fn m7_git_publication_first_and_next_proofs_bind_actual_git_rereads() {
-    let ord = crate::common::OrdHarness::shared("m7-git-publication-rereads");
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("m7-git-publication-rereads");
     crate::git_common::init_git(&ord, "true");
     let mut init_command = ord.command(["init", "--git"]);
     crate::git_common::isolate_git(&mut init_command, &ord);
@@ -344,7 +314,7 @@ fn m7_git_publication_first_and_next_proofs_bind_actual_git_rereads() {
 
 #[test]
 fn m7_git_publication_proof_create_succeeds_with_unexported_ancestor() {
-    let ord = crate::common::OrdHarness::shared("m7-git-publication-multi-export");
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("m7-git-publication-multi-export");
     let init = ord.run_in_process(["init"]);
     assert!(
         init.status.success(),
@@ -386,7 +356,7 @@ fn m7_git_publication_proof_create_succeeds_with_unexported_ancestor() {
 
 #[test]
 fn human_proof_create_rejects_an_agent_warrant_before_mutation() {
-    let ord = crate::common::OrdHarness::shared("proof-human-warrant-rejected");
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-human-warrant-rejected");
     let init = ord.run_in_process(["init", "--no-git"]);
     assert!(init.status.success());
     fs::write(ord.work().join("human.txt"), b"human proof\n").unwrap();
@@ -408,7 +378,7 @@ fn human_proof_create_rejects_an_agent_warrant_before_mutation() {
 
 #[test]
 fn proof_create_existing_output_fails_before_mutation() {
-    let ord = crate::common::OrdHarness::shared("proof-existing-output");
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-existing-output");
     assert!(ord.run_in_process(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("file.txt"), b"changed\n").unwrap();
     let existing = ord.dir().join("already-exists.ocp");
@@ -432,7 +402,7 @@ fn proof_create_existing_output_fails_before_mutation() {
 
 #[test]
 fn proof_create_json_reports_custom_output_path() {
-    let ord = crate::common::OrdHarness::shared("proof-custom-output");
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-custom-output");
     assert!(ord.run_in_process(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("file.txt"), b"custom path\n").unwrap();
     let custom = ord.dir().join("custom-dir").join("my-proof.ocp");
@@ -454,19 +424,22 @@ fn proof_create_json_reports_custom_output_path() {
     let verified = ord
         .command(["proof", "verify"])
         .arg(&custom)
+        .arg("--trust-anchors")
+        .arg(ord.work().join(".ord").join("signers"))
         .arg("--json")
         .output()
         .unwrap();
     assert!(
         verified.status.success(),
-        "verify custom output failed: {}",
+        "verify custom output failed: {}{}",
+        String::from_utf8_lossy(&verified.stdout),
         String::from_utf8_lossy(&verified.stderr)
     );
 }
 
 #[test]
 fn proof_create_clean_tree_exits_with_nothing_to_save() {
-    let ord = crate::common::OrdHarness::shared("proof-clean-tree");
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-clean-tree");
     assert!(ord.run_in_process(["init", "--no-git"]).status.success());
 
     let create = ord.run_in_process(["proof", "create"]);
@@ -490,7 +463,7 @@ fn proof_create_message_advances_colocated_non_main_branch() {
     use pqvcs_kernel::store::ObjectStore;
     use pqvcs_keystore::KeyStore;
 
-    let ord = crate::common::OrdHarness::shared("proof-colocated-branch-msg");
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-colocated-branch-msg");
     crate::cli_git_colocate::ok(crate::cli_git_colocate::ord_command(&ord, &["init"]));
     fs::write(ord.work().join("note.txt"), b"one\n").unwrap();
     crate::cli_git_colocate::ok(crate::cli_git_colocate::ord_command(
@@ -565,7 +538,7 @@ fn proof_create_message_advances_colocated_non_main_branch() {
 
 #[test]
 fn proof_create_post_record_write_failure_returns_recorded_then_failed() {
-    let ord = crate::common::OrdHarness::shared("proof-post-record-recovery");
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-post-record-recovery");
     assert!(ord.run_in_process(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("file.txt"), b"work\n").unwrap();
     // Block .ord/proofs with a regular file so write_atomic fails after op_type::SAVE.
@@ -619,14 +592,15 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
     );
     assert!(bad_stdout.contains("next action:"), "{bad_stdout}");
 
+    let fixture = create_object_root_fixture("proof-verify-human-incomplete");
     let empty_root = dir.path().join("empty-objects");
     fs::create_dir(&empty_root).unwrap();
-    let positive = dir.path().join("positive.ocp");
-    fs::write(&positive, POSITIVE_BUNDLE).unwrap();
 
     let inc_human = std::process::Command::new(binary())
         .args(["proof", "verify"])
-        .arg(&positive)
+        .arg(&fixture.proof_path)
+        .arg("--trust-anchors")
+        .arg(fixture.ord.work().join(".ord").join("signers"))
         .arg("--object-root")
         .arg(&empty_root)
         .current_dir(dir.path())
@@ -645,7 +619,9 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
     // JSON mode still emits the stable incomplete schema.
     let inc_json = std::process::Command::new(binary())
         .args(["proof", "verify"])
-        .arg(&positive)
+        .arg(&fixture.proof_path)
+        .arg("--trust-anchors")
+        .arg(fixture.ord.work().join(".ord").join("signers"))
         .arg("--object-root")
         .arg(&empty_root)
         .arg("--json")
@@ -662,7 +638,7 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
 
 #[test]
 fn proof_verify_repo_resolves_objects_read_only_and_checks_repository_id() {
-    let ord = crate::common::OrdHarness::shared("proof-verify-repo");
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-verify-repo");
     assert!(ord.run_in_process(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("hello.txt"), b"hello repo verify\n").unwrap();
     let create = ord.run_in_process(["proof", "create", "--json"]);
@@ -699,7 +675,7 @@ fn proof_verify_repo_resolves_objects_read_only_and_checks_repository_id() {
     assert_eq!(snapshot(&ord.work()), before);
 
     // Passing a different repository refuses with ERR_PCC_REPOSITORY_MISMATCH.
-    let other = crate::common::OrdHarness::shared("proof-verify-other-repo");
+    let other = pqvcs_cli_test_support::OrdHarness::shared("proof-verify-other-repo");
     assert!(other.run_in_process(["init", "--no-git"]).status.success());
     let other_before = snapshot(&other.work());
     let mismatch = ord
@@ -807,7 +783,7 @@ fn proof_show_rejects_fifo_and_symlink_without_hanging_and_accepts_regular_file(
 }
 
 struct ObjectRootFixture {
-    _ord: crate::common::OrdHarness,
+    ord: pqvcs_cli_test_support::OrdHarness,
     proof_path: PathBuf,
     objects: Vec<([u8; 48], Vec<u8>)>,
 }
@@ -821,7 +797,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
 }
 
 fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
-    let ord = crate::common::OrdHarness::new(label);
+    let ord = pqvcs_cli_test_support::OrdHarness::new(label);
     let init = ord.run_in_process(["init", "--no-git"]);
     assert!(
         init.status.success(),
@@ -868,15 +844,18 @@ fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
     }
 
     ObjectRootFixture {
-        _ord: ord,
+        ord,
         proof_path,
         objects,
     }
 }
 
-fn verify_with_object_roots(proof: &Path, roots: &[&Path]) -> std::process::Output {
+fn verify_with_object_roots(fixture: &ObjectRootFixture, roots: &[&Path]) -> std::process::Output {
     let mut cmd = std::process::Command::new(binary());
-    cmd.args(["proof", "verify"]).arg(proof);
+    cmd.args(["proof", "verify"])
+        .arg(&fixture.proof_path)
+        .arg("--trust-anchors")
+        .arg(fixture.ord.work().join(".ord").join("signers"));
     for root in roots {
         cmd.arg("--object-root").arg(root);
     }
@@ -913,7 +892,7 @@ fn object_root_resolves_flat_and_sharded_layouts() {
         ("one-level shard", shard1_root.as_path()),
         ("two-level shard", shard2_root.as_path()),
     ] {
-        let output = verify_with_object_roots(&fixture.proof_path, &[root]);
+        let output = verify_with_object_roots(&fixture, &[root]);
         assert!(
             output.status.success(),
             "{label} verify failed: stdout={} stderr={}",
@@ -942,7 +921,7 @@ fn object_root_resolves_nested_fallback_layout() {
         fs::write(nested.join(&hex), bytes).unwrap();
     }
 
-    let output = verify_with_object_roots(&fixture.proof_path, &[&root]);
+    let output = verify_with_object_roots(&fixture, &[&root]);
     assert!(
         output.status.success(),
         "nested fallback verify failed: stdout={} stderr={}",
@@ -977,7 +956,7 @@ fn object_root_rejects_symlinks_to_valid_objects() {
         ("flat symlink", flat_root.as_path()),
         ("nested symlink", nested_root.as_path()),
     ] {
-        let output = verify_with_object_roots(&fixture.proof_path, &[root]);
+        let output = verify_with_object_roots(&fixture, &[root]);
         assert_eq!(
             output.status.code(),
             Some(2),
@@ -1008,13 +987,13 @@ fn object_root_corrupted_digest_does_not_block_valid_second_root() {
         fs::write(good_root.join(&hex), bytes).unwrap();
     }
 
-    let only_bad = verify_with_object_roots(&fixture.proof_path, &[&bad_root]);
+    let only_bad = verify_with_object_roots(&fixture, &[&bad_root]);
     assert_eq!(only_bad.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&only_bad.stdout).contains("\"code\":\"ERR_PCC_MISSING_OBJECT\"")
     );
 
-    let both = verify_with_object_roots(&fixture.proof_path, &[&bad_root, &good_root]);
+    let both = verify_with_object_roots(&fixture, &[&bad_root, &good_root]);
     assert!(
         both.status.success(),
         "verify with fallback root failed: stdout={} stderr={}",
@@ -1042,7 +1021,7 @@ fn object_root_rejects_oversized_required_file() {
         }
     }
 
-    let output = verify_with_object_roots(&fixture.proof_path, &[&root]);
+    let output = verify_with_object_roots(&fixture, &[&root]);
     assert_eq!(
         output.status.code(),
         Some(74),
@@ -1082,7 +1061,7 @@ fn object_root_ignores_many_unrelated_objects() {
         .set_len((256 << 20) + 1)
         .unwrap();
 
-    let output = verify_with_object_roots(&fixture.proof_path, &[&root]);
+    let output = verify_with_object_roots(&fixture, &[&root]);
     assert!(
         output.status.success(),
         "verify with unrelated objects failed: stdout={} stderr={}",
@@ -1094,7 +1073,7 @@ fn object_root_ignores_many_unrelated_objects() {
 
 #[test]
 fn proof_create_multi_file_persists_all_objects_via_batch() {
-    let ord = crate::common::OrdHarness::new("proof-create-batch-persist");
+    let ord = pqvcs_cli_test_support::OrdHarness::new("proof-create-batch-persist");
     let init = ord.run_in_process(["init", "--no-git"]);
     assert!(
         init.status.success(),
@@ -1162,7 +1141,15 @@ fn proof_create_multi_file_persists_all_objects_via_batch() {
         );
     }
 
-    let verified = ord.run_in_process(["proof", "verify", &relative_proof, "--json"]);
+    let signers = ord.work().join(".ord").join("signers");
+    let verified = ord.run_in_process([
+        "proof",
+        "verify",
+        &relative_proof,
+        "--trust-anchors",
+        signers.to_str().unwrap(),
+        "--json",
+    ]);
     assert!(
         verified.status.success(),
         "proof verify failed: stdout={} stderr={}",

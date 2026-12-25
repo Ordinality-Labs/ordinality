@@ -4,7 +4,7 @@ use std::fs;
 
 use pqvcs_wire_proofs::change_proof::{self, RecordKind};
 
-use crate::common::{binary, TestDir};
+use pqvcs_cli_test_support::{binary, TestDir};
 
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
 
@@ -145,13 +145,29 @@ fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
     assert!(!scope_text.contains("\"path\":null"), "{scope_text}");
 
     // 5. Incomplete verification -> exit 2, specific code/field/next_action/cause.
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-verify-m5-incomplete");
+    assert!(ord.run(["init", "--no-git"]).status.success());
+    fs::write(ord.work().join("incomplete.txt"), b"incomplete contract\n").unwrap();
+    let create = ord.run(["proof", "create", "--json"]);
+    assert!(
+        create.status.success(),
+        "proof create failed: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let create_stdout = String::from_utf8(create.stdout).unwrap();
+    let needle = "\"proof_path\":\"";
+    let start = create_stdout.find(needle).unwrap() + needle.len();
+    let rest = &create_stdout[start..];
+    let end = rest.find('"').unwrap();
+    let positive = ord.work().join(&rest[..end]);
+    let signers_dir = ord.work().join(".ord").join("signers");
     let empty_root = dir.path().join("empty-root");
     fs::create_dir(&empty_root).unwrap();
-    let positive = dir.path().join("positive.ocp");
-    fs::write(&positive, POSITIVE_BUNDLE).unwrap();
     let inc_out = std::process::Command::new(binary())
         .args(["proof", "verify"])
         .arg(&positive)
+        .arg("--trust-anchors")
+        .arg(&signers_dir)
         .arg("--object-root")
         .arg(&empty_root)
         .arg("--json")
@@ -181,7 +197,7 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
     use pqvcs_kernel::record::{sign_warrant, AgentChangeWarrant, StoredRecord};
     use pqvcs_keystore::KeyStore;
 
-    let ord = crate::common::OrdHarness::new("proof-create-warrant-refusals");
+    let ord = pqvcs_cli_test_support::OrdHarness::new("proof-create-warrant-refusals");
     assert!(ord.run(["init", "--no-git"]).status.success());
 
     // Start an agent run that prints its env and leaves an active delegation.

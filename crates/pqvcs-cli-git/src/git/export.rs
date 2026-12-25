@@ -9,15 +9,14 @@ use pqvcs_kernel::git::{
 };
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, MultiConflict, Tree, TreeEntry, View};
-use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::attributes::{Attributes, AttributesLoader};
 use super::binary::Git;
 use super::config::{self, GitConfig, RefStorage};
-use super::convert::{self, AttributeScratch, Cleaned};
-use super::drift::{branch_for_ref, ref_for_branch, ref_for_tag, tag_for_ref};
+use super::convert::{self, AttributeScratch, Cleaned, FilterReusePolicy, FilterState};
+use super::drift::{ref_for_branch, ref_for_tag};
 use super::mapping::Mapping;
 use super::objects::{
     commit_body, loose_object_exists, parse_tree, read_blob_source, tree_body, CatFile,
@@ -111,6 +110,8 @@ pub(crate) fn export_with_config_and_head(
         },
         attrs_loader: AttributesLoader::new(repo, cfg),
         scratch: AttributeScratch::new(repo, cfg),
+        filter_state: FilterState::load(repo),
+        driver_fingerprints: convert::compute_driver_fingerprints(repo.root(), cfg),
         idx,
         signer,
         mapping,
@@ -147,6 +148,7 @@ pub(crate) fn export_with_config_and_head(
         }
     }
     exporter.objects.writer.flush()?;
+    exporter.filter_state.save_best_effort(repo);
     report
         .warnings
         .extend(std::mem::take(&mut exporter.warnings));
@@ -203,6 +205,8 @@ struct Exporter<'a, S: SignerProvider + ?Sized> {
     objects: Objects<'a>,
     attrs_loader: AttributesLoader,
     scratch: AttributeScratch,
+    filter_state: FilterState,
+    driver_fingerprints: BTreeMap<Vec<u8>, String>,
     idx: &'a OpIndex,
     signer: &'a S,
     mapping: &'a Mapping,
@@ -340,15 +344,26 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
             .and_then(|parent| parent.ord.as_ref())
             .map(|tree| self.attrs_loader.load_in(self.objects.store, tree))
             .transpose()?;
+        let current_snapshot = convert::snapshot_for_attrs(&attrs, &self.driver_fingerprints);
+        let parent_snapshot = parent
+            .as_ref()
+            .and_then(|parent| parent.ord.as_ref())
+            .and_then(|tree| self.filter_state.get_export(tree));
+        let filter_policy =
+            FilterReusePolicy::new(self.objects.cfg, &current_snapshot, parent_snapshot);
         let mut trees = TreeBuilder::new(
             &mut self.objects,
             &mut self.attrs_loader,
             &attrs,
             parent_attrs.as_deref(),
+            &filter_policy,
             &mut self.scratch,
             inherited,
         );
         let tree = trees.directory(b"", Some(&change.tree), parent, foreign)?;
+        self.filter_state
+            .record_export(&change.tree, current_snapshot.clone());
+        self.filter_state.record_import(&tree, current_snapshot);
         let kept = trees.kept;
         for path in trees.omitted_conflicts {
             self.warnings.push(format!(
@@ -632,6 +647,7 @@ struct TreeBuilder<'a, 'repo> {
     attrs: &'a Attributes,
     parent_attrs: Option<&'a Attributes>,
     same_tree_attrs: bool,
+    filter_policy: &'a FilterReusePolicy,
     scratch: &'a mut AttributeScratch,
     inherited: &'a [ForeignEntry],
     kept: Vec<ForeignEntry>,
@@ -641,11 +657,13 @@ struct TreeBuilder<'a, 'repo> {
 }
 
 impl<'a, 'repo> TreeBuilder<'a, 'repo> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         objects: &'a mut Objects<'repo>,
         attrs_loader: &'a mut AttributesLoader,
         attrs: &'a Attributes,
         parent_attrs: Option<&'a Attributes>,
+        filter_policy: &'a FilterReusePolicy,
         scratch: &'a mut AttributeScratch,
         inherited: &'a [ForeignEntry],
     ) -> Self {
@@ -657,6 +675,7 @@ impl<'a, 'repo> TreeBuilder<'a, 'repo> {
             attrs,
             parent_attrs,
             same_tree_attrs,
+            filter_policy,
             scratch,
             inherited,
             kept: Vec::new(),
@@ -668,12 +687,13 @@ impl<'a, 'repo> TreeBuilder<'a, 'repo> {
 
     fn can_reuse_subtree(&self, path: &[u8]) -> bool {
         self.same_tree_attrs
+            && self.filter_policy.external_attrs_match()
             && !self
                 .attrs
-                .has_opaque_delegated_rules_in_subtree(path, self.objects.cfg)
+                .has_non_reusable_delegated_rules_in_subtree(path, self.filter_policy)
             && self.parent_attrs.is_some_and(|parent| {
                 std::ptr::eq(parent, self.attrs)
-                    || !parent.has_opaque_delegated_rules_in_subtree(path, self.objects.cfg)
+                    || !parent.has_non_reusable_delegated_rules_in_subtree(path, self.filter_policy)
             })
     }
 }
@@ -1056,10 +1076,7 @@ impl TreeBuilder<'_, '_> {
         let body = match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let attrs = self.attrs.for_path(path)?;
-                let filter_reusable = match attrs.filter.as_deref() {
-                    None => true,
-                    Some(name) => convert::is_deterministic_clean_filter(name, self.objects.cfg),
-                };
+                let filter_reusable = self.filter_policy.is_path_reusable(&attrs);
                 if filter_reusable
                     && let (Some(prev), Some(had), Some(parent_attrs)) =
                         (parent_ord, parent, self.parent_attrs)
@@ -1176,77 +1193,6 @@ fn planned<'a>(
     resolved
         .get(id)
         .ok_or(CliError::GitData("Revision was not planned for export"))
-}
-
-fn view_has_ref_branch(view: &View, name: &[u8]) -> bool {
-    if let Some(branch) = branch_for_ref(name) {
-        view.branch(&branch).is_some()
-    } else if let Some(tag) = tag_for_ref(name) {
-        view.tag(&tag).is_some()
-    } else {
-        false
-    }
-}
-
-/// Finds observed refs whose absence from the View is a Repository-side
-/// deletion. A sync boundary normally ends the search, but a ref still present
-/// in the Sync_Point was never physically deleted; for those refs the search
-/// crosses git sync Operations until it finds either the Repository operation
-/// that removed the branch or the operation that created this incarnation.
-fn repository_deletion_intent(
-    repo: &Repo,
-    idx: &OpIndex,
-    mapping: &Mapping,
-    candidates: &BTreeSet<Vec<u8>>,
-) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    if candidates.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    let sync_refs: BTreeSet<Vec<u8>> = mapping
-        .sync_point()
-        .map(|sync| sync.refs().iter().map(|(name, _)| name.clone()).collect())
-        .unwrap_or_default();
-    let mut undecided = candidates.clone();
-    let mut deletions = BTreeSet::new();
-    for op in idx.ops().iter().rev() {
-        if undecided.is_empty() {
-            break;
-        }
-        if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
-            undecided.retain(|name| sync_refs.contains(name));
-            if undecided.is_empty() {
-                break;
-            }
-        }
-        let before_has = if let Some(input) = &op.input_view {
-            let before: View = load(repo, input)?;
-            undecided
-                .iter()
-                .map(|name| (name.clone(), view_has_ref_branch(&before, name)))
-                .collect::<BTreeMap<_, _>>()
-        } else {
-            BTreeMap::new()
-        };
-        let after: View = load(repo, &op.output_view)?;
-        let remaining = undecided.iter().cloned().collect::<Vec<_>>();
-        for name in remaining {
-            let before = before_has.get(&name).copied().unwrap_or(false);
-            let after = view_has_ref_branch(&after, &name);
-            if before && !after {
-                if op.op_type == op_type::GIT_IMPORT {
-                    // A Git-side deletion is not Repository-side deletion
-                    // intent. Keep looking through it: if Git later recreated
-                    // the ref, that creation will end the search instead.
-                } else {
-                    deletions.insert(name.clone());
-                    undecided.remove(&name);
-                }
-            } else if !before && after {
-                undecided.remove(&name);
-            }
-        }
-    }
-    Ok(deletions)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1368,7 +1314,7 @@ mod rehydrate;
 pub(crate) use rehydrate::rehydrate_commits;
 
 mod head;
-use head::{target_head, unborn_head};
+use head::{repository_deletion_intent, target_head, unborn_head};
 
 mod case_fold;
 use case_fold::filter_case_colliding_refs;
