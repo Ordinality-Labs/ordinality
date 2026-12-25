@@ -17,9 +17,8 @@ from typing import Any, Mapping
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-sys.path.insert(0, str(HERE))
 
-import independent_reader as reader  # noqa: E402
+from docs.m8 import independent_reader as reader
 
 OUT = HERE / "compatibility-vectors" / "manifest.json"
 WIRE_MANIFEST = ROOT / "docs/m7/wire-vectors/manifest.json"

@@ -34,16 +34,26 @@ import sys
 from pathlib import Path
 from typing import Mapping
 
-_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
+try:
+    from scripts.guard_git import (
+        git_run,
+        list_staged_files,
+        read_staged_blob,
+        resolve_repo_root,
+    )
+except ModuleNotFoundError:
+    import importlib.util as _importlib_util
 
-from guard_git import (  # noqa: E402
-    git_run,
-    list_staged_files,
-    read_staged_blob,
-    resolve_repo_root,
-)
+    _guard_git_spec = _importlib_util.spec_from_file_location(
+        "guard_git", Path(__file__).resolve().parent / "guard_git.py"
+    )
+    assert _guard_git_spec is not None and _guard_git_spec.loader is not None
+    _guard_git = _importlib_util.module_from_spec(_guard_git_spec)
+    _guard_git_spec.loader.exec_module(_guard_git)
+    git_run = _guard_git.git_run
+    list_staged_files = _guard_git.list_staged_files
+    read_staged_blob = _guard_git.read_staged_blob
+    resolve_repo_root = _guard_git.resolve_repo_root
 
 SELF_PATH = "scripts/privacy-guard.py"
 FORBIDDEN_PREFIXES = (".kiro/", "docs/research/pre-m4/")

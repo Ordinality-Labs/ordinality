@@ -145,11 +145,23 @@ class CheckWildcardReexportsPrefilterTest(unittest.TestCase):
             "/* pub(crate) use bar::*; */\n"
             'const S: &str = r#"pub use baz::*;"#;\n'
             "#[cfg(test)]\n"
-            "pub use test_only::*;\n"
+            "mod tests {\n"
+            "    use super::*;\n"
+            "    use proptest::prelude::*;\n"
+            "}\n"
         )
         with tempfile.TemporaryDirectory() as temp:
             rs = _write_rs(Path(temp), "clean.rs", source)
             self.assertEqual(WILDCARD.check_file(rs), [])
+
+            disallowed = _write_rs(
+                Path(temp),
+                "bad_test_reexport.rs",
+                "#[cfg(test)]\npub use test_only::*;\n",
+            )
+            errors = WILDCARD.check_file(disallowed)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("disallowed in test code", errors[0])
 
 
 if __name__ == "__main__":
