@@ -30,13 +30,13 @@ pub const BATCH_CHUNK_SIZE: usize = 64;
 /// switches from parallel per-file [`File::sync_data`] + targeted `sync_dir`
 /// to two-phase `syncfs(2)`.
 ///
-/// Small batches (1 to 31 objects, such as single-file `ord save` and
-/// `scan_revision` runs) avoid stalling on unrelated dirty writes across the
-/// mount, while larger batches retain two-phase `syncfs(2)` throughput and
-/// hold zero open per-object file descriptors.
+/// Single-object batches use per-file `sync_data` + targeted `sync_dir` (2
+/// sync barriers), while batches of 2 or more objects (such as `ord init` and
+/// single-file `ord save`) coalesce into two-phase `syncfs(2)` (2 sync
+/// barriers total) and hold zero open per-object file descriptors.
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub const LINUX_SYNCFS_THRESHOLD: usize = 32;
+pub const LINUX_SYNCFS_THRESHOLD: usize = 2;
 
 /// A staged temporary file waiting to be flushed and renamed into place.
 #[derive(Debug)]
@@ -129,7 +129,7 @@ impl<'a> FsStoreBatch<'a> {
     /// the stored objects.
     #[cfg(target_os = "linux")]
     pub fn finish(self) -> Result<(), KernelError> {
-        let (mut staged, mut touched_dirs, mut parents) = {
+        let (staged, mut touched_dirs, mut parents) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.staged.is_empty() {
                 return Ok(());
@@ -143,51 +143,8 @@ impl<'a> FsStoreBatch<'a> {
         };
 
         if staged.len() < LINUX_SYNCFS_THRESHOLD {
-            // Phase 1: make all staged file payloads durable in parallel before
-            // publishing any content-addressed entry via rename.
-            let sync_tasks: Vec<FsSyncTask> = staged
-                .iter_mut()
-                .map(|item| match item.file.take() {
-                    Some(file) => FsSyncTask::File(file),
-                    None => FsSyncTask::TempPath(item.temp.clone()),
-                })
-                .collect();
-            let sync_res = run_fs_sync_tasks(sync_tasks);
-            if let Err(e) = sync_res {
-                cleanup_staged(staged);
-                return Err(e.into());
-            }
-
-            // Phase 2: publish all staged files, then sync each unique touched
-            // shard directory in parallel and any newly created parent
-            // directories deepest-first.
-            let mut iter = staged.into_iter();
-            while let Some(item) = iter.next() {
-                let StagedWrite {
-                    temp,
-                    target,
-                    dir,
-                    file,
-                } = item;
-                drop(file);
-                if let Err(e) = publish_immutable_object(&temp, &target) {
-                    cleanup_staged(iter);
-                    return Err(e.into());
-                }
-                touched_dirs.insert(dir);
-            }
-            let dirs: Vec<PathBuf> = touched_dirs.into_iter().collect();
-
-            sync_dirs(dirs)?;
-            parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
-            for parent in &parents {
-                sync_dir(parent)?;
-            }
-            return Ok(());
+            return finish_targeted_linux(staged, touched_dirs, parents);
         }
-
-        drop(touched_dirs);
-        drop(parents);
 
         let objects_dir = match File::open(self.store.root.join("objects")) {
             Ok(dir) => dir,
@@ -199,9 +156,15 @@ impl<'a> FsStoreBatch<'a> {
 
         // Phase 1: make all staged file payloads durable before publishing any
         // content-addressed entry via rename.
-        if let Err(e) = syncfs_dir(&objects_dir) {
-            cleanup_staged(staged);
-            return Err(e.into());
+        match syncfs_dir(&objects_dir) {
+            Ok(()) => {}
+            Err(e) if is_syncfs_unsupported(&e) => {
+                return finish_targeted_linux(staged, touched_dirs, parents);
+            }
+            Err(e) => {
+                cleanup_staged(staged);
+                return Err(e.into());
+            }
         }
 
         // Phase 2: publish all staged files and make all renamed entries and
@@ -211,7 +174,7 @@ impl<'a> FsStoreBatch<'a> {
             let StagedWrite {
                 temp,
                 target,
-                dir: _,
+                dir,
                 file,
             } = item;
             drop(file);
@@ -219,10 +182,117 @@ impl<'a> FsStoreBatch<'a> {
                 cleanup_staged(iter);
                 return Err(e.into());
             }
+            touched_dirs.insert(dir);
         }
 
-        syncfs_dir(&objects_dir)?;
-        Ok(())
+        match syncfs_dir(&objects_dir) {
+            Ok(()) => Ok(()),
+            Err(e) if is_syncfs_unsupported(&e) => {
+                let dirs: Vec<PathBuf> = touched_dirs.into_iter().collect();
+                sync_dirs(dirs)?;
+                parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
+                for parent in &parents {
+                    sync_dir(parent)?;
+                }
+                Ok(())
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Flushes this batch together with an external same-filesystem staging
+    /// publisher (such as Git loose objects on the same mount) using a single
+    /// two-phase `syncfs(2)` barrier pair on Linux.
+    ///
+    /// Returns `Ok(true)` if both this batch and `publish_extra` were flushed
+    /// via two-phase `syncfs(2)`, or `Ok(false)` if `syncfs(2)` is unsupported
+    /// (`ENOSYS`/`EPERM`) and only this batch was flushed via targeted
+    /// `sync_data` + `sync_dir` (in which case `publish_extra` was not called
+    /// and the caller should flush its own writer independently).
+    #[cfg(target_os = "linux")]
+    pub fn finish_with_same_mount_publish<E, F>(
+        self,
+        has_extra: bool,
+        publish_extra: F,
+    ) -> Result<bool, E>
+    where
+        E: From<KernelError>,
+        F: FnOnce() -> Result<(), E>,
+    {
+        let (staged, mut touched_dirs, mut parents) = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.staged.is_empty() && !has_extra {
+                return Ok(true);
+            }
+            state.staged_paths.clear();
+            (
+                std::mem::take(&mut state.staged),
+                std::mem::take(&mut state.touched_dirs),
+                state.created_parents.drain().collect::<Vec<_>>(),
+            )
+        };
+
+        let objects_path = self.store.root.join("objects");
+        let sync_dir_handle = File::open(&objects_path).or_else(|_| File::open(&self.store.root));
+        let objects_dir = match sync_dir_handle {
+            Ok(dir) => dir,
+            Err(e) => {
+                cleanup_staged(staged);
+                return Err(KernelError::from(e).into());
+            }
+        };
+
+        // Phase 1: make all staged file payloads across both stores durable
+        // before publishing any entry.
+        match syncfs_dir(&objects_dir) {
+            Ok(()) => {}
+            Err(e) if is_syncfs_unsupported(&e) => {
+                if !staged.is_empty() {
+                    finish_targeted_linux(staged, touched_dirs, parents)?;
+                }
+                return Ok(false);
+            }
+            Err(e) => {
+                cleanup_staged(staged);
+                return Err(KernelError::from(e).into());
+            }
+        }
+
+        // Phase 2: publish all staged native objects and external same-mount
+        // objects, then issue one final syncfs barrier.
+        let mut iter = staged.into_iter();
+        while let Some(item) = iter.next() {
+            let StagedWrite {
+                temp,
+                target,
+                dir,
+                file,
+            } = item;
+            drop(file);
+            if let Err(e) = publish_immutable_object(&temp, &target) {
+                cleanup_staged(iter);
+                return Err(KernelError::from(e).into());
+            }
+            touched_dirs.insert(dir);
+        }
+
+        if has_extra {
+            publish_extra()?;
+        }
+
+        match syncfs_dir(&objects_dir) {
+            Ok(()) => Ok(true),
+            Err(e) if is_syncfs_unsupported(&e) => {
+                let dirs: Vec<PathBuf> = touched_dirs.into_iter().collect();
+                sync_dirs(dirs).map_err(KernelError::from)?;
+                parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
+                for parent in &parents {
+                    sync_dir(parent).map_err(KernelError::from)?;
+                }
+                Ok(false)
+            }
+            Err(e) => Err(KernelError::from(e).into()),
+        }
     }
 
     /// Flushes any remaining staged objects (`sync_data` + `rename`) and syncs
@@ -601,6 +671,65 @@ impl ObjectStore for FsStoreBatch<'_> {
             self.read_staged_or_store(id, staged_path.as_deref(), Some(&pack_snapshot))
         })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn finish_targeted_linux(
+    mut staged: Vec<StagedWrite>,
+    mut touched_dirs: HashSet<PathBuf>,
+    mut parents: Vec<PathBuf>,
+) -> Result<(), KernelError> {
+    // Phase 1: make all staged file payloads durable in parallel before
+    // publishing any content-addressed entry via rename.
+    let sync_tasks: Vec<FsSyncTask> = staged
+        .iter_mut()
+        .map(|item| match item.file.take() {
+            Some(file) => FsSyncTask::File(file),
+            None => FsSyncTask::TempPath(item.temp.clone()),
+        })
+        .collect();
+    let sync_res = run_fs_sync_tasks(sync_tasks);
+    if let Err(e) = sync_res {
+        cleanup_staged(staged);
+        return Err(e.into());
+    }
+
+    // Phase 2: publish all staged files, then sync each unique touched
+    // shard directory in parallel and any newly created parent
+    // directories deepest-first.
+    let mut iter = staged.into_iter();
+    while let Some(item) = iter.next() {
+        let StagedWrite {
+            temp,
+            target,
+            dir,
+            file,
+        } = item;
+        drop(file);
+        if let Err(e) = publish_immutable_object(&temp, &target) {
+            cleanup_staged(iter);
+            return Err(e.into());
+        }
+        touched_dirs.insert(dir);
+    }
+    let dirs: Vec<PathBuf> = touched_dirs.into_iter().collect();
+
+    sync_dirs(dirs)?;
+    parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
+    for parent in &parents {
+        sync_dir(parent)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn is_syncfs_unsupported(err: &io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(code)
+            if code == rustix::io::Errno::NOSYS.raw_os_error()
+                || code == rustix::io::Errno::PERM.raw_os_error()
+    )
 }
 
 #[cfg(target_os = "linux")]

@@ -102,8 +102,7 @@ pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
 #[doc(hidden)]
 pub mod lock;
 use lock::{
-    is_lock_contention, lock_path, nul_join, recover_interrupted_index_update, trim_newline,
-    OwnedIndexLock, TempIndex,
+    nul_join, recover_interrupted_index_update, retry_loop, trim_newline, OwnedIndexLock, TempIndex,
 };
 
 /// The state file remembering which paths the Bridge marked skip-worktree:
@@ -317,6 +316,29 @@ pub fn reset_to_head_in_session(
     target_tree: Option<&GitId>,
     cat_file: &mut Option<CatFile>,
 ) -> Result<ResetOutcome, CliError> {
+    reset_to_head_in_session_with_barrier(
+        session,
+        git,
+        cfg,
+        target,
+        expected,
+        target_tree,
+        false,
+        cat_file,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reset_to_head_in_session_with_barrier(
+    session: &mut IndexSession,
+    git: &Git,
+    cfg: &GitConfig,
+    target: &ResetTarget,
+    expected: &IndexSnapshot,
+    target_tree: Option<&GitId>,
+    defer_barrier: bool,
+    cat_file: &mut Option<CatFile>,
+) -> Result<ResetOutcome, CliError> {
     reset_with_session(
         session,
         git,
@@ -325,6 +347,7 @@ pub fn reset_to_head_in_session(
         expected,
         ResetPlan::Fresh,
         target_tree,
+        defer_barrier,
         cat_file,
     )
 }
@@ -368,6 +391,7 @@ pub(crate) fn retry_pending_reset_in_session(
         expected,
         ResetPlan::Resume(&pending.sparse),
         target_tree,
+        false,
         cat_file,
     )
 }
@@ -600,6 +624,7 @@ pub fn reset_with(
         expected,
         plan,
         target_tree,
+        false,
         &mut cat_file,
     )
 }
@@ -613,6 +638,7 @@ fn reset_with_session(
     expected: &IndexSnapshot,
     plan: ResetPlan<'_>,
     target_tree: Option<&GitId>,
+    defer_barrier: bool,
     cat_file: &mut Option<CatFile>,
 ) -> Result<ResetOutcome, CliError> {
     if let Some(operation) = session.ensure_ready(git.git_dir())? {
@@ -655,7 +681,13 @@ fn reset_with_session(
             .create(true)
             .truncate(true)
             .open(&temp.path)
-            .and_then(|mut file| file.write_all(&buf).and_then(|()| file.sync_all()))
+            .and_then(|mut file| {
+                file.write_all(&buf)?;
+                if !defer_barrier {
+                    file.sync_all()?;
+                }
+                Ok(())
+            })
             .map_err(|e| CliError::io(&temp.path, e))?;
         buf
     } else {
@@ -725,12 +757,14 @@ fn reset_with_session(
         };
         match refresh_outcome {
             refresh::TargetedRefresh::Unchanged => {
-                fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&temp.path)
-                    .and_then(|file| file.sync_all())
-                    .map_err(|e| CliError::io(&temp.path, e))?;
+                if !defer_barrier {
+                    fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(&temp.path)
+                        .and_then(|file| file.sync_all())
+                        .map_err(|e| CliError::io(&temp.path, e))?;
+                }
             }
             refresh::TargetedRefresh::Updated => {
                 fs::OpenOptions::new()
@@ -738,7 +772,11 @@ fn reset_with_session(
                     .truncate(true)
                     .open(&temp.path)
                     .and_then(|mut file| {
-                        file.write_all(&replacement).and_then(|()| file.sync_all())
+                        file.write_all(&replacement)?;
+                        if !defer_barrier {
+                            file.sync_all()?;
+                        }
+                        Ok(())
                     })
                     .map_err(|e| CliError::io(&temp.path, e))?;
             }
@@ -754,19 +792,21 @@ fn reset_with_session(
                     b"",
                 )?;
                 replacement = fs::read(&temp.path).map_err(|e| CliError::io(&temp.path, e))?;
-                fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&temp.path)
-                    .and_then(|file| file.sync_all())
-                    .map_err(|e| CliError::io(&temp.path, e))?;
+                if !defer_barrier {
+                    fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(&temp.path)
+                        .and_then(|file| file.sync_all())
+                        .map_err(|e| CliError::io(&temp.path, e))?;
+                }
             }
         }
         replacement
     };
     fault::hit(fault::Point::IndexReplacementStaged)?;
 
-    let Some(lock) = OwnedIndexLock::acquire(git.git_dir())? else {
+    let Some(lock) = OwnedIndexLock::acquire_with_sync(git.git_dir(), !defer_barrier)? else {
         return Ok(ResetOutcome::Pending(PendingReset {
             target: target.clone(),
             sparse,
@@ -789,7 +829,9 @@ fn reset_with_session(
     rename_with_retry(&temp.path, &index).map_err(|e| CliError::io(index.as_path(), e))?;
     fault::hit(fault::Point::IndexRenamed)?;
     lock.remove()?;
-    flush_dir(git.git_dir())?;
+    if !defer_barrier {
+        flush_dir(git.git_dir())?;
+    }
     if let Some(tree) = target_tree {
         // The cache is only an optimization: the digest check in
         // `cached_index_tree` rejects stale bytes and a miss falls back to
@@ -912,42 +954,6 @@ fn mark_with_session(
         write_marked(&state_file, &after_update)?;
     }
     Ok(MarkOutcome::Applied)
-}
-
-/// Runs `operation` until it succeeds or the retry schedule runs out on
-/// `.git/index.lock` contention. `Ok(None)` is pending: the caller reports
-/// it instead of failing. Contention is detected both ways: the lock file
-/// exists before the attempt, or the command fails while the lock file
-/// exists or with Git's lock message on its error output (the race where
-/// the lock appears after the check).
-fn retry_loop<T>(
-    git_dir: &Path,
-    schedule: &[u64],
-    mut operation: impl FnMut() -> Result<T, CliError>,
-) -> Result<Option<T>, CliError> {
-    let mut waits = schedule.iter();
-    loop {
-        if lock_path(git_dir).try_exists().unwrap_or(false) {
-            match waits.next() {
-                Some(&ms) => {
-                    std::thread::sleep(Duration::from_millis(ms));
-                    continue;
-                }
-                None => return Ok(None),
-            }
-        }
-        match operation() {
-            Ok(value) => return Ok(Some(value)),
-            Err(error) if is_lock_contention(git_dir, &error) => match waits.next() {
-                Some(&ms) => {
-                    std::thread::sleep(Duration::from_millis(ms));
-                    continue;
-                }
-                None => return Ok(None),
-            },
-            Err(error) => return Err(error),
-        }
-    }
 }
 
 #[doc(hidden)]

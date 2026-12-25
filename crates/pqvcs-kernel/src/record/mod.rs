@@ -234,14 +234,36 @@ impl<T: Signable> SignedRecord<T> {
     /// Key_IDs (Requirement 7.1). [`KernelError::ProfileMismatch`] if the key
     /// belongs to the other profile.
     pub fn sign(record: &T, key: &KeyPair, profile: Profile) -> Result<Self, KernelError> {
-        if key.profile() != profile {
+        Self::sign_with(record, key.public(), profile, |payload| key.sign(payload))
+    }
+
+    /// Signs `record` with a pluggable signing closure for `public` under
+    /// `profile`, without requiring raw private key material in memory.
+    ///
+    /// The header declares `profile`, `public`'s algorithm and its component
+    /// Key_IDs. Returns [`KernelError::ProfileMismatch`] if `public` belongs
+    /// to another profile or [`SigError::AlgorithmMismatch`] if the produced
+    /// signature uses a different algorithm than `public`.
+    pub fn sign_with<F>(
+        record: &T,
+        public: &PublicKey,
+        profile: Profile,
+        sign_fn: F,
+    ) -> Result<Self, KernelError>
+    where
+        F: FnOnce(&[u8]) -> Result<Signature, KernelError>,
+    {
+        if public.profile() != profile {
             return Err(KernelError::ProfileMismatch {
                 expected: profile,
-                found: key.profile().id().to_vec(),
+                found: public.profile().id().to_vec(),
             });
         }
-        let payload = encode_payload(&SignedHeader::for_key(key.public()), record)?;
-        let signature = key.sign(&payload)?;
+        let payload = encode_payload(&SignedHeader::for_key(public), record)?;
+        let signature = sign_fn(&payload)?;
+        if signature.alg() != public.alg() {
+            return Err(SigError::AlgorithmMismatch.into());
+        }
         Ok(Self::from_parts(payload, signature))
     }
 

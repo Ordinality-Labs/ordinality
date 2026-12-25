@@ -584,6 +584,14 @@ pub(crate) fn format_keystore_diagnostic(error: &KeyStoreError) -> CliDiagnostic
             ),
             "retry the command so 'ord' can load the existing key safely, or check the filesystem hosting ORD_KEY_DIR",
         ),
+        KeyStoreError::Backend { backend, reason } => CliDiagnostic::with_hint(
+            format!(
+                "signer backend '{}' failed: {}",
+                escape(backend.as_bytes()),
+                escape(reason.as_bytes())
+            ),
+            "check signer backend configuration, key URI, and helper credentials or permissions",
+        ),
     }
 }
 

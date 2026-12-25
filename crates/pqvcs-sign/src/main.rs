@@ -46,9 +46,11 @@ enum ColorChoice {
 /// Signs release files and CI artifacts with post-quantum signatures, and
 /// verifies them against Key_IDs a project publishes.
 ///
-/// Early developer preview: uses software-only key storage on disk (no
-/// hardware-backed keys), includes no transparency log, and makes no FIPS or
-/// CNSA 2.0 certification claims.
+/// Early developer preview: supports software keys, OS keychain, PKCS#11 HSM,
+/// and cloud KMS signers, online HTTPS or offline OIDC JWKS verification,
+/// optional transparency log inclusion proofs (`--tlog-url` / `--tlog-key`),
+/// and RFC 3161 TSA verification; makes no FIPS or CNSA 2.0 certification
+/// claims.
 #[derive(Debug, Parser)]
 #[command(
     name = "pqvcs-sign",
@@ -83,7 +85,7 @@ enum Command {
     /// Sign files: writes <file>.pqsig for each one.
     Sign(SignArgs),
     /// Verify files against Key_IDs the project publishes.
-    Verify(VerifyArgs),
+    Verify(Box<VerifyArgs>),
     /// Show what a .pqsig file says, without verifying anything.
     Inspect(InspectArgs),
     /// Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI).

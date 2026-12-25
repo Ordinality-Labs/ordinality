@@ -697,14 +697,12 @@ if [[ "$mode" == "check" ]]; then
     windows_shard_entries=()
     if [[ "$no_default" == "true" ]]; then
         windows_build_lanes+=("NoDefaultTests")
-        for shard in 1 2; do
-            windows_shard_entries+=("{\"lane\":\"NoDefaultTests\",\"shard\":${shard},\"shard_count\":2}")
-        done
+        windows_shard_entries+=("{\"lane\":\"NoDefaultTests\",\"shard\":1,\"shard_count\":1}")
     fi
     if [[ "$fault" == "true" ]]; then
         windows_build_lanes+=("FaultTests")
-        for shard in 1 2 3 4; do
-            windows_shard_entries+=("{\"lane\":\"FaultTests\",\"shard\":${shard},\"shard_count\":4}")
+        for shard in 1 2; do
+            windows_shard_entries+=("{\"lane\":\"FaultTests\",\"shard\":${shard},\"shard_count\":2}")
         done
     fi
     windows_secondary_build_lanes="$(build_json_array "${windows_build_lanes[@]}")"
