@@ -265,11 +265,15 @@ pub(in crate::git::export) mod export {
             reader: None,
             checker: None,
         };
+        let driver_fingerprints = convert::compute_driver_fingerprints(repo.root(), &cfg);
+        let current_snapshot = convert::snapshot_for_attrs(&attrs, &driver_fingerprints);
+        let filter_policy = FilterReusePolicy::new(&cfg, &current_snapshot, None);
         let mut builder = TreeBuilder::new(
             &mut objects,
             &mut attrs_loader,
             &attrs,
             None,
+            &filter_policy,
             &mut scratch_attr,
             &[],
         );
@@ -331,11 +335,15 @@ pub(in crate::git::export) mod export {
             reader: None,
             checker: None,
         };
+        let driver_fingerprints = convert::compute_driver_fingerprints(repo.root(), &cfg);
+        let current_snapshot = convert::snapshot_for_attrs(&attrs, &driver_fingerprints);
+        let filter_policy = FilterReusePolicy::new(&cfg, &current_snapshot, None);
         let mut builder = TreeBuilder::new(
             &mut objects,
             &mut attrs_loader,
             &attrs,
             None,
+            &filter_policy,
             &mut scratch_attr,
             &[],
         );
@@ -761,6 +769,11 @@ pub(in crate::git::export) mod export {
                 },
                 attrs_loader: AttributesLoader::new(&scratch.fixture.repo, &cfg),
                 scratch: AttributeScratch::new(&scratch.fixture.repo, &cfg),
+                filter_state: FilterState::load(&scratch.fixture.repo),
+                driver_fingerprints: convert::compute_driver_fingerprints(
+                    scratch.fixture.repo.root(),
+                    &cfg,
+                ),
                 idx: &scratch.fixture.idx,
                 signer: &scratch.fixture.device,
                 mapping: &mapping,

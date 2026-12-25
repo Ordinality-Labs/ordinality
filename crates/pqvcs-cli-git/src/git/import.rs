@@ -20,7 +20,7 @@ use pqvcs_kernel::KernelError;
 use super::attributes::{Attributes, AttributesLoader};
 use super::binary::Git;
 use super::config::{self, FoundGitConfig, GitConfig, RefStorage};
-use super::convert::{self, AttributeScratch, Smudged};
+use super::convert::{self, AttributeScratch, FilterReusePolicy, Smudged};
 use super::drift::{
     base_for_parked_branch, base_for_ref, branch_for_ref, parked_message, ref_for_branch,
     ref_for_tag, tag_for_ref, Parked,
@@ -550,13 +550,33 @@ enum AttrReuse<'a> {
     /// matches the previous tree, regardless of attribute changes.
     #[cfg(test)]
     Ignore,
-    /// Gate directory and file reuse on attribute equivalence and absence of
-    /// delegated conversion rules.
+    /// Gate directory and file reuse on attribute equivalence and filter reuse
+    /// policy.
     Check {
         parent_attrs: Option<&'a Attributes>,
         changed_dirs: &'a HashSet<Vec<u8>>,
+        filter_policy: Option<&'a FilterReusePolicy>,
     },
 }
+
+struct PendingSmudge {
+    path: Vec<u8>,
+    id: GitId,
+}
+
+enum DeferredImportEntry {
+    Ready(TreeEntry),
+    PendingSmudge {
+        name: Vec<u8>,
+        kind: EntryKind,
+        smudge_index: usize,
+    },
+    PendingDir {
+        name: Vec<u8>,
+        tree_index: usize,
+    },
+}
+
 struct Conversion<'a> {
     repo: &'a Repo,
     store: &'a dyn ObjectStore,
@@ -572,6 +592,8 @@ struct Conversion<'a> {
     scratch: &'a mut AttributeScratch,
     foreign: Vec<ForeignEntry>,
     warnings: Vec<String>,
+    pending_smudge: Vec<PendingSmudge>,
+    pending_trees: Vec<Vec<DeferredImportEntry>>,
 }
 
 impl Conversion<'_> {
@@ -604,22 +626,136 @@ impl Conversion<'_> {
         }
     }
 
-    fn convert_leaf(
+    fn convert_leaf_deferred(
         &mut self,
         path: &[u8],
         entry: &super::objects::GitTreeEntry,
-    ) -> Result<TreeEntry, CliError> {
-        convert_git_leaf(
-            self.repo,
-            self.store,
-            self.git,
-            self.cfg,
-            self.attrs,
-            self.reader,
-            self.scratch,
-            path,
-            entry,
-        )
+    ) -> Result<DeferredImportEntry, CliError> {
+        match entry.mode {
+            0o100644 | 0o100664 | 0o100755 => {
+                let kind = if entry.mode == 0o100755 {
+                    EntryKind::Executable
+                } else {
+                    EntryKind::File
+                };
+                let attrs_for_path = self.attrs.for_path(path)?;
+                if convert::asks_git(&attrs_for_path) {
+                    let smudge_index = self.pending_smudge.len();
+                    self.pending_smudge.push(PendingSmudge {
+                        path: path.to_vec(),
+                        id: entry.id.clone(),
+                    });
+                    return Ok(DeferredImportEntry::PendingSmudge {
+                        name: entry.name.clone(),
+                        kind,
+                        smudge_index,
+                    });
+                }
+                let blob = object(self.reader, &entry.id, GitObjectType::Blob)?;
+                match convert::smudge(&attrs_for_path, self.cfg, &blob)? {
+                    Smudged::Bytes(bytes) => {
+                        let target = store_file(
+                            self.store,
+                            self.repo.config().hash,
+                            &bytes,
+                            &ChunkerParams::default(),
+                        )?;
+                        Ok(DeferredImportEntry::Ready(TreeEntry {
+                            name: entry.name.clone(),
+                            kind,
+                            target,
+                        }))
+                    }
+                    Smudged::AskGit => {
+                        let smudge_index = self.pending_smudge.len();
+                        self.pending_smudge.push(PendingSmudge {
+                            path: path.to_vec(),
+                            id: entry.id.clone(),
+                        });
+                        Ok(DeferredImportEntry::PendingSmudge {
+                            name: entry.name.clone(),
+                            kind,
+                            smudge_index,
+                        })
+                    }
+                }
+            }
+            0o120000 => {
+                let blob = object(self.reader, &entry.id, GitObjectType::Blob)?;
+                Ok(DeferredImportEntry::Ready(TreeEntry {
+                    name: entry.name.clone(),
+                    kind: EntryKind::Symlink,
+                    target: store_blob(self.store, &blob)?,
+                }))
+            }
+            0o160000 => {
+                let link = GitLink {
+                    id: entry.id.clone(),
+                };
+                Ok(DeferredImportEntry::Ready(TreeEntry {
+                    name: entry.name.clone(),
+                    kind: EntryKind::Submodule,
+                    target: store(self.store, &link)?,
+                }))
+            }
+            _ => Err(CliError::GitData("unsupported mode in Git tree")),
+        }
+    }
+
+    fn finish_pending_trees(&mut self) -> Result<ObjectId, CliError> {
+        let items: Vec<(&[u8], &GitId)> = self
+            .pending_smudge
+            .iter()
+            .map(|item| (item.path.as_slice(), &item.id))
+            .collect();
+        let smudged_bytes =
+            convert::smudge_batch_with_attributes(self.git, self.scratch, self.attrs, &items)?;
+        let hash_alg = self.repo.config().hash;
+        let params = ChunkerParams::default();
+        let mut smudged_ids = Vec::with_capacity(smudged_bytes.len());
+        for bytes in &smudged_bytes {
+            smudged_ids.push(store_file(self.store, hash_alg, bytes, &params)?);
+        }
+        self.pending_smudge.clear();
+        let pending_trees = std::mem::take(&mut self.pending_trees);
+        let mut resolved_trees: Vec<ObjectId> = Vec::with_capacity(pending_trees.len());
+        for deferred_entries in pending_trees {
+            let mut entries = Vec::with_capacity(deferred_entries.len());
+            for entry in deferred_entries {
+                match entry {
+                    DeferredImportEntry::Ready(entry) => entries.push(entry),
+                    DeferredImportEntry::PendingSmudge {
+                        name,
+                        kind,
+                        smudge_index,
+                    } => {
+                        let target = smudged_ids
+                            .get(smudge_index)
+                            .ok_or(CliError::GitData("missing smudged blob ID"))?
+                            .clone();
+                        entries.push(TreeEntry { name, kind, target });
+                    }
+                    DeferredImportEntry::PendingDir { name, tree_index } => {
+                        let target = resolved_trees
+                            .get(tree_index)
+                            .ok_or(CliError::GitData("missing resolved child tree ID"))?
+                            .clone();
+                        entries.push(TreeEntry {
+                            name,
+                            kind: EntryKind::Directory,
+                            target,
+                        });
+                    }
+                }
+            }
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            let tree = Tree::new(entries)?;
+            let target = store(self.store, &tree)?;
+            resolved_trees.push(target);
+        }
+        resolved_trees
+            .pop()
+            .ok_or(CliError::GitData("missing root resolved tree ID"))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -671,6 +807,7 @@ impl Conversion<'_> {
             parent_git_entries,
             parent_ord_tree,
             converted: Vec::new(),
+            has_pending: false,
         })
     }
 
@@ -736,20 +873,69 @@ impl Conversion<'_> {
                             let can_reuse = match self.attr_reuse {
                                 #[cfg(test)]
                                 AttrReuse::Ignore => true,
-                                AttrReuse::Check { parent_attrs, .. } => {
-                                    if entry.mode == 0o040000 {
+                                AttrReuse::Check {
+                                    parent_attrs,
+                                    filter_policy,
+                                    ..
+                                } => {
+                                    let external_ok = filter_policy
+                                        .is_none_or(FilterReusePolicy::external_attrs_match);
+                                    if !external_ok {
+                                        false
+                                    } else if entry.mode == 0o040000 {
                                         !frame.ancestor_attr_changed
-                                            && !self.attrs.has_delegated_rules_in_subtree(&path)
+                                            && match filter_policy {
+                                                Some(policy) => {
+                                                    !self
+                                                        .attrs
+                                                        .has_non_reusable_delegated_rules_in_subtree(
+                                                            &path, policy,
+                                                        )
+                                                        && parent_attrs.is_none_or(|parent| {
+                                                            !parent
+                                                                .has_non_reusable_delegated_rules_in_subtree(
+                                                                    &path, policy,
+                                                                )
+                                                        })
+                                                }
+                                                None => {
+                                                    !self.attrs.has_delegated_rules_in_subtree(
+                                                        &path,
+                                                    )
+                                                }
+                                            }
                                     } else if matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) {
-                                        if !frame.ancestor_attr_changed
-                                            && !self
+                                        let dir_reusable = match filter_policy {
+                                            Some(policy) => {
+                                                !self
+                                                    .attrs
+                                                    .has_non_reusable_delegated_rules_for_dir(
+                                                        &frame.prefix,
+                                                        policy,
+                                                    )
+                                                    && parent_attrs.is_none_or(|parent| {
+                                                        !parent
+                                                        .has_non_reusable_delegated_rules_for_dir(
+                                                            &frame.prefix,
+                                                            policy,
+                                                        )
+                                                    })
+                                            }
+                                            None => !self
                                                 .attrs
-                                                .has_delegated_rules_for_dir(&frame.prefix)
-                                        {
+                                                .has_delegated_rules_for_dir(&frame.prefix),
+                                        };
+                                        if !frame.ancestor_attr_changed && dir_reusable {
                                             true
                                         } else {
                                             let path_attrs = self.attrs.for_path(&path)?;
-                                            if convert::asks_git(&path_attrs) {
+                                            let filter_reusable = match filter_policy {
+                                                Some(policy) => {
+                                                    policy.is_path_reusable(&path_attrs)
+                                                }
+                                                None => !convert::asks_git(&path_attrs),
+                                            };
+                                            if !filter_reusable {
                                                 false
                                             } else if let Some(parent_attrs) = parent_attrs {
                                                 parent_attrs.for_path(&path)? == path_attrs
@@ -766,7 +952,9 @@ impl Conversion<'_> {
                                 if entry.mode == 0o040000 {
                                     self.carry_foreign(&path, commit);
                                 }
-                                frame.converted.push(parent_ord_entry.clone());
+                                frame
+                                    .converted
+                                    .push(DeferredImportEntry::Ready(parent_ord_entry.clone()));
                                 continue;
                             }
                         }
@@ -796,7 +984,10 @@ impl Conversion<'_> {
                         ));
                         break;
                     }
-                    let converted_entry = self.convert_leaf(&path, entry)?;
+                    let converted_entry = self.convert_leaf_deferred(&path, entry)?;
+                    if matches!(converted_entry, DeferredImportEntry::PendingSmudge { .. }) {
+                        frame.has_pending = true;
+                    }
                     frame.converted.push(converted_entry);
                 }
             }
@@ -823,23 +1014,50 @@ impl Conversion<'_> {
                 stack.push(child);
                 continue;
             }
-            let Some(mut frame) = stack.pop() else {
+            let Some(frame) = stack.pop() else {
                 return Err(CliError::GitData("empty Git tree conversion stack"));
             };
-            frame.converted.sort_by(|a, b| a.name.cmp(&b.name));
-            let tree = Tree::new(frame.converted)?;
-            let target = store(self.store, &tree)?;
-            if let Some(parent) = stack.last_mut() {
-                let name = frame
-                    .parent_name
-                    .ok_or(CliError::GitData("missing directory entry name"))?;
-                parent.converted.push(TreeEntry {
-                    name,
-                    kind: EntryKind::Directory,
-                    target,
-                });
+            if frame.has_pending {
+                let tree_index = self.pending_trees.len();
+                self.pending_trees.push(frame.converted);
+                if let Some(parent) = stack.last_mut() {
+                    let name = frame
+                        .parent_name
+                        .ok_or(CliError::GitData("missing directory entry name"))?;
+                    parent.has_pending = true;
+                    parent
+                        .converted
+                        .push(DeferredImportEntry::PendingDir { name, tree_index });
+                } else {
+                    return self.finish_pending_trees();
+                }
             } else {
-                return Ok(target);
+                let mut entries: Vec<TreeEntry> = frame
+                    .converted
+                    .into_iter()
+                    .map(|entry| match entry {
+                        DeferredImportEntry::Ready(entry) => Ok(entry),
+                        DeferredImportEntry::PendingSmudge { .. }
+                        | DeferredImportEntry::PendingDir { .. } => Err(CliError::GitData(
+                            "unexpected pending entry in ready import tree",
+                        )),
+                    })
+                    .collect::<Result<_, _>>()?;
+                entries.sort_by(|a, b| a.name.cmp(&b.name));
+                let tree = Tree::new(entries)?;
+                let target = store(self.store, &tree)?;
+                if let Some(parent) = stack.last_mut() {
+                    let name = frame
+                        .parent_name
+                        .ok_or(CliError::GitData("missing directory entry name"))?;
+                    parent.converted.push(DeferredImportEntry::Ready(TreeEntry {
+                        name,
+                        kind: EntryKind::Directory,
+                        target,
+                    }));
+                } else {
+                    return Ok(target);
+                }
             }
         }
     }
@@ -854,7 +1072,8 @@ struct ConvertFrame {
     entry_index: usize,
     parent_git_entries: HashMap<Vec<u8>, (u64, GitId)>,
     parent_ord_tree: Tree,
-    converted: Vec<TreeEntry>,
+    converted: Vec<DeferredImportEntry>,
+    has_pending: bool,
 }
 
 #[derive(Default)]
@@ -1412,13 +1631,24 @@ fn prepare_import(
                 } else {
                     None
                 };
-                let dir_has_delegated = |dir: &[u8]| {
-                    attrs.has_delegated_rules_in_subtree(dir)
-                        || parent_attrs
-                            .as_deref()
-                            .is_some_and(|parent| parent.has_delegated_rules_in_subtree(dir))
+                let current_snapshot =
+                    convert::snapshot_for_attrs(&attrs, &caches.driver_fingerprints);
+                let parent_snapshot = parent_git_tree
+                    .as_ref()
+                    .and_then(|tree| caches.filter_state.get_import(tree));
+                let filter_policy = FilterReusePolicy::new(cfg, &current_snapshot, parent_snapshot);
+                let dir_has_non_reusable = |dir: &[u8]| {
+                    !filter_policy.external_attrs_match()
+                        || attrs.has_non_reusable_delegated_rules_in_subtree(dir, &filter_policy)
+                        || parent_attrs.as_deref().is_some_and(|parent| {
+                            parent.has_non_reusable_delegated_rules_in_subtree(dir, &filter_policy)
+                        })
                 };
-                if probe.pruned_dirs.iter().any(|dir| dir_has_delegated(dir)) {
+                if probe
+                    .pruned_dirs
+                    .iter()
+                    .any(|dir| dir_has_non_reusable(dir))
+                {
                     let scoped_probe = probe_attributes_with_filter(
                         repo,
                         object_store,
@@ -1430,7 +1660,7 @@ fn prepare_import(
                         &mut caches.probe_cache,
                         &mut caches.tree_cache,
                         false,
-                        &dir_has_delegated,
+                        &dir_has_non_reusable,
                     )?;
                     let scoped_attrs_tree = scoped_probe
                         .tree
@@ -1448,6 +1678,7 @@ fn prepare_import(
                     attr_reuse: AttrReuse::Check {
                         parent_attrs: parent_attrs.as_deref(),
                         changed_dirs: &probe.changed_attr_dirs,
+                        filter_policy: Some(&filter_policy),
                     },
                     reader: cat_file,
                     budget_cache: &mut caches.budget_cache,
@@ -1456,6 +1687,8 @@ fn prepare_import(
                     scratch: &mut caches.scratch,
                     foreign: Vec::new(),
                     warnings: Vec::new(),
+                    pending_smudge: Vec::new(),
+                    pending_trees: Vec::new(),
                 };
                 let tree = conversion.directory(
                     &parsed.tree,
@@ -1464,6 +1697,10 @@ fn prepare_import(
                     parent_tree.as_ref(),
                     git_id,
                 )?;
+                caches
+                    .filter_state
+                    .record_import(&parsed.tree, current_snapshot.clone());
+                caches.filter_state.record_export(&tree, current_snapshot);
                 for warning in &conversion.warnings {
                     print_warning(warning);
                 }
@@ -1511,6 +1748,7 @@ fn prepare_import(
                 commits.push(record_id);
                 revisions.push(revision);
             }
+            caches.filter_state.save_best_effort(repo);
         }
     }
 

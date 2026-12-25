@@ -1074,6 +1074,8 @@ fn sequential_import_parses_each_changed_tree_once_and_loads_disk_attributes_onc
         scratch: &mut scratch,
         foreign: Vec::new(),
         warnings: Vec::new(),
+        pending_smudge: Vec::new(),
+        pending_trees: Vec::new(),
     };
     let _ = conversion
         .directory(&c1_tree, b"", Some(&c0_tree), Some(&c0_ord_tree), &c1_id)
@@ -1942,6 +1944,8 @@ fn reference_checkout_tree_for_move(
         scratch: &mut scratch,
         foreign: Vec::new(),
         warnings: Vec::new(),
+        pending_smudge: Vec::new(),
+        pending_trees: Vec::new(),
     };
     let converted = conversion
         .directory(
@@ -2875,8 +2879,8 @@ fn import_reuses_sibling_directories_when_subdir_has_delegated_rules() {
         "expected targeted second probe (< {dir_count} probe tree reads), got {probe_reads_2}"
     );
     assert_eq!(
-        dir_enters_2, 2,
-        "expected Conversion to enter only root and sub/, got {dir_enters_2}"
+        dir_enters_2, 1,
+        "expected Conversion to reuse unchanged deterministic ident sub/ and enter only root, got {dir_enters_2}"
     );
 
     let tip = branch_revision(&f, b"main");
@@ -2888,6 +2892,113 @@ fn import_reuses_sibling_directories_when_subdir_has_delegated_rules() {
     assert!(
         expanded_str.starts_with("v2 $Id: ") && expanded_str.ends_with(" $\n"),
         "expected ident expansion in sub/id.txt, got {expanded_str:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn import_reuses_unchanged_custom_filter_and_respects_opt_out_and_config_change() {
+    let (mut f, _env) = start_repo("import-custom-filter-reuse");
+    let root = root(&f);
+    let count_log = f.repo.dir().join("smudge-invocations.log");
+    fs::create_dir_all(root.join("tools")).unwrap();
+    fs::write(
+        root.join("tools/smudge.sh"),
+        format!(
+            "printf '1\\n' >> {}\ntr A-Z a-z\n",
+            crate::git::binary::test_support::shell_quote(&count_log)
+        ),
+    )
+    .unwrap();
+    git(&root, &["config", "filter.lower.clean", "tr a-z A-Z"]);
+    git(
+        &root,
+        &["config", "filter.lower.smudge", "sh tools/smudge.sh"],
+    );
+    git(&root, &["config", "filter.lower.required", "true"]);
+
+    fs::write(root.join(".gitattributes"), b"*.filt filter=lower\n").unwrap();
+    fs::create_dir_all(root.join("unchanged")).unwrap();
+    fs::create_dir_all(root.join("mixed")).unwrap();
+    for i in 0..8 {
+        fs::write(
+            root.join(format!("unchanged/u_{i:02}.filt")),
+            format!("hello {i}\n"),
+        )
+        .unwrap();
+        fs::write(
+            root.join(format!("mixed/k_{i:02}.filt")),
+            format!("keep {i}\n"),
+        )
+        .unwrap();
+    }
+    fs::write(root.join("mixed/edit.filt"), b"edit v1\n").unwrap();
+    git(&root, &["add", "."]);
+    commit_empty(&f, "initial filtered commit");
+    super::super::colocate::colocate(&f.repo).unwrap();
+
+    fs::write(&count_log, b"").unwrap();
+    import_now(&mut f);
+    let initial_smudges = fs::read_to_string(&count_log).unwrap().lines().count();
+    assert!(
+        initial_smudges >= 17,
+        "initial import should smudge all 17 filtered files, got {initial_smudges}"
+    );
+
+    // Commit 2: edit only mixed/edit.filt; unchanged/ and mixed/k_*.filt must be reused.
+    fs::write(root.join("mixed/edit.filt"), b"edit v2\n").unwrap();
+    git(&root, &["add", "mixed/edit.filt"]);
+    commit_empty(&f, "edit one filtered file");
+
+    fs::write(&count_log, b"").unwrap();
+    import_now(&mut f);
+    let incremental_smudges = fs::read_to_string(&count_log).unwrap().lines().count();
+    assert!(
+        (1..=2).contains(&incremental_smudges),
+        "incremental import should smudge only the 1 edited file (plus optional checkout move), got {incremental_smudges}"
+    );
+    let tip = branch_revision(&f, b"main");
+    let tip_flat = flat(&f, &change(&f, &tip).tree);
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(
+            f.repo.store(),
+            &tip_flat[b"mixed/edit.filt".as_slice()].target
+        )
+        .unwrap(),
+        b"edit v2\n"
+    );
+
+    // Commit 3: opt out via `filter.lower.deterministic = false`; all 17 files must be re-smudged.
+    git(&root, &["config", "filter.lower.deterministic", "false"]);
+    fs::write(root.join("note.txt"), b"v1\n").unwrap();
+    git(&root, &["add", "note.txt"]);
+    commit_empty(&f, "non-deterministic opt-out");
+
+    fs::write(&count_log, b"").unwrap();
+    import_now(&mut f);
+    let opt_out_smudges = fs::read_to_string(&count_log).unwrap().lines().count();
+    assert!(
+        opt_out_smudges >= 17,
+        "deterministic = false must force re-smudging all 17 files, got {opt_out_smudges}"
+    );
+
+    // Commit 4: unset deterministic opt-out and change smudge command; reuse must invalidate.
+    git(&root, &["config", "--unset", "filter.lower.deterministic"]);
+    git(&root, &["config", "filter.lower.smudge", "tr A-Z N-ZA-M"]);
+    fs::write(root.join("note.txt"), b"v2\n").unwrap();
+    git(&root, &["add", "note.txt"]);
+    commit_empty(&f, "changed smudge command");
+
+    import_now(&mut f);
+    let tip4 = branch_revision(&f, b"main");
+    let tip4_flat = flat(&f, &change(&f, &tip4).tree);
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(
+            f.repo.store(),
+            &tip4_flat[b"unchanged/u_00.filt".as_slice()].target
+        )
+        .unwrap(),
+        b"URYYB 0\n"
     );
 }
 

@@ -137,6 +137,8 @@ pub(super) fn test_config(sparse_checkout: bool) -> GitConfig {
         worktree: None,
         bare: false,
         filters: std::collections::BTreeMap::new(),
+        filter_required: std::collections::BTreeSet::new(),
+        non_deterministic_filters: std::collections::BTreeSet::new(),
         lfs_storage: None,
         hooks_path: None,
     }
@@ -1283,8 +1285,9 @@ fn reset_falls_back_to_git_refresh_for_dirc_v4_and_filtered_repos() {
     let status = run_git(&scratch, &["status", "--porcelain"]);
     assert!(status.stdout.is_empty(), "{status:?}");
 
-    // Case 3: DIRC v2 index with a delegated filter on a zeroed path must fall
-    // back to `git update-index -q --refresh`.
+    // Case 3: DIRC v2 index with a delegated filter on a zeroed path refreshes
+    // only the zeroed path via targeted `git hash-object` instead of falling
+    // back to full-tree `git update-index -q --refresh`.
     commit_file(
         &scratch,
         ".gitattributes",
@@ -1311,8 +1314,12 @@ fn reset_falls_back_to_git_refresh_for_dirc_v4_and_filtered_repos() {
     assert_eq!(outcome, ResetOutcome::Updated);
     let spawns = fs::read_to_string(&log_path).unwrap();
     assert!(
-        spawns.contains("update-index -q --refresh"),
-        "delegated filter repo must fall back to git update-index -q --refresh: {spawns}"
+        !spawns.contains("update-index"),
+        "delegated filter repo should refresh zeroed paths without full-tree update-index: {spawns}"
+    );
+    assert!(
+        spawns.contains("hash-object --stdin-paths"),
+        "delegated filter repo should verify zeroed filtered path with targeted hash-object: {spawns}"
     );
     let status = run_git(&scratch, &["status", "--porcelain"]);
     assert!(status.stdout.is_empty(), "{status:?}");

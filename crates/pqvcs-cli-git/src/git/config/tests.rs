@@ -116,6 +116,8 @@ fn sample_cache() -> Cache {
             worktree: None,
             bare: false,
             filters: BTreeMap::new(),
+            filter_required: BTreeSet::new(),
+            non_deterministic_filters: BTreeSet::new(),
             lfs_storage: None,
             hooks_path: None,
         },

@@ -16,7 +16,7 @@ use pqvcs_kernel::KernelError;
 use super::attributes::{Attributes, AttributesLoader};
 use super::binary::Git;
 use super::config::{self, GitConfig, RefStorage};
-use super::convert::{self, AttributeScratch, Cleaned};
+use super::convert::{self, AttributeScratch, Cleaned, FilterReusePolicy, FilterState};
 use super::drift::{branch_for_ref, ref_for_branch, ref_for_tag, tag_for_ref};
 use super::mapping::Mapping;
 use super::objects::{
@@ -111,6 +111,8 @@ pub(crate) fn export_with_config_and_head(
         },
         attrs_loader: AttributesLoader::new(repo, cfg),
         scratch: AttributeScratch::new(repo, cfg),
+        filter_state: FilterState::load(repo),
+        driver_fingerprints: convert::compute_driver_fingerprints(repo.root(), cfg),
         idx,
         signer,
         mapping,
@@ -147,6 +149,7 @@ pub(crate) fn export_with_config_and_head(
         }
     }
     exporter.objects.writer.flush()?;
+    exporter.filter_state.save_best_effort(repo);
     report
         .warnings
         .extend(std::mem::take(&mut exporter.warnings));
@@ -203,6 +206,8 @@ struct Exporter<'a, S: SignerProvider + ?Sized> {
     objects: Objects<'a>,
     attrs_loader: AttributesLoader,
     scratch: AttributeScratch,
+    filter_state: FilterState,
+    driver_fingerprints: BTreeMap<Vec<u8>, String>,
     idx: &'a OpIndex,
     signer: &'a S,
     mapping: &'a Mapping,
@@ -340,15 +345,26 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
             .and_then(|parent| parent.ord.as_ref())
             .map(|tree| self.attrs_loader.load_in(self.objects.store, tree))
             .transpose()?;
+        let current_snapshot = convert::snapshot_for_attrs(&attrs, &self.driver_fingerprints);
+        let parent_snapshot = parent
+            .as_ref()
+            .and_then(|parent| parent.ord.as_ref())
+            .and_then(|tree| self.filter_state.get_export(tree));
+        let filter_policy =
+            FilterReusePolicy::new(self.objects.cfg, &current_snapshot, parent_snapshot);
         let mut trees = TreeBuilder::new(
             &mut self.objects,
             &mut self.attrs_loader,
             &attrs,
             parent_attrs.as_deref(),
+            &filter_policy,
             &mut self.scratch,
             inherited,
         );
         let tree = trees.directory(b"", Some(&change.tree), parent, foreign)?;
+        self.filter_state
+            .record_export(&change.tree, current_snapshot.clone());
+        self.filter_state.record_import(&tree, current_snapshot);
         let kept = trees.kept;
         for path in trees.omitted_conflicts {
             self.warnings.push(format!(
@@ -632,6 +648,7 @@ struct TreeBuilder<'a, 'repo> {
     attrs: &'a Attributes,
     parent_attrs: Option<&'a Attributes>,
     same_tree_attrs: bool,
+    filter_policy: &'a FilterReusePolicy,
     scratch: &'a mut AttributeScratch,
     inherited: &'a [ForeignEntry],
     kept: Vec<ForeignEntry>,
@@ -641,11 +658,13 @@ struct TreeBuilder<'a, 'repo> {
 }
 
 impl<'a, 'repo> TreeBuilder<'a, 'repo> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         objects: &'a mut Objects<'repo>,
         attrs_loader: &'a mut AttributesLoader,
         attrs: &'a Attributes,
         parent_attrs: Option<&'a Attributes>,
+        filter_policy: &'a FilterReusePolicy,
         scratch: &'a mut AttributeScratch,
         inherited: &'a [ForeignEntry],
     ) -> Self {
@@ -657,6 +676,7 @@ impl<'a, 'repo> TreeBuilder<'a, 'repo> {
             attrs,
             parent_attrs,
             same_tree_attrs,
+            filter_policy,
             scratch,
             inherited,
             kept: Vec::new(),
@@ -668,12 +688,13 @@ impl<'a, 'repo> TreeBuilder<'a, 'repo> {
 
     fn can_reuse_subtree(&self, path: &[u8]) -> bool {
         self.same_tree_attrs
+            && self.filter_policy.external_attrs_match()
             && !self
                 .attrs
-                .has_opaque_delegated_rules_in_subtree(path, self.objects.cfg)
+                .has_non_reusable_delegated_rules_in_subtree(path, self.filter_policy)
             && self.parent_attrs.is_some_and(|parent| {
                 std::ptr::eq(parent, self.attrs)
-                    || !parent.has_opaque_delegated_rules_in_subtree(path, self.objects.cfg)
+                    || !parent.has_non_reusable_delegated_rules_in_subtree(path, self.filter_policy)
             })
     }
 }
@@ -1056,10 +1077,7 @@ impl TreeBuilder<'_, '_> {
         let body = match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let attrs = self.attrs.for_path(path)?;
-                let filter_reusable = match attrs.filter.as_deref() {
-                    None => true,
-                    Some(name) => convert::is_deterministic_clean_filter(name, self.objects.cfg),
-                };
+                let filter_reusable = self.filter_policy.is_path_reusable(&attrs);
                 if filter_reusable {
                     if let (Some(prev), Some(had), Some(parent_attrs)) =
                         (parent_ord, parent, self.parent_attrs)

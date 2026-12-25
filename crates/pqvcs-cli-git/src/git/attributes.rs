@@ -575,6 +575,16 @@ impl Attributes {
         &self.tree_files
     }
 
+    /// The raw bytes loaded from `core.attributesFile` (empty if absent).
+    pub(crate) fn global_bytes(&self) -> &[u8] {
+        &self.global_bytes
+    }
+
+    /// The raw bytes loaded from `$GIT_DIR/info/attributes` (empty if absent).
+    pub(crate) fn info_bytes(&self) -> &[u8] {
+        &self.info_bytes
+    }
+
     /// Resolves attributes independently, from highest to lowest precedence.
     pub fn for_path(&self, path: &[u8]) -> Result<PathAttrs, CliError> {
         let normalized = matcher_bytes(path, self.ignore_case);

@@ -1,6 +1,6 @@
 //! Git settings used by the bridge.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -86,6 +86,11 @@ pub struct GitConfig {
     /// Configured `filter.<name>.clean`, `filter.<name>.smudge`, and
     /// `filter.<name>.process` commands, keyed by the exact config key.
     pub filters: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Filter driver names with `filter.<name>.required = true`.
+    pub filter_required: BTreeSet<Vec<u8>>,
+    /// Filter driver names explicitly marked non-deterministic via
+    /// `filter.<name>.deterministic = false`.
+    pub non_deterministic_filters: BTreeSet<Vec<u8>>,
     /// Configured `lfs.storage` directory, if set.
     pub lfs_storage: Option<PathBuf>,
     /// Configured `core.hooksPath` from Git config files (excluding internal
@@ -546,6 +551,8 @@ fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
         worktree: None,
         bare: false,
         filters: BTreeMap::new(),
+        filter_required: BTreeSet::new(),
+        non_deterministic_filters: BTreeSet::new(),
         lfs_storage: None,
         hooks_path: None,
     };
@@ -558,6 +565,22 @@ fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
                     .insert(entry.key.clone(), entry.value.clone());
             } else {
                 config.filters.remove(&entry.key);
+            }
+            continue;
+        }
+        if let Some(driver) = filter_bool_driver(&entry.key, b".required") {
+            if parse_entry_bool(entry)? {
+                config.filter_required.insert(driver.to_vec());
+            } else {
+                config.filter_required.remove(driver);
+            }
+            continue;
+        }
+        if let Some(driver) = filter_bool_driver(&entry.key, b".deterministic") {
+            if parse_entry_bool(entry)? {
+                config.non_deterministic_filters.remove(driver);
+            } else {
+                config.non_deterministic_filters.insert(driver.to_vec());
             }
             continue;
         }
@@ -801,6 +824,17 @@ fn is_filter_command_key(key: &[u8]) -> bool {
         .or_else(|| rest.strip_suffix(b".smudge"))
         .or_else(|| rest.strip_suffix(b".process"));
     name.is_some_and(|name| !name.is_empty())
+}
+
+/// Extracts the case-sensitive `<name>` subsection from a `filter.<name><suffix>`
+/// boolean key.
+fn filter_bool_driver<'a>(key: &'a [u8], suffix: &[u8]) -> Option<&'a [u8]> {
+    if key.contains(&b'=') {
+        return None;
+    }
+    let rest = key.strip_prefix(b"filter.")?;
+    let name = rest.strip_suffix(suffix)?;
+    (!name.is_empty()).then_some(name)
 }
 
 /// The default global config-data file named by git-config(1).
