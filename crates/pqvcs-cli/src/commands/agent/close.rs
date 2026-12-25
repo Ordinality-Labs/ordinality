@@ -17,7 +17,7 @@ use super::{current_view, resolve_run};
 use crate::commands::{self, BridgeContext, RunContext};
 use crate::error::CliError;
 use crate::helpers::corrupt;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::{device_signer, existing_device_signer, Signer, SignerProvider};
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -118,7 +118,7 @@ pub fn close_dead_runs(
     for run in open {
         let scan = wc::scan::scan_revision(repo, idx, &[])?;
         for warning in &scan.report.warnings {
-            pqvcs_cli_core::stderr::write_line(&format!("ord: warning: {warning}"));
+            crate::helpers::write_warning(&warning.to_string());
         }
         let (view, created) = match scan.changed {
             Some((view, rev)) => (view, vec![rev]),
@@ -251,7 +251,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
                 Some(&mut bridge),
             )?;
             for warning in &scan.report.warnings {
-                ctx.write_stderr_line(&format!("ord: warning: {warning}"));
+                ctx.write_warning(&warning.to_string());
             }
             let (view, created) = match scan.changed.take() {
                 Some((view, rev)) => (view, vec![rev]),
@@ -306,30 +306,22 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
     }
 
     if args.json {
-        let items = closed
-            .iter()
-            .map(|entry| {
-                Json::Object(vec![
-                    ("run_id", Json::text(entry.run_id.clone())),
-                    ("op_id", Json::text(entry.op_id.render())),
-                    ("snapshot", Json::Bool(entry.revision.is_some())),
-                    (
-                        "revision",
-                        entry
-                            .revision
-                            .as_ref()
-                            .map_or(Json::Null, |id| Json::text(id.render())),
-                    ),
-                ])
-            })
-            .collect();
-        return crate::commands::log::print(
-            &json::success(
-                "agent close",
-                Json::Object(vec![("closed", Json::Array(items))]),
-            ),
-            ctx,
-        );
+        return json::print_success_stream(ctx, "agent close", |w| {
+            w.object(|obj| {
+                obj.field_array("closed", |arr| {
+                    for entry in &closed {
+                        let op_id = entry.op_id.render();
+                        let rev = entry.revision.as_ref().map(|id| id.render());
+                        arr.object(|item| {
+                            item.field_str("run_id", &entry.run_id);
+                            item.field_str("op_id", &op_id);
+                            item.field_bool("snapshot", entry.revision.is_some());
+                            item.field_opt_str("revision", rev.as_deref());
+                        });
+                    }
+                });
+            });
+        });
     }
 
     let mut out = String::new();
@@ -437,7 +429,7 @@ pub(super) fn end_run(
                     Ok((report, state)) => {
                         bridge.set_wc_state(state);
                         for warning in &report.warnings {
-                            eprintln!("ord: warning: {warning}");
+                            crate::helpers::write_warning(&warning.to_string());
                         }
                         None
                     }
@@ -470,10 +462,10 @@ pub(super) fn end_run(
                 if let Err(source) =
                     commands::finish_with_context(repo, idx, agent, Some(&mut bridge))
                 {
-                    eprintln!(
-                        "ord: warning: recorded run end {}; post-command sync failed: {source}",
+                    crate::helpers::write_warning(&format!(
+                        "recorded run end {}; post-command sync failed: {source}",
                         commands::save::id_prefix(&op)
-                    );
+                    ));
                 }
                 Err(scope_err)
             } else {
@@ -495,7 +487,9 @@ pub(super) fn end_run(
         }
         Err(error) => {
             if let Some(scope_err) = scope_violation {
-                eprintln!("ord: warning: could not record run end after scope violation: {error}");
+                crate::helpers::write_warning(&format!(
+                    "could not record run end after scope violation: {error}"
+                ));
                 Err(scope_err)
             } else {
                 Err(error)

@@ -107,9 +107,15 @@ class IncidentContractOracleTests(unittest.TestCase):
         self.assertNotIn("contract", modes.values())
 
     def test_incident_real_lane_is_registered_but_still_requires_real_prerequisites(self) -> None:
+        import os
+
+        env = dict(os.environ)
+        existing_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = f"{REPO}{os.pathsep}{existing_pp}" if existing_pp else str(REPO)
         completed = subprocess.run(
             [sys.executable, str(REPO / "scripts/m7-qualify.py"), "incident", "--mode", "real"],
             cwd=REPO,
+            env=env,
             check=False,
             capture_output=True,
             text=True,

@@ -1372,22 +1372,8 @@ pub fn transaction(
     transaction_reporting_atomic(cfg, git, updates, head, message).map(|_| ())
 }
 
-/// Same as [`transaction`], returning `true` when all requested updates
-/// ran in a single atomic transaction (or no updates were needed) and `false`
-/// when ref updates and `HEAD` were applied in separate steps.
-pub(crate) fn transaction_reporting_atomic(
-    cfg: &GitConfig,
-    git: &Git,
-    updates: &[RefUpdate],
-    head: Option<&HeadUpdate>,
-    message: &str,
-) -> Result<bool, RefError> {
-    transaction_reporting_atomic_with_barrier(cfg, git, updates, head, message, false)
-}
+pub(crate) use files_txn::transaction_reporting_atomic;
 
-/// Same as [`transaction_reporting_atomic`], optionally deferring the
-/// per-file/per-directory durability barrier when the caller will issue a
-/// coalesced same-mount `syncfs(2)` barrier on Linux.
 pub(crate) fn transaction_reporting_atomic_with_barrier(
     cfg: &GitConfig,
     git: &Git,
@@ -1396,10 +1382,7 @@ pub(crate) fn transaction_reporting_atomic_with_barrier(
     message: &str,
     defer_barrier: bool,
 ) -> Result<bool, RefError> {
-    if updates
-        .iter()
-        .any(|update| !valid_update_name(&update.name))
-    {
+    if updates.iter().any(|u| !valid_update_name(&u.name)) {
         return Err(RefError::Cli(CliError::GitData(
             "ref update is not a Managed_Ref",
         )));
@@ -1410,23 +1393,10 @@ pub(crate) fn transaction_reporting_atomic_with_barrier(
     let snapshot = (!defer_barrier).then(|| BarrierSnapshot::capture(cfg, git.git_dir(), updates));
     let reason = format!("ord: {message}");
 
-    // Fast path: in-process compare-and-swap transaction for RefStorage::Files
-    // using standard Git `.lock` files and reflog appends.
     if let files_txn::FilesTxnOutcome::Applied =
         files_txn::try_apply_files_transaction(cfg, git, updates, head, &reason)?
     {
-        if !updates.is_empty() {
-            super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
-                .map_err(RefError::Cli)?;
-        }
-        if head.is_some() {
-            super::sync::fault::hit(super::sync::fault::Point::BeforeHeadBarrier)
-                .map_err(RefError::Cli)?;
-        }
-        if !defer_barrier {
-            flush_transaction_dirs_scoped(cfg, git, updates, head, snapshot.as_ref())
-                .map_err(RefError::Cli)?;
-        }
+        files_txn::finish_txn_barriers(cfg, git, updates, head, snapshot.as_ref(), defer_barrier)?;
         return Ok(true);
     }
 
@@ -1467,18 +1437,7 @@ pub(crate) fn transaction_reporting_atomic_with_barrier(
             let input = transaction_input_with_head(updates, head_op.as_ref());
             run_update_ref_stdin(git, &input, &reason)?;
         }
-        if !updates.is_empty() {
-            super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
-                .map_err(RefError::Cli)?;
-        }
-        if head.is_some() {
-            super::sync::fault::hit(super::sync::fault::Point::BeforeHeadBarrier)
-                .map_err(RefError::Cli)?;
-        }
-        if !defer_barrier {
-            flush_transaction_dirs_scoped(cfg, git, updates, head, snapshot.as_ref())
-                .map_err(RefError::Cli)?;
-        }
+        files_txn::finish_txn_barriers(cfg, git, updates, head, snapshot.as_ref(), defer_barrier)?;
         return Ok(true);
     }
 

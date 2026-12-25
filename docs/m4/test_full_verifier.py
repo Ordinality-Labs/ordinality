@@ -12,11 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import full_verifier  # noqa: E402
-import python_reader  # noqa: E402
-import python_trust  # noqa: E402
+from docs.m4 import full_verifier, python_reader, python_trust
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = Path(__file__).resolve().parent / "df09-vectors" / "manifest.json"

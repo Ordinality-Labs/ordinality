@@ -11,6 +11,7 @@ use pqvcs_kernel::git::{GitId, ObjectFormat};
 use pqvcs_kernel::hash::HashAlgorithm;
 
 use super::super::binary::Git;
+use super::super::config::{GitConfig, RefStorage};
 use super::{IndexSnapshot, SKIP_WORKTREE_FILE};
 use crate::git::atomic_write::{atomic_write_with_retry, WriteDurability};
 
@@ -90,6 +91,43 @@ pub(super) fn write_last_index_state(
     // fsyncs. The rename is still atomic to concurrent readers; after a power
     // loss the file may be absent or malformed, both of which fall back to Git.
     atomic_write_with_retry(path, text.as_bytes(), WriteDurability::NONE)
+}
+
+/// Whether Git replacement refs might affect a replacement-aware command in
+/// this repository. Errs on the side of `true` whenever it cannot tell.
+pub(crate) fn replacement_refs_may_apply(git: &Git, cfg: &GitConfig) -> bool {
+    if !matches!(cfg.ref_storage, RefStorage::Files) {
+        return true;
+    }
+    let git_dir = git.git_dir();
+    let common = match fs::read_to_string(git_dir.join("commondir")) {
+        Ok(text) => {
+            let dir = PathBuf::from(text.trim_end_matches(['\r', '\n']));
+            if dir.is_absolute() {
+                dir
+            } else {
+                git_dir.join(dir)
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => git_dir.to_path_buf(),
+        Err(_) => return true,
+    };
+    match fs::read_dir(common.join("refs").join("replace")) {
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                return true;
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return true,
+    }
+    match fs::read(common.join("packed-refs")) {
+        Ok(bytes) => bytes
+            .windows(b" refs/replace/".len())
+            .any(|w| w == b" refs/replace/"),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
 }
 
 pub(super) fn state_path(repo: &Repo) -> PathBuf {

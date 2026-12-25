@@ -36,6 +36,42 @@ pub(super) enum FilesTxnOutcome {
     FallbackToGit,
 }
 
+/// Same as [`super::transaction`], returning `true` when all requested updates
+/// ran in a single atomic transaction (or no updates were needed) and `false`
+/// when ref updates and `HEAD` were applied in separate steps.
+pub(crate) fn transaction_reporting_atomic(
+    cfg: &GitConfig,
+    git: &Git,
+    updates: &[RefUpdate],
+    head: Option<&HeadUpdate>,
+    message: &str,
+) -> Result<bool, RefError> {
+    super::transaction_reporting_atomic_with_barrier(cfg, git, updates, head, message, false)
+}
+
+pub(super) fn finish_txn_barriers(
+    cfg: &GitConfig,
+    git: &Git,
+    updates: &[RefUpdate],
+    head: Option<&HeadUpdate>,
+    snapshot: Option<&super::barriers::BarrierSnapshot>,
+    defer_barrier: bool,
+) -> Result<(), RefError> {
+    if !updates.is_empty() {
+        super::super::sync::fault::hit(super::super::sync::fault::Point::BeforeRefsBarrier)
+            .map_err(RefError::Cli)?;
+    }
+    if head.is_some() {
+        super::super::sync::fault::hit(super::super::sync::fault::Point::BeforeHeadBarrier)
+            .map_err(RefError::Cli)?;
+    }
+    if !defer_barrier {
+        super::barriers::flush_transaction_dirs_scoped(cfg, git, updates, head, snapshot)
+            .map_err(RefError::Cli)?;
+    }
+    Ok(())
+}
+
 struct LockFile {
     lock_path: PathBuf,
     target_path: PathBuf,

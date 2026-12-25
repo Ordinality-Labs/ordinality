@@ -725,10 +725,7 @@ fn journal_compacts_on_frame_count_and_size_thresholds() {
         .unwrap();
     assert!(!jpath.exists(), "compaction removes journal");
     assert_ne!(fs::read(&base_path).unwrap(), base_bytes, "base compacted");
-    assert!(
-        crate::repo::dir_flush_log::take().is_empty(),
-        "compacting rebuildable cache must not perform blocking dir flush"
-    );
+    assert!(crate::repo::dir_flush_log::take().is_empty());
     assert_eq!(WcState::load_from(&base_path).unwrap(), loaded);
 
     // 2. Size threshold (> 10% of base file).

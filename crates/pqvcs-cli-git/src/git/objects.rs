@@ -125,14 +125,13 @@ pub(crate) fn loose_object_exists(git: &Git, id: &GitId) -> bool {
     fs::metadata(git.common_dir().join("objects").join(shard).join(name)).is_ok()
 }
 
-/// Reads a loose Git object if it exists on disk and is encoded using stored
-/// (uncompressed) zlib blocks. Returns `None` if the object is packed,
-/// missing, or deflate-compressed (so callers can fall back to `git`).
+/// Reads a loose stored-zlib Git object directly from `.git/objects`, returning
+/// `None` if the object is absent, packed, or deflate-compressed.
 pub(crate) fn read_loose_stored_object(git: &Git, id: &GitId) -> Option<(GitObjectType, Vec<u8>)> {
     let hex = hex::encode(id.bytes());
     let (shard, name) = hex.split_at_checked(2)?;
     let path = git.common_dir().join("objects").join(shard).join(name);
-    self::zlib::read_stored_zlib(&path).ok()
+    zlib::read_stored_zlib(&path).ok()
 }
 
 /// An object-existence checker backed by a single Git `cat-file --batch-check` process.

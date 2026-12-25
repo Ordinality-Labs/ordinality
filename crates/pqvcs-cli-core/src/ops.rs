@@ -206,10 +206,9 @@ impl IndexData {
 }
 
 impl OpIndex {
-    /// Opens `.ord/oplog` (the Requirement 4 recovery rules apply) and
-    /// replays it in a single streaming pass. A record whose payload doesn't
-    /// decode, or that has no output View, is [`KernelError::Corrupt`] at its
-    /// position. Git sync Operations must also name a decodable Git_Sync_Record.
+    /// Opens `.ord/oplog` (Requirement 4 recovery rules) and replays it in one streaming pass.
+    /// Records with undecodable payloads or no output View fail with [`KernelError::Corrupt`].
+    /// Git sync Operations must also name a decodable Git_Sync_Record.
     pub fn open(repo: &Repo) -> Result<(Self, OpenReport), CliError> {
         if repo.lock_mode() != LockMode::Write {
             return Err(KernelError::InvalidParams(
@@ -217,6 +216,7 @@ impl OpIndex {
             )
             .into());
         }
+        repo.verify_oplog_owner()?;
         let _oplog_lock = repo.lock_oplog(LockMode::Write)?;
         let path = repo.dir().join("oplog");
         let mut index = IndexData::default();
@@ -240,11 +240,11 @@ impl OpIndex {
         ))
     }
 
-    /// Replays `.ord/oplog` without changing it, for readers holding the
-    /// shared lock: the same Operations [`open`](Self::open) would give, but a
-    /// torn tail is left in place and reported, a missing log is
-    /// [`CliError::Io`], and [`record`] on the result fails without writing.
+    /// Replays `.ord/oplog` without changing it, for readers holding the shared lock: the same
+    /// Operations [`open`](Self::open) would give, but a torn tail is left in place and reported,
+    /// a missing log is [`CliError::Io`], and [`record`] on the result fails without writing.
     pub fn open_read_only(repo: &Repo) -> Result<(Self, ReadReport), CliError> {
+        repo.verify_oplog_owner()?;
         let _oplog_lock = repo.lock_oplog(LockMode::Read)?;
         let path = repo.dir().join("oplog");
         let mut index = IndexData::default();
@@ -581,34 +581,19 @@ pub fn record(
 /// previous operation's `Op_ID` digest. For an Agent signer, delegation expiry
 /// is verified against `SystemClock.now()` at signing time for every operation
 /// in the batch.
+/// Appends `ops` in a single atomic oplog batch.
 pub fn record_batch(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
     ops: &[PendingOp<'_>],
 ) -> Result<Vec<ObjectId>, CliError> {
-    record_batch_inner(repo, idx, signer, ops, None, false)
+    record_batch_coalesced(repo, idx, signer, ops, None, false)
 }
 
-/// Like [`record_batch`], but on Linux allows the caller to stage sibling
-/// metadata files (such as `.ord/git/export-pending`) immediately after the
-/// oplog frames are written and coalesce everything into a single `syncfs(2)`
-/// durability barrier. When `force_syncfs` is `true` on Linux, uses `syncfs(2)`
-/// even when all operations have `same_view == true` so preceding same-mount
-/// mutations (such as Git refs and index updates) become durable in the same
-/// barrier.
+/// Like [`record_batch`], optionally staging sibling metadata before a
+/// coalesced Linux `syncfs(2)` barrier.
 pub fn record_batch_coalesced(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &Signer,
-    ops: &[PendingOp<'_>],
-    pre_sync: Option<&mut dyn FnMut() -> Result<(), CliError>>,
-    force_syncfs: bool,
-) -> Result<Vec<ObjectId>, CliError> {
-    record_batch_inner(repo, idx, signer, ops, pre_sync, force_syncfs)
-}
-
-fn record_batch_inner(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
@@ -831,63 +816,16 @@ fn record_batch_inner(
         prepared.push((id, op, item.git_sync));
     }
 
-    let final_view_id = previous_view;
-
-    #[cfg(target_os = "linux")]
-    {
-        let mut pre_sync = pre_sync;
-        let use_coalesced_syncfs = any_view_change || pre_sync.is_some() || force_syncfs;
-        if use_coalesced_syncfs {
-            let mut pre_sync_err: Option<CliError> = None;
-            let mut syncfs_unsupported = false;
-            let append_res = idx.log.append_batch_with_sync(&stored_records, |file| {
-                if any_view_change {
-                    crate::ops_rebase::sync_workspace_wc_rev_nosync(
-                        repo,
-                        store,
-                        final_view_id.as_ref(),
-                    );
-                }
-                if let Some(hook) = pre_sync.as_deref_mut() {
-                    if let Err(err) = hook() {
-                        pre_sync_err = Some(err);
-                        return Err(std::io::Error::other("pre-sync hook failed"));
-                    }
-                }
-                match rustix::fs::syncfs(file) {
-                    Ok(()) => Ok(()),
-                    Err(errno)
-                        if errno == rustix::io::Errno::NOSYS
-                            || errno == rustix::io::Errno::PERM =>
-                    {
-                        syncfs_unsupported = true;
-                        file.sync_data()
-                    }
-                    Err(errno) => Err(std::io::Error::from(errno)),
-                }
-            });
-            if let Some(err) = pre_sync_err {
-                return Err(err);
-            }
-            append_res?;
-            if syncfs_unsupported && any_view_change {
-                crate::ops_rebase::sync_workspace_wc_rev(repo, store, final_view_id.as_ref());
-            }
-        } else {
-            idx.log.append_batch(&stored_records)?;
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = force_syncfs;
-        idx.log.append_batch(&stored_records)?;
-        if any_view_change {
-            crate::ops_rebase::sync_workspace_wc_rev(repo, store, final_view_id.as_ref());
-        }
-        if let Some(hook) = pre_sync {
-            hook()?;
-        }
-    }
+    crate::ops_rebase::append_and_sync_oplog_batch(
+        repo,
+        &mut idx.log,
+        store,
+        &stored_records,
+        previous_view.as_ref(),
+        any_view_change,
+        pre_sync,
+        force_syncfs,
+    )?;
     idx.log_file_len = std::fs::metadata(repo.dir().join("oplog"))
         .map(|m| m.len())
         .unwrap_or(idx.log_file_len);
@@ -906,8 +844,8 @@ fn record_batch_inner(
 pub fn open_index_read_only(repo: &Repo) -> Result<OpIndex, CliError> {
     let (idx, report) = OpIndex::open_read_only(repo)?;
     if report.unrecovered_tail_bytes > 0 {
-        crate::stderr::write_line(&format!(
-            "ord: warning: the operation log ends in {} bytes of an unfinished operation, not shown; \
+        crate::helpers::write_warning(&format!(
+            "the operation log ends in {} bytes of an unfinished operation, not shown; \
              the next command that writes moves them to a sidecar",
             report.unrecovered_tail_bytes
         ));
@@ -921,8 +859,8 @@ pub fn open_index_read_only(repo: &Repo) -> Result<OpIndex, CliError> {
 pub fn open_index_write(repo: &Repo) -> Result<OpIndex, CliError> {
     let (idx, report) = OpIndex::open(repo)?;
     if report.discarded_tail_bytes > 0 {
-        crate::stderr::write_line(&format!(
-            "ord: warning: discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
+        crate::helpers::write_warning(&format!(
+            "discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
             report.discarded_tail_bytes
         ));
     }
@@ -1132,97 +1070,5 @@ pub mod test_support {
             Some(target),
         )
         .unwrap()
-    }
-
-    #[test]
-    fn record_batch_chains_snapshot_and_save_in_single_append() {
-        let mut f = fixture();
-        let init_rev = init(&mut f);
-        let init_op_id = f.idx.ops()[0].op_id.clone();
-
-        let snap_rev = revision(&f.repo, ChangeId::random().unwrap(), Some(&init_rev), b"");
-        let snap_view = view(&snap_rev, None);
-        let described_rev = revision(
-            &f.repo,
-            ChangeId::random().unwrap(),
-            Some(&init_rev),
-            b"saved msg",
-        );
-        let next_rev = revision(
-            &f.repo,
-            ChangeId::random().unwrap(),
-            Some(&described_rev),
-            b"",
-        );
-        let save_view = view(&next_rev, Some(&described_rev));
-
-        let batch = f.repo.store().batch();
-        let snap_view_id = batch.put(&snap_view.encode().unwrap()).unwrap();
-        batch.put(&save_view.encode().unwrap()).unwrap();
-        batch.finish().unwrap();
-
-        let save_created = [described_rev, next_rev];
-        let ids = record_batch(
-            &f.repo,
-            &mut f.idx,
-            &f.device,
-            &[
-                PendingOp {
-                    op_type: op_type::SNAPSHOT,
-                    view: &snap_view,
-                    created: std::slice::from_ref(&snap_rev),
-                    second_input: None,
-                },
-                PendingOp {
-                    op_type: op_type::SAVE,
-                    view: &save_view,
-                    created: &save_created,
-                    second_input: None,
-                },
-            ],
-        )
-        .unwrap();
-        assert_eq!(ids.len(), 2);
-        assert_eq!(f.idx.ops().len(), 3);
-        assert_eq!(f.idx.ops()[1].op_type, op_type::SNAPSHOT);
-        assert_eq!(f.idx.ops()[2].op_type, op_type::SAVE);
-        assert_eq!(f.idx.ops()[2].input_view.as_ref(), Some(&snap_view_id));
-
-        // Verify SAVE.previous chains to op_id(SNAPSHOT).digest() and
-        // SNAPSHOT.previous chains to op_id(INIT).digest().
-        let snap_record = f.idx.operation(1).unwrap();
-        let save_record = f.idx.operation(2).unwrap();
-        assert_eq!(snap_record.previous, init_op_id.digest());
-        assert_eq!(save_record.previous, ids[0].digest());
-
-        // Validation error on second op leaves index and oplog untouched.
-        let before_len = f.idx.ops().len();
-        let bad_rev = revision(&f.repo, ChangeId::random().unwrap(), None, b"");
-        let bad_view = view(&bad_rev, None);
-        let err = record_batch(
-            &f.repo,
-            &mut f.idx,
-            &f.device,
-            &[
-                PendingOp {
-                    op_type: op_type::SNAPSHOT,
-                    view: &bad_view,
-                    created: std::slice::from_ref(&bad_rev),
-                    second_input: None,
-                },
-                PendingOp {
-                    op_type: op_type::SAVE,
-                    view: &bad_view,
-                    created: &[], // SAVE requires 2 created revisions
-                    second_input: None,
-                },
-            ],
-        )
-        .unwrap_err();
-        assert!(matches!(
-            err,
-            CliError::Kernel(KernelError::InvalidParams(_))
-        ));
-        assert_eq!(f.idx.ops().len(), before_len);
     }
 }

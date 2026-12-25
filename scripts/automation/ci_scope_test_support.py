@@ -12,14 +12,26 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
-if _AUTOMATION_DIR not in sys.path:
-    sys.path.insert(0, _AUTOMATION_DIR)
-
-from ci_scope_worker_plan_test import CiScopeWorkerPlanMixin  # noqa: E402
-from harness_helpers import git as _harness_git, write_executable  # noqa: E402
-from ci_scope_conformance_test import BASE_LINUX_GATE_ENV, CiScopeConformanceMixin, assert_docs_static_workflow_contract, docs_static_linux_gate_cases  # noqa: E402
-from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin  # noqa: E402
+try:
+    from scripts.automation.ci_scope_conformance_test import (
+        BASE_LINUX_GATE_ENV,
+        CiScopeConformanceMixin,
+        assert_docs_static_workflow_contract,
+        docs_static_linux_gate_cases,
+    )
+    from scripts.automation.ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin
+    from scripts.automation.ci_scope_worker_plan_test import CiScopeWorkerPlanMixin
+    from scripts.automation.harness_helpers import git as _harness_git, write_executable
+except ModuleNotFoundError:
+    from ci_scope_conformance_test import (
+        BASE_LINUX_GATE_ENV,
+        CiScopeConformanceMixin,
+        assert_docs_static_workflow_contract,
+        docs_static_linux_gate_cases,
+    )
+    from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin
+    from ci_scope_worker_plan_test import CiScopeWorkerPlanMixin
+    from harness_helpers import git as _harness_git, write_executable
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
 # Resolve bash through PATH: on Windows a bare "bash" resolves to System32 (WSL), which cannot read C:/ paths.

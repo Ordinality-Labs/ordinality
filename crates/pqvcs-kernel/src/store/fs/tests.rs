@@ -582,12 +582,7 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
     // Small batches (below LINUX_SYNCFS_THRESHOLD) use parallel per-file
     // sync_data + targeted sync_dir and zero syncfs calls.
     let mut first_small_bytes = None;
-    let small_counts: Vec<usize> = if LINUX_SYNCFS_THRESHOLD > 2 {
-        vec![1usize, LINUX_SYNCFS_THRESHOLD - 1]
-    } else {
-        vec![1usize]
-    };
-    for count in small_counts {
+    for count in 1..LINUX_SYNCFS_THRESHOLD {
         synced::take();
         syncfs_hook::reset();
         sync_data_hook::reset();
@@ -681,15 +676,9 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
         batch.put(bytes).unwrap();
     }
     batch.finish().unwrap();
-    if same_shard_objs.len() < LINUX_SYNCFS_THRESHOLD {
-        assert_eq!(syncfs_hook::take_count(), 0);
-        assert_eq!(sync_data_hook::take_count(), 2);
-        assert_eq!(synced::take(), vec![target_shard]);
-    } else {
-        assert_eq!(syncfs_hook::take_count(), 2);
-        assert_eq!(sync_data_hook::take_count(), 0);
-        assert!(synced::take().is_empty());
-    }
+    assert_eq!(syncfs_hook::take_count(), 2);
+    assert_eq!(sync_data_hook::take_count(), 0);
+    assert!(synced::take().is_empty());
     assert_no_temp_files(dir.path());
 
     // Batches at or above LINUX_SYNCFS_THRESHOLD drop retained handles and
@@ -762,12 +751,7 @@ fn batch_finish_small_sync_data_failure_removes_every_staged_temp_file() {
     assert!(matches!(err, KernelError::Io(_)), "{err:?}");
     assert_eq!(syncfs_hook::take_count(), 0);
     let sync_data_calls = sync_data_hook::take_count();
-    assert!(
-        ((fail_index + 1)..=ids.len()).contains(&sync_data_calls),
-        "expected between {} and {} sync_data calls, got {sync_data_calls}",
-        fail_index + 1,
-        ids.len()
-    );
+    assert!(((fail_index + 1)..=ids.len()).contains(&sync_data_calls));
     assert!(synced::take().is_empty());
     assert_no_temp_files(dir.path());
     for id in &ids {
