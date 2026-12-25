@@ -100,12 +100,12 @@ pub(super) fn work_tree_matches_attributes<'a>(
 
     for path in paths {
         for (offset, &byte) in path.iter().enumerate() {
-            if byte == b'/' {
-                if let Some(dir) = path.get(..offset) {
-                    if checked_dirs.insert(dir) && !check_absent(dir) {
-                        return false;
-                    }
-                }
+            if byte == b'/'
+                && let Some(dir) = path.get(..offset)
+                && checked_dirs.insert(dir)
+                && !check_absent(dir)
+            {
+                return false;
             }
         }
     }
@@ -372,10 +372,10 @@ pub(crate) fn clean_batch_with_git(
                     continue;
                 };
                 let target = work_tree.join(rel);
-                if let Some(parent) = target.parent() {
-                    if let Err(source) = fs::create_dir_all(parent) {
-                        return Err(CliError::io(parent, source));
-                    }
+                if let Some(parent) = target.parent()
+                    && let Err(source) = fs::create_dir_all(parent)
+                {
+                    return Err(CliError::io(parent, source));
                 }
                 match OpenOptions::new()
                     .write(true)

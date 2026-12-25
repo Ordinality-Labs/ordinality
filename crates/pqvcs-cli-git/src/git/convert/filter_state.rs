@@ -322,13 +322,13 @@ fn fingerprint_referenced_scripts(repo_root: &Path, cmd: &[u8], out: &mut Vec<u8
         out.extend_from_slice(b"script:");
         out.extend_from_slice(&(token.len() as u64).to_be_bytes());
         out.extend_from_slice(token);
-        if meta.len() <= MAX_SCRIPT_CONTENT_HASH_BYTES {
-            if let Ok(bytes) = fs::read(&resolved) {
-                let digest = git_object_id(ObjectFormat::Sha256, GitObjectType::Blob, &bytes);
-                out.push(b'C');
-                out.extend_from_slice(digest.bytes());
-                continue;
-            }
+        if meta.len() <= MAX_SCRIPT_CONTENT_HASH_BYTES
+            && let Ok(bytes) = fs::read(&resolved)
+        {
+            let digest = git_object_id(ObjectFormat::Sha256, GitObjectType::Blob, &bytes);
+            out.push(b'C');
+            out.extend_from_slice(digest.bytes());
+            continue;
         }
         let mtime_ns = meta
             .modified()

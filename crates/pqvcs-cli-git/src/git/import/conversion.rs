@@ -348,95 +348,79 @@ impl Conversion<'_> {
                     let parent_entry = frame.parent_git_entries.get(&entry.name);
                     let parent_ord_entry = frame.parent_ord_tree.get(&entry.name);
                     if parent_entry.is_some_and(|(mode, id)| *mode == entry.mode && *id == entry.id)
+                        && let Some(parent_ord_entry) = parent_ord_entry
                     {
-                        if let Some(parent_ord_entry) = parent_ord_entry {
-                            let can_reuse = match self.attr_reuse {
-                                #[cfg(test)]
-                                AttrReuse::Ignore => true,
-                                AttrReuse::Check {
-                                    parent_attrs,
-                                    filter_policy,
-                                    ..
-                                } => {
-                                    let external_ok = filter_policy
-                                        .is_none_or(FilterReusePolicy::external_attrs_match);
-                                    if !external_ok {
-                                        false
-                                    } else if entry.mode == 0o040000 {
-                                        !frame.ancestor_attr_changed
-                                            && match filter_policy {
-                                                Some(policy) => {
-                                                    !self
-                                                        .attrs
-                                                        .has_non_reusable_delegated_rules_in_subtree(
-                                                            &path, policy,
-                                                        )
-                                                        && parent_attrs.is_none_or(|parent| {
-                                                            !parent
-                                                                .has_non_reusable_delegated_rules_in_subtree(
-                                                                    &path, policy,
-                                                                )
-                                                        })
-                                                }
-                                                None => {
-                                                    !self.attrs.has_delegated_rules_in_subtree(
-                                                        &path,
-                                                    )
-                                                }
-                                            }
-                                    } else if matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) {
-                                        let dir_reusable = match filter_policy {
-                                            Some(policy) => {
-                                                !self
-                                                    .attrs
-                                                    .has_non_reusable_delegated_rules_for_dir(
-                                                        &frame.prefix,
-                                                        policy,
-                                                    )
-                                                    && parent_attrs.is_none_or(|parent| {
-                                                        !parent
-                                                        .has_non_reusable_delegated_rules_for_dir(
-                                                            &frame.prefix,
-                                                            policy,
-                                                        )
-                                                    })
-                                            }
-                                            None => !self
-                                                .attrs
-                                                .has_delegated_rules_for_dir(&frame.prefix),
-                                        };
-                                        if !frame.ancestor_attr_changed && dir_reusable {
-                                            true
-                                        } else {
-                                            let path_attrs = self.attrs.for_path(&path)?;
-                                            let filter_reusable = match filter_policy {
-                                                Some(policy) => {
-                                                    policy.is_path_reusable(&path_attrs)
-                                                }
-                                                None => !convert::asks_git(&path_attrs),
-                                            };
-                                            if !filter_reusable {
-                                                false
-                                            } else if let Some(parent_attrs) = parent_attrs {
-                                                parent_attrs.for_path(&path)? == path_attrs
-                                            } else {
-                                                false
-                                            }
+                        let can_reuse = match self.attr_reuse {
+                            #[cfg(test)]
+                            AttrReuse::Ignore => true,
+                            AttrReuse::Check {
+                                parent_attrs,
+                                filter_policy,
+                                ..
+                            } => {
+                                let external_ok = filter_policy
+                                    .is_none_or(FilterReusePolicy::external_attrs_match);
+                                if !external_ok {
+                                    false
+                                } else if entry.mode == 0o040000 {
+                                    !frame.ancestor_attr_changed && match filter_policy {
+                                        Some(policy) => {
+                                            !self.attrs.has_non_reusable_delegated_rules_in_subtree(
+                                                &path, policy,
+                                            ) && parent_attrs.is_none_or(|parent| {
+                                                !parent.has_non_reusable_delegated_rules_in_subtree(
+                                                    &path, policy,
+                                                )
+                                            })
                                         }
-                                    } else {
-                                        true
+                                        None => !self.attrs.has_delegated_rules_in_subtree(&path),
                                     }
+                                } else if matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) {
+                                    let dir_reusable = match filter_policy {
+                                        Some(policy) => {
+                                            !self.attrs.has_non_reusable_delegated_rules_for_dir(
+                                                &frame.prefix,
+                                                policy,
+                                            ) && parent_attrs.is_none_or(|parent| {
+                                                !parent.has_non_reusable_delegated_rules_for_dir(
+                                                    &frame.prefix,
+                                                    policy,
+                                                )
+                                            })
+                                        }
+                                        None => {
+                                            !self.attrs.has_delegated_rules_for_dir(&frame.prefix)
+                                        }
+                                    };
+                                    if !frame.ancestor_attr_changed && dir_reusable {
+                                        true
+                                    } else {
+                                        let path_attrs = self.attrs.for_path(&path)?;
+                                        let filter_reusable = match filter_policy {
+                                            Some(policy) => policy.is_path_reusable(&path_attrs),
+                                            None => !convert::asks_git(&path_attrs),
+                                        };
+                                        if !filter_reusable {
+                                            false
+                                        } else if let Some(parent_attrs) = parent_attrs {
+                                            parent_attrs.for_path(&path)? == path_attrs
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                } else {
+                                    true
                                 }
-                            };
-                            if can_reuse {
-                                if entry.mode == 0o040000 {
-                                    self.carry_foreign(&path, commit);
-                                }
-                                frame
-                                    .converted
-                                    .push(DeferredImportEntry::Ready(parent_ord_entry.clone()));
-                                continue;
                             }
+                        };
+                        if can_reuse {
+                            if entry.mode == 0o040000 {
+                                self.carry_foreign(&path, commit);
+                            }
+                            frame
+                                .converted
+                                .push(DeferredImportEntry::Ready(parent_ord_entry.clone()));
+                            continue;
                         }
                     }
                     if entry.mode == 0o040000 {

@@ -130,14 +130,14 @@ pub(super) fn target_head(
             }
         }
     }
-    if let HeadState::Attached(name) = &observed.head {
-        if !refs::is_writable_ref_name(name) {
-            return if observed.head_commit() == Some(git) {
-                HeadState::Attached(name.clone())
-            } else {
-                HeadState::Detached(git.clone())
-            };
-        }
+    if let HeadState::Attached(name) = &observed.head
+        && !refs::is_writable_ref_name(name)
+    {
+        return if observed.head_commit() == Some(git) {
+            HeadState::Attached(name.clone())
+        } else {
+            HeadState::Detached(git.clone())
+        };
     }
     if let Some(local_head) = local_head {
         match local_head {
@@ -154,15 +154,14 @@ pub(super) fn target_head(
     }
     if let Some(HeadState::Attached(name) | HeadState::Unborn(name)) =
         mapping.sync_point().map(|sync| &sync.head)
+        && let Some(branch) = resolve_branch(name)
     {
-        if let Some(branch) = resolve_branch(name) {
-            return HeadState::Attached(branch);
-        }
+        return HeadState::Attached(branch);
     }
-    if let HeadState::Unborn(name) = &observed.head {
-        if let Some(branch) = resolve_branch(name) {
-            return HeadState::Attached(branch);
-        }
+    if let HeadState::Unborn(name) = &observed.head
+        && let Some(branch) = resolve_branch(name)
+    {
+        return HeadState::Attached(branch);
     }
     if points_to_head(MAIN_REF) {
         HeadState::Attached(MAIN_REF.to_vec())

@@ -417,11 +417,11 @@ fn collect_reachable(
             };
             if let Some(prepared) = entry.retained {
                 let len = prepared.as_bytes().len();
-                if let Some(next_total) = retained_bytes.checked_add(len) {
-                    if next_total <= MAX_RETAINED_LOOSE_BYTES {
-                        retained_bytes = next_total;
-                        retained_loose.push(prepared);
-                    }
+                if let Some(next_total) = retained_bytes.checked_add(len)
+                    && next_total <= MAX_RETAINED_LOOSE_BYTES
+                {
+                    retained_bytes = next_total;
+                    retained_loose.push(prepared);
                 }
             }
             stack.extend(entry.children);

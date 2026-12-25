@@ -329,23 +329,21 @@ impl<'a> Scan<'a> {
     ) -> Result<(), CliError> {
         let mtime = mtime_ns(meta);
         let fp = fingerprint_of_metadata(meta);
-        if let Some(rec) = old_rec {
-            if let PathState::Normal(entry) = &rec.state {
-                if entry.kind == EntryKind::Symlink
-                    && self.old_state.is_fresh(rec, meta.len(), mtime, fp)
-                {
-                    let entry = entry.clone();
-                    self.record(
-                        path,
-                        PathState::Normal(entry.clone()),
-                        entry,
-                        meta.len(),
-                        mtime,
-                        None,
-                    );
-                    return Ok(());
-                }
-            }
+        if let Some(rec) = old_rec
+            && let PathState::Normal(entry) = &rec.state
+            && entry.kind == EntryKind::Symlink
+            && self.old_state.is_fresh(rec, meta.len(), mtime, fp)
+        {
+            let entry = entry.clone();
+            self.record(
+                path,
+                PathState::Normal(entry.clone()),
+                entry,
+                meta.len(),
+                mtime,
+                None,
+            );
+            return Ok(());
         }
         let target = match fs::read_link(abs) {
             Ok(t) => t,

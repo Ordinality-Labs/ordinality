@@ -45,10 +45,10 @@ impl ShardWeights {
     /// callers degrade cleanly to deterministic hash partitioning.
     pub(crate) fn parse_json(raw: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(raw).ok()?;
-        if let Some(schema) = value.get("schema_version") {
-            if schema.as_u64() != Some(1) {
-                return None;
-            }
+        if let Some(schema) = value.get("schema_version")
+            && schema.as_u64() != Some(1)
+        {
+            return None;
         }
         let weights = Self {
             test_weights_ms: parse_weight_map(&value, "test_weights_secs"),
@@ -200,11 +200,11 @@ pub(crate) fn partition_all_shards<'a>(
             let mut unseen: Vec<&'a OwnedListedTest> = Vec::new();
 
             for test in listing {
-                if !test.ignored {
-                    if let Some(weight_ms) = weights.lookup_weight_ms(&test.test_id) {
-                        weighted.push((test, weight_ms));
-                        continue;
-                    }
+                if !test.ignored
+                    && let Some(weight_ms) = weights.lookup_weight_ms(&test.test_id)
+                {
+                    weighted.push((test, weight_ms));
+                    continue;
                 }
                 unseen.push(test);
             }

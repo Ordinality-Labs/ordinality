@@ -99,10 +99,10 @@ pub(super) fn refresh_zeroed_entries(
     let mut ancestor_dirs: Vec<&[u8]> = Vec::new();
     for entry in &zeroed {
         for (offset, &byte) in entry.path.iter().enumerate() {
-            if byte == b'/' {
-                if let Some(dir) = entry.path.get(..offset) {
-                    ancestor_dirs.push(dir);
-                }
+            if byte == b'/'
+                && let Some(dir) = entry.path.get(..offset)
+            {
+                ancestor_dirs.push(dir);
             }
         }
     }
@@ -222,12 +222,12 @@ pub(super) fn refresh_zeroed_entries(
             return TargetedRefresh::FallbackToGit;
         };
         for idx in matched_indices {
-            if let Some((entry, _, meta)) = delegated_candidates.get(idx) {
-                if let Some(mut stat) = StatFields::from_metadata(meta) {
-                    stat.smudge_if_racy(index_write_sec);
-                    if stat.write_into(buf, entry.offset).is_some() {
-                        updated = true;
-                    }
+            if let Some((entry, _, meta)) = delegated_candidates.get(idx)
+                && let Some(mut stat) = StatFields::from_metadata(meta)
+            {
+                stat.smudge_if_racy(index_write_sec);
+                if stat.write_into(buf, entry.offset).is_some() {
+                    updated = true;
                 }
             }
         }

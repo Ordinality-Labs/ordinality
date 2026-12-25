@@ -577,16 +577,16 @@ fn resolve_commit_tree(
     allow_recorded: bool,
     commit: &GitId,
 ) -> Result<Option<GitId>, CliError> {
-    if allow_recorded {
-        if let Some(tree) = recorded_target_tree(
+    if allow_recorded
+        && let Some(tree) = recorded_target_tree(
             repo,
             mapping,
             cfg,
             planned,
             &ResetTarget::Commit(commit.clone()),
-        )? {
-            return Ok(Some(tree));
-        }
+        )?
+    {
+        return Ok(Some(tree));
     }
     commit_tree_with(git, reader, commit)
 }
@@ -1959,15 +1959,15 @@ fn finish_interrupted_refs(
                 continue;
             }
             if now == *before {
-                if let Some(target_id) = &target {
-                    if !commit_exists(git, &mut checker, target_id)? {
-                        print_warning(&format!(
+                if let Some(target_id) = &target
+                    && !commit_exists(git, &mut checker, target_id)?
+                {
+                    print_warning(&format!(
                             "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
                             escape(name),
                             hex::encode(target_id.bytes())
                         ));
-                        continue;
-                    }
+                    continue;
                 }
                 updates.push(RefUpdate {
                     name: name.clone(),
@@ -1997,15 +1997,15 @@ fn finish_interrupted_refs(
                 continue;
             }
             if previous.is_none() || now == before || now == target {
-                if let Some(target_id) = &target {
-                    if !commit_exists(git, &mut checker, target_id)? {
-                        print_warning(&format!(
-                            "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
-                            escape(&name),
-                            hex::encode(target_id.bytes())
-                        ));
-                        continue;
-                    }
+                if let Some(target_id) = &target
+                    && !commit_exists(git, &mut checker, target_id)?
+                {
+                    print_warning(&format!(
+                        "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
+                        escape(&name),
+                        hex::encode(target_id.bytes())
+                    ));
+                    continue;
                 }
                 updates.push(RefUpdate {
                     old: current.raw_ref_oid(&name).cloned(),
