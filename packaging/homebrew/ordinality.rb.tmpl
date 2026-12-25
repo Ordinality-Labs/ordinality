@@ -5,6 +5,16 @@ class Ordinality < Formula
   license "Apache-2.0"
 
   on_macos do
+    on_intel do
+      url "https://github.com/__REPO__/releases/download/__TAG__/ord-__TAG__-x86_64-apple-darwin.tar.gz"
+      sha256 "__ORD_MACOS_X64_SHA256__"
+
+      resource "pqvcs-sign" do
+        url "https://github.com/__REPO__/releases/download/__TAG__/pqvcs-sign-__TAG__-x86_64-apple-darwin.tar.gz"
+        sha256 "__SIGN_MACOS_X64_SHA256__"
+      end
+    end
+
     on_arm do
       url "https://github.com/__REPO__/releases/download/__TAG__/ord-__TAG__-aarch64-apple-darwin.tar.gz"
       sha256 "__ORD_MACOS_ARM64_SHA256__"
@@ -24,6 +34,16 @@ class Ordinality < Formula
       resource "pqvcs-sign" do
         url "https://github.com/__REPO__/releases/download/__TAG__/pqvcs-sign-__TAG__-x86_64-unknown-linux-gnu.tar.gz"
         sha256 "__SIGN_LINUX_X64_SHA256__"
+      end
+    end
+
+    on_arm do
+      url "https://github.com/__REPO__/releases/download/__TAG__/ord-__TAG__-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "__ORD_LINUX_ARM64_SHA256__"
+
+      resource "pqvcs-sign" do
+        url "https://github.com/__REPO__/releases/download/__TAG__/pqvcs-sign-__TAG__-aarch64-unknown-linux-gnu.tar.gz"
+        sha256 "__SIGN_LINUX_ARM64_SHA256__"
       end
     end
   end

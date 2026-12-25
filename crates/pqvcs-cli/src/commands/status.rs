@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::io::Write;
-use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_cli_core::wc::portable::portability_warnings;
@@ -19,11 +18,10 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::integrate::load_change;
-use super::log::{prefix, print};
+use super::log::prefix;
 use super::{open_index_read_only, BridgeContext, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::git::attributes::Attributes;
 use crate::git::binary::Git;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::refs::{self, GitState};
@@ -51,12 +49,8 @@ pub struct StatusArgs {
 
 /// Snapshots the working copy and shows what changed.
 pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
-    status_with_output(args, ctx, |text| {
-        if args.json {
-            print(text, ctx)
-        } else {
-            ctx.print_human(text)
-        }
+    status_with_output(args, ctx, |report| {
+        status_render::print_status(report, args.json, ctx)
     })
 }
 
@@ -67,19 +61,15 @@ pub fn status_to_writer(
     ctx: &RunContext,
     out: &mut impl Write,
 ) -> Result<(), CliError> {
-    status_with_output(args, ctx, |text| {
-        out.write_all(text.as_bytes())
-            .map_err(|source| CliError::Io {
-                path: PathBuf::from("<status output>"),
-                source,
-            })
+    status_with_output(args, ctx, |report| {
+        status_render::write_status(report, args.json, ctx, out)
     })
 }
 
 fn status_with_output(
     args: &StatusArgs,
     ctx: &RunContext,
-    mut emit: impl FnMut(&str) -> Result<(), CliError>,
+    mut emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
     if args.no_snapshot {
@@ -126,7 +116,7 @@ fn status_with_output(
             bridge.set_wc_state(WcState::load(&repo)?);
         }
         let status_report = collect_status(&repo, &idx, &report, &mut bridge, warnings)?;
-        status_render::emit_status(&status_report, args.json, ctx, &mut emit)?;
+        emit(&status_report)?;
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
     })();
     if let Err(source) = result {
@@ -145,7 +135,7 @@ fn status_with_output(
 fn status_read_only(
     args: &StatusArgs,
     ctx: &RunContext,
-    mut emit: impl FnMut(&str) -> Result<(), CliError>,
+    mut emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
@@ -164,7 +154,7 @@ fn status_read_only(
         &mut bridge,
         warnings,
     )?;
-    status_render::emit_status(&status_report, args.json, ctx, &mut emit)
+    emit(&status_report)
 }
 
 fn emit_scan_warnings(
@@ -293,6 +283,7 @@ fn collect_status_with_store_and_view(
     bridge: &mut BridgeContext,
     warnings: Vec<String>,
 ) -> Result<StatusReport, CliError> {
+    let cache_view_change = view_override.is_none();
     let snapshot::ResolvedStatusSnapshot {
         view,
         change,
@@ -309,7 +300,7 @@ fn collect_status_with_store_and_view(
     let git = observe_git(repo, idx, bridge)?;
     let mut lazy_attrs = match &git {
         Some(GitObservation::Active { config, .. }) => {
-            Some(LazyStatusAttributes::new(repo, &change.tree, config))
+            Some(LazyStatusAttributes::new(repo, &current_entries, config))
         }
         _ => None,
     };
@@ -409,7 +400,7 @@ fn collect_status_with_store_and_view(
         })
         .collect();
     let lfs_missing = if let Some(lazy) = lazy_attrs.as_mut() {
-        if let Some((attrs, config)) = lazy.get(&mut cache)? {
+        if let Some((attrs, config)) = lazy.get(store)? {
             if attrs.has_lfs_filter() {
                 let lfs_git_dir = crate::git::colocate::resolve_git_dirs(repo.root())
                     .map(|d| d.common_dir)
@@ -436,12 +427,30 @@ fn collect_status_with_store_and_view(
 
     let working_copy = change.id.render();
     let working_copy_prefix = prefix(&working_copy, CHANGE_PREFIX).to_owned();
+    let git_report = if cache_view_change {
+        if let Some(view_id) = idx.current_view() {
+            match git {
+                Some(observation) => {
+                    bridge.set_view_change(view_id.clone(), view.clone(), change);
+                    Some((observation, view))
+                }
+                None => {
+                    bridge.set_view_change(view_id.clone(), view, change);
+                    None
+                }
+            }
+        } else {
+            git.map(|observation| (observation, view))
+        }
+    } else {
+        git.map(|observation| (observation, view))
+    };
     Ok(StatusReport {
         working_copy,
         working_copy_prefix,
         parent: parent_revision.as_ref().map(revision_full),
         parent_prefix: parent_revision.as_ref().map(revision_prefix),
-        git: git.map(|observation| (observation, view)),
+        git: git_report,
         changes,
         conflicts,
         unmaterialized,
@@ -455,57 +464,10 @@ fn collect_status_with_store_and_view(
     })
 }
 
-/// Lazily loads Git attributes for line-ending-only status annotations so
-/// clean working copies and non-line-ending edits avoid full tree walks.
-struct LazyStatusAttributes<'a> {
-    repo: &'a Repo,
-    tree: &'a ObjectId,
-    config: &'a GitConfig,
-    loaded: Option<Option<Attributes>>,
-}
-
-impl<'a> LazyStatusAttributes<'a> {
-    fn new(repo: &'a Repo, tree: &'a ObjectId, config: &'a GitConfig) -> Self {
-        Self {
-            repo,
-            tree,
-            config,
-            loaded: None,
-        }
-    }
-
-    fn get(
-        &mut self,
-        cache: &mut TreeCache<'_>,
-    ) -> Result<Option<(&Attributes, &GitConfig)>, CliError> {
-        if self.loaded.is_none() {
-            self.loaded = Some(status_attributes(self.repo, cache, self.tree, self.config)?);
-        }
-        Ok(self
-            .loaded
-            .as_ref()
-            .and_then(|opt| opt.as_ref())
-            .map(|attrs| (attrs, self.config)))
-    }
-}
-
-/// Git attributes for the line-ending annotation, or `None` when an attribute
-/// file cannot be read (for example `core.attributesFile` naming a
-/// directory, which Git itself ignores). Status then keeps the plain
-/// line-endings label instead of failing.
-fn status_attributes(
-    repo: &Repo,
-    cache: &mut TreeCache<'_>,
-    tree: &ObjectId,
-    config: &GitConfig,
-) -> Result<Option<Attributes>, CliError> {
-    let store = cache.store();
-    match Attributes::from_tree_cached_in(repo, cache, store, tree, config) {
-        Ok(attrs) => Ok(Some(attrs)),
-        Err(CliError::Io { .. }) => Ok(None),
-        Err(other) => Err(other),
-    }
-}
+mod attributes;
+#[cfg(test)]
+use self::attributes::status_attributes;
+use self::attributes::LazyStatusAttributes;
 
 /// Upstream tracking status for the attached Git branch.
 struct UpstreamStatus {
@@ -891,19 +853,19 @@ fn render_parked_branches(
         .iter()
         .filter(|(name, _)| name.starts_with(b"parked:"))
     {
-        if let Some(refname) = parked_git_ref(name) {
-            if let Some(id) = state.refs.get(&refname) {
-                line(
-                    out,
-                    &format!(
-                        "  parked branch {}: {} {}",
-                        style.branch_badge(&escape(name)),
-                        escape(&refname),
-                        style.revision_id_unique(&git_prefix(id))
-                    ),
-                );
-                continue;
-            }
+        if let Some(refname) = parked_git_ref(name)
+            && let Some(id) = state.refs.get(&refname)
+        {
+            line(
+                out,
+                &format!(
+                    "  parked branch {}: {} {}",
+                    style.branch_badge(&escape(name)),
+                    escape(&refname),
+                    style.revision_id_unique(&git_prefix(id))
+                ),
+            );
+            continue;
         }
         let rev_hex = hex::encode(revision.digest());
         let rev_u = rev_unique
@@ -1085,16 +1047,16 @@ fn line_endings(
     if !crlf::readers_differ_only_in_crlf(before, after).unwrap_or(false) {
         return Ok(LineEndings::No);
     }
-    if let Some(lazy) = git {
-        if let Some((attrs, config)) = lazy.get(cache)? {
-            let (Ok(before), Ok(after)) =
-                (read_file(store, &old.target), read_file(store, &new.target))
-            else {
-                return Ok(LineEndings::No);
-            };
-            if crlf::clean_removes_difference(attrs, config, path, &before, &after) == Some(true) {
-                return Ok(LineEndings::GitIgnoresOnly);
-            }
+    if let Some(lazy) = git
+        && let Some((attrs, config)) = lazy.get(store)?
+    {
+        let (Ok(before), Ok(after)) =
+            (read_file(store, &old.target), read_file(store, &new.target))
+        else {
+            return Ok(LineEndings::No);
+        };
+        if crlf::clean_removes_difference(attrs, config, path, &before, &after) == Some(true) {
+            return Ok(LineEndings::GitIgnoresOnly);
         }
     }
     Ok(LineEndings::Only)

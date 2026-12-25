@@ -7,6 +7,7 @@ pub mod apply;
 pub(crate) mod auto_pack;
 pub(crate) mod bisect;
 pub(crate) mod branch;
+mod bridge_finish;
 pub(crate) mod bugreport;
 pub(crate) mod completions;
 pub(crate) mod config;
@@ -75,7 +76,6 @@ pub mod version;
 pub mod who;
 pub(crate) mod workspace;
 
-use std::collections::HashSet;
 use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -83,10 +83,13 @@ use std::sync::{Arc, Mutex};
 
 use pqvcs_cli_core::keys::{AgentCredentials, LazySigner, Signer, SignerProvider};
 use pqvcs_cli_git::git::binary::{override_executable, GitExecutableGuard};
+#[cfg(test)]
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::ObjectId;
+#[cfg(test)]
 use pqvcs_kernel::history::{Change, View};
+#[cfg(test)]
 use pqvcs_kernel::record::op_type;
+#[cfg(test)]
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
@@ -94,8 +97,8 @@ use pqvcs_keystore::KeyStore;
 pub use crate::bridge_context::BridgeContext;
 use crate::error::CliError;
 use crate::git::import::ImportSummary;
-use crate::git::mapping::{self, Mapping};
-use crate::git::sync::ExportSummary;
+#[cfg(test)]
+use crate::git::mapping::Mapping;
 use crate::git::GitUnavailablePolicy;
 use crate::ops::OpIndex;
 pub(crate) use crate::ops::{open_index_read_only, open_index_write};
@@ -264,10 +267,14 @@ impl RunContext {
             )
             .into());
         }
-        let caller_abs = std::path::absolute(caller_cwd).map_err(|source| CliError::Io {
-            path: caller_cwd.to_path_buf(),
-            source,
-        })?;
+        let caller_abs = if crate::repo::is_clean_absolute_path(caller_cwd) {
+            caller_cwd.to_path_buf()
+        } else {
+            std::path::absolute(caller_cwd).map_err(|source| CliError::Io {
+                path: caller_cwd.to_path_buf(),
+                source,
+            })?
+        };
         if !directories.is_empty() {
             let mut effective = caller_abs;
             for dir in directories {
@@ -477,6 +484,18 @@ impl RunContext {
         let _ = self.stderr.write_all_and_flush(b"\n");
     }
 
+    /// Writes a warning line to stderr (best-effort), styling the
+    /// `ord: warning:` prefix when interactive stderr color is active.
+    pub(crate) fn write_warning(&self, text: &str) {
+        self.write_stderr_line(&self.presentation.stderr_style().format_warning(text));
+    }
+
+    /// Writes an error line to stderr (best-effort), styling the `ord:`
+    /// prefix when interactive stderr color is active.
+    pub(crate) fn write_error(&self, text: &str) {
+        self.write_stderr_line(&self.presentation.stderr_style().format_error(text));
+    }
+
     /// Attaches an optional CLI `--lock-timeout` override to this run context.
     pub const fn with_lock_timeout(mut self, lock_timeout: Option<Duration>) -> Self {
         self.lock_timeout = lock_timeout;
@@ -503,6 +522,18 @@ impl RunContext {
     /// timeout override and command label.
     pub fn open_repo(&self, mode: LockMode) -> Result<Repo, CliError> {
         Repo::open_with_options(self.repo_dir(), mode, self.lock_timeout, self.command_label)
+    }
+
+    /// Opens the repository at [`Self::repo_dir`] using this context's lock
+    /// timeout override and command label while deferring `.ord/oplog`
+    /// ownership verification until [`Repo::verify_oplog_owner`] is called.
+    pub(crate) fn open_repo_without_oplog_check(&self, mode: LockMode) -> Result<Repo, CliError> {
+        Repo::open_without_oplog_check_with_options(
+            self.repo_dir(),
+            mode,
+            self.lock_timeout,
+            self.command_label,
+        )
     }
 
     /// Attaches an explicit device key-store directory, bypassing
@@ -799,174 +830,10 @@ pub(crate) fn prepare_sync(
     Ok((snapshot, import_summary, ctx))
 }
 
-/// Whether the Bridge runs for this Repository (Requirement 4.8).
-fn has_colocated_git(repo: &Repo) -> bool {
-    crate::git::colocate::is_colocated(repo)
-}
-
-fn load_object<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
-    Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
-}
-
-/// Whether any Revision reachable from the View, apart from the working-copy
-/// change itself, has no mapped Git commit. Mapped revisions end the walk,
-/// matching export's ancestry search.
-fn mapping_lacks_exportable_revision(
-    repo: &Repo,
-    idx: &OpIndex,
-    mapping: &Mapping,
-    view: &View,
-) -> Result<bool, CliError> {
-    let working: Change = load_object(repo, repo.workspace_working_copy(view)?)?;
-    let mut work: Vec<ObjectId> = working.parents.clone();
-    work.extend(view.branches().iter().map(|(_, revision)| revision.clone()));
-    work.extend(view.tags().iter().map(|(_, revision)| revision.clone()));
-    let mut seen = HashSet::new();
-    while let Some(revision) = work.pop() {
-        if !seen.insert(revision.clone()) {
-            continue;
-        }
-        if idx
-            .creator(&revision)
-            .is_some_and(|operation| operation.undone)
-        {
-            continue;
-        }
-        if mapping.git_for_revision(&revision).is_some() {
-            continue;
-        }
-        return Ok(true);
-    }
-    Ok(false)
-}
-
-/// Whether this successful writing command needs a Git export: the first
-/// sync, a View different from the last Git sync boundary, or an Exportable
-/// Revision missing from the mapping.
-fn export_needed(
-    repo: &Repo,
-    idx: &OpIndex,
-    mapping: &Mapping,
-    mut ctx: Option<&mut BridgeContext>,
-) -> Result<bool, CliError> {
-    let has_pending = match ctx.as_deref_mut() {
-        Some(ctx) => ctx.export_pending(repo),
-        None => crate::git::sync::has_pending_export(repo),
-    };
-    if mapping.sync_point().is_none() || has_pending {
-        return Ok(true);
-    }
-    let current_id = idx.current_view().ok_or(KernelError::InvalidParams(
-        "Git export needs a current view",
-    ))?;
-    let changed_since_import = idx
-        .ops()
-        .iter()
-        .rev()
-        .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
-        .is_none_or(|op| op.output_view != *current_id);
-    if changed_since_import {
-        return Ok(true);
-    }
-    let wc_state = ctx.as_deref().and_then(BridgeContext::wc_state);
-    let bridge_marked = ctx.as_deref().and_then(BridgeContext::bridge_marked);
-    if crate::git::sync::marks_need_update_with_cache(repo, wc_state, bridge_marked)? {
-        return Ok(true);
-    }
-    if ctx
-        .as_deref()
-        .and_then(BridgeContext::desired_head)
-        .is_some()
-    {
-        return Ok(true);
-    }
-    let view: View = load_object(repo, current_id)?;
-    mapping_lacks_exportable_revision(repo, idx, mapping, &view)
-}
-
-/// Completes a successful writing command while its repository lock is held:
-/// export to colocated Git when the View, skip-worktree marks, or exportable
-/// revision set requires it. Read-only commands never call this hook.
-pub fn finish(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-) -> Result<(), CliError> {
-    finish_with_context(repo, idx, signer, None)
-}
-
-/// Same as [`finish`], reusing cached [`Mapping`], [`WcState`], and
-/// `bridge_marked` state from `ctx` when still valid.
-pub(crate) fn finish_with_context(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    mut ctx: Option<&mut BridgeContext>,
-) -> Result<(), CliError> {
-    let colocated = match ctx.as_deref_mut() {
-        Some(ctx) => ctx.is_colocated(repo),
-        None => has_colocated_git(repo),
-    };
-    if !colocated {
-        return Ok(());
-    }
-    let cached_mapping = ctx.as_deref_mut().and_then(|c| c.take_mapping(idx));
-    let mapping = match cached_mapping {
-        Some(mapping) => mapping,
-        None => mapping::load(repo, idx)?,
-    };
-    if export_needed(repo, idx, &mapping, ctx.as_deref_mut())? {
-        if let Some(ctx) = ctx.as_deref_mut() {
-            ctx.invalidate_export_pending();
-        }
-        crate::git::sync::export_with_context(repo, idx, signer, &mapping, ctx.as_deref_mut())?;
-        if let Some(ctx) = ctx {
-            ctx.invalidate_after_export();
-        }
-    } else if let Some(ctx) = ctx {
-        ctx.set_mapping(idx, mapping);
-    }
-    Ok(())
-}
-
-/// Runs an explicit Git export for `ord git sync`, bypassing the fast-path
-/// View/mapping gate so deferred ref updates retry once a blocking Git
-/// operation finishes, reusing cached [`BridgeContext`] state when valid.
-pub(crate) fn finish_sync_with_context(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    mut ctx: Option<&mut BridgeContext>,
-    unavailable_policy: GitUnavailablePolicy,
-) -> Result<ExportSummary, CliError> {
-    let colocated = match ctx.as_deref_mut() {
-        Some(ctx) => ctx.is_colocated(repo),
-        None => has_colocated_git(repo),
-    };
-    if !colocated {
-        return Err(CliError::NotColocated);
-    }
-    let cached_mapping = ctx.as_deref_mut().and_then(|c| c.take_mapping(idx));
-    let mapping = match cached_mapping {
-        Some(mapping) => mapping,
-        None => mapping::load(repo, idx)?,
-    };
-    if let Some(ctx) = ctx.as_deref_mut() {
-        ctx.invalidate_export_pending();
-    }
-    let summary = crate::git::sync::export_with_context_and_policy(
-        repo,
-        idx,
-        signer,
-        &mapping,
-        ctx.as_deref_mut(),
-        unavailable_policy,
-    )?;
-    if let Some(ctx) = ctx {
-        ctx.invalidate_after_export();
-    }
-    Ok(summary)
-}
-
+pub use self::bridge_finish::finish;
+use self::bridge_finish::has_colocated_git;
+#[cfg(test)]
+use self::bridge_finish::load_object;
+pub(crate) use self::bridge_finish::{finish_sync_with_context, finish_with_context};
 #[cfg(test)]
 mod tests;

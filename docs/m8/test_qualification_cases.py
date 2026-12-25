@@ -42,9 +42,13 @@ class M8CaseTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, code)
 
     def run_cli(self, *args: str) -> tuple[int, str, str]:
+        env = dict(os.environ)
+        existing_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = f"{REPO}{os.pathsep}{existing_pp}" if existing_pp else str(REPO)
         completed = subprocess.run(
             [sys.executable, str(CHECK_PATH), *args],
             cwd=REPO,
+            env=env,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -403,6 +407,8 @@ class ReviewValidatorTests(M8CaseTest):
             env = dict(os.environ)
             env.pop("ORD_M8_AUDIT_WIRE", None)
             env["ORD_M8_EVIDENCE_DIR"] = str(evidence_dir)
+            existing_pp = env.get("PYTHONPATH")
+            env["PYTHONPATH"] = f"{REPO}{os.pathsep}{existing_pp}" if existing_pp else str(REPO)
             completed = subprocess.run(
                 [sys.executable, str(CHECK_PATH), "audit-wire"],
                 cwd=REPO,

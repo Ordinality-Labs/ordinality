@@ -240,8 +240,8 @@ fn run_native_stage_hook(
                 "allow_tracked_hooks"
             }
         };
-        pqvcs_cli_core::stderr::write_line(&format!(
-            "ord: warning: skipping {} (run `ord config set {enable_key} true` to enable)",
+        pqvcs_cli_core::helpers::write_warning(&format!(
+            "skipping {} (run `ord config set {enable_key} true` to enable)",
             stage.native_label()
         ));
     }
@@ -275,20 +275,21 @@ pub fn run_pre_save(
         )?;
     }
 
-    if config.git_pre_commit_enabled() && colocated {
-        if let Some(git_hook) = resolve_git_hook(repo_root, "pre-commit")? {
-            let label = format!("git pre-commit ({})", git_hook.display());
-            run_hook_file(
-                repo_root,
-                &git_hook,
-                HookStage::PreSave.as_str(),
-                &label,
-                signer_kind,
-                &[],
-                &[],
-                config.hook_timeout(),
-            )?;
-        }
+    if config.git_pre_commit_enabled()
+        && colocated
+        && let Some(git_hook) = resolve_git_hook(repo_root, "pre-commit")?
+    {
+        let label = format!("git pre-commit ({})", git_hook.display());
+        run_hook_file(
+            repo_root,
+            &git_hook,
+            HookStage::PreSave.as_str(),
+            &label,
+            signer_kind,
+            &[],
+            &[],
+            config.hook_timeout(),
+        )?;
     }
 
     Ok(())
@@ -356,8 +357,8 @@ pub fn run_commit_msg(
         resolve_hook_executable(&native_base, stage.as_str(), stage.native_label(), false)?
     } else {
         if has_any_hook_candidate(&native_base) {
-            pqvcs_cli_core::stderr::write_line(&format!(
-                "ord: warning: skipping {} (run `ord config set allow_tracked_hooks true` to enable)",
+            pqvcs_cli_core::helpers::write_warning(&format!(
+                "skipping {} (run `ord config set allow_tracked_hooks true` to enable)",
                 stage.native_label()
             ));
         }

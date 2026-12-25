@@ -4,6 +4,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use pqvcs_kernel::encoding::Canonical;
@@ -16,8 +17,8 @@ use crate::repo::{
     check_entry_owner, check_file_owner, check_oplog_owner, claim, create_flushed, exists,
     flush_dir, io_err, lock_open_file, make_init_dir, not_repo_dir_error, open_file_nofollow,
     probe_repo_dir, read_config_from_file, resolve_lock_wait, set_metadata_entries_owner, unclaim,
-    validate_repo_owner, write_lock_info, LockMode, Repo, DEFAULT_WORKSPACE_NAME, FORMAT,
-    LOCK_INFO_FILE, LOCK_WAIT_ENV, REPO_DIR,
+    validate_repo_owner, write_lock_info, LockMode, OplogCheck, Repo, DEFAULT_WORKSPACE_NAME,
+    FORMAT, LOCK_INFO_FILE, LOCK_WAIT_ENV, REPO_DIR,
 };
 use crate::temp_name;
 
@@ -215,6 +216,7 @@ pub(crate) fn try_open_secondary_workspace(
     mode: LockMode,
     lock_timeout: Option<Duration>,
     command: Option<&str>,
+    oplog_check: OplogCheck,
     check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
 ) -> Option<Result<Repo, CliError>> {
     let ws_path = dir.join(WORKSPACE_POINTER_FILE);
@@ -230,6 +232,7 @@ pub(crate) fn try_open_secondary_workspace(
         mode,
         lock_timeout,
         command,
+        oplog_check,
         check_owner,
     ))
 }
@@ -246,6 +249,7 @@ fn open_secondary_workspace(
     mode: LockMode,
     lock_timeout: Option<Duration>,
     command: Option<&str>,
+    oplog_check: OplogCheck,
     check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
 ) -> Result<Repo, CliError> {
     check_owner(dir, dir_subject)?;
@@ -267,7 +271,9 @@ fn open_secondary_workspace(
         open_file_nofollow(&lock_path, lock_access).map_err(|e| io_err(&lock_path, e))?;
     check_file_owner(&lock_path, &lock_file, &lock_meta, check_owner)?;
 
-    check_oplog_owner(&primary_dir.join("oplog"), check_owner)?;
+    if oplog_check == OplogCheck::Verify {
+        check_oplog_owner(&primary_dir.join("oplog"), check_owner)?;
+    }
 
     Repo::finish_open(
         root,
@@ -283,6 +289,7 @@ fn open_secondary_workspace(
         mode,
         lock_timeout,
         command,
+        oplog_check == OplogCheck::Verify,
     )
 }
 
@@ -297,6 +304,7 @@ impl Repo {
         mode: LockMode,
         lock_timeout: Option<Duration>,
         command: Option<&str>,
+        oplog_owner_checked: bool,
     ) -> Result<Self, CliError> {
         // Config first, so a repository that must not run is refused without
         // waiting for its lock.
@@ -326,6 +334,7 @@ impl Repo {
             config,
             mode,
             _lock: Some(lock),
+            oplog_owner_checked: AtomicBool::new(oplog_owner_checked),
         })
     }
 
@@ -488,12 +497,12 @@ impl Repo {
         view: &'a View,
     ) -> Result<&'a ObjectId, CliError> {
         let ws_rev = self.workspace_working_copy(view)?;
-        if let Some(local_rev) = self.read_wc_rev()? {
-            if local_rev != *ws_rev {
-                return Err(CliError::StaleWorkspace {
-                    workspace: self.workspace_name().to_owned(),
-                });
-            }
+        if let Some(local_rev) = self.read_wc_rev()?
+            && local_rev != *ws_rev
+        {
+            return Err(CliError::StaleWorkspace {
+                workspace: self.workspace_name().to_owned(),
+            });
         }
         Ok(ws_rev)
     }

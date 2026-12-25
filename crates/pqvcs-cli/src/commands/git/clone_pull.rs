@@ -1,6 +1,7 @@
 //! `ord git clone` and `ord git pull` implementations.
 
 use std::ffi::OsStr;
+use std::fs;
 use std::path::PathBuf;
 
 use clap::Args;
@@ -16,25 +17,28 @@ use super::super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::super::init::InitArgs;
 use super::super::integrate::load_change;
 use super::super::log::{hex_prefix, HEX_PREFIX};
+use super::super::merge::MergeArgs;
 use super::super::rebase::RebaseArgs;
 use super::super::save::id_prefix;
 use super::super::undo::refuse_git_in_progress;
-use super::super::RunContext;
-use super::{current_attached_branch, find_checked_git, open_write, resolve_push_remote};
+use super::super::{OutputBuffer, RunContext};
+use super::{
+    current_attached_branch, find_checked_git, json_output, open_write, resolve_push_remote,
+};
 use crate::bridge_context::DesiredHead;
 use crate::display::escape;
 use crate::git::binary::Git;
 use crate::git::drift::ref_for_branch;
 use crate::head::{self, LocalHead};
 use crate::helpers::load_view;
-use crate::keys::LazySigner;
+use crate::keys::{ensure_key_store_outside_repo, LazySigner};
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
 use crate::CliError;
 
-/// Arguments of `ord git clone`.
+/// Arguments of `ord clone` / `ord git clone`.
 #[derive(Debug, Args)]
 pub struct CloneArgs {
     /// Remote repository URL or local path to clone.
@@ -47,16 +51,25 @@ pub struct CloneArgs {
     /// Create a shallow clone with history truncated to the specified number of commits.
     #[arg(long, value_name = "DEPTH")]
     pub depth: Option<u32>,
+    /// Initialize and clone submodules recursively.
+    #[arg(long)]
+    pub recursive: bool,
+    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
+    #[arg(long)]
+    pub json: bool,
 }
 
-/// Arguments of `ord git pull`.
+/// Arguments of `ord pull` / `ord git pull`.
 #[derive(Debug, Args)]
 pub struct PullArgs {
-    /// Rebase local commits onto the upstream branch when diverged (default behavior).
-    #[arg(long)]
+    /// Rebase local commits onto the upstream branch when diverged.
+    #[arg(long, conflicts_with_all = ["ff_only", "merge"])]
     pub rebase: bool,
-    /// Refuse to rebase; fail if a fast-forward is not possible.
-    #[arg(long, conflicts_with = "rebase")]
+    /// Create a native merge revision when local and upstream branches have diverged.
+    #[arg(long, conflicts_with_all = ["rebase", "ff_only"])]
+    pub merge: bool,
+    /// Refuse to rebase or merge; fail if a fast-forward is not possible.
+    #[arg(long, conflicts_with_all = ["rebase", "merge"])]
     pub ff_only: bool,
     /// Allow pull during an active Git operation or with unsaved working-copy edits.
     #[arg(long)]
@@ -64,6 +77,9 @@ pub struct PullArgs {
     /// Show what pull would change without fetching or modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
+    #[arg(long)]
+    pub json: bool,
     /// Remote name to fetch from (defaults to the current branch's configured remote or `origin`).
     pub remote: Option<String>,
     /// Remote branch name to integrate (defaults to the current branch's upstream branch).
@@ -94,7 +110,11 @@ fn derive_clone_dir_name(url: &str) -> Result<String, CliError> {
     Ok(segment.to_owned())
 }
 
-pub(super) fn clone_repo(args: &CloneArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(super) fn clone_repo(
+    args: &CloneArgs,
+    ctx: &RunContext,
+    json_cmd: &str,
+) -> Result<(), CliError> {
     validate_git_arg(
         &args.url,
         "clone URL must be non-empty and not start with '-'",
@@ -109,6 +129,12 @@ pub(super) fn clone_repo(args: &CloneArgs, ctx: &RunContext) -> Result<(), CliEr
         Some(dir) => ctx.resolve_external(dir),
         None => ctx.external_dir().join(derive_clone_dir_name(&args.url)?),
     };
+    // Validate key-store boundary before cloning so a key store inside the
+    // target directory fails cleanly without leaving a half-cloned repository.
+    let key_store = ctx.key_store()?;
+    ensure_key_store_outside_repo(&target_dir, &key_store)?;
+
+    let existed_before = target_dir.exists();
     let git = Git::find(ctx.external_dir()).map_err(|reason| CliError::Git {
         command: "clone".to_owned(),
         status: None,
@@ -125,24 +151,68 @@ pub(super) fn clone_repo(args: &CloneArgs, ctx: &RunContext) -> Result<(), CliEr
         git_args.push(OsStr::new("--depth"));
         git_args.push(OsStr::new(depth.as_str()));
     }
+    if args.recursive {
+        git_args.push(OsStr::new("--recursive"));
+    }
     git_args.push(OsStr::new("--"));
     git_args.push(OsStr::new(args.url.as_str()));
     git_args.push(target_dir.as_os_str());
 
     // No `.ord` repository exists yet, so no `.ord` write lock is held during network I/O.
-    git.run_clone_interactive(ctx.external_dir(), &git_args)?;
+    if args.json {
+        let _ = git.run_clone(ctx.external_dir(), &git_args)?;
+    } else {
+        git.run_clone_interactive(ctx.external_dir(), &git_args)?;
+    }
 
-    super::super::init::init(
+    let init_ctx = if args.json {
+        ctx.clone()
+            .with_output_buffers(OutputBuffer::new(), OutputBuffer::new())
+    } else {
+        ctx.clone()
+    };
+    let init_res = super::super::init::init(
         &InitArgs {
             git: true,
             no_git: false,
             strict: false,
             sha512: false,
             json: false,
-            directory: Some(target_dir),
+            directory: Some(target_dir.clone()),
         },
-        ctx,
-    )
+        &init_ctx,
+    );
+    if let Err(err) = init_res {
+        if !existed_before && target_dir.exists() {
+            if fs::remove_dir_all(&target_dir).is_ok() {
+                return Err(err);
+            }
+            return Err(CliError::Integrate(format!(
+                "colocated initialization failed after cloning into '{}': {err}; \
+                 cleanup failed — remove the directory or run 'ord init {}' to recover",
+                escape(target_dir.as_os_str().as_encoded_bytes()),
+                escape(target_dir.as_os_str().as_encoded_bytes()),
+            )));
+        }
+        return Err(CliError::Integrate(format!(
+            "colocated initialization failed after cloning into '{}': {err}; \
+             Git clone was left intact — resolve the error and run 'ord init {}' to finish setup",
+            escape(target_dir.as_os_str().as_encoded_bytes()),
+            escape(target_dir.as_os_str().as_encoded_bytes()),
+        )));
+    }
+    if args.json {
+        let out = json_output::format_clone_json(
+            json_cmd,
+            &args.url,
+            &target_dir,
+            args.branch.as_deref(),
+            args.depth,
+            args.recursive,
+        );
+        return super::super::save::write_stdout(ctx, &out);
+    }
+    Ok(())
 }
 
 fn resolve_upstream_branch(git: &Git, current_branch: &str, explicit: Option<&str>) -> String {
@@ -157,22 +227,21 @@ fn resolve_upstream_branch(git: &Git, current_branch: &str, explicit: Option<&st
             OsStr::new(key.as_str()),
         ],
         b"",
-    ) {
-        if let Ok(text) = std::str::from_utf8(&out) {
-            let trimmed = text.trim();
-            if let Some(branch) = trimmed.strip_prefix("refs/heads/") {
-                if !branch.is_empty() {
-                    return branch.to_owned();
-                }
-            } else if !trimmed.is_empty() {
-                return trimmed.to_owned();
+    ) && let Ok(text) = std::str::from_utf8(&out)
+    {
+        let trimmed = text.trim();
+        if let Some(branch) = trimmed.strip_prefix("refs/heads/") {
+            if !branch.is_empty() {
+                return branch.to_owned();
             }
+        } else if !trimmed.is_empty() {
+            return trimmed.to_owned();
         }
     }
     current_branch.to_owned()
 }
 
-pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliError> {
     if let Some(remote) = &args.remote {
         validate_git_arg(
             remote,
@@ -186,7 +255,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
         )?;
     }
     if args.dry_run {
-        return pull_dry_run(args, ctx);
+        return pull_dry_run(args, ctx, json_cmd);
     }
 
     let (repo, mut idx, key_store) = open_write(ctx)?;
@@ -215,7 +284,11 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
     drop(signer);
     drop(idx);
     drop(repo);
-    git.run_interactive(&fetch_args)?;
+    if args.json {
+        let _ = git.run(&fetch_args, b"")?;
+    } else {
+        git.run_interactive(&fetch_args)?;
+    }
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::super::open_index_write(&repo)?;
@@ -263,6 +336,19 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let local_rev = view.branch(current_branch.as_bytes()).cloned();
     if local_rev.as_ref() == Some(&upstream_rev) {
+        if args.json {
+            let rev_str = upstream_rev.render();
+            let out = json_output::format_pull_json(
+                json_cmd,
+                "up_to_date",
+                false,
+                &remote,
+                &current_branch,
+                &upstream_ref,
+                Some(&rev_str),
+            );
+            return super::super::save::write_stdout(ctx, &out);
+        }
         return super::super::save::write_stdout(ctx, "Already up to date.\n");
     }
 
@@ -274,6 +360,19 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Some(local) = &local_rev {
         let local_ancestors = revset::ancestors_of(&repo, [local.clone()])?;
         if local_ancestors.contains(&upstream_rev) {
+            if args.json {
+                let rev_str = local.render();
+                let out = json_output::format_pull_json(
+                    json_cmd,
+                    "up_to_date",
+                    false,
+                    &remote,
+                    &current_branch,
+                    &upstream_ref,
+                    Some(&rev_str),
+                );
+                return super::super::save::write_stdout(ctx, &out);
+            }
             return super::super::save::write_stdout(ctx, "Already up to date.\n");
         }
     }
@@ -341,12 +440,25 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
                 source: Box::new(source),
             })?;
         }
-        let out = format!(
-            "Fast-forwarded {} to {} ({})\n",
-            escape(current_branch.as_bytes()),
-            hex_prefix(upstream_rev.digest(), HEX_PREFIX),
-            escape(upstream_ref.as_bytes()),
-        );
+        let out = if args.json {
+            let rev_str = upstream_rev.render();
+            json_output::format_pull_json(
+                json_cmd,
+                "fast_forward",
+                false,
+                &remote,
+                &current_branch,
+                &upstream_ref,
+                Some(&rev_str),
+            )
+        } else {
+            format!(
+                "Fast-forwarded {} to {} ({})\n",
+                escape(current_branch.as_bytes()),
+                hex_prefix(upstream_rev.digest(), HEX_PREFIX),
+                escape(upstream_ref.as_bytes()),
+            )
+        };
         return super::super::save::write_stdout(ctx, &out)
             .and_then(|()| {
                 super::super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
@@ -359,33 +471,70 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     if args.ff_only {
         return Err(CliError::Integrate(format!(
-            "cannot fast-forward '{}': diverged from '{}'; re-run without --ff-only to rebase",
+            "cannot fast-forward '{}': diverged from '{}'; run 'ord pull --rebase' or 'ord pull --merge'",
             escape(current_branch.as_bytes()),
             escape(upstream_ref.as_bytes()),
         )));
     }
 
-    // Diverged: release our write lock and delegate to conflict-preserving `ord rebase`.
+    // Diverged: release our write lock and delegate to native `ord merge` or `ord rebase`.
     drop(bridge);
     drop(signer);
     drop(idx);
     drop(repo);
-    super::super::rebase::rebase(
-        &RebaseArgs {
-            revision: None,
-            source: None,
-            branch: Some(current_branch),
-            destination: vec![upstream_ref],
-            force: args.force,
-            dry_run: false,
-            json: false,
-        },
-        ctx,
-    )
+    let sub_ctx = if args.json {
+        ctx.clone()
+            .with_output_buffers(OutputBuffer::new(), OutputBuffer::new())
+    } else {
+        ctx.clone()
+    };
+    let action = if args.merge {
+        let merge_msg = format!("Merge {} into {}", upstream_ref, current_branch);
+        super::super::merge::merge(
+            &MergeArgs {
+                revisions: vec![upstream_ref.clone()],
+                message: Some(merge_msg),
+                no_ff: false,
+                force: args.force,
+                dry_run: false,
+                json: false,
+            },
+            &sub_ctx,
+        )?;
+        "merge"
+    } else {
+        super::super::rebase::rebase(
+            &RebaseArgs {
+                revision: None,
+                source: None,
+                branch: Some(current_branch.clone()),
+                destination: vec![upstream_ref.clone()],
+                force: args.force,
+                dry_run: false,
+                json: false,
+            },
+            &sub_ctx,
+        )?;
+        "rebase"
+    };
+    if args.json {
+        let rev_str = upstream_rev.render();
+        let out = json_output::format_pull_json(
+            json_cmd,
+            action,
+            false,
+            &remote,
+            &current_branch,
+            &upstream_ref,
+            Some(&rev_str),
+        );
+        return super::super::save::write_stdout(ctx, &out);
+    }
+    Ok(())
 }
 
-fn pull_dry_run(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
-    run_dry_run(ctx, args.force, "ord git pull", |state| {
+fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliError> {
+    run_dry_run(ctx, args.force, json_cmd, |state| {
         if !crate::git::colocate::is_colocated(state.repo) {
             return Err(CliError::NotColocated);
         }
@@ -407,6 +556,18 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
             .get(upstream_ref.as_bytes())
             .cloned()
         else {
+            if args.json {
+                let out = json_output::format_pull_json(
+                    json_cmd,
+                    "fetch",
+                    true,
+                    &remote,
+                    &current_branch,
+                    &upstream_ref,
+                    None,
+                );
+                return super::super::save::write_stdout(ctx, &out);
+            }
             return super::super::save::write_stdout(
                 ctx,
                 &format!(
@@ -419,6 +580,19 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
         };
         let local_rev = view.branch(current_branch.as_bytes()).cloned();
         if local_rev.as_ref() == Some(&upstream_rev) {
+            if args.json {
+                let rev_str = upstream_rev.render();
+                let out = json_output::format_pull_json(
+                    json_cmd,
+                    "up_to_date",
+                    true,
+                    &remote,
+                    &current_branch,
+                    &upstream_ref,
+                    Some(&rev_str),
+                );
+                return super::super::save::write_stdout(ctx, &out);
+            }
             return super::super::save::write_stdout(
                 ctx,
                 &format!(
@@ -435,6 +609,19 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
             Some(local) => upstream_ancestors.contains(local),
         };
         if can_ff {
+            if args.json {
+                let rev_str = upstream_rev.render();
+                let out = json_output::format_pull_json(
+                    json_cmd,
+                    "fast_forward",
+                    true,
+                    &remote,
+                    &current_branch,
+                    &upstream_ref,
+                    Some(&rev_str),
+                );
+                return super::super::save::write_stdout(ctx, &out);
+            }
             let current_wc = load_change(state.overlay, &view.working_copy)?;
             let upstream_change = load_change(state.overlay, &upstream_rev)?;
             let header = format!(
@@ -453,11 +640,47 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
             super::super::save::write_stdout(ctx, &out)
         } else if args.ff_only {
             Err(CliError::Integrate(format!(
-                "cannot fast-forward '{}': diverged from '{}'",
+                "cannot fast-forward '{}': diverged from '{}'; run 'ord pull --rebase' or 'ord pull --merge'",
                 escape(current_branch.as_bytes()),
                 escape(upstream_ref.as_bytes()),
             )))
+        } else if args.merge {
+            if args.json {
+                let rev_str = upstream_rev.render();
+                let out = json_output::format_pull_json(
+                    json_cmd,
+                    "merge",
+                    true,
+                    &remote,
+                    &current_branch,
+                    &upstream_ref,
+                    Some(&rev_str),
+                );
+                return super::super::save::write_stdout(ctx, &out);
+            }
+            super::super::save::write_stdout(
+                ctx,
+                &format!(
+                    "Would fetch from {} and merge {} into {}.\n",
+                    escape(remote.as_bytes()),
+                    escape(upstream_ref.as_bytes()),
+                    escape(current_branch.as_bytes()),
+                ),
+            )
         } else {
+            if args.json {
+                let rev_str = upstream_rev.render();
+                let out = json_output::format_pull_json(
+                    json_cmd,
+                    "rebase",
+                    true,
+                    &remote,
+                    &current_branch,
+                    &upstream_ref,
+                    Some(&rev_str),
+                );
+                return super::super::save::write_stdout(ctx, &out);
+            }
             super::super::save::write_stdout(
                 ctx,
                 &format!(

@@ -3,7 +3,10 @@ fn invalid(field: &'static str) -> DecodeError {
 }
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::error::DecodeError;
-use pqvcs_kernel::git::*;
+use pqvcs_kernel::git::{
+    git_object_id, parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType,
+    GitSyncRecord, HeadState, ObjectFormat, Origin,
+};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::ChangeId;
 

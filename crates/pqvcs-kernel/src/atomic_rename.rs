@@ -274,14 +274,14 @@ where
         });
     }
 
-    if options.sync_parent_dir {
-        if let Err(source) = sync_dir_op(parent) {
-            return Err(AtomicPublishError {
-                step: AtomicPublishStep::SyncDir,
-                path: parent.to_path_buf(),
-                source,
-            });
-        }
+    if options.sync_parent_dir
+        && let Err(source) = sync_dir_op(parent)
+    {
+        return Err(AtomicPublishError {
+            step: AtomicPublishStep::SyncDir,
+            path: parent.to_path_buf(),
+            source,
+        });
     }
 
     Ok(())

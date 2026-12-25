@@ -93,6 +93,59 @@ impl ObjectKindCounts {
     }
 }
 
+/// Streams the stable JSON representation of a successful verification.
+pub(crate) fn write_summary_json<S: crate::json::JsonSink>(
+    w: &mut crate::json::JsonWriter<S>,
+    summary: &Summary,
+) {
+    w.object(|obj| {
+        obj.field_u64("operations", summary.operations);
+        obj.field_array("signers", |arr| {
+            for signer in &summary.signers {
+                let key_id = hex::encode(signer.key_id.as_bytes());
+                arr.object(|s| {
+                    s.field_str("key_id", &key_id);
+                    match &signer.kind {
+                        SignerKind::Device => {
+                            s.field_str("kind", "device");
+                            s.field_opt_str("label", signer.label.as_deref());
+                            s.field_bool("trusted", signer.trusted);
+                        }
+                        SignerKind::Agent { run } => {
+                            let run_hex = hex::encode(run);
+                            s.field_str("kind", "agent");
+                            s.field_str("run", &run_hex);
+                            if let Some(delegator) = &signer.delegator {
+                                let del_hex = hex::encode(delegator.as_bytes());
+                                s.field_str("delegator", &del_hex);
+                            }
+                            s.field_opt_str("label", signer.label.as_deref());
+                            s.field_bool("trusted", signer.trusted);
+                        }
+                    }
+                });
+            }
+        });
+        obj.field_u64("objects", summary.objects);
+        obj.field_u64("unknown_kind_objects", summary.not_decoded);
+        obj.field_array("warnings", |arr| {
+            if let Some(warning) = tail_warning(&summary.report) {
+                arr.str(&warning);
+            }
+        });
+        obj.field_object("operation_log", |op_log| {
+            op_log.field_u64(
+                "unrecovered_tail_bytes",
+                summary.report.unrecovered_tail_bytes,
+            );
+            op_log.field_u64(
+                "unrecovered_tail_offset",
+                summary.report.unrecovered_tail_offset,
+            );
+        });
+    });
+}
+
 /// The stable JSON representation of a successful verification.
 pub fn summary_json(summary: &Summary) -> Json {
     let signers = summary
@@ -210,17 +263,17 @@ pub fn render_styled(summary: &Summary, style: Style) -> String {
             style.dim(&suffix)
         ));
         for agent in &summary.signers {
-            if let SignerKind::Agent { run } = &agent.kind {
-                if agent.delegator == Some(s.key_id) {
-                    let agent_id = hex::encode(agent.key_id.as_bytes());
-                    let agent_suffix = format_signer_trust_suffix(agent);
-                    out.push_str(&format!(
-                        "    {} {}{}\n",
-                        style.revision_id_unique(&agent_id),
-                        style.signer_agent(&format!("agent run {}", hex::encode(run))),
-                        style.dim(&agent_suffix)
-                    ));
-                }
+            if let SignerKind::Agent { run } = &agent.kind
+                && agent.delegator == Some(s.key_id)
+            {
+                let agent_id = hex::encode(agent.key_id.as_bytes());
+                let agent_suffix = format_signer_trust_suffix(agent);
+                out.push_str(&format!(
+                    "    {} {}{}\n",
+                    style.revision_id_unique(&agent_id),
+                    style.signer_agent(&format!("agent run {}", hex::encode(run))),
+                    style.dim(&agent_suffix)
+                ));
             }
         }
     }

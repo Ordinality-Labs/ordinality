@@ -185,14 +185,26 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         GitCommand::Colocate(args) => colocate(args, ctx),
         GitCommand::Sync(args) => sync(args, ctx),
-        GitCommand::Clone(args) => clone_pull::clone_repo(args, ctx),
+        GitCommand::Clone(args) => clone_pull::clone_repo(args, ctx, "git clone"),
         GitCommand::Fetch(args) => fetch(args, ctx),
-        GitCommand::Pull(args) => clone_pull::pull(args, ctx),
+        GitCommand::Pull(args) => clone_pull::pull(args, ctx, "git pull"),
         GitCommand::Push(args) => push(args, ctx),
         GitCommand::Lfs(args) => git_lfs(args, ctx),
         GitCommand::Submodule(args) => git_submodule(args, ctx),
         GitCommand::Mapping(args) => mapping(args, ctx),
     }
+}
+
+/// Top-level `ord clone` entrypoint.
+pub fn clone_top(args: &CloneArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
+    clone_pull::clone_repo(args, ctx, "clone")
+}
+
+/// Top-level `ord pull` entrypoint.
+pub fn pull_top(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
+    clone_pull::pull(args, ctx, "pull")
 }
 
 /// Opens the repository with its writing lock and locates the key store.
@@ -218,7 +230,7 @@ fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
         .collect();
     entries.sort_unstable();
     if args.json {
-        super::log::print(&json_output::format_mapping_json(entries), ctx)
+        json_output::print_mapping_json(ctx, &entries)
     } else {
         let mut lines = String::new();
         for (git, revision) in entries {
@@ -500,7 +512,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         git_args.push(OsStr::new("--set-upstream"));
     }
     if args.no_verify {
-        ctx.write_stderr_line("ord: warning: skipping pre-push hooks (--no-verify)");
+        ctx.write_warning("skipping pre-push hooks (--no-verify)");
         git_args.push(OsStr::new("--no-verify"));
     }
     git_args.push(OsStr::new(remote.as_str()));
@@ -527,8 +539,8 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if !args.no_verify {
         crate::hooks::run_pre_push(&repo_root, &repo_config, signer_kind)?;
         if !push_hooks_enabled && crate::hooks::has_git_hook(&repo_root, "pre-push") {
-            ctx.write_stderr_line(
-                "ord: warning: skipping Git pre-push hook (run `ord config set git_pre_push_hook true` to enable)",
+            ctx.write_warning(
+                "skipping Git pre-push hook (run `ord config set git_pre_push_hook true` to enable)",
             );
         }
     }
@@ -747,12 +759,11 @@ fn resolve_push_remote(
                 OsStr::new(key.as_str()),
             ],
             b"",
-        ) {
-            if let Ok(text) = std::str::from_utf8(&out) {
-                let remote = text.trim();
-                if !remote.is_empty() {
-                    return Ok(remote.to_owned());
-                }
+        ) && let Ok(text) = std::str::from_utf8(&out)
+        {
+            let remote = text.trim();
+            if !remote.is_empty() {
+                return Ok(remote.to_owned());
             }
         }
     }

@@ -10,9 +10,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
 
-import integration_port_registration as ipr  # noqa: E402
+from docs.m8 import integration_port_registration as ipr
 
 
 def load_manifest() -> dict:
@@ -33,7 +32,7 @@ class IntegrationPortRegistrationPositiveTests(unittest.TestCase):
         ipr.validate_manifest(self.manifest, REPO)
 
     def test_integrator_inventory_counts_and_boundary_are_explicit(self) -> None:
-        self.assertEqual(43, len(self.manifest["ownership"]["ownedFiles"]))
+        self.assertEqual(42, len(self.manifest["ownership"]["ownedFiles"]))
         self.assertEqual(6, len(self.manifest["integrationPorts"]))
         self.assertEqual(2, len(self.manifest["dependencyQualification"]["cryptoProviders"]))
         self.assertEqual(2, len(self.manifest["dependencyQualification"]["transport"]["directDependencies"]))

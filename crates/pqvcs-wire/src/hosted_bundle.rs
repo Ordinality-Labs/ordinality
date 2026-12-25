@@ -190,12 +190,12 @@ impl EnrollmentBundlePayload {
         repository: HostedRepositoryIdentity,
     ) -> Result<EnrollmentPreview, HostedBundleError> {
         self.validate()?;
-        if let Some(expected_repo) = self.repository_id {
-            if expected_repo != repository.repository_id {
-                return Err(HostedBundleError::Malformed(
-                    "bundle repository_id does not match this repository",
-                ));
-            }
+        if let Some(expected_repo) = self.repository_id
+            && expected_repo != repository.repository_id
+        {
+            return Err(HostedBundleError::Malformed(
+                "bundle repository_id does not match this repository",
+            ));
         }
         let scope = HostedScope::new(
             self.team_id,

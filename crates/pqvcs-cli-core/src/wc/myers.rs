@@ -146,26 +146,27 @@ fn collect_matches_raw(
 
     let n = a_end.saturating_sub(a_start);
     let m = b_end.saturating_sub(b_start);
-    if n > 0 && m > 0 {
-        if let Some(snake) = find_middle_snake(
+    if n > 0
+        && m > 0
+        && let Some(snake) = find_middle_snake(
             a.get(a_start..a_end).unwrap_or(&[]),
             b.get(b_start..b_end).unwrap_or(&[]),
-        ) {
-            let mid_a_start = a_start.saturating_add(snake.x);
-            let mid_b_start = b_start.saturating_add(snake.y);
-            let mid_a_end = a_start.saturating_add(snake.u);
-            let mid_b_end = b_start.saturating_add(snake.v);
+        )
+    {
+        let mid_a_start = a_start.saturating_add(snake.x);
+        let mid_b_start = b_start.saturating_add(snake.y);
+        let mid_a_end = a_start.saturating_add(snake.u);
+        let mid_b_end = b_start.saturating_add(snake.v);
 
-            if snake.x > 0 && snake.y > 0 {
-                collect_matches_raw(a, a_start, mid_a_start, b, b_start, mid_b_start, out);
-            }
-            let snake_len = snake.u.saturating_sub(snake.x);
-            if snake_len > 0 {
-                push_match(out, mid_a_start, mid_b_start, snake_len);
-            }
-            if snake.u < n && snake.v < m {
-                collect_matches_raw(a, mid_a_end, a_end, b, mid_b_end, b_end, out);
-            }
+        if snake.x > 0 && snake.y > 0 {
+            collect_matches_raw(a, a_start, mid_a_start, b, b_start, mid_b_start, out);
+        }
+        let snake_len = snake.u.saturating_sub(snake.x);
+        if snake_len > 0 {
+            push_match(out, mid_a_start, mid_b_start, snake_len);
+        }
+        if snake.u < n && snake.v < m {
+            collect_matches_raw(a, mid_a_end, a_end, b, mid_b_end, b_end, out);
         }
     }
 
@@ -175,11 +176,12 @@ fn collect_matches_raw(
 }
 
 fn push_match(out: &mut Vec<(usize, usize, usize)>, a: usize, b: usize, len: usize) {
-    if let Some((last_a, last_b, last_len)) = out.last_mut() {
-        if last_a.saturating_add(*last_len) == a && last_b.saturating_add(*last_len) == b {
-            *last_len = last_len.saturating_add(len);
-            return;
-        }
+    if let Some((last_a, last_b, last_len)) = out.last_mut()
+        && last_a.saturating_add(*last_len) == a
+        && last_b.saturating_add(*last_len) == b
+    {
+        *last_len = last_len.saturating_add(len);
+        return;
     }
     out.push((a, b, len));
 }

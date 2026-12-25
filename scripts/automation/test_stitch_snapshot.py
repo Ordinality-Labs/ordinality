@@ -12,10 +12,11 @@ from pathlib import Path
 from unittest import mock
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
-if str(AUTOMATION_DIR) not in sys.path:
-    sys.path.insert(0, str(AUTOMATION_DIR))
 
-import stitch_snapshot  # noqa: E402
+try:
+    from scripts.automation import stitch_snapshot
+except ModuleNotFoundError:
+    import stitch_snapshot
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -108,7 +109,7 @@ def _create_mini_repo(base: Path, crates: list[str], doc_crates: list[str]) -> P
 class StitchSnapshotTest(unittest.TestCase):
     def test_live_repo_crates_and_architecture_doc_match(self) -> None:
         crates = stitch_snapshot.parse_workspace_crates(ROOT)
-        self.assertEqual(len(crates), 39)
+        self.assertEqual(len(crates), 38)
         self.assertIn("pqvcs-path-guard", crates)
         self.assertIn("pqvcs-cli-core", crates)
         self.assertIn("pqvcs-cli-wc", crates)
@@ -122,7 +123,6 @@ class StitchSnapshotTest(unittest.TestCase):
         self.assertIn("pqvcs-wire-test-support", crates)
         self.assertIn("pqvcs-sign-test-support", crates)
         self.assertIn("pqvcs-server-sim-test-support", crates)
-        self.assertIn("pqvcs-dev-feature-unify", crates)
         self.assertIn("pqvcs-test-git-shim", crates)
         self.assertIn("pqvcs-nextest-adapter-common", crates)
         self.assertIn("pqvcs-server-proofs", crates)

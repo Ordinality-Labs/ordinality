@@ -2,7 +2,7 @@ use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::{RecordError, RecordErrorKind};
 
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_ops::fork_evidence::*;
+use pqvcs_server_ops::fork_evidence::{ForkEvidence, ForkKind, NestedHead, NestedLookup, TAG};
 use pqvcs_wire_test_support::rec_codec as e;
 
 // Feature: m4-server-core, Property AT-13/AT-C11: fork-evidence/v1 positive and single-field negatives

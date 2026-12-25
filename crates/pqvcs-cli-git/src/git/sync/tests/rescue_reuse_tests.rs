@@ -2,7 +2,10 @@ use std::fs;
 
 use pqvcs_kernel::git::ObjectFormat;
 
-use super::super::*;
+use super::super::{
+    config, ensure_rescue, load, recorded_rescue_base, store, Change, Git, GitId, GitSyncRecord,
+    HeadState,
+};
 use super::{
     build_nested_tree, empty_marker, git_write_tree, read_nested_tree_file, Scratch, TestDirSpec,
 };

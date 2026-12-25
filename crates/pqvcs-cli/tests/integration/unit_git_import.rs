@@ -7,7 +7,7 @@ use std::io::Write;
 use std::process::Command;
 
 use pqvcs_cli::error::CliError;
-use pqvcs_cli::git::import::*;
+use pqvcs_cli::git::import::import;
 use pqvcs_cli::ops::record;
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::state::{Entry, PathState, WcRecord, WcState};
@@ -41,15 +41,13 @@ fn flatten_tree(
             path.push(b'/');
         }
         path.extend_from_slice(&entry.name);
-        if entry.kind == EntryKind::Directory {
-            if let Ok(bytes) = repo.store().get(&entry.target) {
-                if let Ok(sub) = Tree::decode(&bytes) {
-                    if !sub.entries().is_empty() {
-                        flatten_tree(repo, &entry.target, &path, out)?;
-                        continue;
-                    }
-                }
-            }
+        if entry.kind == EntryKind::Directory
+            && let Ok(bytes) = repo.store().get(&entry.target)
+            && let Ok(sub) = Tree::decode(&bytes)
+            && !sub.entries().is_empty()
+        {
+            flatten_tree(repo, &entry.target, &path, out)?;
+            continue;
         }
         out.insert(
             path,
@@ -87,16 +85,13 @@ fn git_stdin(root: &std::path::Path, args: &[&str], input: &[u8]) -> Vec<u8> {
 
 fn read_head_oid(root: &std::path::Path) -> String {
     let git_dir = root.join(".git");
-    if let Ok(head) = fs::read_to_string(git_dir.join("HEAD")) {
-        if let Some(ref_path) = head.trim().strip_prefix("ref: ") {
-            if let Ok(oid) = fs::read_to_string(git_dir.join(ref_path)) {
-                let oid = oid.trim();
-                if (oid.len() == 40 || oid.len() == 64)
-                    && oid.bytes().all(|b| b.is_ascii_hexdigit())
-                {
-                    return oid.to_owned();
-                }
-            }
+    if let Ok(head) = fs::read_to_string(git_dir.join("HEAD"))
+        && let Some(ref_path) = head.trim().strip_prefix("ref: ")
+        && let Ok(oid) = fs::read_to_string(git_dir.join(ref_path))
+    {
+        let oid = oid.trim();
+        if (oid.len() == 40 || oid.len() == 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return oid.to_owned();
         }
     }
     text(&git(root, &["rev-parse", "HEAD"]))

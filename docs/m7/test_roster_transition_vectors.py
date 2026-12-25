@@ -9,9 +9,10 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import generate_roster_transition_vectors as generator  # noqa: E402
-import roster_transition_reader as reader  # noqa: E402
+from docs.m7 import (
+    generate_roster_transition_vectors as generator,
+    roster_transition_reader as reader,
+)
 
 ROOT = Path(__file__).with_name("roster-transition-vectors")
 
