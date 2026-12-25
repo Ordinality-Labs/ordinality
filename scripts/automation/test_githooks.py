@@ -8,23 +8,34 @@ import tomllib
 import unittest
 from pathlib import Path
 
-_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
-if _AUTOMATION_DIR not in sys.path:
-    sys.path.insert(0, _AUTOMATION_DIR)
-
-from githooks_binary_replay_test import BinaryReplayHooksMixin  # noqa: E402
-from githooks_parallel_test import ParallelPreCommitHooksMixin  # noqa: E402
-from githooks_test_support import (  # noqa: E402
-    assert_shared_deps_metadata,
-    cleanup_template_cache as _cleanup_template_cache,
-    copy_hook_support_into,
-    get_template_fixture,
-    git,
-    link_tool,
-    shell_path,
-    write_executable,
-    write_text,
-)
+try:
+    from scripts.automation.githooks_binary_replay_test import BinaryReplayHooksMixin
+    from scripts.automation.githooks_parallel_test import ParallelPreCommitHooksMixin
+    from scripts.automation.githooks_test_support import (
+        assert_shared_deps_metadata,
+        cleanup_template_cache as _cleanup_template_cache,
+        copy_hook_support_into,
+        get_template_fixture,
+        git,
+        link_tool,
+        shell_path,
+        write_executable,
+        write_text,
+    )
+except ModuleNotFoundError:
+    from githooks_binary_replay_test import BinaryReplayHooksMixin
+    from githooks_parallel_test import ParallelPreCommitHooksMixin
+    from githooks_test_support import (
+        assert_shared_deps_metadata,
+        cleanup_template_cache as _cleanup_template_cache,
+        copy_hook_support_into,
+        get_template_fixture,
+        git,
+        link_tool,
+        shell_path,
+        write_executable,
+        write_text,
+    )
 
 ROOT = Path(__file__).resolve().parents[2]
 ZERO_OID = "0" * 40

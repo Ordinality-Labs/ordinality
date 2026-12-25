@@ -6,7 +6,12 @@ use pqvcs_wire::capsule::{Capsule, Id as CapsuleId, Manifest};
 
 // Feature: m4-server-core, Property AT-13/AT-C18: proof preimage dictionary
 // positive vectors, single-field negatives, empty-vs-unset encoding and census.
-use pqvcs_server_proofs::proof_preimage::*;
+use pqvcs_server_proofs::proof_preimage::{
+    decode_dictionary, decode_section12_body, decode_section6_body, encode_section12_body,
+    encode_section6_body, encoded_typed_id, verify_capsule, verify_dictionary, ClosurePayload,
+    DependencyCensus, InputRef, PreimageError, PreimageErrorKind, PreimageForm, PreimageItem,
+    ProofPreimageDictionary,
+};
 use pqvcs_wire::capsule::{Section, SubjectKind};
 use pqvcs_wire_test_support::rec_codec as e;
 

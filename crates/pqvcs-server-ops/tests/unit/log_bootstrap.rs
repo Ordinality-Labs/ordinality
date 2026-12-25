@@ -3,7 +3,10 @@ use pqvcs_server_ops::envelope_v2::NativeHash;
 use pqvcs_server_ops::group_boundary::{crc32c, Hwm, StorageRole};
 
 // Feature: m4-server-core, Property AT-13: native header and empty-HWM strict bytes
-use pqvcs_server_ops::log_bootstrap::*;
+use pqvcs_server_ops::log_bootstrap::{
+    decode_header_prefix, empty_hwm, empty_hwm_bytes, header_bytes, select_storage_role,
+    NATIVE_A_HEADER, NATIVE_B_HEADER,
+};
 
 fn hex_bytes(text: &str) -> Vec<u8> {
     (0..text.len() / 2)

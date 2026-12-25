@@ -1,7 +1,10 @@
 use std::collections::BTreeSet;
 
 // Feature: m4-server-core, AT-C13: metadata admission refuses exactly.
-use pqvcs_server_identity::metadata_admission::*;
+use pqvcs_server_identity::metadata_admission::{
+    admit, Candidate, IssuedWorkload, MetadataError, Origin, PathChange, PreState, Reason, Use,
+    MAX_PATH_BYTES,
+};
 
 const DOMAIN: [u8; 16] = [1; 16];
 const REPO: [u8; 16] = [2; 16];
