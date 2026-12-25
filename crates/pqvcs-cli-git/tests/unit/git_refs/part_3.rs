@@ -613,15 +613,9 @@ fn unified_transaction_updates_refs_and_head_in_one_subprocess_and_detects_move(
 
     let logged = fs::read_to_string(&log_path).unwrap();
     let calls: Vec<&str> = logged.lines().filter(|l| !l.is_empty()).collect();
-    assert_eq!(
-        calls.len(),
-        1,
-        "unified ref+HEAD transaction should spawn exactly one git subprocess; got:\n{logged}"
-    );
     assert!(
-        calls[0].contains("update-ref --stdin -z"),
-        "expected update-ref --stdin -z, got: {}",
-        calls[0]
+        calls.is_empty(),
+        "in-process Files ref+HEAD transaction should spawn zero git subprocesses; got:\n{logged}"
     );
 
     // Concurrent HEAD move must return RefError::Moved and leave refs untouched.

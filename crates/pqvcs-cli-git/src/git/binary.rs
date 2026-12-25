@@ -110,6 +110,10 @@ pub fn current_executable_override() -> Option<PathBuf> {
     pqvcs_cli_core::executable::current_git_executable_override()
 }
 
+pub(crate) fn has_executable_override() -> bool {
+    current_executable_override().is_some()
+}
+
 pub(crate) fn effective_ord_git() -> Option<OsString> {
     current_executable_override()
         .map(PathBuf::into_os_string)
