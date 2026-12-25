@@ -14,6 +14,12 @@ pub(super) use pqvcs_cli_test_support::git::{
     RepoTemplate,
 };
 
+/// Returns `true` when Git reports `core.ignorecase = true` for `ord`.
+pub(super) fn git_ignorecase(ord: &pqvcs_cli_test_support::OrdHarness) -> bool {
+    let out = git(ord, ["config", "--get", "core.ignorecase"]);
+    out.status.success() && out.stdout.trim_ascii().eq_ignore_ascii_case(b"true")
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Output;

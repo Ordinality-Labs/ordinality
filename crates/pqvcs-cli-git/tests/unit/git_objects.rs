@@ -510,21 +510,28 @@ fn batched_writer_already_exists_during_hard_link_is_idempotent() {
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_phase1_sync_failure_prevents_publication_below_and_at_threshold() {
-    // Below threshold: sync_data failure on second staged file prevents publishing any file.
+    // Below threshold: sync_data failure on staged file prevents publishing any file.
     {
         let scratch = Scratch::new();
         let objects = scratch.0.join("objects");
         let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
-        let id1 = writer.write(GitObjectType::Blob, b"below-1").unwrap();
-        let id2 = writer.write(GitObjectType::Blob, b"below-2").unwrap();
+        let below_count = LINUX_SYNCFS_THRESHOLD - 1;
+        let ids: Vec<GitId> = (0..below_count)
+            .map(|i| {
+                writer
+                    .write(GitObjectType::Blob, format!("below-{i}").as_bytes())
+                    .unwrap()
+            })
+            .collect();
 
-        sync_data_hook::fail_on_call(1);
+        sync_data_hook::fail_on_call(below_count.saturating_sub(1));
         let err = writer.flush().unwrap_err();
         assert!(matches!(err, CliError::Io { .. }));
         sync_data_hook::reset();
 
-        assert!(!loose_path(&objects, &id1).exists());
-        assert!(!loose_path(&objects, &id2).exists());
+        for id in &ids {
+            assert!(!loose_path(&objects, id).exists());
+        }
         assert!(collect_temp_files(&objects).is_empty());
     }
 

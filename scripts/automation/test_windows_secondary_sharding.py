@@ -277,8 +277,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
                 "crates/pqvcs-sign/src/lib.rs",
                 ["NoDefaultTests"],
                 [
-                    {"lane": "NoDefaultTests", "shard": 1, "shard_count": 2},
-                    {"lane": "NoDefaultTests", "shard": 2, "shard_count": 2},
+                    {"lane": "NoDefaultTests", "shard": 1, "shard_count": 1},
                 ],
             ),
             (
@@ -286,12 +285,9 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
                 "crates/pqvcs-cli/src/main.rs",
                 ["NoDefaultTests", "FaultTests"],
                 [
-                    {"lane": "NoDefaultTests", "shard": 1, "shard_count": 2},
-                    {"lane": "NoDefaultTests", "shard": 2, "shard_count": 2},
-                    {"lane": "FaultTests", "shard": 1, "shard_count": 4},
-                    {"lane": "FaultTests", "shard": 2, "shard_count": 4},
-                    {"lane": "FaultTests", "shard": 3, "shard_count": 4},
-                    {"lane": "FaultTests", "shard": 4, "shard_count": 4},
+                    {"lane": "NoDefaultTests", "shard": 1, "shard_count": 1},
+                    {"lane": "FaultTests", "shard": 1, "shard_count": 2},
+                    {"lane": "FaultTests", "shard": 2, "shard_count": 2},
                 ],
             ),
         )
@@ -382,6 +378,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
             "WINDOWS_SECONDARY_LANES": "[]",
             "WINDOWS_BUILD_RESULT": "success",
             "WINDOWS_STATIC_RESULT": "success",
+            "WINDOWS_PR_CORE_RESULT": "skipped",
             "WINDOWS_SECONDARY_BUILD_RESULT": "skipped",
             "WINDOWS_SECONDARY_SHARD_RESULT": "skipped",
             "WINDOWS_SHARD_RESULT": "success",
