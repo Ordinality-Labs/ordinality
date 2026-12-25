@@ -23,18 +23,18 @@ pub(super) fn read_cache(path: &Path) -> Option<Cache> {
 
 /// Writes the cache deterministically as `key = value` lines.
 pub(super) fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
-    atomic_write_with_retry(
-        path,
-        render_cache(cache).as_bytes(),
-        WriteDurability::SYNC_FILE,
-    )
+    // The cache is rebuildable from Git, so it does not pay for file and
+    // directory fsyncs. The rename is still atomic to concurrent readers;
+    // after a power loss a missing, zero-filled, or tail-truncated file fails
+    // the trailing end marker check and falls back to `read_fresh`.
+    atomic_write_with_retry(path, render_cache(cache).as_bytes(), WriteDurability::NONE)
 }
 
 /// Renders the cache. Arbitrary bytes use `display::escape_ascii`, so the text
 /// is printable ASCII even when a path or identity is not.
 pub(super) fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "5");
+    line(&mut out, "format", "6");
     line(
         &mut out,
         "version",
@@ -157,6 +157,7 @@ pub(super) fn render_cache(cache: &Cache) -> String {
     for candidate in &cache.candidates {
         line(&mut out, "candidate", &render_candidate(candidate));
     }
+    line(&mut out, "end", "1");
     out
 }
 
@@ -251,11 +252,15 @@ pub(super) fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut filters = BTreeMap::new();
     let mut filter_required = BTreeSet::new();
     let mut non_deterministic_filters = BTreeSet::new();
+    let mut saw_end = false;
 
     for text_line in body.split('\n') {
+        if saw_end {
+            return None;
+        }
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "5")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "6")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "autocrlf" => set_once(&mut autocrlf, parse_cache_autocrlf(value)?)?,
@@ -304,10 +309,16 @@ pub(super) fn parse_cache(bytes: &[u8]) -> Option<Cache> {
                 }
                 non_deterministic_filters.insert(driver);
             }
+            "end" => {
+                if value != "1" {
+                    return None;
+                }
+                saw_end = true;
+            }
             _ => return None,
         }
     }
-    if format != Some(1) {
+    if format != Some(1) || !saw_end {
         return None;
     }
     Some(Cache {

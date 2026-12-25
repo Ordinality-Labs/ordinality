@@ -2,7 +2,7 @@
 
 Ordinality supports conflict-preserving revision integration (`ord rebase`, `ord merge`, `ord duplicate`) and structured working-copy conflict inspection and resolution (`ord resolve`).
 
-> **Early developer preview.** Ordinality is a local-first early developer preview with no server, no background daemon, and no multi-user landing service. File formats are drafts and not frozen, no FIPS or CNSA 2.0 compliance claim is offered, and Git author/committer identities remain unverified claims.
+> **Early developer preview.** Ordinality is a local-first early developer preview with no server, no background daemon, and no multi-user landing service. File formats are drafts and not frozen, no FIPS-validated build is shipped and no CNSA 2.0 compliance claim is offered, and Git author/committer identities remain unverified claims.
 
 ## How conflict-preserving integration works
 
@@ -12,8 +12,8 @@ Every integration command can be undone cleanly with `ord undo`.
 
 ### Locking and Git colocation behavior
 
-- `ord rebase`, `ord merge`, `ord duplicate`, and mutating `ord resolve` modes (interactive mode on `@`, `--take`, `--mark-resolved`, and `--tool`) acquire an exclusive write lock (`LockMode::Write`), recover any interrupted checkout, close dead agent runs, and snapshot the working copy before performing their work.
-- `ord resolve --list`, `ord resolve --show`, `ord resolve --extract`, and `ord resolve -r <rev>` (without a mutating mode flag) acquire a shared read lock (`LockMode::Read`), do not snapshot the working copy, and record no operations.
+- `ord rebase`, `ord merge`, `ord duplicate`, and mutating `ord resolve` modes (interactive mode on `@`, `--take`, `--mark-resolved`, and `--tool`) acquire an exclusive write lock, recover any interrupted checkout, close dead agent runs, and snapshot the working copy before performing their work.
+- `ord resolve --list`, `ord resolve --show`, `ord resolve --extract`, and `ord resolve -r <rev>` (without a mutating mode flag) acquire a shared read lock, do not snapshot the working copy, and record no operations.
 - In a colocated Git repository, `ord rebase`, `ord merge`, `ord duplicate`, and mutating `ord resolve` refuse to run while a Git operation (such as `git merge`, `git rebase`, or `git cherry-pick`) is in progress unless `--force` is passed.
 
 ---
@@ -103,9 +103,9 @@ Inspects and resolves conflicts in the working copy (`@`) or a targeted revision
 Mode flags are optional (at most one mode flag may be passed):
 
 - **Interactive mode (default when no mode flag is passed on `@`)**: `ord resolve [<path>...]` launches an interactive conflict-resolution wizard showing bounded diff3 hunks and prompting to resolve each conflicted path (exclusive write lock). Passing `-r <rev>` without a mode flag lists conflicted paths in `<rev>` read-only. Passing `--all` without a mode flag launches the configured merge tool (`merge.tool`, `merge.tool_cmd`, or `$ORD_MERGETOOL`) when one is configured.
-- `--list`: lists all conflicted paths along with their conflict kind, hunk counts, and sides. Runs under a shared read lock (`LockMode::Read`), modifies nothing, and cannot be combined with `--all` or `<path>...`.
-- `--show [--all | <path>...]`: shows bounded inline diff3 conflict hunks (or non-text summaries) for conflicted paths. Runs under a shared read lock (`LockMode::Read`).
-- `--extract <dest> --side <side> <path>`: writes one side of a single conflicted `<path>` to `<dest>` without changing repository state. Runs under a shared read lock (`LockMode::Read`), requires `--side`, and cannot be combined with `--all`.
+- `--list`: lists all conflicted paths along with their conflict kind, hunk counts, and sides. Runs under a shared read lock, modifies nothing, and cannot be combined with `--all` or `<path>...`.
+- `--show [--all | <path>...]`: shows bounded inline diff3 conflict hunks (or non-text summaries) for conflicted paths. Runs under a shared read lock.
+- `--extract <dest> --side <side> <path>`: writes one side of a single conflicted `<path>` to `<dest>` without changing repository state. Runs under a shared read lock, requires `--side`, and cannot be combined with `--all`.
 - `--take <side> (--all | <path>...)`: resolves the selected conflicted paths by taking one side directly (exclusive write lock).
 - `--mark-resolved [--allow-markers] (--all | <path>...)`: resolves the selected conflicted paths using their current on-disk content (exclusive write lock). By default, `ord resolve --mark-resolved` refuses text files that still contain Ordinality conflict markers unless `--allow-markers` is passed.
 - `--tool [<tool>] (--all | <path>...)`: launches an external 3-way merge tool for the selected conflicted paths and records the resolved results (exclusive write lock). The `<tool>` value is optional: when omitted, `ord` resolves the tool from repository/user preferences (`mergetool`, `merge.tool`, `merge.tool_cmd`), `$ORD_MERGETOOL`, or an installed preset on `PATH`. Built-in presets are `vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, and `opendiff` (plus `custom` and `env`).

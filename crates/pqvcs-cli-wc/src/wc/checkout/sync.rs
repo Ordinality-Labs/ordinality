@@ -22,7 +22,8 @@ use std::io;
 #[cfg(target_os = "linux")]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::wc::state::Entry;
 #[cfg(target_os = "linux")]
@@ -45,6 +46,11 @@ pub(super) const WRITE_BATCH_SIZE: usize = 64;
 /// Maximum number of reusable worker threads used to overlap `sync_all()` and
 /// `flush_dir_raw()` calls on non-Linux platforms and the Linux fallback path.
 pub(super) const SYNC_WORKERS: usize = 16;
+
+/// Maximum number of sync tasks executed inline on the calling thread before
+/// dispatching to the shared worker pool. Keeps tiny checkouts free of worker
+/// wakeups, queue contention, and lazy thread creation.
+pub(super) const SYNC_INLINE_THRESHOLD: usize = 4;
 
 /// Maximum total staged bytes per Linux `syncfs` wave before issuing pre-rename
 /// `syncfs` barriers and committing renames, keeping temporary disk usage
@@ -210,6 +216,18 @@ enum SyncTask {
     Dir { idx: usize, dir: PathBuf },
 }
 
+impl SyncTask {
+    fn idx(&self) -> usize {
+        match self {
+            Self::File { idx, .. } => *idx,
+            #[cfg(target_os = "linux")]
+            Self::TempPath { idx, .. } => *idx,
+            #[cfg(unix)]
+            Self::Dir { idx, .. } => *idx,
+        }
+    }
+}
+
 fn run_sync_task(task: SyncTask) -> Result<(), (usize, CliError)> {
     match task {
         SyncTask::File { idx, abs, file } => {
@@ -232,121 +250,280 @@ fn run_sync_task(task: SyncTask) -> Result<(), (usize, CliError)> {
     }
 }
 
-struct SyncPoolState {
-    queue: Vec<SyncTask>,
-    in_flight: usize,
+struct BatchState {
+    remaining: usize,
     first_err: Option<(usize, CliError)>,
+}
+
+struct SyncBatch {
+    aborted: AtomicBool,
+    state: Mutex<BatchState>,
+    done_cv: Condvar,
+}
+
+impl SyncBatch {
+    fn new(total: usize) -> Self {
+        Self {
+            aborted: AtomicBool::new(false),
+            state: Mutex::new(BatchState {
+                remaining: total,
+                first_err: None,
+            }),
+            done_cv: Condvar::new(),
+        }
+    }
+
+    fn finish_one(&self, result: Result<(), (usize, CliError)>) {
+        if result.is_err() {
+            self.aborted.store(true, Ordering::Release);
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err((idx, err)) = result {
+            if state.first_err.as_ref().is_none_or(|(prev, _)| idx < *prev) {
+                state.first_err = Some((idx, err));
+            }
+        }
+        state.remaining = state.remaining.saturating_sub(1);
+        if state.remaining == 0 {
+            self.done_cv.notify_one();
+        }
+    }
+
+    fn wait(&self) -> Result<(), CliError> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while state.remaining > 0 {
+            state = self.done_cv.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        match state.first_err.take() {
+            Some((_, err)) => Err(err),
+            None => Ok(()),
+        }
+    }
+}
+
+struct QueuedTask {
+    batch: Arc<SyncBatch>,
+    task: SyncTask,
+}
+
+struct QueueState {
+    queue: VecDeque<QueuedTask>,
     shutdown: bool,
 }
 
-/// Reusable bounded worker pool (up to [`SYNC_WORKERS`] threads) scoped to a
-/// single checkout invocation. Workers are spawned lazily only when a fallback
-/// batch has more than one item, and joined cleanly on [`Drop`].
+struct PoolCore {
+    queue_lock: Mutex<QueueState>,
+    work_cv: Condvar,
+}
+
+impl PoolCore {
+    fn worker_loop(self: Arc<Self>) {
+        loop {
+            let queued = {
+                let mut state = self.queue_lock.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if state.shutdown {
+                        return;
+                    }
+                    if let Some(queued) = state.queue.pop_front() {
+                        break queued;
+                    }
+                    state = self.work_cv.wait(state).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+
+            if queued.batch.aborted.load(Ordering::Acquire) {
+                drop(queued.task);
+                queued.batch.finish_one(Ok(()));
+                continue;
+            }
+
+            let res = run_sync_task(queued.task);
+            queued.batch.finish_one(res);
+        }
+    }
+}
+
+struct SharedSyncPool {
+    core: Arc<PoolCore>,
+    worker_count: AtomicUsize,
+    workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+impl SharedSyncPool {
+    fn new() -> Self {
+        Self {
+            core: Arc::new(PoolCore {
+                queue_lock: Mutex::new(QueueState {
+                    queue: VecDeque::new(),
+                    shutdown: false,
+                }),
+                work_cv: Condvar::new(),
+            }),
+            worker_count: AtomicUsize::new(0),
+            workers: Mutex::new(Vec::new()),
+        }
+    }
+
+    #[cfg(test)]
+    fn worker_count(&self) -> usize {
+        self.worker_count.load(Ordering::Acquire)
+    }
+
+    fn ensure_workers(&self, needed: usize) -> usize {
+        let target = needed.min(SYNC_WORKERS);
+        let current = self.worker_count.load(Ordering::Acquire);
+        if current >= target {
+            return current;
+        }
+        let mut workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
+        while workers.len() < target {
+            let core = Arc::clone(&self.core);
+            match std::thread::Builder::new()
+                .name(format!("ord-sync-{}", workers.len()))
+                .spawn(move || core.worker_loop())
+            {
+                Ok(handle) => {
+                    workers.push(handle);
+                    self.worker_count.store(workers.len(), Ordering::Release);
+                }
+                Err(_) => break,
+            }
+        }
+        workers.len()
+    }
+}
+
+impl Drop for SharedSyncPool {
+    fn drop(&mut self) {
+        let handles: Vec<_> = {
+            let mut workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
+            workers.drain(..).collect()
+        };
+        if handles.is_empty() {
+            return;
+        }
+        {
+            let mut state = self
+                .core
+                .queue_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            state.shutdown = true;
+            state.queue.clear();
+        }
+        self.core.work_cv.notify_all();
+        for handle in handles {
+            let _ = handle.join();
+        }
+    }
+}
+
+static SHARED_SYNC_POOL: OnceLock<Arc<SharedSyncPool>> = OnceLock::new();
+
+fn global_sync_pool() -> Arc<SharedSyncPool> {
+    Arc::clone(SHARED_SYNC_POOL.get_or_init(|| Arc::new(SharedSyncPool::new())))
+}
+
+/// Handle to a bounded worker pool (up to [`SYNC_WORKERS`] threads) for
+/// fallback/non-Linux file and directory syncs.
+///
+/// Production checkouts share one lazily initialized process-wide pool via
+/// [`SyncPool::shared`]. Very small batches (`<=` [`SYNC_INLINE_THRESHOLD`])
+/// execute inline on the calling thread without touching the shared queue or
+/// spawning background workers. Larger batches spawn workers lazily up to
+/// [`SYNC_WORKERS`] and isolate per-batch completion and lowest-index error
+/// reporting across concurrent callers.
 pub(super) struct SyncPool {
-    shared: Arc<(Mutex<SyncPoolState>, Condvar, Condvar)>,
-    pub(super) workers: Vec<std::thread::JoinHandle<()>>,
+    inner: Arc<SharedSyncPool>,
+    #[cfg(test)]
+    dispatched_batches: AtomicUsize,
 }
 
 impl SyncPool {
-    pub(super) fn new() -> Self {
+    pub(super) fn shared() -> Self {
         Self {
-            shared: Arc::new((
-                Mutex::new(SyncPoolState {
-                    queue: Vec::new(),
-                    in_flight: 0,
-                    first_err: None,
-                    shutdown: false,
-                }),
-                Condvar::new(),
-                Condvar::new(),
-            )),
-            workers: Vec::new(),
+            inner: global_sync_pool(),
+            #[cfg(test)]
+            dispatched_batches: AtomicUsize::new(0),
         }
     }
 
-    fn ensure_workers(&mut self, needed: usize) {
-        let target = needed.min(SYNC_WORKERS);
-        while self.workers.len() < target {
-            let shared = Arc::clone(&self.shared);
-            let handle = std::thread::spawn(move || {
-                let (lock, work_cv, done_cv) = &*shared;
-                loop {
-                    let task = {
-                        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        loop {
-                            if state.shutdown {
-                                return;
-                            }
-                            if state.first_err.is_some() {
-                                state.queue.clear();
-                                if state.in_flight == 0 {
-                                    done_cv.notify_one();
-                                }
-                                state = work_cv.wait(state).unwrap_or_else(|e| e.into_inner());
-                                continue;
-                            }
-                            if let Some(task) = state.queue.pop() {
-                                state.in_flight = state.in_flight.saturating_add(1);
-                                break task;
-                            }
-                            state = work_cv.wait(state).unwrap_or_else(|e| e.into_inner());
-                        }
-                    };
-
-                    let res = run_sync_task(task);
-
-                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Err((idx, err)) = res {
-                        if state.first_err.as_ref().is_none_or(|(prev, _)| idx < *prev) {
-                            state.first_err = Some((idx, err));
-                        }
-                        state.queue.clear();
-                    }
-                    state.in_flight = state.in_flight.saturating_sub(1);
-                    if state.in_flight == 0 && (state.queue.is_empty() || state.first_err.is_some())
-                    {
-                        done_cv.notify_one();
-                    }
-                }
-            });
-            self.workers.push(handle);
+    #[cfg(test)]
+    pub(super) fn new_isolated() -> Self {
+        Self {
+            inner: Arc::new(SharedSyncPool::new()),
+            dispatched_batches: AtomicUsize::new(0),
         }
     }
 
-    fn run_tasks(&mut self, mut tasks: Vec<SyncTask>) -> Result<(), CliError> {
-        if tasks.is_empty() {
-            return Ok(());
+    #[cfg(test)]
+    pub(super) fn share_handle(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            dispatched_batches: AtomicUsize::new(0),
         }
-        if tasks.len() == 1 {
-            if let Some(task) = tasks.pop() {
-                return run_sync_task(task).map_err(|(_, err)| err);
-            }
-            return Ok(());
-        }
-        tasks.reverse();
-        self.ensure_workers(tasks.len());
+    }
 
-        let (lock, work_cv, done_cv) = &*self.shared;
-        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-        state.first_err = None;
-        state.queue = tasks;
-        work_cv.notify_all();
-        while state.in_flight > 0 || (!state.queue.is_empty() && state.first_err.is_none()) {
-            state = done_cv.wait(state).unwrap_or_else(|e| e.into_inner());
+    #[cfg(test)]
+    pub(super) fn shares_pool_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    #[cfg(test)]
+    pub(super) fn worker_count(&self) -> usize {
+        self.inner.worker_count()
+    }
+
+    #[cfg(test)]
+    pub(super) fn dispatched_batches(&self) -> usize {
+        self.dispatched_batches.load(Ordering::Acquire)
+    }
+
+    fn run_inline(mut tasks: Vec<SyncTask>) -> Result<(), CliError> {
+        if tasks.len() > 1 {
+            tasks.sort_by_key(SyncTask::idx);
         }
-        state.queue.clear();
-        let err = state.first_err.take();
-        drop(state);
-        if let Some((_, err)) = err {
-            return Err(err);
+        for task in tasks {
+            run_sync_task(task).map_err(|(_, err)| err)?;
         }
         Ok(())
     }
 
-    pub(super) fn sync_files(
-        &mut self,
-        pending: Vec<(usize, PathBuf, File)>,
-    ) -> Result<(), CliError> {
+    fn run_tasks(&self, tasks: Vec<SyncTask>) -> Result<(), CliError> {
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        if tasks.len() <= SYNC_INLINE_THRESHOLD {
+            return Self::run_inline(tasks);
+        }
+        if self.inner.ensure_workers(tasks.len()) == 0 {
+            return Self::run_inline(tasks);
+        }
+
+        #[cfg(test)]
+        self.dispatched_batches.fetch_add(1, Ordering::AcqRel);
+
+        let batch = Arc::new(SyncBatch::new(tasks.len()));
+        {
+            let mut state = self
+                .inner
+                .core
+                .queue_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for task in tasks {
+                state.queue.push_back(QueuedTask {
+                    batch: Arc::clone(&batch),
+                    task,
+                });
+            }
+        }
+        self.inner.core.work_cv.notify_all();
+        batch.wait()
+    }
+
+    pub(super) fn sync_files(&self, pending: Vec<(usize, PathBuf, File)>) -> Result<(), CliError> {
         let tasks = pending
             .into_iter()
             .map(|(idx, abs, file)| SyncTask::File { idx, abs, file })
@@ -356,7 +533,7 @@ impl SyncPool {
 
     #[cfg(target_os = "linux")]
     pub(super) fn sync_temp_paths(
-        &mut self,
+        &self,
         pending: Vec<(usize, PathBuf, PathBuf)>,
     ) -> Result<(), CliError> {
         let tasks = pending
@@ -367,31 +544,13 @@ impl SyncPool {
     }
 
     #[cfg(unix)]
-    pub(super) fn flush_dirs(&mut self, dirs: Vec<PathBuf>) -> Result<(), CliError> {
+    pub(super) fn flush_dirs(&self, dirs: Vec<PathBuf>) -> Result<(), CliError> {
         let tasks = dirs
             .into_iter()
             .enumerate()
             .map(|(idx, dir)| SyncTask::Dir { idx, dir })
             .collect();
         self.run_tasks(tasks)
-    }
-}
-
-impl Drop for SyncPool {
-    fn drop(&mut self) {
-        if self.workers.is_empty() {
-            return;
-        }
-        let (lock, work_cv, _) = &*self.shared;
-        {
-            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-            state.shutdown = true;
-            state.queue.clear();
-        }
-        work_cv.notify_all();
-        for handle in self.workers.drain(..) {
-            let _ = handle.join();
-        }
     }
 }
 

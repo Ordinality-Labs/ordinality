@@ -65,7 +65,10 @@ impl FilterState {
         }
         let path = Self::path(repo);
         let rendered = render_state(&self.entries);
-        if atomic_write_with_retry(&path, rendered.as_bytes(), WriteDurability::SYNC_FILE).is_ok() {
+        // Derived optimization cache: unsynced atomic rename avoids fsync
+        // overhead, and the trailing `end = 1` marker ensures a zero-filled or
+        // tail-truncated file after power loss fails closed on load.
+        if atomic_write_with_retry(&path, rendered.as_bytes(), WriteDurability::NONE).is_ok() {
             self.dirty = false;
         }
     }
@@ -368,17 +371,27 @@ fn render_state(entries: &[(String, FilterSnapshot)]) -> String {
         }
         out.push('\n');
     }
+    out.push_str("end = 1\n");
     out
 }
 
 fn parse_state(bytes: &[u8]) -> Option<FilterState> {
     let text = std::str::from_utf8(bytes).ok()?;
-    let mut lines = text.lines();
+    let body = text.strip_suffix('\n')?;
+    let mut lines = body.split('\n');
     if lines.next()? != "format = 1" {
         return None;
     }
     let mut entries = Vec::new();
+    let mut saw_end = false;
     for line in lines {
+        if saw_end {
+            return None;
+        }
+        if line == "end = 1" {
+            saw_end = true;
+            continue;
+        }
         let rest = line.strip_prefix("entry = ")?;
         let mut parts = rest.split(' ');
         let key = parts.next()?.to_owned();
@@ -404,6 +417,9 @@ fn parse_state(bytes: &[u8]) -> Option<FilterState> {
                 drivers,
             },
         ));
+    }
+    if !saw_end {
+        return None;
     }
     Some(FilterState {
         entries,
