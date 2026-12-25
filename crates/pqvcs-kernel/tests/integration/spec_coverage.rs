@@ -80,18 +80,18 @@ fn discover_signed_record_tags(kernel_src: &Path) -> BTreeSet<String> {
             let mut found = false;
             for body_line in lines.iter().skip(idx + 1).take(10) {
                 let trimmed = body_line.trim();
-                if let Some(rest) = trimmed.strip_prefix("const TAG: DomainTag = DomainTag::") {
-                    if let Some((ident, _)) = rest.split_once(';') {
-                        let tag_name = const_map.get(ident.trim()).unwrap_or_else(|| {
-                            panic!(
-                                "Signable impl in {} references unknown DomainTag::{ident}",
-                                path.display()
-                            )
-                        });
-                        signed_tags.insert(tag_name.clone());
-                        found = true;
-                        break;
-                    }
+                if let Some(rest) = trimmed.strip_prefix("const TAG: DomainTag = DomainTag::")
+                    && let Some((ident, _)) = rest.split_once(';')
+                {
+                    let tag_name = const_map.get(ident.trim()).unwrap_or_else(|| {
+                        panic!(
+                            "Signable impl in {} references unknown DomainTag::{ident}",
+                            path.display()
+                        )
+                    });
+                    signed_tags.insert(tag_name.clone());
+                    found = true;
+                    break;
                 }
             }
             assert!(

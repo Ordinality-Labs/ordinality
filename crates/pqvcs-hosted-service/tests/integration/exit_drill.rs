@@ -236,13 +236,13 @@ fn m7exit_cutoff_before_expiry_exit_drill() {
             for obj in &proof_set.objects {
                 put_u64(&mut out, obj.kind.code());
                 put_u64(&mut out, obj.class.code());
-                if obj.kind == ArchiveObjectKind::Proof {
-                    if let Some(new_proof) = forged_proof {
-                        put_b(&mut out, &proof_id).unwrap();
-                        put_b(&mut out, obj.name.as_bytes()).unwrap();
-                        put_b(&mut out, new_proof).unwrap();
-                        continue;
-                    }
+                if obj.kind == ArchiveObjectKind::Proof
+                    && let Some(new_proof) = forged_proof
+                {
+                    put_b(&mut out, &proof_id).unwrap();
+                    put_b(&mut out, obj.name.as_bytes()).unwrap();
+                    put_b(&mut out, new_proof).unwrap();
+                    continue;
                 }
                 put_b(&mut out, &obj.object_id).unwrap();
                 put_b(&mut out, obj.name.as_bytes()).unwrap();

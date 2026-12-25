@@ -45,14 +45,12 @@ pub(crate) fn sync_workspace_wc_rev<S: ObjectStore + ?Sized>(
     store: &S,
     current_view: Option<&ObjectId>,
 ) {
-    if let Some(last_view_id) = current_view {
-        if let Ok(bytes) = store.get(last_view_id) {
-            if let Ok(view) = View::decode(&bytes) {
-                if let Ok(ws_rev) = repo.workspace_working_copy(&view) {
-                    let _ = repo.write_wc_rev(ws_rev);
-                }
-            }
-        }
+    if let Some(last_view_id) = current_view
+        && let Ok(bytes) = store.get(last_view_id)
+        && let Ok(view) = View::decode(&bytes)
+        && let Ok(ws_rev) = repo.workspace_working_copy(&view)
+    {
+        let _ = repo.write_wc_rev(ws_rev);
     }
 }
 

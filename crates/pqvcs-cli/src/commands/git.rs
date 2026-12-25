@@ -759,12 +759,11 @@ fn resolve_push_remote(
                 OsStr::new(key.as_str()),
             ],
             b"",
-        ) {
-            if let Ok(text) = std::str::from_utf8(&out) {
-                let remote = text.trim();
-                if !remote.is_empty() {
-                    return Ok(remote.to_owned());
-                }
+        ) && let Ok(text) = std::str::from_utf8(&out)
+        {
+            let remote = text.trim();
+            if !remote.is_empty() {
+                return Ok(remote.to_owned());
             }
         }
     }

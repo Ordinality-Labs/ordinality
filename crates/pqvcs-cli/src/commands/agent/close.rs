@@ -444,14 +444,13 @@ pub(super) fn end_run(
         Err(error) => return Err(error),
     };
 
-    if child_failed {
-        if let (Some(reported), Some(CliError::AgentScopeViolation { paths, .. })) =
+    if child_failed
+        && let (Some(reported), Some(CliError::AgentScopeViolation { paths, .. })) =
             (&reported_scope_paths, &scope_violation)
-        {
-            let current_rejected: BTreeSet<String> = paths.iter().cloned().collect();
-            if *reported == current_rejected {
-                scope_violation = None;
-            }
+    {
+        let current_rejected: BTreeSet<String> = paths.iter().cloned().collect();
+        if *reported == current_rejected {
+            scope_violation = None;
         }
     }
 
