@@ -8,7 +8,7 @@
 #   scripts/check.sh --ci-static [--scope-fault <true|false>] [--scope-no-default <true|false>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-doctests [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|ProductionRefusals|E5> [--archive-file <path>] [--test-list-json <path>] [--evidence-dir <dir>] [--active-units-file <path>] [features]
-#   scripts/check.sh --ci-shard <1-4> [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
+#   scripts/check.sh --ci-shard <1-2> [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   --with-debuginfo opt back into line-tables-only debuginfo (overrides default debug=0)
@@ -17,7 +17,7 @@
 #   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
 #   --ci-doctests    run workspace doctests (cargo test --doc) for doctest-enabled crates
 #   --ci-lane        run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, ProductionRefusals, or E5)
-#   --ci-shard       run a Linux CI shard (1-4) of DefaultWorkspace using duration-weighted sharding
+#   --ci-shard       run a Linux CI shard (1-2) of DefaultWorkspace using duration-weighted sharding
 #   --archive-file   path to the nextest .tar.zst archive for --ci-build, --ci-shard, --ci-lane ProductionRefusals, or --ci-lane E5
 #   --test-list-json path to the precomputed nextest list JSON for --ci-build, --ci-shard, or --ci-lane ProductionRefusals
 #   --firewall-graph-json path to the precomputed Cargo.lock-bound firewall graph JSON for --ci-build or --ci-shard
@@ -111,7 +111,7 @@ else
                 ;;
             --ci-shard)
                 if [[ $# -lt 2 || -z "${2:-}" ]]; then
-                    echo "--ci-shard requires a shard index from 1 to 4." >&2
+                    echo "--ci-shard requires a shard index from 1 to 2." >&2
                     exit 2
                 fi
                 ci_shard="$2"
@@ -277,23 +277,23 @@ if [[ -n "$ci_lane" ]]; then
 fi
 if [[ -n "$ci_shard" ]]; then
     case "$ci_shard" in
-        1|2|3|4) ;;
+        1|2) ;;
         *)
-            echo "Invalid --ci-shard value '$ci_shard'; expected 1, 2, 3, or 4." >&2
+            echo "Invalid --ci-shard value '$ci_shard'; expected 1 or 2." >&2
             exit 2
             ;;
     esac
 fi
 if [[ -n "$archive_file" && -z "$ci_build" && -z "$ci_shard" && "$ci_lane" != "E5" && "$ci_lane" != "ProductionRefusals" ]]; then
-    echo "--archive-file requires --ci-build, --ci-shard <1-4>, --ci-lane ProductionRefusals, or --ci-lane E5." >&2
+    echo "--archive-file requires --ci-build, --ci-shard <1-2>, --ci-lane ProductionRefusals, or --ci-lane E5." >&2
     exit 2
 fi
 if [[ -n "$test_list_json" && -z "$ci_build" && -z "$ci_shard" && "$ci_lane" != "ProductionRefusals" ]]; then
-    echo "--test-list-json requires --ci-build, --ci-shard <1-4>, or --ci-lane ProductionRefusals." >&2
+    echo "--test-list-json requires --ci-build, --ci-shard <1-2>, or --ci-lane ProductionRefusals." >&2
     exit 2
 fi
 if [[ -n "$firewall_graph_json" && -z "$ci_build" && -z "$ci_shard" ]]; then
-    echo "--firewall-graph-json requires --ci-build or --ci-shard <1-4>." >&2
+    echo "--firewall-graph-json requires --ci-build or --ci-shard <1-2>." >&2
     exit 2
 fi
 if [[ -n "$ci_build" && -z "$archive_file" ]]; then
@@ -305,7 +305,7 @@ if [[ ( "$ci_static_scope_fault_set" -eq 1 || "$ci_static_scope_no_default_set" 
     exit 2
 fi
 if [[ -n "$evidence_dir" && -z "$ci_shard" && "$ci_lane" != "NoDefaultBackend" && "$ci_lane" != "FaultInjection" && "$ci_lane" != "ProductionRefusals" ]]; then
-    echo "--evidence-dir requires --ci-shard <1-4> or --ci-lane <NoDefaultBackend|FaultInjection|ProductionRefusals>." >&2
+    echo "--evidence-dir requires --ci-shard <1-2> or --ci-lane <NoDefaultBackend|FaultInjection|ProductionRefusals>." >&2
     exit 2
 fi
 
@@ -1222,7 +1222,7 @@ if [[ -n "$ci_shard" ]]; then
             echo "Precomputed firewall graph not found: $PQVCS_FIREWALL_PRECOMPUTED_GRAPH" >&2
             exit 1
         fi
-        printf '\033[36m==> shard %s/4 using precomputed firewall graph; skipping offline cargo metadata check\033[0m\n' "$ci_shard"
+        printf '\033[36m==> shard %s/2 using precomputed firewall graph; skipping offline cargo metadata check\033[0m\n' "$ci_shard"
     else
         # Offline AT-C20 firewall tests read the full locked crate graph when no
         # precomputed firewall graph is supplied. Probe offline metadata first
@@ -1244,11 +1244,11 @@ if [[ -n "$ci_shard" ]]; then
     shard_weights_file="${ORD_LINUX_SHARD_WEIGHTS_FILE:-.config/linux-shard-weights.json}"
     shard_weights_args=(--shard-weights "$shard_weights_file")
     if [[ -n "$archive_file" ]]; then
-        step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "weighted:${ci_shard}/4" "${shard_weights_args[@]}" --write-evidence "$target_evidence_dir"
+        step "feature qualification lane (DefaultWorkspace shard $ci_shard/2)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "weighted:${ci_shard}/2" "${shard_weights_args[@]}" --write-evidence "$target_evidence_dir"
     else
-        step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace ${test_list_args[@]+"${test_list_args[@]}"} --partition "weighted:${ci_shard}/4" "${shard_weights_args[@]}" --write-evidence "$target_evidence_dir"
+        step "feature qualification lane (DefaultWorkspace shard $ci_shard/2)" run_qualification_adapter --lane DefaultWorkspace ${test_list_args[@]+"${test_list_args[@]}"} --partition "weighted:${ci_shard}/2" "${shard_weights_args[@]}" --write-evidence "$target_evidence_dir"
     fi
-    printf '\033[32mLinux CI shard %s/4 checks passed.\033[0m\n' "$ci_shard"
+    printf '\033[32mLinux CI shard %s/2 checks passed.\033[0m\n' "$ci_shard"
     exit 0
 fi
 
