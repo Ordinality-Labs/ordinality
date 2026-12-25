@@ -503,6 +503,7 @@ fn oversized_packed_refs_falls_back_cleanly() {
     let mut budget = LooseRefBudget::default();
     let res = read_files_state_with_limits(
         &scratch.git_dir(),
+        &scratch.git_dir(),
         ObjectFormat::Sha1,
         false,
         packed_len - 1,
@@ -549,6 +550,7 @@ fn loose_ref_entry_budget_exhaustion_falls_back() {
         remaining_entries: 3,
     };
     let res = read_files_state_with_limits(
+        &scratch.git_dir(),
         &scratch.git_dir(),
         ObjectFormat::Sha1,
         false,
@@ -646,9 +648,15 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
     git_ok(&scratch, &["tag", "v1.0", &first_hex]);
 
     // Without Mapping, an unmapped packed commit falls back cleanly.
-    let without_mapping =
-        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None, None)
-            .unwrap();
+    let without_mapping = read_files_state_with_mapping(
+        &scratch.git_dir(),
+        &scratch.git_dir(),
+        ObjectFormat::Sha1,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
     assert!(
         matches!(without_mapping, FastRead::Fallback),
         "unmapped packed commit must fall back, got {without_mapping:?}"
@@ -671,6 +679,7 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
     mapping.add_commit(&record_id, &commit_rec);
 
     let with_mapping = read_files_state_with_mapping(
+        &scratch.git_dir(),
         &scratch.git_dir(),
         ObjectFormat::Sha1,
         false,

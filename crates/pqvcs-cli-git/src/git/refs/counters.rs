@@ -42,5 +42,5 @@ pub fn read_files_state(
     format: ObjectFormat,
     ignorecase: bool,
 ) -> Result<FastRead, CliError> {
-    read_files_state_with_mapping(git_dir, format, ignorecase, None, None)
+    read_files_state_with_mapping(git_dir, git_dir, format, ignorecase, None, None)
 }
