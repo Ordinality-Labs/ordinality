@@ -525,7 +525,8 @@ fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
         Some(1),
         "{no_anchor_verify:?}"
     );
-    let no_anchor_text = String::from_utf8_lossy(&no_anchor_verify.stdout);
+    assert!(no_anchor_verify.stdout.is_empty(), "{no_anchor_verify:?}");
+    let no_anchor_text = String::from_utf8_lossy(&no_anchor_verify.stderr);
     assert!(
         no_anchor_text.contains("\"code\":\"ERR_PCC_WITNESS_MISMATCH\""),
         "{no_anchor_text}"
@@ -549,8 +550,9 @@ fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
         &base_signer_anchors,
         Some(&base_witness_anchors),
     );
-    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
-    assert!(String::from_utf8_lossy(&missing.stdout).contains("\"status\":\"incomplete\""));
+    assert_eq!(missing.status.code(), Some(3), "{missing:?}");
+    assert!(missing.stdout.is_empty(), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("\"status\":\"incomplete\""));
 
     let (_, donor, _) = prepare_case_native(&dir, "donor", false, b"donor witness evidence");
     let donor1 = dir.path().join("donor1");
@@ -588,7 +590,8 @@ fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
         Some(&substituted.join("trust-anchors.bin")),
     );
     assert_eq!(mismatch.status.code(), Some(1), "{mismatch:?}");
-    let text = String::from_utf8_lossy(&mismatch.stdout);
+    assert!(mismatch.stdout.is_empty(), "{mismatch:?}");
+    let text = String::from_utf8_lossy(&mismatch.stderr);
     assert!(
         text.contains("\"code\":\"ERR_PCC_WITNESS_MISMATCH\""),
         "{text}"

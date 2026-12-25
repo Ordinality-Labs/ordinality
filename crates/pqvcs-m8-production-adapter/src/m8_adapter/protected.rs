@@ -779,7 +779,7 @@ fn execute_prot_003(
         return error("ERR_M8_ADAPTER_CASE", "substitute helper failed");
     }
     let sub_verify = ws.verify_artifact(&sub_dir, Some(&sub_dir.join("objects")))?;
-    let sub_text = String::from_utf8_lossy(&sub_verify.stdout);
+    let sub_text = String::from_utf8_lossy(&sub_verify.stderr);
     if sub_verify.status.code() != Some(1) || !sub_text.contains("ERR_PCC_WITNESS_MISMATCH") {
         return error(
             "ERR_M8_ADAPTER_CASE",
@@ -787,7 +787,7 @@ fn execute_prot_003(
         );
     }
 
-    // Negative: missing-dependency -> exit 2 with exact missing ID.
+    // Negative: missing-dependency -> exit 3 with exact missing ID.
     let missing_dir = ws.artifacts.join("missing-dep");
     copy_dir(&art0, &missing_dir)?;
     let meta: Value =
@@ -796,11 +796,11 @@ fn execute_prot_003(
     let rec_hex = meta["receiptDigest"].as_str().unwrap();
     fs::remove_file(missing_dir.join("objects").join(rec_hex)).unwrap();
     let miss_verify = ws.verify_artifact(&missing_dir, Some(&missing_dir.join("objects")))?;
-    let miss_text = String::from_utf8_lossy(&miss_verify.stdout);
-    if miss_verify.status.code() != Some(2) || !miss_text.contains("\"status\":\"incomplete\"") {
+    let miss_text = String::from_utf8_lossy(&miss_verify.stderr);
+    if miss_verify.status.code() != Some(3) || !miss_text.contains("\"status\":\"incomplete\"") {
         return error(
             "ERR_M8_ADAPTER_CASE",
-            format!("missing dep did not exit 2 incomplete: {miss_text}"),
+            format!("missing dep did not exit 3 incomplete: {miss_text}"),
         );
     }
 
@@ -817,7 +817,7 @@ fn execute_prot_003(
     let mut assertions = BTreeMap::new();
     assertions.insert(
         "positive-exact-effect".to_owned(),
-        "ordered verifier exits verified: substituted=1(ERR_PCC_WITNESS_MISMATCH), missing=2, malformed=1".to_owned(),
+        "ordered verifier exits verified: substituted=1(ERR_PCC_WITNESS_MISMATCH), missing=3, malformed=1".to_owned(),
     );
     assertions.insert(
         "negative-substituted-witness".to_owned(),
@@ -825,7 +825,7 @@ fn execute_prot_003(
     );
     assertions.insert(
         "negative-missing-dependency".to_owned(),
-        format!("missing dependency {rec_hex} exited 2 incomplete"),
+        format!("missing dependency {rec_hex} exited 3 incomplete"),
     );
     assertions.insert(
         "negative-malformed-first-order".to_owned(),
@@ -950,7 +950,7 @@ fn execute_prot_005(
         );
     }
 
-    // Negative: missing-evidence -> exit 2.
+    // Negative: missing-evidence -> exit 3.
     let miss_dir = ws.artifacts.join("missing-ev");
     copy_dir(&art0, &miss_dir)?;
     let meta: Value =
@@ -958,8 +958,8 @@ fn execute_prot_005(
     let rec_hex = meta["receiptDigest"].as_str().unwrap();
     fs::remove_file(miss_dir.join("objects").join(rec_hex)).unwrap();
     let miss_out = ws.verify_artifact(&miss_dir, Some(&miss_dir.join("objects")))?;
-    if miss_out.status.code() != Some(2) {
-        return error("ERR_M8_ADAPTER_CASE", "missing evidence did not exit 2");
+    if miss_out.status.code() != Some(3) {
+        return error("ERR_M8_ADAPTER_CASE", "missing evidence did not exit 3");
     }
 
     // Negative: contradictory-evidence -> exit 1.
@@ -967,7 +967,7 @@ fn execute_prot_005(
     copy_dir(&art0, &contra_dir)?;
     fs::write(contra_dir.join("objects").join(rec_hex), b"contradictory").unwrap();
     let contra_out = ws.verify_artifact(&contra_dir, Some(&contra_dir.join("objects")))?;
-    let contra_text = String::from_utf8_lossy(&contra_out.stdout);
+    let contra_text = String::from_utf8_lossy(&contra_out.stderr);
     if contra_out.status.success() || !contra_text.contains("\"accepted\":false") {
         return error(
             "ERR_M8_ADAPTER_CASE",

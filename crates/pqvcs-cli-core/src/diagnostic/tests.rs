@@ -471,7 +471,12 @@ fn control_characters_are_escaped_in_summary_and_hint() {
 
 #[test]
 fn terminal_rendering_omits_hint_line_when_hint_is_none() {
-    let diag = CliError::ProofCreate { exit_code: 3 }.diagnostic();
+    let diag = CliError::ProofCreate {
+        output: String::new(),
+        exit_code: 3,
+        to_stderr: false,
+    }
+    .diagnostic();
     assert_eq!(diag.hint, None);
     assert_eq!(diag.render_terminal(), "ord: proof creation failed");
 }
@@ -797,14 +802,30 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             },
             true,
         ),
-        ("ProofCreate", CliError::ProofCreate { exit_code: 3 }, false),
+        (
+            "ProofCreate",
+            CliError::ProofCreate {
+                output: String::new(),
+                exit_code: 3,
+                to_stderr: false,
+            },
+            false,
+        ),
         (
             "ProofVerify",
             CliError::ProofVerify {
                 output: "{}".to_owned(),
                 exit_code: 4,
+                to_stderr: false,
             },
             false,
+        ),
+        (
+            "JsonUnsupported",
+            CliError::JsonUnsupported {
+                command: "file show",
+            },
+            true,
         ),
         (
             "RehearseExit",
@@ -813,7 +834,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ),
     ];
 
-    assert_eq!(cases.len(), 69);
+    assert_eq!(cases.len(), 70);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

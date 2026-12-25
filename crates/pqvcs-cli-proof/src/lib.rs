@@ -20,6 +20,7 @@
 pub mod commands;
 
 pub(crate) use pqvcs_cli_core::display;
+pub(crate) use pqvcs_cli_core::env;
 pub(crate) use pqvcs_cli_core::error;
 pub(crate) use pqvcs_cli_core::keys;
 pub(crate) use pqvcs_cli_core::ops;

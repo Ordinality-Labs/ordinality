@@ -60,9 +60,6 @@ pub struct MergeArgs {
     /// Show what merge would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
 }
 
 enum MergeOutcomePlan {
@@ -108,7 +105,7 @@ fn merge_with_terminal(
     if args.dry_run {
         return merge_dry_run(args, ctx);
     }
-    let message = if args.message.is_none() && is_terminal && !args.json {
+    let message = if args.message.is_none() && is_terminal && !ctx.is_json() {
         let prompt = {
             let repo = ctx.open_repo(LockMode::Read)?;
             super::bisect::refuse_bisect_in_progress(&repo)?;
@@ -162,6 +159,7 @@ fn merge_with_terminal(
         snapshot_op.as_ref(),
         ctx,
         &mut bridge,
+        ctx.is_json(),
     )
 }
 
@@ -175,6 +173,7 @@ fn apply_merge_locked(
     snapshot_op: Option<&ObjectId>,
     ctx: &RunContext,
     bridge: &mut super::BridgeContext,
+    as_json: bool,
 ) -> Result<(), CliError> {
     let plan = (|| -> Result<MergeOutcomePlan, CliError> {
         let view = load_current_view(repo.store(), idx)?;
@@ -191,7 +190,7 @@ fn apply_merge_locked(
         conflicted_revs,
     } = plan
     else {
-        if args.json {
+        if as_json {
             let out = json::success_stream("merge", 192, |w| {
                 w.object(|obj| {
                     obj.field_str("schema", MERGE_JSON_SCHEMA);
@@ -244,7 +243,7 @@ fn apply_merge_locked(
         bridge.set_wc_state(wc_state);
     }
 
-    if args.json {
+    if as_json {
         let out = json::success_stream("merge", 384, |w| {
             w.object(|obj| {
                 obj.field_str("schema", MERGE_JSON_SCHEMA);
@@ -320,7 +319,7 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
             ..
         } = plan
         else {
-            if args.json {
+            if ctx.is_json() {
                 let out = json::success_stream("merge", 192, |w| {
                     w.object(|obj| {
                         obj.field_str("schema", MERGE_JSON_SCHEMA);
@@ -334,7 +333,7 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
             return write_stdout(ctx, "already up to date\n");
         };
 
-        if args.json {
+        if ctx.is_json() {
             let wc_diff = compute_wc_diff(state.overlay, &old_wc_tree, &new_wc_tree)?;
             let out = json::success_stream("merge", 384, |w| {
                 w.object(|obj| {

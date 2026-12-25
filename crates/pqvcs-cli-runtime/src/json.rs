@@ -85,6 +85,17 @@ pub fn error(command: &str, error: &CliError) -> String {
     )
 }
 
+/// One runtime-error envelope with structured extra fields on `error`,
+/// terminated by a newline.
+pub fn error_with_fields(
+    command: &str,
+    kind: &str,
+    message: impl Into<String>,
+    extra_fields: Vec<(&'static str, Json)>,
+) -> String {
+    pqvcs_kernel::json::error_envelope(SCHEMA, command, kind, message, extra_fields)
+}
+
 /// Streams one runtime-error envelope directly into the run context's
 /// buffered standard error sink; write errors are ignored because there is
 /// nowhere left to report them.
@@ -137,7 +148,14 @@ mod tests {
 
     #[test]
     fn error_envelope_omits_hint_when_absent() {
-        let rendered = error("proof create", &CliError::ProofCreate { exit_code: 3 });
+        let rendered = error(
+            "proof create",
+            &CliError::ProofCreate {
+                output: String::new(),
+                exit_code: 3,
+                to_stderr: false,
+            },
+        );
         assert_eq!(
             rendered,
             "{\"schema\":\"ordinality.cli.v1\",\"command\":\"proof create\",\"ok\":false,\"error\":{\"kind\":\"proof_creation_failed\",\"message\":\"proof creation failed\"}}\n"

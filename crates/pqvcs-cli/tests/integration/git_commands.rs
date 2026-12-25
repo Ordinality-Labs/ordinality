@@ -814,19 +814,24 @@ fn readonly_commands_warn_on_stderr_when_git_is_stale_without_mutating_repo() {
         let out = run_ord(&ord, args);
         assert!(out.status.success(), "{args:?}: {out:?}");
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("colocated Git state has moved since the last sync"),
-            "{args:?} stderr: {stderr}"
-        );
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            !stdout.contains("colocated Git state has moved since the last sync"),
-            "{args:?} stdout: {stdout}"
-        );
         if args == ["git", "mapping", "--json"] {
+            assert!(stderr.is_empty(), "{args:?} stderr: {stderr}");
             assert!(
-                stdout.trim_start().starts_with('{') && stdout.contains("\"entries\""),
+                stdout.trim_start().starts_with('{')
+                    && stdout.contains("\"entries\"")
+                    && stdout.contains("\"warnings\"")
+                    && stdout.contains("colocated Git state has moved since the last sync"),
                 "invalid json stdout: {stdout}"
+            );
+        } else {
+            assert!(
+                stderr.contains("colocated Git state has moved since the last sync"),
+                "{args:?} stderr: {stderr}"
+            );
+            assert!(
+                !stdout.contains("colocated Git state has moved since the last sync"),
+                "{args:?} stdout: {stdout}"
             );
         }
     }

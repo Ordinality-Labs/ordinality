@@ -71,9 +71,6 @@ pub struct BisectStartArgs {
     /// Do not materialize the first candidate into the working copy (useful before `ord bisect run --isolated`).
     #[arg(long)]
     pub no_checkout: bool,
-    /// Emit machine-readable JSON (`pqvcs/bisect/v1` in `ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord bisect good` and `ord bisect bad`.
@@ -82,9 +79,6 @@ pub struct BisectMarkArgs {
     /// Revision to mark (defaults to the current bisect candidate).
     #[arg(value_name = "REV")]
     pub revision: Option<String>,
-    /// Emit machine-readable JSON (`pqvcs/bisect/v1` in `ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord bisect skip`.
@@ -93,9 +87,6 @@ pub struct BisectSkipArgs {
     /// Revision(s) to skip (defaults to the current bisect candidate).
     #[arg(value_name = "REV")]
     pub revisions: Vec<String>,
-    /// Emit machine-readable JSON (`pqvcs/bisect/v1` in `ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord bisect run`.
@@ -104,9 +95,6 @@ pub struct BisectRunArgs {
     /// Materialize each candidate tree in a temporary directory without touching the active working copy.
     #[arg(long)]
     pub isolated: bool,
-    /// Emit machine-readable JSON (`pqvcs/bisect/v1` in `ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
     /// Command and arguments to run for each candidate (pass after `--`).
     #[arg(
         value_name = "COMMAND",
@@ -120,19 +108,11 @@ pub struct BisectRunArgs {
 
 /// Arguments of `ord bisect status`.
 #[derive(Debug, Args)]
-pub struct BisectStatusArgs {
-    /// Emit machine-readable JSON (`pqvcs/bisect/v1` in `ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
-}
+pub struct BisectStatusArgs {}
 
 /// Arguments of `ord bisect reset`.
 #[derive(Debug, Args)]
-pub struct BisectResetArgs {
-    /// Emit machine-readable JSON (`pqvcs/bisect/v1` in `ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
-}
+pub struct BisectResetArgs {}
 
 /// Dispatches an `ord bisect` subcommand.
 pub fn bisect(command: &BisectCommand, ctx: &RunContext) -> Result<(), CliError> {
@@ -142,8 +122,8 @@ pub fn bisect(command: &BisectCommand, ctx: &RunContext) -> Result<(), CliError>
         BisectCommand::Bad(args) => mark(args, StepVerdict::Bad, ctx),
         BisectCommand::Skip(args) => skip(args, ctx),
         BisectCommand::Run(args) => run_automated(args, ctx),
-        BisectCommand::Status(args) => status(args, ctx),
-        BisectCommand::Reset(args) => reset(args, ctx),
+        BisectCommand::Status(_) => status(ctx),
+        BisectCommand::Reset(_) => reset(ctx),
     }
 }
 
@@ -234,7 +214,7 @@ fn start(args: &BisectStartArgs, ctx: &RunContext) -> Result<(), CliError> {
     state.save(&repo)?;
 
     let output = build_output(&repo, &idx, &state, &plan, "start", "bisect start")?;
-    emit_output(&output, args.json, ctx)
+    emit_output(&output, ctx)
 }
 
 fn mark(args: &BisectMarkArgs, verdict: StepVerdict, ctx: &RunContext) -> Result<(), CliError> {
@@ -268,7 +248,7 @@ fn mark(args: &BisectMarkArgs, verdict: StepVerdict, ctx: &RunContext) -> Result
         StepVerdict::Skip => ("skip", "bisect skip"),
     };
     let output = build_output(&repo, &idx, &state, &plan, action, cmd_name)?;
-    emit_output(&output, args.json, ctx)
+    emit_output(&output, ctx)
 }
 
 fn skip(args: &BisectSkipArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -306,7 +286,7 @@ fn skip(args: &BisectSkipArgs, ctx: &RunContext) -> Result<(), CliError> {
     state.save(&repo)?;
 
     let output = build_output(&repo, &idx, &state, &plan, "skip", "bisect skip")?;
-    emit_output(&output, args.json, ctx)
+    emit_output(&output, ctx)
 }
 
 fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -363,7 +343,7 @@ fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError>
         };
 
         if let Some(output) = finished_output {
-            return emit_output(&output, args.json, ctx);
+            return emit_output(&output, ctx);
         }
 
         let Some(candidate) = candidate else {
@@ -383,7 +363,7 @@ fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError>
         cmd.args(program_args)
             .current_dir(&work_dir)
             .env("ORD_BISECT_REVISION", candidate.render());
-        if args.json {
+        if ctx.is_json() {
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
@@ -440,12 +420,12 @@ fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError>
         ) {
             let idx = super::open_index_read_only(&repo)?;
             let output = build_output(&repo, &idx, &state, &plan, "run", "bisect run")?;
-            return emit_output(&output, args.json, ctx);
+            return emit_output(&output, ctx);
         }
     }
 }
 
-fn status(args: &BisectStatusArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn status(ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let Some(state) = BisectState::load(&repo)? else {
         let output = BisectOutput {
@@ -464,7 +444,7 @@ fn status(args: &BisectStatusArgs, ctx: &RunContext) -> Result<(), CliError> {
             culprit: None,
             ambiguous_candidates: Vec::new(),
         };
-        return emit_output(&output, args.json, ctx);
+        return emit_output(&output, ctx);
     };
 
     let idx = super::open_index_read_only(&repo)?;
@@ -475,10 +455,10 @@ fn status(args: &BisectStatusArgs, ctx: &RunContext) -> Result<(), CliError> {
         &state.skipped_set(),
     )?;
     let output = build_output(&repo, &idx, &state, &plan, "status", "bisect status")?;
-    emit_output(&output, args.json, ctx)
+    emit_output(&output, ctx)
 }
 
-fn reset(args: &BisectResetArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn reset(ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     let state = load_active_state(&repo)?;
 
@@ -508,7 +488,7 @@ fn reset(args: &BisectResetArgs, ctx: &RunContext) -> Result<(), CliError> {
         culprit: None,
         ambiguous_candidates: Vec::new(),
     };
-    emit_output(&output, args.json, ctx)
+    emit_output(&output, ctx)
 }
 
 fn load_active_state(repo: &Repo) -> Result<BisectState, CliError> {
@@ -773,8 +753,8 @@ fn lookup_workload(
         .and_then(|named| read_workload(repo, run, named)))
 }
 
-fn emit_output(output: &BisectOutput, as_json: bool, ctx: &RunContext) -> Result<(), CliError> {
-    let rendered = if as_json {
+fn emit_output(output: &BisectOutput, ctx: &RunContext) -> Result<(), CliError> {
+    let rendered = if ctx.is_json() {
         render_json(output)
     } else {
         render_text(output)

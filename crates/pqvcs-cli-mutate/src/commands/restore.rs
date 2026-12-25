@@ -47,9 +47,6 @@ pub struct RestoreArgs {
     /// Show what restore would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
     /// The paths to restore (default: every path).
     pub paths: Vec<PathBuf>,
 }
@@ -145,7 +142,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
     bridge.set_wc_state(wc_state);
-    if args.json {
+    if ctx.is_json() {
         let from_label = args.from.as_deref().unwrap_or(&plan.source_label);
         let out = json::success_stream("restore", 384, |w| {
             w.object(|obj| {
@@ -199,7 +196,7 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
             args.from.as_deref(),
             &paths,
         )?;
-        if args.json {
+        if ctx.is_json() {
             let from_label = args.from.as_deref().unwrap_or(&plan.source_label);
             let wc_diff = compute_wc_diff(state.overlay, &plan.current.tree, &plan.target_tree)?;
             let out = json::success_stream("restore", 384, |w| {

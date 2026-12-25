@@ -270,6 +270,8 @@ fn validate_tool_conflict_hints_include_shell_quoted_path_and_parse_with_clap() 
 
     #[derive(Debug, Parser)]
     struct ResolveHarness {
+        #[arg(long = "json", global = true)]
+        json: bool,
         #[command(flatten)]
         args: ResolveArgs,
     }

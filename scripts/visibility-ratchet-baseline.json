@@ -50,7 +50,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-runtime": {
-      "unreferenced_pub": 45,
+      "unreferenced_pub": 46,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-wc": {

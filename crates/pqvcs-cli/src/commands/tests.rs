@@ -469,14 +469,8 @@ fn status_json_and_save_allow_empty_validate_key_store_once() {
 
     // 2. `ord status --json` validates the key store once.
     pqvcs_cli_core::keys::reset_key_store_check_count();
-    status::status(
-        &status::StatusArgs {
-            json: true,
-            no_snapshot: false,
-        },
-        &ctx,
-    )
-    .unwrap();
+    let json_ctx = ctx.clone().with_json(true);
+    status::status(&status::StatusArgs { no_snapshot: false }, &json_ctx).unwrap();
     assert_eq!(
         pqvcs_cli_core::keys::key_store_check_count(),
         1,
@@ -493,7 +487,6 @@ fn status_json_and_save_allow_empty_validate_key_store_once() {
             no_verify: false,
             amend: false,
             verbose: false,
-            json: false,
             patch: false,
             paths: Vec::new(),
         },

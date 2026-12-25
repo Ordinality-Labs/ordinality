@@ -126,7 +126,7 @@ where
     };
 
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
-    let json_cmd = json_command(&cli.command);
+    let json_cmd = json_command(&cli);
     if cli.global.quiet && json_cmd.is_some() {
         let mut cmd = Cli::command();
         let err = cmd.error(

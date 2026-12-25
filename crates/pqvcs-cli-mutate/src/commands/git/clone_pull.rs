@@ -55,9 +55,6 @@ pub struct CloneArgs {
     /// Initialize and clone submodules recursively.
     #[arg(long)]
     pub recursive: bool,
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord pull` / `ord git pull`.
@@ -78,9 +75,6 @@ pub struct PullArgs {
     /// Show what pull would change without fetching or modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
     /// Remote name to fetch from (defaults to the current branch's configured remote or `origin`).
     pub remote: Option<String>,
     /// Remote branch name to integrate (defaults to the current branch's upstream branch).
@@ -160,13 +154,13 @@ pub(super) fn clone_repo(
     git_args.push(target_dir.as_os_str());
 
     // No `.ord` repository exists yet, so no `.ord` write lock is held during network I/O.
-    if args.json {
+    if ctx.is_json() {
         let _ = git.run_clone(ctx.external_dir(), &git_args)?;
     } else {
         git.run_clone_interactive(ctx.external_dir(), &git_args)?;
     }
 
-    let init_ctx = if args.json {
+    let init_ctx = if ctx.is_json() {
         ctx.clone()
             .with_output_buffers(OutputBuffer::new(), OutputBuffer::new())
     } else {
@@ -178,7 +172,6 @@ pub(super) fn clone_repo(
             no_git: false,
             strict: false,
             sha512: false,
-            json: false,
             directory: Some(target_dir.clone()),
         },
         &init_ctx,
@@ -202,7 +195,7 @@ pub(super) fn clone_repo(
             escape(target_dir.as_os_str().as_encoded_bytes()),
         )));
     }
-    if args.json {
+    if ctx.is_json() {
         let out = json_output::format_clone_json(
             json_cmd,
             &args.url,
@@ -286,7 +279,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
     drop(signer);
     drop(idx);
     drop(repo);
-    if args.json {
+    if ctx.is_json() {
         let _ = git.run(&fetch_args, b"")?;
     } else {
         git.run_interactive(&fetch_args)?;
@@ -338,7 +331,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
 
     let local_rev = view.branch(current_branch.as_bytes()).cloned();
     if local_rev.as_ref() == Some(&upstream_rev) {
-        if args.json {
+        if ctx.is_json() {
             let rev_str = upstream_rev.render();
             let out = json_output::format_pull_json(
                 json_cmd,
@@ -362,7 +355,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
     if let Some(local) = &local_rev {
         let local_ancestors = revset::ancestors_of(&repo, [local.clone()])?;
         if local_ancestors.contains(&upstream_rev) {
-            if args.json {
+            if ctx.is_json() {
                 let rev_str = local.render();
                 let out = json_output::format_pull_json(
                     json_cmd,
@@ -442,7 +435,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                 source: Box::new(source),
             })?;
         }
-        let out = if args.json {
+        let out = if ctx.is_json() {
             let rev_str = upstream_rev.render();
             json_output::format_pull_json(
                 json_cmd,
@@ -484,7 +477,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
     drop(signer);
     drop(idx);
     drop(repo);
-    let sub_ctx = if args.json {
+    let sub_ctx = if ctx.is_json() {
         ctx.clone()
             .with_output_buffers(OutputBuffer::new(), OutputBuffer::new())
     } else {
@@ -499,7 +492,6 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                 no_ff: false,
                 force: args.force,
                 dry_run: false,
-                json: false,
             },
             &sub_ctx,
         )?;
@@ -513,13 +505,12 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                 destination: vec![upstream_ref.clone()],
                 force: args.force,
                 dry_run: false,
-                json: false,
             },
             &sub_ctx,
         )?;
         "rebase"
     };
-    if args.json {
+    if ctx.is_json() {
         let rev_str = upstream_rev.render();
         let out = json_output::format_pull_json(
             json_cmd,
@@ -558,7 +549,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
             .get(upstream_ref.as_bytes())
             .cloned()
         else {
-            if args.json {
+            if ctx.is_json() {
                 let out = json_output::format_pull_json(
                     json_cmd,
                     "fetch",
@@ -582,7 +573,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
         };
         let local_rev = view.branch(current_branch.as_bytes()).cloned();
         if local_rev.as_ref() == Some(&upstream_rev) {
-            if args.json {
+            if ctx.is_json() {
                 let rev_str = upstream_rev.render();
                 let out = json_output::format_pull_json(
                     json_cmd,
@@ -611,7 +602,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
             Some(local) => upstream_ancestors.contains(local),
         };
         if can_ff {
-            if args.json {
+            if ctx.is_json() {
                 let rev_str = upstream_rev.render();
                 let out = json_output::format_pull_json(
                     json_cmd,
@@ -647,7 +638,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                 escape(upstream_ref.as_bytes()),
             )))
         } else if args.merge {
-            if args.json {
+            if ctx.is_json() {
                 let rev_str = upstream_rev.render();
                 let out = json_output::format_pull_json(
                     json_cmd,
@@ -670,7 +661,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                 ),
             )
         } else {
-            if args.json {
+            if ctx.is_json() {
                 let rev_str = upstream_rev.render();
                 let out = json_output::format_pull_json(
                     json_cmd,

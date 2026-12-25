@@ -94,9 +94,6 @@ pub struct DiffArgs {
         conflicts_with_all = ["stat", "name_only", "name_status", "json", "word_diff"]
     )]
     pub tool: Option<String>,
-    /// Write the JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
     /// Limit diff output to these file or directory paths.
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -115,7 +112,7 @@ pub(crate) use pqvcs_cli_engine::commands::diff_core::{
 /// under a shared read lock.
 pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let effective_tool =
-        if args.json || args.stat || args.name_only || args.name_status || args.word_diff {
+        if ctx.is_json() || args.stat || args.name_only || args.name_status || args.word_diff {
             None
         } else {
             difftool::resolve_effective_tool(args.tool.as_deref())
@@ -131,7 +128,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let simulated_view = if should_scan_wc(args) && idx.current_view().is_some() {
         let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-        if !args.json {
+        if !ctx.is_json() {
             print_snapshot_warnings(ctx, &scan.report);
         }
         scan.changed.map(|(view, _)| view)
@@ -188,7 +185,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         options,
     )?;
 
-    if args.json {
+    if ctx.is_json() {
         return json::print_success_stream(ctx, "diff", |w| {
             w.object(|obj| {
                 obj.field_opt_str("from", from_id.as_ref().map(ObjectId::render).as_deref());

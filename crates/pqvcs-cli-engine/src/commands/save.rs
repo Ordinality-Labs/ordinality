@@ -82,9 +82,6 @@ pub struct SaveArgs {
         visible_alias = "interactive"
     )]
     pub patch: bool,
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
     /// Save only changes under these paths (default: all working-copy changes).
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -146,7 +143,7 @@ fn save_with_terminal_and_input(
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
-    if args.patch && args.json {
+    if args.patch && ctx.is_json() {
         return Err(CliError::Editor(
             "ord save -p/--patch cannot be combined with --json".to_owned(),
         ));
@@ -156,7 +153,7 @@ fn save_with_terminal_and_input(
             "ord save -p/--patch requires an interactive terminal".to_owned(),
         ));
     }
-    if args.json && args.message.is_none() && !args.amend {
+    if ctx.is_json() && args.message.is_none() && !args.amend {
         return Err(CliError::Editor(
             "ord save --json requires -m/--message (cannot launch interactive editor)".to_owned(),
         ));
@@ -630,7 +627,7 @@ fn save_with_terminal_and_input(
     };
     let post_save_root = repo.root().to_path_buf();
     let post_save_config = repo.config().clone();
-    if args.json {
+    if ctx.is_json() {
         let out = json::success_stream("save", 384, |w| {
             w.object(|obj| {
                 obj.field_str("schema", SAVE_JSON_SCHEMA);

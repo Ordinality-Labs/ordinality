@@ -42,9 +42,6 @@ pub struct PolicyPullArgs {
     /// Verify the pulled policy release without staging or activating it locally.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments for `ord hosted proof-push`.
@@ -58,9 +55,6 @@ pub struct ProofPushArgs {
     /// Network timeout in milliseconds.
     #[arg(long, default_value_t = DEFAULT_TIMEOUT_MS)]
     pub timeout_ms: u64,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments for `ord hosted sync-status`.
@@ -72,9 +66,6 @@ pub struct SyncStatusArgs {
     /// Network timeout in milliseconds.
     #[arg(long, default_value_t = DEFAULT_TIMEOUT_MS)]
     pub timeout_ms: u64,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 fn wire_scope_from_pin(pin: &LocalEnrollmentPin) -> Result<WireScope, CliError> {
@@ -209,7 +200,6 @@ pub(crate) fn policy_pull(
         &mut pin,
         &response.result,
         args.dry_run,
-        args.json,
         "hosted policy-pull",
         ctx,
     )
@@ -315,7 +305,7 @@ pub(crate) fn proof_push(
         )));
     }
     let receipt_digest = change_proof::sha384(&response.result);
-    if args.json {
+    if ctx.is_json() {
         ctx.print_stdout(&json::success(
             "hosted proof-push",
             Json::Object(vec![
@@ -397,7 +387,7 @@ pub(crate) fn sync_status(
         (None, None) => "no-policy-published",
     };
 
-    if args.json {
+    if ctx.is_json() {
         ctx.print_stdout(&json::success(
             "hosted sync-status",
             Json::Object(vec![

@@ -94,9 +94,6 @@ pub struct PrListArgs {
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
-    /// Emit machine-readable JSON in the `ordinality.cli.v1` envelope.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord pr view`.
@@ -111,9 +108,6 @@ pub struct PrViewArgs {
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
-    /// Emit machine-readable JSON in the `ordinality.cli.v1` envelope.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord pr create`.
@@ -152,9 +146,6 @@ pub struct PrCreateArgs {
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
-    /// Emit machine-readable JSON in the `ordinality.cli.v1` envelope.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord pr review`.
@@ -181,9 +172,6 @@ pub struct PrReviewArgs {
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
-    /// Emit machine-readable JSON in the `ordinality.cli.v1` envelope.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord pr merge`.
@@ -213,9 +201,6 @@ pub struct PrMergeArgs {
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
-    /// Emit machine-readable JSON in the `ordinality.cli.v1` envelope.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Dispatches an `ord pr` subcommand.
@@ -264,7 +249,7 @@ fn list(args: &PrListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let limit = args.limit.clamp(1, MAX_LIST_LIMIT);
     let items = adapter.list(&target, &args.state, limit)?;
 
-    if args.json {
+    if ctx.is_json() {
         let requests = items.iter().map(summary_to_json).collect::<Vec<_>>();
         let data = Json::Object(vec![
             ("forge", Json::text(target.kind.as_str())),
@@ -318,7 +303,7 @@ fn view(args: &PrViewArgs, ctx: &RunContext) -> Result<(), CliError> {
         Some(adapter.diff(&target, args.number)?)
     };
 
-    if args.json {
+    if ctx.is_json() {
         let data = Json::Object(vec![
             ("forge", Json::text(target.kind.as_str())),
             ("repo", Json::text(target.repo_arg())),
@@ -554,7 +539,7 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
             args.stack,
             &push_branches,
             &outcomes,
-            args.json,
+            ctx.is_json(),
         );
     }
 
@@ -646,7 +631,7 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
         args.stack,
         &push_branches,
         &outcomes,
-        args.json,
+        ctx.is_json(),
     )
 }
 
@@ -776,7 +761,7 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
         adapter.review(&target, &request)?;
     }
 
-    if args.json {
+    if ctx.is_json() {
         let mut fields = vec![
             ("forge", Json::text(target.kind.as_str())),
             ("repo", Json::text(target.repo_arg())),
@@ -839,7 +824,7 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         adapter.merge(&target, &options)?;
     }
 
-    if args.json {
+    if ctx.is_json() {
         let mut fields = vec![
             ("forge", Json::text(target.kind.as_str())),
             ("repo", Json::text(target.repo_arg())),

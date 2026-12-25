@@ -134,9 +134,6 @@ pub struct PreviewArgs {
         value_name = "PATH"
     )]
     pub out: Option<PathBuf>,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments for `ord hosted enroll`.
@@ -188,11 +185,7 @@ pub struct UnenrollArgs {
 
 /// Arguments for `ord hosted status`.
 #[derive(Debug, Args)]
-pub struct StatusArgs {
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
-}
+pub struct StatusArgs {}
 
 /// Arguments for `ord hosted trust-publisher`.
 #[derive(Debug, Args)]
@@ -209,9 +202,6 @@ pub struct PolicyImportArgs {
     /// Verify signature, chain, and rule delta preview without staging or activating.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Complete enrollment input. Repository identity is read from `.ord/config`;
@@ -312,7 +302,7 @@ fn preview(repo: &Repo, args: &PreviewArgs, ctx: &RunContext) -> Result<(), CliE
             .map_err(|error| hosted_error(&format!("cannot encode preview: {error}")))?;
         write_atomic(&out_path, &bytes)?;
     }
-    if args.json {
+    if ctx.is_json() {
         json::print_success_stream(ctx, "hosted preview", |w| {
             w.object(|obj| write_preview_json(obj, &preview, digest));
         })?;
@@ -429,10 +419,10 @@ fn unenroll(repo: &Repo, args: &UnenrollArgs, ctx: &RunContext) -> Result<(), Cl
     Ok(())
 }
 
-fn status(repo: &Repo, args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn status(repo: &Repo, _args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
     match read_pin_optional(repo)? {
         Some(pin) => {
-            if args.json {
+            if ctx.is_json() {
                 json::print_success_stream(ctx, "hosted status", |w| {
                     w.object(|obj| write_status_json(obj, &pin));
                 })?;
@@ -441,7 +431,7 @@ fn status(repo: &Repo, args: &StatusArgs, ctx: &RunContext) -> Result<(), CliErr
             }
         }
         None => {
-            if args.json {
+            if ctx.is_json() {
                 json::print_success_stream(ctx, "hosted status", |w| {
                     w.object(write_status_unenrolled_json);
                 })?;
@@ -510,7 +500,6 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
         &mut pin,
         &release_bytes,
         args.dry_run,
-        args.json,
         "hosted policy-import",
         ctx,
     )
@@ -521,7 +510,6 @@ pub(crate) fn verify_and_activate_policy_bytes(
     pin: &mut LocalEnrollmentPin,
     release_bytes: &[u8],
     dry_run: bool,
-    json_output: bool,
     command_label: &'static str,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
@@ -624,7 +612,7 @@ pub(crate) fn verify_and_activate_policy_bytes(
         rule_delta,
     );
     if dry_run {
-        if json_output {
+        if ctx.is_json() {
             json::print_success_stream(ctx, command_label, |w| {
                 w.object(|obj| {
                     write_policy_import_json(obj, candidate_policy, false, true, &rule_delta);
@@ -661,7 +649,7 @@ pub(crate) fn verify_and_activate_policy_bytes(
             (true, policy)
         }
     };
-    if json_output {
+    if ctx.is_json() {
         json::print_success_stream(ctx, command_label, |w| {
             w.object(|obj| write_policy_import_json(obj, policy, activated, false, &rule_delta));
         })?;

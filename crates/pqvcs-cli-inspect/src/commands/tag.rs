@@ -36,12 +36,8 @@ pub enum TagCommand {
 }
 
 /// Arguments of `ord tag list`.
-#[derive(Debug, Args)]
-pub struct TagListArgs {
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
-}
+#[derive(Debug, Default, Args)]
+pub struct TagListArgs {}
 
 /// Arguments of `ord tag set`.
 #[derive(Debug, Args)]
@@ -101,7 +97,7 @@ fn validate_tag_name(name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn list(_args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let view = match idx.current_view() {
@@ -109,7 +105,7 @@ fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
         None => None,
     };
 
-    if args.json {
+    if ctx.is_json() {
         let tag_count = view.as_ref().map_or(0, |v| v.tags().len());
         let capacity = 128usize.saturating_add(tag_count.saturating_mul(224));
         let body = json::try_success_stream("tag list", capacity, |w| {

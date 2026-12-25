@@ -75,9 +75,6 @@ pub struct UndoArgs {
     /// Show what undo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
-    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
-    #[arg(long)]
-    pub json: bool,
     /// Show per-file diffstat for the undo preview.
     #[arg(long, requires = "run", conflicts_with = "op")]
     pub stat: bool,
@@ -203,7 +200,7 @@ pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         Some(prefix) => UndoTargetKind::OpPrefix(prefix),
         None => UndoTargetKind::LatestUndo,
     };
-    apply_undo_operation(kind, args.force, args.json, ctx)
+    apply_undo_operation(kind, args.force, ctx.is_json(), ctx)
 }
 
 /// Shared execution path for `ord undo`, `ord undo --op`, and `ord redo`.
@@ -524,7 +521,7 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 
         let from = working_copy_tree(state.repo, state.overlay, &from_view)?;
         let to = working_copy_tree(state.repo, state.overlay, &to_view)?;
-        if args.json {
+        if ctx.is_json() {
             let wc_diff = compute_wc_diff(state.overlay, &from, &to)?;
             let out = json::success_stream("undo", 384, |w| {
                 w.object(|obj| {

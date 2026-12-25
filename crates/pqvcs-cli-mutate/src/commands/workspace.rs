@@ -54,18 +54,11 @@ pub struct WorkspaceAddArgs {
     /// Revision to base the new workspace on (defaults to `@-`, or the initial root).
     #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord workspace list`.
 #[derive(Debug, Args)]
-pub struct WorkspaceListArgs {
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
-    #[arg(long)]
-    pub json: bool,
-}
+pub struct WorkspaceListArgs {}
 
 /// Arguments of `ord workspace forget`.
 #[derive(Debug, Args)]
@@ -73,18 +66,11 @@ pub struct WorkspaceForgetArgs {
     /// Name of the secondary workspace to forget.
     #[arg(value_name = "NAME")]
     pub name: String,
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord workspace update-stale`.
 #[derive(Debug, Args)]
-pub struct WorkspaceUpdateStaleArgs {
-    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
-    #[arg(long)]
-    pub json: bool,
-}
+pub struct WorkspaceUpdateStaleArgs {}
 
 /// Dispatches an `ord workspace` subcommand.
 pub fn workspace(command: &WorkspaceCommand, ctx: &RunContext) -> Result<(), CliError> {
@@ -257,7 +243,7 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let short_change = prefix(&new_change.id.render(), CHANGE_PREFIX).to_owned();
     let short_rev = hex_prefix(new_rev.digest(), HEX_PREFIX);
-    let output = if args.json {
+    let output = if ctx.is_json() {
         json::success(
             "workspace add",
             Json::Object(vec![
@@ -283,11 +269,11 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
 }
 
-fn list(args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn list(_args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let Some(view_id) = idx.current_view() else {
-        if args.json {
+        if ctx.is_json() {
             return ctx.write_stdout(&json::success(
                 "workspace list",
                 Json::Object(vec![("workspaces", Json::Array(Vec::new()))]),
@@ -311,7 +297,7 @@ fn list(args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
         entries.push((name, rev.clone(), current));
     }
 
-    if args.json {
+    if ctx.is_json() {
         let mut items = Vec::with_capacity(entries.len());
         for (name, rev, current) in &entries {
             let change = load_change(&repo, rev)?;
@@ -384,7 +370,7 @@ fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> 
         None,
     )?;
 
-    let output = if args.json {
+    let output = if ctx.is_json() {
         json::success(
             "workspace forget",
             Json::Object(vec![
@@ -403,7 +389,7 @@ fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> 
         })
 }
 
-fn update_stale(args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn update_stale(_args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
@@ -437,7 +423,7 @@ fn update_stale(args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<(),
     }
 
     let target_change = load_change(&repo, &target_rev)?;
-    let output = if args.json {
+    let output = if ctx.is_json() {
         json::success(
             "workspace update-stale",
             Json::Object(vec![
