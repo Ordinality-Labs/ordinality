@@ -62,7 +62,8 @@ fn index_state_digest(index: &[u8], tree: &GitId) -> Vec<u8> {
 
 /// The cached target tree when `snapshot` is byte-for-byte the index the
 /// Bridge installed for `old_head_tree` after its last reset.
-pub(super) fn cached_index_tree(
+#[doc(hidden)]
+pub fn cached_index_tree(
     git: &Git,
     snapshot: &IndexSnapshot,
     old_head_tree: Option<&GitId>,
@@ -77,11 +78,8 @@ pub(super) fn cached_index_tree(
 
 /// Writes the last-index cache atomically. The digest is SHA-384 regardless
 /// of Git's object format; it identifies index bytes and their tree together.
-pub(super) fn write_last_index_state(
-    path: &Path,
-    index: &[u8],
-    tree: &GitId,
-) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn write_last_index_state(path: &Path, index: &[u8], tree: &GitId) -> Result<(), CliError> {
     let text = format!(
         "format = 1\nstate-sha384 = {}\ntree = {}\n",
         hex::encode(index_state_digest(index, tree)),
@@ -93,29 +91,32 @@ pub(super) fn write_last_index_state(
     atomic_write_with_retry(path, text.as_bytes(), WriteDurability::NONE)
 }
 
-pub(super) fn state_path(repo: &Repo) -> PathBuf {
+#[doc(hidden)]
+pub fn state_path(repo: &Repo) -> PathBuf {
     repo.dir().join("git").join(SKIP_WORKTREE_FILE)
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 std::thread_local! {
     static READ_MARKED_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
-pub(crate) fn reset_read_marked_count() {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn reset_read_marked_count() {
     READ_MARKED_CALLS.with(|count| count.set(0));
 }
 
-#[cfg(test)]
-pub(crate) fn read_marked_count() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn read_marked_count() -> usize {
     READ_MARKED_CALLS.with(std::cell::Cell::get)
 }
 
 /// Reads the remembered skip-worktree set; empty when the file is missing.
 /// NUL-separated paths have no invalid encoding, so any content parses.
-pub(super) fn read_marked(path: &Path) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    #[cfg(test)]
+pub fn read_marked(path: &Path) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    #[cfg(debug_assertions)]
     READ_MARKED_CALLS.with(|count| count.set(count.get().saturating_add(1)));
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -131,7 +132,7 @@ pub(super) fn read_marked(path: &Path) -> Result<BTreeSet<Vec<u8>>, CliError> {
 
 /// Writes the remembered skip-worktree set, NUL-separated and sorted,
 /// through a temporary file renamed into place.
-pub(super) fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<(), CliError> {
+pub fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<(), CliError> {
     let mut bytes = Vec::new();
     for path in marked {
         bytes.extend_from_slice(path);

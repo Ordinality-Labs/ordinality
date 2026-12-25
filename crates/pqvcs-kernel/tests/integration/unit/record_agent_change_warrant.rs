@@ -1,4 +1,4 @@
-use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile};
+use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::{DomainTag, Encoder};
 use pqvcs_kernel::error::{DecodeError, KernelError, SigError};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -10,6 +10,7 @@ use pqvcs_kernel::record::agent_change_warrant::{
 use pqvcs_kernel::record::ActionType;
 
 use crate::unit::test_helpers::strict_header;
+use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::Payload;
 

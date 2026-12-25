@@ -1,3 +1,4 @@
+#![allow(missing_debug_implementations)]
 //! Signer resolution and authorization checks shared by [`ActionLog`] appends
 //! and reopening and by the offline [`Verifier`] (design.md, "Action log",
 //! append step 3, and "Verifier").
@@ -43,7 +44,8 @@ pub(crate) const DEFAULT_DELEGATION_CACHE_CAPACITY: usize = 1024;
 /// Lookups take `&self` so concurrent readers can share a read lock without
 /// mutation. Evicted entries fall back to storage lookup and re-verification.
 #[derive(Debug, Clone)]
-pub(crate) struct DelegationCache {
+#[doc(hidden)]
+pub struct DelegationCache {
     capacity: usize,
     entries: HashMap<Vec<u8>, Arc<VerifiedDelegation>>,
     order: VecDeque<Vec<u8>>,
@@ -54,7 +56,8 @@ impl DelegationCache {
         Self::with_capacity(DEFAULT_DELEGATION_CACHE_CAPACITY)
     }
 
-    pub(crate) fn with_capacity(capacity: usize) -> Self {
+    #[doc(hidden)]
+    pub fn with_capacity(capacity: usize) -> Self {
         Self {
             capacity,
             entries: HashMap::new(),
@@ -81,20 +84,22 @@ impl DelegationCache {
         self.entries.insert(entry_id, delegation);
     }
 
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
+    #[doc(hidden)]
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    #[cfg(test)]
-    pub(crate) fn contains_key(&self, entry_id: &[u8]) -> bool {
+    #[doc(hidden)]
+    pub fn contains_key(&self, entry_id: &[u8]) -> bool {
         self.entries.contains_key(entry_id)
     }
 }
 
 /// The record types a log can hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RecordType {
+#[doc(hidden)]
+pub enum RecordType {
     Action,
     Delegation,
     Identity,
@@ -103,9 +108,11 @@ pub(crate) enum RecordType {
 
 /// An identity log's key state.
 #[derive(Debug, Clone)]
-pub(crate) struct IdentityState {
+#[doc(hidden)]
+pub struct IdentityState {
     pub(crate) policy: RecoveryPolicy,
-    pub(crate) model: KeyStateModel,
+    #[doc(hidden)]
+    pub model: KeyStateModel,
     /// Every key a header can name: added keys and policy admin keys.
     by_header: HashMap<SignedHeader, PublicKey>,
     /// Accepted approvals, by the Entry_ID they approve.
@@ -113,7 +120,8 @@ pub(crate) struct IdentityState {
 }
 
 /// What an accepted identity-log entry changes, applied after it is persisted.
-pub(crate) enum IdentityChangeToApply {
+#[doc(hidden)]
+pub enum IdentityChangeToApply {
     /// An identity record to commit to the key-state model.
     Record(Box<IdentityRecord>),
     Approval(Vec<u8>, Approval),
@@ -134,14 +142,16 @@ pub(crate) enum PreverifiedIdentityEntry {
 
 /// O(1) rollback payload for a tentative [`IdentityChangeToApply::Record`].
 #[derive(Debug)]
-pub(crate) struct RecordUndo {
+#[doc(hidden)]
+pub struct RecordUndo {
     model_undo: KeyStateUndo,
     by_header: Option<(SignedHeader, Option<PublicKey>)>,
 }
 
 /// O(1) rollback record for a tentative [`IdentityState::apply_tentative`] call.
 #[derive(Debug)]
-pub(crate) enum IdentityUndo {
+#[doc(hidden)]
+pub enum IdentityUndo {
     Record(Box<RecordUndo>),
     Approval { approved: Vec<u8> },
 }
@@ -385,10 +395,8 @@ impl IdentityState {
 ///
 /// [`DecodeError::UnknownRecord`] for any other tag. If the input is cut off
 /// inside an allowed tag, that error ([`DecodeError::Truncated`]) is reported.
-pub(crate) fn record_type(
-    identity: bool,
-    payload: &[u8],
-) -> Result<(RecordType, DomainTag), DecodeError> {
+#[doc(hidden)]
+pub fn record_type(identity: bool, payload: &[u8]) -> Result<(RecordType, DomainTag), DecodeError> {
     let allowed: [(DomainTag, RecordType); 2] = if identity {
         [
             (DomainTag::IDENTITY, RecordType::Identity),
@@ -412,7 +420,8 @@ pub(crate) fn record_type(
 }
 
 /// A repository log payload decoded in a single pass.
-pub(crate) enum DecodedRepoEntry {
+#[doc(hidden)]
+pub enum DecodedRepoEntry {
     Action {
         header: SignedHeader,
         record: ActionRecord,
@@ -428,7 +437,8 @@ pub(crate) enum DecodedRepoEntry {
 ///
 /// Preserves the exact error precedence of [`record_type`], [`check_profile`],
 /// and [`Payload::decode`].
-pub(crate) fn decode_repo_entry(
+#[doc(hidden)]
+pub fn decode_repo_entry(
     profile: Profile,
     payload: &[u8],
 ) -> Result<DecodedRepoEntry, KernelError> {
@@ -468,7 +478,8 @@ pub(crate) fn decode_repo_entry(
 }
 
 /// An identity log payload decoded in a single pass.
-pub(crate) enum DecodedIdentityEntry {
+#[doc(hidden)]
+pub enum DecodedIdentityEntry {
     Identity {
         header: SignedHeader,
         record: Box<IdentityRecord>,
@@ -484,7 +495,8 @@ pub(crate) enum DecodedIdentityEntry {
 ///
 /// Preserves the exact error precedence of [`record_type`], [`check_profile`],
 /// and [`Payload::decode`].
-pub(crate) fn decode_identity_entry(
+#[doc(hidden)]
+pub fn decode_identity_entry(
     profile: Profile,
     payload: &[u8],
 ) -> Result<DecodedIdentityEntry, KernelError> {
@@ -528,7 +540,8 @@ pub(crate) fn decode_identity_entry(
 
 /// Checks that `header` binds `sig` and `key`, matching steps 3 and 4 of
 /// [`verify_payload`] without re-decoding the payload or re-hashing key IDs.
-pub(crate) fn check_header_binding(
+#[doc(hidden)]
+pub fn check_header_binding(
     header: &SignedHeader,
     key: &ParsedVerifyKey,
     sig: &Signature,
@@ -557,11 +570,8 @@ pub(crate) fn verify_decoded_identity_with_key(
 }
 
 /// Checks the declared profile ID right after the tag (Requirement 9.5).
-pub(crate) fn check_profile(
-    payload: &[u8],
-    tag: DomainTag,
-    profile: Profile,
-) -> Result<(), KernelError> {
+#[doc(hidden)]
+pub fn check_profile(payload: &[u8], tag: DomainTag, profile: Profile) -> Result<(), KernelError> {
     let mut d = Decoder::new(payload, tag)?;
     let declared = d.bytes()?;
     if declared == profile.id() {
@@ -637,7 +647,8 @@ pub(crate) fn verify_decoded_payload(
 }
 
 /// Authorizes a decoded direct (non-delegated) action record.
-pub(crate) fn authorize_decoded_direct_action(
+#[doc(hidden)]
+pub fn authorize_decoded_direct_action(
     header: &SignedHeader,
     action: &ActionRecord,
     profile: Profile,
@@ -654,7 +665,8 @@ pub(crate) fn authorize_decoded_direct_action(
 
 /// Authorizes a decoded delegation record and returns a [`VerifiedDelegation`]
 /// ready to be cached once durably persisted.
-pub(crate) fn authorize_decoded_delegation(
+#[doc(hidden)]
+pub fn authorize_decoded_delegation(
     header: &SignedHeader,
     delegation: DelegationRecord,
     profile: Profile,
@@ -677,7 +689,8 @@ pub(crate) fn authorize_decoded_delegation(
 /// Decodes and verifies a stored delegation entry on a cache miss (for example,
 /// on first lookup after [`ActionLog::open`](super::ActionLog::open) replay or
 /// after cache eviction).
-pub(crate) fn verify_stored_delegation(
+#[doc(hidden)]
+pub fn verify_stored_delegation(
     signed: &SignedRecord<DelegationRecord>,
     profile: Profile,
     keys: &dyn KeyResolver,
@@ -715,7 +728,8 @@ pub(crate) fn verify_stored_delegation(
 /// Callers must still run [`crate::identity::delegation_covers`] against the
 /// exact `server_time` written into [`super::ServerEnvelope`].
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn preverify_cached_delegated_action(
+#[doc(hidden)]
+pub fn preverify_cached_delegated_action(
     header: &SignedHeader,
     action: &ActionRecord,
     delegation: &VerifiedDelegation,

@@ -81,7 +81,8 @@ pub const REPO_ID_LEN: usize = 16;
 /// Length of a Key_ID in bytes.
 pub const KEY_ID_LEN: usize = 48;
 
-const SH_PROFILE_CONTENT_OFFSET: usize = 24;
+#[doc(hidden)]
+pub const SH_PROFILE_CONTENT_OFFSET: usize = 24;
 const MIN_SCOPE_LEN: usize = 12;
 const MIN_B_ITEM_LEN: usize = 4;
 const MIN_U_ITEM_LEN: usize = 8;
@@ -577,7 +578,8 @@ fn valid_window(not_before_ms: u64, expiry_ms: u64) -> bool {
         .is_some_and(|window| window > 0 && window <= MAX_WINDOW_MS)
 }
 
-pub(crate) fn valid_workload_id(bytes: &[u8]) -> bool {
+#[doc(hidden)]
+pub fn valid_workload_id(bytes: &[u8]) -> bool {
     if bytes == b"local:agent" {
         return true;
     }

@@ -1,11 +1,9 @@
 //! Git loose object writes, batch reads and object body formats.
 
-mod loose;
-#[cfg(test)]
-mod tests;
-mod zlib;
-#[cfg(test)]
-mod zlib_tests;
+#[doc(hidden)]
+pub mod loose;
+#[doc(hidden)]
+pub mod zlib;
 
 use std::ffi::OsStr;
 use std::fs;
@@ -33,29 +31,32 @@ pub fn read_blob_source(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8
     Ok(read_file(store, id)?)
 }
 
-const CAT_FILE_HEADER_LIMIT: usize = 128;
-const CAT_FILE_OBJECT_LIMIT: u64 = 256 * 1024 * 1024;
+#[doc(hidden)]
+pub const CAT_FILE_HEADER_LIMIT: usize = 128;
+#[doc(hidden)]
+pub const CAT_FILE_OBJECT_LIMIT: u64 = 256 * 1024 * 1024;
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 std::thread_local! {
     static CAT_FILE_STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CAT_FILE_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CAT_FILE_BLOB_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_cat_file_start() {
     CAT_FILE_STARTS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
 /// Resets and returns the number of `CatFile` processes started on the current
 /// thread.
-#[cfg(test)]
-pub(in crate::git) fn take_cat_file_starts() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_cat_file_starts() -> usize {
     CAT_FILE_STARTS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_cat_file_read(kind: GitObjectType) {
     match kind {
         GitObjectType::Tree => {
@@ -70,8 +71,9 @@ fn record_cat_file_read(kind: GitObjectType) {
 
 /// Resets and returns `(tree_reads, blob_reads)` recorded by [`CatFile::read`]
 /// on the current thread.
-#[cfg(test)]
-pub(in crate::git) fn take_cat_file_read_counts() -> (usize, usize) {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_cat_file_read_counts() -> (usize, usize) {
     let trees = CAT_FILE_TREE_READS.with(|count| count.replace(0));
     let blobs = CAT_FILE_BLOB_READS.with(|count| count.replace(0));
     (trees, blobs)
@@ -115,7 +117,8 @@ impl CatFile {
     /// Creates a reader that ignores Git replacement refs, allowing loose
     /// object reads unconditionally before lazily starting
     /// `git --no-replace-objects cat-file --batch`.
-    pub(crate) fn start_without_replacements(git: &Git) -> Result<Self, CliError> {
+    #[doc(hidden)]
+    pub fn start_without_replacements(git: &Git) -> Result<Self, CliError> {
         Ok(Self {
             git: git.clone(),
             no_replace: true,
@@ -126,7 +129,7 @@ impl CatFile {
 
     fn ensure_batch(&mut self) -> Result<&mut Batch, CliError> {
         if self.batch.is_none() {
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             record_cat_file_start();
             let batch = if self.no_replace {
                 self.git.batch(&[
@@ -155,7 +158,7 @@ impl CatFile {
         {
             let path = self.git.common_dir().join("objects").join(shard).join(name);
             if let Ok((kind, body)) = zlib::read_loose_zlib(&path) {
-                #[cfg(test)]
+                #[cfg(debug_assertions)]
                 record_cat_file_read(kind);
                 return Ok(Some((kind, body)));
             }
@@ -165,7 +168,7 @@ impl CatFile {
             .and_then(|()| batch.flush())
             .map_err(|_| CliError::GitData("could not send cat-file request"))?;
         let response = read_cat_file_response(batch, hex.as_bytes())?;
-        #[cfg(test)]
+        #[cfg(debug_assertions)]
         if let Some((kind, _)) = &response {
             record_cat_file_read(*kind);
         }
@@ -175,7 +178,8 @@ impl CatFile {
 
 /// Whether `id` is present as a loose object file, without starting `git cat-file`.
 /// Packed objects return `false` here and are checked through Git.
-pub(crate) fn loose_object_exists(git: &Git, id: &GitId) -> bool {
+#[doc(hidden)]
+pub fn loose_object_exists(git: &Git, id: &GitId) -> bool {
     let hex = hex::encode(id.bytes());
     let Some((shard, name)) = hex.split_at_checked(2) else {
         return false;
@@ -217,7 +221,8 @@ impl CatFileCheck {
     }
 }
 
-fn read_cat_file_header(input: &mut impl BufRead) -> Result<Vec<u8>, CliError> {
+#[doc(hidden)]
+pub fn read_cat_file_header(input: &mut impl BufRead) -> Result<Vec<u8>, CliError> {
     let mut header = Vec::with_capacity(CAT_FILE_HEADER_LIMIT);
     let read = Read::take(&mut *input, CAT_FILE_HEADER_LIMIT as u64)
         .read_until(b'\n', &mut header)
@@ -273,7 +278,8 @@ fn read_cat_file_check_response(
     Ok(parse_cat_file_header(&header, requested_hex)?.map(|(ty, _)| ty))
 }
 
-fn read_cat_file_response(
+#[doc(hidden)]
+pub fn read_cat_file_response(
     input: &mut impl BufRead,
     requested_hex: &[u8],
 ) -> Result<Option<(GitObjectType, Vec<u8>)>, CliError> {

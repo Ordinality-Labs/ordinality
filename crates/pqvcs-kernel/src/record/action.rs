@@ -137,7 +137,8 @@ pub struct ActionRecord {
 }
 
 /// Writes an optional Object_ID: two byte strings, or one empty byte string when absent.
-pub(crate) fn encode_optional_object_id(e: &mut Encoder, id: Option<&ObjectId>) {
+#[doc(hidden)]
+pub fn encode_optional_object_id(e: &mut Encoder, id: Option<&ObjectId>) {
     match id {
         Some(id) => id.encode_into(e),
         None => e.absent(),
@@ -147,9 +148,8 @@ pub(crate) fn encode_optional_object_id(e: &mut Encoder, id: Option<&ObjectId>) 
 /// Reads an optional Object_ID written by [`encode_optional_object_id`].
 /// An Object_ID's algorithm name is never empty, so an empty first byte
 /// string can only mean "absent".
-pub(crate) fn decode_optional_object_id(
-    d: &mut Decoder<'_>,
-) -> Result<Option<ObjectId>, DecodeError> {
+#[doc(hidden)]
+pub fn decode_optional_object_id(d: &mut Decoder<'_>) -> Result<Option<ObjectId>, DecodeError> {
     let name = d.bytes()?;
     if name.is_empty() {
         return Ok(None);
@@ -167,11 +167,8 @@ pub(crate) fn decode_optional_object_id(
 
 /// Encodes `(delegation, agent_run)`, refusing empty values or a half-present
 /// pair (Requirements 8.7, 12.7).
-pub(crate) fn encode_agent_fields(
-    e: &mut Encoder,
-    delegation: Option<&[u8]>,
-    agent_run: Option<&[u8]>,
-) {
+#[doc(hidden)]
+pub fn encode_agent_fields(e: &mut Encoder, delegation: Option<&[u8]>, agent_run: Option<&[u8]>) {
     if delegation.is_some_and(<[u8]>::is_empty) {
         e.refuse("delegation Entry_ID is empty");
     }
@@ -188,7 +185,8 @@ pub(crate) fn encode_agent_fields(
 /// The delegation Entry_ID and agent run ID are both present (an agent acts)
 /// or both absent (a person acts); anything else is
 /// [`DecodeError::InvalidValue`] for `"agent run"` (Requirements 8.7, 12.7).
-pub(crate) fn check_agent_fields(
+#[doc(hidden)]
+pub fn check_agent_fields(
     delegation: Option<&[u8]>,
     agent_run: Option<&[u8]>,
 ) -> Result<(), DecodeError> {
@@ -200,20 +198,20 @@ pub(crate) fn check_agent_fields(
 }
 
 /// Reads a 48-byte Key_ID.
-pub(crate) fn decode_key_id(
-    d: &mut Decoder<'_>,
-    field: &'static str,
-) -> Result<KeyId, DecodeError> {
+#[doc(hidden)]
+pub fn decode_key_id(d: &mut Decoder<'_>, field: &'static str) -> Result<KeyId, DecodeError> {
     KeyId::from_slice(d.bytes()?).ok_or(DecodeError::InvalidValue { field })
 }
 
 /// Reads a list of byte strings.
-pub(crate) fn decode_byte_list(d: &mut Decoder<'_>) -> Result<Vec<Vec<u8>>, DecodeError> {
+#[doc(hidden)]
+pub fn decode_byte_list(d: &mut Decoder<'_>) -> Result<Vec<Vec<u8>>, DecodeError> {
     d.list(Decoder::MIN_BYTES_LEN, |d| d.bytes().map(<[u8]>::to_vec))
 }
 
 /// Reads a list of Object_IDs.
-pub(crate) fn decode_object_ids(d: &mut Decoder<'_>) -> Result<Vec<ObjectId>, DecodeError> {
+#[doc(hidden)]
+pub fn decode_object_ids(d: &mut Decoder<'_>) -> Result<Vec<ObjectId>, DecodeError> {
     d.list(ObjectId::MIN_ENCODED_LEN, ObjectId::decode_from)
 }
 

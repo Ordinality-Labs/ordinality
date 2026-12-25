@@ -7,17 +7,11 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use pqvcs_kernel::chunk::read_file;
-#[cfg(test)]
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitObjectType};
 use pqvcs_kernel::hash::ObjectId;
-#[cfg(test)]
-use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::history::{check_entry_name, EntryKind};
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
-#[cfg(test)]
-use pqvcs_kernel::KernelError;
 
 use super::binary::Git;
 use super::config::{Eol, GitConfig};
@@ -32,8 +26,9 @@ use pqvcs_cli_core::CliError;
 
 mod ord_tree;
 mod scope;
-#[cfg(test)]
-pub(super) use self::ord_tree::take_ord_attr_tree_decodes;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use self::ord_tree::take_ord_attr_tree_decodes;
 use self::ord_tree::{gitattributes_dir, scan_ord_tree, scan_ord_tree_with, OrdTreeAttrScan};
 use self::scope::activates_delegated;
 
@@ -44,7 +39,8 @@ pub struct Attributes {
     tree_files: Vec<(Vec<u8>, Vec<u8>)>,
     global_bytes: Vec<u8>,
     info_bytes: Vec<u8>,
-    info: Vec<Rule>,
+    #[doc(hidden)]
+    pub info: Vec<Rule>,
     macros: HashMap<Vec<u8>, Vec<Assignment>>,
     delegated_file_dirs: Vec<Vec<u8>>,
     ignore_case: bool,
@@ -92,7 +88,8 @@ pub struct PathAttrs {
 }
 
 #[derive(Debug)]
-struct Rule {
+#[doc(hidden)]
+pub struct Rule {
     matcher: IgnoreRules,
     assignments: Vec<Assignment>,
 }
@@ -113,25 +110,28 @@ enum Value {
 
 type Values<'a> = HashMap<&'a [u8], &'a Value>;
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 std::thread_local! {
     static DISK_ATTRIBUTE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_disk_attribute_read() {
     DISK_ATTRIBUTE_READS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-pub(super) fn take_disk_attribute_reads() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_disk_attribute_reads() -> usize {
     DISK_ATTRIBUTE_READS.with(|count| count.replace(0))
 }
 
 /// Session-scoped attribute loader that reads disk attribute files once,
 /// unifies Ordinality tree budget validation with `.gitattributes` collection,
 /// and caches resolved [`Attributes`] by root tree [`ObjectId`].
-pub(crate) struct AttributesLoader {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct AttributesLoader {
     repo_root: PathBuf,
     attributes_file: Option<PathBuf>,
     ignore_case: bool,
@@ -143,7 +143,8 @@ pub(crate) struct AttributesLoader {
 
 impl AttributesLoader {
     /// Creates a new session-scoped loader for `repo` and `cfg`.
-    pub(crate) fn new(repo: &Repo, cfg: &GitConfig) -> Self {
+    #[doc(hidden)]
+    pub fn new(repo: &Repo, cfg: &GitConfig) -> Self {
         Self {
             repo_root: repo.root().to_path_buf(),
             attributes_file: cfg.attributes_file.clone(),
@@ -170,7 +171,8 @@ impl AttributesLoader {
 
     /// Validates an Ordinality tree against [`TreeBudget`] using the shared
     /// post-order scan cache.
-    pub(crate) fn validate_tree_budget(
+    #[doc(hidden)]
+    pub fn validate_tree_budget(
         &mut self,
         store: &dyn ObjectStore,
         tree: &ObjectId,
@@ -214,16 +216,14 @@ impl AttributesLoader {
     }
 
     /// Loads and caches [`Attributes`] for `tree`.
-    pub(crate) fn load(
-        &mut self,
-        repo: &Repo,
-        tree: &ObjectId,
-    ) -> Result<Rc<Attributes>, CliError> {
+    #[doc(hidden)]
+    pub fn load(&mut self, repo: &Repo, tree: &ObjectId) -> Result<Rc<Attributes>, CliError> {
         self.load_in(repo.store(), tree)
     }
 
     /// Loads and caches [`Attributes`] for `tree` from `store`.
-    pub(crate) fn load_in(
+    #[doc(hidden)]
+    pub fn load_in(
         &mut self,
         store: &dyn ObjectStore,
         tree: &ObjectId,
@@ -352,7 +352,8 @@ impl Attributes {
 
     /// Loads rules from a raw Git tree (such as a staged index tree) and Git's
     /// attribute files, skipping entries that `ord` cannot represent.
-    pub(crate) fn from_git_tree(
+    #[doc(hidden)]
+    pub fn from_git_tree(
         repo: &Repo,
         reader: &mut CatFile,
         tree: &GitId,
@@ -508,7 +509,8 @@ impl Attributes {
         Ok(path_attrs(&values))
     }
 
-    fn new(ignore_case: bool) -> Self {
+    #[doc(hidden)]
+    pub fn new(ignore_case: bool) -> Self {
         let mut attrs = Self {
             files: HashMap::new(),
             tree_files: Vec::new(),
@@ -523,7 +525,8 @@ impl Attributes {
         attrs
     }
 
-    fn add_file(&mut self, dir: &[u8], contents: &[u8]) {
+    #[doc(hidden)]
+    pub fn add_file(&mut self, dir: &[u8], contents: &[u8]) {
         let rules = self.parse(contents, dir.is_empty());
         if !rules.is_empty() {
             if rules
@@ -541,7 +544,8 @@ impl Attributes {
         }
     }
 
-    fn parse(&mut self, contents: &[u8], allow_macros: bool) -> Vec<Rule> {
+    #[doc(hidden)]
+    pub fn parse(&mut self, contents: &[u8], allow_macros: bool) -> Vec<Rule> {
         let mut rules = Vec::new();
         let contents = contents.strip_prefix(b"\xef\xbb\xbf").unwrap_or(contents);
         for line in contents.split(|&byte| byte == b'\n') {
@@ -598,8 +602,9 @@ fn info_attributes_path(repo_root: &Path) -> PathBuf {
     }
 }
 
-fn read_optional(path: &Path, follow_symlinks: bool) -> Result<Vec<u8>, CliError> {
-    #[cfg(test)]
+#[doc(hidden)]
+pub fn read_optional(path: &Path, follow_symlinks: bool) -> Result<Vec<u8>, CliError> {
+    #[cfg(debug_assertions)]
     record_disk_attribute_read();
     let read = if follow_symlinks {
         read_bounded_following_symlinks(path, MAX_ATTRIBUTES_FILE_BYTES)
@@ -633,7 +638,7 @@ fn needs_git_path_expansion(file: &Path) -> bool {
 }
 
 fn read_work_tree_attr_file(path: &Path, must_exist: bool) -> Result<Option<Vec<u8>>, CliError> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     record_disk_attribute_read();
     match read_bounded(path, MAX_ATTRIBUTES_FILE_BYTES) {
         Ok(BoundedFile::Bytes(bytes)) => Ok(Some(bytes)),
@@ -858,6 +863,3 @@ fn path_attrs(values: &Values<'_>) -> PathAttrs {
         encoding: value_of(b"working-tree-encoding"),
     }
 }
-
-#[cfg(test)]
-pub(super) mod tests;

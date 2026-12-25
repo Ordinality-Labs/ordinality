@@ -1,17 +1,15 @@
 use pqvcs_server_identity::certificate_lifecycle::typed_key_ids;
-use pqvcs_server_identity::endorsement::{Package, Role};
 use pqvcs_server_identity::hard_authorization::AcceptanceWindow;
-use pqvcs_server_identity::identity_v2::{Clear, RecoveryRow, Replacement};
-use std::collections::BTreeSet;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_server_governance::personal_recovery::{
     build_personal_recovery, PersonalRecoveryError, PersonalRecoveryInput, PersonalRecoveryPins,
     RecoveryChallengeInput,
 };
+use pqvcs_server_identity::endorsement::{Package, Role};
 use pqvcs_server_identity::identity_replay::ReplayedRecoveryState;
-use pqvcs_server_identity::identity_v2::{IdentityKind, Phase};
+use pqvcs_server_identity::identity_v2::{Clear, IdentityKind, Phase, RecoveryRow, Replacement};
 use pqvcs_server_identity::recovery_claim::{ClaimEdge, LineageInfo};
 
 const DOMAIN: [u8; 16] = [0x01; 16];

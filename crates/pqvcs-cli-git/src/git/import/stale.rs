@@ -25,7 +25,8 @@ pub fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> 
 
 /// Like [`has_pending_import`], but reuses an already-loaded [`Mapping`]
 /// instead of reading `.ord/git/mapping-cache` again.
-pub(crate) fn has_pending_import_with_mapping(
+#[doc(hidden)]
+pub fn has_pending_import_with_mapping(
     repo: &Repo,
     idx: &OpIndex,
     mapping: &Mapping,

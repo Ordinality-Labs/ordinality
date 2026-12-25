@@ -450,15 +450,19 @@ pub trait RootSignerBackend {
     ) -> Result<VerifiedPackage, SignFailure>;
 }
 
-trait SignOperation: Copy + Ord {
+#[doc(hidden)]
+pub trait SignOperation: Copy + Ord {
     fn purpose(self) -> SignPurpose;
     fn digest48(self) -> Digest48;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct RootSignOperation {
-    purpose: SignPurpose,
-    digest48: Digest48,
+#[doc(hidden)]
+pub struct RootSignOperation {
+    #[doc(hidden)]
+    pub purpose: SignPurpose,
+    #[doc(hidden)]
+    pub digest48: Digest48,
 }
 
 impl SignOperation for RootSignOperation {
@@ -478,15 +482,18 @@ struct RequestRecord<Op> {
 }
 
 #[derive(Debug)]
-struct IdempotentSignJournal<Op> {
+#[doc(hidden)]
+pub struct IdempotentSignJournal<Op> {
     capacity: usize,
     requests: BTreeMap<SignRequestId, RequestRecord<Op>>,
     uncertain_operations: BTreeSet<Op>,
-    in_flight: bool,
+    #[doc(hidden)]
+    pub in_flight: bool,
 }
 
 impl<Op> IdempotentSignJournal<Op> {
-    fn new(capacity: usize) -> Result<Self, DomainError> {
+    #[doc(hidden)]
+    pub fn new(capacity: usize) -> Result<Self, DomainError> {
         if capacity == 0 {
             return Err(DomainError::refused(RefusalReason::BoundExceeded));
         }
@@ -537,7 +544,8 @@ impl<Op: SignOperation> IdempotentSignJournal<Op> {
         matches
     }
 
-    fn execute<B>(
+    #[doc(hidden)]
+    pub fn execute<B>(
         &mut self,
         backend: &mut B,
         request_id: SignRequestId,
@@ -992,117 +1000,5 @@ impl<B: LogSignerBackend> LogSigner for IdempotentLogSigner<B> {
             LogSignOperation::LandReceipt(receipt),
             |backend, request_id| backend.dispatch_land_receipt(request_id, receipt),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::VecDeque;
-
-    fn req(id: u8) -> SignRequestId {
-        SignRequestId::from_array([id; SignRequestId::LEN])
-    }
-
-    fn digest(byte: u8) -> Digest48 {
-        Digest48::from_array([byte; Digest48::LEN])
-    }
-
-    fn package(
-        request_id: SignRequestId,
-        purpose: SignPurpose,
-        digest48: Digest48,
-        key_type: RootKeyType,
-    ) -> VerifiedPackage {
-        let one_time_index = match key_type {
-            RootKeyType::Composite => None,
-            RootKeyType::HssL1 => Some(7),
-        };
-        VerifiedPackage::new(VerifiedPackageParts {
-            request_id,
-            purpose,
-            digest48,
-            key_type,
-            signature: vec![0x11; 32],
-            verification_key: vec![0x22; 32],
-            one_time_index,
-            remaining: Remaining::Unlimited,
-        })
-        .expect("valid test package")
-    }
-    struct MockRootBackend {
-        key_type: RootKeyType,
-        dispatches: usize,
-        scripted: VecDeque<Result<VerifiedPackage, SignFailure>>,
-    }
-
-    impl MockRootBackend {
-        fn new(key_type: RootKeyType) -> Self {
-            Self {
-                key_type,
-                dispatches: 0,
-                scripted: VecDeque::new(),
-            }
-        }
-    }
-
-    impl RootSignerBackend for MockRootBackend {
-        fn key_type(&self) -> RootKeyType {
-            self.key_type
-        }
-
-        fn remaining(&self) -> Remaining {
-            Remaining::Unlimited
-        }
-
-        fn dispatch_sign(
-            &mut self,
-            request_id: SignRequestId,
-            purpose: SignPurpose,
-            digest48: Digest48,
-        ) -> Result<VerifiedPackage, SignFailure> {
-            self.dispatches += 1;
-            self.scripted
-                .pop_front()
-                .unwrap_or_else(|| Ok(package(request_id, purpose, digest48, self.key_type)))
-        }
-    }
-
-    #[test]
-    fn in_flight_conflict_precedes_bound_exceeded() {
-        let mut journal = IdempotentSignJournal::<RootSignOperation>::new(1).expect("capacity 1");
-        let mut backend = MockRootBackend::new(RootKeyType::Composite);
-        let op1 = RootSignOperation {
-            purpose: SignPurpose::LogKeyCertificate,
-            digest48: digest(0x90),
-        };
-        let op2 = RootSignOperation {
-            purpose: SignPurpose::LogKeyCertificate,
-            digest48: digest(0x91),
-        };
-
-        journal
-            .execute(
-                &mut backend,
-                req(1),
-                op1,
-                RootSignerBackend::key_type,
-                |b, id| b.dispatch_sign(id, op1.purpose, op1.digest48),
-            )
-            .expect("fills journal");
-
-        journal.in_flight = true;
-        let err = journal.execute(
-            &mut backend,
-            req(2),
-            op2,
-            RootSignerBackend::key_type,
-            |b, id| b.dispatch_sign(id, op2.purpose, op2.digest48),
-        );
-        assert_eq!(
-            err,
-            Err(SignFailure::PolicyDenied(RefusalReason::InFlightConflict))
-        );
-        assert_eq!(backend.dispatches, 1);
     }
 }

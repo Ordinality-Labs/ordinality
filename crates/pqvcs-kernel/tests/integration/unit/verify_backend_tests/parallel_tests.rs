@@ -1,4 +1,13 @@
 use super::*;
+use super::{
+    action, chained, corrupt_sig, entries, failure, item, items, key, signed, verifier, world, ALG,
+    T0,
+};
+use crate::unit::test_helpers::{approval, identity_rec};
+use pqvcs_kernel::crypto::KeyPair;
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::log::ServerEnvelope;
+use pqvcs_kernel::record::{ApproverRole, IdentityChange};
 
 /// Re-chains `entries` from `start` onwards after mutating `entries[start].envelope`
 /// so later entries keep a valid `prev_entry_hash` chain.

@@ -3,8 +3,6 @@
 
 mod bootstrap;
 mod ops;
-#[cfg(test)]
-mod tests;
 
 pub use bootstrap::bootstrap_appliance;
 pub use ops::{export_evidence, publish_policy, record_witness};

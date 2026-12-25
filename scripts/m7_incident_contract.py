@@ -21,7 +21,9 @@ except ModuleNotFoundError:
 REPO = Path(__file__).resolve().parents[1]
 CONTRACT_PATH = REPO / "docs" / "m7" / "incident-contract.json"
 RUST_MODULE_PATH = REPO / "crates" / "pqvcs-server-ops" / "src" / "hosted_incident.rs"
-RUST_TEST_PATH = REPO / "crates" / "pqvcs-server-ops" / "src" / "hosted_incident" / "tests.rs"
+RUST_TEST_PATH = (
+    REPO / "crates" / "pqvcs-server-ops" / "tests" / "unit" / "hosted_incident" / "part_1.rs"
+)
 RUNBOOK_PATH = REPO / "docs" / "m7" / "incident-response-runbook.md"
 
 CONTRACT_SCHEMA = "pqvcs/m7-incident-contract/v1"
@@ -270,7 +272,9 @@ def _artifact_errors(contract: dict[str, Any], repo: Path) -> list[str]:
         _expect(errors, (repo / relative).is_file(), f"{label} missing")
     try:
         source = (repo / "crates/pqvcs-server-ops/src/hosted_incident.rs").read_text(encoding="utf-8")
-        tests = (repo / "crates/pqvcs-server-ops/src/hosted_incident/tests.rs").read_text(encoding="utf-8")
+        tests = (
+            repo / "crates/pqvcs-server-ops/tests/unit/hosted_incident/part_1.rs"
+        ).read_text(encoding="utf-8")
         runbook = (repo / "docs/m7/incident-response-runbook.md").read_text(encoding="utf-8")
     except OSError:
         return errors + ["incident source or runbook artifact unreadable"]

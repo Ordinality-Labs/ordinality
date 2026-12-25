@@ -352,7 +352,8 @@ fn subject_tag(payload: &[u8]) -> Result<&[u8], SubjectReplayError> {
         .ok_or_else(|| err(SubjectReplayErrorKind::UnknownRecord, "subjectTag"))
 }
 
-fn encode_stored_record(
+#[doc(hidden)]
+pub fn encode_stored_record(
     envelope: &[u8],
     payload: &[u8],
     packages: &[Package],
@@ -400,7 +401,8 @@ fn encode_package_list(packages: &[Package]) -> Result<Vec<u8>, SubjectReplayErr
     Ok(out)
 }
 
-fn decode_package_list(bytes: &[u8]) -> Result<Vec<Package>, SubjectReplayError> {
+#[doc(hidden)]
+pub fn decode_package_list(bytes: &[u8]) -> Result<Vec<Package>, SubjectReplayError> {
     let mut r = Reader::new(bytes);
     let count = r.count(68, "packages").map_err(lift_wire)?;
     if count > MAX_PACKAGES {
@@ -911,6 +913,3 @@ fn replay_land(
         receipt_envelope: Some(receipt_envelope),
     })
 }
-
-#[cfg(test)]
-mod tests;

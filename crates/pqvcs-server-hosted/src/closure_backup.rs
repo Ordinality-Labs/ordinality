@@ -811,7 +811,8 @@ pub struct BackupHead {
 }
 
 impl BackupHead {
-    fn encode(&self) -> Result<Vec<u8>, ClosureBackupError> {
+    #[doc(hidden)]
+    pub fn encode(&self) -> Result<Vec<u8>, ClosureBackupError> {
         if self.bundle.digest.len() != self.bundle.alg.width() {
             return Err(invalid_input("head.bundle.width"));
         }
@@ -821,7 +822,8 @@ impl BackupHead {
         Ok(out)
     }
 
-    fn decode(bytes: &[u8]) -> Result<Self, ClosureBackupError> {
+    #[doc(hidden)]
+    pub fn decode(bytes: &[u8]) -> Result<Self, ClosureBackupError> {
         if bytes.len() > MAX_BACKUP_HEAD_BYTES {
             return Err(ClosureBackupError::Corrupt("backupHead.tooLarge"));
         }
@@ -857,7 +859,8 @@ pub struct RestoreHead {
 }
 
 impl RestoreHead {
-    fn encode(&self) -> Result<Vec<u8>, ClosureBackupError> {
+    #[doc(hidden)]
+    pub fn encode(&self) -> Result<Vec<u8>, ClosureBackupError> {
         if self.bundle.digest.len() != self.bundle.alg.width() {
             return Err(invalid_input("restoreHead.bundle.width"));
         }
@@ -869,7 +872,8 @@ impl RestoreHead {
         Ok(out)
     }
 
-    fn decode(bytes: &[u8]) -> Result<Self, ClosureBackupError> {
+    #[doc(hidden)]
+    pub fn decode(bytes: &[u8]) -> Result<Self, ClosureBackupError> {
         if bytes.len() > MAX_BACKUP_HEAD_BYTES {
             return Err(ClosureBackupError::Corrupt("restoreHead.tooLarge"));
         }
@@ -1412,6 +1416,3 @@ fn publication_error(error: StorageFailure) -> ClosureBackupError {
         other => ClosureBackupError::Storage(other),
     }
 }
-
-#[cfg(test)]
-mod tests;

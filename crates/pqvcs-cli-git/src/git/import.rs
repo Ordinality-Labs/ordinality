@@ -39,65 +39,70 @@ use pqvcs_cli_core::wc::state::{Entry, PathState, WcState};
 use pqvcs_cli_core::wc::tree::{validate_ord_tree_budget_cached, TreeBudget, TreeCache};
 use pqvcs_cli_core::CliError;
 
-mod lazy;
+#[doc(hidden)]
+pub mod lazy;
 mod overlay_tree;
-mod probe;
-mod tree_budget;
-mod tree_cache;
+#[doc(hidden)]
+pub mod probe;
+#[doc(hidden)]
+pub mod tree_budget;
+#[doc(hidden)]
+pub mod tree_cache;
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 use self::lazy::{
     record_latest_revisions_load, record_reachable_from_sync_call, record_shallow_commits_call,
 };
 use self::lazy::{ImportCaches, LazyCatFile, LazyParkedNumbering};
 pub use self::overlay_tree::{convert_git_tree, Converted};
-#[cfg(test)]
-use self::probe::{
-    attribute_probe_tree, record_conversion_dir_enter, take_attribute_probe_tree_reads,
-    take_conversion_dir_enters,
-};
+#[cfg(debug_assertions)]
+use self::probe::record_conversion_dir_enter;
 use self::probe::{
     attribute_probe_tree_inner, probe_attributes, probe_attributes_with_filter, ProbeOutcome,
 };
 pub(in crate::git) use self::probe::{
     probe_attributes_for_rescue, probe_attributes_for_rescue_with_filter, ProbeCache,
 };
-#[cfg(test)]
-use tree_budget::take_tree_budget_reads;
 use tree_budget::{validate_git_tree_budget, TreeBudgetCache};
-#[cfg(test)]
-use tree_cache::take_parsed_git_tree_misses;
 pub(in crate::git) use tree_cache::ParsedGitTreeCache;
 
 const IMPORT_LIMIT: usize = 10_000;
-const IMPORT_LIMIT_ENV: &str = "ORD_TEST_IMPORT_LIMIT";
+#[doc(hidden)]
+pub const IMPORT_LIMIT_ENV: &str = "ORD_TEST_IMPORT_LIMIT";
 
 fn print_warning(message: &str) {
     pqvcs_cli_core::helpers::write_warning(message);
 }
 
-mod fast_files;
+#[doc(hidden)]
+pub mod fast_files;
 mod stale;
 use fast_files::{
     fast_files_state_with_mapping, load_cached_sync_point_with_bridge, load_mapping_with_bridge,
     resolve_fast_state, FastFilesRead,
 };
-#[cfg(test)]
-use stale::has_pending_import_with_mapping;
+#[doc(hidden)]
+pub use stale::has_pending_import_with_mapping;
 pub use stale::{
     has_pending_import, stale_git_warning_with_mapping, warn_if_git_stale,
     warn_if_git_stale_with_mapping,
 };
 
-fn load<T: Canonical>(object_store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
+#[doc(hidden)]
+pub fn load<T: Canonical>(object_store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&object_store.get(id)?).map_err(KernelError::from)?)
 }
 
-fn store<T: Canonical>(object_store: &dyn ObjectStore, object: &T) -> Result<ObjectId, CliError> {
+#[doc(hidden)]
+pub fn store<T: Canonical>(
+    object_store: &dyn ObjectStore,
+    object: &T,
+) -> Result<ObjectId, CliError> {
     Ok(object_store.put(&object.encode()?)?)
 }
 
-fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError> {
+#[doc(hidden)]
+pub fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError> {
     let mut e = Encoder::new(DomainTag::BLOB);
     e.bytes(data);
     Ok(store.put(&e.finish()?)?)
@@ -243,7 +248,7 @@ fn available_commit_root_tree(
     let tree = parse_commit_body(commit.format(), &body)
         .map_err(KernelError::from)?
         .tree;
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     record_checkout_move_git_tree_read();
     match tree_cache.get_or_parse_optional(reader, commit.format(), &tree)? {
         Some(_) => Ok(Some(tree)),
@@ -254,7 +259,11 @@ fn available_commit_root_tree(
 /// The tree of a commit only when the commit and every tree below it are
 /// still present. Missing objects return `None`; malformed objects and type
 /// mismatches remain import errors.
-fn available_commit_tree(reader: &mut CatFile, commit: &GitId) -> Result<Option<GitId>, CliError> {
+#[doc(hidden)]
+pub fn available_commit_tree(
+    reader: &mut CatFile,
+    commit: &GitId,
+) -> Result<Option<GitId>, CliError> {
     fn trees_present(
         reader: &mut CatFile,
         format: ObjectFormat,
@@ -317,7 +326,7 @@ fn available_commit_tree(reader: &mut CatFile, commit: &GitId) -> Result<Option<
 /// The commits Git's shallow file declares as history boundaries: Git treats
 /// them as roots although their bodies still name the omitted parents.
 pub fn shallow_commits(git: &Git, format: ObjectFormat) -> Result<HashSet<GitId>, CliError> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     record_shallow_commits_call();
     let path = git.common_dir().join("shallow");
     let text = match read_bounded(&path, MAX_SHALLOW_FILE_BYTES) {
@@ -360,7 +369,7 @@ fn reachable_from_sync(
     shallow: &HashSet<GitId>,
     sync: Option<&GitSyncRecord>,
 ) -> Result<HashSet<GitId>, CliError> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     record_reachable_from_sync_call();
     let mut reachable = HashSet::new();
     let Some(sync) = sync else {
@@ -383,10 +392,11 @@ fn reachable_from_sync(
     Ok(reachable)
 }
 
-mod walk;
+#[doc(hidden)]
+pub mod walk;
 use walk::{foreign_warning, object, walk_commits};
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 std::thread_local! {
     static IN_CHECKOUT_MOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CHECKOUT_MOVE_GIT_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -394,7 +404,7 @@ std::thread_local! {
     static FLATTEN_TREE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_checkout_move_git_tree_read_if_active() {
     IN_CHECKOUT_MOVE.with(|active| {
         if active.get() {
@@ -403,40 +413,43 @@ fn record_checkout_move_git_tree_read_if_active() {
     });
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_checkout_move_git_tree_read() {
     CHECKOUT_MOVE_GIT_TREE_READS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-fn take_checkout_move_git_tree_reads() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_checkout_move_git_tree_reads() -> usize {
     CHECKOUT_MOVE_GIT_TREE_READS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_checkout_move_ord_tree_load() {
     CHECKOUT_MOVE_ORD_TREE_LOADS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-fn take_checkout_move_ord_tree_loads() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_checkout_move_ord_tree_loads() -> usize {
     CHECKOUT_MOVE_ORD_TREE_LOADS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_flatten_tree_call() {
     FLATTEN_TREE_CALLS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-fn take_flatten_tree_calls() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_flatten_tree_calls() -> usize {
     FLATTEN_TREE_CALLS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 struct CheckoutMoveScope(bool);
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 impl CheckoutMoveScope {
     fn enter() -> Self {
         let prev = IN_CHECKOUT_MOVE.with(|active| active.replace(true));
@@ -444,7 +457,7 @@ impl CheckoutMoveScope {
     }
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 impl Drop for CheckoutMoveScope {
     fn drop(&mut self) {
         IN_CHECKOUT_MOVE.with(|active| active.set(self.0));
@@ -546,21 +559,28 @@ fn convert_git_leaf(
         _ => Err(CliError::GitData("unsupported mode in Git tree")),
     }
 }
-mod conversion;
-use self::conversion::{AttrReuse, Conversion};
+#[doc(hidden)]
+pub mod conversion;
+#[doc(hidden)]
+pub use self::conversion::{AttrReuse, Conversion};
 
 #[derive(Default)]
-struct GitTreeShape {
-    leaves: BTreeMap<Vec<u8>, (u64, GitId)>,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct GitTreeShape {
+    #[doc(hidden)]
+    pub leaves: BTreeMap<Vec<u8>, (u64, GitId)>,
     /// Directories whose representable Git entries are all foreign or absent.
     /// Conversion still puts such a directory in the ord Tree, so the checkout
     /// overlay has to carry it even though no leaf path names it.
     #[cfg_attr(not(test), allow(dead_code))]
-    empty_dirs: BTreeSet<Vec<u8>>,
+    #[doc(hidden)]
+    pub empty_dirs: BTreeSet<Vec<u8>>,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn flatten_git_tree(
+#[doc(hidden)]
+pub fn flatten_git_tree(
     reader: &mut CatFile,
     format: ObjectFormat,
     tree: &GitId,
@@ -629,13 +649,15 @@ fn flatten_git_tree(
     Ok(())
 }
 
-mod move_checkout;
+#[doc(hidden)]
+pub mod move_checkout;
 
 mod checkout;
 use checkout::checkout_tree_for_unborn;
 use move_checkout::{checkout_tree_for_move, CheckoutMove};
 
-mod import_tree;
+#[doc(hidden)]
+pub mod import_tree;
 use import_tree::*;
 
 fn latest_revisions(
@@ -644,7 +666,7 @@ fn latest_revisions(
 ) -> Result<HashMap<ChangeId, ObjectId>, CliError> {
     let mut latest = HashMap::new();
     for revision in idx.revisions() {
-        #[cfg(test)]
+        #[cfg(debug_assertions)]
         record_latest_revisions_load();
         let change: Change = load(object_store, revision)?;
         latest.insert(change.id, revision.clone());
@@ -701,7 +723,8 @@ fn revision_for_git(
 /// Whether `target` is `start` itself or one of its first-class Revision
 /// ancestors. Predecessor links are snapshot history inside one Change, not
 /// commit ancestry, so they are not followed here.
-fn revision_reaches(
+#[doc(hidden)]
+pub fn revision_reaches(
     object_store: &dyn ObjectStore,
     start: &ObjectId,
     target: &ObjectId,
@@ -883,7 +906,8 @@ fn is_special_path_state(state: &PathState) -> bool {
     )
 }
 
-fn filter_wc_state(
+#[doc(hidden)]
+pub fn filter_wc_state(
     repo: &Repo,
     object_store: &dyn ObjectStore,
     tree: &ObjectId,
@@ -939,16 +963,23 @@ impl ImportSummary {
     }
 }
 
-struct Prepared {
-    view: View,
-    commits: Vec<ObjectId>,
-    revisions: Vec<ObjectId>,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct Prepared {
+    #[doc(hidden)]
+    pub view: View,
+    #[doc(hidden)]
+    pub commits: Vec<ObjectId>,
+    #[doc(hidden)]
+    pub revisions: Vec<ObjectId>,
     parked: Vec<Parked>,
-    wc_state: Option<WcState>,
+    #[doc(hidden)]
+    pub wc_state: Option<WcState>,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn prepare_import(
+#[doc(hidden)]
+pub fn prepare_import(
     repo: &Repo,
     object_store: &dyn ObjectStore,
     idx: &OpIndex,
@@ -1732,10 +1763,3 @@ pub(crate) fn import_transient(
         ImportOutcome::NotColocated | ImportOutcome::Unavailable => Ok(None),
     }
 }
-
-#[cfg(test)]
-mod lazy_tests;
-#[cfg(test)]
-mod sync_point_tests;
-#[cfg(test)]
-mod tests;

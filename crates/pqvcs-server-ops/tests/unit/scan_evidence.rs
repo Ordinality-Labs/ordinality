@@ -2,7 +2,7 @@ use pqvcs_server_foundation::rec_codec::{RecordError, RecordErrorKind};
 
 use pqvcs_server_foundation::rec_codec::MAX_RECORD_BYTES;
 use pqvcs_server_ops::scan_evidence::{
-    ScanEvidence, Verdict, MAX_PATH_BYTES, MAX_RULE_ID_BYTES, TAG,
+    ScanEvidence, Verdict, MAX_PATH_BYTES, MAX_PATH_SEGMENT_BYTES, MAX_RULE_ID_BYTES, TAG,
 };
 use pqvcs_wire_test_support::rec_codec::{self as e, Parts};
 
@@ -265,7 +265,6 @@ fn finding_field_negatives_assert_the_exact_error() {
             "{path:?}"
         );
     }
-    const MAX_PATH_SEGMENT_BYTES: usize = 255;
     let long_segment = vec![b'a'; MAX_PATH_SEGMENT_BYTES + 1];
     let bad_segment = finding(b"rule-a", 1, &long_segment, 10, 20);
     assert_eq!(

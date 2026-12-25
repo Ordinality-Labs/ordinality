@@ -102,9 +102,11 @@ const MLDSA_PUBLIC_BYTES: usize = 2_592;
 const COMPOSITE_PUBLIC_BYTES: usize = 2_689;
 
 const MAX_LEAF_BYTES: usize = 8 + 20 + 3 * (10 + 68);
-const MAX_DIGEST_WIDTH: usize = 64;
+#[doc(hidden)]
+pub const MAX_DIGEST_WIDTH: usize = 64;
 const MAX_STOP_PAYLOAD_BYTES: usize = MAX_RECORD_BYTES;
-const MAX_DENY_PACKAGES: usize = 64;
+#[doc(hidden)]
+pub const MAX_DENY_PACKAGES: usize = 64;
 const MIN_DENY_PACKAGE_BYTES: usize = 8 + 52 + 4 + 4;
 
 fn invalid(offset: usize) -> RecordError {
@@ -198,7 +200,8 @@ impl IntakeLeaf {
         })
     }
 
-    fn build(&self) -> Result<Vec<u8>, RecordError> {
+    #[doc(hidden)]
+    pub fn build(&self) -> Result<Vec<u8>, RecordError> {
         let mut out = Vec::new();
         put_u64(&mut out, self.serial);
         write_d(&mut out, &self.lineage)?;
@@ -322,7 +325,8 @@ impl MonitorTicket {
         })
     }
 
-    fn build(&self) -> Result<Vec<u8>, RecordError> {
+    #[doc(hidden)]
+    pub fn build(&self) -> Result<Vec<u8>, RecordError> {
         let mut out = Vec::new();
         out.extend_from_slice(TICKET_CONTEXT);
         self.header.encode(&mut out)?;
@@ -392,23 +396,31 @@ pub struct IntakeResponse {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct IntakeOffsets {
+#[doc(hidden)]
+pub struct IntakeOffsets {
     domain: usize,
     operator: usize,
-    account: usize,
+    #[doc(hidden)]
+    pub account: usize,
     lineage: usize,
     roster_epoch: usize,
-    nonce: usize,
+    #[doc(hidden)]
+    pub nonce: usize,
     intake_root: usize,
-    note_digest: usize,
-    j_head: usize,
-    cut_size: usize,
-    cut_root: usize,
+    #[doc(hidden)]
+    pub note_digest: usize,
+    #[doc(hidden)]
+    pub j_head: usize,
+    #[doc(hidden)]
+    pub cut_size: usize,
+    #[doc(hidden)]
+    pub cut_root: usize,
     policy: usize,
 }
 
 impl IntakeOffsets {
-    fn of(response: &IntakeResponse) -> Self {
+    #[doc(hidden)]
+    pub fn of(response: &IntakeResponse) -> Self {
         let mut at = add(INTAKE_CONTEXT.len(), sh_encoded_len(&response.header));
         let domain = content_after_prefix(at);
         at = add(at, 20);
@@ -501,7 +513,8 @@ impl IntakeResponse {
         })
     }
 
-    fn build(&self) -> Result<Vec<u8>, RecordError> {
+    #[doc(hidden)]
+    pub fn build(&self) -> Result<Vec<u8>, RecordError> {
         let mut out = Vec::new();
         out.extend_from_slice(INTAKE_CONTEXT);
         self.header.encode(&mut out)?;
@@ -582,7 +595,8 @@ pub struct Signed<T> {
     pub signature: Vec<u8>,
 }
 
-fn encode_signed_role(
+#[doc(hidden)]
+pub fn encode_signed_role(
     payload: &[u8],
     algorithm: &[u8],
     signature: &[u8],
@@ -801,7 +815,8 @@ impl FloorReadResponse {
         encode_signed_role(&self.encode()?, &self.floor.header.algorithm, signature)
     }
 
-    fn nonce_offset(&self) -> usize {
+    #[doc(hidden)]
+    pub fn nonce_offset(&self) -> usize {
         let mut at = add(FLOOR_READ_CONTEXT.len(), sh_encoded_len(&self.floor.header));
         at = add(at, 40);
         at = add(at, 8);
@@ -1204,7 +1219,8 @@ pub fn verify_intake_response<K: KeyIdDerivation + ?Sized>(
 
 /// Whether a set of independently valid nonce replies is write-enabling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum QuorumStatus {
+#[doc(hidden)]
+pub enum QuorumStatus {
     /// At least `q` valid replies from distinct operators in one pinned epoch.
     WriteEnabling,
     /// Too few replies, duplicate operators, mixed epochs or unavailable evidence.
@@ -1219,7 +1235,8 @@ pub(crate) enum QuorumStatus {
 /// from the pinned roster epoch is [`QuorumStatus::Unknown`], never partial
 /// quorum evidence. Extra distinct valid operators above `q` do not weaken a
 /// quorum. Signature bytes and nonce consumption remain caller duties.
-pub(crate) fn verify_intake_quorum<K: KeyIdDerivation + ?Sized>(
+#[doc(hidden)]
+pub fn verify_intake_quorum<K: KeyIdDerivation + ?Sized>(
     responses: &[IntakeResponse],
     pins: &MonitorPins<'_>,
     challenge: &IntakeChallenge,
@@ -1821,8 +1838,3 @@ impl DispositionDictionary {
         self.entries.values()
     }
 }
-
-#[cfg(test)]
-mod deny_entry_tests;
-#[cfg(test)]
-mod tests;
