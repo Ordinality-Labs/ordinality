@@ -8,8 +8,8 @@ use std::process::Output;
 use pqvcs_cli::head::{self, LocalHead};
 use pqvcs_cli::repo::{LockMode, Repo};
 
-use crate::common::git::{colocated_repo, git_ok, git_text, ok, ord_command};
-use crate::common::{stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::git::{colocated_repo, git_ok, git_text, ok, ord_command};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
     ord_command(ord, args).output().unwrap()

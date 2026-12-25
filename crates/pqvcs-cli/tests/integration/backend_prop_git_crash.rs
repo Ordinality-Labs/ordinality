@@ -18,8 +18,6 @@ use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use crate::common::git::{git, git_ok, init_git_on_branch, ord_ok, RepoTemplate};
-use crate::common::{self, OrdHarness};
 use pqvcs_cli::commands::save::record_save_commit;
 use pqvcs_cli::commands::verify::verify_repo;
 use pqvcs_cli::commands::BridgeContext;
@@ -31,6 +29,8 @@ use pqvcs_cli::ops::{self, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_cli::wc::scan;
+use pqvcs_cli_test_support::git::{git, git_ok, init_git_on_branch, ord_ok, RepoTemplate};
+use pqvcs_cli_test_support::{self as common, OrdHarness};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
