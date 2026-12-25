@@ -73,12 +73,31 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
 }
 
 #[allow(unused_imports)]
-pub use super::git_in_process::{
-    git_sync_in_process, init_default_in_process, init_in_process, isolate_git_env,
-    run_agent_in_process, save_in_process, save_message_in_process, status_in_process,
-    status_output_in_process, try_git_sync_in_process, try_save_with_git_shim_in_process,
-    try_status_with_git_shim_in_process, undo_in_process, undo_run_in_process,
-};
+pub use crate::git_in_process::git_sync_in_process;
+#[allow(unused_imports)]
+pub use crate::git_in_process::init_default_in_process;
+#[allow(unused_imports)]
+pub use crate::git_in_process::isolate_git_env;
+#[allow(unused_imports)]
+pub use crate::git_in_process::run_agent_in_process;
+#[allow(unused_imports)]
+pub use crate::git_in_process::save_in_process;
+#[allow(unused_imports)]
+pub use crate::git_in_process::save_message_in_process;
+#[allow(unused_imports)]
+pub use crate::git_in_process::status_in_process;
+#[allow(unused_imports)]
+pub use crate::git_in_process::status_output_in_process;
+#[allow(unused_imports)]
+pub use crate::git_in_process::try_git_sync_in_process;
+#[allow(unused_imports)]
+pub use crate::git_in_process::try_save_with_git_shim_in_process;
+#[allow(unused_imports)]
+pub use crate::git_in_process::try_status_with_git_shim_in_process;
+#[allow(unused_imports)]
+pub use crate::git_in_process::undo_in_process;
+#[allow(unused_imports)]
+pub use crate::git_in_process::undo_run_in_process;
 
 /// Writes a loose Git commit object through [`pqvcs_cli::git::objects::LooseWriter`]
 /// with the standard isolated test identity and returns its lowercase hex OID.
@@ -364,7 +383,7 @@ pub fn ord_command(ord: &OrdHarness, args: &[&str]) -> Command {
 
 /// Runs `ord` in-process in `cwd` with the same Git isolation environment as
 /// [`ord_command`] plus any caller-supplied overrides.
-pub fn run_ord_in_process_with_env<I, S>(
+fn run_ord_in_process_with_env<I, S>(
     ord: &OrdHarness,
     cwd: &Path,
     args: I,

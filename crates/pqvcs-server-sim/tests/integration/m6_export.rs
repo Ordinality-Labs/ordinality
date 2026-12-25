@@ -18,8 +18,8 @@ use crate::common::m6_signed_proof::{
 };
 use crate::m6_cache::{
     current_linux_unshare_cache_key, load_or_probe_linux_unshare_candidate_in,
-    load_or_produce_real_proof_in, m6_cache_dir, ord_binary_sha384_hex, target_dir, target_tmp_dir,
-    LinuxUnshareCandidate, SignerKeyPairs,
+    load_or_produce_real_proof_in, m6_cache_dir, ord_binary_sha384_hex, staged_trust_anchors_arg,
+    target_dir, target_tmp_dir, LinuxUnshareCandidate, SignerKeyPairs,
 };
 use pqvcs_server_hosted::hosted_archive::{
     decode_export_package, ArchiveObjectInput, ArchiveObjectKind, ArchiveReceipt, ExportArtifact,
@@ -805,7 +805,7 @@ pub(crate) fn verify_in_isolated(
             "verify",
             "change.ocp",
             "--trust-anchors",
-            &signers.to_string_lossy(),
+            &staged_trust_anchors_arg(directory, signers),
         ]
         .into_iter()
         .map(str::to_owned),
@@ -1038,20 +1038,20 @@ fn m6_export_positive_replays_frozen_export_disconnected_without_writes() {
         .any(|object| object.kind == ArchiveObjectKind::Dependency));
 
     let replay = TestDir::new("positive-replay");
-    let signers = TestDir::new("positive-replay-signers");
-    write_signer_files(&retained.signer_files, signers.path());
     materialize_export(&retained.artifact, replay.path());
     assert!(inventory_mismatches(&retained.artifact, replay.path()).is_empty());
+    let signers = replay.path().join("signers");
+    write_signer_files(&retained.signer_files, &signers);
     make_read_only(replay.path());
     let before = snapshot(replay.path());
-    let self_contained = verify_in(replay.path(), false, signers.path());
+    let self_contained = verify_in(replay.path(), false, &signers);
     assert!(
         self_contained.status.success(),
         "self-contained verifier failed: {}{}",
         String::from_utf8_lossy(&self_contained.stdout),
         String::from_utf8_lossy(&self_contained.stderr)
     );
-    let with_objects = verify_in(replay.path(), true, signers.path());
+    let with_objects = verify_in(replay.path(), true, &signers);
     assert!(
         with_objects.status.success(),
         "object-root verifier failed: {}{}",
@@ -1098,10 +1098,10 @@ fn m6_export_missing_or_mutated_object_is_incomplete_in_disconnected_replay() {
             1,
             "inventory comparison must identify exactly the missing or mutated entry"
         );
-        let signers = TestDir::new("incomplete-replay-signers");
-        write_signer_files(&retained.signer_files, signers.path());
+        let signers = replay.path().join("signers");
+        write_signer_files(&retained.signer_files, &signers);
         let victim_hex = victim.file_name().unwrap().to_string_lossy().into_owned();
-        let output = verify_in(replay.path(), true, signers.path());
+        let output = verify_in(replay.path(), true, &signers);
         assert_eq!(
             output.status.code(),
             Some(2),
@@ -1130,13 +1130,13 @@ fn m6_export_mutated_embedded_policy_or_witness_evidence_is_refused() {
         (RecordKind::Policy, 4, "ERR_PCC_POLICY_MISMATCH"),
         (RecordKind::Publication, 8, "ERR_PCC_PUBLICATION_MISMATCH"),
     ] {
-        let signers = TestDir::new("mutated-evidence-signers");
-        write_signer_files(&retained.signer_files, signers.path());
         let replay = TestDir::new("mutated-evidence-replay");
         materialize_export(&retained.artifact, replay.path());
+        let signers = replay.path().join("signers");
+        write_signer_files(&retained.signer_files, &signers);
         let mutated = mutated_embedded_evidence(&retained.input.proof_bytes, kind, field_id);
         fs::write(replay.path().join("change.ocp"), mutated).unwrap();
-        let output = verify_in(replay.path(), true, signers.path());
+        let output = verify_in(replay.path(), true, &signers);
         assert_eq!(
             output.status.code(),
             Some(1),

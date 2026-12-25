@@ -14,8 +14,8 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::cli_git_colocate::git_ok;
-use crate::common::git::colocated_repo;
-use crate::common::{
+use pqvcs_cli_test_support::git::colocated_repo;
+use pqvcs_cli_test_support::{
     agent_signer as build_agent_signer, current_view, key_store, stderr, stdout, OrdHarness,
 };
 
@@ -263,7 +263,7 @@ fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
 
     // Export a commit with trailers disabled: no Ord-Signer or Ord-Agent-Run lines.
     fs::write(ord.work().join("plain.txt"), b"plain\n").unwrap();
-    crate::common::git::ok_ord_in_process(&ord, &["save", "-m", "plain human commit"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "plain human commit"]);
     let plain_msg = String::from_utf8(git_ok(&ord, &["log", "-1", "--format=%B"])).unwrap();
     assert_eq!(plain_msg, "plain human commit\n");
     assert!(!plain_msg.contains("Ord-Signer:"));
@@ -283,7 +283,7 @@ fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
 
     // Human commit exported with trailers enabled includes Ord-Signer.
     fs::write(ord.work().join("signed.txt"), b"signed\n").unwrap();
-    crate::common::git::ok_ord_in_process(&ord, &["save", "-m", "human trailer commit"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "human trailer commit"]);
     let human_msg = String::from_utf8(git_ok(&ord, &["log", "-1", "--format=%B"])).unwrap();
     assert_eq!(
         human_msg.trim_end(),
@@ -308,7 +308,7 @@ fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
         b"bot change\n",
         b"agent trailer commit",
     );
-    crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
 
     let agent_msg = String::from_utf8(git_ok(&ord, &["log", "-1", "--format=%B"])).unwrap();
     assert_eq!(
@@ -318,14 +318,14 @@ fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
 
     // Round-trip `ord git sync` keeps commit hash and trailers unchanged without duplication.
     let head_before = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"])).unwrap();
-    crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
     let head_after = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"])).unwrap();
     assert_eq!(head_before, head_after);
     let agent_msg_after = String::from_utf8(git_ok(&ord, &["log", "-1", "--format=%B"])).unwrap();
     assert_eq!(agent_msg_after, agent_msg);
 
     // Offline verification passes on the colocated repository.
-    crate::common::git::ok_ord_in_process(&ord, &["verify"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
 
     // Unsetting restores false.
     let unset = ord.run_in_process(["config", "unset", "git_provenance_trailers"]);

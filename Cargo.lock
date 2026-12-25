@@ -845,6 +845,7 @@ dependencies = [
  "pqvcs-cli-proof",
  "pqvcs-cli-rehearse",
  "pqvcs-cli-runtime",
+ "pqvcs-cli-test-support",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
  "pqvcs-keystore",
@@ -1013,6 +1014,17 @@ dependencies = [
  "pqvcs-kernel",
  "pqvcs-keystore",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "pqvcs-cli-test-support"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "pqvcs-cli",
+ "pqvcs-kernel",
+ "pqvcs-keystore",
+ "proptest",
 ]
 
 [[package]]

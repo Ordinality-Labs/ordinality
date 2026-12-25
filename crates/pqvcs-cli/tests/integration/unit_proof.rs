@@ -51,7 +51,7 @@ fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
     }
 }
 
-use crate::common::lib_fixture::{
+use pqvcs_cli_test_support::lib_fixture::{
     fixture, init, isolate_git_env, real_git, shared_device_signer, EnvGuard, Fixture,
     OpsTestDir as TestDir,
 };

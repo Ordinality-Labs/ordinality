@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 
 use pqvcs_wire_proofs::change_proof::{self, PccValue, RecordKind, W_NOT_BEFORE};
 
-use crate::common::{binary, OrdHarness, TestDir};
+use pqvcs_cli_test_support::{binary, OrdHarness, TestDir};
 
 const AUTH_SIGNATURE_BYTES_FIELD: u64 = 12;
 const WARRANT_DEVICE_SIGNATURE_BYTES_FIELD: u64 = 24;
@@ -612,7 +612,7 @@ fn verify_proof_action_script_enforces_trust_anchors_and_rejects_forgeries() {
 
 #[test]
 fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory() {
-    let ord = crate::common::OrdHarness::shared("proof-producer");
+    let ord = OrdHarness::shared("proof-producer");
     assert!(ord.run(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("copied.txt"), b"copied bundle\n").unwrap();
     let create = ord.run(["proof", "create", "--json"]);

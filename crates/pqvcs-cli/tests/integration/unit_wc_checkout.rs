@@ -22,7 +22,7 @@ use pqvcs_kernel::history::{
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::lib_fixture::{
+use pqvcs_cli_test_support::lib_fixture::{
     blob, current_tree, file_entry as file, flatten_tree, go, read, root, setup,
     snap_changed as snap, write, Fixture,
 };
