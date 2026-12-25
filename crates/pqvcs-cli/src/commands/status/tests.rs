@@ -48,8 +48,7 @@ fn modification_render(repo: &Repo, before: &[u8], after: &[u8], autocrlf: AutoC
     let mut current = BTreeMap::new();
     current.insert(path, file_entry(repo, after));
     let config = test_config(autocrlf);
-    let tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-    let mut lazy = LazyStatusAttributes::new(repo, &tree, &config);
+    let mut lazy = LazyStatusAttributes::new(repo, &current, &config);
     let changes = changed_paths(repo, &parent, &current, Some(&mut lazy)).unwrap();
     assert_eq!(changes.len(), 1);
     changes[0].render(Style::plain())
@@ -80,20 +79,15 @@ fn unreadable_attributes_file_keeps_plain_line_endings_label() {
     std::fs::create_dir(f.repo.root().join("attrs-dir")).unwrap();
     let mut config = test_config(AutoCrlf::True);
     config.attributes_file = Some("attrs-dir".into());
-    let tree = f
-        .repo
-        .store()
-        .put(&Tree::empty().encode().unwrap())
-        .unwrap();
-    let mut cache = TreeCache::new(f.repo.store());
-    let attrs = status_attributes(&f.repo, &mut cache, &tree, &config).unwrap();
+    let empty = BTreeMap::new();
+    let attrs = status_attributes(&f.repo, f.repo.store(), &empty, &config).unwrap();
     assert!(attrs.is_none());
     let path = b"a.txt".to_vec();
     let mut parent = BTreeMap::new();
     parent.insert(path.clone(), file_entry(&f.repo, b"a\n"));
     let mut current = BTreeMap::new();
     current.insert(path, file_entry(&f.repo, b"a\r\n"));
-    let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
+    let mut lazy = LazyStatusAttributes::new(&f.repo, &current, &config);
     let changes = changed_paths(&f.repo, &parent, &current, Some(&mut lazy)).unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(
@@ -385,15 +379,10 @@ fn render_status_handles_clean_dirty_empty_dirs_conflicts_portability_and_rescue
 fn lazy_status_attributes_skips_tree_walk_unless_line_ending_only_change() {
     let f = fixture();
     let config = test_config(AutoCrlf::True);
-    let tree = f
-        .repo
-        .store()
-        .put(&Tree::empty().encode().unwrap())
-        .unwrap();
 
     // Clean working copy: no changes -> attributes are never loaded.
     let empty = BTreeMap::new();
-    let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
+    let mut lazy = LazyStatusAttributes::new(&f.repo, &empty, &config);
     let changes = changed_paths(&f.repo, &empty, &empty, Some(&mut lazy)).unwrap();
     assert!(changes.is_empty());
     assert!(
@@ -407,7 +396,7 @@ fn lazy_status_attributes_skips_tree_walk_unless_line_ending_only_change() {
     parent.insert(path.clone(), file_entry(&f.repo, b"hello\n"));
     let mut current = BTreeMap::new();
     current.insert(path.clone(), file_entry(&f.repo, b"world\n"));
-    let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
+    let mut lazy = LazyStatusAttributes::new(&f.repo, &current, &config);
     let changes = changed_paths(&f.repo, &parent, &current, Some(&mut lazy)).unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].render(Style::plain()), "  modified a.txt");
@@ -419,7 +408,7 @@ fn lazy_status_attributes_skips_tree_walk_unless_line_ending_only_change() {
     // Line-ending-only modification -> attributes are loaded lazily.
     let mut crlf_current = BTreeMap::new();
     crlf_current.insert(path, file_entry(&f.repo, b"hello\r\n"));
-    let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
+    let mut lazy = LazyStatusAttributes::new(&f.repo, &crlf_current, &config);
     let changes = changed_paths(&f.repo, &parent, &crlf_current, Some(&mut lazy)).unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(
@@ -828,12 +817,7 @@ fn chunked_file_crlf_across_chunk_boundary_and_short_circuit() {
     let mut current = BTreeMap::new();
     current.insert(path.clone(), after_entry);
     let config = test_config(AutoCrlf::True);
-    let tree = f
-        .repo
-        .store()
-        .put(&Tree::empty().encode().unwrap())
-        .unwrap();
-    let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
+    let mut lazy = LazyStatusAttributes::new(&f.repo, &current, &config);
     let changes = changed_paths(&f.repo, &parent, &current, Some(&mut lazy)).unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(
@@ -852,7 +836,7 @@ fn chunked_file_crlf_across_chunk_boundary_and_short_circuit() {
     let diff_entry = put_manifest(vec![put_chunk(diff_c0), (missing_chunk_id, half as u64)]);
     let mut diff_current = BTreeMap::new();
     diff_current.insert(path, diff_entry);
-    let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
+    let mut lazy = LazyStatusAttributes::new(&f.repo, &diff_current, &config);
     let changes = changed_paths(&f.repo, &parent, &diff_current, Some(&mut lazy)).unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].render(Style::plain()), "  modified chunked.txt");

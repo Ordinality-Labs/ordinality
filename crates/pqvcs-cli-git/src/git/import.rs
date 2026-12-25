@@ -1444,9 +1444,7 @@ fn import_impl(
                 FastFilesRead::State(state) => {
                     if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
                         if let Some(ctx) = ctx.as_deref_mut() {
-                            if let Some(mapping) = mapping {
-                                ctx.set_mapping(idx, mapping);
-                            }
+                            ctx.set_mapping_or_sync_point(idx, mapping, cached_sync);
                             ctx.set_git_state(state.clone());
                         }
                         return Ok(ImportOutcome::Synced(state, ImportSummary::default()));
@@ -1509,9 +1507,7 @@ fn import_impl(
     if let Some(sync) = effective_sync {
         if same_state_for_sync(repo, idx, mapping.as_ref(), &state, sync, baseline, true)? {
             if let Some(ctx) = ctx.as_deref_mut() {
-                if let Some(mapping) = mapping {
-                    ctx.set_mapping(idx, mapping);
-                }
+                ctx.set_mapping_or_sync_point(idx, mapping, cached_sync);
                 ctx.set_git(git);
                 ctx.set_config(cfg);
                 ctx.set_git_state(state.clone());
