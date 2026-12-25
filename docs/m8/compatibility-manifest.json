@@ -507,8 +507,8 @@
       "path": "docs/m4/standalone-format/manifest.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 4515,
-      "sha384": "sha384:e2864311166e4f2ee5d5206584568da94e3ec8cb965c96ce1c8af17ce0b52c77d9b185195cef2b60563044f5c94ceb8d",
+      "bytes": 4519,
+      "sha384": "sha384:3d8d8c115d1e404636f0b745a915fc49af624132d79941c609f0c72531c73eeb37467942d3813e6d6427e983a92ed00f",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -914,8 +914,8 @@
       "path": "docs/m4/standalone_format.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 38837,
-      "sha384": "sha384:0b74d4b6cb96afe110331c88b68fe2220fd6611639488224f29867af49e5900995c1ad3787dcfff440c7969eb69ef8d4",
+      "bytes": 38841,
+      "sha384": "sha384:82e5f206a40077344510584caec2bce4093cd4da2a885b5922902dac0e59d6f1c9b902d039f47ba1aad9aff8d8d36e09",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
