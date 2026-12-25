@@ -94,6 +94,10 @@ _LEGACY_UPPER = "S" + "OR"
 _LEGACY_CAMEL = "S" + "or"
 _BRAND_PRIMARY = "succ" + "essor[- ]+ord" + "inal"
 _BRAND_LABS = "ordinality" + "labs"
+_LEGACY_LOWER_BYTES = _LEGACY_LOWER.encode("ascii")
+_BRAND_SUCC_LOWER = "succ" + "essor"
+_BRAND_SUCC_BYTES = _BRAND_SUCC_LOWER.encode("ascii")
+_BRAND_LABS_BYTES = _BRAND_LABS.encode("ascii")
 
 BRAND_TOKEN_RE = re.compile(
     rf"(?P<successor_ordinal>{_BRAND_PRIMARY})"
@@ -222,19 +226,35 @@ def scan_content(rel_path: str, raw: bytes) -> ContentScan:
     if is_binary_content(raw):
         return ContentScan(brand_hits=(), wire_hits=(), legacy_hits=())
 
+    raw_lower = raw.lower()
+    if (
+        _LEGACY_LOWER_BYTES not in raw_lower
+        and _BRAND_SUCC_BYTES not in raw_lower
+        and _BRAND_LABS_BYTES not in raw_lower
+    ):
+        return ContentScan(brand_hits=(), wire_hits=(), legacy_hits=())
+
     text = raw.decode("utf-8", errors="ignore")
     brand_hits: list[TokenHit] = []
     wire_hits: list[TokenHit] = []
     legacy_hits: list[TokenHit] = []
     for line_no, line in enumerate(text.splitlines(), 1):
-        for match in BRAND_TOKEN_RE.finditer(line):
-            brand_hits.append(
-                TokenHit(
-                    line=line_no,
-                    token=match.group(0),
-                    kind=match.lastgroup or "successor_ordinal",
+        line_lower = line.lower()
+        has_brand = _BRAND_SUCC_LOWER in line_lower or _BRAND_LABS in line_lower
+        has_legacy = _LEGACY_LOWER in line_lower
+        if not has_brand and not has_legacy:
+            continue
+        if has_brand:
+            for match in BRAND_TOKEN_RE.finditer(line):
+                brand_hits.append(
+                    TokenHit(
+                        line=line_no,
+                        token=match.group(0),
+                        kind=match.lastgroup or "successor_ordinal",
+                    )
                 )
-            )
+        if not has_legacy:
+            continue
         occupied_spans: list[tuple[int, int]] = []
         for match in WIRE_TOKEN_RE.finditer(line):
             occupied_spans.append(match.span())
