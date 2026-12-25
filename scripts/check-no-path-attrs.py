@@ -195,10 +195,21 @@ def iter_target_files(args: list[str]) -> list[Path]:
 
 def check_file(path: Path) -> list[str]:
     try:
-        rel = path.resolve().relative_to(ROOT)
+        rel = path.relative_to(ROOT)
     except ValueError:
-        rel = path
-    raw_text = path.read_bytes().decode("utf-8", errors="surrogateescape")
+        try:
+            rel = path.resolve().relative_to(ROOT)
+        except ValueError:
+            rel = path
+    raw_bytes = path.read_bytes()
+    if (
+        b"path" not in raw_bytes
+        or b"#" not in raw_bytes
+        or b"[" not in raw_bytes
+        or b"=" not in raw_bytes
+    ):
+        return []
+    raw_text = raw_bytes.decode("utf-8", errors="surrogateescape")
     if not has_path_attr_candidate(raw_text):
         return []
     stripped = strip_comments_and_strings(raw_text)
