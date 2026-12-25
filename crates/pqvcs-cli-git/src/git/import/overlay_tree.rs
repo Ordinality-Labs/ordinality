@@ -71,6 +71,7 @@ pub fn convert_git_tree(
         attr_reuse: AttrReuse::Check {
             parent_attrs: None,
             changed_dirs: &changed_dirs,
+            filter_policy: None,
         },
         reader,
         budget_cache: &mut budget_cache,
@@ -79,6 +80,8 @@ pub fn convert_git_tree(
         scratch: &mut scratch,
         foreign: Vec::new(),
         warnings: Vec::new(),
+        pending_smudge: Vec::new(),
+        pending_trees: Vec::new(),
     };
     let tree = conversion.directory(
         git_tree,

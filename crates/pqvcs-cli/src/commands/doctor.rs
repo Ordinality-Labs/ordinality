@@ -143,7 +143,9 @@ pub(crate) fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError
                 Ok((repo, lock_status)) => {
                     let root_display = escape(repo.root().as_os_str().as_encoded_bytes());
                     let key_outside = match &key_store {
-                        Some(store) => ensure_key_store_outside_repo(repo.root(), store),
+                        Some(store) => {
+                            ensure_key_store_outside_repo(repo.root(), store).map(|_| ())
+                        }
                         None => Ok(()),
                     };
                     match (key_outside, super::open_index_read_only(&repo)) {
