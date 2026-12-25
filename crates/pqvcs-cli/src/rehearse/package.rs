@@ -557,6 +557,7 @@ fn parse_source(label: &str) -> Result<Source, CliError> {
         "ord-branch" => Ok(Source::OrdBranch),
         "git-ref" => Ok(Source::GitRef),
         "github-pr" => Ok(Source::GithubPr),
+        "gitlab-mr" => Ok(Source::GitlabMr),
         other => Err(CliError::Rehearse(format!(
             "invalid rehearsal JSON: unknown candidate source '{other}'"
         ))),

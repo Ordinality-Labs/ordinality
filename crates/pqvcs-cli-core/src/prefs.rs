@@ -89,6 +89,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "doctor",
     "config",
     "proof",
+    "pr",
     "version",
     "agent",
     "hosted",

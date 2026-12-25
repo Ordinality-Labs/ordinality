@@ -12,6 +12,7 @@ mod cli_git_status_log;
 mod cli_git_sync;
 mod cli_git_verify;
 mod cli_integrate;
+mod cli_pr;
 mod cli_provenance;
 mod cli_rehearse;
 mod cli_rehearse_pairs;
