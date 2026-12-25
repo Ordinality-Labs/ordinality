@@ -36,6 +36,10 @@ jobs:
         with:
           files: |
             proofs/**/*.ocp
+          # Provide at least one of `trust-anchors` or `repo` so signatures are
+          # cryptographically verified against trusted signer public keys.
+          trust-anchors: |
+            .ord/signers
           # By default on `ubuntu-latest`, the action downloads and SHA-256
           # verifies the matching `v0.1.0-preview.N` binary before execution.
           # Set `build-from-source: "true"` to force local Rust 1.100.1 compilation.

@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use pqvcs_cli_core::keys::{device_signer_verified, VerifiedKeyStore};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::ChangeId;
@@ -11,7 +12,6 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use crate::error::CliError;
 use crate::proof;
@@ -23,7 +23,7 @@ pub(super) fn create_agent_proof(
     repo: &Repo,
     store: &dyn ObjectStore,
     signer: &crate::keys::Signer,
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
     snapshot: &proof::ProofSnapshot,
     ctx: &crate::commands::RunContext,
 ) -> Result<(PathBuf, ObjectId), CliError> {
@@ -37,7 +37,7 @@ pub(super) fn create_agent_proof(
         return Err(KernelError::InvalidParams("agent proof requires an agent signer").into());
     };
     let mut notice = ctx.stderr_writer();
-    let device = crate::keys::device_signer(repo, key_store, &mut notice)?;
+    let device = device_signer_verified(repo, key_store, &mut notice)?;
     let crate::keys::Signer::Device(device_key) = device else {
         return Err(KernelError::InvalidParams("device_signer returned an agent").into());
     };
