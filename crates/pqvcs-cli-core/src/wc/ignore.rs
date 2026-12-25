@@ -160,28 +160,26 @@ impl RuleList {
         if !self.literals.is_empty() || !self.extensions.is_empty() {
             let folded = FoldedBytes::new(basename, ignore_case);
             let key = folded.as_slice();
-            if !self.literals.is_empty() {
-                if let Some(slot) = self.literals.get(key) {
-                    update_best(&mut best, slot.get(is_dir));
-                }
+            if !self.literals.is_empty()
+                && let Some(slot) = self.literals.get(key)
+            {
+                update_best(&mut best, slot.get(is_dir));
             }
             if !self.extensions.is_empty() {
                 if self.has_multi_dot_ext {
                     for (i, &b) in key.iter().enumerate() {
-                        if b == b'.' {
-                            if let Some(ext) = key.get(i..) {
-                                if let Some(slot) = self.extensions.get(ext) {
-                                    update_best(&mut best, slot.get(is_dir));
-                                }
-                            }
-                        }
-                    }
-                } else if let Some(dot) = key.iter().rposition(|&b| b == b'.') {
-                    if let Some(ext) = key.get(dot..) {
-                        if let Some(slot) = self.extensions.get(ext) {
+                        if b == b'.'
+                            && let Some(ext) = key.get(i..)
+                            && let Some(slot) = self.extensions.get(ext)
+                        {
                             update_best(&mut best, slot.get(is_dir));
                         }
                     }
+                } else if let Some(dot) = key.iter().rposition(|&b| b == b'.')
+                    && let Some(ext) = key.get(dot..)
+                    && let Some(slot) = self.extensions.get(ext)
+                {
+                    update_best(&mut best, slot.get(is_dir));
                 }
             }
         }
@@ -207,10 +205,10 @@ impl RuleList {
 }
 
 fn update_best(best: &mut Option<(usize, bool)>, candidate: Option<(usize, bool)>) {
-    if let Some((idx, ignored)) = candidate {
-        if best.is_none_or(|(best_idx, _)| idx > best_idx) {
-            *best = Some((idx, ignored));
-        }
+    if let Some((idx, ignored)) = candidate
+        && best.is_none_or(|(best_idx, _)| idx > best_idx)
+    {
+        *best = Some((idx, ignored));
     }
 }
 
@@ -343,10 +341,11 @@ impl IgnoreRules {
         let mut prev_slash: Option<usize> = None;
         for (i, &b) in path.iter().enumerate() {
             if b == b'/' {
-                if let Some(parent) = path.get(..i) {
-                    if !parent.is_empty() && self.verdict_at(parent, prev_slash, true) {
-                        return true;
-                    }
+                if let Some(parent) = path.get(..i)
+                    && !parent.is_empty()
+                    && self.verdict_at(parent, prev_slash, true)
+                {
+                    return true;
                 }
                 prev_slash = Some(i);
             }
@@ -445,29 +444,29 @@ impl IgnoreRules {
             Some(idx) => path.get(idx.saturating_add(1)..).unwrap_or_default(),
             None => path,
         };
-        if !self.nested.is_empty() {
-            if let Some(last) = last_slash {
-                // Walk ancestor directories deepest-first by scanning `/` from
-                // the right, stopping hash lookups once `i` exceeds the
-                // longest nested `.gitignore` directory path.
-                let scan_end = last.min(self.max_nested_dir_len);
-                for i in (1..=scan_end).rev() {
-                    if path.get(i) == Some(&b'/') {
-                        let Some(dir) = path.get(..i) else { continue };
-                        let Some(rel) = path.get(i.saturating_add(1)..) else {
-                            continue;
-                        };
-                        if rel.is_empty() {
-                            continue;
-                        }
-                        let dir_key = FoldedBytes::new(dir, self.ignore_case);
-                        if let Some(list) = self.nested.get(dir_key.as_slice()) {
-                            let rel_has_slash = i < last;
-                            if let Some(answer) =
-                                list.verdict(rel, basename, rel_has_slash, is_dir, self.ignore_case)
-                            {
-                                return answer;
-                            }
+        if !self.nested.is_empty()
+            && let Some(last) = last_slash
+        {
+            // Walk ancestor directories deepest-first by scanning `/` from
+            // the right, stopping hash lookups once `i` exceeds the
+            // longest nested `.gitignore` directory path.
+            let scan_end = last.min(self.max_nested_dir_len);
+            for i in (1..=scan_end).rev() {
+                if path.get(i) == Some(&b'/') {
+                    let Some(dir) = path.get(..i) else { continue };
+                    let Some(rel) = path.get(i.saturating_add(1)..) else {
+                        continue;
+                    };
+                    if rel.is_empty() {
+                        continue;
+                    }
+                    let dir_key = FoldedBytes::new(dir, self.ignore_case);
+                    if let Some(list) = self.nested.get(dir_key.as_slice()) {
+                        let rel_has_slash = i < last;
+                        if let Some(answer) =
+                            list.verdict(rel, basename, rel_has_slash, is_dir, self.ignore_case)
+                        {
+                            return answer;
                         }
                     }
                 }

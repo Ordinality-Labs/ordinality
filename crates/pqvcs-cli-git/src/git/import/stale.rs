@@ -85,10 +85,10 @@ fn has_pending_import_inner(
         Err(error) => return Err(error),
     };
     let state = resolve_fast_state(&git, &cfg, mapping_ref, effective_sync, None, fast_fallback)?;
-    if let Some(sync) = effective_sync {
-        if same_state_for_sync(repo, idx, mapping_ref, &state, sync, None, false)? {
-            return Ok(false);
-        }
+    if let Some(sync) = effective_sync
+        && same_state_for_sync(repo, idx, mapping_ref, &state, sync, None, false)?
+    {
+        return Ok(false);
     }
     Ok(!(effective_sync.is_none()
         && state.refs.is_empty()

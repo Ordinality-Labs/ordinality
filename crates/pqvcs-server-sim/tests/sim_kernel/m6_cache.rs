@@ -197,10 +197,10 @@ where
     F: FnOnce() -> (ProducedProof, SignerKeyPairs),
 {
     let cache_path = produced_proof_cache_path(cache_dir, ord_sha384_hex);
-    if let Ok(bytes) = fs::read(&cache_path) {
-        if let Some(cached) = deserialize_produced_proof_cache(&bytes, ord_sha384_hex) {
-            return cached;
-        }
+    if let Ok(bytes) = fs::read(&cache_path)
+        && let Some(cached) = deserialize_produced_proof_cache(&bytes, ord_sha384_hex)
+    {
+        return cached;
     }
     let (produced, signer_keys) = produce();
     let encoded = serialize_produced_proof_cache(ord_sha384_hex, &produced, &signer_keys);
@@ -246,19 +246,15 @@ pub(crate) fn ord_binary_sha384_hex_in(cache_dir: &Path, binary: &Path) -> Strin
     let sidecar_path = cache_dir.join(format!(
         "ord-binary-digest-v{PRODUCED_PROOF_CACHE_VERSION}.json"
     ));
-    if let (Some(expected_fp), Ok(bytes)) = (&fingerprint, fs::read(&sidecar_path)) {
-        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-            if value.get("version").and_then(serde_json::Value::as_u64)
-                == Some(u64::from(PRODUCED_PROOF_CACHE_VERSION))
-                && value.get("fingerprint") == Some(expected_fp)
-            {
-                if let Some(digest) = value.get("sha384").and_then(serde_json::Value::as_str) {
-                    if unhex_digest(digest).is_some() {
-                        return digest.to_owned();
-                    }
-                }
-            }
-        }
+    if let (Some(expected_fp), Ok(bytes)) = (&fingerprint, fs::read(&sidecar_path))
+        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        && value.get("version").and_then(serde_json::Value::as_u64)
+            == Some(u64::from(PRODUCED_PROOF_CACHE_VERSION))
+        && value.get("fingerprint") == Some(expected_fp)
+        && let Some(digest) = value.get("sha384").and_then(serde_json::Value::as_str)
+        && unhex_digest(digest).is_some()
+    {
+        return digest.to_owned();
     }
     let bytes = fs::read(binary)
         .unwrap_or_else(|error| panic!("failed to read ord binary {}: {error}", binary.display()));
@@ -393,10 +389,10 @@ where
     F: FnOnce() -> LinuxUnshareCandidate,
 {
     let cache_path = linux_unshare_cache_path(cache_dir, cache_key);
-    if let Ok(bytes) = fs::read(&cache_path) {
-        if let Some(cached) = deserialize_linux_unshare_cache(&bytes, cache_key) {
-            return cached;
-        }
+    if let Ok(bytes) = fs::read(&cache_path)
+        && let Some(cached) = deserialize_linux_unshare_cache(&bytes, cache_key)
+    {
+        return cached;
     }
     let probed = probe();
     let encoded = serialize_linux_unshare_cache(cache_key, &probed);

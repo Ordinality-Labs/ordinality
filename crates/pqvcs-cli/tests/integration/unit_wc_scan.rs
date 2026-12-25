@@ -79,11 +79,11 @@ fn setup_long_root() -> Fixture {
 fn visible_file_supported(path: &str) -> bool {
     let dir = TestDir::new();
     let p = dir.0.join(path);
-    if let Some(parent) = p.parent() {
-        if fs::create_dir_all(parent).is_err() {
-            eprintln!("skipping {path}: this OS does not create directory entries for reserved device names");
-            return false;
-        }
+    if p.parent().is_some_and(|d| fs::create_dir_all(d).is_err()) {
+        eprintln!(
+            "skipping {path}: this OS does not create directory entries for reserved device names"
+        );
+        return false;
     }
     let visible = fs::write(&p, b"x").is_ok()
         && p.parent().is_some_and(|parent| {

@@ -252,10 +252,10 @@ pub(crate) fn render_dot(nodes: &[ExportNode]) -> String {
         out.push_str("    color=\"#6f42c1\";\n");
         out.push_str("    bgcolor=\"#f5f0fa\";\n");
         for idx in cluster.node_indices {
-            if let Some(node) = nodes.get(idx) {
-                if let Some(node_id) = node_ids.get(&node.id) {
-                    write_dot_node(&mut out, "    ", node_id, node);
-                }
+            if let Some(node) = nodes.get(idx)
+                && let Some(node_id) = node_ids.get(&node.id)
+            {
+                write_dot_node(&mut out, "    ", node_id, node);
             }
         }
         out.push_str("  }\n");
@@ -309,10 +309,10 @@ pub(crate) fn render_mermaid(nodes: &[ExportNode]) -> String {
             cluster.safe_id
         );
         for idx in cluster.node_indices {
-            if let Some(node) = nodes.get(idx) {
-                if let Some(node_id) = node_ids.get(&node.id) {
-                    write_mermaid_node(&mut out, "    ", node_id, node);
-                }
+            if let Some(node) = nodes.get(idx)
+                && let Some(node_id) = node_ids.get(&node.id)
+            {
+                write_mermaid_node(&mut out, "    ", node_id, node);
             }
         }
         out.push_str("  end\n");
