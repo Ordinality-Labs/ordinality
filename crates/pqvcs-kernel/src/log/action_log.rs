@@ -63,7 +63,8 @@ use std::sync::Arc;
 
 mod concurrent;
 mod concurrent_append;
-mod waiter;
+#[doc(hidden)]
+pub mod waiter;
 pub use concurrent::ConcurrentActionLog;
 
 use super::authorize::{
@@ -135,22 +136,28 @@ pub struct ActionLog<S: LogStorage> {
     log_id: Vec<u8>,
     storage: S,
     clock: Box<dyn Clock>,
-    state: LogState,
+    #[doc(hidden)]
+    pub state: LogState,
 }
 
 /// Everything a log derives from its stored entries.
 #[derive(Debug, Clone)]
-struct LogState {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct LogState {
     profile: Profile,
     alg: HashAlgorithm,
-    entry_ids: HashMap<Vec<u8>, u64>,
+    #[doc(hidden)]
+    pub entry_ids: HashMap<Vec<u8>, u64>,
     merkle: MerkleTree,
     /// The hash of the last encoded envelope, or the zero hash when empty.
     prev_entry_hash: Vec<u8>,
     /// Present exactly for identity logs.
-    identity: Option<IdentityState>,
+    #[doc(hidden)]
+    pub identity: Option<IdentityState>,
     /// Bounded cache of verified delegations keyed by Entry_ID (repo logs).
-    delegations: DelegationCache,
+    #[doc(hidden)]
+    pub delegations: DelegationCache,
     /// `(entry_id, index)` of stored delegation entries (repo logs), recorded
     /// during replay and on commit without re-verifying signatures on open.
     delegation_indices: Vec<(Vec<u8>, u64)>,
@@ -581,8 +588,3 @@ impl<S: LogStorage> ActionLog<S> {
         self.clock.now()
     }
 }
-
-#[cfg(test)]
-mod backend_group_commit_tests;
-#[cfg(test)]
-mod backend_tests;

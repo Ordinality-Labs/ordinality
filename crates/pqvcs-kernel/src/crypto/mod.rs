@@ -13,7 +13,8 @@ pub mod sign;
 pub mod verify_pool;
 
 #[cfg(feature = "mldsa-context")]
-pub(crate) mod mldsa_ctx;
+#[doc(hidden)]
+pub mod mldsa_ctx;
 
 #[cfg(feature = "mldsa-context")]
 pub use backend::AwsLcSysContextBackend;

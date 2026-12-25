@@ -20,10 +20,9 @@
 //! - configurable timeout enforcement via `hook_timeout_seconds` (`0` disables).
 
 mod exec;
-#[cfg(any(windows, test))]
-mod shebang;
-#[cfg(test)]
-mod tests;
+#[cfg(any(windows, debug_assertions))]
+#[doc(hidden)]
+pub mod shebang;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -32,9 +31,11 @@ use crate::git::binary::{Git, GitHooksPath};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Config;
 
+#[doc(hidden)]
+pub use self::exec::verify_no_symlink_components;
 use self::exec::{
     has_any_hook_candidate, hook_failed, resolve_hook_executable, run_hook_file, run_shell_command,
-    verify_no_symlink_components, TempHookMessageFile,
+    TempHookMessageFile,
 };
 
 /// Colocated Git hooks bridged by Ordinality.
@@ -566,7 +567,7 @@ pub fn resolve_git_hook(repo_root: &Path, hook_name: &str) -> Result<Option<Path
 
 /// Resolves the active Git `pre-commit` hook path for a colocated repository,
 /// honoring `core.hooksPath` without applying `HOOKS_OVERRIDE`.
-#[cfg(test)]
-pub(crate) fn resolve_git_pre_commit_hook(repo_root: &Path) -> Result<Option<PathBuf>, CliError> {
+#[doc(hidden)]
+pub fn resolve_git_pre_commit_hook(repo_root: &Path) -> Result<Option<PathBuf>, CliError> {
     resolve_git_hook(repo_root, "pre-commit")
 }

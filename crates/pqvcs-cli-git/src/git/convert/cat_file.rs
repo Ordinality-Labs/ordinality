@@ -25,7 +25,8 @@ const MAX_PIPELINE_REQUESTS: usize = 32;
 ///
 /// Drop this reader after any stream error or `.gitattributes` change.
 #[derive(Debug)]
-pub(crate) struct FilteredCatFile {
+#[doc(hidden)]
+pub struct FilteredCatFile {
     batch: Batch,
 }
 
@@ -242,13 +243,16 @@ pub(super) fn read_until_marker(
 
 /// Boyer-Moore-Horspool substring searcher with a precomputed bad-character
 /// shift table, avoiding O(N*M) sliding-window comparisons for long sentinels.
-pub(super) struct MarkerSearcher<'a> {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct MarkerSearcher<'a> {
     needle: &'a [u8],
     shift: [usize; 256],
 }
 
 impl<'a> MarkerSearcher<'a> {
-    pub(super) fn new(needle: &'a [u8]) -> Self {
+    #[doc(hidden)]
+    pub fn new(needle: &'a [u8]) -> Self {
         let len = needle.len();
         let mut shift = [len; 256];
         if let Some(prefix) = len.checked_sub(1).and_then(|last| needle.get(..last)) {
@@ -262,7 +266,8 @@ impl<'a> MarkerSearcher<'a> {
         Self { needle, shift }
     }
 
-    pub(super) fn find(&self, haystack: &[u8]) -> Option<usize> {
+    #[doc(hidden)]
+    pub fn find(&self, haystack: &[u8]) -> Option<usize> {
         let m = self.needle.len();
         if m == 0 {
             return Some(0);

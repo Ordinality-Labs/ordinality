@@ -10,23 +10,28 @@ use super::{split_field, CAT_FILE_OBJECT_LIMIT};
 
 /// Maximum encoded size written through the reusable in-memory scratch buffer
 /// before streaming through a `BufWriter` of the same capacity.
-pub(super) const ZLIB_BUFFER_CAP: usize = 64 * 1024;
+#[doc(hidden)]
+pub const ZLIB_BUFFER_CAP: usize = 64 * 1024;
 
 /// Maximum compressed loose-object file size decoded in-process before falling
 /// back to `git cat-file --batch`.
-pub(super) const MAX_LOOSE_INFLATE_COMPRESSED_BYTES: u64 = 4 * 1024 * 1024;
+#[doc(hidden)]
+pub const MAX_LOOSE_INFLATE_COMPRESSED_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Maximum uncompressed loose-object size decoded in-process before falling
 /// back to `git cat-file --batch`. Always bounded by [`CAT_FILE_OBJECT_LIMIT`].
 pub(super) const MAX_LOOSE_INFLATE_UNCOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
 
-pub(super) const ADLER_MODULUS: u32 = 65_521;
+#[doc(hidden)]
+pub const ADLER_MODULUS: u32 = 65_521;
 
 /// Largest number of bytes that can be accumulated into `u32` Adler-32 state
 /// before a modulo reduction is needed without overflowing (RFC 1950 `NMAX`).
-pub(super) const ADLER_NMAX: usize = 5_552;
+#[doc(hidden)]
+pub const ADLER_NMAX: usize = 5_552;
 
-pub(super) fn adler32_update(mut first: u32, mut second: u32, data: &[u8]) -> (u32, u32) {
+#[doc(hidden)]
+pub fn adler32_update(mut first: u32, mut second: u32, data: &[u8]) -> (u32, u32) {
     for chunk in data.chunks(ADLER_NMAX) {
         for &byte in chunk {
             first = first.wrapping_add(u32::from(byte));
@@ -48,7 +53,8 @@ fn stored_zlib_encoded_len(header_len: usize, body_len: usize) -> usize {
         .saturating_add(4)
 }
 
-pub(super) fn write_stored_zlib_unbuffered(
+#[doc(hidden)]
+pub fn write_stored_zlib_unbuffered(
     out: &mut impl Write,
     header: &[u8],
     body: &[u8],
@@ -77,7 +83,8 @@ pub(super) fn write_stored_zlib_unbuffered(
     out.write_all(&((second << 16) | first).to_be_bytes())
 }
 
-pub(super) fn write_stored_zlib_with_buf(
+#[doc(hidden)]
+pub fn write_stored_zlib_with_buf(
     out: &mut impl Write,
     header: &[u8],
     body: &[u8],
@@ -602,7 +609,8 @@ fn parse_loose_git_object(mut raw: Vec<u8>) -> io::Result<(GitObjectType, Vec<u8
     Ok((ty, body))
 }
 
-pub(super) fn decode_loose_zlib_bytes(
+#[doc(hidden)]
+pub fn decode_loose_zlib_bytes(
     compressed: &[u8],
     max_uncompressed: usize,
 ) -> io::Result<(GitObjectType, Vec<u8>)> {
@@ -610,7 +618,8 @@ pub(super) fn decode_loose_zlib_bytes(
     parse_loose_git_object(raw)
 }
 
-pub(super) fn read_loose_zlib_with_limits(
+#[doc(hidden)]
+pub fn read_loose_zlib_with_limits(
     path: &Path,
     max_compressed: u64,
     max_uncompressed: usize,
@@ -635,7 +644,8 @@ pub(super) fn read_loose_zlib_with_limits(
     decode_loose_zlib_bytes(&compressed, max_uncompressed)
 }
 
-pub(super) fn read_loose_zlib(path: &Path) -> io::Result<(GitObjectType, Vec<u8>)> {
+#[doc(hidden)]
+pub fn read_loose_zlib(path: &Path) -> io::Result<(GitObjectType, Vec<u8>)> {
     read_loose_zlib_with_limits(
         path,
         MAX_LOOSE_INFLATE_COMPRESSED_BYTES,

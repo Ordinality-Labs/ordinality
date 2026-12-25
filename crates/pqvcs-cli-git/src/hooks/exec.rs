@@ -116,7 +116,8 @@ fn inspect_hook_file(
 
 /// Ensures neither the hook file itself nor its parent hook directory
 /// components are symlinks (or Windows reparse points).
-pub(super) fn verify_no_symlink_components(
+#[doc(hidden)]
+pub fn verify_no_symlink_components(
     repo_root: &Path,
     hook_path: &Path,
     stage: &str,

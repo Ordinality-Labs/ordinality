@@ -124,7 +124,8 @@ impl<S: StorageFs> QuotaLedger<S> {
         Ok(())
     }
 
-    pub(super) fn record_reserve_usage(
+    #[doc(hidden)]
+    pub fn record_reserve_usage(
         &mut self,
         scope: &QuotaScope,
         totals: &ReservationTotals,
@@ -135,7 +136,8 @@ impl<S: StorageFs> QuotaLedger<S> {
         })
     }
 
-    pub(super) fn record_commit_usage(
+    #[doc(hidden)]
+    pub fn record_commit_usage(
         &mut self,
         scope: &QuotaScope,
         totals: &ReservationTotals,
@@ -144,7 +146,8 @@ impl<S: StorageFs> QuotaLedger<S> {
         self.apply_usage_transition(scope, next_active, true, |usage| usage.apply_commit(totals))
     }
 
-    pub(super) fn record_abort_usage(
+    #[doc(hidden)]
+    pub fn record_abort_usage(
         &mut self,
         scope: &QuotaScope,
         totals: &ReservationTotals,

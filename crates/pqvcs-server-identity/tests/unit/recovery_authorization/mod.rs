@@ -1,4 +1,3 @@
-use pqvcs_server_foundation::rec_codec::Reader;
 use pqvcs_server_identity::approval_basis::AcceptanceWindow;
 use pqvcs_server_identity::endorsement::Role;
 use pqvcs_server_identity::identity_v2::{IdentityV2, PRINCIPAL_HUMAN};
@@ -13,12 +12,13 @@ use pqvcs_server_identity::recovery_claim::InstalledState;
 use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_server_foundation::config::ProfileSet;
+use pqvcs_server_identity::identity_replay::ReplayedRecoveryState;
 use pqvcs_server_identity::identity_v2::{decode, IdentityPin, TAG};
 use pqvcs_server_identity::recovery_authorization::{
-    authorize_recovery, FactorState, ManagedAdmin, RecoveryAuthorizationError,
+    authorize_recovery, typed_parts, FactorState, ManagedAdmin, RecoveryAuthorization,
     RecoveryAuthorizationErrorKind, RecoveryAuthorizationInput, RecoveryCredential,
-    RecoveryExclusions, RecoveryMode, RecoveryPrestate, RecoveryScope, VerifiedRecoverySignature,
-    PURPOSE_RECOVERY,
+    RecoveryExclusions, RecoveryMode, RecoveryPrestate, RecoveryResult, RecoveryScope,
+    VerifiedRecoverySignature, PURPOSE_RECOVERY,
 };
 use pqvcs_wire_test_support::wire as e;
 
@@ -456,14 +456,5 @@ fn managed_input<'a>(
     }
 }
 
-mod part1;
-mod part2;
-
-type RecoveryResult<T> = Result<T, RecoveryAuthorizationError>;
-
-fn typed_parts(typed_pk: &[u8], _position: usize) -> RecoveryResult<(&[u8], &[u8])> {
-    let mut r = Reader::new(typed_pk);
-    let alg = r.b().expect("alg").bytes;
-    let pk = r.b().expect("pk").bytes;
-    Ok((alg, pk))
-}
+mod part_1;
+mod part_2;

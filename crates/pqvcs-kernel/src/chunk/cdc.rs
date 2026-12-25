@@ -18,7 +18,8 @@ use super::ChunkerParams;
 /// `value >= 2^(k + 0.5)` iff `value^2 >= 2^(2k + 1)`. Because `value <= 2^22`,
 /// both `value^2` and `1u64 << (2k + 1)` fit within `u64`, and because
 /// `sqrt(2)` is irrational there are no half-way ties.
-pub(super) fn rounded_log2(value: usize) -> Result<u32, KernelError> {
+#[doc(hidden)]
+pub fn rounded_log2(value: usize) -> Result<u32, KernelError> {
     let v = u64::try_from(value)
         .map_err(|_| KernelError::InvalidParams("chunker avg outside u64 range"))?;
     let k = v
@@ -46,7 +47,8 @@ pub(super) fn rounded_log2(value: usize) -> Result<u32, KernelError> {
 
 /// Selects the strict (`mask_s`) and relaxed (`mask_l`) masks from
 /// [`v2020::MASKS`] without calling `f64::log2` (avoiding `libm.so.6`).
-pub(super) fn select_masks(avg_size: usize, normalization: u8) -> Result<(u64, u64), KernelError> {
+#[doc(hidden)]
+pub fn select_masks(avg_size: usize, normalization: u8) -> Result<(u64, u64), KernelError> {
     if normalization > 3 {
         return Err(KernelError::InvalidParams(
             "chunker normalization level must be 0 to 3",
@@ -80,8 +82,9 @@ pub(super) fn select_masks(avg_size: usize, normalization: u8) -> Result<(u64, u
 }
 
 /// Precomputed integer FastCDC v2020 cut configuration.
-#[derive(Clone, Copy)]
-pub(super) struct CdcConfig {
+#[derive(Debug, Clone, Copy)]
+#[doc(hidden)]
+pub struct CdcConfig {
     min_size: usize,
     avg_size: usize,
     max_size: usize,
@@ -92,7 +95,8 @@ pub(super) struct CdcConfig {
 }
 
 impl CdcConfig {
-    pub(super) fn from_params(params: &ChunkerParams) -> Result<Self, KernelError> {
+    #[doc(hidden)]
+    pub fn from_params(params: &ChunkerParams) -> Result<Self, KernelError> {
         let size =
             |v: u32| usize::try_from(v).map_err(|_| KernelError::InvalidParams("chunker size"));
         let min_size = size(params.min)?;
@@ -133,7 +137,8 @@ pub(super) struct SliceCdc<'a> {
 }
 
 impl<'a> SliceCdc<'a> {
-    pub(super) fn new(source: &'a [u8], config: CdcConfig) -> Self {
+    #[doc(hidden)]
+    pub fn new(source: &'a [u8], config: CdcConfig) -> Self {
         Self {
             source,
             processed: 0,
@@ -161,7 +166,9 @@ impl Iterator for SliceCdc<'_> {
 }
 
 /// Streaming FastCDC v2020 chunker driven directly by [`v2020::cut`].
-pub(super) struct ReaderCdc<R: io::Read> {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct ReaderCdc<R: io::Read> {
     buffer: Vec<u8>,
     length: usize,
     source: R,
@@ -170,7 +177,8 @@ pub(super) struct ReaderCdc<R: io::Read> {
 }
 
 impl<R: io::Read> ReaderCdc<R> {
-    pub(super) fn new(source: R, config: CdcConfig) -> Self {
+    #[doc(hidden)]
+    pub fn new(source: R, config: CdcConfig) -> Self {
         Self {
             buffer: vec![0_u8; config.max_size],
             length: 0,

@@ -22,7 +22,7 @@ use pqvcs_cli_core::CliError;
 /// This file is a purely derived cache with no format stability guarantee.
 const CACHE_MAGIC: &[u8; 8] = b"ORDMAP\x00\x02";
 
-#[cfg(any(test, debug_assertions))]
+#[cfg(debug_assertions)]
 std::thread_local! {
     static FULL_CACHE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static HEADER_CACHE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -30,7 +30,8 @@ std::thread_local! {
 }
 
 /// Resets thread-local mapping-cache read counters for tests.
-#[cfg(any(test, debug_assertions))]
+#[cfg(debug_assertions)]
+#[doc(hidden)]
 pub fn reset_cache_read_counts() {
     FULL_CACHE_READS.with(|c| c.set(0));
     HEADER_CACHE_READS.with(|c| c.set(0));
@@ -38,19 +39,22 @@ pub fn reset_cache_read_counts() {
 }
 
 /// Returns the number of full `.ord/git/mapping-cache` reads on the current thread.
-#[cfg(any(test, debug_assertions))]
+#[cfg(debug_assertions)]
+#[doc(hidden)]
 pub fn full_cache_read_count() -> usize {
     FULL_CACHE_READS.with(std::cell::Cell::get)
 }
 
 /// Returns the number of header-only `.ord/git/mapping-cache` reads on the current thread.
-#[cfg(any(test, debug_assertions))]
+#[cfg(debug_assertions)]
+#[doc(hidden)]
 pub fn header_cache_read_count() -> usize {
     HEADER_CACHE_READS.with(std::cell::Cell::get)
 }
 
 /// Returns the byte count of the last header-only `.ord/git/mapping-cache` read.
-#[cfg(any(test, debug_assertions))]
+#[cfg(debug_assertions)]
+#[doc(hidden)]
 pub fn last_header_read_bytes() -> usize {
     LAST_HEADER_READ_BYTES.with(std::cell::Cell::get)
 }
@@ -58,10 +62,14 @@ pub fn last_header_read_bytes() -> usize {
 /// The mapping and most recent sync point, replayed from the operation log.
 #[derive(Debug)]
 pub struct Mapping {
-    by_git: HashMap<GitId, ObjectId>,
-    by_rev: HashMap<ObjectId, GitId>,
-    records: HashMap<GitId, ObjectId>,
-    sync_point: Option<GitSyncRecord>,
+    #[doc(hidden)]
+    pub by_git: HashMap<GitId, ObjectId>,
+    #[doc(hidden)]
+    pub by_rev: HashMap<ObjectId, GitId>,
+    #[doc(hidden)]
+    pub records: HashMap<GitId, ObjectId>,
+    #[doc(hidden)]
+    pub sync_point: Option<GitSyncRecord>,
 }
 
 impl Mapping {
@@ -184,7 +192,8 @@ pub fn load_with_format(
 /// or when the cache is missing, outdated, uses an older format version, or
 /// fails header validation (in which case callers should fall back to full
 /// mapping loading).
-pub(crate) fn load_cached_sync_point(
+#[doc(hidden)]
+pub fn load_cached_sync_point(
     repo: &Repo,
     idx: &OpIndex,
 ) -> Result<Option<GitSyncRecord>, CliError> {
@@ -253,7 +262,8 @@ pub fn load_prefix(repo: &Repo, idx: &OpIndex, count: usize) -> Result<Mapping, 
 /// commit record and `on_sync` for each sync record (with the previous sync
 /// record, if any). Strictly read-only: never writes to `.ord/git/`.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn load_single_pass<FSync, FCommit>(
+#[doc(hidden)]
+pub fn load_single_pass<FSync, FCommit>(
     repo: &Repo,
     idx: &OpIndex,
     on_sync: FSync,
@@ -431,13 +441,17 @@ struct CachedSyncPointHeader {
     sync_point: GitSyncRecord,
 }
 
-struct CachedMappingFile {
-    sync_count: u64,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct CachedMappingFile {
+    #[doc(hidden)]
+    pub sync_count: u64,
     last_sync_id: ObjectId,
     mapping: Mapping,
 }
 
-fn cache_path(repo: &Repo) -> PathBuf {
+#[doc(hidden)]
+pub fn cache_path(repo: &Repo) -> PathBuf {
     repo.dir().join("git").join("mapping-cache")
 }
 
@@ -496,7 +510,7 @@ fn read_cache_header(repo: &Repo) -> Option<CachedSyncPointHeader> {
     header_buf.resize(total_header_len, 0);
     file.read_exact(header_buf.get_mut(prefix_len..)?).ok()?;
 
-    #[cfg(any(test, debug_assertions))]
+    #[cfg(debug_assertions)]
     {
         HEADER_CACHE_READS.with(|c| c.set(c.get().saturating_add(1)));
         LAST_HEADER_READ_BYTES.with(|c| c.set(total_header_len));
@@ -515,17 +529,19 @@ fn read_cache_header(repo: &Repo) -> Option<CachedSyncPointHeader> {
     })
 }
 
-fn read_cache(repo: &Repo) -> Option<CachedMappingFile> {
+#[doc(hidden)]
+pub fn read_cache(repo: &Repo) -> Option<CachedMappingFile> {
     let path = cache_path(repo);
     let BoundedFile::Bytes(bytes) = read_bounded(&path, MAX_MAPPING_CACHE_BYTES).ok()? else {
         return None;
     };
-    #[cfg(any(test, debug_assertions))]
+    #[cfg(debug_assertions)]
     FULL_CACHE_READS.with(|c| c.set(c.get().saturating_add(1)));
     parse_cache(repo, &bytes)
 }
 
-fn write_cache(
+#[doc(hidden)]
+pub fn write_cache(
     repo: &Repo,
     sync_count: u64,
     last_sync_id: &ObjectId,
@@ -542,7 +558,8 @@ fn write_cache(
     atomic_write_with_retry(&cache_path(repo), &encoded, WriteDurability::NONE)
 }
 
-fn encode_cache(
+#[doc(hidden)]
+pub fn encode_cache(
     repo: &Repo,
     sync_count: u64,
     last_sync_id: &ObjectId,
@@ -741,8 +758,8 @@ fn take_u64(cursor: &mut &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(bytes))
 }
 
-#[cfg(test)]
-pub(crate) fn write_cache_for_test(
+#[doc(hidden)]
+pub fn write_cache_for_test(
     repo: &Repo,
     sync_count: u64,
     last_sync_id: &ObjectId,
@@ -750,6 +767,3 @@ pub(crate) fn write_cache_for_test(
 ) -> Result<(), CliError> {
     write_cache(repo, sync_count, last_sync_id, mapping)
 }
-
-#[cfg(test)]
-mod tests;

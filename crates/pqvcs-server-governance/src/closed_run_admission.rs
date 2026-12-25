@@ -48,14 +48,22 @@ pub const RUN_ALREADY_CONSUMED_STATE_ERROR: &str = "RunAlreadyConsumed";
 pub const SIGNED_BY_DEVICE_FOR_AGENT: &str = "SignedByDeviceForAgent";
 
 const POSITION_KEY: usize = 0;
-const POSITION_GUARD: usize = 1;
-const POSITION_SHAPE: usize = 2;
-const POSITION_SCOPE: usize = 3;
-const POSITION_CURRENT: usize = 4;
-const POSITION_DEVICE: usize = 5;
-const POSITION_TERMINAL: usize = 6;
-const POSITION_CONSUMPTION: usize = 7;
-const POSITION_APPLY: usize = 8;
+#[doc(hidden)]
+pub const POSITION_GUARD: usize = 1;
+#[doc(hidden)]
+pub const POSITION_SHAPE: usize = 2;
+#[doc(hidden)]
+pub const POSITION_SCOPE: usize = 3;
+#[doc(hidden)]
+pub const POSITION_CURRENT: usize = 4;
+#[doc(hidden)]
+pub const POSITION_DEVICE: usize = 5;
+#[doc(hidden)]
+pub const POSITION_TERMINAL: usize = 6;
+#[doc(hidden)]
+pub const POSITION_CONSUMPTION: usize = 7;
+#[doc(hidden)]
+pub const POSITION_APPLY: usize = 8;
 
 fn error(
     kind: ClosedRunAdmissionErrorKind,
@@ -161,9 +169,11 @@ impl ClosedRunConsumptionRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosedRunConsumptionPlan {
     /// Record to insert under both indexes.
-    record: ClosedRunConsumptionRecord,
+    #[doc(hidden)]
+    pub record: ClosedRunConsumptionRecord,
     /// Canonical one-use-key bytes.
-    key_preimage: Vec<u8>,
+    #[doc(hidden)]
+    pub key_preimage: Vec<u8>,
     /// Canonical exclusive-terminal-slot bytes.
     terminal_preimage: Vec<u8>,
 }

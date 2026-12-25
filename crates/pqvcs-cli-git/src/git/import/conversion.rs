@@ -13,7 +13,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::store::ObjectStore;
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 use super::record_conversion_dir_enter;
 use super::{
     foreign_warning, is_supported_git_mode, join, load, object, store, store_blob,
@@ -25,10 +25,12 @@ use crate::git::config::GitConfig;
 use crate::git::convert::{self, AttributeScratch, FilterReusePolicy, Smudged};
 use crate::git::objects::{CatFile, GitTreeEntry};
 
-pub(super) enum AttrReuse<'a> {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub enum AttrReuse<'a> {
     /// Keep Git checkout semantics: reuse any entry whose raw Git `(mode, id)`
     /// matches the previous tree, regardless of attribute changes.
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     Ignore,
     /// Gate directory and file reuse on attribute equivalence and filter reuse
     /// policy.
@@ -39,12 +41,16 @@ pub(super) enum AttrReuse<'a> {
     },
 }
 
-pub(super) struct PendingSmudge {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct PendingSmudge {
     path: Vec<u8>,
     id: GitId,
 }
 
-pub(super) enum DeferredImportEntry {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub enum DeferredImportEntry {
     Ready(TreeEntry),
     PendingSmudge {
         name: Vec<u8>,
@@ -57,23 +63,40 @@ pub(super) enum DeferredImportEntry {
     },
 }
 
-pub(super) struct Conversion<'a> {
-    pub(super) repo: &'a Repo,
-    pub(super) store: &'a dyn ObjectStore,
-    pub(super) git: &'a Git,
-    pub(super) cfg: &'a GitConfig,
-    pub(super) attrs: &'a Attributes,
-    pub(super) attr_reuse: AttrReuse<'a>,
-    pub(super) reader: &'a mut CatFile,
-    pub(super) budget_cache: &'a mut TreeBudgetCache,
-    pub(super) tree_cache: &'a mut ParsedGitTreeCache,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct Conversion<'a> {
+    #[doc(hidden)]
+    pub repo: &'a Repo,
+    #[doc(hidden)]
+    pub store: &'a dyn ObjectStore,
+    #[doc(hidden)]
+    pub git: &'a Git,
+    #[doc(hidden)]
+    pub cfg: &'a GitConfig,
+    #[doc(hidden)]
+    pub attrs: &'a Attributes,
+    #[doc(hidden)]
+    pub attr_reuse: AttrReuse<'a>,
+    #[doc(hidden)]
+    pub reader: &'a mut CatFile,
+    #[doc(hidden)]
+    pub budget_cache: &'a mut TreeBudgetCache,
+    #[doc(hidden)]
+    pub tree_cache: &'a mut ParsedGitTreeCache,
     /// The first parent's foreign entries, carried into reused directories.
-    pub(super) inherited: &'a [ForeignEntry],
-    pub(super) scratch: &'a mut AttributeScratch,
-    pub(super) foreign: Vec<ForeignEntry>,
-    pub(super) warnings: Vec<String>,
-    pub(super) pending_smudge: Vec<PendingSmudge>,
-    pub(super) pending_trees: Vec<Vec<DeferredImportEntry>>,
+    #[doc(hidden)]
+    pub inherited: &'a [ForeignEntry],
+    #[doc(hidden)]
+    pub scratch: &'a mut AttributeScratch,
+    #[doc(hidden)]
+    pub foreign: Vec<ForeignEntry>,
+    #[doc(hidden)]
+    pub warnings: Vec<String>,
+    #[doc(hidden)]
+    pub pending_smudge: Vec<PendingSmudge>,
+    #[doc(hidden)]
+    pub pending_trees: Vec<Vec<DeferredImportEntry>>,
 }
 
 impl Conversion<'_> {
@@ -250,7 +273,7 @@ impl Conversion<'_> {
         parent_ord: Option<&ObjectId>,
         ancestor_attr_changed: bool,
     ) -> Result<ConvertFrame, CliError> {
-        #[cfg(test)]
+        #[cfg(debug_assertions)]
         record_conversion_dir_enter();
         let entries = self
             .tree_cache
@@ -291,7 +314,8 @@ impl Conversion<'_> {
         })
     }
 
-    pub(super) fn directory(
+    #[doc(hidden)]
+    pub fn directory(
         &mut self,
         tree_id: &GitId,
         prefix: &[u8],
@@ -315,7 +339,7 @@ impl Conversion<'_> {
             prefix.split(|&b| b == b'/').count()
         };
         let root_attr_changed = match self.attr_reuse {
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             AttrReuse::Ignore => false,
             AttrReuse::Check { changed_dirs, .. } => changed_dirs.contains(prefix),
         };
@@ -351,7 +375,7 @@ impl Conversion<'_> {
                         && let Some(parent_ord_entry) = parent_ord_entry
                     {
                         let can_reuse = match self.attr_reuse {
-                            #[cfg(test)]
+                            #[cfg(debug_assertions)]
                             AttrReuse::Ignore => true,
                             AttrReuse::Check {
                                 parent_attrs,
@@ -431,7 +455,7 @@ impl Conversion<'_> {
                             .filter(|entry| entry.kind == EntryKind::Directory)
                             .map(|entry| entry.target.clone());
                         let child_attr_changed = match self.attr_reuse {
-                            #[cfg(test)]
+                            #[cfg(debug_assertions)]
                             AttrReuse::Ignore => false,
                             AttrReuse::Check { changed_dirs, .. } => {
                                 frame.ancestor_attr_changed || changed_dirs.contains(&path)

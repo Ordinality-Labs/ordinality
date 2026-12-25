@@ -263,7 +263,8 @@ pub struct AttachmentError {
 }
 
 impl AttachmentError {
-    const fn new(mismatch: Mismatch, index: usize) -> Self {
+    #[doc(hidden)]
+    pub const fn new(mismatch: Mismatch, index: usize) -> Self {
         Self { mismatch, index }
     }
 }

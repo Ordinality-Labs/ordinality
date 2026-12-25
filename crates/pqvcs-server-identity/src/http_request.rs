@@ -56,7 +56,8 @@ pub const SHA384_DIGEST_LEN: usize = 48;
 /// Digest width for SHA-512 object IDs.
 pub const SHA512_DIGEST_LEN: usize = 64;
 
-const SH_PROFILE_CONTENT_OFFSET: usize = 26;
+#[doc(hidden)]
+pub const SH_PROFILE_CONTENT_OFFSET: usize = 26;
 const SIGNED_HEADER_POLICY: SignedHeaderPolicy = SignedHeaderPolicy {
     bounded: false,
     reject_adjacent_duplicate_key_ids: true,

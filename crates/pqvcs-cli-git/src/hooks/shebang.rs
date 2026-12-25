@@ -9,11 +9,13 @@ use super::exec::hook_failed;
 use pqvcs_cli_core::error::CliError;
 
 /// Maximum number of bytes read from the first line of a Windows shebang hook.
-pub(super) const MAX_SHEBANG_BYTES: usize = 512;
+#[doc(hidden)]
+pub const MAX_SHEBANG_BYTES: usize = 512;
 
 /// Parsed interpreter target from a `#!` shebang line on Windows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ShebangTarget {
+#[doc(hidden)]
+pub enum ShebangTarget {
     /// POSIX shell (`/bin/sh`, `/usr/bin/sh`, `/bin/bash`, `/usr/bin/bash`)
     /// routed to the Windows POSIX shell discovered by `find_windows_sh`.
     PosixShell { raw: String, args: Vec<String> },
@@ -32,7 +34,8 @@ pub(super) enum ShebangTarget {
 /// Returns `Ok(None)` when the file does not start with `#!`, or
 /// `Err(CliError::HookFailed)` when the file cannot be read, the shebang line
 /// exceeds [`MAX_SHEBANG_BYTES`], contains NUL bytes, or is not valid UTF-8.
-pub(super) fn read_shebang_line(
+#[doc(hidden)]
+pub fn read_shebang_line(
     path: &Path,
     stage: &str,
     label: &str,
@@ -104,11 +107,8 @@ pub(super) fn read_shebang_line(
 
 /// Parses the body of a `#!` shebang line (with `#!` and line endings removed)
 /// into a [`ShebangTarget`].
-pub(super) fn parse_shebang(
-    body: &str,
-    stage: &str,
-    label: &str,
-) -> Result<ShebangTarget, CliError> {
+#[doc(hidden)]
+pub fn parse_shebang(body: &str, stage: &str, label: &str) -> Result<ShebangTarget, CliError> {
     let malformed = |reason: String| hook_failed(stage, label, reason);
 
     let trimmed = body.trim();
@@ -307,7 +307,8 @@ fn split_env_s_args(input: &str) -> Result<Vec<String>, String> {
 
 /// Resolves a parsed [`ShebangTarget`] into a [`Command`] ready for
 /// `prepare_hook_command`, appending any shebang arguments and `hook_path`.
-pub(super) fn resolve_shebang_command_with(
+#[doc(hidden)]
+pub fn resolve_shebang_command_with(
     target: &ShebangTarget,
     hook_path: &Path,
     stage: &str,

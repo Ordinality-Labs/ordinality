@@ -570,7 +570,8 @@ fn decode_item(input: &[u8], base: usize) -> Result<PreimageItem, PreimageError>
     Ok(item)
 }
 
-fn item_sort_key(item: &PreimageItem) -> Result<(u64, u64, Vec<u8>), PreimageError> {
+#[doc(hidden)]
+pub fn item_sort_key(item: &PreimageItem) -> Result<(u64, u64, Vec<u8>), PreimageError> {
     Ok((item.seq, item.form.code(), encoded_typed_id(&item.subject)?))
 }
 
@@ -749,7 +750,8 @@ fn check_payload_hash(
     }
 }
 
-pub(crate) fn capsule_typed_id(id: &CapsuleId) -> Result<TypedId, PreimageError> {
+#[doc(hidden)]
+pub fn capsule_typed_id(id: &CapsuleId) -> Result<TypedId, PreimageError> {
     let alg = match id.0.as_slice() {
         b"sha384" => HashAlg::Sha384,
         b"sha512" => HashAlg::Sha512,
@@ -780,7 +782,8 @@ fn capsule_id_set(ids: &[CapsuleId]) -> Result<BTreeSet<TypedId>, PreimageError>
     Ok(out)
 }
 
-pub(crate) fn validate_manifest_ids(manifest: &Manifest) -> Result<(), PreimageError> {
+#[doc(hidden)]
+pub fn validate_manifest_ids(manifest: &Manifest) -> Result<(), PreimageError> {
     let mut alg: Option<HashAlg> = None;
     let mut all = Vec::new();
     all.push(&manifest.subject);
@@ -994,7 +997,8 @@ pub(crate) fn decode_capsule_section12(
 }
 
 /// Borrows raw section-12 payloads while retaining decoded marker fields.
-pub(crate) fn decode_capsule_section12_borrowed<'a>(
+#[doc(hidden)]
+pub fn decode_capsule_section12_borrowed<'a>(
     section: Option<&'a pqvcs_wire::capsule::Section<'a>>,
 ) -> Result<Vec<CapsuleItemRef<'a>>, PreimageError> {
     let section = section.ok_or_else(|| {
