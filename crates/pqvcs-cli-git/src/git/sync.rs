@@ -865,7 +865,6 @@ fn perform_index_update(
             } else {
                 None
             };
-            drop(cat_file);
             let mut waits = index::INDEX_LOCK_BACKOFF_MS.iter();
             let mut changed_retries = 0usize;
             let mut first_attempt = true;
@@ -949,6 +948,7 @@ fn perform_index_update(
                     &reset,
                     &captured.snapshot,
                     cache_tree.as_ref(),
+                    &mut cat_file,
                 )? {
                     ResetOutcome::Updated => {
                         marker.index = None;
@@ -1036,7 +1036,6 @@ fn perform_index_update(
             } else {
                 None
             };
-            drop(cat_file);
             let mut resume_reset: Option<PendingReset> = None;
             let mut last_staged: Option<GitId> = None;
             let mut waits = index::INDEX_LOCK_BACKOFF_MS.iter();
@@ -1126,9 +1125,7 @@ fn perform_index_update(
                     marker.index = None;
                     break;
                 }
-                let reset_target = resume_reset
-                    .as_ref()
-                    .map_or(&target, |pending| &pending.target);
+                let reset_target = resume_reset.as_ref().map_or(&target, |p| &p.target);
                 let cache_tree = recorded_target_tree(repo, mapping, cfg, planned, reset_target)?;
                 let reset_result = match &resume_reset {
                     Some(pending) => index::retry_pending_reset_in_session(
@@ -1138,6 +1135,7 @@ fn perform_index_update(
                         pending,
                         &captured.snapshot,
                         cache_tree.as_ref(),
+                        &mut cat_file,
                     )?,
                     None => index::reset_to_head_in_session(
                         &mut session,
@@ -1146,6 +1144,7 @@ fn perform_index_update(
                         &target,
                         &captured.snapshot,
                         cache_tree.as_ref(),
+                        &mut cat_file,
                     )?,
                 };
                 match reset_result {
