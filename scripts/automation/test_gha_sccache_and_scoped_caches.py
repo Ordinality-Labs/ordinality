@@ -273,7 +273,7 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 2)
         self.assertEqual(text.count("steps.lane_cache_key.outputs.source_hash"), 2)
 
-        self.assertEqual(text.count("Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue"), 3)
+        self.assertEqual(text.count("Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue"), 4)
         self.assertNotIn("& sccache --version", text)
 
         check_sh = CHECK_SH.read_text(encoding="utf-8")

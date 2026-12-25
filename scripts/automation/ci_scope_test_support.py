@@ -55,8 +55,9 @@ def _load_ci_scope_graph_module() -> Any:
 _CLASSIFY_WORKER_SCRIPT = (
     'source "$1"\n'
     "while IFS=' ' read -r _req_mode _req_n; do\n"
+    '  _req_n="${_req_n%$\'\\r\'}"\n'
     '  mode="$_req_mode"; _input=""; _i=0\n'
-    '  while (( _i < _req_n )); do IFS= read -r _line; (( _i == 0 )) && _input="$_line" || _input+=$'"'"'\\n'"'"'"$_line"; _i=$(( _i + 1 )); done\n'
+    '  while (( _i < _req_n )); do IFS= read -r _line; _line="${_line%$\'\\r\'}"; (( _i == 0 )) && _input="$_line" || _input+=$'"'"'\\n'"'"'"$_line"; _i=$(( _i + 1 )); done\n'
     '  classify_paths "$_input"\n'
     '  printf "rust=%s\\nlinux_rust=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nstatic_scripts=%s\\nconformance_static=%s\\ndocs_static=%s\\nprototype_browser=%s\\nbinary_replay=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\nverify_proof_action=%s\\npulumi=%s\\ntier=%s\\naffected_crates=%s\\n__END__\\n" '
     '"$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$pulumi" "$tier" "$affected_crates"\n'
@@ -160,7 +161,7 @@ class CiScopeTestBase(unittest.TestCase):
     _workspace_pr_shas: dict[str, str]
     _ci_scope_graph: Any
     _workspace_graph: Any
-    _classify_worker: subprocess.Popen[str]
+    _classify_worker: subprocess.Popen[bytes]
 
     def _extract_check_workflow_job_body(self, workflow_text: str, job_name: str) -> str:
         match = re.search(
@@ -179,7 +180,7 @@ class CiScopeTestBase(unittest.TestCase):
         cls._referenced_repo_paths_cache: dict[Path, frozenset[str]] = {}
         cls._classify_worker = subprocess.Popen(
             [BASH, "-euo", "pipefail", "-c", _CLASSIFY_WORKER_SCRIPT, "--", SCRIPT.as_posix()],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         cls._template_tmp = tempfile.TemporaryDirectory()
         cls._template_repo = Path(cls._template_tmp.name) / "repo"
@@ -312,13 +313,15 @@ class CiScopeTestBase(unittest.TestCase):
             lines = paths.splitlines()
             w = self._classify_worker
             assert w.stdin is not None and w.stdout is not None
-            w.stdin.write(f"{mode or 'check'} {len(lines)}\n" + "".join(f"{ln}\n" for ln in lines))
+            payload = f"{mode or 'check'} {len(lines)}\n" + "".join(f"{ln}\n" for ln in lines)
+            w.stdin.write(payload.encode("utf-8"))
             w.stdin.flush()
             out_lines: list[str] = []
-            while (ln := w.stdout.readline()) and ln.rstrip("\r\n") != "__END__":
-                out_lines.append(ln)
-            if not ln:
-                raise RuntimeError(f"classify worker exited unexpectedly: {w.stderr.read() if w.stderr else ''}")
+            while (raw_ln := w.stdout.readline()) and raw_ln.decode("utf-8", errors="replace").rstrip("\r\n") != "__END__":
+                out_lines.append(raw_ln.decode("utf-8", errors="replace"))
+            if not raw_ln:
+                err_txt = w.stderr.read().decode("utf-8", errors="replace") if w.stderr else ""
+                raise RuntimeError(f"classify worker exited unexpectedly: {err_txt}")
             parsed = parse_kv("".join(out_lines))
         if include_metadata:
             return parsed
