@@ -481,6 +481,28 @@ impl Repo {
         flush_dir(&self.workspace_dir)
     }
 
+    /// Atomically writes `<workspace>/.ord/wc-rev` to `rev` without per-file
+    /// or per-directory fsyncs, for callers that immediately issue a coalesced
+    /// `syncfs(2)` barrier on Linux.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn write_wc_rev_nosync(&self, rev: &ObjectId) -> Result<(), CliError> {
+        let target = self.workspace_dir.join(WC_REV_FILE);
+        let (temp, mut file) = temp_name::create_temp_file(&self.workspace_dir, |suffix| {
+            format!("{WC_REV_FILE}.tmp-{suffix}")
+        })
+        .map_err(|(path, source)| io_err(&path, source))?;
+        let content = format!("{}\n", rev.render());
+        let written = file.write_all(content.as_bytes());
+        drop(file);
+        let renamed =
+            written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
+        if let Err(e) = renamed {
+            let _ = fs::remove_file(&temp);
+            return Err(io_err(&target, e));
+        }
+        Ok(())
+    }
+
     /// Returns the active workspace's working-copy revision from `view`,
     /// failing with [`CliError::StaleWorkspace`] if `.ord/wc-rev` disagrees.
     pub fn checked_workspace_working_copy<'a>(

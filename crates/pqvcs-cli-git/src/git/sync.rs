@@ -37,7 +37,7 @@ use super::{GitUnavailablePolicy, MAX_EXPORT_MARKER_BYTES};
 use crate::bridge_context::{BridgeContext, DesiredHead};
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
-use pqvcs_cli_core::ops::{record, OpIndex};
+use pqvcs_cli_core::ops::{record, record_batch_coalesced, OpIndex, PendingOp};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
 use pqvcs_cli_core::wc::portable::fold_key;
 use pqvcs_cli_core::wc::state::{PathState, WcState};
@@ -111,7 +111,36 @@ fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError> {
     store_in(repo.store(), object)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn same_filesystem(a: &std::path::Path, b: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(ma), Ok(mb)) => ma.dev() == mb.dev(),
+        _ => false,
+    }
+}
+
+fn can_defer_linux_barrier(repo: &Repo, git: &Git) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        same_filesystem(repo.dir(), git.common_dir())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (repo, git);
+        false
+    }
+}
+
 fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
+    write_marker_with_durability(repo, marker, WriteDurability::FULL)
+}
+
+fn write_marker_with_durability(
+    repo: &Repo,
+    marker: &Marker,
+    durability: WriteDurability,
+) -> Result<(), CliError> {
     let path = marker_path(repo);
     let mut text = format!("sync = {}\n", marker.sync.render());
     text.push_str(&match &marker.from {
@@ -168,15 +197,22 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
         }
     }
 
-    atomic_write_with_retry(&path, text.as_bytes(), WriteDurability::FULL)
+    atomic_write_with_retry(&path, text.as_bytes(), durability)
 }
 
 fn remove_marker(repo: &Repo) -> Result<(), CliError> {
+    remove_marker_coalesced(repo, false)
+}
+
+fn remove_marker_coalesced(repo: &Repo, defer_dir_sync: bool) -> Result<(), CliError> {
     let path = marker_path(repo);
     match fs::remove_file(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(CliError::io(path.as_path(), e)),
+    }
+    if defer_dir_sync {
+        return Ok(());
     }
     path.parent().map_or(Ok(()), flush_dir)
 }
@@ -484,6 +520,16 @@ fn apply_refs_and_head(
     updates: &[RefUpdate],
     head: Option<HeadUpdate>,
 ) -> Result<ApplyRefsOutcome, ApplyRefsError> {
+    apply_refs_and_head_with_barrier(cfg, git, updates, head, false)
+}
+
+fn apply_refs_and_head_with_barrier(
+    cfg: &GitConfig,
+    git: &Git,
+    updates: &[RefUpdate],
+    head: Option<HeadUpdate>,
+    defer_barrier: bool,
+) -> Result<ApplyRefsOutcome, ApplyRefsError> {
     fault::hit(fault::Point::BeforeRefsTransaction).map_err(ApplyRefsError::Cli)?;
     let split = split_df_swap_deletions(cfg, updates);
     let updates = if let Some((deletes, rest)) = &split {
@@ -497,22 +543,42 @@ fn apply_refs_and_head(
         && head.is_some()
         && refs::can_unify_transaction(git, updates, head.as_ref())
     {
-        let unified =
-            refs::transaction_reporting_atomic(cfg, git, updates, head.as_ref(), "export")
-                .map_err(ApplyRefsError::Refs)?;
+        let unified = refs::transaction_reporting_atomic_with_barrier(
+            cfg,
+            git,
+            updates,
+            head.as_ref(),
+            "export",
+            defer_barrier,
+        )
+        .map_err(ApplyRefsError::Refs)?;
         return Ok(if split.is_none() && unified {
             ApplyRefsOutcome::Atomic
         } else {
             ApplyRefsOutcome::Split
         });
     }
-    let refs_atomic = refs::transaction_reporting_atomic(cfg, git, updates, None, "export")
-        .map_err(ApplyRefsError::Refs)?;
+    let refs_atomic = refs::transaction_reporting_atomic_with_barrier(
+        cfg,
+        git,
+        updates,
+        None,
+        "export",
+        defer_barrier,
+    )
+    .map_err(ApplyRefsError::Refs)?;
     fault::hit(fault::Point::RefsWritten).map_err(ApplyRefsError::Cli)?;
     let head_requested = head.is_some();
     let head_atomic = if let Some(head) = head {
-        let atomic = refs::transaction_reporting_atomic(cfg, git, &[], Some(&head), "export")
-            .map_err(ApplyRefsError::Head)?;
+        let atomic = refs::transaction_reporting_atomic_with_barrier(
+            cfg,
+            git,
+            &[],
+            Some(&head),
+            "export",
+            defer_barrier,
+        )
+        .map_err(ApplyRefsError::Head)?;
         fault::hit(fault::Point::HeadWritten).map_err(ApplyRefsError::Cli)?;
         atomic
     } else {
@@ -806,6 +872,35 @@ fn perform_index_update(
     planned: &GitSyncRecord,
     marker: &mut Marker,
     cached_marks: Option<&MarkPlan>,
+) -> Result<bool, CliError> {
+    perform_index_update_with_barrier(
+        repo,
+        idx,
+        signer,
+        git,
+        cfg,
+        old_commit,
+        mapping,
+        planned,
+        marker,
+        cached_marks,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn perform_index_update_with_barrier(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    git: &Git,
+    cfg: &GitConfig,
+    old_commit: Option<&GitId>,
+    mapping: &Mapping,
+    planned: &GitSyncRecord,
+    marker: &mut Marker,
+    cached_marks: Option<&MarkPlan>,
+    defer_barrier: bool,
 ) -> Result<bool, CliError> {
     const MAX_CHANGED_RETRIES: usize = 5;
 
@@ -1139,13 +1234,14 @@ fn perform_index_update(
                         &captured.snapshot,
                         cache_tree.as_ref(),
                     )?,
-                    None => index::reset_to_head_in_session(
+                    None => index::reset_to_head_in_session_with_barrier(
                         &mut session,
                         git,
                         cfg,
                         &target,
                         &captured.snapshot,
                         cache_tree.as_ref(),
+                        defer_barrier,
                     )?,
                 };
                 match reset_result {
@@ -1365,6 +1461,29 @@ fn record_export_operation(
     commits: &[ObjectId],
     dedupe_after: Option<usize>,
 ) -> Result<ObjectId, CliError> {
+    record_export_operation_with_barrier(
+        repo,
+        idx,
+        signer,
+        format,
+        state,
+        commits,
+        dedupe_after,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_export_operation_with_barrier(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    format: pqvcs_kernel::git::ObjectFormat,
+    state: GitState,
+    commits: &[ObjectId],
+    dedupe_after: Option<usize>,
+    force_syncfs: bool,
+) -> Result<ObjectId, CliError> {
     let refs: Vec<(Vec<u8>, GitId)> = state.refs.into_iter().collect();
     let sync = GitSyncRecord::new(format, state.head, refs, commits.to_vec(), Vec::new())?;
     let sync_id = store(repo, &sync)?;
@@ -1372,15 +1491,25 @@ fn record_export_operation(
         return Ok(sync_id);
     }
     let view = current_view(repo, idx)?;
-    record(
-        repo,
-        idx,
-        signer.resolve()?,
-        op_type::GIT_EXPORT,
-        &view,
-        std::slice::from_ref(&sync_id),
-        None,
-    )?;
+    if force_syncfs {
+        let pending = [PendingOp {
+            op_type: op_type::GIT_EXPORT,
+            view: &view,
+            created: std::slice::from_ref(&sync_id),
+            second_input: None,
+        }];
+        record_batch_coalesced(repo, idx, signer.resolve()?, &pending, None, true)?;
+    } else {
+        record(
+            repo,
+            idx,
+            signer.resolve()?,
+            op_type::GIT_EXPORT,
+            &view,
+            std::slice::from_ref(&sync_id),
+            None,
+        )?;
+    }
     fault::hit(fault::Point::OperationRecorded)?;
     Ok(sync_id)
 }
@@ -1420,16 +1549,39 @@ fn export_once(
     let interrupted_export = marker_exists(repo);
     let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
     let initial_state = if interrupted_export { None } else { observed };
-    let report = super::export::export_with_config_and_head(
-        repo,
-        idx,
-        signer,
-        mapping,
-        &git,
-        &cfg,
-        initial_state,
-        desired_head,
-    )?;
+    let export_batch = repo.store().batch();
+    let (report, writer) = if let Some(view_id) = idx.current_view() {
+        let view: View = load(repo, view_id)?;
+        let (report, writer) = super::export::stage_export_with_batch(
+            repo,
+            idx,
+            signer,
+            mapping,
+            &git,
+            &cfg,
+            initial_state,
+            desired_head,
+            &export_batch,
+            &view,
+        )?;
+        (report, Some(writer))
+    } else {
+        let observed = match initial_state {
+            Some(state) => state,
+            None => refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?,
+        };
+        (
+            ExportReport {
+                observed,
+                updates: Vec::new(),
+                head: None,
+                head_commit: None,
+                commits: Vec::new(),
+                warnings: Vec::new(),
+            },
+            None,
+        )
+    };
     for warning in &report.warnings {
         print_warning(warning);
     }
@@ -1518,6 +1670,11 @@ fn export_once(
         && !first_sync
         && !pending_index_work
     {
+        if let Some(writer) = writer {
+            super::export::flush_export_batch_and_writer(repo, &git, export_batch, writer)?;
+        } else {
+            export_batch.finish()?;
+        }
         let reconciled = report.warnings.is_empty() && !deferred_for_operation;
         if interrupted_export && reconciled && operation.is_none() {
             remove_marker(repo)?;
@@ -1559,7 +1716,12 @@ fn export_once(
         commit_records.clone(),
         Vec::new(),
     )?;
-    let planned_id = store(repo, &planned)?;
+    let planned_id = store_in(&export_batch, &planned)?;
+    if let Some(writer) = writer {
+        super::export::flush_export_batch_and_writer(repo, &git, export_batch, writer)?;
+    } else {
+        export_batch.finish()?;
+    }
     let from = idx.git_syncs().last().cloned();
     let mut marker = Marker {
         sync: planned_id,
@@ -1588,27 +1750,29 @@ fn export_once(
     write_marker(repo, &marker)?;
     fault::hit(fault::Point::MarkerWritten)?;
 
+    let defer_barrier = can_defer_linux_barrier(repo, &git);
     let head_update = head.map(|new| HeadUpdate {
         new,
         old: report.observed.head.clone(),
     });
-    let apply_outcome = match apply_refs_and_head(&cfg, &git, &updates, head_update) {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            if let Some(ctx) = ctx {
-                ctx.set_git(git);
-                ctx.set_config(cfg);
+    let apply_outcome =
+        match apply_refs_and_head_with_barrier(&cfg, &git, &updates, head_update, defer_barrier) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if let Some(ctx) = ctx {
+                    ctx.set_git(git);
+                    ctx.set_config(cfg);
+                }
+                if matches!(error, ApplyRefsError::Refs(RefError::Moved)) {
+                    return Err(AttemptError::MovedInRefs {
+                        deletions: deletion_names(&updates),
+                    });
+                }
+                return Err(AttemptError::Cli(error.into_cli()));
             }
-            if matches!(error, ApplyRefsError::Refs(RefError::Moved)) {
-                return Err(AttemptError::MovedInRefs {
-                    deletions: deletion_names(&updates),
-                });
-            }
-            return Err(AttemptError::Cli(error.into_cli()));
-        }
-    };
+        };
 
-    let pending = perform_index_update(
+    let pending = perform_index_update_with_barrier(
         repo,
         idx,
         signer,
@@ -1619,6 +1783,7 @@ fn export_once(
         &planned,
         &mut marker,
         Some(&marks),
+        defer_barrier,
     )?;
     let actual_state =
         if apply_outcome == ApplyRefsOutcome::Atomic && !pending && !interrupted_export {
@@ -1634,7 +1799,7 @@ fn export_once(
             refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?
         };
     let interference = planned_interference(&planned, &actual_state);
-    let exported = record_export_operation(
+    let exported = record_export_operation_with_barrier(
         repo,
         idx,
         signer,
@@ -1642,6 +1807,7 @@ fn export_once(
         copy_state(&actual_state),
         &commit_records,
         None,
+        defer_barrier,
     )?;
     import_interference_if_needed(
         repo,
@@ -1656,13 +1822,363 @@ fn export_once(
         marker.exported = Some(exported);
         write_marker(repo, &marker)?;
     } else {
-        remove_marker(repo)?;
+        remove_marker_coalesced(repo, defer_barrier)?;
     }
     if let Some(ctx) = ctx {
         ctx.set_git(git);
         ctx.set_config(cfg);
     }
     Ok(AttemptOutcome::Written(summary))
+}
+
+/// A colocated Git export whose loose objects, `GitCommitRecord`s, and planned
+/// `GitSyncRecord` have been staged into the caller's `FsStoreBatch` before
+/// `ord save` flushes objects or appends to `.ord/oplog`.
+pub struct StagedSaveExport {
+    git: Git,
+    cfg: GitConfig,
+    mapping: Mapping,
+    report: ExportReport,
+    writer: Option<super::objects::LooseWriter>,
+    updates: Vec<RefUpdate>,
+    head: Option<HeadState>,
+    marks: MarkPlan,
+    planned: GitSyncRecord,
+    commit_records: Vec<ObjectId>,
+    index_base_commit: Option<GitId>,
+    marker: Marker,
+    defer_barrier: bool,
+}
+
+impl std::fmt::Debug for StagedSaveExport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StagedSaveExport")
+            .field("updates", &self.updates.len())
+            .field("commits", &self.commit_records.len())
+            .field("defer_barrier", &self.defer_barrier)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StagedSaveExport {
+    /// Flushes `batch` together with the staged Git loose objects, coalescing
+    /// their two-phase `syncfs` barriers on Linux when on the same mount.
+    pub fn flush_with_batch(
+        &mut self,
+        repo: &Repo,
+        batch: pqvcs_kernel::store::FsStoreBatch,
+    ) -> Result<(), CliError> {
+        if let Some(writer) = self.writer.take() {
+            super::export::flush_export_batch_and_writer(repo, &self.git, batch, writer)
+        } else {
+            batch.finish()?;
+            Ok(())
+        }
+    }
+
+    /// Writes `.ord/git/export-pending` before the coalesced oplog sync
+    /// barrier (using `WriteDurability::NONE` on Linux same-mount so the oplog
+    /// `syncfs` makes the marker, `wc-rev`, `wc-state`, and `oplog` durable
+    /// together).
+    pub fn write_marker_for_oplog(
+        &mut self,
+        repo: &Repo,
+        operation_cursor: usize,
+    ) -> Result<(), CliError> {
+        self.marker.operation_cursor = Some(operation_cursor);
+        let durability = if self.defer_barrier {
+            WriteDurability::NONE
+        } else {
+            WriteDurability::FULL
+        };
+        write_marker_with_durability(repo, &self.marker, durability)
+    }
+
+    /// Applies Git refs, `HEAD`, index update, and records `GIT_EXPORT` after
+    /// `SNAPSHOT`+`SAVE` and the export marker are durable.
+    pub fn finish(
+        mut self,
+        repo: &Repo,
+        idx: &mut OpIndex,
+        signer: &(impl SignerProvider + ?Sized),
+        bridge: &mut BridgeContext,
+    ) -> Result<(), CliError> {
+        fault::hit(fault::Point::MarkerWritten)?;
+        for warning in &self.report.warnings {
+            print_warning(warning);
+        }
+        bridge.invalidate_export_pending();
+
+        let head_update = self.head.take().map(|new| HeadUpdate {
+            new,
+            old: self.report.observed.head.clone(),
+        });
+        let apply_outcome = match apply_refs_and_head_with_barrier(
+            &self.cfg,
+            &self.git,
+            &self.updates,
+            head_update,
+            self.defer_barrier,
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let mapping = self.mapping;
+                bridge.set_git(self.git);
+                bridge.set_config(self.cfg);
+                if matches!(error, ApplyRefsError::Refs(RefError::Moved)) {
+                    let _ = remove_marker_coalesced(repo, false);
+                    export_with_context(repo, idx, signer, &mapping, Some(bridge))?;
+                    bridge.invalidate_after_export();
+                    return Ok(());
+                }
+                return Err(error.into_cli());
+            }
+        };
+
+        let pending = perform_index_update_with_barrier(
+            repo,
+            idx,
+            signer,
+            &self.git,
+            &self.cfg,
+            self.index_base_commit.as_ref(),
+            &self.mapping,
+            &self.planned,
+            &mut self.marker,
+            Some(&self.marks),
+            self.defer_barrier,
+        )?;
+        let actual_state = if apply_outcome == ApplyRefsOutcome::Atomic && !pending {
+            let derived =
+                derive_post_export_state(&self.report.observed, &self.updates, &self.planned.head);
+            let (current_head, current_commit) =
+                refs::read_head_and_commit(self.git.git_dir(), &self.cfg, &self.git)?;
+            if current_head == self.planned.head && current_commit.as_ref() == derived.head_commit()
+            {
+                derived
+            } else {
+                refs::read_state_with_mapping(
+                    self.git.git_dir(),
+                    &self.cfg,
+                    &self.git,
+                    Some(&self.mapping),
+                )?
+            }
+        } else {
+            refs::read_state_with_mapping(
+                self.git.git_dir(),
+                &self.cfg,
+                &self.git,
+                Some(&self.mapping),
+            )?
+        };
+        let interference = planned_interference(&self.planned, &actual_state);
+        let exported = record_export_operation_with_barrier(
+            repo,
+            idx,
+            signer,
+            self.cfg.object_format,
+            copy_state(&actual_state),
+            &self.commit_records,
+            None,
+            self.defer_barrier,
+        )?;
+        import_interference_if_needed(
+            repo,
+            idx,
+            signer,
+            &self.cfg,
+            Some(&self.report.observed),
+            &actual_state,
+            &interference,
+        )?;
+        if pending {
+            self.marker.exported = Some(exported);
+            write_marker(repo, &self.marker)?;
+        } else {
+            remove_marker_coalesced(repo, self.defer_barrier)?;
+        }
+        bridge.set_git(self.git);
+        bridge.set_config(self.cfg);
+        bridge.invalidate_after_export();
+        Ok(())
+    }
+}
+
+/// Result of attempting to stage a colocated Git export inside `ord save`.
+#[derive(Debug)]
+pub enum StagedSaveExportOutcome {
+    /// Export objects and planned sync record were staged into `batch`.
+    Staged(Box<StagedSaveExport>),
+    /// Fall back to the standard post-save `finish_with_context` path.
+    Fallback,
+    /// Git is unavailable or refused repository ownership for this command;
+    /// the warning has already been emitted and post-save export should be skipped.
+    Unavailable,
+}
+
+/// Attempts to stage a colocated Git export for `ord save` into the same
+/// `FsStoreBatch` as the native save objects. Returns [`StagedSaveExportOutcome::Fallback`]
+/// whenever the save should fall back to the standard post-save `finish_with_context`
+/// path (non-colocated, pending export marker, active Git operation, stale Git
+/// observation, or no-op export), or [`StagedSaveExportOutcome::Unavailable`] when
+/// Git is unavailable or refused repository ownership.
+#[allow(clippy::too_many_arguments)]
+pub fn try_stage_save_export(
+    repo: &Repo,
+    idx: &OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    batch: &pqvcs_kernel::store::FsStoreBatch,
+    next_view: &View,
+    wc_state: &WcState,
+    bridge: &mut BridgeContext,
+) -> Result<StagedSaveExportOutcome, CliError> {
+    if !bridge.is_colocated(repo)
+        || idx.has_git_recovery_interference()
+        || bridge.export_pending(repo)
+    {
+        return Ok(StagedSaveExportOutcome::Fallback);
+    }
+    if super::colocate::validate_dot_git(repo.root()).is_err() {
+        return Ok(StagedSaveExportOutcome::Fallback);
+    }
+    let Some((git, cfg)) =
+        resolve_git_and_config(repo, Some(bridge), GitUnavailablePolicy::WarnAndContinue)?
+    else {
+        return Ok(StagedSaveExportOutcome::Unavailable);
+    };
+    if index::in_progress(git.git_dir())?.is_some() {
+        bridge.set_git(git);
+        bridge.set_config(cfg);
+        return Ok(StagedSaveExportOutcome::Fallback);
+    }
+    let mapping = match bridge.take_mapping(idx) {
+        Some(mapping) => mapping,
+        None => super::mapping::load(repo, idx)?,
+    };
+    let observed = bridge.take_git_state();
+    let desired_head = bridge.take_desired_head();
+    let (report, writer) = super::export::stage_export_with_batch(
+        repo,
+        idx,
+        signer,
+        &mapping,
+        &git,
+        &cfg,
+        observed,
+        desired_head.as_ref(),
+        batch,
+        next_view,
+    )?;
+
+    let expected = mapping.sync_point().map(state_from_sync);
+    let stale_observation = match expected.as_ref() {
+        Some(expected) => !same_git_state(&report.observed, expected),
+        None => first_sync_has_unreconciled_commit(&report.observed),
+    };
+    if stale_observation {
+        bridge.set_git(git);
+        bridge.set_config(cfg);
+        bridge.set_mapping(idx, mapping);
+        if let Some(desired) = desired_head {
+            bridge.set_desired_head(desired);
+        }
+        return Ok(StagedSaveExportOutcome::Fallback);
+    }
+
+    let updates = copy_updates(&report.updates);
+    let planned_ref_map = planned_refs(&report.observed, &updates);
+    let head = match &report.head {
+        Some(target) => {
+            let head_ref_ready = match target {
+                HeadState::Attached(name) => {
+                    planned_ref_map.get(name) == report.head_commit.as_ref()
+                }
+                HeadState::Detached(_) | HeadState::Unborn(_) => true,
+            };
+            if head_ref_ready {
+                Some(target.clone())
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+
+    let marks = mark_plan_with_cache(repo, Some(wc_state), bridge.bridge_marked())?;
+    let first_sync = mapping.sync_point().is_none();
+    if report.commits.is_empty()
+        && updates.is_empty()
+        && head.is_none()
+        && !marks.changed
+        && !first_sync
+    {
+        bridge.set_git(git);
+        bridge.set_config(cfg);
+        bridge.set_mapping(idx, mapping);
+        return Ok(StagedSaveExportOutcome::Fallback);
+    }
+
+    let planned_head = head.clone().unwrap_or_else(|| report.observed.head.clone());
+    let commit_records: Vec<ObjectId> = report
+        .commits
+        .iter()
+        .map(|commit| commit.record.clone())
+        .collect();
+    let planned = GitSyncRecord::new(
+        cfg.object_format,
+        planned_head,
+        planned_ref_map.into_iter().collect(),
+        commit_records.clone(),
+        Vec::new(),
+    )?;
+    let planned_id = store_in(batch, &planned)?;
+    let index_base_commit = report.observed.head_commit().cloned();
+    let from = idx.git_syncs().last().cloned();
+    let before_refs = {
+        let mut before: BTreeMap<Vec<u8>, Option<GitId>> = report
+            .observed
+            .refs
+            .iter()
+            .map(|(name, value)| (name.clone(), Some(value.clone())))
+            .collect();
+        for update in &updates {
+            before
+                .entry(update.name.clone())
+                .or_insert_with(|| update.old.clone());
+        }
+        before
+    };
+    let marker = Marker {
+        sync: planned_id,
+        from,
+        before_head: Some(report.observed.head.clone()),
+        before_head_commit: Some(index_base_commit.clone()),
+        before_refs: Some(before_refs),
+        index: None,
+        rescue: None,
+        exported: None,
+        operation_cursor: None,
+    };
+    let defer_barrier = can_defer_linux_barrier(repo, &git);
+
+    Ok(StagedSaveExportOutcome::Staged(Box::new(
+        StagedSaveExport {
+            git,
+            cfg,
+            mapping,
+            report,
+            writer: Some(writer),
+            updates,
+            head,
+            marks,
+            planned,
+            commit_records,
+            index_base_commit,
+            marker,
+            defer_barrier,
+        },
+    )))
 }
 
 /// Runs an export, re-importing and replanning when Git moves after the

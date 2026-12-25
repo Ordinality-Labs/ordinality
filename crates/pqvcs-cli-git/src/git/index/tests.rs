@@ -967,14 +967,24 @@ fn capture_reuses_the_last_index_cache_and_git_add_invalidates_it() {
     let tampered_value = value.replacen(digit, &replacement, 1);
     let tampered = text.replacen(value, &tampered_value, 1);
     assert_ne!(tampered, text);
+    let tampered_tree_id =
+        GitId::new(ObjectFormat::Sha1, &hex::decode(&tampered_value).unwrap()).unwrap();
     fs::write(&state, tampered).unwrap();
+    let _ = fs::remove_file(&log);
+    // Passing the tampered tree as expected must NOT trust the tampered cache:
+    // in-process DIRC tree verification sees the real index tree and rescues.
+    let tampered_outcome = capture_staged_with(&git, Some(&tampered_tree_id), None, &FAST).unwrap();
+    assert!(
+        matches!(tampered_outcome, CaptureOutcome::Rescue(_)),
+        "a tampered cache tree was trusted: {tampered_outcome:?}"
+    );
     let _ = fs::remove_file(&log);
     let outcome = capture_staged_with(&git, Some(&tree), None, &FAST).unwrap();
     assert!(matches!(outcome, CaptureOutcome::Clean(_)), "{outcome:?}");
     let starts = fs::read_to_string(&log).unwrap_or_default();
     assert!(
-        starts.lines().any(|line| line.contains("write-tree")),
-        "a tampered cache tree was trusted: {starts}"
+        !starts.lines().any(|line| line.contains("write-tree")),
+        "in-process DIRC check should not spawn write-tree on standard v2 index: {starts}"
     );
 
     let outcome = reset_with(

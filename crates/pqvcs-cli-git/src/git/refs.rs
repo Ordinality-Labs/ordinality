@@ -18,6 +18,7 @@ use pqvcs_cli_core::wc::portable::fold_key;
 use pqvcs_cli_core::CliError;
 
 mod barriers;
+mod files_txn;
 mod txn;
 
 #[cfg(test)]
@@ -1381,6 +1382,20 @@ pub(crate) fn transaction_reporting_atomic(
     head: Option<&HeadUpdate>,
     message: &str,
 ) -> Result<bool, RefError> {
+    transaction_reporting_atomic_with_barrier(cfg, git, updates, head, message, false)
+}
+
+/// Same as [`transaction_reporting_atomic`], optionally deferring the
+/// per-file/per-directory durability barrier when the caller will issue a
+/// coalesced same-mount `syncfs(2)` barrier on Linux.
+pub(crate) fn transaction_reporting_atomic_with_barrier(
+    cfg: &GitConfig,
+    git: &Git,
+    updates: &[RefUpdate],
+    head: Option<&HeadUpdate>,
+    message: &str,
+    defer_barrier: bool,
+) -> Result<bool, RefError> {
     if updates
         .iter()
         .any(|update| !valid_update_name(&update.name))
@@ -1392,8 +1407,28 @@ pub(crate) fn transaction_reporting_atomic(
     if updates.is_empty() && head.is_none() {
         return Ok(true);
     }
-    let snapshot = BarrierSnapshot::capture(cfg, git.git_dir(), updates);
+    let snapshot = (!defer_barrier).then(|| BarrierSnapshot::capture(cfg, git.git_dir(), updates));
     let reason = format!("ord: {message}");
+
+    // Fast path: in-process compare-and-swap transaction for RefStorage::Files
+    // using standard Git `.lock` files and reflog appends.
+    if let files_txn::FilesTxnOutcome::Applied =
+        files_txn::try_apply_files_transaction(cfg, git, updates, head, &reason)?
+    {
+        if !updates.is_empty() {
+            super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
+                .map_err(RefError::Cli)?;
+        }
+        if head.is_some() {
+            super::sync::fault::hit(super::sync::fault::Point::BeforeHeadBarrier)
+                .map_err(RefError::Cli)?;
+        }
+        if !defer_barrier {
+            flush_transaction_dirs_scoped(cfg, git, updates, head, snapshot.as_ref())
+                .map_err(RefError::Cli)?;
+        }
+        return Ok(true);
+    }
 
     if !is_mixed_case_head(cfg, git, head)? && can_unify_transaction(git, updates, head) {
         let head_op = head.and_then(|h| plan_unified_head(updates, h));
@@ -1440,8 +1475,10 @@ pub(crate) fn transaction_reporting_atomic(
             super::sync::fault::hit(super::sync::fault::Point::BeforeHeadBarrier)
                 .map_err(RefError::Cli)?;
         }
-        flush_transaction_dirs_scoped(cfg, git, updates, head, Some(&snapshot))
-            .map_err(RefError::Cli)?;
+        if !defer_barrier {
+            flush_transaction_dirs_scoped(cfg, git, updates, head, snapshot.as_ref())
+                .map_err(RefError::Cli)?;
+        }
         return Ok(true);
     }
 
@@ -1468,8 +1505,10 @@ pub(crate) fn transaction_reporting_atomic(
         super::sync::fault::hit(super::sync::fault::Point::BeforeHeadBarrier)
             .map_err(RefError::Cli)?;
     }
-    flush_transaction_dirs_scoped(cfg, git, updates, head, Some(&snapshot))
-        .map_err(RefError::Cli)?;
+    if !defer_barrier {
+        flush_transaction_dirs_scoped(cfg, git, updates, head, snapshot.as_ref())
+            .map_err(RefError::Cli)?;
+    }
     Ok(updates.is_empty() || head.is_none())
 }
 

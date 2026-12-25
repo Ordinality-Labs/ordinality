@@ -281,6 +281,12 @@ impl OpIndex {
         self.git_recovery_interference = true;
     }
 
+    /// Returns whether export recovery preserved Git-side interference in this
+    /// process without clearing the notice.
+    pub fn has_git_recovery_interference(&self) -> bool {
+        self.git_recovery_interference
+    }
+
     /// Takes the one-command recovery-interference notice.
     pub fn take_git_recovery_interference(&mut self) -> bool {
         std::mem::take(&mut self.git_recovery_interference)
@@ -581,6 +587,35 @@ pub fn record_batch(
     signer: &Signer,
     ops: &[PendingOp<'_>],
 ) -> Result<Vec<ObjectId>, CliError> {
+    record_batch_inner(repo, idx, signer, ops, None, false)
+}
+
+/// Like [`record_batch`], but on Linux allows the caller to stage sibling
+/// metadata files (such as `.ord/git/export-pending`) immediately after the
+/// oplog frames are written and coalesce everything into a single `syncfs(2)`
+/// durability barrier. When `force_syncfs` is `true` on Linux, uses `syncfs(2)`
+/// even when all operations have `same_view == true` so preceding same-mount
+/// mutations (such as Git refs and index updates) become durable in the same
+/// barrier.
+pub fn record_batch_coalesced(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    ops: &[PendingOp<'_>],
+    pre_sync: Option<&mut dyn FnMut() -> Result<(), CliError>>,
+    force_syncfs: bool,
+) -> Result<Vec<ObjectId>, CliError> {
+    record_batch_inner(repo, idx, signer, ops, pre_sync, force_syncfs)
+}
+
+fn record_batch_inner(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    ops: &[PendingOp<'_>],
+    mut pre_sync: Option<&mut dyn FnMut() -> Result<(), CliError>>,
+    force_syncfs: bool,
+) -> Result<Vec<ObjectId>, CliError> {
     if ops.is_empty() {
         return Ok(Vec::new());
     }
@@ -637,12 +672,16 @@ pub fn record_batch(
     let mut tree_cache = is_agent.then(|| TreeCache::new(store));
     let mut validated = Vec::with_capacity(ops.len());
     let mut unstored_views: Vec<Vec<u8>> = Vec::new();
+    let mut any_view_change = false;
     for (i, spec) in ops.iter().enumerate() {
         let effective_view = rebased_views
             .as_ref()
             .and_then(|v| v.get(i))
             .unwrap_or(spec.view);
         let shape = shape(spec.op_type).ok_or(bad("unknown operation type"))?;
+        if !shape.same_view {
+            any_view_change = true;
+        }
         if !shape.extra_outputs.allows(spec.created.len()) {
             return Err(bad("wrong number of outputs for the operation type"));
         }
@@ -792,7 +831,62 @@ pub fn record_batch(
         prepared.push((id, op, item.git_sync));
     }
 
-    idx.log.append_batch(&stored_records)?;
+    let final_view_id = previous_view;
+
+    #[cfg(target_os = "linux")]
+    {
+        let use_coalesced_syncfs = any_view_change || pre_sync.is_some() || force_syncfs;
+        if use_coalesced_syncfs {
+            let mut pre_sync_err: Option<CliError> = None;
+            let mut syncfs_unsupported = false;
+            let append_res = idx.log.append_batch_with_sync(&stored_records, |file| {
+                if any_view_change {
+                    crate::ops_rebase::sync_workspace_wc_rev_nosync(
+                        repo,
+                        store,
+                        final_view_id.as_ref(),
+                    );
+                }
+                if let Some(hook) = pre_sync.as_deref_mut() {
+                    if let Err(err) = hook() {
+                        pre_sync_err = Some(err);
+                        return Err(std::io::Error::other("pre-sync hook failed"));
+                    }
+                }
+                match rustix::fs::syncfs(file) {
+                    Ok(()) => Ok(()),
+                    Err(errno)
+                        if errno == rustix::io::Errno::NOSYS
+                            || errno == rustix::io::Errno::PERM =>
+                    {
+                        syncfs_unsupported = true;
+                        file.sync_data()
+                    }
+                    Err(errno) => Err(std::io::Error::from(errno)),
+                }
+            });
+            if let Some(err) = pre_sync_err {
+                return Err(err);
+            }
+            append_res?;
+            if syncfs_unsupported && any_view_change {
+                crate::ops_rebase::sync_workspace_wc_rev(repo, store, final_view_id.as_ref());
+            }
+        } else {
+            idx.log.append_batch(&stored_records)?;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = force_syncfs;
+        idx.log.append_batch(&stored_records)?;
+        if any_view_change {
+            crate::ops_rebase::sync_workspace_wc_rev(repo, store, final_view_id.as_ref());
+        }
+        if let Some(hook) = pre_sync.as_deref_mut() {
+            hook()?;
+        }
+    }
     idx.log_file_len = std::fs::metadata(repo.dir().join("oplog"))
         .map(|m| m.len())
         .unwrap_or(idx.log_file_len);
@@ -801,7 +895,6 @@ pub fn record_batch(
         idx.apply(id.clone(), op, git_sync);
         ids.push(id);
     }
-    crate::ops_rebase::sync_workspace_wc_rev(repo, store, idx.current_view());
     Ok(ids)
 }
 

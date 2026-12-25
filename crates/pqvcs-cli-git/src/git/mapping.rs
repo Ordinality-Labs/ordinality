@@ -529,7 +529,9 @@ fn write_cache(
     if (encoded.len() as u64) > MAX_MAPPING_CACHE_BYTES {
         return Ok(());
     }
-    atomic_write_with_retry(&cache_path(repo), &encoded, WriteDurability::FULL)
+    // The mapping cache is rebuildable from `.ord/oplog`, so publish it via
+    // atomic rename without blocking file/directory fsyncs.
+    atomic_write_with_retry(&cache_path(repo), &encoded, WriteDurability::NONE)
 }
 
 fn encode_cache(

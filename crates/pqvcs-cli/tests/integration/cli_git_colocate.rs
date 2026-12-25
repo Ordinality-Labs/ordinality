@@ -401,8 +401,14 @@ mod tests {
 
         ok(probe.command(&ord, &["save", "--allow-empty", "-m", "cached config"]));
         let starts = probe.starts();
-        assert!(starts.lines().any(|verb| verb == "update-ref"), "{starts}");
-        assert!(!starts.lines().any(|verb| verb == "config"), "{starts}");
+        assert!(
+            starts.is_empty(),
+            "expected zero git spawns on cached Files save: {starts}"
+        );
+        assert_eq!(
+            git_ok(&ord, &["log", "-1", "--format=%s"]),
+            b"cached config\n"
+        );
         probe.clear();
 
         git_ok(
@@ -426,8 +432,11 @@ mod tests {
         probe.clear();
         ok(probe.command(&ord, &["save", "--allow-empty"]));
         let starts = probe.starts();
-        assert!(starts.lines().any(|verb| verb == "update-ref"), "{starts}");
-        assert!(!starts.lines().any(|verb| verb == "version"), "{starts}");
+        assert!(
+            starts.is_empty(),
+            "expected zero git spawns on cached Files save: {starts}"
+        );
+        assert!(!git_ok(&ord, &["rev-parse", "HEAD"]).is_empty());
     }
 
     #[test]

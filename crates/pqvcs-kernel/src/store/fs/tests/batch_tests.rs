@@ -160,7 +160,8 @@ fn fs_store_put_batch_sync_counts_across_small_and_large_batches() {
 
     // Small batches (2..LINUX_SYNCFS_THRESHOLD) use per-file sync_data + targeted
     // sync_dir and zero syncfs calls.
-    for count in 2..LINUX_SYNCFS_THRESHOLD {
+    let small_end = LINUX_SYNCFS_THRESHOLD;
+    for count in 2..small_end {
         let objects: Vec<Vec<u8>> = (0..count)
             .map(|i| encoded_blob(format!("fs-put-batch-small-{count}-{i}").as_bytes()))
             .collect();
@@ -371,7 +372,8 @@ fn fs_store_batch_writes_clean_up_temp_files_on_sync_failures() {
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
 
     // Small put_batch: injected sync_data failure cleans up all temp files.
-    let small_objs: Vec<Vec<u8>> = (0..2)
+    let small_count = (LINUX_SYNCFS_THRESHOLD - 1).max(1);
+    let small_objs: Vec<Vec<u8>> = (0..small_count)
         .map(|i| encoded_blob(format!("small-put-batch-err-{i}").as_bytes()))
         .collect();
     let small_ids: Vec<ObjectId> = small_objs
@@ -380,11 +382,17 @@ fn fs_store_batch_writes_clean_up_temp_files_on_sync_failures() {
         .collect();
     let small_refs: Vec<&[u8]> = small_objs.iter().map(Vec::as_slice).collect();
     syncfs_hook::reset();
-    sync_data_hook::fail_on_call(1);
-    let err = store.put_batch(&small_refs).unwrap_err();
+    sync_data_hook::fail_on_call(small_count - 1);
+    let err = if small_refs.len() == 1 {
+        let batch = store.batch();
+        batch.put(small_refs[0]).unwrap();
+        batch.finish().unwrap_err()
+    } else {
+        store.put_batch(&small_refs).unwrap_err()
+    };
     assert!(matches!(err, KernelError::Io(_)), "{err:?}");
     assert_eq!(syncfs_hook::take_count(), 0);
-    assert_eq!(sync_data_hook::take_count(), 2);
+    assert_eq!(sync_data_hook::take_count(), small_count);
     assert_no_temp_files(dir.path());
     for id in &small_ids {
         assert!(!store.contains(id).unwrap());
@@ -411,7 +419,7 @@ fn fs_store_batch_writes_clean_up_temp_files_on_sync_failures() {
     }
 
     // Small put_prepared_batch: injected sync_data failure cleans up all temp files.
-    let small_prep: Vec<PreparedObject> = (0..2)
+    let small_prep: Vec<PreparedObject> = (0..small_count)
         .map(|i| {
             prepared_blob(
                 HashAlgorithm::Sha384,
@@ -461,7 +469,16 @@ fn fs_store_batch_writes_clean_up_temp_files_on_sync_failures() {
 #[cfg(target_os = "linux")]
 #[test]
 fn batch_finish_small_rename_failure_cleans_every_unrenamed_temp_file() {
-    for failing in [0, 1, LINUX_SYNCFS_THRESHOLD / 2, LINUX_SYNCFS_THRESHOLD - 2] {
+    let small_len = LINUX_SYNCFS_THRESHOLD - 1;
+    let mut failing_indices = vec![0];
+    if small_len > 1 {
+        failing_indices.push(1);
+        failing_indices.push(small_len / 2);
+        failing_indices.push(small_len - 1);
+    }
+    failing_indices.sort_unstable();
+    failing_indices.dedup();
+    for failing in failing_indices {
         let dir = TestDir::new(&format!("fs-batch-small-rename-failure-{failing}"));
         let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
         let batch = store.batch();

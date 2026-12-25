@@ -62,7 +62,12 @@ impl OwnedIndexLock {
     /// atomically hard-linked into place, so the lock never appears empty or
     /// partially identified on filesystems with hard links. Other filesystems
     /// fall back to `create_new` plus an immediate write.
+    #[cfg(test)]
     pub(super) fn acquire(git_dir: &Path) -> Result<Option<Self>, CliError> {
+        Self::acquire_with_sync(git_dir, true)
+    }
+
+    pub(super) fn acquire_with_sync(git_dir: &Path, sync: bool) -> Result<Option<Self>, CliError> {
         let lock = lock_path(git_dir);
         let seq = TEMP_INDEX_COUNTER.fetch_add(1, Ordering::Relaxed);
         let temp = git_dir.join(format!("ord-index-lock.{}.{seq}.tmp", std::process::id()));
@@ -77,8 +82,11 @@ impl OwnedIndexLock {
                 .create_new(true)
                 .open(path)
                 .and_then(|mut file| {
-                    file.write_all(text.as_bytes())
-                        .and_then(|()| file.sync_all())
+                    file.write_all(text.as_bytes())?;
+                    if sync {
+                        file.sync_all()?;
+                    }
+                    Ok(())
                 })
         };
         if let Err(error) = write_file(&temp) {

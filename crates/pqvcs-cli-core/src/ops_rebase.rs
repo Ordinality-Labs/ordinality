@@ -56,6 +56,23 @@ pub(crate) fn sync_workspace_wc_rev<S: ObjectStore + ?Sized>(
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn sync_workspace_wc_rev_nosync<S: ObjectStore + ?Sized>(
+    repo: &Repo,
+    store: &S,
+    current_view: Option<&ObjectId>,
+) {
+    if let Some(last_view_id) = current_view {
+        if let Ok(bytes) = store.get(last_view_id) {
+            if let Ok(view) = View::decode(&bytes) {
+                if let Ok(ws_rev) = repo.workspace_working_copy(&view) {
+                    let _ = repo.write_wc_rev_nosync(ws_rev);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn rebase_if_refreshed<S: ObjectStore + ?Sized>(
     refreshed: bool,
     store: &S,

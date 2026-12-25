@@ -582,7 +582,12 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
     // Small batches (below LINUX_SYNCFS_THRESHOLD) use parallel per-file
     // sync_data + targeted sync_dir and zero syncfs calls.
     let mut first_small_bytes = None;
-    for count in [1, 2, 3, 4, 8, 16, LINUX_SYNCFS_THRESHOLD - 1] {
+    let small_counts: Vec<usize> = if LINUX_SYNCFS_THRESHOLD > 2 {
+        vec![1usize, LINUX_SYNCFS_THRESHOLD - 1]
+    } else {
+        vec![1usize]
+    };
+    for count in small_counts {
         synced::take();
         syncfs_hook::reset();
         sync_data_hook::reset();
@@ -652,7 +657,8 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
         }
     }
 
-    // Two objects landing in the same existing shard sync that shard only once.
+    // Two objects landing in the same existing shard use two-phase syncfs
+    // once LINUX_SYNCFS_THRESHOLD <= 2.
     let same_shard_first = encoded_blob(b"same-shard-seed");
     let seed_id = store.put(&same_shard_first).unwrap();
     let target_shard = store.object_path(&seed_id).parent().unwrap().to_path_buf();
@@ -675,9 +681,15 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
         batch.put(bytes).unwrap();
     }
     batch.finish().unwrap();
-    assert_eq!(syncfs_hook::take_count(), 0);
-    assert_eq!(sync_data_hook::take_count(), 2);
-    assert_eq!(synced::take(), vec![target_shard]);
+    if same_shard_objs.len() < LINUX_SYNCFS_THRESHOLD {
+        assert_eq!(syncfs_hook::take_count(), 0);
+        assert_eq!(sync_data_hook::take_count(), 2);
+        assert_eq!(synced::take(), vec![target_shard]);
+    } else {
+        assert_eq!(syncfs_hook::take_count(), 2);
+        assert_eq!(sync_data_hook::take_count(), 0);
+        assert!(synced::take().is_empty());
+    }
     assert_no_temp_files(dir.path());
 
     // Batches at or above LINUX_SYNCFS_THRESHOLD drop retained handles and
@@ -743,15 +755,17 @@ fn batch_finish_small_sync_data_failure_removes_every_staged_temp_file() {
 
     synced::take();
     syncfs_hook::reset();
-    // Inject failure on the second staged file's sync_data call (index 1).
-    sync_data_hook::fail_on_call(1);
+    // Inject failure on the last staged file's sync_data call.
+    let fail_index = ids.len().saturating_sub(1);
+    sync_data_hook::fail_on_call(fail_index);
     let err = batch.finish().unwrap_err();
     assert!(matches!(err, KernelError::Io(_)), "{err:?}");
     assert_eq!(syncfs_hook::take_count(), 0);
     let sync_data_calls = sync_data_hook::take_count();
     assert!(
-        (2..=ids.len()).contains(&sync_data_calls),
-        "expected between 2 and {} sync_data calls, got {sync_data_calls}",
+        ((fail_index + 1)..=ids.len()).contains(&sync_data_calls),
+        "expected between {} and {} sync_data calls, got {sync_data_calls}",
+        fail_index + 1,
         ids.len()
     );
     assert!(synced::take().is_empty());

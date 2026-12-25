@@ -24,7 +24,7 @@ use super::RunContext;
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json;
-use crate::ops::{record, record_batch, OpIndex, PendingOp};
+use crate::ops::{record, record_batch_coalesced, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::scan::{RevisionScan, SnapshotReport};
@@ -495,11 +495,33 @@ fn save_with_terminal(
     } else {
         (None, None)
     };
-    batch.finish()?;
+    let (mut staged_export, git_unavailable) = if !signer.is_agent() {
+        match crate::git::sync::try_stage_save_export(
+            &repo,
+            &idx,
+            &signer,
+            &batch,
+            &next_view,
+            &scan.state,
+            &mut bridge,
+        )? {
+            crate::git::sync::StagedSaveExportOutcome::Staged(staged) => (Some(staged), false),
+            crate::git::sync::StagedSaveExportOutcome::Fallback => (None, false),
+            crate::git::sync::StagedSaveExportOutcome::Unavailable => (None, true),
+        }
+    } else {
+        (None, false)
+    };
+    if let Some(staged) = &mut staged_export {
+        staged.flush_with_batch(&repo, batch)?;
+    } else {
+        batch.finish()?;
+    }
 
     let save_created = [described, next];
+    let snap_changed = scan.changed.clone();
     let mut pending_ops = Vec::with_capacity(2);
-    if let Some((ref snap_view, ref snap_rev)) = scan.changed {
+    if let Some((ref snap_view, ref snap_rev)) = snap_changed {
         pending_ops.push(PendingOp {
             op_type: op_type::SNAPSHOT,
             view: snap_view,
@@ -513,7 +535,26 @@ fn save_with_terminal(
         created: &save_created,
         second_input: None,
     });
-    let op_ids = record_batch(&repo, &mut idx, signer.resolve()?, &pending_ops)?;
+    let mut wc_state_persisted = false;
+    let operation_cursor = idx.ops().len().saturating_add(pending_ops.len());
+    let mut pre_sync = || -> Result<(), CliError> {
+        if scan.changed.is_some() || scan.save_state() {
+            scan.persist_state(&repo)?;
+        }
+        wc_state_persisted = true;
+        if let Some(staged) = &mut staged_export {
+            staged.write_marker_for_oplog(&repo, operation_cursor)?;
+        }
+        Ok(())
+    };
+    let op_ids = record_batch_coalesced(
+        &repo,
+        &mut idx,
+        signer.resolve()?,
+        &pending_ops,
+        Some(&mut pre_sync),
+        false,
+    )?;
     if let Some(guard) = draft_guard {
         guard.disarm_and_remove();
     }
@@ -523,11 +564,24 @@ fn save_with_terminal(
         .ok_or(KernelError::InvalidParams("save recorded no operation"))?;
 
     let persist_wc_state = || -> Result<(), CliError> {
-        if scan.changed.is_some() || scan.save_state() {
+        if !wc_state_persisted && (scan.changed.is_some() || scan.save_state()) {
             scan.persist_state(&repo)?;
         }
         bridge.set_wc_state(scan.state);
         Ok(())
+    };
+    let finish_export = |repo: &Repo,
+                         idx: &mut OpIndex,
+                         bridge: &mut pqvcs_cli_git::bridge_context::BridgeContext|
+     -> Result<(), CliError> {
+        if git_unavailable {
+            return Ok(());
+        }
+        if let Some(staged) = staged_export {
+            staged.finish(repo, idx, &signer, bridge)
+        } else {
+            super::finish_with_context(repo, idx, &signer, Some(bridge))
+        }
     };
     let post_save_root = repo.root().to_path_buf();
     let post_save_config = repo.config().clone();
@@ -567,7 +621,7 @@ fn save_with_terminal(
             });
         });
         persist_wc_state()
-            .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
+            .and_then(|()| finish_export(&repo, &mut idx, &mut bridge))
             .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
@@ -591,7 +645,7 @@ fn save_with_terminal(
         );
         persist_wc_state()
             .and_then(|()| ctx.print_human(&text))
-            .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
+            .and_then(|()| finish_export(&repo, &mut idx, &mut bridge))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
                 source: Box::new(source),

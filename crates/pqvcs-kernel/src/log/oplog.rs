@@ -25,7 +25,7 @@
 //! Opening doesn't verify signatures; `ord verify` does.
 
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{self, BufReader};
 #[cfg(not(unix))]
 use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -409,6 +409,36 @@ impl OpLogFile {
         res
     }
 
+    /// Like [`append_batch`](Self::append_batch), but replaces the durability
+    /// barrier after writing the batch with `sync_fn` (for example, to publish
+    /// sibling metadata files and issue a single coalesced `syncfs` barrier).
+    /// Rollback syncs on write/sync failure always use `File::sync_data`.
+    pub fn append_batch_with_sync<F>(
+        &mut self,
+        records: &[StoredRecord],
+        sync_fn: F,
+    ) -> Result<(), KernelError>
+    where
+        F: FnMut(&File) -> io::Result<()>,
+    {
+        if !self.writable {
+            return Err(KernelError::InvalidParams(
+                "operation log is open read-only",
+            ));
+        }
+        let mut file = self.file.take().ok_or(KernelError::InvalidParams(
+            "operation log is open read-only",
+        ))?;
+        let mut custom = CustomSyncFile {
+            file: &mut file,
+            sync_fn,
+            rolling_back: false,
+        };
+        let res = self.append_batch_with_io(&mut custom, records);
+        self.file = Some(file);
+        res
+    }
+
     fn append_batch_with_io(
         &mut self,
         io: &mut impl frames::AppendIo,
@@ -510,6 +540,35 @@ impl OpLogFile {
             records.push(stored);
         }
         Ok(records)
+    }
+}
+
+struct CustomSyncFile<'a, F> {
+    file: &'a mut File,
+    sync_fn: F,
+    rolling_back: bool,
+}
+
+impl<F: FnMut(&File) -> io::Result<()>> frames::AppendIo for CustomSyncFile<'_, F> {
+    fn seek_to(&mut self, offset: u64) -> io::Result<()> {
+        frames::AppendIo::seek_to(self.file, offset)
+    }
+
+    fn write_frame(&mut self, frame: &[u8]) -> io::Result<()> {
+        frames::AppendIo::write_frame(self.file, frame)
+    }
+
+    fn sync_data(&mut self) -> io::Result<()> {
+        if self.rolling_back {
+            File::sync_data(self.file)
+        } else {
+            (self.sync_fn)(self.file)
+        }
+    }
+
+    fn truncate(&mut self, len: u64) -> io::Result<()> {
+        self.rolling_back = true;
+        frames::AppendIo::truncate(self.file, len)
     }
 }
 

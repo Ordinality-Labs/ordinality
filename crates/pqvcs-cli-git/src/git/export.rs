@@ -20,8 +20,8 @@ use super::convert::{self, AttributeScratch, Cleaned};
 use super::drift::{branch_for_ref, ref_for_branch, ref_for_tag, tag_for_ref};
 use super::mapping::Mapping;
 use super::objects::{
-    commit_body, loose_object_exists, parse_tree, read_blob_source, tree_body, CatFile,
-    CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
+    commit_body, loose_object_exists, parse_tree, read_blob_source, read_loose_stored_object,
+    tree_body, CatFile, CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
 };
 use super::refs::{self, GitState, RefUpdate};
 use crate::bridge_context::DesiredHead;
@@ -80,6 +80,54 @@ pub(crate) fn export_with_config_and_head(
     observed: Option<GitState>,
     desired_head: Option<&DesiredHead>,
 ) -> Result<ExportReport, CliError> {
+    let Some(view_id) = idx.current_view() else {
+        let observed = match observed {
+            Some(state) => state,
+            None => refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?,
+        };
+        return Ok(ExportReport {
+            observed,
+            updates: Vec::new(),
+            head: None,
+            head_commit: None,
+            commits: Vec::new(),
+            warnings: Vec::new(),
+        });
+    };
+    let batch = repo.store().batch();
+    let view: View = load_from(&batch, view_id)?;
+    let (report, writer) = stage_export_with_batch(
+        repo,
+        idx,
+        signer,
+        mapping,
+        git,
+        cfg,
+        observed,
+        desired_head,
+        &batch,
+        &view,
+    )?;
+    flush_export_batch_and_writer(repo, git, batch, writer)?;
+    Ok(report)
+}
+
+/// Stages all Git loose objects and Ordinality `GitCommitRecord` objects for
+/// `view` into the caller's `FsStoreBatch` and a returned `LooseWriter`,
+/// without flushing either yet so callers can coalesce durability barriers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stage_export_with_batch(
+    repo: &Repo,
+    idx: &OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    mapping: &Mapping,
+    git: &Git,
+    cfg: &GitConfig,
+    observed: Option<GitState>,
+    desired_head: Option<&DesiredHead>,
+    batch: &pqvcs_kernel::store::FsStoreBatch,
+    view: &View,
+) -> Result<(ExportReport, LooseWriter), CliError> {
     let observed = match observed {
         Some(state) => state,
         None => refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?,
@@ -92,17 +140,12 @@ pub(crate) fn export_with_config_and_head(
         commits: Vec::new(),
         warnings: Vec::new(),
     };
-    let Some(view_id) = idx.current_view() else {
-        return Ok(report);
-    };
-    let batch = repo.store().batch();
-    let view: View = load_from(&batch, view_id)?;
-    let active_wc = repo.workspace_working_copy(&view)?;
-    let wc: Change = load_from(&batch, active_wc)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let wc: Change = load_from(batch, active_wc)?;
     let mut exporter = Exporter {
         objects: Objects {
             repo,
-            store: &batch,
+            store: batch,
             git,
             cfg,
             writer: LooseWriter::new(git.common_dir().join("objects"), cfg.object_format),
@@ -132,7 +175,7 @@ pub(crate) fn export_with_config_and_head(
         idx,
         mapping,
         cfg,
-        &view,
+        view,
         wc.parents.first(),
         &exporter.resolved,
         desired_head,
@@ -146,14 +189,40 @@ pub(crate) fn export_with_config_and_head(
             ));
         }
     }
-    exporter.objects.writer.flush()?;
     report
         .warnings
         .extend(std::mem::take(&mut exporter.warnings));
     report.commits = std::mem::take(&mut exporter.commits);
-    drop(exporter);
+    let writer = exporter.objects.writer;
+    Ok((report, writer))
+}
+
+/// Flushes an `FsStoreBatch` and a `LooseWriter` together, coalescing their
+/// two-phase `syncfs` barriers on Linux when `.ord` and `.git` reside on the
+/// same filesystem mount.
+pub(crate) fn flush_export_batch_and_writer(
+    repo: &Repo,
+    git: &Git,
+    batch: pqvcs_kernel::store::FsStoreBatch,
+    writer: LooseWriter,
+) -> Result<(), CliError> {
+    #[cfg(target_os = "linux")]
+    {
+        if super::sync::same_filesystem(repo.dir(), git.common_dir()) {
+            let has_git_objects = writer.has_pending_work();
+            let used_syncfs = batch.finish_with_same_mount_publish(has_git_objects, || {
+                writer.publish_without_sync()
+            })?;
+            if !used_syncfs && has_git_objects {
+                writer.flush()?;
+            }
+            return Ok(());
+        }
+    }
+    let _ = (repo, git);
+    writer.flush()?;
     batch.finish()?;
-    Ok(report)
+    Ok(())
 }
 
 fn load_from<T: Canonical>(store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
@@ -518,6 +587,15 @@ impl Objects<'_> {
             record_export_git_tree_read();
         }
         if let Some((kind, body)) = self.writer.read_staged(id)? {
+            return if kind == expected {
+                Ok(Some(body))
+            } else {
+                Err(CliError::GitData(
+                    "unexpected Git object type during export",
+                ))
+            };
+        }
+        if let Some((kind, body)) = read_loose_stored_object(self.git, id) {
             return if kind == expected {
                 Ok(Some(body))
             } else {
