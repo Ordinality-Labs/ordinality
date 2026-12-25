@@ -24,10 +24,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
 ARTIFACTS_DIR = REPO_ROOT / "artifacts"
 
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-from validate_artifact_schemas import (  # noqa: E402
+from scripts.validate_artifact_schemas import (
     SchemaError,
     load_json_strict,
     loads_json_strict,
@@ -1310,10 +1307,7 @@ class ArtifactSchemaValidationTests(unittest.TestCase):
             self.assertIn("missing required property 'freeze'", bad.stderr)
 
     def test_m9_rehearsal_and_repair_package_schemas(self) -> None:
-        m9_dir = str(REPO_ROOT / "docs" / "m9")
-        if m9_dir not in sys.path:
-            sys.path.insert(0, m9_dir)
-        import test_m9_schemas  # noqa: PLC0415
+        from docs.m9 import test_m9_schemas  # noqa: PLC0415
 
         for rel_path in (
             "docs/m9/schemas/rehearsal-v1.schema.json",

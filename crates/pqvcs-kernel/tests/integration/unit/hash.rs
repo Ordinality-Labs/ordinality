@@ -1,6 +1,6 @@
 use pqvcs_kernel::encoding::{Decoder, Encoder};
 use pqvcs_kernel::error::{DecodeError, KernelError};
-use pqvcs_kernel::hash::*;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use std::io::{self, Read};
 
 use pqvcs_kernel::encoding::DomainTag;

@@ -10,9 +10,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
 
-import integration_port_registration as ipr  # noqa: E402
+from docs.m8 import integration_port_registration as ipr
 
 
 def load_manifest() -> dict:

@@ -1,6 +1,6 @@
 use super::*;
 use crate::ops::record;
-use crate::ops::test_support::*;
+use crate::ops::test_support::{fixture, init, revision, snapshot, view};
 use pqvcs_kernel::history::Change;
 use pqvcs_kernel::record::op_type;
 #[test]
