@@ -158,6 +158,10 @@ fn parallel_workers(item_count: usize) -> usize {
     item_count.min(available_parallel_workers())
 }
 
+/// Minimum number of items before `try_map_parallel` spawns scoped worker
+/// threads instead of running inline on the calling thread.
+const PARALLEL_INLINE_THRESHOLD: usize = 8;
+
 /// Applies `f` to every item in `items` across bounded scoped worker threads.
 ///
 /// Preserves exact input order in the returned vector. If one or more items
@@ -171,7 +175,7 @@ where
     U: Send,
 {
     let worker_count = parallel_workers(items.len());
-    if worker_count <= 1 {
+    if items.len() <= PARALLEL_INLINE_THRESHOLD || worker_count <= 1 {
         let mut out = Vec::with_capacity(items.len());
         for item in items {
             out.push(f(item)?);

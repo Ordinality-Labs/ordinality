@@ -7,7 +7,7 @@ use pqvcs_kernel::crypto::{default_composite_algorithm, SigAlgorithm};
 use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
-use crate::output::{self, OutputMode};
+use crate::output::OutputMode;
 
 /// Whether this is a Default_Build, which signs composite keys with the
 /// RFC 10073 algorithm ID. An Interim_Build (`--no-default-features`) uses
@@ -62,16 +62,15 @@ pub fn version_with_mode(mode: OutputMode) -> Result<(), ToolError> {
             } else {
                 "interim"
             };
-            let composite_algorithm = escape(default_composite_algorithm().id());
-            let rendered = json::success_stream("version", 256, |w| {
-                w.object(|data| {
-                    data.field_str("product", "pqvcs-sign");
-                    data.field_str("version", env!("CARGO_PKG_VERSION"));
-                    data.field_str("build_kind", build_kind);
-                    data.field_str("composite_algorithm", &composite_algorithm);
+            let alg = escape(default_composite_algorithm().id());
+            json::write_success_stream("version", |w| {
+                w.object(|obj| {
+                    obj.field_str("product", "pqvcs-sign");
+                    obj.field_str("version", env!("CARGO_PKG_VERSION"));
+                    obj.field_str("build_kind", build_kind);
+                    obj.field_str("composite_algorithm", &alg);
                 });
-            });
-            output::write_raw_out(&rendered)
+            })
         }
     }
 }
