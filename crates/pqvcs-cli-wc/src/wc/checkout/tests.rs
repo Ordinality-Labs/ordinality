@@ -913,7 +913,7 @@ fn resumed_checkout_flushes_directories_of_already_visible_writes_and_removals()
 fn resumed_checkout_succeeds_beneath_unchanged_search_only_ancestor() {
     use std::os::unix::fs::PermissionsExt;
 
-    let mut f = setup();
+    let mut f = with_folding(setup(), NameFolding::default());
     write(&f, "private/docs/notes.txt", b"old");
     assert!(snap(&mut f));
 
@@ -983,7 +983,7 @@ fn resumed_checkout_succeeds_beneath_unchanged_search_only_ancestor() {
 fn resumed_checkout_fails_closed_when_changed_parent_is_unreadable() {
     use std::os::unix::fs::PermissionsExt;
 
-    let mut f = setup();
+    let mut f = with_folding(setup(), NameFolding::default());
     write(&f, "private/keep.txt", b"keep");
     assert!(snap(&mut f));
 

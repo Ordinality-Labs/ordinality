@@ -653,7 +653,9 @@ impl DirFdCache {
                 }
             }
 
-            for cur_rel in prefixes.iter().skip(start_idx) {
+            for (pref_idx, cur_rel) in prefixes.iter().enumerate().skip(start_idx) {
+                #[cfg(target_os = "linux")]
+                let _ = pref_idx;
                 let (parent_rel, comp) = split_last(cur_rel);
                 let Some(comp_os) = os_name(comp) else {
                     return Ok(DirLookup::Unnameable);
@@ -725,6 +727,29 @@ impl DirFdCache {
                                     if FileType::from_raw_mode(st.st_mode as _)
                                         == FileType::Directory =>
                                 {
+                                    // Without O_PATH we cannot open `cur_rel` to step
+                                    // into deeper components with openat, so verify every
+                                    // remaining prefix via symlink_metadata before
+                                    // reporting the requested directory as SearchOnly.
+                                    for tail_rel in prefixes.iter().skip(pref_idx.saturating_add(1))
+                                    {
+                                        let Some(tail_abs) = abs_path(root, tail_rel) else {
+                                            return Ok(DirLookup::Unnameable);
+                                        };
+                                        note_ancestor_lookup();
+                                        match std::fs::symlink_metadata(&tail_abs) {
+                                            Ok(m) if m.file_type().is_dir() => {}
+                                            Ok(_) => {
+                                                return Ok(DirLookup::Blocked(tail_rel.to_vec()));
+                                            }
+                                            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                                                return Ok(DirLookup::Absent);
+                                            }
+                                            Err(e) => {
+                                                return Err(CliError::io(tail_abs.as_path(), e));
+                                            }
+                                        }
+                                    }
                                     return Ok(DirLookup::SearchOnly);
                                 }
                                 Ok(_) => return Ok(DirLookup::Blocked(cur_rel.to_vec())),
