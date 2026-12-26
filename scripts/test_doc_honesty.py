@@ -1,8 +1,23 @@
 #!/usr/bin/env python3
-"""Automated documentation honesty checks for Ordinality public markdown docs.
+"""Automated documentation and CLI help honesty checks for Ordinality.
 
-Re-exports scanning helpers from `scripts/doc_honesty_scanner.py` and runs
-repository + synthetic regression tests.
+Ensures public documentation and `pqvcs-sign` Rust CLI `///` doc comments do not:
+- label any signature profile as CNSA 2.0 compliant,
+- imply CNSA 2.0 compliance via a narrow default-only disclaimer that omits the
+  strict ML-DSA-87 profile,
+- imply a shipped FIPS-validated build or FIPS module without an explicit
+  disclaimer that no FIPS-validated build is offered/shipped,
+- make unqualified platform support claims (such as Intel macOS, prebuilt
+  binaries, notarized packages, Homebrew formulae, or blanket macOS support),
+- claim unshipped or unqualified capabilities (such as hardware-backed keys,
+  native HSMs / PKCS#11 drivers, native cloud KMS SDKs, cross-platform OS
+  keychain support, third-party compliance certifications, `forge --port`, or a
+  shipped background daemon or multi-user landing service), or
+- claim that CI validates or tests macOS whenever `.github/workflows/check.yml`
+  restricts the `macos` job to `workflow_dispatch`.
+
+Factual citations of published NIST algorithm specifications (such as FIPS 204
+and FIPS 180-4) are explicitly allowed.
 """
 
 from __future__ import annotations
@@ -12,153 +27,47 @@ import tempfile
 import unittest
 from pathlib import Path
 
-try:
-    from scripts.doc_honesty_scanner import (
-        ALLOWED_FIPS_ALGORITHM_STD_RE,
-        APPLE_SILICON_MACOS_RE,
-        BACKTICK_CRATE_PATH_RE,
-        BLANKET_MACOS_UNSUPPORTED_RE,
-        BLOCK_START_RE,
-        BUG_REPORT_TEMPLATE_REL_PATH,
-        CAPABILITY_NEGATION_RE,
-        CHECK_WORKFLOW_REL_PATH,
-        CI_VALIDATION_RE,
-        CLAUSE_SPLIT_RE,
-        CNSA_NEGATION_RE,
-        CNSA_RE,
-        DEMAND_TEST_KIT_RE,
-        FENCE_RE,
-        FIPS_NEGATION_RE,
-        FIPS_RE,
-        FORBIDDEN_SPEC_REF_RE,
-        HOMEBREW_FORMULA_REL_PATH,
-        INTERNAL_MILESTONE_LABEL_RE,
-        INTERNAL_PLANNING_NOTE_RE,
-        ISSUE_TEMPLATE_DIR,
-        LOCK_MODE_RE,
-        MACOS_CI_NEGATION_RE,
-        MACOS_MENTION_RE,
-        MARKDOWN_LINK_RE,
-        MERGE_CONFLICT_MARKER_RE,
-        NON_GOAL_HEADING_RE,
-        PLATFORM_NEGATION_RE,
-        PUBLIC_DOC_DIRS,
-        PUBLIC_DOC_FILES,
-        PUBLIC_ENTRY_POINT_FILES,
-        RELEASE_WORKFLOW_REL_PATH,
-        REPO,
-        SPEC_PATH_CHECK_DIRS,
-        SPEC_PATH_CHECK_FILES,
-        STALE_NO_HOMEBREW_RE,
-        STALE_SOURCE_ONLY_RE,
-        UNQUALIFIED_HOMEBREW_DIST_RE,
-        UNQUALIFIED_PLATFORM_RE,
-        UNQUALIFIED_PREBUILT_DIST_RE,
-        UNSHIPPED_CERT_RE,
-        UNSHIPPED_FORGE_SERVER_RE,
-        UNSHIPPED_HW_KEY_RE,
-        UNSHIPPED_SERVICE_CLAIM_RE,
-        WORKFLOW_DISPATCH_EQ_RE,
-        extract_workflow_job_if,
-        is_macos_ci_manual_only,
-        iter_issue_template_files,
-        iter_logical_blocks,
-        iter_public_markdown_files,
-        iter_spec_markdown_files,
-        repo_macos_ci_is_manual_only,
-        scan_hygiene_lines,
-        scan_markdown_text,
-        scan_repository,
-        scan_spec_paths,
-        scan_spec_paths_in_text,
-    )
-except ModuleNotFoundError:
-    from doc_honesty_scanner import (  # type: ignore[import-not-found,no-redef]
-        ALLOWED_FIPS_ALGORITHM_STD_RE,
-        APPLE_SILICON_MACOS_RE,
-        BACKTICK_CRATE_PATH_RE,
-        BLANKET_MACOS_UNSUPPORTED_RE,
-        BLOCK_START_RE,
-        BUG_REPORT_TEMPLATE_REL_PATH,
-        CAPABILITY_NEGATION_RE,
-        CHECK_WORKFLOW_REL_PATH,
-        CI_VALIDATION_RE,
-        CLAUSE_SPLIT_RE,
-        CNSA_NEGATION_RE,
-        CNSA_RE,
-        DEMAND_TEST_KIT_RE,
-        FENCE_RE,
-        FIPS_NEGATION_RE,
-        FIPS_RE,
-        FORBIDDEN_SPEC_REF_RE,
-        HOMEBREW_FORMULA_REL_PATH,
-        INTERNAL_MILESTONE_LABEL_RE,
-        INTERNAL_PLANNING_NOTE_RE,
-        ISSUE_TEMPLATE_DIR,
-        LOCK_MODE_RE,
-        MACOS_CI_NEGATION_RE,
-        MACOS_MENTION_RE,
-        MARKDOWN_LINK_RE,
-        MERGE_CONFLICT_MARKER_RE,
-        NON_GOAL_HEADING_RE,
-        PLATFORM_NEGATION_RE,
-        PUBLIC_DOC_DIRS,
-        PUBLIC_DOC_FILES,
-        PUBLIC_ENTRY_POINT_FILES,
-        RELEASE_WORKFLOW_REL_PATH,
-        REPO,
-        SPEC_PATH_CHECK_DIRS,
-        SPEC_PATH_CHECK_FILES,
-        STALE_NO_HOMEBREW_RE,
-        STALE_SOURCE_ONLY_RE,
-        UNQUALIFIED_HOMEBREW_DIST_RE,
-        UNQUALIFIED_PLATFORM_RE,
-        UNQUALIFIED_PREBUILT_DIST_RE,
-        UNSHIPPED_CERT_RE,
-        UNSHIPPED_FORGE_SERVER_RE,
-        UNSHIPPED_HW_KEY_RE,
-        UNSHIPPED_SERVICE_CLAIM_RE,
-        WORKFLOW_DISPATCH_EQ_RE,
-        extract_workflow_job_if,
-        is_macos_ci_manual_only,
-        iter_issue_template_files,
-        iter_logical_blocks,
-        iter_public_markdown_files,
-        iter_spec_markdown_files,
-        repo_macos_ci_is_manual_only,
-        scan_hygiene_lines,
-        scan_markdown_text,
-        scan_repository,
-        scan_spec_paths,
-        scan_spec_paths_in_text,
-    )
+from scripts.doc_honesty_scanner import (
+    APPLE_SILICON_MACOS_RE,
+    BUG_REPORT_TEMPLATE_REL_PATH,
+    CNSA_NEGATION_RE,
+    CNSA_RE,
+    FIPS_NEGATION_RE,
+    REPO,
+    is_macos_ci_manual_only,
+    iter_issue_template_files,
+    iter_logical_blocks,
+    iter_public_markdown_files,
+    iter_rust_cli_files,
+    iter_spec_markdown_files,
+    repo_macos_ci_is_manual_only,
+    scan_markdown_text,
+    scan_repository,
+    scan_rust_cli_doc_comments,
+    scan_spec_paths,
+)
 
 
 class DocHonestyRepositoryTests(unittest.TestCase):
     def test_public_docs_pass_honesty_scan(self) -> None:
         files = iter_public_markdown_files(REPO)
         for rel in (
-            "README.md",
-            "CONTRIBUTING.md",
-            "SECURITY.md",
-            "AGENTS.md",
-            "CLAUDE.md",
-            "SUPPORT.md",
+            "README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md", "CLAUDE.md", "SUPPORT.md",
             "docs/format-spec/03-keys-and-signatures.md",
-            "docs/onramp/README.md",
-            "docs/guides/agent-workflows.md",
-            "docs/guides/five-minute-demo.md",
-            "docs/guides/integration-and-conflicts.md",
-            "docs/guides/proofs-and-hosted.md",
-            "docs/prototypes/README.md",
-            "actions/sign/README.md",
-            "actions/verify-proof/README.md",
-            "deploy/appliance/README.md",
-            "infra/pulumi/README.md",
-            "sidecars/sentry-telemetry/README.md",
+            "docs/onramp/README.md", "docs/guides/agent-workflows.md", "docs/guides/five-minute-demo.md",
+            "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md",
+            "docs/prototypes/README.md", "actions/sign/README.md", "actions/verify-proof/README.md",
+            "deploy/appliance/README.md", "infra/pulumi/README.md", "sidecars/sentry-telemetry/README.md",
         ):
             self.assertIn(Path(rel), files)
         self.assertIn(BUG_REPORT_TEMPLATE_REL_PATH, iter_issue_template_files(REPO))
+        rust_files = iter_rust_cli_files(REPO)
+        for rel in (
+            "crates/pqvcs-sign/src/cli/mod.rs",
+            "crates/pqvcs-sign/src/keys.rs",
+            "crates/pqvcs-sign/src/oidc.rs",
+        ):
+            self.assertIn(Path(rel), rust_files)
         violations = scan_repository(REPO)
         self.assertEqual(violations, [], "Documentation honesty violations found:\n" + "\n".join(violations))
 
@@ -197,18 +106,11 @@ class DocHonestyRepositoryTests(unittest.TestCase):
     def test_spec_paths_and_links_resolve(self) -> None:
         files = iter_spec_markdown_files(REPO)
         for rel in (
-            "README.md",
-            "docs/format-spec/01-encoding.md",
-            "docs/guides/proofs-and-hosted.md",
-            "docs/m2/format.md",
-            "docs/m3/format.md",
-            "docs/m4/approved-wire-table.md",
-            "docs/m5/verifier-contract.md",
-            "docs/m7/operations-telemetry.md",
-            "docs/m8/wire-compatibility.md",
-            "docs/m9/design.md",
-            "deploy/appliance/README.md",
-            "actions/sign/README.md",
+            "README.md", "docs/format-spec/01-encoding.md", "docs/guides/proofs-and-hosted.md",
+            "docs/m2/format.md", "docs/m3/format.md", "docs/m4/approved-wire-table.md",
+            "docs/m5/verifier-contract.md", "docs/m7/operations-telemetry.md",
+            "docs/m8/wire-compatibility.md", "docs/m9/design.md",
+            "deploy/appliance/README.md", "actions/sign/README.md",
         ):
             self.assertIn(Path(rel), files)
         violations = scan_spec_paths(REPO)
@@ -309,6 +211,67 @@ class DocHonestySyntheticTests(unittest.TestCase):
             )
             for prefix, needle in expected:
                 self.assertTrue(any(v.startswith(prefix) and needle in v for v in violations), violations)
+
+    def test_rejects_unqualified_signer_backends_under_important_limitations(self) -> None:
+        sample = (
+            "## Important limitations\n\n"
+            "- `pqvcs-sign` supports pluggable signer backends (software keys, OS keychain,\n"
+            "  PKCS#11 HSM, cloud KMS).\n"
+        )
+        violations = scan_markdown_text("README.md", sample)
+        self.assertTrue(any("PKCS#11" in v or "HSM" in v for v in violations), violations)
+        self.assertTrue(any("cloud KMS" in v for v in violations), violations)
+        self.assertTrue(any("OS keychain" in v for v in violations), violations)
+        self.assertEqual(len(violations), 3, violations)
+
+    def test_allows_qualified_signer_backends_under_important_limitations(self) -> None:
+        sample = (
+            "## Important limitations\n\n"
+            "- `pqvcs-sign` ships no native PKCS#11 HSM driver, no native cloud KMS SDK,\n"
+            "  and no native Windows OS keychain integration: PKCS#11 delegates to an\n"
+            "  external `PQVCS_PKCS11_HELPER` executable, cloud KMS delegates to\n"
+            "  `PQVCS_KMS_HELPER` or a custom `PQVCS_KMS_ENDPOINT` HTTPS proxy, and\n"
+            "  native OS keychain lookup works on macOS and Linux only.\n"
+        )
+        violations = scan_markdown_text("README.md", sample)
+        self.assertEqual(violations, [])
+
+    def test_rejects_unqualified_signer_backends_in_rust_cli_doc_comments(self) -> None:
+        bad_rust = (
+            "/// Early developer preview: supports software keys, OS keychain, PKCS#11 HSM,\n"
+            "/// and cloud KMS signers.\n"
+            "pub struct Cli {}\n\n"
+            "/// Trusted PEM CA bundle for HTTPS KMS endpoints.\n"
+            "pub struct CaArgs {}\n"
+        )
+        violations = scan_rust_cli_doc_comments("crates/pqvcs-sign/src/cli/mod.rs", bad_rust)
+        self.assertTrue(any(v.startswith("crates/pqvcs-sign/src/cli/mod.rs:1:") and "HSM" in v for v in violations), violations)
+        self.assertTrue(any(v.startswith("crates/pqvcs-sign/src/cli/mod.rs:2:") and "cloud KMS" in v for v in violations), violations)
+        self.assertTrue(any(v.startswith("crates/pqvcs-sign/src/cli/mod.rs:1:") and "OS keychain" in v for v in violations), violations)
+        self.assertTrue(any(v.startswith("crates/pqvcs-sign/src/cli/mod.rs:5:") and "cloud KMS" in v for v in violations), violations)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "crates/pqvcs-sign/src").mkdir(parents=True)
+            (root / "crates/pqvcs-sign/src/keys.rs").write_text(
+                "/// PKCS#11 HSM or smart card (`pkcs11:...`).\n"
+                "pub enum Backend { Pkcs11 }\n",
+                encoding="utf-8",
+            )
+            repo_violations = scan_repository(root)
+            self.assertEqual(len(repo_violations), 1, repo_violations)
+            self.assertTrue(repo_violations[0].startswith("crates/pqvcs-sign/src/keys.rs:1:"))
+
+    def test_allows_qualified_signer_backends_in_rust_cli_doc_comments(self) -> None:
+        good_rust = (
+            "/// Early developer preview: supports local software keys, Unix-only OS keychain\n"
+            "/// lookup (macOS/Linux; no native Windows keychain), external PKCS#11 helper\n"
+            "/// bridges (`PQVCS_PKCS11_HELPER`; no native HSM driver), and external cloud\n"
+            "/// KMS helper or custom HTTPS proxy bridges (`PQVCS_KMS_HELPER` /\n"
+            "/// `PQVCS_KMS_ENDPOINT`; no native cloud SDKs).\n"
+            "pub struct Cli {}\n"
+        )
+        self.assertEqual(scan_rust_cli_doc_comments("crates/pqvcs-sign/src/cli/mod.rs", good_rust), [])
 
     def test_allows_explicit_platform_and_capability_disclaimers(self) -> None:
         sample = (
@@ -496,6 +459,10 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 ".kiro/",
             ):
                 self.assertTrue(any(needle in v for v in violations), violations)
+            (root / "docs/m3/format.md").write_text("Recorded in `docs/decisions-log.md`.\n", encoding="utf-8")
+            decisions_violations = [v for v in scan_spec_paths(root) if v.startswith("docs/m3/format.md:")]
+            self.assertEqual(len(decisions_violations), 1)
+            self.assertIn("docs/decisions-log.md", decisions_violations[0])
 
     def test_spec_path_check_skips_fenced_blocks_and_placeholder_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

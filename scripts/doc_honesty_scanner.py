@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Core scanning helpers for Ordinality public markdown documentation honesty checks.
+"""Scanner rules and helpers for Ordinality documentation and CLI help honesty.
 
-Used by `scripts/test_doc_honesty.py` (kept dependency-free using Python 3 stdlib).
+Used by `scripts/test_doc_honesty.py` to enforce honesty guarantees across
+public markdown documentation, GitHub issue templates, and `pqvcs-sign` Rust
+CLI `///` doc comments.
 """
 
 from __future__ import annotations
@@ -26,24 +28,12 @@ PUBLIC_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"))
 PUBLIC_DOC_DIRS = tuple(
     Path(p)
     for p in (
-        "docs/format-spec",
-        "docs/onramp",
-        "docs/guides",
-        "docs/prototypes",
-        "docs/m2",
-        "docs/m3",
-        "docs/m4",
-        "docs/m5",
-        "docs/m6",
-        "docs/m7",
-        "docs/m8",
-        "docs/m9",
-        "actions",
-        "deploy",
-        "infra",
-        "sidecars",
+        "docs/format-spec", "docs/onramp", "docs/guides", "docs/prototypes",
+        "docs/m2", "docs/m3", "docs/m4", "docs/m5", "docs/m6", "docs/m7",
+        "docs/m8", "docs/m9", "actions", "deploy", "infra", "sidecars",
     )
 )
+RUST_CLI_DOC_DIRS = (Path("crates/pqvcs-sign/src"),)
 ISSUE_TEMPLATE_DIR = Path(".github/ISSUE_TEMPLATE")
 BUG_REPORT_TEMPLATE_REL_PATH = ISSUE_TEMPLATE_DIR / "bug_report.yml"
 LOCK_MODE_RE = re.compile(r"\bLockMode::\w+")
@@ -58,18 +48,8 @@ SPEC_PATH_CHECK_FILES = (Path("README.md"),)
 SPEC_PATH_CHECK_DIRS = tuple(
     Path(p)
     for p in (
-        "docs/format-spec",
-        "docs/guides",
-        "docs/m2",
-        "docs/m3",
-        "docs/m4",
-        "docs/m5",
-        "docs/m6",
-        "docs/m7",
-        "docs/m8",
-        "docs/m9",
-        "deploy",
-        "actions",
+        "docs/format-spec", "docs/guides", "docs/m2", "docs/m3", "docs/m4",
+        "docs/m5", "docs/m6", "docs/m7", "docs/m8", "docs/m9", "deploy", "actions",
     )
 )
 BACKTICK_CRATE_PATH_RE = re.compile(r"`(crates/[^`\s]+)`")
@@ -173,11 +153,65 @@ PLATFORM_NEGATION_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Unshipped capability claims (hardware-backed keys / HSMs, third-party security
-# certifications, unshipped `forge --port` server, or shipped daemon / multi-user
-# landing service).
+# Unshipped capability claims (hardware-backed keys / HSMs / PKCS#11,
+# unqualified cloud KMS, unqualified cross-platform OS keychain, third-party
+# security certifications, unshipped `forge --port` server, or shipped daemon /
+# multi-user landing service).
 UNSHIPPED_HW_KEY_RE = re.compile(
     r"\b(?:HSMs?|YubiKeys?|PKCS#?11|hardware-backed\s+keys?)\b",
+    re.IGNORECASE,
+)
+
+HW_KEY_QUALIFICATION_RE = re.compile(
+    r"(?:"
+    r"\bexternal\b[^.\n]{0,60}\b(?:helper|bridge)\b"
+    r"|\bexternal-helper\b"
+    r"|\bPQVCS_PKCS11_HELPER\b"
+    r"|\bno\s+native\b[^.\n]{0,60}\b(?:PKCS#?11|HSM)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+UNQUALIFIED_CLOUD_KMS_RE = re.compile(
+    r"(?:"
+    r"\bcloud\s+KMS\b"
+    r"|\b(?:awskms|gcpkms|azurekms)://"
+    r"|\bHTTPS\s+KMS\b"
+    r")",
+    re.IGNORECASE,
+)
+
+CLOUD_KMS_QUALIFICATION_RE = re.compile(
+    r"(?:"
+    r"\bPQVCS_KMS_(?:HELPER|ENDPOINT)\b"
+    r"|\bcustom\s+HTTPS\b[^.\n]{0,60}\b(?:bridge|proxy)\b"
+    r"|\bexternal\b[^.\n]{0,40}\b(?:helper|bridge|cloud\s+KMS)\b"
+    r"|\bexternal(?:-helper)?/HTTPS-proxy\b"
+    r"|\bHTTPS[- ]proxy\b"
+    r"|\bno\s+native\s+cloud\s+(?:KMS\s+)?SDKs?\b"
+    r"|\brather\s+than\s+native\b[^.\n]{0,60}\bSDKs?\b"
+    r"|\bnot\s+a\s+native\s+cloud\s+SDK\b"
+    r")",
+    re.IGNORECASE,
+)
+
+UNQUALIFIED_KEYCHAIN_RE = re.compile(
+    r"(?:"
+    r"\bOS\s+keychain\b"
+    r"|\boperating-system\s+keychain\b"
+    r")",
+    re.IGNORECASE,
+)
+
+KEYCHAIN_QUALIFICATION_RE = re.compile(
+    r"(?:"
+    r"\bmacOS\s+and\s+Linux\s+only\b"
+    r"|\bmacOS/Linux\s+only\b"
+    r"|\bUnix-only\b"
+    r"|\bno\s+native\s+Windows\b[^.\n]{0,40}\bkeychain\b"
+    r"|\bunsupported\s+on\s+Windows\b"
+    r"|\bexternal\s+helper\s+on\s+Windows\b"
+    r")",
     re.IGNORECASE,
 )
 
@@ -203,7 +237,7 @@ CAPABILITY_NEGATION_RE = re.compile(
     r"(?:"
     r"\bnot\s+(?:hardware-backed|a\s+production\s+(?:hosted\s+)?service|supported|shipped|offered|certified)\b"
     r"|\bno\s+(?:HSMs?|YubiKeys?|PKCS#?11|hardware-backed|background\s+daemon|multi-user\s+landing\s+service|server|SOC\s*2|ISO\s*27001|FedRAMP|Common\s+Criteria)\b"
-    r"|\bno\b[^.\n]{0,120}\bhardware-backed\s+keys?\b[^.\n]{0,80}\b(?:is|are)\s+(?:claimed|offered|supported|shipped)\b"
+    r"|\bno\b(?:(?!\.\s)[^\n]){0,120}\bhardware-backed\s+keys?(?:\s+support)?\b(?:(?!\.\s)[^\n]){0,80}\b(?:is|are)\s+(?:claimed|offered|supported|shipped)\b"
     r"|\bwithout\s+(?:HSMs?|hardware-backed|a\s+background\s+daemon)\b"
     r"|\bdo\s+not\s+claim\b"
     r"|\bdoes\s+not\s+(?:ship|include|provide|support|offer|transmit)\b"
@@ -213,7 +247,7 @@ CAPABILITY_NEGATION_RE = re.compile(
 )
 
 NON_GOAL_HEADING_RE = re.compile(
-    r"\b(?:non-goals?|out\s+of\s+scope|deferrals?|limitations?|changelog|history)\b",
+    r"\b(?:non-goals?|out\s+of\s+scope|deferrals?)\b",
     re.IGNORECASE,
 )
 
@@ -269,6 +303,8 @@ CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+")
 WORKFLOW_DISPATCH_EQ_RE = re.compile(
     r"\bgithub\.event_name\s*==\s*['\"]workflow_dispatch['\"]"
 )
+
+RUST_DOC_COMMENT_RE = re.compile(r"^\s*///(?:\s?(.*))?$")
 
 
 def _strip_yaml_inline_comment(value: str) -> str:
@@ -410,6 +446,16 @@ def iter_issue_template_files(repo_root: Path) -> list[Path]:
     ]
 
 
+def iter_rust_cli_files(repo_root: Path) -> list[Path]:
+    """Return sorted Rust CLI source paths relative to repo_root."""
+    files: list[Path] = []
+    for rel_dir in RUST_CLI_DOC_DIRS:
+        abs_dir = repo_root / rel_dir
+        if abs_dir.is_dir():
+            files.extend(p.relative_to(repo_root) for p in sorted(abs_dir.rglob("*.rs")))
+    return files
+
+
 def iter_logical_blocks(text: str) -> list[list[tuple[int, str]]]:
     """Group markdown lines into logical blocks while preserving 1-based line numbers."""
     blocks: list[list[tuple[int, str]]] = []
@@ -443,6 +489,31 @@ def iter_logical_blocks(text: str) -> list[list[tuple[int, str]]]:
     return blocks
 
 
+def iter_rust_doc_comment_blocks(text: str) -> list[list[tuple[int, str]]]:
+    """Group contiguous `///` Rust doc comment paragraphs with 1-based line numbers."""
+    blocks: list[list[tuple[int, str]]] = []
+    current: list[tuple[int, str]] = []
+
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        match = RUST_DOC_COMMENT_RE.match(line)
+        if not match:
+            if current:
+                blocks.append(current)
+                current = []
+            continue
+        body = (match.group(1) or "").strip()
+        if not body:
+            if current:
+                blocks.append(current)
+                current = []
+            continue
+        current.append((lineno, body))
+
+    if current:
+        blocks.append(current)
+    return blocks
+
+
 def _first_matching_line(
     block: list[tuple[int, str]], pattern: re.Pattern[str]
 ) -> int:
@@ -450,6 +521,52 @@ def _first_matching_line(
         if pattern.search(line):
             return lineno
     return block[0][0]
+
+
+def _scan_signer_backend_claims(
+    rel_path: str,
+    block: list[tuple[int, str]],
+    joined: str,
+    *,
+    in_non_goal_section: bool = False,
+) -> list[str]:
+    """Check a logical block for unqualified HSM/PKCS#11, cloud KMS, or OS keychain claims."""
+    violations: list[str] = []
+    has_negation = bool(CAPABILITY_NEGATION_RE.search(joined))
+
+    if UNSHIPPED_HW_KEY_RE.search(joined):
+        if not has_negation and not HW_KEY_QUALIFICATION_RE.search(joined) and not in_non_goal_section:
+            lineno = _first_matching_line(block, UNSHIPPED_HW_KEY_RE)
+            violations.append(
+                f"{rel_path}:{lineno}: unqualified hardware-backed key, HSM, or PKCS#11 capability claim"
+            )
+
+    if UNQUALIFIED_CLOUD_KMS_RE.search(joined):
+        if not has_negation and not CLOUD_KMS_QUALIFICATION_RE.search(joined) and not in_non_goal_section:
+            lineno = _first_matching_line(block, UNQUALIFIED_CLOUD_KMS_RE)
+            violations.append(
+                f"{rel_path}:{lineno}: unqualified cloud KMS claim without disclosing external helper or custom HTTPS proxy bridge"
+            )
+
+    if UNQUALIFIED_KEYCHAIN_RE.search(joined):
+        if not has_negation and not KEYCHAIN_QUALIFICATION_RE.search(joined) and not in_non_goal_section:
+            lineno = _first_matching_line(block, UNQUALIFIED_KEYCHAIN_RE)
+            violations.append(
+                f"{rel_path}:{lineno}: unqualified cross-platform OS keychain claim without disclosing macOS/Linux-only or Windows limitation"
+            )
+
+    return violations
+
+
+def scan_rust_cli_doc_comments(rel_path: str, text: str) -> list[str]:
+    """Scan `///` CLI doc comments in a Rust file for unqualified signer backend claims."""
+    violations: list[str] = []
+    for block in iter_rust_doc_comment_blocks(text):
+        joined = " ".join(line for _, line in block)
+        violations.extend(
+            _scan_signer_backend_claims(rel_path, block, joined, in_non_goal_section=False)
+        )
+    return violations
 
 
 def _is_public_entry_or_guide(rel_path: str) -> bool:
@@ -569,19 +686,18 @@ def scan_markdown_text(
                     f"{rel_path}:{lineno}: stale no-Homebrew claim while packaging/homebrew/ordinality.rb.tmpl exists"
                 )
 
-        # 4. Check unshipped capability claims.
+        # 4. Check unshipped capability and signer backend claims.
         if UNSHIPPED_FORGE_SERVER_RE.search(joined):
             lineno = _first_matching_line(block, UNSHIPPED_FORGE_SERVER_RE)
             violations.append(
                 f"{rel_path}:{lineno}: unshipped `forge --port` server command reference"
             )
 
-        if UNSHIPPED_HW_KEY_RE.search(joined):
-            if not CAPABILITY_NEGATION_RE.search(joined) and not in_non_goal_section:
-                lineno = _first_matching_line(block, UNSHIPPED_HW_KEY_RE)
-                violations.append(
-                    f"{rel_path}:{lineno}: unqualified hardware-backed key or HSM capability claim"
-                )
+        violations.extend(
+            _scan_signer_backend_claims(
+                rel_path, block, joined, in_non_goal_section=in_non_goal_section
+            )
+        )
 
         if UNSHIPPED_CERT_RE.search(joined):
             if not CAPABILITY_NEGATION_RE.search(joined):
@@ -627,7 +743,7 @@ def scan_markdown_text(
 
 
 def scan_repository(repo_root: Path) -> list[str]:
-    """Scan all public markdown files and issue templates under repo_root."""
+    """Scan public markdown files, issue templates, and Rust CLI doc comments under repo_root."""
     macos_ci_manual_only = repo_macos_ci_is_manual_only(repo_root)
     release_dist = (repo_root / RELEASE_WORKFLOW_REL_PATH).is_file()
     homebrew_present = (repo_root / HOMEBREW_FORMULA_REL_PATH).is_file()
@@ -652,6 +768,9 @@ def scan_repository(repo_root: Path) -> list[str]:
     for rel in PUBLIC_ENTRY_POINT_FILES:
         if rel not in scanned and (repo_root / rel).is_file():
             violations.extend(scan_hygiene_lines(rel.as_posix(), (repo_root / rel).read_text(encoding="utf-8")))
+    for rel in iter_rust_cli_files(repo_root):
+        content = (repo_root / rel).read_text(encoding="utf-8")
+        violations.extend(scan_rust_cli_doc_comments(rel.as_posix(), content))
     return violations
 
 

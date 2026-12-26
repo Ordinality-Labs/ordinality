@@ -20,12 +20,28 @@ README_MD = REPO_ROOT / "README.md"
 FIREWALL_RS = REPO_ROOT / "crates" / "pqvcs-build-firewall" / "src" / "firewall.rs"
 
 try:
+    from docs.prototypes.prototype_docs_audit import (
+        CLI_SCAN_EXTENSIONS,
+        PROTOTYPE_TEXT_EXTENSIONS,
+        audit_distribution_honesty,
+        audit_readme_anchors,
+        collect_prototype_files,
+        github_heading_slugs,
+    )
     from docs.prototypes.prototype_live_audit import (
         audit_live_prototype_execution,
         extract_tryit_installer_invocations,
         extract_tryit_quickstart_sequences,
     )
 except ModuleNotFoundError:
+    from prototype_docs_audit import (  # type: ignore[import-not-found,no-redef]
+        CLI_SCAN_EXTENSIONS,
+        PROTOTYPE_TEXT_EXTENSIONS,
+        audit_distribution_honesty,
+        audit_readme_anchors,
+        collect_prototype_files,
+        github_heading_slugs,
+    )
     from prototype_live_audit import (  # type: ignore[import-not-found,no-redef]
         audit_live_prototype_execution,
         extract_tryit_installer_invocations,
@@ -43,9 +59,6 @@ CLI_COMMAND_DIRS: tuple[Path, ...] = (
     REPO_ROOT / "crates" / "pqvcs-cli-proof" / "src" / "commands",
     REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "commands",
 )
-
-PROTOTYPE_TEXT_EXTENSIONS = (".html", ".js", ".css", ".md")
-CLI_SCAN_EXTENSIONS = (".html", ".js", ".md")
 
 HOME_STAGING_PATTERNS = (
     ("git_stage_hunk_label", re.compile(r"\b(?:Un)?Stage\s+Hunk\b", re.IGNORECASE)),
@@ -88,33 +101,12 @@ _PROSE_ORD_STOP_RE = re.compile(
     r"\s+(?:or|and|to|for|with|from|into|below|above|in|on|at|as|if|when|while|before|after|"
     r"without|instead|then|that|which|completed|finished|succeeded|failed|"
     r"output|command|commands|Resolve|to\s+clear)\b"
-    r"|\s+[\u2014(]|\s+--\s+|[.,;:?!)]+(?:\s|$)"
+    r"|\s+[\u2014(]|\s+--\s+|`|[.,;:?!)]+(?:\s|$)"
 )
 _DYNAMIC_SUBCMD_PARENTS = frozenset({
     "agent", "branch", "config", "file", "git", "hosted", "key", "op", "pr",
     "proof", "rehearse", "shelve", "stash", "tag", "workspace",
 })
-_RELEASE_WORKFLOW_REL = Path(".github/workflows/release.yml")
-_HOMEBREW_TMPL_REL = Path("packaging/homebrew/ordinality.rb.tmpl")
-_STALE_PROTOTYPE_DIST_PATTERNS = (
-    ("stale_source_only_claim", re.compile(r"\bsource-only\b|\bsource\s+preview\b", re.IGNORECASE)),
-    ("stale_no_release_binaries", re.compile(r"\bno\s+(?:published\s+)?(?:release|prebuilt)\s+binaries\b", re.IGNORECASE)),
-)
-
-
-def collect_prototype_files(
-    prototype_dir: Path,
-    extensions: tuple[str, ...] = PROTOTYPE_TEXT_EXTENSIONS,
-) -> list[Path]:
-    """Recursively collect non-Python prototype asset files under prototype_dir."""
-    if not prototype_dir.is_dir():
-        return []
-    files = [
-        path
-        for path in prototype_dir.rglob("*")
-        if path.is_file() and path.suffix.lower() in extensions
-    ]
-    return sorted(files, key=lambda path: path.relative_to(prototype_dir).as_posix())
 
 
 def _strip_rust_comments(text: str) -> str:
@@ -261,6 +253,8 @@ class _StructSpec:
     positional_requires: str | None
     subcommand_enum: str | None
     flattened_structs: list[str]
+    required_flags: tuple[frozenset[str], ...] = ()
+    requires_positional: bool = False
 
 
 @dataclass
@@ -270,6 +264,8 @@ class CommandSpec:
     has_positional: bool
     positional_requires: str | None
     subcommands: dict[str, "CommandSpec"]
+    required_flags: tuple[frozenset[str], ...] = ()
+    requires_positional: bool = False
 
 
 _STRUCT_DEF_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z][A-Za-z0-9_]*)\s*\{")
@@ -294,6 +290,10 @@ _ARG_SHORT_VAL_RE = re.compile(r"\bshort\s*=\s*'([^'])'")
 _ARG_SHORT_FLAG_RE = re.compile(r"(?<![a-zA-Z0-9_])short(?![a-zA-Z0-9_='])")
 _ARG_BOOL_ACTION_RE = re.compile(r"ArgAction::(?:SetTrue|SetFalse|Count)")
 _ARG_REQUIRES_RE = re.compile(r'\brequires\s*=\s*"([^"]+)"')
+_ARG_DEFAULT_RE = re.compile(r"\bdefault_value(?:s)?(?:_os)?(?:_t)?\b")
+_ARG_COND_REQ_RE = re.compile(r"\brequired_(?:unless|if)_")
+_ARG_REQUIRED_TRUE_RE = re.compile(r"\brequired\s*=\s*true\b")
+_ARG_REQUIRED_FALSE_RE = re.compile(r"\brequired\s*=\s*false\b")
 _VARIANT_DECL_RE = re.compile(r"^([A-Z][A-Za-z0-9_]*)\s*(?:\(([^)]*)\)|\{.*\})?$", re.DOTALL)
 
 
@@ -323,6 +323,8 @@ def _parse_rust_structs_and_enums(
             positional_requires: str | None = None
             subcommand_enum: str | None = None
             flattened: list[str] = []
+            required_flags: list[frozenset[str]] = []
+            requires_positional = False
 
             attrs: list[str] = []
             idx = 0
@@ -412,12 +414,26 @@ def _parse_rust_structs_and_enums(
                     or field_type == "bool"
                 )
                 takes_value = not is_bool_action
+                is_opt_type = is_bool_action or field_type.startswith(
+                    ("Option<", "Option <", "Vec<", "Vec <")
+                )
+                is_req = (
+                    (not is_opt_type or bool(combined_arg and _ARG_REQUIRED_TRUE_RE.search(combined_arg)))
+                    and not (combined_arg and _ARG_DEFAULT_RE.search(combined_arg))
+                    and not (combined_arg and _ARG_COND_REQ_RE.search(combined_arg))
+                    and not (combined_arg and _ARG_REQUIRED_FALSE_RE.search(combined_arg))
+                )
 
                 if longs or shorts:
-                    for flag in longs | shorts:
+                    flag_group = longs | shorts
+                    for flag in flag_group:
                         flags[flag] = takes_value
+                    if is_req:
+                        required_flags.append(frozenset(flag_group))
                 else:
                     has_positional = True
+                    if is_req:
+                        requires_positional = True
                     if combined_arg:
                         req_match = _ARG_REQUIRES_RE.search(combined_arg)
                         if req_match:
@@ -429,6 +445,8 @@ def _parse_rust_structs_and_enums(
                 positional_requires=positional_requires,
                 subcommand_enum=subcommand_enum,
                 flattened_structs=flattened,
+                required_flags=tuple(required_flags),
+                requires_positional=requires_positional,
             )
 
         for em in _ENUM_DEF_RE.finditer(text):
@@ -518,29 +536,33 @@ def load_ord_cli_schema(
 
     def resolve_struct(
         struct_name: str, seen: set[str] | None = None
-    ) -> tuple[dict[str, bool], bool, str | None, str | None]:
+    ) -> tuple[dict[str, bool], bool, str | None, str | None, tuple[frozenset[str], ...], bool]:
         visited = set() if seen is None else set(seen)
         if struct_name in visited or struct_name not in structs:
-            return {}, False, None, None
+            return {}, False, None, None, (), False
         visited.add(struct_name)
         spec = structs[struct_name]
         merged_flags = dict(spec.flags)
         has_pos = spec.has_positional
         pos_req = spec.positional_requires
         sub_enum = spec.subcommand_enum
+        req_flags = list(spec.required_flags)
+        req_pos = spec.requires_positional
         for flat in spec.flattened_structs:
-            fflags, fpos, fpos_req, fsub = resolve_struct(flat, visited)
+            fflags, fpos, fpos_req, fsub, freq_flags, freq_pos = resolve_struct(flat, visited)
             merged_flags.update(fflags)
             has_pos = has_pos or fpos
             if pos_req is None:
                 pos_req = fpos_req
             if sub_enum is None:
                 sub_enum = fsub
-        return merged_flags, has_pos, pos_req, sub_enum
+            req_flags.extend(freq_flags)
+            req_pos = req_pos or freq_pos
+        return merged_flags, has_pos, pos_req, sub_enum, tuple(req_flags), req_pos
 
     global_flags: dict[str, bool] = {"-h": False, "--help": False, "-V": False, "--version": False}
     if "Cli" in structs:
-        cli_flags, _, _, _ = resolve_struct("Cli")
+        cli_flags, _, _, _, _, _ = resolve_struct("Cli")
         global_flags.update(cli_flags)
 
     def build_enum_commands(enum_name: str, seen_enums: set[str] | None = None) -> dict[str, CommandSpec]:
@@ -563,7 +585,7 @@ def load_ord_cli_schema(
                     subcommands=build_enum_commands(payload_type, visited),
                 )
             elif payload_type in structs:
-                sflags, spos, spos_req, ssub = resolve_struct(payload_type)
+                sflags, spos, spos_req, ssub, sreq_flags, sreq_pos = resolve_struct(payload_type)
                 subcmds = build_enum_commands(ssub, visited) if ssub else {}
                 result[cmd_name] = CommandSpec(
                     name=cmd_name,
@@ -571,6 +593,8 @@ def load_ord_cli_schema(
                     has_positional=spos,
                     positional_requires=spos_req,
                     subcommands=subcmds,
+                    required_flags=sreq_flags,
+                    requires_positional=sreq_pos,
                 )
             else:
                 result[cmd_name] = CommandSpec(
@@ -579,6 +603,25 @@ def load_ord_cli_schema(
         return result
 
     return global_flags, build_enum_commands("Command")
+
+
+def _expand_help_brackets(cmd: str) -> list[str]:
+    variants = [cmd]
+    while True:
+        nxt: list[str] = []
+        changed = False
+        for variant in variants:
+            bm = re.search(r"\[([^\[\]]+)\]", variant)
+            if not bm:
+                nxt.append(variant)
+                continue
+            changed = True
+            parts = [p.strip() for p in bm.group(1).split("|") if p.strip()]
+            choices = parts if len(parts) > 1 and any(p.startswith(("-", "<")) for p in parts[1:]) else parts[:1] or [""]
+            nxt.extend(variant[: bm.start()] + c + variant[bm.end() :] for c in choices)
+        variants = nxt
+        if not changed:
+            return variants
 
 
 def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str]]:
@@ -688,10 +731,11 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                         record(lit_line + (offset if "\n" in raw_lit else 0), stripped)
 
     elif ext == ".js":
+        js_str_re = re.compile(r"""'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\\n]|\\.)*)`""")
         for line_no, line in enumerate(text.splitlines(), start=1):
-            for lm in re.finditer(r"""(['"`])((?:[^'"`\n\\]|\\.)+)\1""", line):
-                raw_lit = lm.group(2)
-                if "ord " not in raw_lit:
+            for lm in js_str_re.finditer(line):
+                raw_lit = lm.group(1) if lm.group(1) is not None else (lm.group(2) if lm.group(2) is not None else lm.group(3))
+                if not raw_lit or "ord " not in raw_lit:
                     continue
                 after = line[lm.end() :].lstrip()
                 before = line[: lm.start()].rstrip()
@@ -711,6 +755,14 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                     ):
                         candidate = candidate + "PLACEHOLDER"
                     record(line_no, candidate)
+                elif re.search(r"(?:commands|try|executed|usage)\s*:\s*(?:\$\s*)?ord\s+|\s\|\s+ord\s+", raw_lit, flags=re.IGNORECASE):
+                    first_line = raw_lit.split("\\n", 1)[0]
+                    for part in re.split(r"\s+\|\s+|,\s+(?=ord\s+)", first_line):
+                        om = re.search(r"\bord\s+.+$", part)
+                        if om:
+                            seg = re.sub(r"\s*\([^)]*\)\s*$", "", om.group(0)).strip()
+                            for expanded in _expand_help_brackets(seg):
+                                record(line_no, expanded)
                 else:
                     clean_lit = re.sub(r"<[^>]+>", " ", raw_lit) if ("<" in raw_lit and ">" in raw_lit) else raw_lit
                     for pm in re.finditer(r"(?<![A-Za-z0-9_.-])(?:\$\s*)?(ord\s+[a-z][a-z0-9-]*[^\n]*)", clean_lit):
@@ -801,6 +853,7 @@ def validate_ord_command(
     while idx < len(args):
         tok = args[idx]
         if tok == "--":
+            positionals.extend(args[idx + 1 :])
             break
         if tok.startswith("--"):
             flag_name = tok.split("=", 1)[0]
@@ -844,81 +897,15 @@ def validate_ord_command(
             f"`{spec.positional_requires}` in `{command}`"
         )
 
+    if (seen_flags or positionals) and "-h" not in seen_flags and "--help" not in seen_flags:
+        for req_group in spec.required_flags:
+            if not (req_group & seen_flags):
+                flag_label = sorted(req_group)[0]
+                return f"missing required flag `{flag_label}` for `ord {sub_name}` in `{command}`"
+        if spec.requires_positional and not positionals:
+            return f"missing required positional argument for `ord {sub_name}` in `{command}`"
+
     return None
-
-
-def github_heading_slugs(markdown_text: str) -> set[str]:
-    """Generate GitHub-style heading anchor slugs from a Markdown document."""
-    slugs: set[str] = set()
-    counts: dict[str, int] = {}
-    in_fence = False
-    for line in markdown_text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        match = re.match(r"^#{1,6}\s+(.+?)\s*#*\s*$", line)
-        if not match:
-            continue
-        heading = match.group(1)
-        heading = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", heading)
-        heading = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", heading)
-        heading = re.sub(r"`([^`]+)`", r"\1", heading)
-        heading = re.sub(r"<[^>]+>", "", heading)
-        heading = heading.strip().lower()
-        slug = re.sub(r"[^\w\s-]", "", heading, flags=re.UNICODE)
-        slug = slug.replace(" ", "-")
-        if not slug:
-            continue
-        seen_count = counts.get(slug, 0)
-        counts[slug] = seen_count + 1
-        final_slug = slug if seen_count == 0 else f"{slug}-{seen_count}"
-        slugs.add(final_slug)
-    return slugs
-
-
-_README_ANCHOR_URL_RE = re.compile(
-    r"https://github\.com/Ordinality-Labs/ordinality(?:/blob/[^#\"'\s)]+/README\.md)?#([A-Za-z0-9_.-]+)"
-)
-
-
-def audit_readme_anchors(
-    prototype_dir: Path = PROTOTYPE_DIR,
-    readme_path: Path = README_MD,
-) -> dict[str, object]:
-    """Validate GitHub README.md fragment links in prototype files against real README headings."""
-    if not readme_path.exists():
-        raise FileNotFoundError(f"README not found for anchor audit: {readme_path}")
-    valid_slugs = github_heading_slugs(readme_path.read_text(encoding="utf-8"))
-    errors: list[dict[str, object]] = []
-    checked_count = 0
-
-    for path in collect_prototype_files(prototype_dir, CLI_SCAN_EXTENSIONS):
-        rel = path.relative_to(prototype_dir).as_posix()
-        text = path.read_text(encoding="utf-8")
-        for m in _README_ANCHOR_URL_RE.finditer(text):
-            checked_count += 1
-            slug = m.group(1)
-            if slug.lower() not in valid_slugs:
-                line_no = text.count("\n", 0, m.start()) + 1
-                errors.append(
-                    {
-                        "file": rel,
-                        "line": line_no,
-                        "anchor": slug,
-                        "url": m.group(0),
-                        "error": f"dead README.md anchor `#{slug}` in `{m.group(0)}`",
-                    }
-                )
-
-    return {
-        "passed": len(errors) == 0,
-        "checked_anchor_count": checked_count,
-        "error_count": len(errors),
-        "errors": errors,
-    }
 
 
 def audit_cli_commands(
@@ -967,23 +954,3 @@ def audit_cli_commands(
     if live_report is not None:
         report["live_execution"] = live_report
     return report
-
-
-def audit_distribution_honesty(
-    prototype_dir: Path = PROTOTYPE_DIR,
-    repo_root: Path = REPO_ROOT,
-) -> list[dict[str, object]]:
-    """Flag stale source-only claims in prototypes when release distribution files exist."""
-    release_present = (repo_root / _RELEASE_WORKFLOW_REL).is_file() or (
-        repo_root / _HOMEBREW_TMPL_REL
-    ).is_file()
-    if not release_present:
-        return []
-    hits: list[dict[str, object]] = []
-    for path in collect_prototype_files(prototype_dir, CLI_SCAN_EXTENSIONS):
-        rel = path.relative_to(prototype_dir).as_posix()
-        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-            for rule, pattern in _STALE_PROTOTYPE_DIST_PATTERNS:
-                if pattern.search(line):
-                    hits.append({"file": rel, "line": line_no, "rule": rule})
-    return hits
