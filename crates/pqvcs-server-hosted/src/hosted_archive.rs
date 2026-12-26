@@ -690,6 +690,7 @@ impl HostedArchiveService {
             return Ok(HostOutcome::DenyScope);
         }
         validate_archive_request_budgets(input)?;
+        let supplied_closure = prevalidate_proof_set_intake(input, now_ms, scope_service, &bundle)?;
         let input_digest = intake_input_digest(input)?;
         let proof_id = sha384(&input.proof_bytes);
         if self.marker_expired(scope, &proof_id) {
@@ -741,10 +742,8 @@ impl HostedArchiveService {
             ));
         }
 
-        let mut prepared = match prepare_proof_set(input, now_ms, scope_service, &bundle)? {
-            ProofSetPreparation::Ready(prepared) => *prepared,
-            ProofSetPreparation::DenyScope => return Ok(HostOutcome::DenyScope),
-        };
+        let mut prepared =
+            *prepare_proof_set(input, now_ms, scope_service, &bundle, supplied_closure)?;
         let previous_revision = self.inventory_revisions.get(scope).copied();
         let revision = self.next_revision(scope);
         prepared.inventory_revision = revision;
@@ -1471,11 +1470,6 @@ fn validate_names_sorted(input: &ProofSetInput) -> Result<(), HostedArchiveError
     Ok(())
 }
 
-enum ProofSetPreparation {
-    Ready(Box<ArchivedProofSet>),
-    DenyScope,
-}
-
 fn validate_archive_request_budgets(input: &ProofSetInput) -> Result<(), HostedArchiveError> {
     let total_objects = input
         .objects
@@ -1498,23 +1492,20 @@ fn validate_archive_request_budgets(input: &ProofSetInput) -> Result<(), HostedA
     Ok(())
 }
 
-fn prepare_proof_set(
+/// Validates cheap structural, disclosure, evaluation-time, and closure-membership
+/// invariants before `intake_input_digest` hashes `object.bytes`.
+fn prevalidate_proof_set_intake(
     input: &ProofSetInput,
     now_ms: u64,
     scope_service: &HostedScopeService,
     bundle: &ChangeProofBundleIndex,
-) -> Result<ProofSetPreparation, HostedArchiveError> {
-    validate_target(&input.target)?;
+) -> Result<BTreeSet<[u8; 48]>, HostedArchiveError> {
     validate_names_sorted(input)?;
     if input.object_roots.len() > 512 {
         return Err(HostedArchiveError::ResourceLimit("object roots"));
     }
     for root in &input.object_roots {
         validate_name(root)?;
-    }
-    validate_archive_request_budgets(input)?;
-    if !archive_proof_scope_matches(&bundle.envelope, input)? {
-        return Ok(ProofSetPreparation::DenyScope);
     }
     if !scope_service.evidence_class_permitted(&input.scope, EvidenceClass::AcceptedProofBytes) {
         return Err(HostedArchiveError::MalformedInput(
@@ -1526,14 +1517,8 @@ fn prepare_proof_set(
     {
         return Err(HostedArchiveError::MalformedInput("evaluation time"));
     }
-    let Some(trust_anchors) = scope_service.proof_trust_anchors(&input.scope) else {
-        return Err(HostedArchiveError::ProofRefused(
-            RefusalCode::AcwSignatureInvalid.as_str(),
-        ));
-    };
     let closure_roots = pqvcs_server_proofs::change_proof::object_closure_roots(&bundle.envelope);
     let mut supplied_closure = BTreeSet::new();
-    let mut evaluation_objects = BTreeMap::new();
     for object in &input.objects {
         if object.in_declared_closure {
             if !closure_roots.contains(&object.object_id) {
@@ -1555,6 +1540,24 @@ fn prepare_proof_set(
         if object.kind == ArchiveObjectKind::Proof {
             return Err(HostedArchiveError::MalformedInput("duplicate proof object"));
         }
+    }
+    Ok(supplied_closure)
+}
+
+fn prepare_proof_set(
+    input: &ProofSetInput,
+    now_ms: u64,
+    scope_service: &HostedScopeService,
+    bundle: &ChangeProofBundleIndex,
+    supplied_closure: BTreeSet<[u8; 48]>,
+) -> Result<Box<ArchivedProofSet>, HostedArchiveError> {
+    let Some(trust_anchors) = scope_service.proof_trust_anchors(&input.scope) else {
+        return Err(HostedArchiveError::ProofRefused(
+            RefusalCode::AcwSignatureInvalid.as_str(),
+        ));
+    };
+    let mut evaluation_objects = BTreeMap::new();
+    for object in &input.objects {
         if sha384(&object.bytes) != object.object_id {
             return Err(HostedArchiveError::MalformedInput("object content id"));
         }
@@ -1619,7 +1622,7 @@ fn prepare_proof_set(
         });
     }
     objects.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok(ProofSetPreparation::Ready(Box::new(ArchivedProofSet {
+    Ok(Box::new(ArchivedProofSet {
         scope: input.scope.clone(),
         target: input.target.clone(),
         proof_id,
@@ -1630,7 +1633,7 @@ fn prepare_proof_set(
         evaluation_time_ms: Some(input.evaluation_time_ms.unwrap_or(now_ms)),
         object_roots: input.object_roots.clone(),
         objects,
-    })))
+    }))
 }
 
 #[doc(hidden)]
