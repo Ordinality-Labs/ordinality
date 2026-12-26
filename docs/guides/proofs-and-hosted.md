@@ -36,14 +36,15 @@ Flags:
 - `--output <path>`: destination path for the signed `.acw` warrant.
 - `--json`: emit an `ordinality.cli.v1` JSON envelope.
 
-#### `ord proof verify <path> [--repo <path>] [--object-root <path>...] [--witness-trust-anchors <path>] [--evaluation-time <ms>] [--json]`
+#### `ord proof verify <path> [--trust-anchors <path>...] [--repo <path>] [--object-root <path>...] [--witness-trust-anchors <path>] [--evaluation-time <ms>] [--json]`
 
-Verifies a portable `.ocp` proof bundle completely offline without network access and without taking a repository write lock.
+Verifies a portable `.ocp` proof bundle completely offline without network access and without taking a repository write lock. At least one explicit signer trust-anchor source (`--trust-anchors` or `--repo`) is required; verification fails closed without ambient `.ord/signers` discovery.
 
 Arguments and flags:
 
 - `<path>`: path to the canonical `.ocp` proof bundle to verify.
-- `--repo <path>`: optional read-only repository path used to resolve referenced objects.
+- `--trust-anchors <path>`: explicit trusted signer public key file or directory (such as a copied `.ord/signers` directory; repeatable).
+- `--repo <path>`: optional read-only repository path that supplies `.ord/signers` signer trust anchors and resolves referenced objects.
 - `--object-root <path>`: explicit read-only content-addressed object root (may be repeated).
 - `--witness-trust-anchors <path>`: pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
 - `--evaluation-time <ms>`: logical evaluation time in milliseconds for warrant predicates.
@@ -97,8 +98,8 @@ ord proof create -m "add feature" --output /tmp/change.ocp --json
 # Inspect bundle metadata without verifying acceptance
 ord proof show /tmp/change.ocp --json
 
-# Verify the bundle offline
-ord proof verify /tmp/change.ocp --json
+# Verify the bundle offline using the repository's .ord/signers trust anchors
+ord proof verify /tmp/change.ocp --repo . --json
 ```
 
 ### Verifying proofs in GitHub Actions

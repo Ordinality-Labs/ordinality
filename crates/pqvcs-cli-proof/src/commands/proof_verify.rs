@@ -712,8 +712,20 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                         .and_then(|record| record.bytes_list(W_PATHS))
                 })
                 .flatten();
+            let missing_trust_hint = (trust_anchors.is_empty()
+                && matches!(
+                    refusal.code,
+                    RefusalCode::PccActionSignatureInvalid | RefusalCode::AcwSignatureInvalid
+                ))
+            .then_some(
+                if args.trust_anchors.is_empty() && resolved_repo.is_none() {
+                    "trust anchors are required: pass --trust-anchors <PATH> or --repo <PATH>"
+                } else {
+                    "trust anchors are empty; supply at least one trusted signer public key via --trust-anchors <PATH> or --repo <PATH>"
+                },
+            );
             Err(proof_output::verify_error(
-                proof_output::format_verify_refusal_styled(
+                proof_output::format_verify_refusal_with_next_action_styled(
                     &refusal,
                     expected_scope,
                     None,
@@ -721,6 +733,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                     version,
                     ctx.is_json(),
                     style,
+                    missing_trust_hint,
                 ),
                 1,
                 ctx.is_json(),

@@ -230,6 +230,7 @@ fn proof_verify_fails_closed_without_trust_anchors() {
     assert!(out.stdout.is_empty(), "{out:?}");
     let text = String::from_utf8(out.stderr).unwrap();
     assert!(text.contains("\"schema\":\"ordinality.cli.v1\""), "{text}");
+    assert!(text.contains("\"command\":\"proof verify\""), "{text}");
     assert!(text.contains("\"ok\":false"), "{text}");
     assert!(text.contains("\"kind\":\"proof_refused\""), "{text}");
     assert!(text.contains("\"accepted\":false"), "{text}");
@@ -237,6 +238,48 @@ fn proof_verify_fails_closed_without_trust_anchors() {
         text.contains("\"code\":\"ERR_PCC_ACTION_SIGNATURE_INVALID\""),
         "{text}"
     );
+    assert!(text.contains("--trust-anchors <PATH>"), "{text}");
+    assert!(text.contains("--repo <PATH>"), "{text}");
+    assert!(!text.contains("resign-action"), "{text}");
+
+    let human_out = run_verify(fresh_dir.path(), &[valid_proof.to_str().unwrap()]);
+    assert_eq!(
+        human_out.status.code(),
+        Some(1),
+        "missing trust anchors must fail closed in human mode: stdout={} stderr={}",
+        String::from_utf8_lossy(&human_out.stdout),
+        String::from_utf8_lossy(&human_out.stderr)
+    );
+    let human_text = String::from_utf8(human_out.stdout).unwrap();
+    assert!(
+        human_text.contains("ERR_PCC_ACTION_SIGNATURE_INVALID"),
+        "{human_text}"
+    );
+    assert!(
+        human_text.contains("--trust-anchors <PATH>"),
+        "{human_text}"
+    );
+    assert!(human_text.contains("--repo <PATH>"), "{human_text}");
+    assert!(!human_text.contains("resign-action"), "{human_text}");
+
+    let empty_anchors = fresh_dir.path().join("empty-signers");
+    fs::create_dir(&empty_anchors).unwrap();
+    let empty_out = run_verify(
+        fresh_dir.path(),
+        &[
+            valid_proof.to_str().unwrap(),
+            "--trust-anchors",
+            empty_anchors.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(empty_out.status.code(), Some(1), "{empty_out:?}");
+    let empty_text = String::from_utf8(empty_out.stdout).unwrap();
+    assert!(
+        empty_text.contains("--trust-anchors <PATH>"),
+        "{empty_text}"
+    );
+    assert!(empty_text.contains("--repo <PATH>"), "{empty_text}");
+    assert!(!empty_text.contains("resign-action"), "{empty_text}");
 }
 
 #[test]
