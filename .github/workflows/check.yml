@@ -3796,6 +3796,7 @@ jobs:
             printf 'ordinality macos verify-proof smoke fixture\n' > hello.txt
             HOME="$smoke_home" PQVCS_KEY_DIR="$smoke_home/.ord-keys" "$ord_bin" proof create -m "macos smoke test" --output "$smoke_workspace/valid.ocp" --json >/dev/null
           )
+          cp -R "$smoke_repo/.ord/signers" "$smoke_workspace/signers"
           cp "$smoke_workspace/valid.ocp" "$smoke_workspace/refused.ocp"
           python3 - "$smoke_workspace/refused.ocp" <<'PY'
           from pathlib import Path
@@ -3809,6 +3810,7 @@ jobs:
 
           GITHUB_WORKSPACE="$smoke_workspace" \
           INPUT_FILES="valid.ocp" \
+          INPUT_TRUST_ANCHORS="signers" \
             "$verify_bash" ./actions/verify-proof/run.sh --validate-only
 
           accept_out="$tmp_verify/accept.out"
@@ -3820,6 +3822,7 @@ jobs:
           GITHUB_OUTPUT="$accept_out" \
           GITHUB_STEP_SUMMARY="$accept_summary" \
           INPUT_FILES="valid.ocp" \
+          INPUT_TRUST_ANCHORS="signers" \
             "$verify_bash" ./actions/verify-proof/run.sh
 
           refuse_out="$tmp_verify/refuse.out"
@@ -3832,6 +3835,7 @@ jobs:
           GITHUB_OUTPUT="$refuse_out" \
           GITHUB_STEP_SUMMARY="$refuse_summary" \
           INPUT_FILES="refused.ocp" \
+          INPUT_TRUST_ANCHORS="signers" \
             "$verify_bash" ./actions/verify-proof/run.sh || refuse_rc=$?
           if (( refuse_rc != 1 )); then
             echo "Expected refused proof verification to exit 1, got $refuse_rc" >&2
