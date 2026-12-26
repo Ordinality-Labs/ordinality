@@ -636,6 +636,7 @@ fn scan_revision_with_rules_options(
         repo,
         idx,
         include,
+        &[],
         preserve_conflicts,
         &batch,
         None,
@@ -684,6 +685,33 @@ pub fn scan_revision_with_store_at(
     )
 }
 
+/// [`scan_revision_with_store`] limited to traversing `path_scope` (and its
+/// ancestor directories), keeping all non-scoped entries unchanged from the
+/// persisted tree. `path_scope` is separate from `include` so it never
+/// bypasses `max_new_file_size`.
+pub fn scan_revision_with_store_scoped(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    path_scope: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+    git_rules: GitWcRules,
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_and_rules_inner(
+        repo,
+        idx,
+        include,
+        path_scope,
+        &[],
+        scan_store,
+        None,
+        git_rules,
+        None,
+        true,
+        true,
+    )
+}
+
 /// Full working-copy scan over a caller-supplied object store and [`GitWcRules`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_revision_with_store_and_rules(
@@ -700,6 +728,7 @@ pub(crate) fn scan_revision_with_store_and_rules(
         repo,
         idx,
         include,
+        &[],
         preserve_conflicts,
         scan_store,
         change_time,
@@ -728,6 +757,7 @@ pub fn scan_revision_with_store_and_rules_options(
         repo,
         idx,
         include,
+        &[],
         preserve_conflicts,
         scan_store,
         change_time,
