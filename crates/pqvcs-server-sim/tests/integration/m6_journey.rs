@@ -43,6 +43,10 @@ use super::m6_export::{
     TestDir,
 };
 use super::m6_witness::positive_receipt_for_journey;
+use crate::m6_cache::{
+    current_local_baseline_cache_key, load_or_produce_local_baseline_in, m6_cache_dir,
+    ord_binary_sha384_hex,
+};
 
 pub(crate) const ADMIN_A: [u8; 16] = [10; 16];
 pub(crate) const CLIENT_A1: [u8; 16] = [11; 16];
@@ -300,41 +304,7 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn run_local_baseline(directory: &TestDir) -> Value {
-    let archive = directory.path().join("baseline-archive");
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".to_owned()
-        } else {
-            "python3".to_owned()
-        }
-    });
-    let root = workspace_root();
-    let mut pythonpath = vec![root.clone()];
-    if let Some(existing) = std::env::var_os("PYTHONPATH") {
-        pythonpath.extend(std::env::split_paths(&existing));
-    }
-    let joined_pythonpath = std::env::join_paths(pythonpath).expect("join PYTHONPATH");
-    let mut command = Command::new(python);
-    command
-        .env("PYTHONPATH", joined_pythonpath)
-        .arg(root.join("docs/m6/local_baseline.py"))
-        .arg("--ord")
-        .arg(ord_binary())
-        .arg("--json")
-        .arg("--archive-dir")
-        .arg(&archive);
-    if let Some(runner) = offline_runner_setting() {
-        command.arg("--offline-runner").arg(runner);
-    }
-    let output = command.output().expect("run local baseline");
-    assert!(
-        output.status.success(),
-        "local baseline failed: {}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let summary: Value = serde_json::from_slice(&output.stdout).expect("baseline JSON");
+fn assert_valid_local_baseline_summary(summary: &Value) {
     assert_eq!(summary["passed"], true);
     assert_eq!(summary["hosted_configuration"], "none");
     assert_eq!(summary["scenarios"].as_array().map_or(0, Vec::len), 4);
@@ -346,6 +316,57 @@ fn run_local_baseline(directory: &TestDir) -> Value {
             .is_some_and(|label| label != "unavailable" && !label.is_empty()),
         "local baseline did not record strong offline isolation: {summary}"
     );
+}
+
+fn run_local_baseline(directory: &TestDir) -> Value {
+    let archive = directory.path().join("baseline-archive");
+    let ord_digest = ord_binary_sha384_hex();
+    let offline_runner = offline_runner_setting();
+    let cache_key = current_local_baseline_cache_key(&ord_digest, offline_runner.as_deref());
+    let summary =
+        load_or_produce_local_baseline_in(&m6_cache_dir(), &cache_key, &archive, |archive_dir| {
+            let python = std::env::var("PYTHON").unwrap_or_else(|_| {
+                if cfg!(windows) {
+                    "python".to_owned()
+                } else {
+                    "python3".to_owned()
+                }
+            });
+            let root = workspace_root();
+            let mut pythonpath = vec![root.clone()];
+            if let Some(existing) = std::env::var_os("PYTHONPATH") {
+                pythonpath.extend(std::env::split_paths(&existing));
+            }
+            let joined_pythonpath = std::env::join_paths(pythonpath).expect("join PYTHONPATH");
+            let mut command = Command::new(python);
+            command
+                .env("PYTHONPATH", joined_pythonpath)
+                .arg(root.join("docs/m6/local_baseline.py"))
+                .arg("--ord")
+                .arg(ord_binary())
+                .arg("--ord-sha384")
+                .arg(&ord_digest)
+                .arg("--json")
+                .arg("--archive-dir")
+                .arg(archive_dir);
+            if let Some(runner) = &offline_runner {
+                command.arg("--offline-runner").arg(runner);
+            }
+            let output = command.output().expect("run local baseline");
+            assert!(
+                output.status.success(),
+                "local baseline failed: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let summary_path = archive_dir.join("m6-local-baseline-summary.json");
+            assert!(summary_path.is_file());
+            let summary_bytes = std::fs::read(&summary_path).expect("read baseline summary");
+            let parsed: Value = serde_json::from_slice(&summary_bytes).expect("baseline JSON");
+            assert_valid_local_baseline_summary(&parsed);
+            summary_bytes
+        });
+    assert_valid_local_baseline_summary(&summary);
     assert!(archive.join("m6-local-baseline-summary.json").is_file());
     json!({
         "passed": summary["passed"],
@@ -777,8 +798,20 @@ fn m6_journey_complete_exit_path_rehearsal() {
     write_signer_files(&unenrolled.signer_files, &signers);
     make_read_only(replay.path());
     let before = snapshot(replay.path());
-    let self_contained = verify_in(replay.path(), false, &signers);
-    let with_objects = verify_in(replay.path(), true, &signers);
+    let replay_path = replay.path();
+    let signers_path = signers.as_path();
+    let (self_contained, with_objects) = std::thread::scope(|scope| {
+        let self_contained_handle = scope.spawn(|| verify_in(replay_path, false, signers_path));
+        let with_objects_handle = scope.spawn(|| verify_in(replay_path, true, signers_path));
+        (
+            self_contained_handle
+                .join()
+                .expect("self-contained replay thread"),
+            with_objects_handle
+                .join()
+                .expect("object-root replay thread"),
+        )
+    });
     for output in [&self_contained, &with_objects] {
         assert_eq!(
             output.status.code(),
