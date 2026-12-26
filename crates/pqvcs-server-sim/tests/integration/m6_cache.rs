@@ -5,9 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 
-use crate::common::hosted::python_executable;
-use crate::common::m6_signed_proof::trust_anchors_from_signer_keys;
-use crate::common::test_keys::{load_key_pair, TEST_ONLY_STRICT_M6_DEVICE_KEY};
 use crate::m6_export::{
     executable_on_path, hex_bytes, ord_binary, workspace_root, ProducedProof,
     LINUX_READ_ONLY_BOOTSTRAP,
@@ -19,6 +16,9 @@ use pqvcs_server_proofs::change_proof::{
 use pqvcs_server_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
+use pqvcs_server_sim_test_support::hosted::python_executable;
+use pqvcs_server_sim_test_support::m6_signed_proof::trust_anchors_from_signer_keys;
+use pqvcs_server_sim_test_support::test_keys::{load_key_pair, TEST_ONLY_STRICT_M6_DEVICE_KEY};
 use pqvcs_wire::hosted_enrollment::EvidenceClass;
 
 static CACHE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);

@@ -117,6 +117,7 @@ pub mod encoding;
 pub mod git_closure_privacy;
 pub mod helpers;
 pub mod hosted;
+pub mod m6_signed_proof;
 pub mod monitor_f3;
 pub mod operations;
 pub mod prepare;
@@ -125,6 +126,7 @@ pub mod real_os_temp;
 pub mod release_closure;
 pub mod stop_observation;
 pub mod storage;
+pub mod test_keys;
 pub mod tombstones;
 pub mod unpublished_work;
 
