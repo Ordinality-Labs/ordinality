@@ -3681,6 +3681,26 @@ jobs:
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
             cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli --features fault-injection --test fault_integration >> "$CARGO_ACTIVE_UNITS_FILE"
           fi
+      - name: Ensure Bash 4+ and jq for macOS smoke tests
+        run: |
+          set -euo pipefail
+          bash4=""
+          for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
+            [[ -n "$candidate" && -x "$candidate" ]] || continue
+            major="$("$candidate" -c 'printf "%s\n" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || echo 0)"
+            if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 4 )); then
+              bash4="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$bash4" ]]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install bash
+            bash4="$(brew --prefix bash)/bin/bash"
+          fi
+          echo "$(dirname "$bash4")" >> "$GITHUB_PATH"
+          if ! command -v jq >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install jq
+          fi
       - name: Smoke-test pqvcs-sign locally on macOS
         run: |
           onramp_bash=""
