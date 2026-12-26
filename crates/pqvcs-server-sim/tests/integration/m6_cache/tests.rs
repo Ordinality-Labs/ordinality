@@ -2,19 +2,24 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::LazyLock;
 
-use crate::m6_export::hex_bytes;
+use crate::common::m6_signed_proof::trust_anchors_from_signer_keys;
+use crate::common::test_keys::{load_key_pair, TEST_ONLY_STRICT_M6_DEVICE_KEY};
+use crate::m6_export::{hex_bytes, ProducedProof};
+use pqvcs_server_hosted::hosted_archive::ArchiveObjectKind;
 use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_wire::hosted_enrollment::EvidenceClass;
 
 use super::pilot_and_baseline::{
     local_baseline_cache_key, local_baseline_cache_path, pilot_production_cache_key,
     pilot_production_cache_path, LOCAL_BASELINE_SUMMARY_FILE,
 };
 use super::{
-    linux_unshare_cache_key_for, linux_unshare_cache_path,
+    evidence_object, linux_unshare_cache_key_for, linux_unshare_cache_path,
     load_or_probe_linux_unshare_candidate_in, load_or_produce_local_baseline_in,
     load_or_produce_pilot_production_in, load_or_produce_real_proof_in, ord_binary_sha384_hex_in,
-    produced_proof_cache_path, resolve_staged_trust_anchors, PilotProduction,
+    produced_proof_cache_path, resolve_staged_trust_anchors, PilotProduction, SignerKeyPairs,
 };
 
 #[test]
@@ -88,6 +93,50 @@ fn linux_unshare_disk_cache_persists_some_and_none_and_recovers_from_corruption(
     assert_eq!(none_probes, 1);
 }
 
+fn synthetic_produced_proof_with_signer_keys() -> (ProducedProof, SignerKeyPairs) {
+    static DEVICE_SIGNER_KEY: LazyLock<(Vec<u8>, Vec<u8>)> = LazyLock::new(|| {
+        let pair = load_key_pair(TEST_ONLY_STRICT_M6_DEVICE_KEY);
+        let public = pair.public();
+        (public.alg().id().to_vec(), public.encode())
+    });
+
+    let signer_keys = vec![DEVICE_SIGNER_KEY.clone()];
+    let trust_anchors =
+        trust_anchors_from_signer_keys(&signer_keys, true).expect("synthetic trust anchors");
+    let dependency_bytes = b"synthetic-dependency-object";
+    let dependency_id = sha384(dependency_bytes);
+    let objects = vec![
+        evidence_object(
+            "evidence/canonical-policy.bin",
+            ArchiveObjectKind::Policy,
+            EvidenceClass::PolicyReleases,
+            b"synthetic-canonical-policy",
+            false,
+        ),
+        evidence_object(
+            &format!("objects/{}", hex_bytes(&dependency_id)),
+            ArchiveObjectKind::Dependency,
+            EvidenceClass::DependencyObjects,
+            dependency_bytes,
+            true,
+        ),
+    ];
+
+    (
+        ProducedProof {
+            proof_bytes: b"synthetic-produced-proof-bytes".to_vec(),
+            objects,
+            trust_anchors,
+            signer_files: vec![("device.pub".to_owned(), b"synthetic-signer-file".to_vec())],
+            original_verify_stdout: br#"{"ok":true,"synthetic":true}"#.to_vec(),
+            create_stdout: br#"{"data":{"proof_path":"synthetic.ocp"}}"#.to_vec(),
+            stderr_bytes: b"synthetic-stderr\n".to_vec(),
+            ord_invocations: 3,
+        },
+        signer_keys,
+    )
+}
+
 #[test]
 fn produced_proof_disk_cache_round_trips_recovers_from_corruption_and_invalidates_on_digest_change()
 {
@@ -98,7 +147,7 @@ fn produced_proof_disk_cache_round_trips_recovers_from_corruption_and_invalidate
     let mut produce_calls = 0usize;
     let first = load_or_produce_real_proof_in(dir.path(), &digest_a, || {
         produce_calls += 1;
-        crate::m6_export::produce_real_proof_with_signer_keys()
+        synthetic_produced_proof_with_signer_keys()
     });
     assert_eq!(produce_calls, 1);
 
@@ -119,7 +168,7 @@ fn produced_proof_disk_cache_round_trips_recovers_from_corruption_and_invalidate
     fs::write(&path_a, b"corrupt-cache-bytes").unwrap();
     let recovered = load_or_produce_real_proof_in(dir.path(), &digest_a, || {
         produce_calls += 1;
-        crate::m6_export::produce_real_proof_with_signer_keys()
+        synthetic_produced_proof_with_signer_keys()
     });
     assert_eq!(produce_calls, 2);
     let reused = load_or_produce_real_proof_in(dir.path(), &digest_a, || {
@@ -130,7 +179,7 @@ fn produced_proof_disk_cache_round_trips_recovers_from_corruption_and_invalidate
     // Different ord binary digest misses cache and writes a new entry.
     let rebuilt = load_or_produce_real_proof_in(dir.path(), &digest_b, || {
         produce_calls += 1;
-        crate::m6_export::produce_real_proof_with_signer_keys()
+        synthetic_produced_proof_with_signer_keys()
     });
     assert_eq!(produce_calls, 3);
     assert!(!rebuilt.proof_bytes.is_empty());

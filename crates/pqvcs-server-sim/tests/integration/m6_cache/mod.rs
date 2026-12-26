@@ -75,7 +75,7 @@ pub(crate) fn warrant_eval_time(proof_bytes: &[u8]) -> Option<String> {
     warrant.uint(W_NOT_BEFORE).map(|ms| ms.to_string())
 }
 
-fn evidence_object(
+pub(super) fn evidence_object(
     name: &str,
     kind: ArchiveObjectKind,
     class: EvidenceClass,
