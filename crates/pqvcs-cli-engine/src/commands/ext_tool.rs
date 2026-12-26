@@ -10,6 +10,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli_core::wc::portable::is_windows_reserved_device;
+
 use crate::error::CliError;
 pub use crate::repo::MERGETOOL_PRESET_NAMES as PRESET_NAMES;
 
@@ -168,8 +170,8 @@ pub fn safe_stem(repo_path: &[u8]) -> Option<String> {
         out.pop();
     }
     if out.is_empty()
-        || crate::wc::portable::is_windows_reserved_device(raw_stem)
-        || crate::wc::portable::is_windows_reserved_device(out.as_bytes())
+        || is_windows_reserved_device(raw_stem)
+        || is_windows_reserved_device(out.as_bytes())
     {
         return None;
     }
