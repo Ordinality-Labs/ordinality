@@ -350,6 +350,7 @@ pub fn config_access_count() -> usize {
 /// (Requirement 4.8). It is written last, so a setup that stopped early
 /// leaves the Bridge off.
 pub fn is_colocated(repo: &Repo) -> bool {
+    crate::register_bridge_provider();
     #[cfg(debug_assertions)]
     BRIDGE_CONFIG_ACCESSES.with(|c| c.set(c.get().saturating_add(1)));
     is_real_file(&config_path(repo))
@@ -357,6 +358,7 @@ pub fn is_colocated(repo: &Repo) -> bool {
 
 /// Reads `.ord/git/config`, or `None` when the Repository isn't colocated.
 pub fn read_config(repo: &Repo) -> Result<Option<BridgeConfig>, CliError> {
+    crate::register_bridge_provider();
     #[cfg(debug_assertions)]
     BRIDGE_CONFIG_ACCESSES.with(|c| c.set(c.get().saturating_add(1)));
     let path = config_path(repo);
@@ -743,6 +745,7 @@ fn open_exclude_file(dot_git: &Path, exclude_path: &Path) -> Result<File, CliErr
 /// Writes `.ord/git/config` through a flushed temporary file and a rename.
 #[doc(hidden)]
 pub fn write_config(bridge_dir: &Path, bridge: &BridgeConfig) -> Result<(), CliError> {
+    crate::register_bridge_provider();
     atomic_write_with_retry(
         &bridge_dir.join("config"),
         render_config(bridge).as_bytes(),
