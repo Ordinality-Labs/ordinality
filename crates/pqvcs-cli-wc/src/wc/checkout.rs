@@ -841,7 +841,7 @@ mod legacy_drop {
 }
 
 /// Every proper ancestor directory of `path`, shallowest first.
-fn ancestors(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn ancestors(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     path.iter()
         .enumerate()
         .filter(|&(_, &b)| b == b'/')
@@ -853,7 +853,7 @@ fn depth(path: &[u8]) -> usize {
 }
 
 /// The parent of `path` and its last component.
-fn split_last(path: &[u8]) -> (&[u8], &[u8]) {
+pub(crate) fn split_last(path: &[u8]) -> (&[u8], &[u8]) {
     match path.iter().rposition(|&b| b == b'/') {
         Some(i) => (
             path.get(..i).unwrap_or_default(),
@@ -887,12 +887,12 @@ fn os_name_for_unix(c: &[u8], is_macos: bool) -> Option<&OsStr> {
 }
 
 #[cfg(unix)]
-fn os_name(c: &[u8]) -> Option<&OsStr> {
+pub(crate) fn os_name(c: &[u8]) -> Option<&OsStr> {
     os_name_for_unix(c, cfg!(target_os = "macos"))
 }
 
 #[cfg(not(unix))]
-fn os_name(c: &[u8]) -> Option<&OsStr> {
+pub(crate) fn os_name(c: &[u8]) -> Option<&OsStr> {
     if is_hfs_repository_alias(c) || windows_name_problem(c).is_some() {
         return None;
     }
@@ -903,7 +903,7 @@ fn os_name(c: &[u8]) -> Option<&OsStr> {
 /// can't be named on this platform (then nothing of the Tree's is there).
 /// Components are pushed one at a time, so no separator inside one is ever
 /// parsed; Tree names never hold `/`, `.` or `..` (`check_entry_name`).
-fn abs_path(root: &Path, rel: &[u8]) -> Option<PathBuf> {
+pub(crate) fn abs_path(root: &Path, rel: &[u8]) -> Option<PathBuf> {
     let mut p = root.to_path_buf();
     for c in rel.split(|&b| b == b'/') {
         p.push(os_name(c)?);
@@ -969,7 +969,7 @@ fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
 
 /// A real directory: not a symlink, junction or other link std reports as one.
 fn is_real_dir(m: &Metadata) -> bool {
-    m.file_type().is_dir() && !m.file_type().is_symlink()
+    pqvcs_cli_core::helpers::is_real_dir_metadata(m)
 }
 
 /// Whether `name` contains an 8.3 short-name tilde-digit pattern (`~[0-9]`).
@@ -1058,13 +1058,13 @@ fn set_exec(_f: &File, _exec: bool) -> io::Result<()> {
 /// Whether the link `m` is a Windows directory link (or junction), which
 /// `remove_dir` removes; the link itself, never its target.
 #[cfg(windows)]
-fn is_dir_link(m: &Metadata) -> bool {
+pub(crate) fn is_dir_link(m: &Metadata) -> bool {
     use std::os::windows::fs::FileTypeExt;
     m.file_type().is_symlink_dir()
 }
 
 #[cfg(not(windows))]
-fn is_dir_link(_m: &Metadata) -> bool {
+pub(crate) fn is_dir_link(_m: &Metadata) -> bool {
     false
 }
 
@@ -3396,10 +3396,10 @@ fn run(
     Ok((report, next))
 }
 
-mod dir_cache;
+pub(crate) mod dir_cache;
 mod fs_ops;
 mod parents;
-mod plan;
+pub(crate) mod plan;
 mod prepass;
 mod sync;
 #[cfg(unix)]
