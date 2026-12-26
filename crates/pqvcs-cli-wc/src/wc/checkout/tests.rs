@@ -81,17 +81,24 @@ fn assert_checkout_differential(
     assert_eq!(legacy.1, optimized.1);
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn write_byte_path_scenario(f: &mut Fixture) -> Vec<CheckoutReport> {
     write(f, "a/b", b"old");
     write(f, "ab", b"neighbor");
-    write_bytes(f, b"raw/\xff", b"raw-old");
-    write_bytes(f, b"raw/\x01control", b"control");
+    for (rel, bytes) in [
+        (b"raw/\xff".as_slice(), b"raw-old".as_slice()),
+        (b"raw/\x01control".as_slice(), b"control".as_slice()),
+    ] {
+        let p = abs_path(&root(f), rel).unwrap();
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, bytes).unwrap();
+    }
     assert!(snap(f));
     let original = current_flat(f);
     let target = with(original.clone(), "a/b", None);
-    let target = with(target, "a", Some(file(f, b"replacement")));
-    let target = with_bytes(target, b"raw/\xff", Some(file(f, b"raw-new")));
+    let mut target = with(target, "a", Some(file(f, b"replacement")));
+    let entry = file(f, b"raw-new");
+    put_path(&mut target, b"raw/\xff".to_vec(), entry);
     let first = go(f, &tree_of(f, &target));
     let second = go(f, &tree_of(f, &original));
     vec![first, second]
@@ -362,28 +369,6 @@ fn set_listable(dir: &Path, listable: bool) {
     let _ = (dir, listable);
 }
 
-#[cfg(unix)]
-fn with_bytes(
-    mut map: BTreeMap<Vec<u8>, Entry>,
-    path: &[u8],
-    e: Option<Entry>,
-) -> BTreeMap<Vec<u8>, Entry> {
-    match e {
-        Some(e) => put_path(&mut map, path.to_vec(), e),
-        None => {
-            map.remove(path);
-        }
-    }
-    map
-}
-
-#[cfg(unix)]
-fn write_bytes(f: &Fixture, path: &[u8], bytes: &[u8]) {
-    let p = abs_path(&root(f), path).unwrap();
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, bytes).unwrap();
-}
-
 fn run_checkout_once(
     legacy: bool,
     folding: Option<NameFolding>,
@@ -553,7 +538,6 @@ fn drop_records_match_legacy_on_prefix_neighbors_and_arbitrary_bytes() {
     }
 }
 
-#[cfg(unix)]
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn checkout_reports_and_state_match_legacy_for_prefixes_and_byte_names() {
@@ -958,11 +942,10 @@ fn resumed_checkout_succeeds_beneath_unchanged_search_only_ancestor() {
     fault::clear();
     assert!(crashed.is_err());
     assert!(marker_path(&f.repo).exists());
-    let err_msg = format!("{:?}", crashed.as_ref().unwrap_err());
     assert_eq!(
         read(&f, "private/docs/notes.txt").unwrap(),
         b"new",
-        "checkout stopped before replacing notes.txt: {err_msg}"
+        "{crashed:?}"
     );
 
     pqvcs_cli_core::repo::dir_flush_log::take();
@@ -1026,11 +1009,10 @@ fn resumed_checkout_fails_closed_when_changed_parent_is_unreadable() {
     fault::clear();
     assert!(crashed.is_err());
     assert!(marker_path(&f.repo).exists());
-    let err_msg = format!("{:?}", crashed.as_ref().unwrap_err());
     assert_eq!(
         read(&f, "private/sub/new.txt").as_deref(),
         Some(b"new".as_slice()),
-        "checkout stopped before creating sub/new.txt: {err_msg}"
+        "{crashed:?}"
     );
 
     let blocked = resume_report(&f.repo, &mut f.idx, &f.device);
