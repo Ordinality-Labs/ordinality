@@ -193,6 +193,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/test_artifact_schemas_batch.py",
     "scripts/validate_artifact_schemas.py",
     "scripts/test_doc_honesty.py",
+    "scripts/test_doc_honesty_proof.py",
     "examples/ci/*",
     "actions/compare-repro-records/*",
     "actions/fetch-preview-binary.sh",
