@@ -335,8 +335,8 @@ fresh, read-only, disconnected directory. Examples remain the M5 verifier
 forms:
 
 ```text
-ord proof verify change.ocp --json
-ord proof verify change.ocp --object-root objects --json
+ord proof verify change.ocp --trust-anchors signers --json
+ord proof verify change.ocp --trust-anchors signers --object-root objects --json
 ```
 
 Replay preserves the M5 outcomes and exit codes: `0` only for complete

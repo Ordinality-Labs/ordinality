@@ -169,12 +169,15 @@ your normal key store.
 
 ### Step 3 — Proof-producing save/sync flow
 
-- **What happens:** Inside the same agent run, the action invokes
-  `ord proof create --json`. The command writes the one-time `.acw` warrant
-  under `.ord/proofs/warrants` and the `.ocp` proof bundle under `.ord/proofs`,
-  recording the proof fingerprint, inner evidence-package fingerprint, durable
-  receipt, Git mapping, and eight checked evidence areas: repository, proposal,
-  policy, warrant, authorization, integration, durability, and publication.
+- **What happens:** Outside the active agent run environment, the harness issues
+  the one-time `.acw` warrant under `.ord/proofs/warrants` via
+  `ord proof warrant --run <run_id> --output <warrant_path> --json`. Inside the
+  same agent run, the action then invokes
+  `ord proof create --json --warrant <warrant_path>` to write the `.ocp` proof
+  bundle under `.ord/proofs`, recording the proof fingerprint, inner
+  evidence-package fingerprint, durable receipt, Git mapping, and eight checked
+  evidence areas: repository, proposal, policy, warrant, authorization,
+  integration, durability, and publication.
 - **What you see:** `3. Proof-producing save/sync flow: passed` and the proof
   fingerprint. Because the fingerprint is derived from the exact receipt bytes,
   altering any covered byte invalidates it.
@@ -182,8 +185,10 @@ your normal key store.
 ### Step 4 — Fresh-process proof verification
 
 - **What happens:** In a separate process, the runner invokes
-  `ord proof verify <proof_path> --json` to verify the proof without relying on
-  in-memory state from the producer process.
+  `ord proof verify <proof_path> --trust-anchors .ord/signers --evaluation-time <ms> --json`
+  to verify the proof against the repository's signer trust anchors and explicit
+  logical evaluation time without relying on in-memory state from the producer
+  process.
 - **What you see:** `4. Fresh-process proof verification: passed`. All eight
   evidence areas verify independently after the producing command exits.
 
@@ -204,11 +209,14 @@ your normal key store.
 
 ### Step 6 — Copied-bundle verification with network unavailable
 
-- **What happens:** The runner copies only the positive `.ocp` proof bundle to
-  a separate verifier-only directory as `copied-proof.ocp`—without copying
-  keys, object roots, repository configuration, or policy state—and runs
-  `ord proof verify copied-proof.ocp --json` in a fresh process with network
-  access removed. The offline verdict must match Step 4.
+- **What happens:** The runner copies the positive `.ocp` proof bundle to a
+  separate verifier-only directory as `copied-proof.ocp` and copies the
+  repository's public signer trust anchors (`.ord/signers`) to
+  `verifier-only/signers`—without copying private keys, object roots, repository
+  configuration, or policy state—and runs
+  `ord proof verify verifier-only/copied-proof.ocp --trust-anchors verifier-only/signers --evaluation-time <ms> --json`
+  in a fresh process with network access removed. The offline verdict must match
+  Step 4.
 - **What you see:**
   - `6. Copied-bundle verification with network unavailable: passed`
   - `Offline result identical to step 4: true`

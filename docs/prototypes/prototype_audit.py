@@ -58,6 +58,7 @@ try:
         audit_forbidden_crypto,
         audit_live_prototype_execution,
         audit_readme_anchors,
+        check_proof_verify_trust_anchors,
         collect_prototype_files,
         extract_ord_commands_from_text,
         github_heading_slugs,
@@ -88,6 +89,7 @@ except ModuleNotFoundError:
         audit_forbidden_crypto,
         audit_live_prototype_execution,
         audit_readme_anchors,
+        check_proof_verify_trust_anchors,
         collect_prototype_files,
         extract_ord_commands_from_text,
         github_heading_slugs,
@@ -363,6 +365,16 @@ def audit_html_text(path: Path, text: str) -> FileAudit:
         for name, pattern in UNSHIPPED_PATTERNS.items():
             for match in pattern.finditer(line):
                 findings.append(f"{path}:{line_no}: unshipped[{name}]: {match.group(0)}")
+        if path.name == "TryIt.html" and '"diagnosticOnly"' in line:
+            unshipped_counts["diagnostic-only-camel"] = unshipped_counts.get("diagnostic-only-camel", 0) + 1
+            findings.append(f'{path}:{line_no}: unshipped[diagnostic-only-camel]: "diagnosticOnly"')
+
+    if path.name == "TryIt.html":
+        for line_no, cmd in extract_ord_commands_from_text(path, text):
+            trust_err = check_proof_verify_trust_anchors(cmd)
+            if trust_err is not None:
+                unshipped_counts["bare-proof-verify"] = unshipped_counts.get("bare-proof-verify", 0) + 1
+                findings.append(f"{path}:{line_no}: unshipped[bare-proof-verify]: {trust_err}")
 
     return FileAudit(
         path=path,

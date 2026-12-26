@@ -23,7 +23,7 @@ pub enum ProofCommand {
     Create(super::proof_create::ProofCreateArgs),
     /// Issue a device-signed agent change warrant for an active agent run.
     Warrant(super::proof_create::ProofWarrantArgs),
-    /// Verify one portable proof bundle offline (with optional local `--repo` or `--object-root` lookups).
+    /// Verify one portable proof bundle offline (requires `--trust-anchors` or `--repo`; optional `--object-root` lookups).
     Verify(super::proof_verify::ProofVerifyArgs),
     /// Compose a protected proof from explicit local evidence.
     Protect(super::proof_protect::ProofProtectArgs),

@@ -25,7 +25,7 @@ explicit `verify-fixture` adapter mode.
 The future production command surface is:
 
 ```text
-ord proof verify PATH [--repo PATH] [--object-root PATH]... [--witness-trust-anchors PATH] [--evaluation-time N] [--json]
+ord proof verify PATH [--trust-anchors PATH]... [--repo PATH] [--object-root PATH]... [--witness-trust-anchors PATH] [--evaluation-time N] [--json]
 ```
 
 The logical input is:
@@ -33,7 +33,8 @@ The logical input is:
 | input | required | rule |
 | --- | --- | --- |
 | canonical proof bytes | yes | Exact `pqvcs/change-proof/v1` or `pqvcs/change-proof/v2` envelope bytes. A JSON projection, legacy record, wrong tag, or wrong schema is `ERR_PCC_SCHEMA_UNSUPPORTED` before semantic evaluation. |
-| repository path | no | May be used only through a read-only lock/read-only object access. A self-contained bundle needs no repository. |
+| signer trust anchors | at least one of `--trust-anchors` or `--repo` | Explicit trusted signer public key file or directory (`--trust-anchors PATH`, such as `.ord/signers`; repeatable). Canonical verification fails closed (`ERR_PCC_ACTION_SIGNATURE_INVALID`) when neither `--trust-anchors` nor `--repo` supplies signer trust anchors. |
+| repository path | no (unless `--trust-anchors` is omitted) | May be used only through a read-only lock/read-only object access to supply `.ord/signers` signer trust anchors and resolve referenced objects. A self-contained bundle needs no repository when `--trust-anchors` is supplied. |
 | object roots | no | Zero or more explicitly named read-only content-addressed object roots. Objects outside those roots are unavailable; missing required objects are incomplete, never success. |
 | witness trust anchors | no | Optional path to a bounded canonical `pqvcs/witness-trust-anchors/v1` file (`--witness-trust-anchors PATH`) supplying pinned witness trust anchors for protected `pqvcs/change-proof/v2` proofs. |
 | evaluation time | no | Logical unsigned 64-bit milliseconds since the Unix epoch, used only for warrant time predicates. The verifier never reads a wall clock and never fabricates one. In canonical verification, if required time evidence cannot be established, the proof is incomplete. In the synthetic Wave 1 fixture adapter the flag exercises the explicit-time oracle in the fixture's self-consistent numeric time units; when it is absent the time-window oracle is not executed. That omission is part of the explicitly non-canonical adapter scope and must not be carried into canonical acceptance. |

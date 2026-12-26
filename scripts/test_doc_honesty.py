@@ -48,6 +48,15 @@ INTERNAL_PLANNING_NOTE_RE = re.compile(
     r"\bName\s+pending\s+decision\s+D\d+\b|docs/m9/(?:corpus_tool\.py|schemas/)",
     re.IGNORECASE,
 )
+DIAGNOSTIC_ONLY_CAMEL_RE = re.compile(r'"diagnosticOnly"')
+PROOF_VERIFY_INVOCATION_RE = re.compile(
+    r'(?:\$?"\$ORD"|\bord)\s+proof\s+verify\b([^\n`|;&]*)',
+)
+PROOF_VERIFY_TRUST_FLAG_RE = re.compile(r"(?:--trust-anchors\b|--repo\b|--help\b|-h\b)")
+PROOF_VERIFY_REFUSAL_CONTEXT_RE = re.compile(
+    r"(?:ERR_PCC_ACTION_SIGNATURE_INVALID|\bfails?\s+closed\b|\brefus(?:al|ed)\b|\bwithout\s+(?:--trust-anchors|trust\s+anchors)\b|doc-honesty:\s*allow-bare-proof-verify)",
+    re.IGNORECASE,
+)
 SPEC_PATH_CHECK_DIRS = tuple(
     Path(p) for p in ("docs/format-spec", "docs/m2", "docs/m3", "docs/m4", "docs/m5")
 )
@@ -423,11 +432,49 @@ def _is_public_user_guide_or_onramp(rel_path: str) -> bool:
     )
 
 
+def _checks_proof_verify_trust_anchors(rel_path: str) -> bool:
+    return (
+        rel_path in ("README.md", "CONTRIBUTING.md", "SECURITY.md", "docs/README.md")
+        or rel_path.startswith(("docs/guides/", "docs/onramp/", "docs/m5/"))
+    )
+
+
+def _proof_verify_args_have_concrete_target(raw_args: str) -> bool:
+    """Return True if the args after `ord proof verify` include a concrete bundle/path target."""
+    tokens = raw_args.strip().split()
+    if not tokens:
+        return False
+    flags_taking_value = {
+        "--repo",
+        "--trust-anchors",
+        "--object-root",
+        "--witness-trust-anchors",
+        "--evaluation-time",
+    }
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx].strip("[].,;:)")
+        if not tok:
+            idx += 1
+            continue
+        if tok.startswith("-"):
+            flag_name = tok.split("=", 1)[0]
+            if flag_name in flags_taking_value and "=" not in tok:
+                idx += 2
+            else:
+                idx += 1
+            continue
+        # Non-flag token: treat as a concrete path/bundle argument (e.g., notes.ocp, <proof_path>, PATH).
+        return True
+    return False
+
+
 def scan_hygiene_lines(rel_path: str, text: str) -> list[str]:
     """Scan a markdown document for internal engineering leaks and merge markers."""
     violations: list[str] = []
     check_entry_or_guide = _is_public_entry_or_guide(rel_path)
     check_user_guide = _is_public_user_guide_or_onramp(rel_path)
+    check_proof_verify = _checks_proof_verify_trust_anchors(rel_path)
 
     for lineno, line in enumerate(text.splitlines(), start=1):
         if (check_user_guide or check_entry_or_guide) and LOCK_MODE_RE.search(line):
@@ -440,6 +487,23 @@ def scan_hygiene_lines(rel_path: str, text: str) -> list[str]:
             violations.append(f"{rel_path}:{lineno}: internal milestone label (`M1`–`M9`) in public user guide or on-ramp doc")
         if check_user_guide and INTERNAL_PLANNING_NOTE_RE.search(line):
             violations.append(f"{rel_path}:{lineno}: internal planning note or internal `docs/m9/` tooling/schema reference in public user guide")
+        if DIAGNOSTIC_ONLY_CAMEL_RE.search(line):
+            violations.append(f'{rel_path}:{lineno}: uses `"diagnosticOnly"` instead of `"diagnostic_only"` emitted by `ord proof show --json`')
+
+    if check_proof_verify:
+        for block in iter_logical_blocks(text):
+            joined_block = " ".join(line.strip() for _, line in block)
+            if PROOF_VERIFY_REFUSAL_CONTEXT_RE.search(joined_block):
+                continue
+            for lineno, line in block:
+                for match in PROOF_VERIFY_INVOCATION_RE.finditer(line):
+                    raw_args = match.group(1)
+                    if not _proof_verify_args_have_concrete_target(raw_args):
+                        continue
+                    if not PROOF_VERIFY_TRUST_FLAG_RE.search(raw_args):
+                        violations.append(
+                            f"{rel_path}:{lineno}: `ord proof verify` example omits `--trust-anchors` or `--repo` (fails closed without trust anchors)"
+                        )
 
     return violations
 
@@ -975,6 +1039,41 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(scan_spec_paths(root), [])
+
+    def test_rejects_bare_proof_verify_examples_and_camelcase_diagnostic_only(self) -> None:
+        bad_readme = (
+            "```console\n"
+            '$ "$ORD" proof verify notes.ocp\n'
+            "proof accepted\n"
+            "```\n"
+        )
+        readme_v = scan_markdown_text("README.md", bad_readme)
+        self.assertEqual(len(readme_v), 1)
+        self.assertIn("README.md:2:", readme_v[0])
+        self.assertIn("--trust-anchors", readme_v[0])
+
+        bad_guide = (
+            '- `--json`: emits `"diagnosticOnly":true`.\n\n'
+            "```console\n"
+            "ord proof verify /tmp/change.ocp --json\n"
+            "```\n"
+        )
+        guide_v = scan_markdown_text("docs/guides/proofs-and-hosted.md", bad_guide)
+        self.assertEqual(len(guide_v), 2)
+        self.assertTrue(any('"diagnosticOnly"' in v for v in guide_v), guide_v)
+        self.assertTrue(any("--trust-anchors" in v for v in guide_v), guide_v)
+
+        good_guide = (
+            '- `--json`: emits `"diagnostic_only":true`.\n\n'
+            "Run `ord proof verify` offline.\n\n"
+            "```console\n"
+            "ord proof verify /tmp/change.ocp --trust-anchors .ord/signers --json\n"
+            '$ "$ORD" proof verify --repo . notes.ocp\n'
+            "```\n\n"
+            "Omitting trust anchors fails closed with `ERR_PCC_ACTION_SIGNATURE_INVALID`:\n"
+            "`ord proof verify notes.ocp --json`\n"
+        )
+        self.assertEqual(scan_markdown_text("docs/guides/proofs-and-hosted.md", good_guide), [])
 
 
 if __name__ == "__main__":

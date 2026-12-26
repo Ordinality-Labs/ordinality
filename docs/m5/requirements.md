@@ -228,7 +228,7 @@ uses no network service.
    allowed file and exits successfully.
 3. Run the proof-producing save/sync flow. The command reports the warrant ID,
    proof path, proof digest, durable receipt, and Git mapping.
-4. In a fresh process, run `ord proof verify <proof path> --json`. The output
+4. In a fresh process, run `ord proof verify <proof path> --trust-anchors .ord/signers --evaluation-time <ms> --json`. The output
    reports `accepted: true` and the eight reconstructed decisions.
 5. Run a second agent attempt that changes one path outside the warrant. It
    exits nonzero before acceptance and prints a stable out-of-scope code with

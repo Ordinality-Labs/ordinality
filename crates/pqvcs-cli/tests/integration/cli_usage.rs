@@ -379,7 +379,7 @@ fn help_describes_network_commands_and_current_flag_contracts() {
         !proof_text.contains("without repository or network access"),
         "ord proof --help must not claim verify runs without repository access:\n{proof_text}"
     );
-    for needle in ["--repo", "--object-root"] {
+    for needle in ["--trust-anchors", "--repo", "--object-root"] {
         assert!(
             proof_text.contains(needle),
             "expected {needle:?} in `ord proof --help`:\n{proof_text}"
@@ -397,7 +397,12 @@ fn help_describes_network_commands_and_current_flag_contracts() {
     let proof_verify_help = ord.run(["proof", "verify", "--help"]);
     assert_eq!(proof_verify_help.status.code(), Some(0));
     let proof_verify_text = String::from_utf8_lossy(&proof_verify_help.stdout);
-    for needle in ["`.ocp`", "ordinality.cli.v1"] {
+    for needle in [
+        "`.ocp`",
+        "ordinality.cli.v1",
+        "--trust-anchors",
+        "At least one of `--trust-anchors` or `--repo` is required",
+    ] {
         assert!(
             proof_verify_text.contains(needle),
             "expected {needle:?} in `ord proof verify --help`:\n{proof_verify_text}"

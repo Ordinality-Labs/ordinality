@@ -985,6 +985,45 @@ class PrototypeAuditTest(unittest.TestCase):
                 fail_report,
             )
 
+    def test_tryit_rejects_bare_proof_verify_and_camelcase_diagnostic_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bad_tryit = (
+                '<code class="ord-code">ord proof verify notes.ocp</code>\n'
+                '<pre>{"diagnosticOnly":true}</pre>\n'
+                "<script>\n"
+                "var qsRaw = {\n"
+                "  proof: 'ord init\\nord proof verify bundle.ocp'\n"
+                "};\n"
+                "</script>\n"
+            )
+            tryit_path = tmp / "TryIt.html"
+            tryit_path.write_text(bad_tryit, encoding="utf-8")
+
+            cli_report = audit_cli_commands(tmp)
+            self.assertFalse(cli_report["passed"])
+            self.assertEqual(cli_report["error_count"], 3, cli_report["errors"])
+            self.assertTrue(any("--trust-anchors" in str(e["error"]) for e in cli_report["errors"]))
+            self.assertTrue(any('"diagnosticOnly"' in str(e["error"]) for e in cli_report["errors"]))
+
+            html_audit = audit_html_text(tryit_path, bad_tryit)
+            self.assertEqual(html_audit.unshipped_counts.get("bare-proof-verify"), 2)
+            self.assertEqual(html_audit.unshipped_counts.get("diagnostic-only-camel"), 1)
+            self.assertEqual(html_audit.unshipped_total, 3)
+
+            good_tryit = (
+                '<code class="ord-code">ord proof verify --trust-anchors .ord/signers notes.ocp</code>\n'
+                '<pre>{"diagnostic_only":true}</pre>\n'
+                "<script>\n"
+                "var qsRaw = {\n"
+                "  proof: 'ord init\\nord proof verify --repo . bundle.ocp'\n"
+                "};\n"
+                "</script>\n"
+            )
+            tryit_path.write_text(good_tryit, encoding="utf-8")
+            self.assertTrue(audit_cli_commands(tmp)["passed"])
+            self.assertEqual(audit_html_text(tryit_path, good_tryit).unshipped_total, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

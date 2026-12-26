@@ -207,7 +207,7 @@ scriptable surfaces:
 ```text
 ord proof warrant --run RUN_ID --output PATH [--json]
 ord proof create [--output PATH] [--warrant PATH]
-ord proof verify PATH [--repo PATH] [--object-root PATH]... [--witness-trust-anchors PATH] [--evaluation-time N] [--json]
+ord proof verify PATH [--trust-anchors PATH]... [--repo PATH] [--object-root PATH]... [--witness-trust-anchors PATH] [--evaluation-time N] [--json]
 ord proof show PATH [--json]
 ```
 

@@ -767,8 +767,11 @@ class HarnessArtifactTests(unittest.TestCase):
             "3. Proof-producing save/sync flow: passed",
             "Inside the same agent run: ord proof create --json --warrant <issued warrant_path>",
             "4. Fresh-process proof verification: passed",
+            "Ran in a new process: ord proof verify <proof bundle> --trust-anchors .ord/signers --evaluation-time <ms> --json",
             "5. Out-of-scope refusal with zero mutations: passed",
             "6. Copied-bundle verification with network unavailable: passed",
+            "Copied the proof bundle to verifier-only/copied-proof.ocp and .ord/signers to verifier-only/signers.",
+            "Ran in a fresh network-isolated process: ord proof verify verifier-only/copied-proof.ocp --trust-anchors verifier-only/signers --evaluation-time <ms> --json",
             "Proof fingerprint (SHA-384 digest): sha384:",
             "Refusal: ERR_ACW_SCOPE at demo/out-of-scope.txt",
             "Durable acceptance mutations: none",
@@ -777,6 +780,13 @@ class HarnessArtifactTests(unittest.TestCase):
             "Production evidence: false",
         ):
             self.assertIn(required, output)
+        for line in output.splitlines():
+            if "ord proof verify " in line:
+                self.assertTrue(
+                    "--trust-anchors" in line or "--repo" in line,
+                    f"transcript line omits trust anchors: {line!r}",
+                )
+        self.assertNotIn('"diagnosticOnly"', output)
         self.assertNotIn(str(REPO), output)
         self.assertNotIn(str(Path(tempfile.gettempdir()).resolve()), output)
         self.assertNotIn("\r\n", output)

@@ -24,14 +24,16 @@ use crate::error::CliError;
 use crate::repo::Config;
 
 /// Arguments for the proof verifier.
+///
+/// At least one of `--trust-anchors` or `--repo` is required to accept a proof.
 #[derive(Debug, Args)]
 pub struct ProofVerifyArgs {
     /// Canonical `.ocp` proof bundle.
     pub path: PathBuf,
-    /// Optional read-only repository path whose `.ord/signers` directory supplies trust anchors.
+    /// Optional read-only repository path whose `.ord/signers` directory supplies trust anchors. At least one of `--trust-anchors` or `--repo` is required to accept a proof.
     #[arg(long = "repo")]
     pub repo: Option<PathBuf>,
-    /// Explicit trusted signer public key file or directory (such as `.ord/signers`); repeatable.
+    /// Explicit trusted signer public key file or directory (such as `.ord/signers`); repeatable. At least one of `--trust-anchors` or `--repo` is required to accept a proof.
     #[arg(long = "trust-anchors", value_name = "PATH")]
     pub trust_anchors: Vec<PathBuf>,
     /// Explicit read-only content-addressed object root.

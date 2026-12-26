@@ -36,14 +36,15 @@ Flags:
 - `--output <path>`: destination path for the signed `.acw` warrant.
 - `--json`: emit an `ordinality.cli.v1` JSON envelope.
 
-#### `ord proof verify <path> [--repo <path>] [--object-root <path>...] [--witness-trust-anchors <path>] [--evaluation-time <ms>] [--json]`
+#### `ord proof verify <path> [--trust-anchors <path>...] [--repo <path>] [--object-root <path>...] [--witness-trust-anchors <path>] [--evaluation-time <ms>] [--json]`
 
-Verifies a portable `.ocp` proof bundle completely offline without network access and without taking a repository write lock.
+Verifies a portable `.ocp` proof bundle completely offline without network access and without taking a repository write lock. At least one of `--trust-anchors` or `--repo` is required to supply trusted signer public keys; without trust anchors, verification fails closed with exit status `1`.
 
 Arguments and flags:
 
 - `<path>`: path to the canonical `.ocp` proof bundle to verify.
-- `--repo <path>`: optional read-only repository path used to resolve referenced objects.
+- `--trust-anchors <path>`: explicit trusted signer public key file or directory (such as `.ord/signers`; repeatable). At least one of `--trust-anchors` or `--repo` is required.
+- `--repo <path>`: optional read-only repository path used to supply `.ord/signers` trust anchors and resolve referenced objects. At least one of `--trust-anchors` or `--repo` is required.
 - `--object-root <path>`: explicit read-only content-addressed object root (may be repeated).
 - `--witness-trust-anchors <path>`: pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
 - `--evaluation-time <ms>`: logical evaluation time in milliseconds for warrant predicates.
@@ -86,7 +87,7 @@ Prints an explicitly **diagnostic-only** view of a `.ocp` proof bundle's IDs and
 Flags:
 
 - `<path>`: canonical `.ocp` proof bundle to inspect.
-- `--json`: emit an `ordinality.cli.v1` JSON envelope (with `"diagnosticOnly":true` and `"present_unverified"` evidence statuses).
+- `--json`: emit an `ordinality.cli.v1` JSON envelope (with `"diagnostic_only":true` and `"present_unverified"` evidence statuses).
 
 Example workflow:
 
@@ -97,8 +98,8 @@ ord proof create -m "add feature" --output /tmp/change.ocp --json
 # Inspect bundle metadata without verifying acceptance
 ord proof show /tmp/change.ocp --json
 
-# Verify the bundle offline
-ord proof verify /tmp/change.ocp --json
+# Verify the bundle offline against the repository's signer trust anchors
+ord proof verify /tmp/change.ocp --trust-anchors .ord/signers --json
 ```
 
 ### Verifying proofs in GitHub Actions

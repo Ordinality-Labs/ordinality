@@ -241,7 +241,7 @@ fingerprint no longer matches.
 ### Step 4 — fresh-process verification, about 2:00-2:35
 
 **Frozen action:** in a new process, run
-`ord proof verify <proof_path> --json`. The output must accept the proof and
+`ord proof verify <proof_path> --trust-anchors .ord/signers --evaluation-time <ms> --json`. The output must accept the proof and
 report all eight evidence areas as verified.
 
 **What to run:** still the harness. It starts a fresh verifier process rather
@@ -287,10 +287,12 @@ the first checked failure is the path boundary.
 
 ### Step 6 — copied-bundle verification with network unavailable, about 3:35-4:30
 
-**Frozen action:** copy only the positive proof bundle to a verifier-only
-directory as `copied-proof.ocp`; do not copy keys, object roots, repository
-configuration, or policy state. In a fresh process with network access actually
-removed, run `ord proof verify copied-proof.ocp --json`; the result must equal
+**Frozen action:** copy the positive proof bundle to a verifier-only
+directory as `copied-proof.ocp` and copy the public signer trust anchors
+(`.ord/signers`) to `verifier-only/signers`; do not copy private keys, object
+roots, repository configuration, or policy state. In a fresh process with
+network access actually removed, run
+`ord proof verify copied-proof.ocp --trust-anchors signers --evaluation-time <ms> --json`; the result must equal
 the step-4 result.
 
 **What to run:** still the harness. On Linux it uses a real network-isolation
