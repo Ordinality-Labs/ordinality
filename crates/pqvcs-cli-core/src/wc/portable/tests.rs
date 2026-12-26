@@ -11,7 +11,16 @@ fn non_utf8_length_bytes_are_not_collapsed() {
 #[test]
 fn portability_warnings_reserved_names_and_reason_strings() {
     let root = Path::new("/r");
-    let paths: Vec<&[u8]> = vec![b"CON", b"dir/nul.txt", b"dir/ok.txt", b"sub/COM1/file"];
+    let paths: Vec<&[u8]> = vec![
+        b"CON",
+        b"dir/nul.txt",
+        b"dir/ok.txt",
+        b"sub/COM1/file",
+        b"dir/CON .txt",
+        b"dir/COM1 .txt",
+        b"dir/COM0 .log",
+        "dir/LPT\u{b9} .txt".as_bytes(),
+    ];
     let got = portability_warnings(root, &paths);
     assert_eq!(
         got,
@@ -19,9 +28,39 @@ fn portability_warnings_reserved_names_and_reason_strings() {
             (b"CON".as_slice(), Problem::ReservedName),
             (b"dir/nul.txt".as_slice(), Problem::ReservedName),
             (b"sub/COM1/file".as_slice(), Problem::ReservedName),
+            (b"dir/CON .txt".as_slice(), Problem::ReservedName),
+            (b"dir/COM1 .txt".as_slice(), Problem::ReservedName),
+            (b"dir/COM0 .log".as_slice(), Problem::ReservedName),
+            ("dir/LPT\u{b9} .txt".as_bytes(), Problem::ReservedName),
         ]
     );
     assert_eq!(got[0].1.reason(), "reserved name");
+}
+
+#[test]
+fn windows_name_problem_flags_spaced_devices_and_preserves_colon_bad_char() {
+    for reserved in [
+        "CON .txt",
+        "COM1 .txt",
+        "CON   ",
+        "COM0 .log",
+        "LPT0 .txt",
+        "LPT\u{b9} .txt",
+    ] {
+        assert_eq!(
+            windows_name_problem(reserved.as_bytes()),
+            Some(Problem::ReservedName),
+            "{reserved:?}"
+        );
+    }
+    for colon in ["CON:$DATA", "NUL:stream"] {
+        assert_eq!(
+            windows_name_problem(colon.as_bytes()),
+            Some(Problem::BadCharacter),
+            "{colon:?}"
+        );
+        assert!(is_windows_reserved_device(colon.as_bytes()), "{colon:?}");
+    }
 }
 
 #[test]
