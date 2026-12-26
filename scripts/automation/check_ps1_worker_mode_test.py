@@ -125,7 +125,7 @@ class CheckPs1WorkerModeMixin:
                         fw_path.write_bytes(b"")
                 else:
                     fw_path = debug_dir / "pqvcs-build-firewall"
-                    fw_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                    fw_path.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
                     fw_path.chmod(0o755)
                 raise SystemExit(0)
 

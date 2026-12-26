@@ -927,6 +927,8 @@ if [[ -n "$ci_static" ]]; then
     firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"
     static_metadata_json="$static_tmp/cargo-metadata.json"
     static_fmt_receipt="$static_tmp/fmt-parity.json"
+    static_wildcard_receipt="$static_tmp/wildcard-reexports.json"
+    static_python_imports_receipt="$static_tmp/python-imports.json"
     run_bg_step "$static_tmp/metadata" generate_static_cargo_metadata "$static_metadata_json" &
     pid_metadata=$!
     if [[ -n "$active_units_file" ]]; then
@@ -959,13 +961,17 @@ if [[ -n "$ci_static" ]]; then
         export ORD_CARGO_METADATA_PATH="$static_metadata_json"
         export ORD_FMT_PARITY_RECEIPT="$static_fmt_receipt"
         export ORD_FMT_PARITY_RC_PATH="$static_tmp/fmt.rc"
+        export ORD_WILDCARD_REEXPORTS_RECEIPT="$static_wildcard_receipt"
+        export ORD_WILDCARD_REEXPORTS_RC_PATH="$static_tmp/wildcard_reexports.rc"
+        export ORD_PYTHON_IMPORTS_RECEIPT="$static_python_imports_receipt"
+        export ORD_PYTHON_IMPORTS_RC_PATH="$static_tmp/python_imports.rc"
         bg_pool_pids=()
         trap bg_pool_cleanup EXIT INT TERM
         bg_pool_launch "$worker_b_jobs" "$static_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/python_imports" "$python" scripts/check-python-imports.py
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/python_imports" "$python" scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m4" "$python" -m unittest discover -s docs/m4 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m7" "$python" -m unittest discover -s docs/m7 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m8_static" run_m8_static_conformance_suites

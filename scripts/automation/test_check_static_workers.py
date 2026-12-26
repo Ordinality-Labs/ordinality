@@ -10,8 +10,10 @@ import unittest
 from pathlib import Path
 
 try:
+    from scripts.automation.check_static_workers_e5_test import CheckStaticWorkersE5Mixin
     from scripts.automation.harness_helpers import write_stub_binary as _write_python_stub_binary
 except ModuleNotFoundError:
+    from check_static_workers_e5_test import CheckStaticWorkersE5Mixin
     from harness_helpers import write_stub_binary as _write_python_stub_binary
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,9 +68,18 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         self.assertIn("export PYTHONDONTWRITEBYTECODE=1", ci_static_block)
         # Worker A runs unified parity mode and Worker B receives metadata + receipt env vars.
         self.assertIn("--verify-parity --parity-receipt", ci_static_block)
-        self.assertIn('export ORD_CARGO_METADATA_PATH="$static_metadata_json"', ci_static_block)
-        self.assertIn('export ORD_FMT_PARITY_RECEIPT="$static_fmt_receipt"', ci_static_block)
-        self.assertIn('export ORD_FMT_PARITY_RC_PATH="$static_tmp/fmt.rc"', ci_static_block)
+        for token in (
+            'export ORD_CARGO_METADATA_PATH="$static_metadata_json"',
+            'export ORD_FMT_PARITY_RECEIPT="$static_fmt_receipt"',
+            'export ORD_FMT_PARITY_RC_PATH="$static_tmp/fmt.rc"',
+            'export ORD_WILDCARD_REEXPORTS_RECEIPT="$static_wildcard_receipt"',
+            'export ORD_WILDCARD_REEXPORTS_RC_PATH="$static_tmp/wildcard_reexports.rc"',
+            'export ORD_PYTHON_IMPORTS_RECEIPT="$static_python_imports_receipt"',
+            'export ORD_PYTHON_IMPORTS_RC_PATH="$static_tmp/python_imports.rc"',
+            'scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"',
+            'scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"',
+        ):
+            self.assertIn(token, ci_static_block)
 
         launched = re.findall(
             r'(?:run_bg_step|bg_pool_launch\s+"[^"]+")\s+"\$static_tmp/([a-z0-9_]+)"',
@@ -223,7 +234,7 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
             self.assertNotIn('spec_from_file_location("ci_scope_graph"', text)
 
 
-class CheckShCiStaticBehaviorTest(unittest.TestCase):
+class CheckShCiStaticBehaviorTest(CheckStaticWorkersE5Mixin, unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -306,6 +317,10 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
                 "metadata_path": os.environ.get("ORD_CARGO_METADATA_PATH", ""),
                 "parity_receipt": os.environ.get("ORD_FMT_PARITY_RECEIPT", ""),
                 "parity_rc_path": os.environ.get("ORD_FMT_PARITY_RC_PATH", ""),
+                "wildcard_receipt": os.environ.get("ORD_WILDCARD_REEXPORTS_RECEIPT", ""),
+                "wildcard_rc_path": os.environ.get("ORD_WILDCARD_REEXPORTS_RC_PATH", ""),
+                "python_imports_receipt": os.environ.get("ORD_PYTHON_IMPORTS_RECEIPT", ""),
+                "python_imports_rc_path": os.environ.get("ORD_PYTHON_IMPORTS_RC_PATH", ""),
             }
             with log_file.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(entry) + "\\n")
@@ -397,8 +412,16 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
             receipt="$_escaped"
             json_escape "${ORD_FMT_PARITY_RC_PATH:-}"
             rc_path="$_escaped"
+            json_escape "${ORD_WILDCARD_REEXPORTS_RECEIPT:-}"
+            wc_receipt="$_escaped"
+            json_escape "${ORD_WILDCARD_REEXPORTS_RC_PATH:-}"
+            wc_rc_path="$_escaped"
+            json_escape "${ORD_PYTHON_IMPORTS_RECEIPT:-}"
+            py_receipt="$_escaped"
+            json_escape "${ORD_PYTHON_IMPORTS_RC_PATH:-}"
+            py_rc_path="$_escaped"
 
-            line="{\\"args\\": [${args_json}], \\"dont_write_bytecode\\": \\"${dwb}\\", \\"metadata_path\\": \\"${meta}\\", \\"parity_receipt\\": \\"${receipt}\\", \\"parity_rc_path\\": \\"${rc_path}\\"}"
+            line="{\\"args\\": [${args_json}], \\"dont_write_bytecode\\": \\"${dwb}\\", \\"metadata_path\\": \\"${meta}\\", \\"parity_receipt\\": \\"${receipt}\\", \\"parity_rc_path\\": \\"${rc_path}\\", \\"wildcard_receipt\\": \\"${wc_receipt}\\", \\"wildcard_rc_path\\": \\"${wc_rc_path}\\", \\"python_imports_receipt\\": \\"${py_receipt}\\", \\"python_imports_rc_path\\": \\"${py_rc_path}\\"}"
             printf '%s\\n' "$line" >> "$STUB_PYTHON_LOG"
 
             IFS=' '
@@ -465,26 +488,25 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertEqual(len(fmt_records), 1, fmt_records)
         self.assertIn("--verify-parity", fmt_records[0]["args"])
         self.assertIn("--parity-receipt", fmt_records[0]["args"])
+        for script in ("scripts/check-wildcard-reexports.py", "scripts/check-python-imports.py"):
+            matched = [r for r in records if r["args"][:1] == [script]]
+            self.assertEqual(len(matched), 1, matched)
+            self.assertIn("--receipt-path", matched[0]["args"])
         worker_b_records = [r for r in records if r["args"][:1] != ["scripts/check_fmt.py"]]
         self.assertTrue(worker_b_records)
+        expected_suffixes = (
+            ("metadata_path", "cargo-metadata.json"),
+            ("parity_receipt", "fmt-parity.json"),
+            ("parity_rc_path", "fmt.rc"),
+            ("wildcard_receipt", "wildcard-reexports.json"),
+            ("wildcard_rc_path", "wildcard_reexports.rc"),
+            ("python_imports_receipt", "python-imports.json"),
+            ("python_imports_rc_path", "python_imports.rc"),
+        )
         for rec in worker_b_records:
-            self.assertEqual(
-                rec["dont_write_bytecode"],
-                "1",
-                f"expected PYTHONDONTWRITEBYTECODE=1 for Worker B step: {rec}",
-            )
-            self.assertTrue(
-                rec["metadata_path"].endswith("cargo-metadata.json"),
-                f"expected ORD_CARGO_METADATA_PATH for Worker B step: {rec}",
-            )
-            self.assertTrue(
-                rec["parity_receipt"].endswith("fmt-parity.json"),
-                f"expected ORD_FMT_PARITY_RECEIPT for Worker B step: {rec}",
-            )
-            self.assertTrue(
-                rec["parity_rc_path"].endswith("fmt.rc"),
-                f"expected ORD_FMT_PARITY_RC_PATH for Worker B step: {rec}",
-            )
+            self.assertEqual(rec["dont_write_bytecode"], "1", f"expected PYTHONDONTWRITEBYTECODE=1: {rec}")
+            for field, suffix in expected_suffixes:
+                self.assertTrue(rec[field].endswith(suffix), f"expected {field} ending with {suffix}: {rec}")
 
         # Simulate a non-zero exit in a parallel Worker B step and verify all later
         # steps still flush deterministically before --ci-static exits non-zero.
@@ -881,109 +903,6 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertEqual(proc_d.returncode, 0, proc_d.stdout + proc_d.stderr)
         self.assertEqual(len([c for c in calls_d if "--message-format=json-render-diagnostics" in c]), 1, calls_d)
         self.assertIn("test result: ok. 2 passed; 0 failed", proc_d.stdout)
-
-    @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
-    def test_ci_lane_e5_with_archive_file_runs_zero_cargo_and_reuses_extracted_ord(self) -> None:
-        repo = self.tmp_root / "repo-e5"
-        (repo / "scripts").mkdir(parents=True)
-        (repo / "docs" / "m8").mkdir(parents=True)
-        check_sh_copy = repo / "scripts" / "check.sh"
-        shutil.copy2(CHECK_SH, check_sh_copy)
-        check_sh_copy.chmod(0o755)
-        (repo / "scripts" / "cargo-env.sh").write_text(
-            "restore_sparse_registry_config() { :; }\n",
-            encoding="utf-8",
-        )
-        archive_file = self.tmp_root / "linux-nextest-archive.tar.zst"
-        archive_file.write_bytes(b"stub-archive")
-
-        bin_dir = self.tmp_root / "bin-e5"
-        bin_dir.mkdir()
-        adapter_log = self.tmp_root / "e5-adapter.log"
-        m8_log = self.tmp_root / "m8-replay.log"
-
-        # Fail immediately if `cargo` is invoked at all during archive-based E5.
-        cargo_fail = bin_dir / "cargo"
-        cargo_fail.write_text("#!/bin/sh\necho 'unexpected cargo call' >&2\nexit 99\n", encoding="utf-8")
-        cargo_fail.chmod(0o755)
-
-        nextest_stub = bin_dir / "cargo-nextest"
-        nextest_stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        nextest_stub.chmod(0o755)
-
-        adapter_bin = self.tmp_root / "pqvcs-e5-test-adapter"
-        adapter_bin.write_text(
-            textwrap.dedent(
-                """\
-                #!/usr/bin/env bash
-                set -euo pipefail
-                printf '%s\\n' "$@" > "$E5_ADAPTER_LOG"
-                extract_dir=""
-                while [[ $# -gt 0 ]]; do
-                  if [[ "$1" == "--extract-to" ]]; then
-                    extract_dir="$2"
-                    shift 2
-                  else
-                    shift
-                  fi
-                done
-                mkdir -p "$extract_dir/target/debug"
-                printf '#!/bin/sh\\nexit 0\\n' > "$extract_dir/target/debug/ord"
-                chmod +x "$extract_dir/target/debug/ord"
-                echo "E5 execution verified: stub"
-                """
-            ),
-            encoding="utf-8",
-        )
-        adapter_bin.chmod(0o755)
-
-        python_stub = bin_dir / "python3"
-        python_stub.write_text(
-            textwrap.dedent(
-                """\
-                #!/usr/bin/env bash
-                set -euo pipefail
-                printf '%s|%s\\n' "${ORD_M8_REPLAY_BIN:-}" "$*" > "$M8_REPLAY_LOG"
-                test -x "${ORD_M8_REPLAY_BIN:-}"
-                """
-            ),
-            encoding="utf-8",
-        )
-        python_stub.chmod(0o755)
-
-        env = os.environ.copy()
-        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
-        env["CI"] = "true"
-        env["PQVCS_E5_TEST_ADAPTER_BIN"] = str(adapter_bin)
-        env["E5_ADAPTER_LOG"] = str(adapter_log)
-        env["M8_REPLAY_LOG"] = str(m8_log)
-        env.pop("ORD_M8_REPLAY_BIN", None)
-
-        proc = subprocess.run(
-            ["bash", str(check_sh_copy), "--ci-lane", "E5", "--archive-file", str(archive_file)],
-            cwd=repo,
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("Linux CI lane E5 checks passed.", proc.stdout)
-        self.assertNotIn("==> cargo test --doc", proc.stdout)
-
-        adapter_args = adapter_log.read_text(encoding="utf-8").splitlines()
-        self.assertIn("--profile", adapter_args)
-        self.assertIn("ci", adapter_args)
-        self.assertIn("--e5-only", adapter_args)
-        self.assertIn("--archive-file", adapter_args)
-        self.assertEqual(adapter_args[adapter_args.index("--archive-file") + 1], str(archive_file))
-        self.assertIn("--extract-to", adapter_args)
-        extract_dir = adapter_args[adapter_args.index("--extract-to") + 1]
-
-        m8_record = m8_log.read_text(encoding="utf-8").strip()
-        recorded_ord_bin, recorded_py_args = m8_record.split("|", 1)
-        self.assertEqual(recorded_ord_bin, f"{extract_dir}/target/debug/ord")
-        self.assertIn("docs/m8/test_qualification_cases.py", recorded_py_args)
-        self.assertFalse(Path(extract_dir).exists(), f"extract_dir not cleaned up: {extract_dir}")
 
 
 if __name__ == "__main__":
