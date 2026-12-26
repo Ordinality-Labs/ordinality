@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -270,9 +271,42 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count("SCCACHE_GHA_CACHE_TO:"), export_count)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
-        self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 1)
+        self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 2)
         self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 2)
         self.assertEqual(text.count("steps.lane_cache_key.outputs.source_hash"), 2)
+
+        def job_body(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            return match.group(1)
+
+        linux_static = job_body("linux_static")
+        self.assertIn('RUSTC_WRAPPER: ""', linux_static)
+        for token in (
+            "Cache sccache",
+            "Check preinstalled sccache",
+            "Install sccache",
+            "uses: ./actions/export-gha-cache-env",
+            "scripts/sccache-probe.sh",
+            "run: sccache --show-stats",
+        ):
+            self.assertNotIn(token, linux_static)
+
+        windows_static = job_body("windows_static")
+        for expected_snippet in (
+            "- name: Cache sccache\n        if: runner.environment == 'github-hosted' && needs.scope.outputs.e5 == 'true'",
+            "- name: Check preinstalled sccache\n        id: preinstalled_sccache\n        if: runner.environment == 'github-hosted' && needs.scope.outputs.e5 == 'true'",
+            "- name: Install sccache\n        if: runner.environment == 'github-hosted' && needs.scope.outputs.e5 == 'true' && steps.preinstalled_sccache.outputs.sccache != 'true'",
+            "- name: Export GitHub Actions cache env\n        if: runner.environment == 'github-hosted' && needs.scope.outputs.e5 == 'true'",
+            "- name: Configure sccache\n        id: sccache\n        if: needs.scope.outputs.e5 == 'true'",
+            "- name: sccache stats\n        if: always() && needs.scope.outputs.e5 == 'true' && steps.sccache.outputs.enabled == 'true'",
+        ):
+            self.assertIn(expected_snippet, windows_static)
 
         self.assertGreaterEqual(
             text.count("Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue"),

@@ -10,8 +10,10 @@ import unittest
 from pathlib import Path
 
 try:
+    from scripts.automation.check_clippy_wrapper_test import CheckShClippyWrapperMixin
     from scripts.automation.harness_helpers import write_stub_binary as _write_python_stub_binary
 except ModuleNotFoundError:
+    from check_clippy_wrapper_test import CheckShClippyWrapperMixin
     from harness_helpers import write_stub_binary as _write_python_stub_binary
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -213,7 +215,7 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
             self.assertNotIn('spec_from_file_location("ci_scope_graph"', text)
 
 
-class CheckShCiStaticBehaviorTest(unittest.TestCase):
+class CheckShCiStaticBehaviorTest(CheckShClippyWrapperMixin, unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
