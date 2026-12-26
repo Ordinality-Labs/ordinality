@@ -21,6 +21,8 @@ and FIPS 180-4) are explicitly allowed.
 
 from __future__ import annotations
 
+import html
+from html.parser import HTMLParser
 import re
 import tempfile
 import unittest
@@ -28,7 +30,17 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
-PUBLIC_DOC_FILES = tuple(Path(p) for p in ("README.md", "CONTRIBUTING.md", "SECURITY.md"))
+PUBLIC_DOC_FILES = tuple(
+    Path(p)
+    for p in (
+        "README.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
+        "actions/verify-proof/README.md",
+        "actions/sign/README.md",
+    )
+)
+PUBLIC_HTML_FILES = (Path("docs/prototypes/TryIt.html"),)
 PUBLIC_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"))
 PUBLIC_DOC_DIRS = tuple(
     Path(p)
@@ -92,16 +104,43 @@ FIPS_NEGATION_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Unqualified platform support claims (Intel macOS, notarized packages, or
-# blanket macOS support claims).
+# Unqualified platform support claims (notarized packages or blanket macOS
+# support claims). Intel macOS (`x86_64-apple-darwin`) is checked dynamically
+# against targets parsed from the release workflows.
 UNQUALIFIED_PLATFORM_RE = re.compile(
+    r"(?:"
+    r"\bnotarized\s+packages?\b"
+    r"|\b(?:full|official|universal)\s+macOS\s+support\b"
+    r"|\bmacOS\s+is\s+(?:fully\s+)?supported\b"
+    r"|\bsupports?\s+(?:all\s+macOS|Linux,\s*macOS,?\s*and\s*Windows)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+UNQUALIFIED_INTEL_MACOS_RE = re.compile(
     r"(?:"
     r"\bIntel\s+macOS\b"
     r"|\bx86_64-apple-darwin\b"
-    r"|\bnotarized\s+packages?\b"
-    r"|\b(?:full|official|universal)\s+macOS\s+support\b"
-    r"|\bmacOS\s+is\s+(?:fully\s+)?supported\b"
-    r"|\bsupports?\s+(?:all\s+macOS|Intel\s+macOS|Linux,\s*macOS,?\s*and\s*Windows)\b"
+    r"|\bsupports?\s+Intel\s+macOS\b"
+    r")",
+    re.IGNORECASE,
+)
+
+INTEL_MACOS_UNSUPPORTED_RE = re.compile(
+    r"(?:"
+    r"\bIntel\s+macOS\b[^.!?;|\n]{0,80}\b(?:is\s+)?not\s+(?:a\s+)?supported\b"
+    r"|\bIntel\s+macOS\b[^.!?;|\n]{0,80}\bunsupported\b"
+    r"|\bx86_64-apple-darwin\b[^.!?;|\n]{0,80}\b(?:is\s+)?not\s+(?:a\s+)?supported\b"
+    r")",
+    re.IGNORECASE,
+)
+
+SOURCE_ONLY_CLAIM_RE = re.compile(
+    r"(?:"
+    r"\bsource-only\b"
+    r"|\bSOURCE\s+PREVIEW\b"
+    r"|\bno\s+published\s+release\s+binaries\b"
+    r"|\bprebuilt\s+binaries\s+are\s+not\s+(?:yet\s+)?(?:published|available|provided|offered)\b"
     r")",
     re.IGNORECASE,
 )
@@ -181,7 +220,16 @@ BLOCK_START_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+\.\s+|#|\|)")
 
 CHECK_WORKFLOW_REL_PATH = Path(".github/workflows/check.yml")
 RELEASE_WORKFLOW_REL_PATH = Path(".github/workflows/release.yml")
+PREVIEW_RELEASE_WORKFLOW_REL_PATH = Path(".github/workflows/preview-release.yml")
 HOMEBREW_FORMULA_REL_PATH = Path("packaging/homebrew/ordinality.rb.tmpl")
+
+RUST_TARGET_TRIPLE_RE = re.compile(
+    r"\b(?:x86_64|aarch64)-(?:unknown-linux-gnu|apple-darwin|pc-windows-msvc)\b"
+)
+WORKFLOW_TARGET_CONTEXT_RE = re.compile(
+    r"(?:target:\s*|rustup\s+target\s+add\s+|--target\s+|(?:\{tool\}|ord|pqvcs-sign|ordinality)-(?:\$\{?TAG\}?|\{tag\})-)"
+    r"((?:x86_64|aarch64)-(?:unknown-linux-gnu|apple-darwin|pc-windows-msvc))\b"
+)
 
 MACOS_MENTION_RE = re.compile(
     r"\b(?:macOS|macos-\d+|apple\s+silicon|aarch64-apple-darwin|x86_64-apple-darwin)\b",
@@ -348,6 +396,80 @@ def repo_macos_ci_is_manual_only(repo_root: Path) -> bool:
     return is_macos_ci_manual_only(workflow_path.read_text(encoding="utf-8"))
 
 
+def extract_workflow_targets(workflow_text: str) -> set[str]:
+    """Extract shipped Rust target triples from a release workflow YAML file."""
+    targets: set[str] = set()
+    for line in workflow_text.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            continue
+        for match in WORKFLOW_TARGET_CONTEXT_RE.finditer(line):
+            targets.add(match.group(1))
+    return targets
+
+
+def repo_release_targets(repo_root: Path) -> set[str]:
+    """Return the union of Rust target triples built by release and preview workflows."""
+    targets: set[str] = set()
+    for rel in (RELEASE_WORKFLOW_REL_PATH, PREVIEW_RELEASE_WORKFLOW_REL_PATH):
+        wf_path = repo_root / rel
+        if wf_path.is_file():
+            targets.update(extract_workflow_targets(wf_path.read_text(encoding="utf-8")))
+    return targets
+
+
+class _HtmlTextExtractor(HTMLParser):
+    """Extract visible text and inline quickstart script strings with 1-based line numbers."""
+
+    def __init__(self, total_lines: int) -> None:
+        super().__init__(convert_charrefs=True)
+        self._lines: list[list[str]] = [[] for _ in range(max(total_lines, 1))]
+        self._in_style = False
+        self._in_script = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lower = tag.lower()
+        if lower == "style":
+            self._in_style = True
+        elif lower == "script":
+            self._in_script = True
+
+    def handle_endtag(self, tag: str) -> None:
+        lower = tag.lower()
+        if lower == "style":
+            self._in_style = False
+        elif lower == "script":
+            self._in_script = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_style or not data.strip():
+            return
+        start_line = max(self.getpos()[0], 1)
+        if self._in_script:
+            for offset, raw_line in enumerate(data.splitlines()):
+                cleaned = re.sub(r"<[^>]+>", " ", html.unescape(raw_line))
+                idx = min(start_line + offset - 1, len(self._lines) - 1)
+                if cleaned.strip():
+                    self._lines[idx].append(cleaned.strip())
+            return
+        for offset, raw_line in enumerate(data.splitlines()):
+            idx = min(start_line + offset - 1, len(self._lines) - 1)
+            if raw_line.strip():
+                self._lines[idx].append(raw_line.strip())
+
+    def render_lines(self) -> str:
+        return "\n".join(" ".join(parts) for parts in self._lines)
+
+
+def extract_html_text_lines(html_text: str) -> str:
+    """Convert an HTML document into line-aligned plain text for honesty scanning."""
+    total_lines = len(html_text.splitlines())
+    parser = _HtmlTextExtractor(total_lines)
+    parser.feed(html_text)
+    parser.close()
+    return parser.render_lines()
+
+
 def iter_public_markdown_files(repo_root: Path) -> list[Path]:
     """Return sorted public markdown paths relative to repo_root."""
     files = [rel for rel in PUBLIC_DOC_FILES if (repo_root / rel).is_file()]
@@ -451,6 +573,7 @@ def scan_markdown_text(
     macos_ci_manual_only: bool = False,
     release_distribution_present: bool = False,
     homebrew_formula_present: bool = False,
+    release_targets: set[str] | frozenset[str] = frozenset(),
 ) -> list[str]:
     """Scan a single markdown document and return human-readable violations."""
     violations: list[str] = []
@@ -503,6 +626,8 @@ def scan_markdown_text(
 
         # 3. Check unqualified platform support claims.
         platform_patterns = [UNQUALIFIED_PLATFORM_RE]
+        if "x86_64-apple-darwin" not in release_targets:
+            platform_patterns.append(UNQUALIFIED_INTEL_MACOS_RE)
         if not release_distribution_present:
             platform_patterns.append(UNQUALIFIED_PREBUILT_DIST_RE)
         if not homebrew_formula_present:
@@ -515,6 +640,22 @@ def scan_markdown_text(
                         f"{rel_path}:{lineno}: unqualified platform support or distribution claim without explicit disclaimer"
                     )
                     break
+
+        # 3b. Inverse distribution checks: reject stale source-only or Intel-unsupported claims.
+        if release_distribution_present and SOURCE_ONLY_CLAIM_RE.search(joined):
+            lineno = _first_matching_line(block, SOURCE_ONLY_CLAIM_RE)
+            violations.append(
+                f"{rel_path}:{lineno}: stale source-only distribution claim while release workflows publish prebuilt binaries"
+            )
+        if (
+            "x86_64-apple-darwin" in release_targets
+            and not rel_path.startswith("sidecars/")
+            and INTEL_MACOS_UNSUPPORTED_RE.search(joined)
+        ):
+            lineno = _first_matching_line(block, INTEL_MACOS_UNSUPPORTED_RE)
+            violations.append(
+                f"{rel_path}:{lineno}: stale Intel macOS unsupported claim while release workflows ship x86_64-apple-darwin"
+            )
 
         # 4. Check unshipped capability claims.
         if UNSHIPPED_FORGE_SERVER_RE.search(joined):
@@ -574,9 +715,13 @@ def scan_markdown_text(
 
 
 def scan_repository(repo_root: Path) -> list[str]:
-    """Scan all public markdown files and issue templates under repo_root."""
+    """Scan all public markdown files, HTML walkthroughs, and issue templates under repo_root."""
     macos_ci_manual_only = repo_macos_ci_is_manual_only(repo_root)
-    release_dist = (repo_root / RELEASE_WORKFLOW_REL_PATH).is_file()
+    release_dist = (
+        (repo_root / RELEASE_WORKFLOW_REL_PATH).is_file()
+        or (repo_root / PREVIEW_RELEASE_WORKFLOW_REL_PATH).is_file()
+    )
+    release_targets = repo_release_targets(repo_root)
     homebrew_present = (repo_root / HOMEBREW_FORMULA_REL_PATH).is_file()
     violations: list[str] = []
     scanned: set[Path] = set()
@@ -590,11 +735,27 @@ def scan_repository(repo_root: Path) -> list[str]:
                 macos_ci_manual_only=macos_ci_manual_only,
                 release_distribution_present=release_dist,
                 homebrew_formula_present=homebrew_present,
+                release_targets=release_targets,
             )
         )
         if not macos_ci_manual_only and rel == BUG_REPORT_TEMPLATE_REL_PATH and not APPLE_SILICON_MACOS_RE.search(content):
             violations.append(
                 f"{rel.as_posix()}:1: omits Apple Silicon macOS option while .github/workflows/check.yml runs macos CI continuously"
+            )
+    for rel in PUBLIC_HTML_FILES:
+        abs_path = repo_root / rel
+        if abs_path.is_file():
+            scanned.add(rel)
+            extracted = extract_html_text_lines(abs_path.read_text(encoding="utf-8"))
+            violations.extend(
+                scan_markdown_text(
+                    rel.as_posix(),
+                    extracted,
+                    macos_ci_manual_only=macos_ci_manual_only,
+                    release_distribution_present=release_dist,
+                    homebrew_formula_present=homebrew_present,
+                    release_targets=release_targets,
+                )
             )
     for rel in PUBLIC_ENTRY_POINT_FILES:
         if rel not in scanned and (repo_root / rel).is_file():
@@ -671,15 +832,46 @@ class DocHonestyRepositoryTests(unittest.TestCase):
     def test_public_docs_pass_honesty_scan(self) -> None:
         files = iter_public_markdown_files(REPO)
         for rel in (
-            "README.md", "CONTRIBUTING.md", "SECURITY.md", "docs/format-spec/03-keys-and-signatures.md",
+            "README.md", "CONTRIBUTING.md", "SECURITY.md",
+            "actions/verify-proof/README.md", "actions/sign/README.md",
+            "docs/format-spec/03-keys-and-signatures.md",
             "docs/onramp/README.md", "docs/guides/agent-workflows.md", "docs/guides/five-minute-demo.md",
             "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md",
             "docs/prototypes/README.md", "sidecars/sentry-telemetry/README.md",
         ):
             self.assertIn(Path(rel), files)
+        self.assertTrue((REPO / "docs/prototypes/TryIt.html").is_file())
         self.assertIn(BUG_REPORT_TEMPLATE_REL_PATH, iter_issue_template_files(REPO))
         violations = scan_repository(REPO)
         self.assertEqual(violations, [], "Documentation honesty violations found:\n" + "\n".join(violations))
+
+    def test_release_workflows_are_unified_and_documented_in_readme(self) -> None:
+        release_text = (REPO / RELEASE_WORKFLOW_REL_PATH).read_text(encoding="utf-8")
+        preview_text = (REPO / PREVIEW_RELEASE_WORKFLOW_REL_PATH).read_text(encoding="utf-8")
+        release_targets = extract_workflow_targets(release_text)
+        preview_targets = extract_workflow_targets(preview_text)
+        expected_targets = {
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-apple-darwin",
+            "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc",
+        }
+        self.assertEqual(release_targets, expected_targets)
+        self.assertEqual(preview_targets, expected_targets)
+        self.assertIn("!v*-preview.*", release_text)
+        self.assertIn("SHA256SUMS", release_text)
+        self.assertIn("SHA256SUMS", preview_text)
+        self.assertNotIn("SHA256SUMS.txt", preview_text)
+
+        readme_text = (REPO / "README.md").read_text(encoding="utf-8")
+        for target in sorted(expected_targets):
+            self.assertIn(
+                target,
+                readme_text,
+                f"README.md must document shipped release target {target}",
+            )
 
     def test_strict_profile_row_has_no_cnsa_label(self) -> None:
         spec = (REPO / "docs/format-spec/03-keys-and-signatures.md").read_text(encoding="utf-8")
@@ -975,6 +1167,110 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(scan_spec_paths(root), [])
+
+    def test_rejects_overclaiming_and_underclaiming_drift_across_docs_actions_and_tryit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in (
+                ".github/workflows",
+                "actions/verify-proof",
+                "actions/sign",
+                "docs/prototypes",
+            ):
+                (root / rel).mkdir(parents=True)
+
+            # Case 1: Over-claiming when workflows do NOT ship x86_64-apple-darwin or binaries.
+            (root / ".github/workflows/check.yml").write_text(
+                "jobs:\n  macos:\n    if: github.event_name == 'workflow_dispatch'\n    runs-on: macos-15\n",
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(
+                "Prebuilt binaries support Intel macOS (`x86_64-apple-darwin`) and CI validates macOS.\n",
+                encoding="utf-8",
+            )
+            over_violations = scan_repository(root)
+            self.assertTrue(any("platform support" in v for v in over_violations), over_violations)
+            self.assertTrue(any("workflow_dispatch" in v for v in over_violations), over_violations)
+
+            # Case 2: Under-claiming when continuous macos-15 CI + 6-target release workflows exist.
+            (root / ".github/workflows/check.yml").write_text(
+                "jobs:\n  macos:\n    if: needs.scope.outputs.skip != 'true'\n    runs-on: macos-15\n",
+                encoding="utf-8",
+            )
+            (root / ".github/workflows/release.yml").write_text(
+                "jobs:\n  build:\n    strategy:\n      matrix:\n        include:\n"
+                "          - target: x86_64-unknown-linux-gnu\n"
+                "          - target: x86_64-apple-darwin\n"
+                "          - target: aarch64-apple-darwin\n",
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(
+                "This preview is source-only with no published release binaries.\n"
+                "Intel macOS (`x86_64-apple-darwin`) is not supported natively.\n",
+                encoding="utf-8",
+            )
+            (root / "actions/verify-proof/README.md").write_text(
+                "Note: macOS is not a supported platform in this preview.\n",
+                encoding="utf-8",
+            )
+            (root / "actions/sign/README.md").write_text(
+                "Ordinality is currently a source-only developer preview.\n",
+                encoding="utf-8",
+            )
+            (root / "docs/prototypes/TryIt.html").write_text(
+                "<html><body>\n"
+                "<span>TRY ORDINALITY · SOURCE PREVIEW · APACHE 2.0</span>\n\n"
+                "<p>Ordinality is currently a source-only developer preview.</p>\n\n"
+                "<script>var qsData = { install: '<span>Source-only early preview</span>' };</script>\n"
+                "</body></html>\n",
+                encoding="utf-8",
+            )
+            under_violations = scan_repository(root)
+            self.assertTrue(
+                any(v.startswith("README.md:1:") and "source-only" in v for v in under_violations),
+                under_violations,
+            )
+            self.assertTrue(
+                any(v.startswith("README.md:2:") and "Intel macOS" in v for v in under_violations),
+                under_violations,
+            )
+            self.assertTrue(
+                any(v.startswith("actions/verify-proof/README.md:1:") and "blanket" in v for v in under_violations),
+                under_violations,
+            )
+            self.assertTrue(
+                any(v.startswith("actions/sign/README.md:1:") and "source-only" in v for v in under_violations),
+                under_violations,
+            )
+            self.assertTrue(
+                any(v.startswith("docs/prototypes/TryIt.html:2:") and "source-only" in v for v in under_violations),
+                under_violations,
+            )
+            self.assertTrue(
+                any(v.startswith("docs/prototypes/TryIt.html:6:") and "source-only" in v for v in under_violations),
+                under_violations,
+            )
+
+            # Case 3: Aligned docs pass cleanly when x86_64-apple-darwin and binaries are shipped.
+            (root / "README.md").write_text(
+                "Prebuilt binaries ship for Linux (`x86_64-unknown-linux-gnu`), Apple Silicon macOS (`aarch64-apple-darwin`), and Intel macOS (`x86_64-apple-darwin`).\n",
+                encoding="utf-8",
+            )
+            (root / "actions/verify-proof/README.md").write_text(
+                "Tested on Linux and Apple Silicon macOS (`macos-15`).\n",
+                encoding="utf-8",
+            )
+            (root / "actions/sign/README.md").write_text(
+                "Downloads prebuilt `pqvcs-sign` verified against `SHA256SUMS`.\n",
+                encoding="utf-8",
+            )
+            (root / "docs/prototypes/TryIt.html").write_text(
+                "<html><body><span>TRY ORDINALITY · EARLY DEVELOPER PREVIEW</span>"
+                "<p>Install prebuilt binaries for Intel macOS (`x86_64-apple-darwin`) and Apple Silicon macOS.</p>"
+                "</body></html>\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(scan_repository(root), [])
 
 
 if __name__ == "__main__":

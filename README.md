@@ -7,11 +7,12 @@
 
 > **Early developer preview.** Ordinality is local-first preview software under
 > active development—no server, no daemon, and no production hosted service.
-> Checksummed `v0.1.0-preview.N` prerelease binaries (Linux `x86_64`, Windows
-> `x86_64`, and ad-hoc signed Apple Silicon macOS `aarch64-apple-darwin`, not
-> Apple Developer notarized) and the GHCR evaluation container are provided for
-> inspecting and evaluating the implementation; this is not a numbered stable
-> release, a production-readiness claim, or a compatibility promise.
+> Checksummed `v0.1.0-preview.N` prerelease binaries (Linux `x86_64`/`aarch64`,
+> Windows `x86_64`/`aarch64`, and ad-hoc signed / unsigned macOS Apple Silicon
+> `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`, not Apple Developer
+> notarized) and the GHCR evaluation container are provided for inspecting and
+> evaluating the implementation; this is not a numbered stable release, a
+> production-readiness claim, or a compatibility promise.
 
 Ordinality lets a team turn coding agents loose in parallel without giving up
 control of Git. It sits alongside an ordinary `.git` repository—without
@@ -118,14 +119,19 @@ replace Git, your forge, or your artifact-signing pipeline.
 
 ## Install prebuilt binaries
 
-Tagged GitHub Releases publish prebuilt `ord` and `pqvcs-sign` archives for
-Linux (`x86_64-unknown-linux-gnu`), Windows (`x86_64-pc-windows-msvc`), and
-Apple Silicon macOS (`aarch64-apple-darwin`) along with `SHA256SUMS` and GitHub
-build provenance attestations (`actions/attest-build-provenance`). Installing a
-prebuilt release does not require Rust `1.100.1`, CMake, Xcode Command Line
-Tools, or Visual Studio C++ Build Tools.
+Tagged GitHub Releases and `v0.1.0-preview.N` prereleases publish separate
+`ord-<tag>-<target>` and `pqvcs-sign-<tag>-<target>` archives for all 6 targets
+along with a `SHA256SUMS` manifest and GitHub build provenance attestations
+(`actions/attest-build-provenance`):
 
-### Homebrew (Apple Silicon macOS and Linux `x86_64`)
+- **Linux:** `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (`.tar.gz`)
+- **macOS:** Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin` (`.tar.gz`; ad-hoc signed / unsigned—not Apple Developer signed or notarized, so macOS Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
+- **Windows:** `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` (`.zip`)
+
+Installing a prebuilt release does not require Rust `1.100.1`, CMake, Xcode
+Command Line Tools, or Visual Studio C++ Build Tools.
+
+### Homebrew (macOS Apple Silicon/Intel and Linux `x86_64`/ARM64)
 
 ```console
 brew tap Ordinality-Labs/tap
@@ -134,20 +140,22 @@ ordinality version --json
 ```
 
 The Homebrew formula (`packaging/homebrew/ordinality.rb.tmpl`, rendered
-automatically on each tagged release) installs `ord`, the collision-free
-`ordinality` symlink, and `pqvcs-sign`.
+automatically on each tagged release for all 4 macOS/Linux targets:
+`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, and
+`aarch64-unknown-linux-gnu`) installs `ord`, the collision-free `ordinality`
+symlink, and `pqvcs-sign`.
 
-### Collision-aware installer scripts (Linux, Apple Silicon macOS, and Windows)
+### Collision-aware installer scripts (Linux, macOS, and Windows — `x86_64` and ARM64)
 
 `ord` is a short name that may already be used by unrelated software. The
-installers download the matching GitHub Release archive, verify its SHA-256
-digest against `SHA256SUMS`, validate `ord version --json`, and refuse to
-overwrite or shadow an unrelated `ord` on `PATH`. Pass `--alias-only` /
-`-AliasOnly` to install only the explicit `ordinality` command, `--version TAG`
-/ `-Version TAG` to pin a release, or `--upgrade` / `-Upgrade` to upgrade an
-existing Ordinality install.
+installers download the matching GitHub Release archive across all 6 targets,
+verify its SHA-256 digest against `SHA256SUMS`, validate `ord version --json`,
+and refuse to overwrite or shadow an unrelated `ord` on `PATH`. Pass
+`--alias-only` / `-AliasOnly` to install only the explicit `ordinality`
+command, `--version TAG` / `-Version TAG` to pin a release, or `--upgrade` /
+`-Upgrade` to upgrade an existing Ordinality install.
 
-On Linux and Apple Silicon macOS:
+On Linux and macOS (Apple Silicon and Intel):
 
 ```console
 scripts/install-ord.sh --alias-only
@@ -180,10 +188,9 @@ gh attestation verify ord-<tag>-<target>.tar.gz --repo Ordinality-Labs/ordinalit
 
 ## Evaluate in a container
 
-If you prefer an isolated Linux environment without installing anything locally
-(or if you are on Intel macOS, which is not supported natively), pull and run
-the published Linux evaluation container from GHCR (no repository clone
-required):
+If you prefer an isolated Linux environment without installing anything locally,
+pull and run the published Linux evaluation container from GHCR (no repository
+clone required):
 
 ```console
 docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
@@ -195,14 +202,16 @@ You can also pin a specific preview tag (such as
 `ghcr.io/ordinality-labs/ordinality:v0.1.0-preview.1`) or build the container
 locally from the repository root with `docker build -t ordinality-eval .`.
 
-For native Linux (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS
-(`aarch64-apple-darwin`) evaluation without a local Rust toolchain, download
-the platform archive and `SHA256SUMS.txt` from the latest `v0.1.0-preview.N`
-GitHub Prerelease on
+For native Linux (`x86_64`, `aarch64`), Windows (`x86_64`, `aarch64`), and
+macOS (Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`)
+evaluation without a local Rust toolchain, download the `ord-<tag>-<target>` /
+`pqvcs-sign-<tag>-<target>` archive and `SHA256SUMS` from the latest
+`v0.1.0-preview.N` GitHub Prerelease (or tagged release) on
 [`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases)
-and verify the checksum before running `ord` or `pqvcs-sign`. Apple Silicon
-macOS preview binaries are ad-hoc signed and not Apple Developer notarized;
-Intel macOS (`x86_64-apple-darwin`) is not supported natively.
+and verify the checksum before running `ord` or `pqvcs-sign`. macOS binaries
+are ad-hoc signed / unsigned and not Apple Developer notarized, so Gatekeeper
+may require clearing quarantine attributes or allowing execution in Privacy &
+Security.
 
 The container builds `pqvcs-cli` and `pqvcs-sign` with the pinned Rust 1.100.1
 toolchain and includes `ord`, `ordinality`, `pqvcs-sign`, `ord-demo`, `git`,
@@ -227,10 +236,10 @@ Prerequisites:
 - Git 2.34 or newer for Git colocation.
 - Python 3 (`python3` or `python`) for the Linux quickstart JSON parsing,
   local validation scripts, and tracked Git hooks.
-- On Linux and Apple Silicon macOS, `cmake`, a C compiler (for example, `gcc`
-  or `clang`, required to build `aws-lc-sys`), and Bash (plus Xcode Command
-  Line Tools on macOS) for source builds, `scripts/install-ord.sh`, and
-  `scripts/check.sh`.
+- On Linux and macOS (Apple Silicon and Intel), `cmake`, a C compiler (for
+  example, `gcc` or `clang`, required to build `aws-lc-sys`), and Bash (plus
+  Xcode Command Line Tools on macOS) for source builds,
+  `scripts/install-ord.sh`, and `scripts/check.sh`.
 - On native Windows, Visual Studio 2022 Build Tools with the **Desktop
   development with C++** workload, including the MSVC x64 compiler and linker,
   plus PowerShell 7 (`pwsh`) for `scripts/install-ord.ps1` and
@@ -321,7 +330,7 @@ targeted worker checks (`scripts/check.sh --worker` or
 paths change (set `ORD_FULL_PREPUSH=1` to run the full validation suite):
 
 ```console
-scripts/install-hooks.sh        # Linux
+scripts/install-hooks.sh        # Linux / macOS
 ```
 
 ```powershell
@@ -425,15 +434,17 @@ history editing, agent attribution, portable proofs, and Git colocation.
 - Neither the default composite profile nor the strict ML-DSA-87 profile is
   represented as CNSA 2.0 compliant, and no FIPS-validated build or
   cryptographic certification is offered.
-- Native source builds are validated in CI on Linux (`x86_64`), Windows
-  (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`).
-  Tagged releases publish prebuilt `ord` and `pqvcs-sign` archives for Linux
-  (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS
-  (`aarch64-apple-darwin`), plus a `SHA256SUMS` manifest and GitHub build
-  provenance attestations. Intel macOS (`x86_64-apple-darwin`) and Apple
-  Developer notarization are not supported in the initial release milestone;
-  crates.io publication (`publish = false`) and GitHub Marketplace listings
-  remain out of scope.
+- Native source builds are validated continuously in CI on Linux (`x86_64`),
+  Windows (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`,
+  `macos-15`). Tagged releases and `v0.1.0-preview.N` prereleases publish
+  prebuilt `ord` and `pqvcs-sign` archives for all 6 targets—Linux (`x86_64`,
+  `aarch64`), macOS (Apple Silicon `aarch64-apple-darwin` and Intel
+  `x86_64-apple-darwin`), and Windows (`x86_64`, `aarch64`)—along with a
+  `SHA256SUMS` manifest and GitHub build provenance attestations. macOS
+  binaries are ad-hoc signed / unsigned; Apple Developer code signing and
+  notarization are not supported in the initial release milestone. crates.io
+  publication (`publish = false`) and GitHub Marketplace listings remain out of
+  scope.
 - Preview prereleases (`v0.1.0-preview.N`) and the GHCR evaluation container
   are early developer previews only; no numbered stable release, crates.io
   package, GitHub Marketplace listing, or production migration path is offered.

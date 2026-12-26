@@ -37,9 +37,11 @@ workspace crates retain their `pqvcs-*` package identifiers (`pqvcs-kernel`,
 - Python 3 for privacy, action-pin, and automation checks.
 - **Linux:** `cmake`, a C compiler (`gcc` or `clang` for `aws-lc-sys`), and Bash
   for `scripts/check.sh`.
-- **Apple Silicon macOS (`aarch64-apple-darwin`):** `cmake`, Xcode Command Line
-  Tools, and Bash for `scripts/check.sh`. Intel macOS (`x86_64-apple-darwin`) is
-  not supported natively (use the Linux evaluation container).
+- **macOS (Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`):**
+  `cmake`, Xcode Command Line Tools, and Bash for `scripts/check.sh`.
+  Continuous CI runs on Apple Silicon (`macos-15`), while release workflows
+  build prebuilt archives for both Apple Silicon and Intel macOS (ad-hoc signed
+  / unsigned, not Apple Developer notarized).
 - **Windows:** Visual Studio 2022 Build Tools with the **Desktop development
   with C++** workload (MSVC x64 compiler and linker) and PowerShell 7 (`pwsh`)
   for `scripts/check.ps1`.
