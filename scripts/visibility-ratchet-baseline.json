@@ -138,8 +138,8 @@
       "own_test_only_pub": 313
     },
     "pqvcs-server-hosted": {
-      "unreferenced_pub": 121,
-      "own_test_only_pub": 88
+      "unreferenced_pub": 120,
+      "own_test_only_pub": 89
     },
     "pqvcs-server-identity": {
       "unreferenced_pub": 53,
