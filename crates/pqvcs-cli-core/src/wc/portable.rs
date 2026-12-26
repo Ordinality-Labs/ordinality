@@ -69,6 +69,15 @@ pub fn is_hfs_repository_alias(name: &[u8]) -> bool {
     pqvcs_path_guard::is_hfs_repository_alias(name)
 }
 
+/// Returns whether the stem of `segment` before its first `.` or `:` (with
+/// trailing ASCII spaces trimmed) is a Windows reserved device name.
+///
+/// Delegates to [`pqvcs_path_guard::is_windows_reserved_device`] so kernel,
+/// CLI, and server crates share one canonical implementation.
+pub fn is_windows_reserved_device(segment: &[u8]) -> bool {
+    pqvcs_path_guard::is_windows_reserved_device(segment)
+}
+
 /// Why Windows can't hold `name` as a file name, or `None` when it can.
 ///
 /// When several reasons apply, the first of this list is returned: not UTF-8,

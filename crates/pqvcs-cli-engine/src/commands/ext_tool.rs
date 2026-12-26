@@ -167,39 +167,13 @@ pub fn safe_stem(repo_path: &[u8]) -> Option<String> {
     while out.ends_with('_') {
         out.pop();
     }
-    if out.is_empty() || is_windows_reserved_stem(&out) {
+    if out.is_empty()
+        || crate::wc::portable::is_windows_reserved_device(raw_stem)
+        || crate::wc::portable::is_windows_reserved_device(out.as_bytes())
+    {
         return None;
     }
     Some(out)
-}
-
-fn is_windows_reserved_stem(stem: &str) -> bool {
-    let upper = stem.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
 }
 
 /// Formats a sanitized temporary filename such as `main.left.rs`.
