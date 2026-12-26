@@ -448,17 +448,17 @@ fn linked_worktree_init_colocate_excludes_and_bridged_hooks() {
     fs::write(&common_exclude, exclude_content).unwrap();
 
     // Install a shared executable `pre-commit` hook in primary `.git/hooks`.
-    let hook_marker = ord.work().parent().unwrap().join("shared-hook-ran.txt");
+    let hook_marker_name = "shared-hook-ran.ignored-by-common";
+    #[cfg(windows)]
+    let shared_hook = ord.work().join(".git/hooks/pre-commit.cmd");
+    #[cfg(not(windows))]
     let shared_hook = ord.work().join(".git/hooks/pre-commit");
     fs::create_dir_all(shared_hook.parent().unwrap()).unwrap();
     #[cfg(windows)]
     {
         fs::write(
             &shared_hook,
-            format!(
-                "@echo off\r\necho ran> \"{}\"\r\nexit /b 0\r\n",
-                hook_marker.display()
-            ),
+            format!("@echo off\r\necho ran> {hook_marker_name}\r\nexit /b 0\r\n"),
         )
         .unwrap();
     }
@@ -467,10 +467,7 @@ fn linked_worktree_init_colocate_excludes_and_bridged_hooks() {
         use std::os::unix::fs::PermissionsExt;
         fs::write(
             &shared_hook,
-            format!(
-                "#!/bin/sh\necho ran > \"{}\"\nexit 0\n",
-                hook_marker.display()
-            ),
+            format!("#!/bin/sh\necho ran > {hook_marker_name}\nexit 0\n"),
         )
         .unwrap();
         fs::set_permissions(&shared_hook, fs::Permissions::from_mode(0o755)).unwrap();
@@ -519,7 +516,7 @@ fn linked_worktree_init_colocate_excludes_and_bridged_hooks() {
 
     ok(ord_in(&ord, &wt_init, &["save", "-m", "linked wt save"]));
     assert!(
-        hook_marker.is_file(),
+        wt_init.join(hook_marker_name).is_file(),
         "expected bridged shared pre-commit hook to run during ord save in linked worktree"
     );
 

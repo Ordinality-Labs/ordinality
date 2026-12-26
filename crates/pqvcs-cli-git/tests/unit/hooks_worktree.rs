@@ -72,6 +72,9 @@ fn linked_worktree_hooks_resolve_and_detect_across_unset_custom_and_disabled() {
     assert_ne!(git.git_dir(), git.common_dir());
 
     // 1. core.hooksPath unset -> resolves and detects shared common_dir/hooks/pre-commit.
+    #[cfg(windows)]
+    let shared_hook = git.hooks_dir().join("pre-commit.cmd");
+    #[cfg(not(windows))]
     let shared_hook = git.hooks_dir().join("pre-commit");
     write_executable_hook(&shared_hook);
 
@@ -85,6 +88,9 @@ fn linked_worktree_hooks_resolve_and_detect_across_unset_custom_and_disabled() {
 
     // 2. core.hooksPath set to a custom directory -> resolves custom hook.
     let custom_dir = dir.path().join("custom-hooks");
+    #[cfg(windows)]
+    let custom_hook = custom_dir.join("pre-commit.cmd");
+    #[cfg(not(windows))]
     let custom_hook = custom_dir.join("pre-commit");
     write_executable_hook(&custom_hook);
     let set_custom = real_git(
