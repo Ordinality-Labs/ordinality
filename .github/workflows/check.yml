@@ -1520,16 +1520,16 @@ jobs:
           [[ -x "$pqvcs_sign_bin" ]]
           "$pqvcs_sign_bin" verify --key "$EXPECTED_KEY_ID" -- "$FIXTURE_DIR/source-path.bin"
 
-          pkg="ordinality-v0.1.0-preview.0-x86_64-unknown-linux-gnu"
+          pkg="pqvcs-sign-v0.1.0-preview.0-x86_64-unknown-linux-gnu"
           stage="$RUNNER_TEMP/$pkg"
           server_dir="$RUNNER_TEMP/cold-server"
           rm -rf "$stage" "$server_dir"
           mkdir -p "$stage" "$server_dir"
           install -m 0755 "$pqvcs_sign_bin" "$stage/pqvcs-sign"
-          tar -C "$RUNNER_TEMP" -czf "$server_dir/${pkg}.tar.gz" "$pkg"
+          tar -C "$stage" -czf "$server_dir/${pkg}.tar.gz" pqvcs-sign
           (
             cd "$server_dir"
-            sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt
+            sha256sum "${pkg}.tar.gz" > SHA256SUMS
           )
           rm -rf "$stage" "$RUNNER_TEMP/pqvcs-sign-target"
 
@@ -1537,7 +1537,7 @@ jobs:
           python3 -m http.server "$port" --bind 127.0.0.1 --directory "$server_dir" >/dev/null 2>&1 &
           server_pid=$!
           for _ in $(seq 1 30); do
-            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS" >/dev/null 2>&1; then
               break
             fi
             sleep 0.2
@@ -1547,12 +1547,12 @@ jobs:
           bad_dir="$RUNNER_TEMP/cold-server-bad"
           rm -rf "$bad_dir"
           cp -r "$server_dir" "$bad_dir"
-          sed -i 's/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' "$bad_dir/SHA256SUMS.txt"
+          sed -i 's/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' "$bad_dir/SHA256SUMS"
           bad_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
           python3 -m http.server "$bad_port" --bind 127.0.0.1 --directory "$bad_dir" >/dev/null 2>&1 &
           bad_pid=$!
           for _ in $(seq 1 30); do
-            if curl -fsS "http://127.0.0.1:${bad_port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+            if curl -fsS "http://127.0.0.1:${bad_port}/SHA256SUMS" >/dev/null 2>&1; then
               break
             fi
             sleep 0.2
@@ -2023,16 +2023,16 @@ jobs:
           path.write_bytes(data)
           PY
 
-          pkg="ordinality-v0.1.0-preview.0-x86_64-unknown-linux-gnu"
+          pkg="ord-v0.1.0-preview.0-x86_64-unknown-linux-gnu"
           stage="$RUNNER_TEMP/$pkg"
           server_dir="$RUNNER_TEMP/cold-verify-server"
           rm -rf "$stage" "$server_dir"
           mkdir -p "$stage" "$server_dir"
           install -m 0755 "$ord_bin" "$stage/ord"
-          tar -C "$RUNNER_TEMP" -czf "$server_dir/${pkg}.tar.gz" "$pkg"
+          tar -C "$stage" -czf "$server_dir/${pkg}.tar.gz" ord
           (
             cd "$server_dir"
-            sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt
+            sha256sum "${pkg}.tar.gz" > SHA256SUMS
           )
       - name: Run actions/verify-proof (cold runner source-build fallback path)
         id: verify_source
@@ -2062,7 +2062,7 @@ jobs:
           python3 -m http.server "$port" --bind 127.0.0.1 --directory "$server_dir" >/dev/null 2>&1 &
           server_pid=$!
           for _ in $(seq 1 30); do
-            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS" >/dev/null 2>&1; then
               break
             fi
             sleep 0.2
@@ -2072,12 +2072,12 @@ jobs:
           bad_dir="$RUNNER_TEMP/cold-verify-bad"
           rm -rf "$bad_dir"
           cp -r "$server_dir" "$bad_dir"
-          sed -i 's/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' "$bad_dir/SHA256SUMS.txt"
+          sed -i 's/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' "$bad_dir/SHA256SUMS"
           bad_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
           python3 -m http.server "$bad_port" --bind 127.0.0.1 --directory "$bad_dir" >/dev/null 2>&1 &
           bad_pid=$!
           for _ in $(seq 1 30); do
-            if curl -fsS "http://127.0.0.1:${bad_port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+            if curl -fsS "http://127.0.0.1:${bad_port}/SHA256SUMS" >/dev/null 2>&1; then
               break
             fi
             sleep 0.2

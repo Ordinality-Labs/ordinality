@@ -172,18 +172,13 @@ init_release_download_context() {
             ;;
         Darwin)
             case "$arch" in
-                x86_64 | amd64)
-                    release_target="x86_64-apple-darwin"
-                    release_archive_ext="tar.gz"
-                    release_exe_ext=""
-                    ;;
                 arm64 | aarch64)
                     release_target="aarch64-apple-darwin"
                     release_archive_ext="tar.gz"
                     release_exe_ext=""
                     ;;
                 *)
-                    fail "no prebuilt release for macOS/$arch; rerun with --from-source or --bin PATH"
+                    fail "no prebuilt release for macOS/$arch (Intel macOS is not supported natively); rerun with --from-source or --bin PATH"
                     ;;
             esac
             ;;
@@ -219,17 +214,39 @@ init_release_download_context() {
         release_tag="$release_version"
         release_base_url="${ORD_RELEASE_BASE_URL%/}"
     else
+        local web_url api_url api_json auth_args=()
+        web_url="${ORD_GITHUB_WEB_URL:-https://github.com}"
+        web_url="${web_url%/}"
+        api_url="${ORD_GITHUB_API_URL:-https://api.github.com}"
+        api_url="${api_url%/}"
+        if [ -n "${GH_TOKEN-}" ] && [[ "$api_url" == https://api.github.com* ]]; then
+            auth_args=(-H "Authorization: Bearer ${GH_TOKEN}")
+        fi
         if [ -z "$release_version" ] || [ "$release_version" = "latest" ]; then
-            effective_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")" \
-                || fail "could not resolve latest GitHub Release for ${repo}; rerun with --from-source or --bin PATH"
+            effective_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "${web_url}/${repo}/releases/latest" 2>/dev/null || true)"
             release_tag="${effective_url##*/}"
+            if [ -z "$release_tag" ] || [ "$release_tag" = "releases" ] || [ "$release_tag" = "latest" ]; then
+                # No stable release yet: fall back to the latest published non-draft release (including prereleases).
+                api_json="$(curl -fsSL --connect-timeout 15 --max-time 30 \
+                    -H "Accept: application/vnd.github+json" \
+                    -H "User-Agent: ordinality-install-ord" \
+                    "${auth_args[@]}" \
+                    "${api_url}/repos/${repo}/releases?per_page=20" 2>/dev/null || true)"
+                if [ -n "$api_json" ]; then
+                    if command -v jq >/dev/null 2>&1; then
+                        release_tag="$(printf '%s\n' "$api_json" | jq -r '[.[] | select(.draft != true and (.tag_name | type == "string") and (.tag_name | length > 0)) | .tag_name] | first // empty' 2>/dev/null || true)"
+                    elif command -v python3 >/dev/null 2>&1; then
+                        release_tag="$(printf '%s\n' "$api_json" | python3 -c 'import json, sys; items = json.load(sys.stdin); print(next((r["tag_name"] for r in items if isinstance(r, dict) and not r.get("draft") and r.get("tag_name")), ""))' 2>/dev/null || true)"
+                    fi
+                fi
+            fi
             if [ -z "$release_tag" ] || [ "$release_tag" = "releases" ] || [ "$release_tag" = "latest" ]; then
                 fail "no published GitHub Release found for ${repo}; rerun with --from-source or --bin PATH"
             fi
         else
             release_tag="$release_version"
         fi
-        release_base_url="https://github.com/${repo}/releases/download/${release_tag}"
+        release_base_url="${web_url}/${repo}/releases/download/${release_tag}"
     fi
 
     download_stage="$(mktemp -d "${TMPDIR:-/tmp}/install-ord.XXXXXX")"

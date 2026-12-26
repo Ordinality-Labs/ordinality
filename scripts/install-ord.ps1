@@ -322,10 +322,7 @@ function Get-ReleaseTargetInfo {
         if ($arch -eq 'Arm64') {
             return @{ Target = 'aarch64-apple-darwin'; Ext = 'tar.gz'; Exe = '' }
         }
-        if ($arch -eq 'X64') {
-            return @{ Target = 'x86_64-apple-darwin'; Ext = 'tar.gz'; Exe = '' }
-        }
-        Exit-InstallFailure "no prebuilt release for macOS/$arch; rerun with -FromSource or -Bin PATH"
+        Exit-InstallFailure "no prebuilt release for macOS/$arch (Intel macOS is not supported natively); rerun with -FromSource or -Bin PATH"
     } elseif ($IsLinux) {
         if ($arch -eq 'X64') {
             return @{ Target = 'x86_64-unknown-linux-gnu'; Ext = 'tar.gz'; Exe = '' }
@@ -339,10 +336,28 @@ function Get-ReleaseTargetInfo {
 }
 
 function Resolve-LatestReleaseTag([string]$Repo) {
+    $apiUrl = if (-not [string]::IsNullOrWhiteSpace($env:ORD_GITHUB_API_URL)) { $env:ORD_GITHUB_API_URL.TrimEnd('/') } else { 'https://api.github.com' }
+    $headers = @{
+        'User-Agent' = 'ordinality-install-ord'
+        'Accept'     = 'application/vnd.github+json'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:GH_TOKEN) -and $apiUrl.StartsWith('https://api.github.com')) {
+        $headers['Authorization'] = "Bearer $($env:GH_TOKEN)"
+    }
     try {
-        $resp = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'ordinality-install-ord' } -ErrorAction Stop
+        $resp = Invoke-RestMethod -Uri "$apiUrl/repos/$Repo/releases/latest" -Headers $headers -ErrorAction Stop
         if ($resp -and -not [string]::IsNullOrWhiteSpace($resp.tag_name)) {
             return $resp.tag_name
+        }
+    } catch {
+        # Fall back to published prereleases when no stable release exists yet.
+    }
+    try {
+        $releases = Invoke-RestMethod -Uri "$apiUrl/repos/$Repo/releases?per_page=20" -Headers $headers -ErrorAction Stop
+        foreach ($rel in @($releases)) {
+            if ($rel -and (-not $rel.draft) -and -not [string]::IsNullOrWhiteSpace($rel.tag_name)) {
+                return $rel.tag_name
+            }
         }
     } catch {
         Exit-InstallFailure "could not resolve latest GitHub Release for ${Repo}: $($_.Exception.Message); rerun with -FromSource or -Bin PATH"

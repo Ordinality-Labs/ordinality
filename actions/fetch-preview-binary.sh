@@ -3,8 +3,9 @@
 # (`ord` or `pqvcs-sign`) from the matching `v0.1.0-preview.N` GitHub Prerelease.
 #
 # Security rules:
-# - INPUT_KEY and PQVCS_SIGNING_KEY are immediately unset and never used here.
-# - Checksum mismatches or missing SHA256SUMS.txt entries abort immediately
+# - INPUT_KEY, PQVCS_SIGNING_KEY, and ACTIONS_ID_TOKEN_REQUEST_TOKEN are
+#   immediately unset and never used here.
+# - Checksum mismatches or missing SHA256SUMS entries abort immediately
 #   (exit 1, fail closed) and NEVER silently fall back to a source build.
 # - Clean fallback (`used-binary=false`, exit 0) happens only when:
 #     * `INPUT_BUILD_FROM_SOURCE=true`,
@@ -16,7 +17,7 @@
 #   actions/fetch-preview-binary.sh --binary <ord|pqvcs-sign> --dest <dir>
 set -euo pipefail
 
-unset INPUT_KEY PQVCS_SIGNING_KEY
+unset INPUT_KEY PQVCS_SIGNING_KEY ACTIONS_ID_TOKEN_REQUEST_TOKEN
 
 fail() {
     echo "::error::$*" >&2
@@ -135,7 +136,7 @@ if [[ ! "$tag" =~ ^v0\.1\.0-preview\.[0-9]+$ ]]; then
     fail "resolved preview release tag '$tag' does not match v0.1.0-preview.<N>"
 fi
 
-archive_name="ordinality-${tag}-x86_64-unknown-linux-gnu.tar.gz"
+archive_name="${binary_name}-${tag}-x86_64-unknown-linux-gnu.tar.gz"
 base_url="${ORDINALITY_RELEASE_BASE_URL:-${server_url}/${action_repo_slug}/releases/download/${tag}}"
 base_url="${base_url%/}"
 
@@ -145,7 +146,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-sums_file="$tmp_dir/SHA256SUMS.txt"
+sums_file="$tmp_dir/SHA256SUMS"
 archive_file="$tmp_dir/$archive_name"
 
 fetch_file() {
@@ -156,14 +157,14 @@ fetch_file() {
     printf '%s' "$http_code"
 }
 
-sums_code="$(fetch_file "${base_url}/SHA256SUMS.txt" "$sums_file")"
+sums_code="$(fetch_file "${base_url}/SHA256SUMS" "$sums_file")"
 if [ "$sums_code" = "404" ]; then
-    echo "Preview release checksums not published yet at ${base_url}/SHA256SUMS.txt (HTTP 404); falling back to source build."
+    echo "Preview release checksums not published yet at ${base_url}/SHA256SUMS (HTTP 404); falling back to source build."
     emit_output "false" "" ""
     exit 0
 fi
 if [ "$sums_code" != "200" ]; then
-    fail "failed to download ${base_url}/SHA256SUMS.txt (HTTP $sums_code)"
+    fail "failed to download ${base_url}/SHA256SUMS (HTTP $sums_code)"
 fi
 
 archive_code="$(fetch_file "${base_url}/${archive_name}" "$archive_file")"
@@ -176,7 +177,7 @@ if [ "$archive_code" != "200" ]; then
     fail "failed to download ${base_url}/${archive_name} (HTTP $archive_code)"
 fi
 
-# Strictly parse SHA256SUMS.txt for the exact archive filename.
+# Strictly parse SHA256SUMS for the exact archive filename.
 expected_sha="$(awk -v target="$archive_name" '
     {
         line = $0
@@ -195,7 +196,7 @@ expected_sha="$(awk -v target="$archive_name" '
 ' "$sums_file" || true)"
 
 if [ -z "$expected_sha" ]; then
-    fail "SHA256SUMS.txt for $tag does not contain a valid SHA-256 entry for $archive_name"
+    fail "SHA256SUMS for $tag does not contain a valid SHA-256 entry for $archive_name"
 fi
 
 actual_sha="$(sha256sum -- "$archive_file" | awk '{print tolower($1)}')"
@@ -208,9 +209,9 @@ extract_dir="$tmp_dir/extract"
 mkdir -p -- "$extract_dir"
 tar -xzf "$archive_file" -C "$extract_dir"
 
-extracted_bin="$extract_dir/ordinality-${tag}-x86_64-unknown-linux-gnu/${binary_name}"
+extracted_bin="$extract_dir/${binary_name}"
 if [ -L "$extracted_bin" ] || [ ! -f "$extracted_bin" ]; then
-    fail "verified archive $archive_name did not contain expected regular file ordinality-${tag}-x86_64-unknown-linux-gnu/${binary_name}"
+    fail "verified archive $archive_name did not contain expected regular file ${binary_name}"
 fi
 
 mkdir -p -- "$dest_dir"

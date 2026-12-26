@@ -21,6 +21,7 @@ and FIPS 180-4) are explicitly allowed.
 
 from __future__ import annotations
 
+import json
 import re
 import tempfile
 import unittest
@@ -30,27 +31,15 @@ REPO = Path(__file__).resolve().parents[1]
 
 PUBLIC_DOC_FILES = tuple(Path(p) for p in ("README.md", "CONTRIBUTING.md", "SECURITY.md"))
 PUBLIC_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"))
-PUBLIC_DOC_DIRS = tuple(
-    Path(p)
-    for p in (
-        "docs/format-spec", "docs/onramp", "docs/guides", "docs/prototypes",
-        "docs/m2", "docs/m3", "docs/m4", "docs/m5", "docs/m6", "docs/m7",
-        "docs/m8", "docs/m9", "sidecars",
-    )
-)
+PUBLIC_DOC_DIRS = tuple(Path(p) for p in ("docs/format-spec", "docs/onramp", "docs/guides", "docs/prototypes", "docs/m2", "docs/m3", "docs/m4", "docs/m5", "docs/m6", "docs/m7", "docs/m8", "docs/m9", "sidecars"))
 ISSUE_TEMPLATE_DIR = Path(".github/ISSUE_TEMPLATE")
 BUG_REPORT_TEMPLATE_REL_PATH = ISSUE_TEMPLATE_DIR / "bug_report.yml"
 LOCK_MODE_RE = re.compile(r"\bLockMode::\w+")
 MERGE_CONFLICT_MARKER_RE = re.compile(r"^(?:<{7}\s|\|{7}\s|={7}\s*$|>{7}\s)")
 DEMAND_TEST_KIT_RE = re.compile(r"demand-test-kit\.md", re.IGNORECASE)
 INTERNAL_MILESTONE_LABEL_RE = re.compile(r"\bM[1-9]\b")
-INTERNAL_PLANNING_NOTE_RE = re.compile(
-    r"\bName\s+pending\s+decision\s+D\d+\b|docs/m9/(?:corpus_tool\.py|schemas/)",
-    re.IGNORECASE,
-)
-SPEC_PATH_CHECK_DIRS = tuple(
-    Path(p) for p in ("docs/format-spec", "docs/m2", "docs/m3", "docs/m4", "docs/m5")
-)
+INTERNAL_PLANNING_NOTE_RE = re.compile(r"\bName\s+pending\s+decision\s+D\d+\b|docs/m9/(?:corpus_tool\.py|schemas/)", re.IGNORECASE)
+SPEC_PATH_CHECK_DIRS = tuple(Path(p) for p in ("docs/format-spec", "docs/m2", "docs/m3", "docs/m4", "docs/m5"))
 BACKTICK_CRATE_PATH_RE = re.compile(r"`(crates/[^`\s]+)`")
 MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 FORBIDDEN_SPEC_REF_RE = re.compile(r"(?:\.kiro/|docs/decisions-log\.md)")
@@ -106,20 +95,12 @@ UNQUALIFIED_PLATFORM_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Prebuilt release binary and Homebrew distribution claims, rejected unless
-# negated or backed by the repository's release workflow / Homebrew template.
-UNQUALIFIED_PREBUILT_DIST_RE = re.compile(
-    r"\bprebuilt\s+binaries\b",
-    re.IGNORECASE,
-)
-
-UNQUALIFIED_HOMEBREW_DIST_RE = re.compile(
-    r"(?:"
-    r"\bHomebrew\s+(?:formulae?|tap|package)\b"
-    r"|\bbrew\s+install\b"
-    r")",
-    re.IGNORECASE,
-)
+# Distribution and hosted walkthrough claims, rejected unless negated or backed
+# by verified publication state in packaging/release-publication-state.json.
+UNQUALIFIED_PREBUILT_DIST_RE = re.compile(r"\bprebuilt\s+(?:binaries|release\s+binaries)\b", re.IGNORECASE)
+UNQUALIFIED_HOMEBREW_DIST_RE = re.compile(r"(?:\bHomebrew\s+(?:formulae?|tap|package)\b|\bbrew\s+(?:tap|install)\b)", re.IGNORECASE)
+UNQUALIFIED_GHCR_DIST_RE = re.compile(r"(?:\bghcr\.io/ordinality-labs/ordinality\b|\bGHCR\s+evaluation\s+container\b)", re.IGNORECASE)
+UNQUALIFIED_HOSTED_WALKTHROUGH_RE = re.compile(r"(?:\bordinality-labs\.github\.io/ordinality\b|\bLaunch\s+hosted\s+walkthrough\b)", re.IGNORECASE)
 
 PLATFORM_NEGATION_RE = re.compile(
     r"(?:"
@@ -136,26 +117,12 @@ PLATFORM_NEGATION_RE = re.compile(
 # Unshipped capability claims (hardware-backed keys / HSMs, third-party security
 # certifications, unshipped `forge --port` server, or shipped daemon / multi-user
 # landing service).
-UNSHIPPED_HW_KEY_RE = re.compile(
-    r"\b(?:HSMs?|YubiKeys?|PKCS#?11|hardware-backed\s+keys?)\b",
-    re.IGNORECASE,
-)
-
-UNSHIPPED_CERT_RE = re.compile(
-    r"\b(?:SOC\s*2|ISO\s*27001|FedRAMP|Common\s+Criteria)\b",
-    re.IGNORECASE,
-)
-
-UNSHIPPED_FORGE_SERVER_RE = re.compile(
-    r"\bforge\s+--port\b",
-    re.IGNORECASE,
-)
-
+UNSHIPPED_HW_KEY_RE = re.compile(r"\b(?:HSMs?|YubiKeys?|PKCS#?11|hardware-backed\s+keys?)\b", re.IGNORECASE)
+UNSHIPPED_CERT_RE = re.compile(r"\b(?:SOC\s*2|ISO\s*27001|FedRAMP|Common\s+Criteria)\b", re.IGNORECASE)
+UNSHIPPED_FORGE_SERVER_RE = re.compile(r"\bforge\s+--port\b", re.IGNORECASE)
 UNSHIPPED_SERVICE_CLAIM_RE = re.compile(
-    r"(?:"
-    r"\b(?:ships|includes|provides|runs)\s+(?:a\s+)?(?:background\s+daemon|multi-user\s+landing\s+service|production\s+hosted\s+service)\b"
-    r"|\bproduction\s+(?:hosted\s+service|multi-user\s+landing\s+service)\b"
-    r")",
+    r"(?:\b(?:ships|includes|provides|runs)\s+(?:a\s+)?(?:background\s+daemon|multi-user\s+landing\s+service|production\s+hosted\s+service)\b"
+    r"|\bproduction\s+(?:hosted\s+service|multi-user\s+landing\s+service)\b)",
     re.IGNORECASE,
 )
 
@@ -172,16 +139,35 @@ CAPABILITY_NEGATION_RE = re.compile(
     re.IGNORECASE,
 )
 
-NON_GOAL_HEADING_RE = re.compile(
-    r"\b(?:non-goals?|out\s+of\s+scope|deferrals?|limitations?)\b",
-    re.IGNORECASE,
-)
-
+NON_GOAL_HEADING_RE = re.compile(r"\b(?:non-goals?|out\s+of\s+scope|deferrals?|limitations?)\b", re.IGNORECASE)
 BLOCK_START_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+\.\s+|#|\|)")
-
 CHECK_WORKFLOW_REL_PATH = Path(".github/workflows/check.yml")
-RELEASE_WORKFLOW_REL_PATH = Path(".github/workflows/release.yml")
-HOMEBREW_FORMULA_REL_PATH = Path("packaging/homebrew/ordinality.rb.tmpl")
+RELEASE_PUBLICATION_STATE_REL_PATH = Path("packaging/release-publication-state.json")
+
+
+def load_verified_publication_channels(repo_root: Path) -> dict[str, bool]:
+    """Return verified publication flags from packaging/release-publication-state.json."""
+    default = {"prebuilt_binaries": False, "homebrew": False, "ghcr": False, "hosted_walkthrough": False}
+    state_path = repo_root / RELEASE_PUBLICATION_STATE_REL_PATH
+    if not state_path.is_file():
+        return default
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return default
+    channels = data.get("channels") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or data.get("schema") != "ordinality.release-publication-state.v1" or not isinstance(data.get("verified_at"), str) or not data["verified_at"].strip() or not isinstance(channels, dict):
+        return default
+    def _ch(name: str) -> dict:
+        val = channels.get(name)
+        return val if isinstance(val, dict) else {}
+    pb, hb, gc, hw = _ch("prebuilt_binaries"), _ch("homebrew"), _ch("ghcr"), _ch("hosted_walkthrough")
+    return {
+        "prebuilt_binaries": pb.get("published") is True and isinstance(pb.get("tag"), str) and pb["tag"].startswith("v") and isinstance(pb.get("release_url"), str) and pb["release_url"].startswith("https://github.com/"),
+        "homebrew": hb.get("published") is True and isinstance(hb.get("formula_url"), str) and hb["formula_url"].startswith("https://"),
+        "ghcr": gc.get("published") is True and isinstance(gc.get("digest"), str) and gc["digest"].startswith("sha256:"),
+        "hosted_walkthrough": hw.get("published") is True and isinstance(hw.get("url"), str) and hw["url"].startswith("https://"),
+    }
 
 MACOS_MENTION_RE = re.compile(
     r"\b(?:macOS|macos-\d+|apple\s+silicon|aarch64-apple-darwin|x86_64-apple-darwin)\b",
@@ -451,6 +437,8 @@ def scan_markdown_text(
     macos_ci_manual_only: bool = False,
     release_distribution_present: bool = False,
     homebrew_formula_present: bool = False,
+    ghcr_published: bool = False,
+    hosted_walkthrough_published: bool = False,
 ) -> list[str]:
     """Scan a single markdown document and return human-readable violations."""
     violations: list[str] = []
@@ -469,80 +457,48 @@ def scan_markdown_text(
         if CNSA_RE.search(joined):
             lineno = _first_matching_line(block, CNSA_RE)
             if first_line.startswith("|") or first_line.startswith("#"):
-                violations.append(
-                    f"{rel_path}:{lineno}: unqualified CNSA 2.0 label in table or heading"
-                )
+                violations.append(f"{rel_path}:{lineno}: unqualified CNSA 2.0 label in table or heading")
             elif not CNSA_NEGATION_RE.search(joined):
-                violations.append(
-                    f"{rel_path}:{lineno}: unqualified CNSA 2.0 claim without explicit non-compliance disclaimer"
-                )
+                violations.append(f"{rel_path}:{lineno}: unqualified CNSA 2.0 claim without explicit non-compliance disclaimer")
             else:
                 has_default = bool(re.search(r"\bdefault\b", joined, re.IGNORECASE))
                 has_strict = bool(re.search(r"\bstrict\b", joined, re.IGNORECASE))
-                has_both_profiles = bool(
-                    re.search(r"\b(?:neither|no)\s+profile\b", joined, re.IGNORECASE)
-                )
+                has_both_profiles = bool(re.search(r"\b(?:neither|no)\s+profile\b", joined, re.IGNORECASE))
                 if has_default and not has_strict and not has_both_profiles:
-                    violations.append(
-                        f"{rel_path}:{lineno}: narrow CNSA 2.0 disclaimer mentions default profile without covering the strict profile"
-                    )
+                    violations.append(f"{rel_path}:{lineno}: narrow CNSA 2.0 disclaimer mentions default profile without covering the strict profile")
 
         # 2. Check FIPS mentions outside factual NIST algorithm standards.
         stripped_standards = ALLOWED_FIPS_ALGORITHM_STD_RE.sub("", joined)
         if FIPS_RE.search(stripped_standards):
-            # Find the first line containing a non-standard FIPS mention.
-            lineno = block[0][0]
-            for cand_lineno, cand_line in block:
-                if FIPS_RE.search(ALLOWED_FIPS_ALGORITHM_STD_RE.sub("", cand_line)):
-                    lineno = cand_lineno
-                    break
+            lineno = next((ln for ln, line in block if FIPS_RE.search(ALLOWED_FIPS_ALGORITHM_STD_RE.sub("", line))), block[0][0])
             if not FIPS_NEGATION_RE.search(joined):
-                violations.append(
-                    f"{rel_path}:{lineno}: unqualified FIPS build/module reference without stating that no FIPS-validated build is shipped"
-                )
+                violations.append(f"{rel_path}:{lineno}: unqualified FIPS build/module reference without stating that no FIPS-validated build is shipped")
 
-        # 3. Check unqualified platform support claims.
+        # 3. Check unqualified platform support and unpublished distribution claims.
         platform_patterns = [UNQUALIFIED_PLATFORM_RE]
         if not release_distribution_present:
             platform_patterns.append(UNQUALIFIED_PREBUILT_DIST_RE)
         if not homebrew_formula_present:
             platform_patterns.append(UNQUALIFIED_HOMEBREW_DIST_RE)
+        if not ghcr_published:
+            platform_patterns.append(UNQUALIFIED_GHCR_DIST_RE)
+        if not hosted_walkthrough_published:
+            platform_patterns.append(UNQUALIFIED_HOSTED_WALKTHROUGH_RE)
         if not PLATFORM_NEGATION_RE.search(joined):
             for pat in platform_patterns:
                 if pat.search(joined):
-                    lineno = _first_matching_line(block, pat)
-                    violations.append(
-                        f"{rel_path}:{lineno}: unqualified platform support or distribution claim without explicit disclaimer"
-                    )
+                    violations.append(f"{rel_path}:{_first_matching_line(block, pat)}: unqualified platform support or distribution claim without explicit disclaimer")
                     break
 
         # 4. Check unshipped capability claims.
         if UNSHIPPED_FORGE_SERVER_RE.search(joined):
-            lineno = _first_matching_line(block, UNSHIPPED_FORGE_SERVER_RE)
-            violations.append(
-                f"{rel_path}:{lineno}: unshipped `forge --port` server command reference"
-            )
-
-        if UNSHIPPED_HW_KEY_RE.search(joined):
-            if not CAPABILITY_NEGATION_RE.search(joined) and not in_non_goal_section:
-                lineno = _first_matching_line(block, UNSHIPPED_HW_KEY_RE)
-                violations.append(
-                    f"{rel_path}:{lineno}: unqualified hardware-backed key or HSM capability claim"
-                )
-
-        if UNSHIPPED_CERT_RE.search(joined):
-            if not CAPABILITY_NEGATION_RE.search(joined):
-                lineno = _first_matching_line(block, UNSHIPPED_CERT_RE)
-                violations.append(
-                    f"{rel_path}:{lineno}: unqualified third-party compliance certification claim"
-                )
-
-        if UNSHIPPED_SERVICE_CLAIM_RE.search(joined):
-            if not CAPABILITY_NEGATION_RE.search(joined) and not in_non_goal_section:
-                lineno = _first_matching_line(block, UNSHIPPED_SERVICE_CLAIM_RE)
-                violations.append(
-                    f"{rel_path}:{lineno}: unqualified claim of a shipped daemon or production multi-user service"
-                )
+            violations.append(f"{rel_path}:{_first_matching_line(block, UNSHIPPED_FORGE_SERVER_RE)}: unshipped `forge --port` server command reference")
+        if UNSHIPPED_HW_KEY_RE.search(joined) and not CAPABILITY_NEGATION_RE.search(joined) and not in_non_goal_section:
+            violations.append(f"{rel_path}:{_first_matching_line(block, UNSHIPPED_HW_KEY_RE)}: unqualified hardware-backed key or HSM capability claim")
+        if UNSHIPPED_CERT_RE.search(joined) and not CAPABILITY_NEGATION_RE.search(joined):
+            violations.append(f"{rel_path}:{_first_matching_line(block, UNSHIPPED_CERT_RE)}: unqualified third-party compliance certification claim")
+        if UNSHIPPED_SERVICE_CLAIM_RE.search(joined) and not CAPABILITY_NEGATION_RE.search(joined) and not in_non_goal_section:
+            violations.append(f"{rel_path}:{_first_matching_line(block, UNSHIPPED_SERVICE_CLAIM_RE)}: unqualified claim of a shipped daemon or production multi-user service")
 
         # 5. Check bidirectional macOS CI / platform honesty.
         if macos_ci_manual_only and MACOS_MENTION_RE.search(joined):
@@ -576,8 +532,7 @@ def scan_markdown_text(
 def scan_repository(repo_root: Path) -> list[str]:
     """Scan all public markdown files and issue templates under repo_root."""
     macos_ci_manual_only = repo_macos_ci_is_manual_only(repo_root)
-    release_dist = (repo_root / RELEASE_WORKFLOW_REL_PATH).is_file()
-    homebrew_present = (repo_root / HOMEBREW_FORMULA_REL_PATH).is_file()
+    channels = load_verified_publication_channels(repo_root)
     violations: list[str] = []
     scanned: set[Path] = set()
     for rel in (*iter_public_markdown_files(repo_root), *iter_issue_template_files(repo_root)):
@@ -588,8 +543,10 @@ def scan_repository(repo_root: Path) -> list[str]:
                 rel.as_posix(),
                 content,
                 macos_ci_manual_only=macos_ci_manual_only,
-                release_distribution_present=release_dist,
-                homebrew_formula_present=homebrew_present,
+                release_distribution_present=channels["prebuilt_binaries"],
+                homebrew_formula_present=channels["homebrew"],
+                ghcr_published=channels["ghcr"],
+                hosted_walkthrough_published=channels["hosted_walkthrough"],
             )
         )
         if not macos_ci_manual_only and rel == BUG_REPORT_TEMPLATE_REL_PATH and not APPLE_SILICON_MACOS_RE.search(content):
@@ -975,6 +932,36 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(scan_spec_paths(root), [])
+
+
+    def test_requires_verified_publication_metadata_not_local_workflows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / "packaging/homebrew").mkdir(parents=True)
+            (root / ".github/workflows/release.yml").write_text("name: release\n", encoding="utf-8")
+            (root / ".github/workflows/pages.yml").write_text("name: pages\n", encoding="utf-8")
+            (root / "packaging/homebrew/ordinality.rb.tmpl").write_text("class Ordinality < Formula\nend\n", encoding="utf-8")
+            (root / "README.md").write_text(
+                "Install prebuilt binaries from GitHub Releases.\n\n"
+                "Run `brew install ordinality`.\n\n"
+                "Pull `ghcr.io/ordinality-labs/ordinality:preview`.\n\n"
+                "Open https://ordinality-labs.github.io/ordinality/.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(len(scan_repository(root)), 4)
+            state_path = root / RELEASE_PUBLICATION_STATE_REL_PATH
+            state_path.write_text(json.dumps({
+                "schema": "ordinality.release-publication-state.v1",
+                "verified_at": "2026-12-26T00:00:00Z",
+                "channels": {
+                    "prebuilt_binaries": {"published": True, "tag": "v0.1.0-preview.1", "release_url": "https://github.com/Ordinality-Labs/ordinality/releases/tag/v0.1.0-preview.1"},
+                    "homebrew": {"published": True, "formula_url": "https://github.com/Ordinality-Labs/homebrew-tap/blob/main/Formula/ordinality.rb"},
+                    "ghcr": {"published": True, "digest": "sha256:" + "a" * 64},
+                    "hosted_walkthrough": {"published": True, "url": "https://ordinality-labs.github.io/ordinality/"},
+                },
+            }), encoding="utf-8")
+            self.assertEqual(scan_repository(root), [])
 
 
 if __name__ == "__main__":

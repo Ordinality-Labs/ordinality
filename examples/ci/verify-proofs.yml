@@ -32,7 +32,7 @@ jobs:
       - name: Verify Ordinality proof bundles offline
         id: verify
         # Pinned to a full 40-character commit SHA from Ordinality-Labs/ordinality.
-        uses: Ordinality-Labs/ordinality/actions/verify-proof@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
+        uses: Ordinality-Labs/ordinality/actions/verify-proof@87b0e82258c430949520a4fb8ab1998d1e66aca4 # v0.1.0-preview.1
         with:
           files: |
             proofs/**/*.ocp
@@ -40,8 +40,9 @@ jobs:
           # cryptographically verified against trusted signer public keys.
           trust-anchors: |
             .ord/signers
-          # By default on `ubuntu-latest`, the action downloads and SHA-256
-          # verifies the matching `v0.1.0-preview.N` binary before execution.
+          # By default on `ubuntu-latest`, the action downloads and verifies the
+          # matching `v0.1.0-preview.N` binary against `SHA256SUMS` (falling back
+          # cleanly to a pinned Rust 1.100.1 source build if no release is published yet).
           # Set `build-from-source: "true"` to force local Rust 1.100.1 compilation.
           build-from-source: "false"
           # Caching is enabled by default (`cache: "true"`) for source-build

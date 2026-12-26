@@ -199,7 +199,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "actions/sign/*",
     "actions/verify-proof/*",
     "deploy/appliance/*",
-    "packaging/homebrew/*",
+    "packaging/*",
     "pyproject.toml",
     "scripts/__init__.py",
     "scripts/render-homebrew-formula.py",

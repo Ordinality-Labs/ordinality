@@ -13,9 +13,8 @@ The byte formats are in [format.md](format.md). The GitHub Action is described i
 
 ## Install
 
-- **Preview binaries (Linux `x86_64`, Windows `x86_64`, and Apple Silicon macOS `aarch64-apple-darwin`):** Download the platform archive and `SHA256SUMS.txt` from the latest `v0.1.0-preview.N` GitHub Prerelease on [`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases), verify the archive checksum with `sha256sum -c SHA256SUMS.txt --ignore-missing` (or `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` on macOS, or `Get-FileHash` on Windows), and extract `pqvcs-sign` and `ord`.
-- **Evaluation container (GHCR):** Run `docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview` (no repository clone or local Rust toolchain required).
-- **From source:** `cargo install --locked --path crates/pqvcs-sign`.
+- **From source (works today):** `cargo install --locked --path crates/pqvcs-sign`.
+- **Preview binaries and container status:** Prebuilt `v0.1.0-preview.N` binaries (`SHA256SUMS`) and the GHCR evaluation container (`ghcr.io/ordinality-labs/ordinality:preview`) are not yet published until `v0.1.0-preview.1` is tagged via `.github/workflows/release.yml`. Until then, install from source or build the local container with `docker build -t ordinality-eval .`.
 
 Apple Silicon macOS (`aarch64-apple-darwin`) preview binaries are ad-hoc signed and not Apple Developer notarized. Intel macOS (`x86_64-apple-darwin`) is not supported natively; Intel macOS evaluators should use the Linux evaluation container.
 
@@ -51,7 +50,7 @@ Apple Silicon macOS (`aarch64-apple-darwin`) preview binaries are ad-hoc signed 
        steps:
          - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
          - run: make dist
-         - uses: Ordinality-Labs/ordinality/actions/sign@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
+         - uses: Ordinality-Labs/ordinality/actions/sign@87b0e82258c430949520a4fb8ab1998d1e66aca4 # v0.1.0-preview.1
            with:
              files: dist/*
              key: ${{ secrets.PQVCS_SIGNING_KEY }}

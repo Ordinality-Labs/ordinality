@@ -7,11 +7,11 @@
 
 > **Early developer preview.** Ordinality is local-first preview software under
 > active development—no server, no daemon, and no production hosted service.
-> Checksummed `v0.1.0-preview.N` prerelease binaries (Linux `x86_64`, Windows
-> `x86_64`, and ad-hoc signed Apple Silicon macOS `aarch64-apple-darwin`, not
-> Apple Developer notarized) and the GHCR evaluation container are provided for
-> inspecting and evaluating the implementation; this is not a numbered stable
-> release, a production-readiness claim, or a compatibility promise.
+> Prebuilt `v0.1.0-preview.N` binaries, the Homebrew tap, and the GHCR
+> evaluation container are not yet published until `v0.1.0-preview.1` is tagged;
+> evaluate today by building from source or building the local Docker container.
+> This is not a numbered stable release, a production-readiness claim, or a
+> compatibility promise.
 
 Ordinality lets a team turn coding agents loose in parallel without giving up
 control of Git. It sits alongside an ordinary `.git` repository—without
@@ -28,13 +28,13 @@ human reconstruct it from pull requests.
 
 ## Interactive walkthrough (no install required)
 
-Explore Ordinality's core workflows in your browser before installing Rust or cloning the repository:
+Explore Ordinality's core workflows in your browser before installing Rust:
 
-- **Launch hosted walkthrough:** [https://ordinality-labs.github.io/ordinality/](https://ordinality-labs.github.io/ordinality/) (step through the Core Workflow Suite, Home Workbench, How It Works, Action Log Inspector, and Try It Locally pages)
-- **Run the exact same pages offline:** clone the repository and open [`docs/prototypes/index.html`](docs/prototypes/index.html) directly in a browser, or serve locally with:
+- **Run offline from this repository:** clone the repository and open [`docs/prototypes/index.html`](docs/prototypes/index.html) directly in a browser, or serve locally with:
   ```console
   python3 -m http.server 8765 --directory docs/prototypes
   ```
+- **Hosted walkthrough status:** The GitHub Pages deployment at `https://ordinality-labs.github.io/ordinality/` (defined in `.github/workflows/pages.yml`) is not yet published until GitHub Pages is enabled on the repository.
 
 > **Static prototype notice:** The walkthrough is a self-contained static HTML/CSS/JS prototype backed by simulated local fixtures modeled on `ord` CLI output. It makes zero external network or CDN requests and is not connected to a live backend, daemon, or server.
 
@@ -116,48 +116,35 @@ replace Git, your forge, or your artifact-signing pipeline.
 | **Agent-run rollback** | Built-in per-run tracking and `ord undo --run <prefix>` | Manual `git revert` / `git reset` across commits | Operation undo (`jj op undo`), no per-agent-run scope | Not applicable |
 | **Offline proof receipts** | Portable `.ocp` bundles verified offline without repo or network access | No portable authorization/merge/durability receipt | No portable proof receipt | Online Rekor transparency log by default (offline bundles require separate setup) |
 
-## Install prebuilt binaries
+## Installing `ord` and release distribution
 
-Tagged GitHub Releases publish prebuilt `ord` and `pqvcs-sign` archives for
-Linux (`x86_64-unknown-linux-gnu`), Windows (`x86_64-pc-windows-msvc`), and
-Apple Silicon macOS (`aarch64-apple-darwin`) along with `SHA256SUMS` and GitHub
-build provenance attestations (`actions/attest-build-provenance`). Installing a
-prebuilt release does not require Rust `1.100.1`, CMake, Xcode Command Line
-Tools, or Visual Studio C++ Build Tools.
+> **Publication status:** Prebuilt binaries, Homebrew formulae (`Ordinality-Labs/homebrew-tap`), and the GHCR evaluation container (`ghcr.io/ordinality-labs/ordinality:preview`) are not yet published until `v0.1.0-preview.1` is tagged via `.github/workflows/release.yml`. Until then, install from source (`--from-source` / `-FromSource`) or build the evaluation container locally (`docker build -t ordinality-eval .`).
 
-### Homebrew (Apple Silicon macOS and Linux `x86_64`)
-
-```console
-brew tap Ordinality-Labs/tap
-brew install ordinality
-ordinality version --json
-```
-
-The Homebrew formula (`packaging/homebrew/ordinality.rb.tmpl`, rendered
-automatically on each tagged release) installs `ord`, the collision-free
-`ordinality` symlink, and `pqvcs-sign`.
+Once `v0.1.0-preview.1` is published, tagged GitHub Releases publish `ord-<tag>-<target>.*` and `pqvcs-sign-<tag>-<target>.*` archives for Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`), Apple Silicon macOS (`aarch64-apple-darwin`, ad-hoc signed / unsigned and not Apple Developer notarized), and Windows (`x86_64-pc-windows-msvc` verified bit-identical across two isolated Windows build environments, and `aarch64-pc-windows-msvc`), together with a single `SHA256SUMS` manifest and GitHub build provenance attestations (`actions/attest-build-provenance`). Intel macOS (`x86_64-apple-darwin`) is not supported natively.
 
 ### Collision-aware installer scripts (Linux, Apple Silicon macOS, and Windows)
 
 `ord` is a short name that may already be used by unrelated software. The
-installers download the matching GitHub Release archive, verify its SHA-256
-digest against `SHA256SUMS`, validate `ord version --json`, and refuse to
-overwrite or shadow an unrelated `ord` on `PATH`. Pass `--alias-only` /
-`-AliasOnly` to install only the explicit `ordinality` command, `--version TAG`
-/ `-Version TAG` to pin a release, or `--upgrade` / `-Upgrade` to upgrade an
-existing Ordinality install.
+installers verify `ord version --json` and refuse to overwrite or shadow an
+unrelated `ord` on `PATH`. Pass `--alias-only` / `-AliasOnly` to install only
+the explicit `ordinality` command, `--from-source` / `-FromSource` to compile
+locally from this checkout, `--version TAG` / `-Version TAG` to pin a published
+release, or `--upgrade` / `-Upgrade` to upgrade an existing Ordinality install.
+Once a release or prerelease is published, omitting `--from-source` downloads
+the matching archive, verifies its SHA-256 digest against `SHA256SUMS`, and
+validates `ord version --json`.
 
-On Linux and Apple Silicon macOS:
+On Linux and Apple Silicon macOS (works today from a source checkout):
 
 ```console
-scripts/install-ord.sh --alias-only
+scripts/install-ord.sh --from-source --alias-only
 ordinality version --json
 ```
 
-On Windows (PowerShell 7):
+On Windows (PowerShell 7, works today from a source checkout):
 
 ```powershell
-pwsh scripts/install-ord.ps1 -AliasOnly
+pwsh scripts/install-ord.ps1 -FromSource -AliasOnly
 ordinality version --json
 ```
 
@@ -170,8 +157,9 @@ add it or invoke the installed binary by its full path.
 
 ### Verify release provenance
 
-Every tagged release includes `SHA256SUMS` and GitHub build provenance
-attestations. To verify a downloaded archive independently:
+Every tagged release published by `.github/workflows/release.yml` includes
+`SHA256SUMS` and GitHub build provenance attestations. To verify a downloaded
+archive independently:
 
 ```console
 sha256sum -c --ignore-missing SHA256SUMS
@@ -180,29 +168,20 @@ gh attestation verify ord-<tag>-<target>.tar.gz --repo Ordinality-Labs/ordinalit
 
 ## Evaluate in a container
 
-If you prefer an isolated Linux environment without installing anything locally
-(or if you are on Intel macOS, which is not supported natively), pull and run
-the published Linux evaluation container from GHCR (no repository clone
-required):
+If you prefer an isolated Linux environment without installing Rust locally
+(or if you are on Intel macOS, which is not supported natively), build and run
+the evaluation container directly from this repository:
 
 ```console
-docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
-docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-demo
-docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview
+docker build -t ordinality-eval .
+docker run --rm ordinality-eval ord version --json
+docker run --rm --network=none ordinality-eval ord-demo
+docker run --rm -it ordinality-eval
 ```
 
-You can also pin a specific preview tag (such as
-`ghcr.io/ordinality-labs/ordinality:v0.1.0-preview.1`) or build the container
-locally from the repository root with `docker build -t ordinality-eval .`.
-
-For native Linux (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS
-(`aarch64-apple-darwin`) evaluation without a local Rust toolchain, download
-the platform archive and `SHA256SUMS.txt` from the latest `v0.1.0-preview.N`
-GitHub Prerelease on
-[`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases)
-and verify the checksum before running `ord` or `pqvcs-sign`. Apple Silicon
-macOS preview binaries are ad-hoc signed and not Apple Developer notarized;
-Intel macOS (`x86_64-apple-darwin`) is not supported natively.
+Published GHCR images (`ghcr.io/ordinality-labs/ordinality:preview` and
+`ghcr.io/ordinality-labs/ordinality:v0.1.0-preview.1`) are not yet published
+until `v0.1.0-preview.1` is tagged.
 
 The container builds `pqvcs-cli` and `pqvcs-sign` with the pinned Rust 1.100.1
 toolchain and includes `ord`, `ordinality`, `pqvcs-sign`, `ord-demo`, `git`,
@@ -427,16 +406,18 @@ history editing, agent attribution, portable proofs, and Git colocation.
   cryptographic certification is offered.
 - Native source builds are validated in CI on Linux (`x86_64`), Windows
   (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`).
-  Tagged releases publish prebuilt `ord` and `pqvcs-sign` archives for Linux
-  (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS
-  (`aarch64-apple-darwin`), plus a `SHA256SUMS` manifest and GitHub build
-  provenance attestations. Intel macOS (`x86_64-apple-darwin`) and Apple
+  Prebuilt binaries, Homebrew formulae, and the GHCR evaluation container are
+  not yet published until `v0.1.0-preview.1` is tagged via
+  `.github/workflows/release.yml` (which packages `ord` and `pqvcs-sign`
+  archives for Linux `x86_64`/`arm64`, Windows `x86_64`/`arm64`, and Apple
+  Silicon macOS `aarch64-apple-darwin` with `SHA256SUMS` and GitHub build
+  provenance attestations). Intel macOS (`x86_64-apple-darwin`) and Apple
   Developer notarization are not supported in the initial release milestone;
   crates.io publication (`publish = false`) and GitHub Marketplace listings
   remain out of scope.
-- Preview prereleases (`v0.1.0-preview.N`) and the GHCR evaluation container
-  are early developer previews only; no numbered stable release, crates.io
-  package, GitHub Marketplace listing, or production migration path is offered.
+- Preview prereleases (`v0.1.0-preview.N`) are early developer previews only;
+  no numbered stable release, crates.io package, GitHub Marketplace listing, or
+  production migration path is offered.
 
 ## Disposable-repository quickstart
 

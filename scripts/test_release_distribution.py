@@ -471,11 +471,10 @@ exit 0
             self.assertFalse((prefix_bad / "ordinality").exists())
             self.assertFalse((prefix_bad / "pqvcs-sign").exists())
 
-    def test_install_ord_sh_maps_all_six_targets(self) -> None:
+    def test_install_ord_sh_maps_supported_five_targets_and_rejects_intel_macos(self) -> None:
         cases = [
             ("Linux", "x86_64", "x86_64-unknown-linux-gnu", "tar.gz", ""),
             ("Linux", "aarch64", "aarch64-unknown-linux-gnu", "tar.gz", ""),
-            ("Darwin", "x86_64", "x86_64-apple-darwin", "tar.gz", ""),
             ("Darwin", "arm64", "aarch64-apple-darwin", "tar.gz", ""),
             ("MINGW64_NT-10.0", "x86_64", "x86_64-pc-windows-msvc", "zip", ".exe"),
             ("MINGW64_NT-10.0", "aarch64", "aarch64-pc-windows-msvc", "zip", ".exe"),
@@ -526,15 +525,27 @@ exit 0
                 self.assertEqual(proc.returncode, 0, f"target={target}\nstderr={proc.stderr}")
                 self.assertTrue((prefix_dir / f"ordinality{exe_ext}").is_file())
 
-    def test_fetch_release_binary_fallback_and_six_targets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            stub_bin = tmp_path / "stub-bin"
+            stub_bin.mkdir()
+            make_executable(stub_bin / "uname", '#!/bin/sh\nif [ "$1" = "-s" ]; then echo Darwin; else echo x86_64; fi\n')
+            proc = subprocess.run(
+                ["bash", str(INSTALL_SH), "--alias-only", "--version", "v0.1.0", "--prefix", str(tmp_path / "prefix")],
+                env={"PATH": f"{stub_bin}:/usr/bin:/bin", "HOME": str(tmp_path), "ORD_RELEASE_BASE_URL": tmp_path.as_uri()},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("Intel macOS is not supported natively", proc.stderr)
+
+    def test_fetch_release_binary_fallback_and_five_targets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
 
-            # 1. Verify all 6 RUNNER_OS/RUNNER_ARCH mappings succeed and emit used-binary=true.
+            # 1. Verify all 5 supported RUNNER_OS/RUNNER_ARCH mappings succeed and emit used-binary=true.
             target_cases = [
                 ("Linux", "X64", "x86_64-unknown-linux-gnu", "tar.gz", ""),
                 ("Linux", "ARM64", "aarch64-unknown-linux-gnu", "tar.gz", ""),
-                ("macOS", "X64", "x86_64-apple-darwin", "tar.gz", ""),
                 ("macOS", "ARM64", "aarch64-apple-darwin", "tar.gz", ""),
                 ("Windows", "X64", "x86_64-pc-windows-msvc", "zip", ".exe"),
                 ("Windows", "ARM64", "aarch64-pc-windows-msvc", "zip", ".exe"),
@@ -758,8 +769,6 @@ exit 1
             sums.write_text(
                 "\n".join(
                     [
-                        f"{'1' * 64}  ord-v0.1.0-x86_64-apple-darwin.tar.gz",
-                        f"{'2' * 64}  pqvcs-sign-v0.1.0-x86_64-apple-darwin.tar.gz",
                         f"{'3' * 64}  ord-v0.1.0-aarch64-apple-darwin.tar.gz",
                         f"{'4' * 64}  pqvcs-sign-v0.1.0-aarch64-apple-darwin.tar.gz",
                         f"{'5' * 64}  ord-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
@@ -791,15 +800,14 @@ exit 1
             self.assertEqual(proc.returncode, 0, proc.stderr)
             formula = out.read_text(encoding="utf-8")
             self.assertIn('version "0.1.0"', formula)
-            self.assertIn("ord-v0.1.0-x86_64-apple-darwin.tar.gz", formula)
-            self.assertIn("pqvcs-sign-v0.1.0-x86_64-apple-darwin.tar.gz", formula)
+            self.assertNotIn("x86_64-apple-darwin", formula)
             self.assertIn("ord-v0.1.0-aarch64-apple-darwin.tar.gz", formula)
             self.assertIn("pqvcs-sign-v0.1.0-aarch64-apple-darwin.tar.gz", formula)
             self.assertIn("ord-v0.1.0-x86_64-unknown-linux-gnu.tar.gz", formula)
             self.assertIn("pqvcs-sign-v0.1.0-x86_64-unknown-linux-gnu.tar.gz", formula)
             self.assertIn("ord-v0.1.0-aarch64-unknown-linux-gnu.tar.gz", formula)
             self.assertIn("pqvcs-sign-v0.1.0-aarch64-unknown-linux-gnu.tar.gz", formula)
-            self.assertEqual(formula.count("on_intel do"), 2)
+            self.assertEqual(formula.count("on_intel do"), 1)
             self.assertEqual(formula.count("on_arm do"), 2)
             self.assertIn('bin.install_symlink "ord" => "ordinality"', formula)
             self.assertIn("ordinality version --json", formula)
@@ -836,6 +844,47 @@ exit 1
             self.assertEqual(proc_missing.returncode, 1)
             self.assertIn("missing or invalid SHA-256 digest", proc_missing.stderr)
 
+    def test_latest_resolution_falls_back_to_published_prerelease(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            mock_root = tmp_path / "mock-gh"
+            dl_dir = mock_root / "Ordinality-Labs" / "ordinality" / "releases" / "download" / "v0.1.0-preview.1"
+            api_dir = mock_root / "repos" / "Ordinality-Labs" / "ordinality"
+            dl_dir.mkdir(parents=True)
+            api_dir.mkdir(parents=True)
+            fake_ord = make_executable(tmp_path / "ord", FAKE_ORD_SCRIPT)
+            archive = dl_dir / "ord-v0.1.0-preview.1-x86_64-unknown-linux-gnu.tar.gz"
+            digest = create_tar_gz(archive, {"ord": fake_ord})
+            (dl_dir / "SHA256SUMS").write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+            (api_dir / "releases").write_text(
+                '[{"tag_name":"v0.1.0-draft","draft":true,"prerelease":true},'
+                '{"tag_name":"v0.1.0-preview.1","draft":false,"prerelease":true}]\n',
+                encoding="utf-8",
+            )
+            server, base_url = start_file_server(mock_root)
+            try:
+                prefix = tmp_path / "prefix"
+                proc = subprocess.run(
+                    ["bash", str(INSTALL_SH), "--alias-only", "--prefix", str(prefix)],
+                    env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "ORD_GITHUB_WEB_URL": base_url, "ORD_GITHUB_API_URL": base_url},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+                self.assertTrue((prefix / "ordinality").is_file())
+
+                gh_out = tmp_path / "gh-pre.out"
+                gh_out.write_text("", encoding="utf-8")
+                proc_fetch = subprocess.run(
+                    ["bash", str(FETCH_SH), "--tool", "ord", "--dest", str(tmp_path / "dest"), "--version", "latest", "--verify-attestation", "false"],
+                    env={"PATH": "/usr/bin:/bin", "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "GITHUB_OUTPUT": str(gh_out), "ORD_GITHUB_WEB_URL": base_url, "ORD_GITHUB_API_URL": base_url},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(proc_fetch.returncode, 0, proc_fetch.stderr)
+                self.assertEqual(parse_github_output(gh_out)["release-tag"], "v0.1.0-preview.1")
+            finally:
+                server.shutdown()
+                server.server_close()
+
     def test_workflow_and_action_contracts(self) -> None:
         release_text = RELEASE_YML.read_text(encoding="utf-8")
         self.assertIn("v*.*.*", release_text)
@@ -843,21 +892,21 @@ exit 1
         for target in (
             "x86_64-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu",
-            "x86_64-apple-darwin",
             "aarch64-apple-darwin",
             "x86_64-pc-windows-msvc",
             "aarch64-pc-windows-msvc",
         ):
             self.assertIn(target, release_text)
+        self.assertNotIn("x86_64-apple-darwin", release_text)
         for runner in (
             "ubuntu-latest",
             "ubuntu-24.04-arm",
-            "macos-15-intel",
             "macos-15",
             "windows-latest",
             "windows-11-arm",
         ):
             self.assertIn(runner, release_text)
+        self.assertNotIn("macos-15-intel", release_text)
         self.assertIn("SHA256SUMS", release_text)
         self.assertIn("actions/attest-build-provenance@", release_text)
         self.assertIn("subject-checksums: dist/SHA256SUMS", release_text)
@@ -891,17 +940,18 @@ exit 1
         cargo_toml = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
         self.assertIn("publish = false", cargo_toml)
 
-        # install-ord.ps1 must support all 6 targets, -FromSource, -Version, SHA256SUMS, and prebuilt pqvcs-sign.
+        # install-ord.ps1 must support all 5 targets, -FromSource, -Version, SHA256SUMS, and prebuilt pqvcs-sign.
         ps1_text = INSTALL_PS1.read_text(encoding="utf-8")
         self.assertIn("[switch]$FromSource", ps1_text)
         self.assertIn('[string]$Version = "latest"', ps1_text)
         self.assertIn("SHA256SUMS", ps1_text)
         self.assertIn("Get-FileHash", ps1_text)
         self.assertIn("Get-PrebuiltReleaseBinary 'pqvcs-sign'", ps1_text)
+        self.assertIn("releases?per_page=20", ps1_text)
+        self.assertNotIn("x86_64-apple-darwin", ps1_text)
         for target in (
             "x86_64-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu",
-            "x86_64-apple-darwin",
             "aarch64-apple-darwin",
             "x86_64-pc-windows-msvc",
             "aarch64-pc-windows-msvc",

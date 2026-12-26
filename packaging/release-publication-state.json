@@ -1,0 +1,28 @@
+{
+  "schema": "ordinality.release-publication-state.v1",
+  "verified_at": "2026-12-26T00:00:00Z",
+  "verification_source": "live-github-api-and-http-probe",
+  "latest_published_tag": null,
+  "latest_published_commit": null,
+  "channels": {
+    "prebuilt_binaries": {
+      "published": false,
+      "tag": null,
+      "release_url": null
+    },
+    "homebrew": {
+      "published": false,
+      "tap": "Ordinality-Labs/homebrew-tap",
+      "formula_url": null
+    },
+    "ghcr": {
+      "published": false,
+      "image": "ghcr.io/ordinality-labs/ordinality:preview",
+      "digest": null
+    },
+    "hosted_walkthrough": {
+      "published": false,
+      "url": "https://ordinality-labs.github.io/ordinality/"
+    }
+  }
+}

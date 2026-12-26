@@ -1,8 +1,8 @@
 # pqvcs-sign GitHub Action
 
-Signs release files and CI artifacts with post-quantum signatures, verifies every signature, and attaches the `.pqsig` files to the release. By default, it downloads and verifies a prebuilt `pqvcs-sign` binary (`v0.1.0-preview.N` preview archives verified against `SHA256SUMS.txt` or standard GitHub Release archives verified against `SHA256SUMS` and GitHub build provenance attestation via `gh attestation verify`) without invoking `cargo build` or `actions/cache`. Set `build-from-source: "true"` to compile from this repository's source (`cargo build --release --locked`) on forks or unreleased commits. See the [user guide](../../docs/onramp/README.md) for what a signature proves and what it doesn't.
+Signs release files and CI artifacts with post-quantum signatures, verifies every signature, and attaches the `.pqsig` files to the release. By default, it downloads and verifies a prebuilt `pqvcs-sign` binary (`v0.1.0-preview.N` preview archives and standard GitHub Release archives verified against `SHA256SUMS` and GitHub build provenance attestation via `gh attestation verify`) without invoking `cargo build` or `actions/cache`, falling back cleanly to a pinned Rust `1.100.1` source build if no matching release is published yet. Set `build-from-source: "true"` to compile from this repository's source (`cargo build --release --locked`) on forks or unreleased commits. See the [user guide](../../docs/onramp/README.md) for what a signature proves and what it doesn't.
 
-**Availability.** Workflows in other repositories can reference `uses: Ordinality-Labs/ordinality/actions/sign@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1` because this repository is public. A copy-pasteable starter workflow is in [`examples/ci/sign-release.yml`](../../examples/ci/sign-release.yml). This remains an early developer preview with `v0.1.0-preview.N` prereleases, draft unfrozen file formats, no server, and no GitHub Marketplace listings.
+**Availability.** Workflows in other repositories can reference `uses: Ordinality-Labs/ordinality/actions/sign@87b0e82258c430949520a4fb8ab1998d1e66aca4 # v0.1.0-preview.1` because this repository is public. A copy-pasteable starter workflow is in [`examples/ci/sign-release.yml`](../../examples/ci/sign-release.yml). This remains an early developer preview with `v0.1.0-preview.N` prereleases, draft unfrozen file formats, no server, and no GitHub Marketplace listings.
 
 ## Setup
 
@@ -30,7 +30,7 @@ jobs:
         run: make dist
       - name: Sign them
         id: sign
-        uses: Ordinality-Labs/ordinality/actions/sign@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
+        uses: Ordinality-Labs/ordinality/actions/sign@87b0e82258c430949520a4fb8ab1998d1e66aca4 # v0.1.0-preview.1
         with:
           files: |
             dist/*.tar.gz
@@ -75,7 +75,7 @@ If your repository has immutable releases turned on, assets can't be added after
 ## What it does
 
 1. Validates all inputs and prerequisites (`key` format, `hash`, `upload`, `overwrite`, `dry-run`, `cache`, `build-from-source`, `verify-attestation`, any required release `tag`, `output-dir` path conflicts, `files` glob patterns, `jq` on `PATH`, and—when uploading with `dry-run: false`—`gh` on `PATH`, `GITHUB_REPOSITORY`, and `GH_TOKEN`) before downloading or building, failing at once if any check fails.
-2. By default (`build-from-source: "false"`), downloads the matching `pqvcs-sign` archive from GitHub Releases (supporting `v0.1.0-preview.N` preview archives verified against `SHA256SUMS.txt` or standard release archives verified against `SHA256SUMS` and GitHub build provenance attestation), fails closed on any checksum or attestation mismatch, and extracts `pqvcs-sign` without invoking `cargo build` or `actions/cache`. `INPUT_KEY` and `PQVCS_SIGNING_KEY` are never present in the download or verification environment. If you opt in with `build-from-source: "true"`, it builds `pqvcs-sign` from `crates.io` and the lockfile with the pinned Rust `1.100.1` toolchain (still with `cache: "false"` by default, without `actions/cache` for either Cargo sources or build outputs, and keeping `INPUT_KEY` and `PQVCS_SIGNING_KEY` unset during cache restore, build, and cache save; only enable `cache: "true"` if your workflow's threat model trusts GitHub Actions cache entries for the signing binary).
+2. By default (`build-from-source: "false"`), downloads the matching `pqvcs-sign` archive from GitHub Releases (verified against `SHA256SUMS` and GitHub build provenance attestation), fails closed on any checksum or attestation mismatch, and extracts `pqvcs-sign` without invoking `cargo build` or `actions/cache` (falling back cleanly to source build if no matching release is published yet). `INPUT_KEY` and `PQVCS_SIGNING_KEY` are never present in the download or verification environment. If you opt in with `build-from-source: "true"`, it builds `pqvcs-sign` from `crates.io` and the lockfile with the pinned Rust `1.100.1` toolchain (still with `cache: "false"` by default, without `actions/cache` for either Cargo sources or build outputs, and keeping `INPUT_KEY` and `PQVCS_SIGNING_KEY` unset during cache restore, build, and cache save; only enable `cache: "true"` if your workflow's threat model trusts GitHub Actions cache entries for the signing binary).
 3. Signs every file with these claims from the run: the repository URL, the commit, the tag, and the run URL. They are claims by the signer; GitHub doesn't vouch for them.
 4. Verifies every signature against the key's own Key_ID.
 5. Attaches the signatures, if `upload` says so, with `gh release upload --repo <repo> [--clobber] -- <tag> <files>`.

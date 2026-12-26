@@ -19,7 +19,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FETCH_SCRIPT = ROOT / "actions" / "fetch-preview-binary.sh"
-PREVIEW_WORKFLOW = ROOT / ".github" / "workflows" / "preview-release.yml"
+RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
+LEGACY_PREVIEW_WORKFLOW = ROOT / ".github" / "workflows" / "preview-release.yml"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 SIGN_ACTION = ROOT / "actions" / "sign" / "action.yml"
 VERIFY_ACTION = ROOT / "actions" / "verify-proof" / "action.yml"
@@ -45,21 +46,18 @@ def build_mock_preview_archive(
     binary_name: str,
     payload: bytes = b"#!/bin/sh\necho mock-preview-binary\n",
 ) -> tuple[str, str]:
-    pkg_name = f"ordinality-{tag}-x86_64-unknown-linux-gnu"
-    archive_name = f"{pkg_name}.tar.gz"
+    archive_name = f"{binary_name}-{tag}-x86_64-unknown-linux-gnu.tar.gz"
     archive_path = server_dir / archive_name
 
     with tempfile.TemporaryDirectory() as stage_tmp:
-        pkg_dir = Path(stage_tmp) / pkg_name
-        pkg_dir.mkdir(parents=True)
-        bin_path = pkg_dir / binary_name
+        bin_path = Path(stage_tmp) / binary_name
         bin_path.write_bytes(payload)
         bin_path.chmod(0o755)
         with tarfile.open(archive_path, "w:gz") as tf:
-            tf.add(pkg_dir, arcname=pkg_name)
+            tf.add(bin_path, arcname=binary_name)
 
     digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
-    (server_dir / "SHA256SUMS.txt").write_text(
+    (server_dir / "SHA256SUMS").write_text(
         f"{digest}  {archive_name}\n", encoding="utf-8"
     )
     return archive_name, digest
@@ -141,7 +139,7 @@ class FetchPreviewBinaryTests(unittest.TestCase):
             archive_name, _ = build_mock_preview_archive(
                 server_dir, "v0.1.0-preview.1", "ord"
             )
-            (server_dir / "SHA256SUMS.txt").write_text(
+            (server_dir / "SHA256SUMS").write_text(
                 f"{'0' * 64}  {archive_name}\n", encoding="utf-8"
             )
 
@@ -174,7 +172,7 @@ class FetchPreviewBinaryTests(unittest.TestCase):
             server_dir = tmp_path / "server"
             server_dir.mkdir()
             build_mock_preview_archive(server_dir, "v0.1.0-preview.1", "ord")
-            (server_dir / "SHA256SUMS.txt").write_text(
+            (server_dir / "SHA256SUMS").write_text(
                 f"{'a' * 64}  unrelated-file.tar.gz\n", encoding="utf-8"
             )
 
@@ -262,23 +260,28 @@ class FetchPreviewBinaryTests(unittest.TestCase):
 
 class PreviewReleaseContractTests(unittest.TestCase):
     def test_preview_release_workflow_contracts(self) -> None:
-        text = PREVIEW_WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("v0.1.0-preview.*", text)
+        self.assertFalse(
+            LEGACY_PREVIEW_WORKFLOW.exists(),
+            "preview-release.yml must be consolidated into release.yml",
+        )
+        text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("v*.*.*", text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("--profile release-dist", text)
         self.assertIn("-Profile release-dist", text)
         self.assertIn("scripts/repro-record.ps1", text)
         self.assertIn("uses: ./actions/compare-repro-records", text)
         self.assertIn("actions/attest-build-provenance@", text)
-        self.assertIn("SHA256SUMS.txt", text)
+        self.assertIn("SHA256SUMS", text)
+        self.assertNotIn("SHA256SUMS.txt", text)
         self.assertIn("--prerelease", text)
         self.assertIn("ghcr.io/ordinality-labs/ordinality", text)
         self.assertIn(":preview", text)
-        self.assertIn("build_macos:", text)
-        self.assertIn("runs-on: macos-15", text)
-        self.assertIn("ordinality-${TAG}-aarch64-apple-darwin", text)
-        self.assertIn("name: preview-macos-archive", text)
-        self.assertIn("needs: [resolve, build_linux, build_macos, verify_windows_repro]", text)
+        self.assertIn("os: macos-15", text)
+        self.assertIn("aarch64-apple-darwin", text)
+        self.assertNotIn("x86_64-apple-darwin", text)
+        self.assertNotIn("macos-15-intel", text)
+        self.assertIn("needs: [resolve, build, verify_windows_repro]", text)
         self.assertIn("ad-hoc signed / unsigned", text)
         self.assertNotIn("Prebuilt macOS binaries are not published", text)
         self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", text)

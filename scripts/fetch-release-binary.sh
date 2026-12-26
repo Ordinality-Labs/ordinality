@@ -130,18 +130,13 @@ detect_target() {
             ;;
         Darwin | macOS | macos)
             case "$arch" in
-                X64 | x86_64 | amd64)
-                    target="x86_64-apple-darwin"
-                    archive_ext="tar.gz"
-                    exe_ext=""
-                    ;;
                 ARM64 | arm64 | aarch64)
                     target="aarch64-apple-darwin"
                     archive_ext="tar.gz"
                     exe_ext=""
                     ;;
                 *)
-                    fallback_or_fail "unsupported macOS architecture '$arch'; pass --from-source or build-from-source: true"
+                    fallback_or_fail "unsupported macOS architecture '$arch' (Intel macOS is not supported natively); pass --from-source or build-from-source: true"
                     ;;
             esac
             ;;
@@ -180,21 +175,43 @@ sha256_file() {
 }
 
 resolve_latest_tag() {
-    local latest_url meta http_code effective_url tag
-    latest_url="https://github.com/${repo}/releases/latest"
-    meta="$(curl -sSL --connect-timeout 15 --max-time 30 -o /dev/null -w '%{http_code}\n%{url_effective}' "$latest_url")" \
-        || fail "could not resolve latest release for ${repo}"
+    local web_url api_url latest_url meta http_code effective_url tag api_json api_auth=()
+    web_url="${ORD_GITHUB_WEB_URL:-${GITHUB_SERVER_URL:-https://github.com}}"
+    web_url="${web_url%/}"
+    api_url="${ORD_GITHUB_API_URL:-${GITHUB_API_URL:-https://api.github.com}}"
+    api_url="${api_url%/}"
+    if [ -n "${GH_TOKEN-}" ] && [[ "$api_url" == https://api.github.com* ]]; then
+        api_auth=(-H "Authorization: Bearer ${GH_TOKEN}")
+    fi
+
+    latest_url="${web_url}/${repo}/releases/latest"
+    meta="$(curl -sSL --connect-timeout 15 --max-time 30 -o /dev/null -w '%{http_code}\n%{url_effective}' "$latest_url" || true)"
     http_code="${meta%%$'\n'*}"
     effective_url="${meta#*$'\n'}"
-    if [ "$http_code" = "404" ]; then
-        fallback_or_fail "no published GitHub Release found for ${repo} (HTTP 404); pass --from-source or build-from-source: true"
+    tag=""
+    if [ "$http_code" = "200" ]; then
+        tag="${effective_url##*/}"
     fi
-    if [ "$http_code" != "200" ]; then
-        fail "could not resolve latest release for ${repo} (HTTP ${http_code})"
-    fi
-    tag="${effective_url##*/}"
     if [ -z "$tag" ] || [ "$tag" = "releases" ] || [ "$tag" = "latest" ]; then
-        fallback_or_fail "no published GitHub Release found for ${repo}; pass --from-source or build-from-source: true"
+        # No stable release yet: fall back to the latest published non-draft release (including prereleases).
+        api_json="$(curl -fsSL --connect-timeout 15 --max-time 30 \
+            -H "Accept: application/vnd.github+json" \
+            -H "User-Agent: ordinality-fetch-release-binary" \
+            "${api_auth[@]}" \
+            "${api_url}/repos/${repo}/releases?per_page=20" 2>/dev/null || true)"
+        if [ -n "$api_json" ]; then
+            if command -v jq >/dev/null 2>&1; then
+                tag="$(printf '%s\n' "$api_json" | jq -r '[.[] | select(.draft != true and (.tag_name | type == "string") and (.tag_name | length > 0)) | .tag_name] | first // empty' 2>/dev/null || true)"
+            elif command -v python3 >/dev/null 2>&1; then
+                tag="$(printf '%s\n' "$api_json" | python3 -c 'import json, sys; items = json.load(sys.stdin); print(next((r["tag_name"] for r in items if isinstance(r, dict) and not r.get("draft") and r.get("tag_name")), ""))' 2>/dev/null || true)"
+            fi
+        fi
+    fi
+    if [ -z "$tag" ] || [ "$tag" = "releases" ] || [ "$tag" = "latest" ]; then
+        if [ "$http_code" = "404" ] || [ "$http_code" = "200" ] || [ -n "$api_json" ]; then
+            fallback_or_fail "no published GitHub Release found for ${repo}; pass --from-source or build-from-source: true"
+        fi
+        fail "could not resolve latest release for ${repo} (HTTP ${http_code:-000})"
     fi
     resolved_tag="$tag"
 }
@@ -239,7 +256,8 @@ else
     else
         tag="$version"
     fi
-    base_url="https://github.com/${repo}/releases/download/${tag}"
+    base_url="${ORD_GITHUB_WEB_URL:-${GITHUB_SERVER_URL:-https://github.com}}"
+    base_url="${base_url%/}/${repo}/releases/download/${tag}"
 fi
 
 archive_name="${tool}-${tag}-${target}.${archive_ext}"
