@@ -94,6 +94,15 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
             set(flushed),
             "every launched --ci-static step must be paired with a flush_bg_step",
         )
+        worker_b_launched = re.findall(
+            r'bg_pool_launch\s+"\$worker_b_jobs"\s+"\$static_tmp/([a-z0-9_]+)"',
+            ci_static_block,
+        )
+        self.assertEqual(
+            worker_b_launched[:5],
+            ["visibility_ratchet", "check_fmt_tests", "static_guard_tests", "python_imports", "wildcard_reexports"],
+            f"Worker B must launch slowest Python suites first (LPT): {worker_b_launched[:8]}",
+        )
 
     def test_check_sh_local_path_retains_automation_tests_and_pairs_steps(self) -> None:
         text = CHECK_SH.read_text(encoding="utf-8")
@@ -181,6 +190,7 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         flushed = re.findall(r'flush_bg_step\s+"[^"]+"\s+"\$local_static_tmp/([a-z0-9_]+)"', block)
         self.assertEqual(set(launched), set(flushed))
         self.assertTrue({"fmt", "legacy_names", "no_path_attrs", "file_size_ratchet", "wildcard_reexports"}.issubset(launched))
+        self.assertEqual(launched[0], "visibility_ratchet", f"local default pool must launch visibility_ratchet first: {launched}")
         self.assertIn("PYTHONDONTWRITEBYTECODE=1", block)
 
     def test_check_ps1_record_cargo_json_units_and_local_overlap_contracts(self) -> None:
