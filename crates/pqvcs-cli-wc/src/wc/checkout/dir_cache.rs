@@ -731,7 +731,8 @@ impl DirFdCache {
                                     // into deeper components with openat, so verify every
                                     // remaining prefix via symlink_metadata before
                                     // reporting the requested directory as SearchOnly.
-                                    for tail_rel in prefixes.iter().skip(pref_idx + 1) {
+                                    for tail_rel in prefixes.iter().skip(pref_idx.saturating_add(1))
+                                    {
                                         let Some(tail_abs) = abs_path(root, tail_rel) else {
                                             return Ok(DirLookup::Unnameable);
                                         };
