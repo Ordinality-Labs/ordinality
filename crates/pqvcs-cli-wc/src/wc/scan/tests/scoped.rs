@@ -1,5 +1,16 @@
 use super::*;
 
+fn scanned_entries(store: &dyn ObjectStore, scan: &RevisionScan) -> FlatEntries {
+    let (_, rev_id) = scan.changed.as_ref().expect("changed revision");
+    let change = Change::decode(&store.get(rev_id).unwrap()).unwrap();
+    let mut cache = TreeCache::new(store);
+    let mut entries = FlatEntries::new();
+    cache
+        .flatten_entries(&change.tree, &mut entries, None, EmptyDirs::Keep)
+        .unwrap();
+    entries
+}
+
 #[test]
 fn path_scope_prunes_walk_honors_gitignore_and_preserves_unscoped_entries() {
     let mut f = setup();
@@ -33,28 +44,24 @@ fn path_scope_prunes_walk_honors_gitignore_and_preserves_unscoped_entries() {
     .unwrap();
     // Only `d0/s0/target.txt` was opened (not `d0/s1/sibling.txt` or `d1/new_unscoped.txt`).
     assert_eq!(file_open_count(), 1);
-    let snapshot_tree = scan.snapshot_tree.expect("snapshot tree");
+    let entries = scanned_entries(&overlay, &scan);
     // Scoped target reflects the live edit.
     assert_eq!(
         read_file(
             &overlay,
-            &snapshot_tree.entries[b"d0/s0/target.txt".as_slice()].target
+            &entries.get(b"d0/s0/target.txt".as_slice()).unwrap().target
         )
         .unwrap(),
         b"v2"
     );
     // Ancestor `.gitignore` rules are honored inside the scoped directory.
-    assert!(!snapshot_tree
-        .entries
-        .contains_key(b"d0/s0/skip.ignored".as_slice()));
-    assert!(!snapshot_tree
-        .entries
-        .contains_key(b"d0/s0/local.tmp".as_slice()));
+    assert!(!entries.contains_key(b"d0/s0/skip.ignored".as_slice()));
+    assert!(!entries.contains_key(b"d0/s0/local.tmp".as_slice()));
     // Non-scoped tracked entries stay untouched from `old` even when modified/deleted on disk.
     assert_eq!(
         read_file(
             &overlay,
-            &snapshot_tree.entries[b"d0/s1/sibling.txt".as_slice()].target
+            &entries.get(b"d0/s1/sibling.txt".as_slice()).unwrap().target
         )
         .unwrap(),
         b"s1-v1"
@@ -62,14 +69,12 @@ fn path_scope_prunes_walk_honors_gitignore_and_preserves_unscoped_entries() {
     assert_eq!(
         read_file(
             &overlay,
-            &snapshot_tree.entries[b"d1/other.txt".as_slice()].target
+            &entries.get(b"d1/other.txt".as_slice()).unwrap().target
         )
         .unwrap(),
         b"d1-v1"
     );
-    assert!(!snapshot_tree
-        .entries
-        .contains_key(b"d1/new_unscoped.txt".as_slice()));
+    assert!(!entries.contains_key(b"d1/new_unscoped.txt".as_slice()));
 }
 
 #[test]
@@ -99,26 +104,24 @@ fn path_scope_respects_case_insensitive_name_folding_and_max_new_file_size() {
         GitWcRules::default(),
     )
     .unwrap();
-    let snapshot_tree = scan.snapshot_tree.expect("snapshot tree");
+    let entries = scanned_entries(&overlay, &scan);
     assert_eq!(
         read_file(
             &overlay,
-            &snapshot_tree.entries[b"Src/App.txt".as_slice()].target
+            &entries.get(b"Src/App.txt".as_slice()).unwrap().target
         )
         .unwrap(),
         b"updated"
     );
     // `path_scope` does not bypass `max_new_file_size`.
-    assert!(!snapshot_tree
-        .entries
-        .contains_key(b"Src/BigNew.bin".as_slice()));
+    assert!(!entries.contains_key(b"Src/BigNew.bin".as_slice()));
     assert_eq!(scan.report.too_large.len(), 1);
     assert_eq!(scan.report.too_large[0].0, b"Src/BigNew.bin");
     // Unscoped `Other/Keep.txt` remains at its persisted value.
     assert_eq!(
         read_file(
             &overlay,
-            &snapshot_tree.entries[b"Other/Keep.txt".as_slice()].target
+            &entries.get(b"Other/Keep.txt".as_slice()).unwrap().target
         )
         .unwrap(),
         b"keep"

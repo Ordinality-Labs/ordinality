@@ -147,7 +147,8 @@ impl SignerKind {
 /// Spawns no subprocesses so callers holding `LockMode::Write` can check hook
 /// presence first, drop the lock only when hooks are active, and avoid
 /// reopening the repository on the common no-hook path. Invalid native hook
-/// files (non-regular files or broken symlinks) still fail immediately.
+/// files (non-regular files or broken symlinks) fail immediately when tracked
+/// pre-save hooks are enabled.
 pub fn has_pre_save_hooks(
     repo_root: &Path,
     config: &Config,
@@ -197,20 +198,41 @@ pub fn has_post_save_hooks(repo_root: &Path, config: &Config) -> Result<bool, Cl
     has_stage_native_or_config(repo_root, config, HookStage::PostSave)
 }
 
+/// Emits a warning if a tracked native hook file exists for `stage` while
+/// tracked hooks for that stage are disabled in `config`.
+pub fn warn_skipped_tracked_hook(repo_root: &Path, config: &Config, stage: HookStage) {
+    if stage.tracked_allowed(config) {
+        return;
+    }
+    let native_base = stage.native_base_path(repo_root);
+    if has_any_hook_candidate(&native_base) {
+        let enable_key = match stage {
+            HookStage::PreSave => "allow_tracked_pre_save_hook",
+            HookStage::CommitMsg | HookStage::PostSave | HookStage::PrePush => {
+                "allow_tracked_hooks"
+            }
+        };
+        pqvcs_cli_core::helpers::write_warning(&format!(
+            "skipping {} (run `ord config set {enable_key} true` to enable)",
+            stage.native_label()
+        ));
+    }
+}
+
 fn has_stage_native_or_config(
     repo_root: &Path,
     config: &Config,
     stage: HookStage,
 ) -> Result<bool, CliError> {
-    let native_base = stage.native_base_path(repo_root);
-    if resolve_hook_executable(&native_base, stage.as_str(), stage.native_label(), false)?.is_some()
-    {
-        return Ok(true);
+    if stage.tracked_allowed(config) {
+        let native_base = stage.native_base_path(repo_root);
+        if resolve_hook_executable(&native_base, stage.as_str(), stage.native_label(), false)?
+            .is_some()
+        {
+            return Ok(true);
+        }
     }
-    if stage.configured_command(config).is_some() {
-        return Ok(true);
-    }
-    Ok(false)
+    Ok(stage.configured_command(config).is_some())
 }
 
 fn run_native_stage_hook(
@@ -221,8 +243,8 @@ fn run_native_stage_hook(
     extra_args: &[OsString],
     extra_env: &[(&str, &OsStr)],
 ) -> Result<(), CliError> {
-    let native_base = stage.native_base_path(repo_root);
     if stage.tracked_allowed(config) {
+        let native_base = stage.native_base_path(repo_root);
         if let Some(hook_path) =
             resolve_hook_executable(&native_base, stage.as_str(), stage.native_label(), false)?
         {
@@ -237,17 +259,8 @@ fn run_native_stage_hook(
                 config.hook_timeout(),
             )?;
         }
-    } else if has_any_hook_candidate(&native_base) {
-        let enable_key = match stage {
-            HookStage::PreSave => "allow_tracked_pre_save_hook",
-            HookStage::CommitMsg | HookStage::PostSave | HookStage::PrePush => {
-                "allow_tracked_hooks"
-            }
-        };
-        pqvcs_cli_core::helpers::write_warning(&format!(
-            "skipping {} (run `ord config set {enable_key} true` to enable)",
-            stage.native_label()
-        ));
+    } else {
+        warn_skipped_tracked_hook(repo_root, config, stage);
     }
     Ok(())
 }
@@ -356,16 +369,11 @@ pub fn run_commit_msg(
     message: &str,
 ) -> Result<String, CliError> {
     let stage = HookStage::CommitMsg;
-    let native_base = stage.native_base_path(repo_root);
     let native_hook = if stage.tracked_allowed(config) {
+        let native_base = stage.native_base_path(repo_root);
         resolve_hook_executable(&native_base, stage.as_str(), stage.native_label(), false)?
     } else {
-        if has_any_hook_candidate(&native_base) {
-            pqvcs_cli_core::helpers::write_warning(&format!(
-                "skipping {} (run `ord config set allow_tracked_hooks true` to enable)",
-                stage.native_label()
-            ));
-        }
+        warn_skipped_tracked_hook(repo_root, config, stage);
         None
     };
     let git_hook = if config.git_commit_msg_enabled() && colocated {
