@@ -22,12 +22,16 @@ FIREWALL_RS = REPO_ROOT / "crates" / "pqvcs-build-firewall" / "src" / "firewall.
 try:
     from docs.prototypes.prototype_live_audit import (
         audit_live_prototype_execution,
+        check_proof_verify_trust_anchors,
+        collect_tryit_diagnostic_only_errors,
         extract_tryit_installer_invocations,
         extract_tryit_quickstart_sequences,
     )
 except ModuleNotFoundError:
     from prototype_live_audit import (  # type: ignore[import-not-found,no-redef]
         audit_live_prototype_execution,
+        check_proof_verify_trust_anchors,
+        collect_tryit_diagnostic_only_errors,
         extract_tryit_installer_invocations,
         extract_tryit_quickstart_sequences,
     )
@@ -245,6 +249,8 @@ class _StructSpec:
     positional_requires: str | None
     subcommand_enum: str | None
     flattened_structs: list[str]
+    required_flags: tuple[frozenset[str], ...] = ()
+    requires_positional: bool = False
 
 
 @dataclass
@@ -254,6 +260,8 @@ class CommandSpec:
     has_positional: bool
     positional_requires: str | None
     subcommands: dict[str, "CommandSpec"]
+    required_flags: tuple[frozenset[str], ...] = ()
+    requires_positional: bool = False
 
 
 _STRUCT_DEF_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z][A-Za-z0-9_]*)\s*\{")
@@ -278,6 +286,10 @@ _ARG_SHORT_VAL_RE = re.compile(r"\bshort\s*=\s*'([^'])'")
 _ARG_SHORT_FLAG_RE = re.compile(r"(?<![a-zA-Z0-9_])short(?![a-zA-Z0-9_='])")
 _ARG_BOOL_ACTION_RE = re.compile(r"ArgAction::(?:SetTrue|SetFalse|Count)")
 _ARG_REQUIRES_RE = re.compile(r'\brequires\s*=\s*"([^"]+)"')
+_ARG_DEFAULT_RE = re.compile(r"\bdefault_value(?:s)?(?:_os)?(?:_t)?\b")
+_ARG_COND_REQ_RE = re.compile(r"\brequired_(?:unless|if)_")
+_ARG_REQUIRED_TRUE_RE = re.compile(r"\brequired\s*=\s*true\b")
+_ARG_REQUIRED_FALSE_RE = re.compile(r"\brequired\s*=\s*false\b")
 _VARIANT_DECL_RE = re.compile(r"^([A-Z][A-Za-z0-9_]*)\s*(?:\(([^)]*)\)|\{.*\})?$", re.DOTALL)
 
 
@@ -307,6 +319,8 @@ def _parse_rust_structs_and_enums(
             positional_requires: str | None = None
             subcommand_enum: str | None = None
             flattened: list[str] = []
+            required_flags: list[frozenset[str]] = []
+            requires_positional = False
 
             attrs: list[str] = []
             idx = 0
@@ -396,12 +410,26 @@ def _parse_rust_structs_and_enums(
                     or field_type == "bool"
                 )
                 takes_value = not is_bool_action
+                is_opt_type = is_bool_action or field_type.startswith(
+                    ("Option<", "Option <", "Vec<", "Vec <")
+                )
+                is_req = (
+                    (not is_opt_type or bool(combined_arg and _ARG_REQUIRED_TRUE_RE.search(combined_arg)))
+                    and not (combined_arg and _ARG_DEFAULT_RE.search(combined_arg))
+                    and not (combined_arg and _ARG_COND_REQ_RE.search(combined_arg))
+                    and not (combined_arg and _ARG_REQUIRED_FALSE_RE.search(combined_arg))
+                )
 
                 if longs or shorts:
-                    for flag in longs | shorts:
+                    flag_group = longs | shorts
+                    for flag in flag_group:
                         flags[flag] = takes_value
+                    if is_req:
+                        required_flags.append(frozenset(flag_group))
                 else:
                     has_positional = True
+                    if is_req:
+                        requires_positional = True
                     if combined_arg:
                         req_match = _ARG_REQUIRES_RE.search(combined_arg)
                         if req_match:
@@ -413,6 +441,8 @@ def _parse_rust_structs_and_enums(
                 positional_requires=positional_requires,
                 subcommand_enum=subcommand_enum,
                 flattened_structs=flattened,
+                required_flags=tuple(required_flags),
+                requires_positional=requires_positional,
             )
 
         for em in _ENUM_DEF_RE.finditer(text):
@@ -502,29 +532,33 @@ def load_ord_cli_schema(
 
     def resolve_struct(
         struct_name: str, seen: set[str] | None = None
-    ) -> tuple[dict[str, bool], bool, str | None, str | None]:
+    ) -> tuple[dict[str, bool], bool, str | None, str | None, tuple[frozenset[str], ...], bool]:
         visited = set() if seen is None else set(seen)
         if struct_name in visited or struct_name not in structs:
-            return {}, False, None, None
+            return {}, False, None, None, (), False
         visited.add(struct_name)
         spec = structs[struct_name]
         merged_flags = dict(spec.flags)
         has_pos = spec.has_positional
         pos_req = spec.positional_requires
         sub_enum = spec.subcommand_enum
+        req_flags = list(spec.required_flags)
+        req_pos = spec.requires_positional
         for flat in spec.flattened_structs:
-            fflags, fpos, fpos_req, fsub = resolve_struct(flat, visited)
+            fflags, fpos, fpos_req, fsub, freq_flags, freq_pos = resolve_struct(flat, visited)
             merged_flags.update(fflags)
             has_pos = has_pos or fpos
             if pos_req is None:
                 pos_req = fpos_req
             if sub_enum is None:
                 sub_enum = fsub
-        return merged_flags, has_pos, pos_req, sub_enum
+            req_flags.extend(freq_flags)
+            req_pos = req_pos or freq_pos
+        return merged_flags, has_pos, pos_req, sub_enum, tuple(req_flags), req_pos
 
     global_flags: dict[str, bool] = {"-h": False, "--help": False, "-V": False, "--version": False}
     if "Cli" in structs:
-        cli_flags, _, _, _ = resolve_struct("Cli")
+        cli_flags, _, _, _, _, _ = resolve_struct("Cli")
         global_flags.update(cli_flags)
 
     def build_enum_commands(enum_name: str, seen_enums: set[str] | None = None) -> dict[str, CommandSpec]:
@@ -547,7 +581,7 @@ def load_ord_cli_schema(
                     subcommands=build_enum_commands(payload_type, visited),
                 )
             elif payload_type in structs:
-                sflags, spos, spos_req, ssub = resolve_struct(payload_type)
+                sflags, spos, spos_req, ssub, sreq_flags, sreq_pos = resolve_struct(payload_type)
                 subcmds = build_enum_commands(ssub, visited) if ssub else {}
                 result[cmd_name] = CommandSpec(
                     name=cmd_name,
@@ -555,6 +589,8 @@ def load_ord_cli_schema(
                     has_positional=spos,
                     positional_requires=spos_req,
                     subcommands=subcmds,
+                    required_flags=sreq_flags,
+                    requires_positional=sreq_pos,
                 )
             else:
                 result[cmd_name] = CommandSpec(
@@ -563,6 +599,25 @@ def load_ord_cli_schema(
         return result
 
     return global_flags, build_enum_commands("Command")
+
+
+def _expand_help_brackets(cmd: str) -> list[str]:
+    variants = [cmd]
+    while True:
+        nxt: list[str] = []
+        changed = False
+        for variant in variants:
+            bm = re.search(r"\[([^\[\]]+)\]", variant)
+            if not bm:
+                nxt.append(variant)
+                continue
+            changed = True
+            parts = [p.strip() for p in bm.group(1).split("|") if p.strip()]
+            choices = parts if len(parts) > 1 and any(p.startswith(("-", "<")) for p in parts[1:]) else parts[:1] or [""]
+            nxt.extend(variant[: bm.start()] + c + variant[bm.end() :] for c in choices)
+        variants = nxt
+        if not changed:
+            return variants
 
 
 def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str]]:
@@ -644,6 +699,10 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                 stripped = line.strip()
                 if re.match(r"^(?:\$\s*)?ord\s+", stripped):
                     record(base_line + offset, stripped)
+        for m in re.finditer(r"""<span\b[^>]*class\s*=\s*(["'])[^"']*\bcode-chip\b[^"']*\1[^>]*>(.*?)</span>""", text, flags=re.DOTALL | re.IGNORECASE):
+            inner = re.sub(r"<[^>]+>", "", m.group(2)).strip()
+            if re.match(r"^(?:\$\s*)?ord\s+", inner):
+                record(text.count("\n", 0, m.start()) + 1, inner)
         js_lit_re = re.compile(r"""'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`""")
         for sm in re.finditer(r"<script\b[^>]*>(.*?)</script>", text, flags=re.DOTALL | re.IGNORECASE):
             script_base = text.count("\n", 0, sm.start()) + 1
@@ -663,19 +722,31 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                         record(lit_line + (offset if "\n" in raw_lit else 0), stripped)
 
     elif ext == ".js":
+        js_str_re = re.compile(r"""'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\\n]|\\.)*)`""")
         for line_no, line in enumerate(text.splitlines(), start=1):
-            for lm in re.finditer(r"""(['"`])(ord\s+[^'"`\n\\]+)\1""", line):
-                candidate = lm.group(2)
-                after = line[lm.end() :].lstrip()
-                before = line[: lm.start()].rstrip()
-                tokens_so_far = candidate.split()
-                ends_with_flag = bool(tokens_so_far and tokens_so_far[-1].startswith("-"))
-                if candidate.endswith(" ") and (
-                    after.startswith("+")
-                    or (ends_with_flag and (before.endswith("indexOf(") or before.endswith("startsWith(")))
-                ):
-                    candidate = candidate + "PLACEHOLDER"
-                record(line_no, candidate)
+            for lm in js_str_re.finditer(line):
+                raw_lit = lm.group(1) if lm.group(1) is not None else (lm.group(2) if lm.group(2) is not None else lm.group(3))
+                if not raw_lit or "ord " not in raw_lit:
+                    continue
+                if re.match(r"^(?:\$\s*)?ord\s+", raw_lit):
+                    candidate = raw_lit
+                    after, before = line[lm.end() :].lstrip(), line[: lm.start()].rstrip()
+                    tokens_so_far = re.sub(r"^\$\s*", "", candidate).split()
+                    ends_with_flag = bool(tokens_so_far and tokens_so_far[-1].startswith("-"))
+                    if candidate.endswith(" ") and (
+                        (after.startswith("+") and (ends_with_flag or len(tokens_so_far) >= 3))
+                        or (ends_with_flag and (before.endswith("indexOf(") or before.endswith("startsWith(")))
+                    ):
+                        candidate += "PLACEHOLDER"
+                    record(line_no, candidate)
+                elif re.search(r"(?:commands|try|executed|usage)\s*:\s*(?:\$\s*)?ord\s+|\s\|\s+ord\s+", raw_lit, flags=re.IGNORECASE):
+                    first_line = raw_lit.split("\\n", 1)[0]
+                    for part in re.split(r"\s+\|\s+|,\s+(?=ord\s+)", first_line):
+                        om = re.search(r"\bord\s+.+$", part)
+                        if om:
+                            seg = re.sub(r"\s*\([^)]*\)\s*$", "", om.group(0)).strip()
+                            for expanded in _expand_help_brackets(seg):
+                                record(line_no, expanded)
 
     elif ext == ".md":
         in_fence = False
@@ -756,6 +827,7 @@ def validate_ord_command(
     while idx < len(args):
         tok = args[idx]
         if tok == "--":
+            positionals.extend(args[idx + 1 :])
             break
         if tok.startswith("--"):
             flag_name = tok.split("=", 1)[0]
@@ -799,59 +871,14 @@ def validate_ord_command(
             f"`{spec.positional_requires}` in `{command}`"
         )
 
-    return None
+    if (seen_flags or positionals) and "-h" not in seen_flags and "--help" not in seen_flags:
+        for req_group in spec.required_flags:
+            if not (req_group & seen_flags):
+                flag_label = sorted(req_group)[0]
+                return f"missing required flag `{flag_label}` for `ord {sub_name}` in `{command}`"
+        if spec.requires_positional and not positionals:
+            return f"missing required positional argument for `ord {sub_name}` in `{command}`"
 
-
-def check_proof_verify_trust_anchors(command: str) -> str | None:
-    """Reject concrete `ord proof verify <bundle>` invocations that omit `--trust-anchors` and `--repo`."""
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        tokens = command.split()
-
-    if len(tokens) < 3 or tokens[0] != "ord":
-        return None
-    # Skip leading global flags before subcommand
-    idx = 1
-    while idx < len(tokens) and tokens[idx].startswith("-"):
-        idx += 1
-    if idx + 1 >= len(tokens) or tokens[idx] != "proof" or tokens[idx + 1] != "verify":
-        return None
-
-    args = tokens[idx + 2 :]
-    if not args:
-        return None
-
-    flags_taking_value = {
-        "--repo",
-        "--trust-anchors",
-        "--object-root",
-        "--witness-trust-anchors",
-        "--evaluation-time",
-    }
-    has_trust = False
-    has_target = False
-    pos = 0
-    while pos < len(args):
-        tok = args[pos]
-        if tok in ("-h", "--help"):
-            return None
-        if tok.startswith("-"):
-            flag_name = tok.split("=", 1)[0]
-            if flag_name in ("--trust-anchors", "--repo"):
-                has_trust = True
-            if flag_name in flags_taking_value and "=" not in tok:
-                pos += 2
-            else:
-                pos += 1
-            continue
-        has_target = True
-        pos += 1
-
-    if has_target and not has_trust:
-        return (
-            f"`ord proof verify` omits `--trust-anchors` or `--repo` (fails closed without trust anchors) in `{command}`"
-        )
     return None
 
 
@@ -911,15 +938,10 @@ def audit_readme_anchors(
             slug = m.group(1)
             if slug.lower() not in valid_slugs:
                 line_no = text.count("\n", 0, m.start()) + 1
-                errors.append(
-                    {
-                        "file": rel,
-                        "line": line_no,
-                        "anchor": slug,
-                        "url": m.group(0),
-                        "error": f"dead README.md anchor `#{slug}` in `{m.group(0)}`",
-                    }
-                )
+                errors.append({
+                    "file": rel, "line": line_no, "anchor": slug,
+                    "url": m.group(0), "error": f"dead README.md anchor `#{slug}` in `{m.group(0)}`",
+                })
 
     return {
         "passed": len(errors) == 0,
@@ -950,25 +972,9 @@ def audit_cli_commands(
             if err is None and path.name == "TryIt.html":
                 err = check_proof_verify_trust_anchors(cmd)
             if err is not None:
-                errors.append(
-                    {
-                        "file": rel,
-                        "line": line_no,
-                        "command": cmd,
-                        "error": err,
-                    }
-                )
-        if path.name == "TryIt.html" and '"diagnosticOnly"' in text:
-            for line_no, line in enumerate(text.splitlines(), start=1):
-                if '"diagnosticOnly"' in line:
-                    errors.append(
-                        {
-                            "file": rel,
-                            "line": line_no,
-                            "command": '"diagnosticOnly"',
-                            "error": 'uses `"diagnosticOnly"` instead of `"diagnostic_only"` emitted by `ord proof show --json`',
-                        }
-                    )
+                errors.append({"file": rel, "line": line_no, "command": cmd, "error": err})
+        if path.name == "TryIt.html":
+            errors.extend(collect_tryit_diagnostic_only_errors(rel, text))
 
     live_report: dict[str, object] | None = None
     if exec_ord_bin is not None:

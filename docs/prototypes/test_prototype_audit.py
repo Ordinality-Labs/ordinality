@@ -44,7 +44,8 @@ from docs.prototypes.prototype_audit_a11y import (
     audit_html_prohibited_generic_aria,
     audit_js_prohibited_generic_aria,
 )
-from docs.prototypes.test_prototype_audit_cli import PrototypeAuditCliTest
+from docs.prototypes.test_prototype_audit_cli import PrototypeAuditCliTest  # noqa: F401
+from docs.prototypes.test_prototype_cli_audit import TestPrototypeCliAuditRegressions  # noqa: F401
 
 
 class PrototypeAuditTest(unittest.TestCase):

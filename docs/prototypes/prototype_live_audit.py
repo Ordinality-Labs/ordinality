@@ -354,3 +354,72 @@ def audit_live_prototype_execution(
         "error_count": len(errors),
         "errors": errors,
     }
+
+
+def check_proof_verify_trust_anchors(command: str) -> str | None:
+    """Reject concrete `ord proof verify <bundle>` invocations that omit `--trust-anchors` and `--repo`."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        tokens = command.split()
+
+    if len(tokens) < 3 or tokens[0] != "ord":
+        return None
+    # Skip leading global flags before subcommand
+    idx = 1
+    while idx < len(tokens) and tokens[idx].startswith("-"):
+        idx += 1
+    if idx + 1 >= len(tokens) or tokens[idx] != "proof" or tokens[idx + 1] != "verify":
+        return None
+
+    args = tokens[idx + 2 :]
+    if not args:
+        return None
+
+    flags_taking_value = {
+        "--repo",
+        "--trust-anchors",
+        "--object-root",
+        "--witness-trust-anchors",
+        "--evaluation-time",
+    }
+    has_trust = False
+    has_target = False
+    pos = 0
+    while pos < len(args):
+        tok = args[pos]
+        if tok in ("-h", "--help"):
+            return None
+        if tok.startswith("-"):
+            flag_name = tok.split("=", 1)[0]
+            if flag_name in ("--trust-anchors", "--repo"):
+                has_trust = True
+            if flag_name in flags_taking_value and "=" not in tok:
+                pos += 2
+            else:
+                pos += 1
+            continue
+        has_target = True
+        pos += 1
+
+    if has_target and not has_trust:
+        return (
+            f"`ord proof verify` omits `--trust-anchors` or `--repo` (fails closed without trust anchors) in `{command}`"
+        )
+    return None
+
+
+def collect_tryit_diagnostic_only_errors(rel: str, text: str) -> list[dict[str, object]]:
+    """Report any camelCase `"diagnosticOnly"` occurrences in TryIt.html."""
+    if '"diagnosticOnly"' not in text:
+        return []
+    return [
+        {
+            "file": rel,
+            "line": line_no,
+            "command": '"diagnosticOnly"',
+            "error": 'uses `"diagnosticOnly"` instead of `"diagnostic_only"` emitted by `ord proof show --json`',
+        }
+        for line_no, line in enumerate(text.splitlines(), start=1)
+        if '"diagnosticOnly"' in line
+    ]
