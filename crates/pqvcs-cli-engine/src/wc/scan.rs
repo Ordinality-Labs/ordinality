@@ -1,11 +1,11 @@
 //! Snapshot facade wiring [`pqvcs_cli_wc::wc::scan`] with colocated
-//! [`pqvcs_cli_git::git_wc_rules`].
+//! [`pqvcs_cli_bridge_api::git_wc_rules`].
 
+use pqvcs_cli_bridge_api::{git_wc_rules, git_wc_rules_read_only, BridgeContext};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_git::{git_wc_rules, git_wc_rules_read_only, BridgeContext};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -57,12 +57,12 @@ pub fn snapshot_with_context(
     include: &[Vec<u8>],
     ctx: &mut BridgeContext,
 ) -> Result<SnapshotReport, CliError> {
-    snapshot_with_context_options(repo, idx, signer, include, ctx, true)
+    snapshot_with_context_options(repo, idx, signer, include, ctx, true, false)
 }
 
 /// Same as [`snapshot_with_context`], with explicit control over whether Step 6
-/// runs `portability_warnings` (skipped by `ord status`, which runs
-/// `portability_warnings` once over the full tree in `collect_status`).
+/// runs `portability_warnings` and whether [`SnapshotTreeState`] is retained in
+/// `ctx` (used by `ord status`).
 pub(crate) fn snapshot_with_context_options(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -70,6 +70,7 @@ pub(crate) fn snapshot_with_context_options(
     include: &[Vec<u8>],
     ctx: &mut BridgeContext,
     check_portability: bool,
+    retain_snapshot_tree: bool,
 ) -> Result<SnapshotReport, CliError> {
     let cached_wc_state = ctx.take_wc_state();
     let rules = git_wc_rules(repo, Some(ctx))?;
@@ -82,6 +83,7 @@ pub(crate) fn snapshot_with_context_options(
         rules,
         cached_wc_state,
         check_portability,
+        retain_snapshot_tree,
     )?;
     ctx.set_wc_state(state);
     if let Some(tree) = snapshot_tree {
@@ -125,6 +127,7 @@ pub fn snapshot_preserving_conflicts_with_context(
         rules,
         cached_wc_state,
         true,
+        false,
     )?;
     ctx.set_wc_state(state);
     if let Some(tree) = snapshot_tree {
@@ -155,6 +158,22 @@ pub fn scan_revision_with_store(
     scan_store: &dyn ObjectStore,
 ) -> Result<RevisionScan, CliError> {
     scan_revision_with_store_at(repo, idx, include, scan_store, None)
+}
+
+/// [`scan_revision_with_store`] limited to traversing `path_scope` (and its
+/// ancestor directories), leaving non-scoped tracked entries unchanged from
+/// the persisted tree.
+pub fn scan_revision_with_store_scoped(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    path_scope: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+) -> Result<RevisionScan, CliError> {
+    let rules = git_wc_rules_read_only(repo)?;
+    pqvcs_cli_wc::wc::scan::scan_revision_with_store_scoped(
+        repo, idx, include, path_scope, scan_store, rules,
+    )
 }
 
 /// [`scan_revision`] over a caller-supplied object store with an optional
@@ -204,7 +223,7 @@ pub fn scan_revision_with_store_and_context(
 
 /// Fast stat-only verification that the working copy still matches `state`,
 /// reusing cached [`BridgeContext`] Git rules.
-pub(crate) fn verify_wc_matches_state_with_context(
+pub fn verify_wc_matches_state_with_context(
     repo: &Repo,
     state: &pqvcs_cli_core::wc::state::WcState,
     ctx: Option<&mut BridgeContext>,

@@ -1,5 +1,4 @@
 import ast
-import importlib.util
 import json
 import os
 import re
@@ -43,13 +42,11 @@ CODEQL_CONFIG = ROOT / ".github" / "codeql" / "codeql-config.yml"
 ZERO_OID = "0" * 40
 
 
+from scripts import ci_scope_graph as _ci_scope_graph
+
+
 def _load_ci_scope_graph_module() -> Any:
-    spec = importlib.util.spec_from_file_location("ci_scope_graph", GRAPH_HELPER)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+    return _ci_scope_graph
 
 
 _CLASSIFY_WORKER_SCRIPT = (
@@ -219,8 +216,8 @@ class CiScopeTestBase(unittest.TestCase):
             ("sim_tests_only", {"crates/pqvcs-server-sim/tests/pr545.rs": "// change sim_tests_only\n"}),
             ("sim_tests_plus_ci_scope_fails_closed", {"crates/pqvcs-server-sim/tests/pr545.rs": "// fc\n", "scripts/ci-scope.sh": "# fc\n"}),
             ("root_cargo_toml", {"Cargo.toml": root_cargo + "\n# touch\n"}),
-            ("static_only", {"scripts/check_fmt.py": "# static script edit\n"}),
-            ("static_plus_crate", {"scripts/check_fmt.py": "# static script edit\n", "crates/pqvcs-bench/src/lib.rs": "// bench\n"}),
+            ("static_only", {"scripts/file-size-ratchet-baseline.json": "{}\n"}),
+            ("static_plus_crate", {"scripts/file-size-ratchet-baseline.json": "{}\n", "crates/pqvcs-bench/src/lib.rs": "// bench\n"}),
             ("sidecar_cargo", {"sidecars/sentry-telemetry/Cargo.toml": '[package]\nname = "sentry-telemetry"\n'}),
         )
         for label, files in pr_fixtures:
@@ -503,3 +500,62 @@ elif "files" in payload:
         repo = self.tmp_root / f"workspace_repo_{len(list(self.tmp_root.iterdir()))}"
         shutil.copytree(self._workspace_template_repo, repo)
         return repo, self._workspace_base_sha
+
+
+def static_scripts_windows_gate_cases() -> tuple[tuple[str, dict[str, str], int], ...]:
+    return (
+        (
+            "static_scripts_only_with_windows_static_success_passes",
+            {
+                "SCOPE_RESULT": "success",
+                "SCOPE_SKIP": "false",
+                "SCOPE_WINDOWS_RUST": "false",
+                "SCOPE_STATIC_SCRIPTS": "true",
+                "SCOPE_FAULT": "false",
+                "SCOPE_NO_DEFAULT": "false",
+                "SCOPE_E5": "false",
+                "WINDOWS_SECONDARY_LANES": "[]",
+                "WINDOWS_BUILD_RESULT": "skipped",
+                "WINDOWS_STATIC_RESULT": "success",
+                "WINDOWS_SECONDARY_RESULT": "skipped",
+                "WINDOWS_SHARD_RESULT": "skipped",
+            },
+            0,
+        ),
+        (
+            "static_scripts_only_with_windows_static_skipped_passes",
+            {
+                "SCOPE_RESULT": "success",
+                "SCOPE_SKIP": "false",
+                "SCOPE_WINDOWS_RUST": "false",
+                "SCOPE_STATIC_SCRIPTS": "true",
+                "SCOPE_FAULT": "false",
+                "SCOPE_NO_DEFAULT": "false",
+                "SCOPE_E5": "false",
+                "WINDOWS_SECONDARY_LANES": "[]",
+                "WINDOWS_BUILD_RESULT": "skipped",
+                "WINDOWS_STATIC_RESULT": "skipped",
+                "WINDOWS_SECONDARY_RESULT": "skipped",
+                "WINDOWS_SHARD_RESULT": "skipped",
+            },
+            0,
+        ),
+        (
+            "static_scripts_only_with_windows_static_failure_fails",
+            {
+                "SCOPE_RESULT": "success",
+                "SCOPE_SKIP": "false",
+                "SCOPE_WINDOWS_RUST": "false",
+                "SCOPE_STATIC_SCRIPTS": "true",
+                "SCOPE_FAULT": "false",
+                "SCOPE_NO_DEFAULT": "false",
+                "SCOPE_E5": "false",
+                "WINDOWS_SECONDARY_LANES": "[]",
+                "WINDOWS_BUILD_RESULT": "skipped",
+                "WINDOWS_STATIC_RESULT": "failure",
+                "WINDOWS_SECONDARY_RESULT": "skipped",
+                "WINDOWS_SHARD_RESULT": "skipped",
+            },
+            1,
+        ),
+    )

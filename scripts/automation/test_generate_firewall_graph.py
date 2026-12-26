@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -23,16 +22,12 @@ try:
 except ModuleNotFoundError:
     from harness_helpers import write_stub_binary as _write_stub_binary
 
+from scripts import generate_firewall_graph as MOD
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "generate-firewall-graph.py"
 CHECK_SH = REPO_ROOT / "scripts" / "check.sh"
 CHECK_PS1 = REPO_ROOT / "scripts" / "check.ps1"
-
-SPEC = importlib.util.spec_from_file_location("generate_firewall_graph", SCRIPT_PATH)
-assert SPEC is not None and SPEC.loader is not None
-MOD = importlib.util.module_from_spec(SPEC)
-sys.modules[SPEC.name] = MOD
-SPEC.loader.exec_module(MOD)
 
 
 def _completed(
@@ -56,8 +51,8 @@ def _extract_tree_scope(cmd: list[str]) -> str:
         scope_list = list(scope_args)
         for i in range(len(cmd) - len(scope_list) + 1):
             if cmd[i : i + len(scope_list)] == scope_list:
-                # Distinguish pqvcs-cli-no-dev from pqvcs-cli (which is a prefix).
-                if scope_name == "pqvcs-cli" and "-e" in cmd[i + len(scope_list) : prefix_idx]:
+                # Distinguish -no-dev/-no-build scopes from shorter prefix scopes.
+                if scope_name in ("pqvcs-cli", "workspace") and "-e" in cmd[i + len(scope_list) : prefix_idx]:
                     continue
                 return scope_name
     raise AssertionError(f"could not match tree scope in command: {cmd!r}")
@@ -404,6 +399,30 @@ class GenerateFirewallGraphTest(unittest.TestCase):
             self.assertIn("--config", cmd)
             self.assertIn('build.rustc-wrapper=""', cmd)
 
+    def test_tree_scopes_include_target_libc_pass3_clippy_drift_check(self) -> None:
+        self.assertIn("workspace-no-build", MOD.TREE_SCOPES)
+        self.assertIn("interim-clippy", MOD.TREE_SCOPES)
+        ws_args, ws_pkgs = MOD.TREE_SCOPES["workspace-no-build"]
+        self.assertEqual(ws_args, ("--workspace", "-e", "no-build"))
+        self.assertIn("libc@0.2.191", ws_pkgs)
+
+        clippy_args, clippy_pkgs = MOD.TREE_SCOPES["interim-clippy"]
+        self.assertEqual(
+            clippy_args,
+            (
+                "-p",
+                "pqvcs-kernel",
+                "-p",
+                "pqvcs-sign",
+                "-p",
+                "pqvcs-keystore",
+                "--no-default-features",
+                "-e",
+                "no-build",
+            ),
+        )
+        self.assertIn("libc@0.2.191", clippy_pkgs)
+
 
 class CiBuildOverlapContractTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -494,6 +513,7 @@ class CiBuildOverlapContractTest(unittest.TestCase):
                     "pqvcs-wire v0.1.0 (/workspace/crates/pqvcs-wire)\\t",
                     "pqvcs-wire-proofs v0.1.0 (/workspace/crates/pqvcs-wire-proofs)\\t (*)",
                     "rustix v1.1.6\\talloc,fs,process,std (*)",
+                    "libc v0.2.191\\tdefault,std",
                 ]:
                     print(line)
                 raise SystemExit(0)
