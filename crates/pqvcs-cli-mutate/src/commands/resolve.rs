@@ -29,7 +29,7 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutReport};
 use crate::wc::conflict;
 use crate::wc::file_kind::{self, ConflictSideKinds};
-use crate::wc::portable::{fold_key, is_hfs_repository_alias};
+use crate::wc::portable::{fold_key, is_hfs_repository_alias, windows_name_problem};
 use crate::wc::scan;
 use crate::wc::state::{mtime_ns, Entry, PathState, WcState};
 use crate::wc::tree::{build_tree, flatten, join, EmptyDirs};
@@ -1801,11 +1801,31 @@ fn extract_tree(
     dest: &Path,
     trusted_anchor: Option<&Path>,
 ) -> Result<(), CliError> {
+    extract_tree_for_platform(
+        store,
+        tree,
+        dest,
+        trusted_anchor,
+        DiskPathPlatform::current(),
+    )
+}
+
+fn extract_tree_for_platform(
+    store: &dyn ObjectStore,
+    tree: &Tree,
+    dest: &Path,
+    trusted_anchor: Option<&Path>,
+    platform: DiskPathPlatform,
+) -> Result<(), CliError> {
     let mut entries = BTreeMap::new();
     flatten(store, tree, &mut entries, None, EmptyDirs::Keep)?;
-    ensure_dir_no_symlinks(dest, trusted_anchor)?;
+    let mut planned = Vec::with_capacity(entries.len());
     for (rel, entry) in entries {
-        let full = disk_path(dest, &rel)?;
+        let full = disk_path_for_platform(dest, &rel, platform)?;
+        planned.push((full, entry));
+    }
+    ensure_dir_no_symlinks(dest, trusted_anchor)?;
+    for (full, entry) in planned {
         match entry.kind {
             EntryKind::Directory => {
                 ensure_dir_no_symlinks(&full, Some(dest))?;
@@ -2162,15 +2182,83 @@ fn open_extracted_file_nofollow(dest: &Path) -> Result<fs::File, CliError> {
         })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiskPathPlatform {
+    Unix,
+    MacOs,
+    Windows,
+}
+
+impl DiskPathPlatform {
+    const fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(unix) {
+            Self::Unix
+        } else {
+            Self::Windows
+        }
+    }
+}
+
+fn validate_disk_path_component(comp: &[u8], platform: DiskPathPlatform) -> Result<(), CliError> {
+    if check_entry_name(comp).is_err() {
+        return Err(CliError::Resolve(format!(
+            "refusing unsafe path component {}: invalid or reserved repository entry name",
+            escape(comp)
+        )));
+    }
+    if is_hfs_repository_alias(comp) {
+        return Err(CliError::Resolve(format!(
+            "refusing unsafe path component {}: repository directory alias",
+            escape(comp)
+        )));
+    }
+    match platform {
+        DiskPathPlatform::Unix => Ok(()),
+        DiskPathPlatform::MacOs => {
+            if std::str::from_utf8(comp).is_err() {
+                return Err(CliError::Resolve(format!(
+                    "refusing unsafe path component {}: path is not valid UTF-8 on macOS",
+                    escape(comp)
+                )));
+            }
+            Ok(())
+        }
+        DiskPathPlatform::Windows => {
+            if let Some(problem) = windows_name_problem(comp) {
+                return Err(CliError::Resolve(format!(
+                    "refusing unsafe path component {}: {}",
+                    escape(comp),
+                    problem.reason()
+                )));
+            }
+            Ok(())
+        }
+    }
+}
+
 fn disk_path(root: &Path, rel: &[u8]) -> Result<PathBuf, CliError> {
+    disk_path_for_platform(root, rel, DiskPathPlatform::current())
+}
+
+fn disk_path_for_platform(
+    root: &Path,
+    rel: &[u8],
+    platform: DiskPathPlatform,
+) -> Result<PathBuf, CliError> {
     let mut out = root.to_path_buf();
     for comp in rel.split(|&b| b == b'/') {
         if comp.is_empty() {
             continue;
         }
-        let os = bytes_to_os(comp).ok_or(CliError::Kernel(KernelError::InvalidParams(
-            "path is not valid Unicode on this platform",
-        )))?;
+        validate_disk_path_component(comp, platform)?;
+        let os = bytes_to_os(comp).ok_or_else(|| {
+            CliError::Resolve(format!(
+                "refusing unsafe path component {}: path is not valid Unicode on this platform",
+                escape(comp)
+            ))
+        })?;
         out.push(os);
     }
     Ok(out)
