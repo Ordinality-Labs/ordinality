@@ -221,7 +221,7 @@ verify_all() {
 unique_uploaded_assets() {
     local count="$1" duplicates
     [ -f "$record.upload-asset-names" ] || return 1
-    [ "$(wc -l < "$record.upload-asset-names")" = "$count" ] || return 1
+    [ "$(wc -l < "$record.upload-asset-names" | tr -d '[:space:]')" = "$count" ] || return 1
     duplicates="$(sort "$record.upload-asset-names" | uniq -d)"
     [ -z "$duplicates" ]
 }
@@ -670,7 +670,7 @@ PYEOF
     wait "$server_pid" 2>/dev/null || true
 
     check "keyless OIDC writes attestation files" test -f "$ws/dist/random.bin.pqsig.oidc.json"
-    check "keyless OIDC emits attestations output" test "$(output_lines attestations | wc -l)" = 4
+    check "keyless OIDC emits attestations output" test "$(output_lines attestations | wc -l | tr -d '[:space:]')" = 4
     check "keyless OIDC passes offline verify --oidc-repo" \
         "$bin" verify --quiet --oidc-repo "$repo" --oidc-jwks "$jwks_file" -- "$ws/dist/random.bin"
     check "keyless OIDC rejects wrong --oidc-repo" bash -c '
