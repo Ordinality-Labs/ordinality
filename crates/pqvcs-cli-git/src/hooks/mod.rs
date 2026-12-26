@@ -518,7 +518,7 @@ pub fn detect_git_hooks(repo_root: &Path) -> Vec<&'static str> {
         return Vec::new();
     };
     let hooks_dir = match git.read_hooks_path() {
-        Ok(GitHooksPath::Unset) => git.common_dir().join("hooks"),
+        Ok(GitHooksPath::Unset) => git.hooks_dir(),
         Ok(GitHooksPath::Disabled) | Err(_) => return Vec::new(),
         Ok(GitHooksPath::Custom(path)) => path,
     };
@@ -526,15 +526,16 @@ pub fn detect_git_hooks(repo_root: &Path) -> Vec<&'static str> {
 }
 
 /// Best-effort detection of executable regular Git hooks using an already
-/// resolved Git directory and optional `core.hooksPath` value (avoiding extra
-/// Git subprocesses during `ord init` and `ord git colocate`).
+/// resolved shared common Git directory (`common_dir`) and optional
+/// `core.hooksPath` value (avoiding extra Git subprocesses during `ord init`
+/// and `ord git colocate`).
 pub fn detect_git_hooks_in(
     repo_root: &Path,
-    git_dir: &Path,
+    common_dir: &Path,
     configured_hooks_path: Option<&Path>,
 ) -> Vec<&'static str> {
     let hooks_dir = match configured_hooks_path {
-        None => git_dir.join("hooks"),
+        None => common_dir.join("hooks"),
         Some(path) if path.as_os_str().is_empty() => return Vec::new(),
         Some(path) if path.is_absolute() => path.to_path_buf(),
         Some(path) => repo_root.join(path),
@@ -560,7 +561,7 @@ pub fn resolve_git_hook(repo_root: &Path, hook_name: &str) -> Result<Option<Path
     let git = Git::find(repo_root)
         .map_err(|unavailable| hook_failed(hook_name, &label, unavailable.0.to_owned()))?;
     let hooks_dir = match git.read_hooks_path()? {
-        GitHooksPath::Unset => git.common_dir().join("hooks"),
+        GitHooksPath::Unset => git.hooks_dir(),
         GitHooksPath::Disabled => return Ok(None),
         GitHooksPath::Custom(path) => path,
     };
