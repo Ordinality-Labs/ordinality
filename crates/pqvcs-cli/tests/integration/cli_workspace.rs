@@ -431,3 +431,278 @@ fn workspace_add_and_rollback_succeed_with_ord_git_and_nonexistent_path() {
         "rollback should have unregistered linked Git worktree metadata"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn workspace_add_suppresses_post_checkout_hook_and_scrubs_env() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let git_exe = pqvcs_cli_git::git::binary::find_on_path()
+        .expect("real git binary must be on PATH for integration tests");
+
+    let ord = colocated_repo("ws-hook-and-env");
+    fs::write(ord.work().join("README.md"), b"initial\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "initial"]));
+
+    // Install a repository post-checkout hook that writes a marker file if executed.
+    let hook_marker = ord
+        .work()
+        .parent()
+        .unwrap()
+        .join("post-checkout-ran.marker");
+    let hook_path = ord.work().join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook_path.parent().unwrap()).unwrap();
+    fs::write(
+        &hook_path,
+        format!("#!/bin/sh\necho ran > '{}'\n", hook_marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&hook_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Create a wrapper ORD_GIT script that checks for leaked environment variables
+    // on every Git invocation and forwards to the real Git binary.
+    let leak_log = ord.work().parent().unwrap().join("env-leaks.log");
+    let wrapper = ord.work().parent().unwrap().join("git-env-check.sh");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n\
+             if [ -n \"${{ORD_AGENT_KEY+x}}\" ]; then echo \"LEAK:ORD_AGENT_KEY=$ORD_AGENT_KEY\" >> '{}'; fi\n\
+             if [ -n \"${{GIT_DIR+x}}\" ]; then echo \"LEAK:GIT_DIR=$GIT_DIR\" >> '{}'; fi\n\
+             if [ -n \"${{GIT_CONFIG_PARAMETERS+x}}\" ]; then echo \"LEAK:GIT_CONFIG_PARAMETERS=$GIT_CONFIG_PARAMETERS\" >> '{}'; fi\n\
+             exec '{}' \"$@\"\n",
+            leak_log.display(),
+            leak_log.display(),
+            leak_log.display(),
+            git_exe.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let wt = ord.work().parent().unwrap().join("wt-clean-env");
+    let ord_exe = pqvcs_cli_test_support::binary();
+    let mut cmd = ord_command(
+        &ord,
+        &[
+            "agent",
+            "--",
+            ord_exe.to_str().unwrap(),
+            "workspace",
+            "add",
+            wt.to_str().unwrap(),
+            "--name",
+            "wt-env",
+        ],
+    );
+    cmd.env("ORD_GIT", &wrapper)
+        .env("GIT_DIR", "/nonexistent/hostile-git-dir")
+        .env(
+            "GIT_CONFIG_PARAMETERS",
+            format!("'core.hooksPath={}'", hook_path.parent().unwrap().display()),
+        );
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "ord workspace add failed under ord agent with hostile ambient env:\nstdout: {}\nstderr: {}",
+        stdout(&out),
+        stderr(&out)
+    );
+    assert!(
+        !hook_marker.exists(),
+        "post-checkout hook must not execute during ord workspace add"
+    );
+    assert!(
+        !leak_log.exists(),
+        "ambient secrets or Git overrides leaked into Git subprocess: {}",
+        fs::read_to_string(&leak_log).unwrap_or_default()
+    );
+    assert_eq!(
+        fs::read_to_string(wt.join("README.md")).unwrap(),
+        "initial\n"
+    );
+    ok(ord_command(&ord, &["verify"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_add_rejects_unsupported_ord_git_binary() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let ord = colocated_repo("ws-old-git");
+    fs::write(ord.work().join("README.md"), b"initial\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "initial"]));
+
+    let fake_old_git = ord.work().parent().unwrap().join("fake-old-git.sh");
+    fs::write(&fake_old_git, "#!/bin/sh\necho 'git version 2.30.0'\n").unwrap();
+    fs::set_permissions(&fake_old_git, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let wt = ord.work().parent().unwrap().join("wt-old-git");
+    let mut cmd = ord_command(
+        &ord,
+        &[
+            "workspace",
+            "add",
+            wt.to_str().unwrap(),
+            "--name",
+            "wt-old-git",
+        ],
+    );
+    cmd.env("ORD_GIT", &fake_old_git);
+    let out = cmd.output().unwrap();
+    assert!(
+        !out.status.success(),
+        "ord workspace add must reject Git older than 2.34:\nstdout: {}\nstderr: {}",
+        stdout(&out),
+        stderr(&out)
+    );
+    assert!(
+        !wt.exists(),
+        "failed workspace add must not leave behind worktree directory"
+    );
+    let list_out = ok(ord_command(&ord, &["workspace", "list"]));
+    assert!(
+        !stdout(&list_out).contains("wt-old-git"),
+        "{}",
+        stdout(&list_out)
+    );
+}
+
+#[test]
+fn workspace_add_unmapped_revision_materializes_target_tree_and_syncs_with_git() {
+    let ord = colocated_repo("ws-unmapped");
+    fs::write(ord.work().join("file.txt"), b"v1-head\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "v1"]));
+
+    // Edit files in the primary working copy without `ord save` so `@` is an
+    // unmapped Ord revision whose tree differs from primary Git `HEAD`.
+    fs::write(ord.work().join("file.txt"), b"unmapped-edit\n").unwrap();
+    fs::write(ord.work().join("extra.txt"), b"from-at\n").unwrap();
+
+    let wt = ord.work().parent().unwrap().join("wt-unmapped");
+    let add_out = ok(ord_command(
+        &ord,
+        &[
+            "workspace",
+            "add",
+            wt.to_str().unwrap(),
+            "--name",
+            "wt-unmapped",
+            "-r",
+            "@",
+            "--json",
+        ],
+    ));
+    assert!(
+        stdout(&add_out).contains("\"git_worktree\":true"),
+        "{}",
+        stdout(&add_out)
+    );
+    assert!(
+        wt.join(".git").is_file(),
+        "linked worktree .git must remain a gitfile"
+    );
+    assert_eq!(
+        fs::read_to_string(wt.join("file.txt")).unwrap(),
+        "unmapped-edit\n",
+        "unmapped colocated workspace must materialize new_tree rather than primary HEAD"
+    );
+    assert_eq!(
+        fs::read_to_string(wt.join("extra.txt")).unwrap(),
+        "from-at\n"
+    );
+
+    // Working and syncing with Git inside the new workspace must remain compatible.
+    fs::write(wt.join("wt_new.txt"), b"from wt\n").unwrap();
+    ok(ord_in(&ord, &wt, &["save", "-m", "from unmapped wt"]));
+    ok(ord_in(&ord, &wt, &["git", "sync"]));
+    ok(ord_command(&ord, &["verify"]));
+}
+
+#[test]
+fn workspace_add_attached_worktree_syncs_target_tree_and_rescues_local_edits() {
+    let ord = colocated_repo("ws-attach-sync");
+    fs::write(ord.work().join("shared.txt"), b"same\n").unwrap();
+    fs::write(ord.work().join("file.txt"), b"v1\n").unwrap();
+    fs::write(ord.work().join("only_v1.txt"), b"old\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "v1"]));
+
+    // Create a linked Git worktree at v1 before primary advances to v2.
+    let wt = ord.work().parent().unwrap().join("wt-attach");
+    git_ok(
+        &ord,
+        &["worktree", "add", "--detach", wt.to_str().unwrap(), "HEAD"],
+    );
+
+    // Advance primary repo to v2.
+    fs::write(ord.work().join("file.txt"), b"v2\n").unwrap();
+    fs::remove_file(ord.work().join("only_v1.txt")).unwrap();
+    fs::write(ord.work().join("only_v2.txt"), b"new\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "v2"]));
+
+    // Make uncommitted local edits in the linked worktree before attaching.
+    fs::write(wt.join("file.txt"), b"local-edit-file\n").unwrap();
+    fs::write(wt.join("shared.txt"), b"local-edit-shared\n").unwrap();
+    fs::write(wt.join("only_v1.txt"), b"local-edit-removed\n").unwrap();
+
+    // Attach the existing linked worktree targeting primary's `@-` (v2).
+    ok(ord_command(
+        &ord,
+        &[
+            "workspace",
+            "add",
+            wt.to_str().unwrap(),
+            "--name",
+            "wt-attach",
+        ],
+    ));
+
+    // Disk contents must now match v2's tree, and `.git` gitfile must remain intact.
+    assert!(
+        wt.join(".git").is_file(),
+        "linked worktree .git must remain a gitfile"
+    );
+    assert!(wt.join(".ord/workspace").is_file());
+    assert_eq!(fs::read_to_string(wt.join("file.txt")).unwrap(), "v2\n");
+    assert_eq!(fs::read_to_string(wt.join("shared.txt")).unwrap(), "same\n");
+    assert_eq!(fs::read_to_string(wt.join("only_v2.txt")).unwrap(), "new\n");
+    assert!(
+        !wt.join("only_v1.txt").exists(),
+        "file absent from target tree must be removed when syncing attached worktree"
+    );
+
+    // Verify all uncommitted local edits were rescued into Ord before checkout updated them.
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+    let mut rescued_blobs: Vec<Vec<u8>> = Vec::new();
+    for op in idx.ops() {
+        if op.op_type == pqvcs_kernel::record::op_type::RESCUE {
+            for rev in &op.created {
+                let change =
+                    pqvcs_kernel::history::Change::decode(&repo.store().get(rev).unwrap()).unwrap();
+                let tree =
+                    pqvcs_kernel::history::Tree::decode(&repo.store().get(&change.tree).unwrap())
+                        .unwrap();
+                for entry in tree.entries() {
+                    if let Ok(bytes) = pqvcs_kernel::chunk::read_file(repo.store(), &entry.target) {
+                        rescued_blobs.push(bytes);
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        rescued_blobs.iter().any(|b| b == b"local-edit-file\n"),
+        "expected local-edit-file to be rescued"
+    );
+    assert!(
+        rescued_blobs.iter().any(|b| b == b"local-edit-shared\n"),
+        "expected local-edit-shared to be rescued"
+    );
+    assert!(
+        rescued_blobs.iter().any(|b| b == b"local-edit-removed\n"),
+        "expected local-edit-removed to be rescued"
+    );
+
+    ok(ord_command(&ord, &["verify"]));
+}

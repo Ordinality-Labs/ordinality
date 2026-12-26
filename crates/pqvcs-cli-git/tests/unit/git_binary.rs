@@ -557,4 +557,43 @@ fn worktree_helpers_use_ord_git_scrub_env_and_disable_hooks() {
     git.worktree_remove(&wt)
         .expect("worktree_remove should succeed");
     assert!(!wt.exists(), "worktree directory should be removed");
+
+    // Verify worktree_add_no_checkout leaves working tree empty (no files checked out)
+    // and read_tree_head populates the linked worktree's index without touching files.
+    let wt_nc = dir.path().join("wt-no-checkout");
+    git.worktree_add_no_checkout(&wt_nc, &head)
+        .expect("worktree_add_no_checkout should succeed");
+    assert!(wt_nc.join(".git").is_file());
+    assert!(
+        !wt_nc.join("hello.txt").exists(),
+        "worktree_add_no_checkout must not check out HEAD files"
+    );
+    assert!(
+        !hook_marker.exists(),
+        "HOOKS_OVERRIDE must prevent post-checkout hook during worktree_add_no_checkout"
+    );
+
+    let wt_git = Git::find(&wt_nc).expect("Git::find must work in linked worktree");
+    wt_git
+        .read_tree_head()
+        .expect("read_tree_head should populate linked worktree index");
+    assert!(
+        !wt_nc.join("hello.txt").exists(),
+        "read_tree_head must not touch working tree files"
+    );
+    let wt_tree = wt_git
+        .run(&[OsStr::new("write-tree")], b"")
+        .expect("write-tree should succeed after read_tree_head");
+    let head_tree = git
+        .run(&[OsStr::new("rev-parse"), OsStr::new("HEAD^{tree}")], b"")
+        .expect("rev-parse HEAD^{tree} should succeed");
+    assert_eq!(
+        String::from_utf8_lossy(&wt_tree).trim(),
+        String::from_utf8_lossy(&head_tree).trim(),
+        "linked worktree index tree should match HEAD tree after read_tree_head"
+    );
+
+    git.worktree_remove(&wt_nc)
+        .expect("worktree_remove should clean up no-checkout worktree");
+    assert!(!wt_nc.exists());
 }

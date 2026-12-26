@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Subcommand};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::{GitId, ObjectFormat};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::op_type;
@@ -167,7 +168,9 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut initialized_ord = false;
 
     let setup_result: Result<bool, CliError> = (|| {
-        let mut attached_or_created_git_wt = false;
+        let mut is_git_worktree = false;
+        let mut attached_head_tree: Option<ObjectId> = None;
+        let mut refresh_git_index = false;
         if colocated {
             let primary_git = colocate::resolve_git_dirs(repo.root())?;
             if ws_root.join(".git").exists() {
@@ -181,14 +184,20 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
                         ws_root.display()
                     )));
                 }
+                attached_head_tree = resolve_attached_worktree_tree(&repo, &idx, &ws_root)?;
                 colocate::add_exclude_for_root(&ws_root)?;
-                attached_or_created_git_wt = true;
+                is_git_worktree = true;
             } else {
-                let commit_hex = resolve_git_commit_for_worktree(&repo, &idx, new_parents.first())?;
-                run_git_worktree_add(repo.root(), &ws_root, &commit_hex)?;
+                let (commit_hex, no_checkout) =
+                    match resolve_git_commit_for_worktree(&repo, &idx, new_parents.first())? {
+                        WorktreeGitCommit::Mapped(hex) => (hex, false),
+                        WorktreeGitCommit::UnmappedFallbackHead(hex) => (hex, true),
+                    };
+                run_git_worktree_add(repo.root(), &ws_root, &commit_hex, no_checkout)?;
                 created_git_worktree = true;
+                refresh_git_index = no_checkout;
                 colocate::add_exclude_for_root(&ws_root)?;
-                attached_or_created_git_wt = true;
+                is_git_worktree = true;
             }
         } else if !ws_root.exists() {
             fs::create_dir_all(&ws_root).map_err(|source| CliError::Io {
@@ -206,13 +215,23 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
         Repo::init_secondary_workspace(&ws_root, &name, repo.dir(), &new_rev)?;
         initialized_ord = true;
 
-        if !attached_or_created_git_wt && new_tree != empty_tree {
+        if is_git_worktree || new_tree != empty_tree {
             let ws_repo = Repo::open(&ws_root, LockMode::Write)?;
+            if let Some(head_tree) = attached_head_tree
+                && head_tree != new_tree
+                && head_tree != empty_tree
+            {
+                checkout::begin(&ws_repo, &head_tree, &new_tree)?;
+                checkout::checkout(&ws_repo, &mut idx, &signer, &head_tree, &new_tree)?;
+            }
             checkout::begin(&ws_repo, &empty_tree, &new_tree)?;
             checkout::checkout(&ws_repo, &mut idx, &signer, &empty_tree, &new_tree)?;
             ws_repo.write_wc_rev(&new_rev)?;
         }
-        Ok(attached_or_created_git_wt)
+        if refresh_git_index {
+            refresh_worktree_git_index(&ws_root)?;
+        }
+        Ok(is_git_worktree)
     })();
 
     let git_worktree = match setup_result {
@@ -451,15 +470,20 @@ fn update_stale(_args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<()
     ctx.write_stdout(&output)
 }
 
+enum WorktreeGitCommit {
+    Mapped(String),
+    UnmappedFallbackHead(String),
+}
+
 fn resolve_git_commit_for_worktree(
     repo: &Repo,
     idx: &crate::ops::OpIndex,
     base_rev: Option<&ObjectId>,
-) -> Result<String, CliError> {
+) -> Result<WorktreeGitCommit, CliError> {
     if let Some(rev) = base_rev {
         let mapping = mapping::load(repo, idx)?;
         if let Some(git_id) = mapping.git_for_revision(rev) {
-            return Ok(hex::encode(git_id.bytes()));
+            return Ok(WorktreeGitCommit::Mapped(hex::encode(git_id.bytes())));
         }
     }
     let git = Git::find(repo.root()).map_err(|unavail| {
@@ -479,24 +503,72 @@ fn resolve_git_commit_for_worktree(
             "git rev-parse HEAD returned an empty commit ID".to_owned(),
         ));
     }
-    Ok(hex)
+    Ok(WorktreeGitCommit::UnmappedFallbackHead(hex))
+}
+
+fn resolve_attached_worktree_tree(
+    repo: &Repo,
+    idx: &crate::ops::OpIndex,
+    ws_root: &Path,
+) -> Result<Option<ObjectId>, CliError> {
+    let git = Git::find(ws_root).map_err(|unavail| {
+        CliError::Workspace(format!("cannot attach linked Git worktree: {}", unavail.0))
+    })?;
+    let Ok(head_hex) = git.rev_parse_head() else {
+        return Ok(None);
+    };
+    let Some(git_id) = parse_git_id_hex(&head_hex) else {
+        return Ok(None);
+    };
+    let mapping = mapping::load(repo, idx)?;
+    let Some(rev) = mapping.revision_for_git(&git_id) else {
+        return Ok(None);
+    };
+    Ok(Some(load_change(repo, rev)?.tree))
+}
+
+fn parse_git_id_hex(hex_str: &str) -> Option<GitId> {
+    let bytes = hex::decode(hex_str).ok()?;
+    let format = match bytes.len() {
+        20 => ObjectFormat::Sha1,
+        32 => ObjectFormat::Sha256,
+        _ => return None,
+    };
+    GitId::new(format, &bytes).ok()
 }
 
 fn run_git_worktree_add(
     primary_root: &Path,
     ws_root: &Path,
     commit_hex: &str,
+    no_checkout: bool,
 ) -> Result<(), CliError> {
     let git = Git::find(primary_root).map_err(|unavail| {
         CliError::Workspace(format!("git worktree add failed: {}", unavail.0))
     })?;
-    git.worktree_add(ws_root, commit_hex)
-        .map_err(|err| match err {
-            CliError::Git { stderr, .. } => {
-                CliError::Workspace(format!("git worktree add failed: {}", stderr.trim()))
-            }
-            other => other,
-        })
+    let res = if no_checkout {
+        git.worktree_add_no_checkout(ws_root, commit_hex)
+    } else {
+        git.worktree_add(ws_root, commit_hex)
+    };
+    res.map_err(|err| match err {
+        CliError::Git { stderr, .. } => {
+            CliError::Workspace(format!("git worktree add failed: {}", stderr.trim()))
+        }
+        other => other,
+    })
+}
+
+fn refresh_worktree_git_index(ws_root: &Path) -> Result<(), CliError> {
+    let git = Git::find(ws_root).map_err(|unavail| {
+        CliError::Workspace(format!("git read-tree HEAD failed: {}", unavail.0))
+    })?;
+    git.read_tree_head().map_err(|err| match err {
+        CliError::Git { stderr, .. } => {
+            CliError::Workspace(format!("git read-tree HEAD failed: {}", stderr.trim()))
+        }
+        other => other,
+    })
 }
 
 fn run_git_worktree_remove(primary_root: &Path, ws_root: &Path) -> Result<(), CliError> {
