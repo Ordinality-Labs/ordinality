@@ -72,7 +72,7 @@ pub struct Git {
     work_tree: PathBuf,
 }
 
-fn resolve_git_and_common_dir(root: &Path) -> (PathBuf, PathBuf) {
+pub(crate) fn resolve_git_and_common_dir(root: &Path) -> (PathBuf, PathBuf) {
     match super::colocate::resolve_git_dirs(root) {
         Ok(resolved) => (resolved.git_dir, resolved.common_dir),
         Err(_) => {

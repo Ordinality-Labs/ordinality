@@ -114,6 +114,7 @@ The kernel defines 32 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encodin
 | `pqvcs/wcstate/v1` | `70717663732f776373746174652f763100` | [WC_State](../m2/format.md) local working-copy cache (`crates/pqvcs-cli-core/src/wc/state.rs`) |
 | `pqvcs/gitcommit/v1` | `70717663732f676974636f6d6d69742f763100` | [Git_Commit_Record](../m3/format.md) (M3) |
 | `pqvcs/gitsync/v1` | `70717663732f67697473796e632f763100` | [Git_Sync_Record](../m3/format.md) (M3) |
+| `pqvcs/gitsync/v2` | `70717663732f67697473796e632f763200` | [Git_Sync_Record](../m3/format.md) with per-workspace secondary `HEAD` states (`crates/pqvcs-kernel/src/git.rs`) |
 | `pqvcs/gitlink/v1` | `70717663732f6769746c696e6b2f763100` | [Git_Link](../m3/format.md) (M3) |
 | `pqvcs/agent-change-warrant/v1` | `70717663732f6167656e742d6368616e67652d77617272616e742f763100` | [Agent change warrant](04-signed-records.md#410-agent-change-warrant) (M5) |
 | `pqvcs/hosted-policy-release/v2` | `70717663732f686f737465642d706f6c6963792d72656c656173652f763200` | [Hosted policy release](04-signed-records.md#411-hosted-policy-release) (M5) |

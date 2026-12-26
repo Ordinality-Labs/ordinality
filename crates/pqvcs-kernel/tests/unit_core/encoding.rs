@@ -40,6 +40,7 @@ fn tag_table_matches_design() {
         (DomainTag::WC_STATE, "pqvcs/wcstate/v1"),
         (DomainTag::GIT_COMMIT, "pqvcs/gitcommit/v1"),
         (DomainTag::GIT_SYNC, "pqvcs/gitsync/v1"),
+        (DomainTag::GIT_SYNC_V2, "pqvcs/gitsync/v2"),
         (DomainTag::GIT_LINK, "pqvcs/gitlink/v1"),
         (
             DomainTag::AGENT_CHANGE_WARRANT,

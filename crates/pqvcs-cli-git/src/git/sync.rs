@@ -35,7 +35,7 @@ use super::{GitUnavailablePolicy, MAX_EXPORT_MARKER_BYTES};
 use crate::bridge_context::{BridgeContext, BridgeContextGitExt, DesiredHead};
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
-use pqvcs_cli_core::ops::{record, record_batch_coalesced, OpIndex, PendingOp};
+use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
 use pqvcs_cli_core::wc::portable::fold_key;
 use pqvcs_cli_core::wc::state::{PathState, WcState};
@@ -890,9 +890,11 @@ fn perform_index_update_with_barrier(
 ) -> Result<bool, CliError> {
     const MAX_CHANGED_RETRIES: usize = 5;
 
+    let ws_name = repo.workspace_name().as_bytes();
+    let planned_head = planned.head_for_workspace(ws_name).unwrap_or(&planned.head);
     let planned_refs = sync_ref_map(planned);
-    let new_commit = head_commit(&planned.head, &planned_refs).or_else(|| {
-        if matches!(&planned.head, HeadState::Attached(_)) && old_commit.is_some() {
+    let new_commit = head_commit(planned_head, &planned_refs).or_else(|| {
+        if matches!(planned_head, HeadState::Attached(_)) && old_commit.is_some() {
             // Export never writes to an unmanaged symbolic HEAD target; when it
             // stays attached, its commit remains the observed pre-export commit.
             old_commit.cloned()
@@ -905,7 +907,7 @@ fn perform_index_update_with_barrier(
     let head_changed = old_commit != new_commit.as_ref();
 
     let head_still_matches = || -> Result<bool, CliError> {
-        head_matches_plan(git, cfg, &planned.head, new_commit.as_ref())
+        head_matches_plan(git, cfg, planned_head, new_commit.as_ref())
     };
     let target = new_commit
         .clone()
@@ -1351,9 +1353,11 @@ impl Interference {
 #[doc(hidden)]
 pub mod state;
 use state::{
-    copy_state, copy_updates, derive_post_export_state, first_sync_has_unreconciled_commit,
+    build_sync_record, copy_state, copy_updates, derive_post_export_state,
+    detect_interference_for_workspace, export_operation_sync, first_sync_has_unreconciled_commit,
     head_matches_before_during_recovery, logical_sync_state, marker_observed_state,
-    planned_interference, planned_refs, render_head, resolve_git_and_config, same_git_state,
+    planned_interference, planned_refs, record_export_operation,
+    record_export_operation_with_barrier, render_head, resolve_git_and_config, same_git_state,
     state_from_sync, sync_for_state, ApplyRefsError,
 };
 #[doc(hidden)]
@@ -1419,89 +1423,12 @@ fn import_interference_if_needed(
         return Ok(());
     }
     let logical = logical_sync_state(source, actual, interference);
-    let baseline = GitSyncRecord::new(
+    let baseline = sync_for_state(
+        repo.workspace_name().as_bytes(),
         cfg.object_format,
-        logical.head,
-        logical.refs.into_iter().collect(),
-        Vec::new(),
-        Vec::new(),
+        &logical,
     )?;
     super::import::import_with_baseline(repo, idx, signer, Some(&baseline))
-}
-
-fn export_operation_sync(idx: &OpIndex, position: usize) -> Option<ObjectId> {
-    idx.operation(position)
-        .ok()
-        .and_then(|operation| operation.outputs.get(1).cloned())
-}
-
-fn export_sync_already_recorded(idx: &OpIndex, sync_id: &ObjectId, cursor: usize) -> bool {
-    idx.ops().iter().skip(cursor).any(|indexed| {
-        indexed.op_type == op_type::GIT_EXPORT
-            && export_operation_sync(idx, indexed.position).as_ref() == Some(sync_id)
-    })
-}
-
-fn record_export_operation(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    format: pqvcs_kernel::git::ObjectFormat,
-    state: GitState,
-    commits: &[ObjectId],
-    dedupe_after: Option<usize>,
-) -> Result<ObjectId, CliError> {
-    record_export_operation_with_barrier(
-        repo,
-        idx,
-        signer,
-        format,
-        state,
-        commits,
-        dedupe_after,
-        false,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn record_export_operation_with_barrier(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    format: pqvcs_kernel::git::ObjectFormat,
-    state: GitState,
-    commits: &[ObjectId],
-    dedupe_after: Option<usize>,
-    force_syncfs: bool,
-) -> Result<ObjectId, CliError> {
-    let refs: Vec<(Vec<u8>, GitId)> = state.refs.into_iter().collect();
-    let sync = GitSyncRecord::new(format, state.head, refs, commits.to_vec(), Vec::new())?;
-    let sync_id = store(repo, &sync)?;
-    if dedupe_after.is_some_and(|cursor| export_sync_already_recorded(idx, &sync_id, cursor)) {
-        return Ok(sync_id);
-    }
-    let view = current_view(repo, idx)?;
-    if force_syncfs {
-        let pending = [PendingOp {
-            op_type: op_type::GIT_EXPORT,
-            view: &view,
-            created: std::slice::from_ref(&sync_id),
-            second_input: None,
-        }];
-        record_batch_coalesced(repo, idx, signer.resolve()?, &pending, None, true)?;
-    } else {
-        record(
-            repo,
-            idx,
-            signer.resolve()?,
-            op_type::GIT_EXPORT,
-            &view,
-            std::slice::from_ref(&sync_id),
-            None,
-        )?;
-    }
-    fault::hit(fault::Point::OperationRecorded)?;
-    Ok(sync_id)
 }
 
 mod summary;
@@ -1568,7 +1495,10 @@ pub fn export_with_context_and_policy(
     let desired_head = ctx
         .as_deref_mut()
         .and_then(BridgeContext::take_desired_head);
-    let expected = mapping.sync_point().map(state_from_sync);
+    let ws_name = repo.workspace_name().as_bytes();
+    let expected = mapping
+        .sync_point()
+        .and_then(|sync| state_from_sync(ws_name, sync));
     match export_once(
         repo,
         idx,
@@ -1599,7 +1529,7 @@ pub fn export_with_context_and_policy(
                     "Git export needs a colocated object format",
                 ))?;
             let published_sync = idx.git_syncs().last().cloned();
-            let published = mapping.sync_point().map(state_from_sync);
+            let published = mapping.sync_point().cloned();
             reimport_and_export(
                 repo,
                 idx,
@@ -1634,7 +1564,7 @@ fn reimport_and_export(
     imports_left: usize,
     format: pqvcs_kernel::git::ObjectFormat,
     mut expected: Option<GitState>,
-    published: Option<GitState>,
+    published: Option<GitSyncRecord>,
     published_sync: Option<ObjectId>,
     mut carried_deletions: BTreeSet<Vec<u8>>,
     mut reimported: super::import::ImportSummary,
@@ -1648,13 +1578,10 @@ fn reimport_and_export(
     if marker_path(repo).is_file() {
         remove_marker(repo)?;
     }
+    let ws_name = repo.workspace_name().as_bytes();
     let baseline = expected
         .as_ref()
-        .map(|state| sync_for_state(format, state))
-        .transpose()?;
-    let publish = published
-        .as_ref()
-        .map(|state| sync_for_state(format, state))
+        .map(|state| sync_for_state(ws_name, format, state))
         .transpose()?;
     let mut observed_for_retry = None;
     if let Some((observed, import_summary)) = super::import::import_transient(
@@ -1662,7 +1589,7 @@ fn reimport_and_export(
         idx,
         signer,
         baseline.as_ref(),
-        publish.as_ref(),
+        published.as_ref(),
         policy,
     )? {
         observed_for_retry = Some(copy_state(&observed));
@@ -1716,7 +1643,8 @@ fn reimport_and_export(
             if reconciled
                 && published
                     .as_ref()
-                    .is_none_or(|state_before| !same_git_state(state_before, &state))
+                    .and_then(|sync_before| state_from_sync(ws_name, sync_before))
+                    .is_none_or(|state_before| !same_git_state(&state_before, &state))
             {
                 record_export_operation(repo, idx, signer, format, state, &[], None)?;
             }
@@ -1778,6 +1706,7 @@ fn commit_exists(
 /// still holds the value the export observed, including absence, and only if
 /// the target commit exists in Git.
 fn finish_interrupted_refs(
+    ws_name: &[u8],
     cfg: &GitConfig,
     git: &Git,
     current: &GitState,
@@ -1785,7 +1714,8 @@ fn finish_interrupted_refs(
     marker: &Marker,
     planned: &GitSyncRecord,
 ) -> Result<Interference, CliError> {
-    let interference = detect_interference(current, previous, marker, planned);
+    let interference =
+        detect_interference_for_workspace(ws_name, current, previous, marker, planned);
     for name in &interference.refs {
         print_warning(&format!(
             "left {} unchanged during export recovery: it changed in Git; finish the Git-side work, then run 'ord git sync'",
@@ -1872,7 +1802,8 @@ fn finish_interrupted_refs(
     // An attached HEAD moves only onto a ref that holds its planned commit,
     // never onto one Git moved while the export was interrupted. A detached
     // HEAD moves only to a commit present in Git.
-    let head_ref_ready = match &planned.head {
+    let planned_head = planned.head_for_workspace(ws_name).unwrap_or(&planned.head);
+    let head_ref_ready = match planned_head {
         HeadState::Attached(name) => {
             updates.iter().any(|update| update.name == *name)
                 || current.refs.get(name) == planned_refs.get(name)
@@ -1883,25 +1814,29 @@ fn finish_interrupted_refs(
     drop((reader, checker));
     let mut head_update = None;
     let mut barrier_head = false;
-    if current.head != planned.head {
+    if current.head != *planned_head {
         let before_head = marker
             .before_head
             .as_ref()
-            .or_else(|| previous.map(|sync| &sync.head));
+            .or_else(|| previous.and_then(|sync| sync.head_for_workspace(ws_name)));
         let can_replay = head_ref_ready
             && before_head.is_none_or(|before| {
                 head_matches_before_during_recovery(&current.head, before, &planned_refs)
             });
         if can_replay {
             head_update = Some(HeadUpdate {
-                new: planned.head.clone(),
+                new: planned_head.clone(),
                 old: current.head.clone(),
             });
         }
     } else {
         let head_was_planned = marker.before_head.as_ref().map_or_else(
-            || previous.is_none() || previous.is_some_and(|sync| sync.head != planned.head),
-            |before_head| *before_head != planned.head,
+            || {
+                previous.is_none()
+                    || previous
+                        .is_some_and(|sync| sync.head_for_workspace(ws_name) != Some(planned_head))
+            },
+            |before_head| before_head != planned_head,
         );
         if head_was_planned {
             barrier_head = true;

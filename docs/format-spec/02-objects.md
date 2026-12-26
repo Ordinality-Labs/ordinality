@@ -74,7 +74,7 @@ The kernel's object store accepts 11 `ObjectKind` values (`crates/pqvcs-kernel/s
 | `View` | `pqvcs/view/v1`, `pqvcs/view/v2` | M2: repository view object (defined in `docs/m2/format.md`) |
 | `Conflict` | `pqvcs/conflict/v1`, `pqvcs/conflict/v2` | M2: conflict object (defined in `docs/m2/format.md`) |
 | `GitCommit` | `pqvcs/gitcommit/v1` | M3: Git commit bridge record (defined in `docs/m3/format.md`) |
-| `GitSync` | `pqvcs/gitsync/v1` | M3: Git sync bridge record (defined in `docs/m3/format.md`) |
+| `GitSync` | `pqvcs/gitsync/v1`, `pqvcs/gitsync/v2` | M3: Git sync bridge record (defined in `docs/m3/format.md`) |
 | `GitLink` | `pqvcs/gitlink/v1` | M3: Git link bridge object (defined in `docs/m3/format.md`) |
 | `AgentChangeWarrant` | `pqvcs/agent-change-warrant/v1` | M5: device-signed agent change warrant payload |
 

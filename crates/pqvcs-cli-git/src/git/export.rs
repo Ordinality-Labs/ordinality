@@ -1298,25 +1298,24 @@ pub fn plan_refs(
             }
         }
     }
-    for name in deletions {
-        let old = report.observed.raw_ref_oid(&name).cloned();
-        updates.push(RefUpdate {
-            name,
-            old,
-            new: None,
-        });
-    }
+    updates.extend(deletions.into_iter().map(|name| RefUpdate {
+        old: report.observed.raw_ref_oid(&name).cloned(),
+        name,
+        new: None,
+    }));
     updates.sort_by(|left, right| left.name.cmp(&right.name));
     report.updates = updates;
     let local_head = pqvcs_cli_core::head::read(repo)?;
+    let ws = repo.workspace_name().as_bytes();
     let (target, head_commit) = match head_parent {
         None => (
-            Some(unborn_head(&report.observed.head, mapping.sync_point())),
+            Some(unborn_head(ws, &report.observed.head, mapping.sync_point())),
             None,
         ),
         Some(revision) => match planned(resolved, revision)? {
             Ok(git) => (
                 Some(target_head(
+                    ws,
                     &report.observed,
                     mapping,
                     &branches,
