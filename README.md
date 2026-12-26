@@ -646,19 +646,33 @@ published test keys only; never use them for real signatures.
 
 ## Repository layout
 
-The Cargo workspace contains 34 crates under `crates/`:
+The Cargo workspace contains 49 crates under `crates/`:
 
-- **Core, keystore, signing, and benchmarks:** `crates/pqvcs-kernel` (trust
-  kernel and golden format vectors), `crates/pqvcs-keystore` (software key-file
-  storage rules), `crates/pqvcs-sign` (the signing CLI), and
-  `crates/pqvcs-bench` (benchmark harness)
+- **Core, keystore, signing, and benchmarks:** `crates/pqvcs-path-guard`
+  (portable path-segment guards), `crates/pqvcs-kernel` (trust kernel and
+  golden format vectors), `crates/pqvcs-keystore` (software key-file storage
+  rules), `crates/pqvcs-sign` (the signing CLI), and `crates/pqvcs-bench`
+  (benchmark harness)
 - **Local `ord` CLI and Git bridge:** `crates/pqvcs-cli` (`ord` binary and
   command orchestration), `crates/pqvcs-cli-core` (shared repo, revset, ops,
-  and working-copy models), `crates/pqvcs-cli-wc` (working-copy checkout,
-  scanner, and 3-way merge), and `crates/pqvcs-cli-git` (colocated Git bridge
-  and hooks)
+  and working-copy models), `crates/pqvcs-cli-bridge-api` (Git bridge contract
+  decoupling the CLI engine from Git), `crates/pqvcs-cli-runtime` (runtime
+  utilities, JSON envelope writer, and terminal/prompt helpers),
+  `crates/pqvcs-cli-hosted` (hosted preview, enrollment, status, and config
+  commands), `crates/pqvcs-cli-wc` (working-copy checkout, scanner, and 3-way
+  merge), `crates/pqvcs-cli-git` (colocated Git bridge and hooks),
+  `crates/pqvcs-cli-engine` (shared CLI command engine primitives),
+  `crates/pqvcs-cli-proof` (proof helpers, `ord proof`, and `ord save`
+  commands), `crates/pqvcs-cli-rehearse` (rehearsal engine, forge integration,
+  `ord pr`, and `ord rehearse` commands), `crates/pqvcs-cli-agent` (`ord agent`,
+  `ord undo`, `ord redo`, and signal handling), `crates/pqvcs-cli-inspect`
+  (read-only inspection, diff, log, status, verify, and diagnostic commands),
+  and `crates/pqvcs-cli-mutate` (history-mutating and working-copy commands)
 - **Wire codecs and synthetic hosted-transport crates:** `crates/pqvcs-wire`
-  (sans-I/O wire, policy, and proof-bundle codecs),
+  (sans-I/O wire, policy, and enrollment codecs), `crates/pqvcs-wire-proofs`
+  (sans-I/O proof-carrying change, protected proof, offline bundle, and witness
+  intake reconciliation codecs and verifiers), `crates/pqvcs-proof-verifier`
+  (shared cached post-quantum proof signature verifier),
   `crates/pqvcs-hosted-client` (standalone mTLS client transport),
   `crates/pqvcs-hosted-net` (mTLS 1.3 transport layer),
   `crates/pqvcs-hosted-store` (fenced PostgreSQL store and custody adapters),
@@ -669,12 +683,13 @@ The Cargo workspace contains 34 crates under `crates/`:
   `crates/pqvcs-server-foundation`, `crates/pqvcs-server-error`,
   `crates/pqvcs-server-admission`, `crates/pqvcs-server-concealment`,
   `crates/pqvcs-server-governance`, `crates/pqvcs-server-hosted`,
-  `crates/pqvcs-server-identity`, `crates/pqvcs-server-ops`,
-  `crates/pqvcs-server-proofs`, `crates/pqvcs-server-qualification`, and
-  `crates/pqvcs-server-sim`
+  `crates/pqvcs-server-hosted-types`, `crates/pqvcs-server-identity`,
+  `crates/pqvcs-server-ops`, `crates/pqvcs-server-proofs`,
+  `crates/pqvcs-server-qualification`, and `crates/pqvcs-server-sim`
 - **Build firewall, qualification, and test-adapter crates:**
-  `crates/pqvcs-build-firewall`, `crates/pqvcs-dev-feature-unify`,
-  `crates/pqvcs-wire-test-support`, `crates/pqvcs-test-git-shim`,
+  `crates/pqvcs-build-firewall`, `crates/pqvcs-sign-test-support`,
+  `crates/pqvcs-cli-test-support`, `crates/pqvcs-wire-test-support`,
+  `crates/pqvcs-server-sim-test-support`, `crates/pqvcs-test-git-shim`,
   `crates/pqvcs-nextest-adapter-common`, `crates/pqvcs-e5-test-adapter`,
   `crates/pqvcs-feature-qualification-adapter`, and
   `crates/pqvcs-evidence-gate-adapter`
