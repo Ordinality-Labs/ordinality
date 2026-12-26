@@ -49,9 +49,9 @@ pub(crate) use pqvcs_keystore::file::{create_private, create_temp, sync_dir, wri
 
 /// The environment variable that carries a CI_Key's Secret_Key_Text.
 pub const SIGNING_KEY_VAR: &str = "PQVCS_SIGNING_KEY";
-/// The environment variable that carries a pluggable signer key URI (`keychain://`, `pkcs11:`, `kms://`).
+/// The environment variable that carries a key URI for an external signer bridge or Unix-only keychain (`keychain://`, `pkcs11:`, `kms://`).
 pub(crate) const SIGNING_KEY_URI_VAR: &str = "PQVCS_SIGNING_KEY_URI";
-/// The environment variable that carries an HTTPS cloud KMS endpoint URL.
+/// The environment variable that carries a custom HTTPS cloud KMS proxy endpoint URL.
 pub(crate) const KMS_ENDPOINT_VAR: &str = "PQVCS_KMS_ENDPOINT";
 /// Optional bearer token for authenticating to `PQVCS_KMS_ENDPOINT`.
 pub(crate) const KMS_BEARER_TOKEN_VAR: &str = "PQVCS_KMS_BEARER_TOKEN";
@@ -67,12 +67,12 @@ pub const KEY_FILE_NAME: &str = "signing-key";
 pub enum SignerBackendArg {
     /// Local software key (`--key-file`, `PQVCS_SIGNING_KEY`, or laptop key).
     Software,
-    /// Operating-system keychain (`keychain://...`).
+    /// Operating-system keychain lookup (`keychain://...`; native on macOS/Linux only, external helper on Windows).
     #[value(name = "os-keychain")]
     OsKeychain,
-    /// PKCS#11 HSM or smart card (`pkcs11:...`).
+    /// External PKCS#11 helper bridge (`pkcs11:...`; requires `PQVCS_PKCS11_HELPER`, no native HSM driver).
     Pkcs11,
-    /// Cloud KMS provider (`kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...`).
+    /// External cloud KMS helper or custom HTTPS proxy bridge (`kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...`; requires `PQVCS_KMS_HELPER` or `PQVCS_KMS_ENDPOINT`, no native cloud SDKs).
     #[value(name = "cloud-kms")]
     CloudKms,
 }
@@ -132,13 +132,13 @@ pub(crate) struct KeyBaseArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
-    /// Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11`, `cloud-kms`).
+    /// Select a signer backend (`software`, Unix-only `os-keychain`, external-helper `pkcs11`, or external-helper/HTTPS-proxy `cloud-kms`).
     #[arg(long = "signer-backend", value_enum, value_name = "BACKEND")]
     pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...`, `kms://...`).
+    /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
     #[arg(long = "key-uri", value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for HTTPS cloud KMS endpoints.
+    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the key must have.
@@ -165,13 +165,13 @@ pub struct KeyArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
-    /// Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11`, `cloud-kms`).
+    /// Select a signer backend (`software`, Unix-only `os-keychain`, external-helper `pkcs11`, or external-helper/HTTPS-proxy `cloud-kms`).
     #[arg(long = "signer-backend", value_enum, value_name = "BACKEND")]
     pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...`, `kms://...`).
+    /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
     #[arg(long = "key-uri", value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for HTTPS cloud KMS endpoints.
+    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the key must have.
@@ -222,11 +222,11 @@ pub enum KeySource {
         /// Whether this run created it.
         created: bool,
     },
-    /// OS keychain URI (`keychain://...`).
+    /// OS keychain URI (`keychain://...`; native on macOS/Linux only, external helper on Windows).
     OsKeychain(String),
-    /// PKCS#11 HSM URI (`pkcs11:...`).
+    /// External PKCS#11 helper bridge URI (`pkcs11:...`; no native HSM driver).
     Pkcs11(String),
-    /// Cloud KMS URI (`kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...`).
+    /// External cloud KMS helper or custom HTTPS proxy URI (`kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...`).
     CloudKms(String),
 }
 
