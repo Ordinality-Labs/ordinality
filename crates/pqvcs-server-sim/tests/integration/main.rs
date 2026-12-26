@@ -129,7 +129,7 @@ mod common {
 
         pub use super::super::common_base::encoding::{
             base64_encode, deterministic_native_digest, hash64, hex, native_digest, sha256_hex,
-            sha384_array,
+            sha384_array, AwsLcNativeDigest,
         };
 
         pub fn typed_keypair(key: &KeyPair) -> Vec<u8> {
