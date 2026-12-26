@@ -334,7 +334,29 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count(expected_rw_expr), export_count)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
-        self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 2)
+        self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 4)
+        for static_job in ("linux_static", "windows_static"):
+            with self.subTest(static_job=static_job):
+                job_match = re.search(
+                    rf"^  {re.escape(static_job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(job_match, f"missing job {static_job}")
+                assert job_match is not None
+                job_body = job_match.group(1)
+                self.assertIn('RUSTC_WRAPPER: ""', job_body)
+                for forbidden in (
+                    "Restore sccache cache",
+                    "Check preinstalled sccache",
+                    "Install sccache",
+                    "Save sccache cache",
+                    "uses: ./actions/export-gha-cache-env",
+                    "Configure sccache",
+                    "sccache-probe",
+                    "run: sccache --show-stats",
+                ):
+                    self.assertNotIn(forbidden, job_body)
         self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 5)
         self.assertEqual(text.count("steps.lane_cache_key.outputs.source_hash"), 5)
 
@@ -455,7 +477,7 @@ cat "{caches_file.as_posix()}"
             ("windows_sentry_sidecar", "Restore sidecar Cargo registry cache", "Save sidecar Cargo registry cache", "sidecar_registry_cache"),
             ("windows_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
         ]
-        for job in ("linux_build", "linux_static", "linux_secondary", "linux_verify_proof_action", "windows_build", "windows_static", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default_build", "windows_pr_core_build", "macos_build", "macos_clippy", "macos_secondary"):
+        for job in ("linux_build", "linux_secondary", "linux_verify_proof_action", "windows_build", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default_build", "windows_pr_core_build", "macos_build", "macos_clippy", "macos_secondary"):
             expected_pairs.append((job, "Restore sccache cache", "Save sccache cache", "sccache_cache"))
         for job in ("linux_build", "linux_static", "linux_secondary", "linux_sign_action", "linux_verify_proof_action"):
             expected_pairs.append((job, "Restore mold cache", "Save mold cache", "mold_cache"))
