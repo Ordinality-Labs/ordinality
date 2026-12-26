@@ -43,18 +43,20 @@ pub fn fold(s: &str) -> String {
         .collect()
 }
 
-/// Whether `name` is an alias of `.ord` or `.git` after removing trailing ASCII
-/// spaces and dots and folding with [`fold`] (ASCII uppercase when `name` is
-/// not valid UTF-8).
+/// Whether `name` is an alias of `.ord` or `.git` after stripping any NTFS
+/// stream suffix starting at the first `:`, removing trailing ASCII spaces and
+/// dots, and folding with [`fold`] (ASCII uppercase when `name` is not valid
+/// UTF-8).
 ///
 /// Detects `.ORD`, `.GIT`, `ORD~<digits>`, and `GIT~<digits>` where `<digits>`
 /// is one or more ASCII digits.
 pub fn is_repository_alias(name: &[u8]) -> bool {
-    let end = name
+    let base = name.split(|&b| b == b':').next().unwrap_or_default();
+    let end = base
         .iter()
         .rposition(|&b| b != b' ' && b != b'.')
         .map_or(0, |p| p.saturating_add(1));
-    let trimmed = name.get(..end).unwrap_or_default();
+    let trimmed = base.get(..end).unwrap_or_default();
     let folded = match std::str::from_utf8(trimmed) {
         Ok(s) => fold(s).into_bytes(),
         Err(_) => trimmed.to_ascii_uppercase(),
@@ -104,15 +106,19 @@ pub fn is_hfs_repository_alias(name: &[u8]) -> bool {
     matches!(fold(&candidate).as_str(), ".GIT" | ".ORD")
 }
 
-/// Returns whether the stem of `segment` before its first `.` is a Windows
-/// reserved device name (`CON`, `PRN`, `AUX`, `NUL`, or `COM`/`LPT` followed by
-/// `0..=9` or superscripts `¹`, `²`, `³` — U+00B9, U+00B2, U+00B3), ignoring
-/// ASCII case.
+/// Returns whether the stem of `segment` before its first `.` or `:` (with
+/// trailing ASCII spaces trimmed) is a Windows reserved device name (`CON`,
+/// `PRN`, `AUX`, `NUL`, or `COM`/`LPT` followed by `0..=9` or superscripts
+/// `¹`, `²`, `³` — U+00B9, U+00B2, U+00B3), ignoring ASCII case.
 pub fn is_windows_reserved_device(segment: &[u8]) -> bool {
-    let stem_bytes = segment.split(|&b| b == b'.').next().unwrap_or_default();
+    let stem_bytes = segment
+        .split(|&b| b == b'.' || b == b':')
+        .next()
+        .unwrap_or_default();
     let Ok(stem) = std::str::from_utf8(stem_bytes) else {
         return false;
     };
+    let stem = stem.trim_end_matches(' ');
     match stem.len() {
         3 => DEVICE_NAMES
             .iter()
@@ -165,11 +171,20 @@ mod tests {
             "gıt~3",
             "ord~1.",
             "G\u{131}T~9",
+            ".git:$DATA",
+            ".ord:$DATA",
+            ".git :$DATA",
+            ".ord.:stream",
+            "GIT~1:$DATA",
+            ".g\u{131}t:$DATA",
+            "ORD~12 .:$DATA",
+            ".git:",
         ] {
             assert!(is_repository_alias(alias.as_bytes()), "{alias:?}");
         }
         assert!(is_repository_alias(b".oRd \x20"));
         assert!(is_repository_alias(b"Git~7.."));
+        assert!(is_repository_alias(b".git:\xff"));
 
         for allowed in [
             &b".ordx"[..],
@@ -183,6 +198,9 @@ mod tests {
             b"git~",
             b".ord\xff",
             b"ord~\xd9\xa1", // Arabic-Indic digit one: not an ASCII digit
+            b"2026-12-25T12:00.log",
+            b"readme.txt:$DATA",
+            b":.git",
         ] {
             assert!(!is_repository_alias(allowed), "{allowed:?}");
         }
@@ -247,6 +265,15 @@ mod tests {
             "LPT\u{b9}",
             "LPT\u{b2}",
             "lpt\u{b3}.log",
+            "CON:$DATA",
+            "NUL:stream",
+            "CON .txt",
+            "COM1 .txt",
+            "CON   ",
+            "COM0 .log",
+            "LPT\u{b9} .txt",
+            "COM\u{b2} :$DATA",
+            "LPT\u{b3} :stream",
         ] {
             assert!(
                 is_windows_reserved_device(reserved.as_bytes()),
@@ -254,6 +281,7 @@ mod tests {
             );
         }
         assert!(is_windows_reserved_device(b"CON.\xff"));
+        assert!(is_windows_reserved_device(b"CON:\xff"));
 
         for allowed in [
             "README",
@@ -267,6 +295,10 @@ mod tests {
             "COM\u{b9}\u{b2}",
             "",
             ".",
+            "2026-12-25T12:00.log",
+            "readme.txt:$DATA",
+            " CON",
+            ":CON",
         ] {
             assert!(
                 !is_windows_reserved_device(allowed.as_bytes()),
