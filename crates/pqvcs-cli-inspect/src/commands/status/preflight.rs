@@ -5,16 +5,14 @@ use std::io;
 
 use pqvcs_cli_engine::wc::scan::scan_revision_with_store_and_context_read_only;
 use pqvcs_cli_git::git::import::has_pending_import_with_context;
+use pqvcs_cli_git::{can_skip_export_without_mapping, BridgeContextGitExt};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::record::op_type;
 
 use super::{
     collect_status, collect_status_with_store, emit_scan_warnings, revision_prefix, StatusReport,
 };
-use crate::commands::{
-    can_skip_export_without_mapping, finish_with_context, prepare_for_status, BridgeContext,
-    RunContext,
-};
+use crate::commands::{finish_with_context, prepare_for_status, BridgeContext, RunContext};
 use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};

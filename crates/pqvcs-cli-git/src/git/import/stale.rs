@@ -10,7 +10,7 @@ use super::fast_files::{
     state_is_stale, FastFilesRead,
 };
 use super::{print_warning, same_state, same_state_for_sync};
-use crate::bridge_context::BridgeContext;
+use crate::bridge_context::{set_mapping_or_sync_point, BridgeContext, BridgeContextGitExt};
 use crate::git::binary::Git;
 use crate::git::colocate;
 use crate::git::config::{self, FoundGitConfig};
@@ -90,7 +90,7 @@ pub fn has_pending_import_with_context(
         ) {
             FastFilesRead::State(state) => {
                 if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
-                    ctx.set_mapping_or_sync_point(idx, mapping, cached_sync);
+                    set_mapping_or_sync_point(ctx, idx, mapping, cached_sync);
                     ctx.set_git_state(state);
                     return Ok(false);
                 }
@@ -140,7 +140,7 @@ pub fn has_pending_import_with_context(
     if let Some(sync) = effective_sync
         && same_state_for_sync(repo, idx, mapping.as_ref(), &state, sync, None, false)?
     {
-        ctx.set_mapping_or_sync_point(idx, mapping, cached_sync);
+        set_mapping_or_sync_point(ctx, idx, mapping, cached_sync);
         ctx.set_git(git);
         ctx.set_config(cfg);
         ctx.set_git_state(state);
