@@ -18,8 +18,8 @@ use crate::common::m6_signed_proof::{
 };
 use crate::m6_cache::{
     current_linux_unshare_cache_key, load_or_probe_linux_unshare_candidate_in,
-    load_or_produce_real_proof_in, m6_cache_dir, ord_binary_sha384_hex, staged_trust_anchors_arg,
-    target_dir, target_tmp_dir, LinuxUnshareCandidate, SignerKeyPairs,
+    load_or_produce_real_proof_in, m6_cache_dir, ord_binary_sha384_hex, run_parallel_pair,
+    staged_trust_anchors_arg, target_dir, target_tmp_dir, LinuxUnshareCandidate, SignerKeyPairs,
 };
 use pqvcs_server_hosted::hosted_archive::{
     decode_export_package, ArchiveObjectInput, ArchiveObjectKind, ArchiveReceipt, ExportArtifact,
@@ -1045,20 +1045,10 @@ fn m6_export_positive_replays_frozen_export_disconnected_without_writes() {
     write_signer_files(&retained.signer_files, &signers);
     make_read_only(replay.path());
     let before = snapshot(replay.path());
-    let replay_path = replay.path();
-    let signers_path = signers.as_path();
-    let (self_contained, with_objects) = std::thread::scope(|scope| {
-        let self_contained_handle = scope.spawn(|| verify_in(replay_path, false, signers_path));
-        let with_objects_handle = scope.spawn(|| verify_in(replay_path, true, signers_path));
-        (
-            self_contained_handle
-                .join()
-                .expect("self-contained replay thread"),
-            with_objects_handle
-                .join()
-                .expect("object-root replay thread"),
-        )
-    });
+    let (self_contained, with_objects) = run_parallel_pair(
+        || verify_in(replay.path(), false, &signers),
+        || verify_in(replay.path(), true, &signers),
+    );
     assert!(
         self_contained.status.success(),
         "self-contained verifier failed: {}{}",
@@ -1083,123 +1073,95 @@ fn m6_export_positive_replays_frozen_export_disconnected_without_writes() {
     assert_eq!(snapshot(replay.path()), before);
 }
 
+fn assert_negative_replay_verdict(
+    output: Output,
+    expected_exit: i32,
+    expected_kind: &str,
+    expected_code: &str,
+) -> String {
+    assert_eq!(
+        output.status.code(),
+        Some(expected_exit),
+        "expected exit {expected_exit}: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "expected empty stdout for negative JSON verdict: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.contains("\"schema\":\"ordinality.cli.v1\""), "{text}");
+    assert!(text.contains("\"ok\":false"), "{text}");
+    assert!(
+        text.contains(&format!("\"kind\":\"{expected_kind}\"")),
+        "{text}"
+    );
+    assert!(text.contains("\"accepted\":false"), "{text}");
+    assert!(text.contains(expected_code), "{text}");
+    text
+}
+
 #[test]
 fn m6_export_missing_or_mutated_object_is_incomplete_in_disconnected_replay() {
     let retained = retain_and_export();
-    let retained_ref = &retained;
-    std::thread::scope(|scope| {
-        let handles = [false, true]
-            .into_iter()
-            .map(|mutate| {
-                scope.spawn(move || {
-                    let replay = TestDir::new(if mutate {
-                        "mutated-object-replay"
-                    } else {
-                        "missing-object-replay"
-                    });
-                    materialize_export(&retained_ref.artifact, replay.path());
-                    let objects = replay.path().join("objects");
-                    let victim = fs::read_dir(&objects)
-                        .unwrap()
-                        .next()
-                        .unwrap()
-                        .unwrap()
-                        .path();
-                    if mutate {
-                        let mut bytes = fs::read(&victim).unwrap();
-                        bytes[0] ^= 1;
-                        fs::write(&victim, bytes).unwrap();
-                    } else {
-                        fs::remove_file(&victim).unwrap();
-                    }
-                    assert_eq!(
-                        inventory_mismatches(&retained_ref.artifact, replay.path()).len(),
-                        1,
-                        "inventory comparison must identify exactly the missing or mutated entry"
-                    );
-                    let signers = replay.path().join("signers");
-                    write_signer_files(&retained_ref.signer_files, &signers);
-                    let victim_hex = victim.file_name().unwrap().to_string_lossy().into_owned();
-                    let output = verify_in(replay.path(), true, &signers);
-                    assert_eq!(
-                        output.status.code(),
-                        Some(3),
-                        "expected incomplete exit 3: {}{}",
-                        String::from_utf8_lossy(&output.stdout),
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                    assert!(
-                        output.stdout.is_empty(),
-                        "expected empty stdout for incomplete JSON verdict: {}",
-                        String::from_utf8_lossy(&output.stdout)
-                    );
-                    let text = String::from_utf8(output.stderr).unwrap();
-                    assert!(text.contains("\"schema\":\"ordinality.cli.v1\""), "{text}");
-                    assert!(text.contains("\"ok\":false"), "{text}");
-                    assert!(text.contains("\"kind\":\"proof_incomplete\""), "{text}");
-                    assert!(text.contains("\"accepted\":false"), "{text}");
-                    assert!(
-                        text.contains("ERR_PCC_MISSING_OBJECT"),
-                        "incomplete output must carry ERR_PCC_MISSING_OBJECT: {text}"
-                    );
-                    assert!(
-                        text.contains(&victim_hex),
-                        "missing dependencies must name the missing object {victim_hex}: {text}"
-                    );
-                })
-            })
-            .collect::<Vec<_>>();
-        for handle in handles {
-            handle.join().expect("missing/mutated object replay thread");
+    let check = |name: &str, mutate: bool| {
+        let replay = TestDir::new(name);
+        materialize_export(&retained.artifact, replay.path());
+        let objects = replay.path().join("objects");
+        let victim = fs::read_dir(objects)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        if mutate {
+            let mut bytes = fs::read(&victim).unwrap();
+            bytes[0] ^= 1;
+            fs::write(&victim, bytes).unwrap();
+        } else {
+            fs::remove_file(&victim).unwrap();
         }
-    });
+        assert_eq!(
+            inventory_mismatches(&retained.artifact, replay.path()).len(),
+            1,
+            "inventory comparison must identify exactly the missing or mutated entry"
+        );
+        let signers = replay.path().join("signers");
+        write_signer_files(&retained.signer_files, &signers);
+        let victim_hex = victim.file_name().unwrap().to_string_lossy().into_owned();
+        let output = verify_in(replay.path(), true, &signers);
+        let text =
+            assert_negative_replay_verdict(output, 3, "proof_incomplete", "ERR_PCC_MISSING_OBJECT");
+        assert!(
+            text.contains(&victim_hex),
+            "missing dependencies must name the missing object {victim_hex}: {text}"
+        );
+    };
+    run_parallel_pair(
+        || check("missing-object-replay", false),
+        || check("mutated-object-replay", true),
+    );
 }
 
 #[test]
 fn m6_export_mutated_embedded_policy_or_witness_evidence_is_refused() {
     let retained = retain_and_export();
-    let retained_ref = &retained;
-    std::thread::scope(|scope| {
-        let handles = [
-            (RecordKind::Policy, 4, "ERR_PCC_POLICY_MISMATCH"),
-            (RecordKind::Publication, 8, "ERR_PCC_PUBLICATION_MISMATCH"),
-        ]
-        .into_iter()
-        .map(|(kind, field_id, expected_code)| {
-            scope.spawn(move || {
-                let replay = TestDir::new("mutated-evidence-replay");
-                materialize_export(&retained_ref.artifact, replay.path());
-                let signers = replay.path().join("signers");
-                write_signer_files(&retained_ref.signer_files, &signers);
-                let mutated =
-                    mutated_embedded_evidence(&retained_ref.input.proof_bytes, kind, field_id);
-                fs::write(replay.path().join("change.ocp"), mutated).unwrap();
-                let output = verify_in(replay.path(), true, &signers);
-                assert_eq!(
-                    output.status.code(),
-                    Some(1),
-                    "expected refusal exit 1: {}{}",
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                assert!(
-                    output.stdout.is_empty(),
-                    "expected empty stdout for refused JSON verdict: {}",
-                    String::from_utf8_lossy(&output.stdout)
-                );
-                let text = String::from_utf8(output.stderr).unwrap();
-                assert!(text.contains("\"schema\":\"ordinality.cli.v1\""), "{text}");
-                assert!(text.contains("\"ok\":false"), "{text}");
-                assert!(text.contains("\"kind\":\"proof_refused\""), "{text}");
-                assert!(text.contains(expected_code), "{text}");
-                assert!(text.contains("\"accepted\":false"), "{text}");
-            })
-        })
-        .collect::<Vec<_>>();
-        for handle in handles {
-            handle.join().expect("mutated evidence replay thread");
-        }
-    });
+    let check = |kind: RecordKind, field_id: u64, expected_code: &str| {
+        let replay = TestDir::new("mutated-evidence-replay");
+        materialize_export(&retained.artifact, replay.path());
+        let signers = replay.path().join("signers");
+        write_signer_files(&retained.signer_files, &signers);
+        let mutated = mutated_embedded_evidence(&retained.input.proof_bytes, kind, field_id);
+        fs::write(replay.path().join("change.ocp"), mutated).unwrap();
+        let output = verify_in(replay.path(), true, &signers);
+        assert_negative_replay_verdict(output, 1, "proof_refused", expected_code);
+    };
+    run_parallel_pair(
+        || check(RecordKind::Policy, 4, "ERR_PCC_POLICY_MISMATCH"),
+        || check(RecordKind::Publication, 8, "ERR_PCC_PUBLICATION_MISMATCH"),
+    );
 }
 
 #[test]
