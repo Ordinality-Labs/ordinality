@@ -19,9 +19,15 @@ fn name_examples() {
     assert_eq!(problem("COM¹"), Some(Problem::ReservedName));
     assert_eq!(problem("LPT0"), Some(Problem::ReservedName));
     assert_eq!(problem("aux"), Some(Problem::ReservedName));
+    assert_eq!(problem("CON .txt"), Some(Problem::ReservedName));
+    assert_eq!(problem("COM1 .txt"), Some(Problem::ReservedName));
+    assert_eq!(problem("COM0 .log"), Some(Problem::ReservedName));
+    assert_eq!(problem("LPT¹ .txt"), Some(Problem::ReservedName));
+    assert_eq!(problem("CON   "), Some(Problem::ReservedName));
     assert_eq!(problem("a."), Some(Problem::TrailingDotOrSpace));
     assert_eq!(problem("a "), Some(Problem::TrailingDotOrSpace));
     assert_eq!(problem("a:b"), Some(Problem::BadCharacter));
+    assert_eq!(problem("CON:$DATA"), Some(Problem::BadCharacter));
     assert_eq!(problem("a\tb"), Some(Problem::BadCharacter));
     assert_eq!(windows_name_problem(b"a\xffb"), Some(Problem::NotUtf8));
     assert_eq!(problem(&"a".repeat(255)), None);
