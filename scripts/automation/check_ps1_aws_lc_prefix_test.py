@@ -1,4 +1,3 @@
-import importlib.util
 import json
 import os
 import platform
@@ -7,6 +6,8 @@ import subprocess
 import textwrap
 import unittest
 from pathlib import Path
+
+from scripts import aws_lc_prefix as _aws_lc_prefix
 
 try:
     from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
@@ -43,12 +44,7 @@ class CheckPs1AwsLcPrefixMixin:
 
     @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
     def test_check_ps1_activates_aws_lc_prefix_and_respects_opt_outs(self) -> None:
-        spec = importlib.util.spec_from_file_location(
-            "aws_lc_prefix_ps1_test", ROOT / "scripts" / "aws-lc-prefix.py"
-        )
-        assert spec is not None and spec.loader is not None
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        mod = _aws_lc_prefix
 
         repo_lock = Path(str(ROOT), "Cargo.lock")
         version = mod.read_aws_lc_sys_version(repo_lock)

@@ -1,4 +1,3 @@
-import importlib.util
 import os
 import platform
 import shutil
@@ -8,16 +7,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scripts import aws_lc_prefix as _aws_lc_prefix
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def _load_aws_lc_prefix_module():
-    script = ROOT / "scripts" / "aws-lc-prefix.py"
-    spec = importlib.util.spec_from_file_location("aws_lc_prefix_for_cargo_env", script)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return _aws_lc_prefix
 
 
 def write_executable(path, content):
@@ -260,6 +256,7 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
             return repo
         (repo / "scripts").mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "scripts" / "aws-lc-prefix.py", repo / "scripts" / "aws-lc-prefix.py")
+        shutil.copy2(ROOT / "scripts" / "aws_lc_prefix.py", repo / "scripts" / "aws_lc_prefix.py")
         write_text(
             repo / "Cargo.lock",
             'version = 4\n\n[[package]]\nname = "aws-lc-sys"\nversion = "0.47.0"\n',
