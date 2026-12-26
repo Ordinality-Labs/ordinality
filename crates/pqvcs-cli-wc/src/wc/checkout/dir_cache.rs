@@ -93,12 +93,12 @@ fn default_dir_fd_cache_cap() -> usize {
 }
 
 #[cfg(all(test, unix))]
-pub(super) fn configured_dir_fd_cache_cap() -> usize {
+pub(crate) fn configured_dir_fd_cache_cap() -> usize {
     checkout_probe::dir_fd_cache_cap().unwrap_or_else(default_dir_fd_cache_cap)
 }
 
 #[cfg(all(not(test), unix))]
-pub(super) fn configured_dir_fd_cache_cap() -> usize {
+pub(crate) fn configured_dir_fd_cache_cap() -> usize {
     default_dir_fd_cache_cap()
 }
 
@@ -239,7 +239,7 @@ pub(super) fn is_non_dir_errno(e: Errno) -> bool {
 }
 
 #[cfg(unix)]
-pub(super) fn abs_path_or_root(root: &Path, rel: &[u8]) -> PathBuf {
+pub(crate) fn abs_path_or_root(root: &Path, rel: &[u8]) -> PathBuf {
     if rel.is_empty() {
         root.to_path_buf()
     } else {
@@ -248,7 +248,7 @@ pub(super) fn abs_path_or_root(root: &Path, rel: &[u8]) -> PathBuf {
 }
 
 #[cfg(unix)]
-pub(super) enum DirLookup<'a> {
+pub(crate) enum DirLookup<'a> {
     /// Verified real directory FD (the pinned root FD or a cached entry).
     Dir(BorrowedFd<'a>),
     /// A component cannot be named on this platform.
@@ -278,7 +278,7 @@ struct CachedDirFd {
 /// at the working-copy root FD (Requirements 9.3). Every cached entry was opened
 /// component-by-component with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`.
 #[cfg(unix)]
-pub(super) struct DirFdCache {
+pub(crate) struct DirFdCache {
     root_fd: OwnedFd,
     #[cfg(target_os = "linux")]
     root_dev: Option<u64>,
@@ -294,7 +294,7 @@ pub(super) struct DirFdCache {
 
 #[cfg(unix)]
 impl DirFdCache {
-    pub(super) fn new(root: &Path, cap: usize) -> Result<Self, CliError> {
+    pub(crate) fn new(root: &Path, cap: usize) -> Result<Self, CliError> {
         let root_fd = open(
             root,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -539,7 +539,7 @@ impl DirFdCache {
 
     /// Invalidates `rel` and every cached descendant directory below it,
     /// evicting folded aliases and descendants when `folding.any()` is true.
-    pub(super) fn invalidate(&mut self, rel: &[u8], folding: NameFolding) {
+    pub(crate) fn invalidate(&mut self, rel: &[u8], folding: NameFolding) {
         if rel.is_empty() {
             self.clear();
             return;
@@ -629,7 +629,7 @@ impl DirFdCache {
 
     /// Resolves `dir` (`b""` for the working-copy root) to a verified real
     /// directory FD, opening only components not already cached.
-    pub(super) fn resolve(&mut self, root: &Path, dir: &[u8]) -> Result<DirLookup<'_>, CliError> {
+    pub(crate) fn resolve(&mut self, root: &Path, dir: &[u8]) -> Result<DirLookup<'_>, CliError> {
         if dir.is_empty() {
             return Ok(DirLookup::Dir(self.root_fd.as_fd()));
         }
@@ -789,7 +789,7 @@ impl DirFdCache {
 /// `O(log D + K)` without re-folding cached entries.
 #[cfg(any(not(unix), test))]
 #[derive(Default)]
-pub(super) struct DirCache {
+pub(crate) struct DirCache {
     verified: HashSet<Vec<u8>>,
     by_folded: BTreeMap<Vec<u8>, Vec<Vec<u8>>>,
     folding: NameFolding,
@@ -799,7 +799,7 @@ pub(super) struct DirCache {
 
 #[cfg(any(not(unix), test))]
 impl DirCache {
-    pub(super) fn new(folding: NameFolding) -> Self {
+    pub(crate) fn new(folding: NameFolding) -> Self {
         Self {
             verified: HashSet::new(),
             by_folded: BTreeMap::new(),
@@ -830,18 +830,18 @@ impl DirCache {
         }
     }
 
-    pub(super) fn is_verified(&self, dir: &[u8]) -> bool {
+    pub(crate) fn is_verified(&self, dir: &[u8]) -> bool {
         dir.is_empty() || self.verified.contains(dir)
     }
 
-    pub(super) fn mark_verified(&mut self, dir: &[u8]) {
+    pub(crate) fn mark_verified(&mut self, dir: &[u8]) {
         if !dir.is_empty() && self.verified.insert(dir.to_vec()) {
             let key = self.fold_key(dir);
             self.by_folded.entry(key).or_default().push(dir.to_vec());
         }
     }
 
-    pub(super) fn invalidate(&mut self, rel: &[u8], folding: NameFolding) {
+    pub(crate) fn invalidate(&mut self, rel: &[u8], folding: NameFolding) {
         if rel.is_empty() {
             self.verified.clear();
             self.by_folded.clear();

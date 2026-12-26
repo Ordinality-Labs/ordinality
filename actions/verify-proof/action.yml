@@ -62,7 +62,7 @@ inputs:
     required: false
     default: ${{ github.token }}
   cache:
-    description: "true caches the Cargo registry, `ord` release-dist target directory (with restore-keys fallback), and—if not already installed—the pinned Rust toolchain via SHA-pinned `actions/cache` when `build-from-source: true`."
+    description: "true caches the Cargo registry, `ord` release-dist target directory (with restore-keys fallback), and—if not already installed—the pinned Rust toolchain via SHA-pinned `actions/cache` whenever a source build runs (either `build-from-source: true` or after a prebuilt download fallback via `--allow-fallback`)."
     required: false
     default: "true"
 
@@ -159,6 +159,7 @@ runs:
           LC_ALL=C find Cargo.toml \
             crates/pqvcs-cli \
             crates/pqvcs-cli-agent \
+            crates/pqvcs-cli-bridge-api \
             crates/pqvcs-cli-core \
             crates/pqvcs-cli-engine \
             crates/pqvcs-cli-git \
@@ -304,8 +305,7 @@ runs:
         steps.preview_prebuilt.outputs.used-binary != 'true' &&
         steps.download.outputs.used-binary != 'true' &&
         steps.cache_keys.outputs.local-bin-hit != 'true' &&
-        steps.build_cache.outputs.cache-hit != 'true' &&
-        (github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+        steps.build_cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:

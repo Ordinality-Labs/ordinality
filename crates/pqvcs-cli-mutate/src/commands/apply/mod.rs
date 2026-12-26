@@ -185,6 +185,17 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
                 }
                 repo = ctx.open_repo(LockMode::Write)?;
                 refuse_git_in_progress(&repo, args.force)?;
+            } else {
+                crate::hooks::warn_skipped_tracked_hook(
+                    repo.root(),
+                    repo.config(),
+                    crate::hooks::HookStage::PreSave,
+                );
+                crate::hooks::warn_skipped_tracked_hook(
+                    repo.root(),
+                    repo.config(),
+                    crate::hooks::HookStage::CommitMsg,
+                );
             }
         }
     }
@@ -196,8 +207,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
         enforce_agent_scope(&repo, signer.resolve()?, &target_paths, SystemClock.now())?;
     }
 
-    let (report, mut bridge) =
-        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
+    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 

@@ -28,7 +28,7 @@ pub(super) struct Plan {
 }
 
 /// Platform-specific name problem for a single Tree component.
-pub(super) fn name_problem_for_platform(
+pub(crate) fn name_problem_for_platform(
     name: &[u8],
     is_windows: bool,
     is_macos: bool,

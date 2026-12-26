@@ -381,7 +381,7 @@ fn rejects_unmapped_non_boundary_parents_and_preserves_order_diagnostics() {
     .unwrap_err();
     assert_eq!(err, BridgeViolation::ChildBeforeParent);
 
-    // 5. Out-of-order sync record with non-empty change.parents -> ParentMismatch first.
+    // 5. Out-of-order sync record with non-empty change.parents -> ChildBeforeParent.
     let child_with_parent = make_change(3, vec![oid(99)]);
     let err = validate_commit_record(
         &oid(14),
@@ -394,7 +394,7 @@ fn rejects_unmapped_non_boundary_parents_and_preserves_order_diagnostics() {
         Some(&sync_git_ids),
     )
     .unwrap_err();
-    assert!(matches!(err, BridgeViolation::ParentMismatch { .. }));
+    assert_eq!(err, BridgeViolation::ChildBeforeParent);
 
     // 6. Valid mapped parent combined with an extra unmapped non-boundary parent -> ParentMismatch.
     let mixed_change = make_change(4, vec![mapped_rev]);

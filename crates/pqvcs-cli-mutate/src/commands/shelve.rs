@@ -16,7 +16,8 @@ use pqvcs_kernel::KernelError;
 
 use super::diff::{
     compute_tree_diffs, render_patches_styled_with_options, render_stat_entries_styled,
-    render_stat_summary_styled, write_diff_files, write_diff_summary, DiffOptions, PatchRenderMode,
+    render_stat_summary_styled, write_diff_files, write_diff_summary, DiffDetail, DiffOptions,
+    PatchRenderMode,
 };
 use super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::file_diff::DEFAULT_CONTEXT_LINES;
@@ -259,8 +260,7 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let now = SystemClock.now();
     let signer = LazySigner::new(&repo, &key_store, now)?.with_notice(ctx.stderr_writer());
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
-    let (report, mut bridge) =
-        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
+    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
     print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
@@ -445,7 +445,11 @@ fn show(args: &ShelveShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let include_patch = !args.stat;
     let options = DiffOptions {
         context: args.context,
-        include_patch,
+        detail: if include_patch {
+            DiffDetail::FullPatch
+        } else {
+            DiffDetail::StatsOnly
+        },
         word_diff: false,
         find_renames: None,
         find_copies: None,
@@ -532,8 +536,7 @@ fn apply_or_pop(
     let key_store = ctx.key_store()?;
     let now = SystemClock.now();
     let signer = LazySigner::new(&repo, &key_store, now)?.with_notice(ctx.stderr_writer());
-    let (report, mut bridge) =
-        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
+    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
     print_snapshot_warnings(ctx, &report);
 
     let view_id = idx

@@ -1,5 +1,4 @@
 import hashlib
-import importlib.util
 import json
 import re
 import subprocess
@@ -8,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scripts import aws_lc_prefix as _aws_lc_prefix
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "aws-lc-prefix.py"
 CHECK_YML = ROOT / ".github" / "workflows" / "check.yml"
@@ -15,11 +16,7 @@ REPRO_YML = ROOT / ".github" / "workflows" / "repro.yml"
 
 
 def _load_module():
-    spec = importlib.util.spec_from_file_location("aws_lc_prefix", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return _aws_lc_prefix
 
 
 SAMPLE_CARGO_LOCK = """version = 4
@@ -347,12 +344,14 @@ class AwsLcPrefixTest(unittest.TestCase):
             "linux_build",
             "linux_static",
             "linux_secondary",
+            "linux_sign_action",
+            "linux_verify_proof_action",
             "windows_build",
             "windows_static",
             "windows_e5",
-            "windows_pr_core",
+            "windows_pr_core_build",
             "windows_secondary_fault_build",
-            "windows_secondary_no_default_build",
+            "windows_secondary_no_default",
         )
         save_jobs = {"linux_build", "windows_static"}
         for job_name in restore_jobs:
