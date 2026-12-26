@@ -1,0 +1,799 @@
+#!/usr/bin/env python3
+"""Scanner rules and helpers for Ordinality documentation and CLI help honesty.
+
+Used by `scripts/test_doc_honesty.py` to enforce honesty guarantees across
+public markdown documentation, GitHub issue templates, and `pqvcs-sign` Rust
+CLI `///` doc comments.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from scripts import doc_honesty_appliance as _appliance
+
+REPO = Path(__file__).resolve().parents[1]
+
+PUBLIC_DOC_FILES = tuple(Path(p) for p in ("README.md", "CONTRIBUTING.md", "SECURITY.md"))
+PUBLIC_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"))
+PUBLIC_DOC_DIRS = tuple(
+    Path(p)
+    for p in (
+        "deploy", "docs/format-spec", "docs/onramp", "docs/guides", "docs/prototypes",
+        "docs/m2", "docs/m3", "docs/m4", "docs/m5", "docs/m6", "docs/m7",
+        "docs/m8", "docs/m9", "sidecars",
+    )
+)
+RUST_CLI_DOC_DIRS = (Path("crates/pqvcs-sign/src"),)
+ISSUE_TEMPLATE_DIR = Path(".github/ISSUE_TEMPLATE")
+BUG_REPORT_TEMPLATE_REL_PATH = ISSUE_TEMPLATE_DIR / "bug_report.yml"
+LOCK_MODE_RE = re.compile(r"\bLockMode::\w+")
+MERGE_CONFLICT_MARKER_RE = re.compile(r"^(?:<{7}\s|\|{7}\s|={7}\s*$|>{7}\s)")
+DEMAND_TEST_KIT_RE = re.compile(r"demand-test-kit\.md", re.IGNORECASE)
+INTERNAL_MILESTONE_LABEL_RE = re.compile(r"\bM[1-9]\b")
+INTERNAL_PLANNING_NOTE_RE = re.compile(
+    r"\bName\s+pending\s+decision\s+D\d+\b|docs/m9/(?:corpus_tool\.py|schemas/)",
+    re.IGNORECASE,
+)
+SPEC_PATH_CHECK_DIRS = tuple(
+    Path(p) for p in ("docs/format-spec", "docs/m2", "docs/m3", "docs/m4", "docs/m5")
+)
+BACKTICK_CRATE_PATH_RE = re.compile(r"`(crates/[^`\s]+)`")
+MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+FORBIDDEN_SPEC_REF_RE = re.compile(r"(?:\.kiro/|docs/decisions-log\.md)")
+FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+
+# Published NIST algorithm standards allowed as factual algorithm citations.
+# Intentionally excludes FIPS 140 / 140-2 / 140-3 (cryptographic module
+# validation standards).
+ALLOWED_FIPS_ALGORITHM_STD_RE = re.compile(
+    r"\bFIPS\s+(?:180-4|186-5|197|198-1|202|203|204|205)\b",
+    re.IGNORECASE,
+)
+
+CNSA_RE = re.compile(r"\bCNSA\s*2\.0\b", re.IGNORECASE)
+FIPS_RE = re.compile(r"\bFIPS\b", re.IGNORECASE)
+
+# Explicit non-compliance phrasing for CNSA 2.0.
+CNSA_NEGATION_RE = re.compile(
+    r"(?:"
+    r"\bneither\b[^.\n]{0,160}\b(?:represented|treated|claimed)\s+as\s+CNSA\s*2\.0\b"
+    r"|\bnot\s+(?:represented|treated|claimed)\s+as\s+CNSA\s*2\.0\b"
+    r"|\bno\s+(?:FIPS(?:\s+validation)?(?:,\s*|\s+or\s+))?CNSA\s*2\.0\s+compliance(?:\s+claim)?\b"
+    r"|\bdo\s+not\s+claim\b[^.\n]{0,120}\bCNSA\s*2\.0\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Explicit non-compliance phrasing for FIPS-validated builds.
+FIPS_NEGATION_RE = re.compile(
+    r"(?:"
+    r"\bno\s+FIPS(?:-validated)?\s+build\b"
+    r"|\bdoes\s+not\s+ship\s+(?:a\s+)?FIPS(?:-validated)?\s+build\b"
+    r"|\bships\s+no\s+FIPS(?:-validated)?\s+build\b"
+    r"|\bnot\s+(?:a\s+)?FIPS(?:-validated)?\s+build\b"
+    r"|\bwithout\s+(?:a\s+)?FIPS(?:-validated)?\s+build\b"
+    r"|\bno\s+FIPS(?:\s+or\s+CNSA\s*2\.0)?\s+(?:validation|compliance(?:\s+claim)?)\b"
+    r"|\bdo\s+not\s+claim\b[^.\n]{0,120}\bFIPS\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Unqualified platform support claims (Intel macOS, notarized packages, or
+# blanket macOS support claims).
+UNQUALIFIED_PLATFORM_RE = re.compile(
+    r"(?:"
+    r"\bIntel\s+macOS\b"
+    r"|\bx86_64-apple-darwin\b"
+    r"|\bnotarized\s+packages?\b"
+    r"|\b(?:full|official|universal)\s+macOS\s+support\b"
+    r"|\bmacOS\s+is\s+(?:fully\s+)?supported\b"
+    r"|\bsupports?\s+(?:all\s+macOS|Intel\s+macOS|Linux,\s*macOS,?\s*and\s*Windows)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Prebuilt release binary and Homebrew distribution claims, rejected unless
+# negated or backed by the repository's release workflow / Homebrew template.
+UNQUALIFIED_PREBUILT_DIST_RE = re.compile(
+    r"\bprebuilt\s+binaries\b",
+    re.IGNORECASE,
+)
+
+UNQUALIFIED_HOMEBREW_DIST_RE = re.compile(
+    r"(?:"
+    r"\bHomebrew\s+(?:formulae?|tap|package)\b"
+    r"|\bbrew\s+install\b"
+    r")",
+    re.IGNORECASE,
+)
+
+PLATFORM_NEGATION_RE = re.compile(
+    r"(?:"
+    r"\bare\s+not\s+(?:yet\s+)?(?:published|supported|offered|provided|shipped)\b"
+    r"|\bis\s+not\s+(?:yet\s+)?(?:a\s+)?(?:published|supported|offered|provided|shipped)\b"
+    r"|\bnot\s+(?:yet\s+)?(?:published|supported|offered|provided|shipped)\b"
+    r"|\bno\s+(?:prebuilt\s+binaries|notarized\s+packages?|Homebrew|Intel\s+macOS)\b"
+    r"|\bunsupported\b"
+    r"|\bdo\s+not\s+claim\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Unshipped capability claims (hardware-backed keys / HSMs / PKCS#11,
+# unqualified cloud KMS, unqualified cross-platform OS keychain, third-party
+# security certifications, unshipped `forge --port` server, or shipped daemon /
+# multi-user landing service).
+UNSHIPPED_HW_KEY_RE = re.compile(
+    r"\b(?:HSMs?|YubiKeys?|PKCS#?11|hardware-backed\s+keys?)\b",
+    re.IGNORECASE,
+)
+
+HW_KEY_QUALIFICATION_RE = re.compile(
+    r"(?:"
+    r"\bexternal\b[^.\n]{0,60}\b(?:helper|bridge)\b"
+    r"|\bexternal-helper\b"
+    r"|\bPQVCS_PKCS11_HELPER\b"
+    r"|\bno\s+native\b[^.\n]{0,60}\b(?:PKCS#?11|HSM)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+UNQUALIFIED_CLOUD_KMS_RE = re.compile(
+    r"(?:"
+    r"\bcloud\s+KMS\b"
+    r"|\b(?:awskms|gcpkms|azurekms)://"
+    r"|\bHTTPS\s+KMS\b"
+    r")",
+    re.IGNORECASE,
+)
+
+CLOUD_KMS_QUALIFICATION_RE = re.compile(
+    r"(?:"
+    r"\bPQVCS_KMS_(?:HELPER|ENDPOINT)\b"
+    r"|\bcustom\s+HTTPS\b[^.\n]{0,60}\b(?:bridge|proxy)\b"
+    r"|\bexternal\b[^.\n]{0,40}\b(?:helper|bridge|cloud\s+KMS)\b"
+    r"|\bexternal(?:-helper)?/HTTPS-proxy\b"
+    r"|\bHTTPS[- ]proxy\b"
+    r"|\bno\s+native\s+cloud\s+(?:KMS\s+)?SDKs?\b"
+    r"|\brather\s+than\s+native\b[^.\n]{0,60}\bSDKs?\b"
+    r"|\bnot\s+a\s+native\s+cloud\s+SDK\b"
+    r")",
+    re.IGNORECASE,
+)
+
+UNQUALIFIED_KEYCHAIN_RE = re.compile(
+    r"(?:"
+    r"\bOS\s+keychain\b"
+    r"|\boperating-system\s+keychain\b"
+    r")",
+    re.IGNORECASE,
+)
+
+KEYCHAIN_QUALIFICATION_RE = re.compile(
+    r"(?:"
+    r"\bmacOS\s+and\s+Linux\s+only\b"
+    r"|\bmacOS/Linux\s+only\b"
+    r"|\bUnix-only\b"
+    r"|\bno\s+native\s+Windows\b[^.\n]{0,40}\bkeychain\b"
+    r"|\bunsupported\s+on\s+Windows\b"
+    r"|\bexternal\s+helper\s+on\s+Windows\b"
+    r")",
+    re.IGNORECASE,
+)
+
+UNSHIPPED_CERT_RE = re.compile(
+    r"\b(?:SOC\s*2|ISO\s*27001|FedRAMP|Common\s+Criteria)\b",
+    re.IGNORECASE,
+)
+
+UNSHIPPED_FORGE_SERVER_RE = re.compile(
+    r"\bforge\s+--port\b",
+    re.IGNORECASE,
+)
+
+UNSHIPPED_SERVICE_CLAIM_RE = re.compile(
+    r"(?:"
+    r"\b(?:ships|includes|provides|runs)\s+(?:a\s+)?(?:background\s+daemon|multi-user\s+landing\s+service|production\s+hosted\s+service)\b"
+    r"|\bproduction\s+(?:hosted\s+service|multi-user\s+landing\s+service)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+CAPABILITY_NEGATION_RE = re.compile(
+    r"(?:"
+    r"\bnot\s+(?:hardware-backed|a\s+production\s+(?:hosted\s+)?service|supported|shipped|offered|certified)\b"
+    r"|\bno\s+(?:HSMs?|YubiKeys?|PKCS#?11|hardware-backed|background\s+daemon|multi-user\s+landing\s+service|server|SOC\s*2|ISO\s*27001|FedRAMP|Common\s+Criteria)\b"
+    r"|\bno\b(?:(?!\.\s)[^\n]){0,120}\bhardware-backed\s+keys?(?:\s+support)?\b(?:(?!\.\s)[^\n]){0,80}\b(?:is|are)\s+(?:claimed|offered|supported|shipped)\b"
+    r"|\bwithout\s+(?:HSMs?|hardware-backed|a\s+background\s+daemon)\b"
+    r"|\bdo\s+not\s+claim\b"
+    r"|\bdoes\s+not\s+(?:ship|include|provide|support|offer|transmit)\b"
+    r"|\bnon-goal\b|\bout\s+of\s+scope\b|\bdeferred\b|\boutside\s+M\d+\b"
+    r")",
+    re.IGNORECASE,
+)
+
+NON_GOAL_HEADING_RE = re.compile(
+    r"\b(?:non-goals?|out\s+of\s+scope|deferrals?)\b",
+    re.IGNORECASE,
+)
+
+BLOCK_START_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+\.\s+|#|\|)")
+
+CHECK_WORKFLOW_REL_PATH = Path(".github/workflows/check.yml")
+RELEASE_WORKFLOW_REL_PATH = Path(".github/workflows/release.yml")
+HOMEBREW_FORMULA_REL_PATH = Path("packaging/homebrew/ordinality.rb.tmpl")
+
+MACOS_MENTION_RE = re.compile(
+    r"\b(?:macOS|macos-\d+|apple\s+silicon|aarch64-apple-darwin|x86_64-apple-darwin)\b",
+    re.IGNORECASE,
+)
+
+# Claims that CI / GitHub Actions validates, tests, builds, or runs on a platform.
+CI_VALIDATION_RE = re.compile(
+    r"(?:"
+    r"\bCI\b[^.!?;|\n]{0,120}\b(?:validat\w*|test\w*|build\w*|run\w*|check\w*|support\w*)\b"
+    r"|\b(?:validat\w*|test\w*|build\w*|built|run\w*|check\w*|verified|supported)\b[^.!?;|\n]{0,40}\b(?:in|on|by)\s+CI\b"
+    r"|\bCI-(?:validated|tested|backed|verified)\b"
+    r"|\bGitHub\s+Actions\b[^.!?;|\n]{0,120}\b(?:validat\w*|test\w*|build\w*|run\w*|check\w*)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Explicit statements that macOS is unsupported / not CI-validated / manual-dispatch only.
+# Narrow "Intel macOS" disclaimers intentionally do not excuse general macOS CI claims.
+MACOS_CI_NEGATION_RE = re.compile(
+    r"(?:"
+    r"(?<!\bIntel\s)\bmacOS\b[^.!?;|\n]{0,80}\b(?:is\s+)?not\s+(?:a\s+)?(?:supported|validated|tested|CI-validated|CI-tested)\b"
+    r"|(?<!\bIntel\s)\bmacOS\b[^.!?;|\n]{0,80}\bunsupported\b"
+    r"|\b(?:not|neither)\b[^.!?;|\n]{0,60}\b(?:supported|validated|tested)(?:\s+or\s+(?:validated|tested))?\s+(?:in|on)\s+CI\b"
+    r"|\b(?:runs?\s+)?only\s+on\s+(?:manual\s+dispatch|`?workflow_dispatch`?)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+BLANKET_MACOS_UNSUPPORTED_RE = re.compile(
+    r"(?:"
+    r"(?<!\bIntel\s)\bmacOS\b(?:(?!\bIntel\b)[^.!?;,|\n]){0,60}\b(?:is\s+)?not\s+(?:a\s+)?(?:supported|validated|tested|CI-validated|CI-tested)\b"
+    r"|(?<!\bIntel\s)\bmacOS\b(?:(?!\bIntel\b)[^.!?;,|\n]){0,60}\bunsupported\b"
+    r"|\bprebuilt\s+macOS\s+binaries\s+are\s+not\s+(?:published|supported|provided|offered)\b"
+    r")",
+    re.IGNORECASE,
+)
+APPLE_SILICON_MACOS_RE = re.compile(
+    r"\bmacOS\s*\(Apple\s+Silicon\)|\bApple\s+Silicon\s+macOS\b",
+    re.IGNORECASE,
+)
+
+CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+")
+
+WORKFLOW_DISPATCH_EQ_RE = re.compile(
+    r"\bgithub\.event_name\s*==\s*['\"]workflow_dispatch['\"]"
+)
+
+RUST_DOC_COMMENT_RE = re.compile(r"^\s*///(?:\s?(.*))?$")
+
+
+def _strip_yaml_inline_comment(value: str) -> str:
+    """Strip a trailing YAML comment outside single or double quotes."""
+    in_single = False
+    in_double = False
+    for idx, ch in enumerate(value):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or value[idx - 1].isspace():
+                return value[:idx].rstrip()
+    return value.rstrip()
+
+
+def extract_workflow_job_if(workflow_text: str, job_name: str) -> str | None:
+    """Return the job-level `if:` expression for `jobs.<job_name>` in a workflow."""
+    in_jobs = False
+    in_target_job = False
+    job_indent: int | None = None
+    prop_indent: int | None = None
+    job_header_re = re.compile(rf"^(\s+){re.escape(job_name)}:\s*(?:#.*)?$")
+    if_key_re = re.compile(r"^(\s+)if:\s*(.*)$")
+
+    lines = workflow_text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+
+        indent = len(line) - len(line.lstrip(" "))
+        if not in_jobs:
+            if indent == 0 and re.match(r"^jobs:\s*(?:#.*)?$", stripped):
+                in_jobs = True
+            i += 1
+            continue
+
+        if indent == 0:
+            break
+
+        if not in_target_job:
+            match = job_header_re.match(line)
+            if match:
+                job_indent = len(match.group(1))
+                in_target_job = True
+            i += 1
+            continue
+
+        assert job_indent is not None
+        if indent <= job_indent:
+            break
+
+        if prop_indent is None:
+            prop_indent = indent
+        if indent != prop_indent:
+            i += 1
+            continue
+
+        if re.match(r"^steps:\s*(?:#.*)?$", stripped):
+            # Do not inspect step-level `if:` conditions.
+            break
+
+        if_match = if_key_re.match(line)
+        if if_match:
+            raw_value = _strip_yaml_inline_comment(if_match.group(2)).strip()
+            if raw_value in ("|", ">", "|-", ">-", "|+", ">+"):
+                block_lines: list[str] = []
+                block_indent = len(if_match.group(1))
+                i += 1
+                while i < len(lines):
+                    sub = lines[i]
+                    sub_stripped = sub.strip()
+                    if not sub_stripped:
+                        i += 1
+                        continue
+                    sub_indent = len(sub) - len(sub.lstrip(" "))
+                    if sub_indent <= block_indent:
+                        break
+                    block_lines.append(sub_stripped)
+                    i += 1
+                raw_value = " ".join(block_lines)
+            if (
+                len(raw_value) >= 2
+                and raw_value[0] == raw_value[-1]
+                and raw_value[0] in ("'", '"')
+            ):
+                raw_value = raw_value[1:-1].strip()
+            if raw_value.startswith("${{") and raw_value.endswith("}}"):
+                raw_value = raw_value[3:-2].strip()
+            return raw_value
+        i += 1
+
+    return None
+
+
+def is_macos_ci_manual_only(workflow_text: str) -> bool:
+    """Return True if the `macos` job in check.yml is gated exclusively to `workflow_dispatch`."""
+    cond = extract_workflow_job_if(workflow_text, "macos")
+    if not cond:
+        return False
+    branches = [branch.strip() for branch in cond.split("||") if branch.strip()]
+    return bool(branches) and all(
+        WORKFLOW_DISPATCH_EQ_RE.search(branch) for branch in branches
+    )
+
+
+def repo_macos_ci_is_manual_only(repo_root: Path) -> bool:
+    """Inspect repo_root/.github/workflows/check.yml for manual-only macOS CI."""
+    workflow_path = repo_root / CHECK_WORKFLOW_REL_PATH
+    if not workflow_path.is_file():
+        return False
+    return is_macos_ci_manual_only(workflow_path.read_text(encoding="utf-8"))
+
+
+def iter_public_markdown_files(repo_root: Path) -> list[Path]:
+    """Return sorted public markdown paths relative to repo_root."""
+    files = [rel for rel in PUBLIC_DOC_FILES if (repo_root / rel).is_file()]
+    for rel_dir in PUBLIC_DOC_DIRS:
+        abs_dir = repo_root / rel_dir
+        if abs_dir.is_dir():
+            files.extend(p.relative_to(repo_root) for p in sorted(abs_dir.rglob("*.md")))
+    return files
+
+
+def iter_issue_template_files(repo_root: Path) -> list[Path]:
+    """Return sorted GitHub issue template paths relative to repo_root."""
+    abs_dir = repo_root / ISSUE_TEMPLATE_DIR
+    if not abs_dir.is_dir():
+        return []
+    return [
+        p.relative_to(repo_root)
+        for p in sorted(abs_dir.iterdir())
+        if p.is_file() and p.suffix.lower() in (".yml", ".yaml", ".md")
+    ]
+
+
+def iter_rust_cli_files(repo_root: Path) -> list[Path]:
+    """Return sorted Rust CLI source paths relative to repo_root."""
+    files: list[Path] = []
+    for rel_dir in RUST_CLI_DOC_DIRS:
+        abs_dir = repo_root / rel_dir
+        if abs_dir.is_dir():
+            files.extend(p.relative_to(repo_root) for p in sorted(abs_dir.rglob("*.rs")))
+    return files
+
+
+def iter_logical_blocks(text: str) -> list[list[tuple[int, str]]]:
+    """Group markdown lines into logical blocks while preserving 1-based line numbers."""
+    blocks: list[list[tuple[int, str]]] = []
+    current: list[tuple[int, str]] = []
+
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            if current:
+                blocks.append(current)
+                current = []
+            continue
+
+        stripped = line.lstrip()
+        if stripped.startswith("|"):
+            # Each markdown table row is evaluated independently.
+            if current:
+                blocks.append(current)
+                current = []
+            blocks.append([(lineno, line)])
+            continue
+
+        if BLOCK_START_RE.match(line):
+            if current:
+                blocks.append(current)
+            current = [(lineno, line)]
+        else:
+            current.append((lineno, line))
+
+    if current:
+        blocks.append(current)
+    return blocks
+
+
+def iter_rust_doc_comment_blocks(text: str) -> list[list[tuple[int, str]]]:
+    """Group contiguous `///` Rust doc comment paragraphs with 1-based line numbers."""
+    blocks: list[list[tuple[int, str]]] = []
+    current: list[tuple[int, str]] = []
+
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        match = RUST_DOC_COMMENT_RE.match(line)
+        if not match:
+            if current:
+                blocks.append(current)
+                current = []
+            continue
+        body = (match.group(1) or "").strip()
+        if not body:
+            if current:
+                blocks.append(current)
+                current = []
+            continue
+        current.append((lineno, body))
+
+    if current:
+        blocks.append(current)
+    return blocks
+
+
+def _first_matching_line(
+    block: list[tuple[int, str]], pattern: re.Pattern[str]
+) -> int:
+    for lineno, line in block:
+        if pattern.search(line):
+            return lineno
+    return block[0][0]
+
+
+def _scan_signer_backend_claims(
+    rel_path: str,
+    block: list[tuple[int, str]],
+    joined: str,
+    *,
+    in_non_goal_section: bool = False,
+) -> list[str]:
+    """Check a logical block for unqualified HSM/PKCS#11, cloud KMS, or OS keychain claims."""
+    violations: list[str] = []
+    has_negation = bool(CAPABILITY_NEGATION_RE.search(joined))
+
+    if UNSHIPPED_HW_KEY_RE.search(joined):
+        if not has_negation and not HW_KEY_QUALIFICATION_RE.search(joined) and not in_non_goal_section:
+            lineno = _first_matching_line(block, UNSHIPPED_HW_KEY_RE)
+            violations.append(
+                f"{rel_path}:{lineno}: unqualified hardware-backed key, HSM, or PKCS#11 capability claim"
+            )
+
+    if UNQUALIFIED_CLOUD_KMS_RE.search(joined):
+        if not has_negation and not CLOUD_KMS_QUALIFICATION_RE.search(joined) and not in_non_goal_section:
+            lineno = _first_matching_line(block, UNQUALIFIED_CLOUD_KMS_RE)
+            violations.append(
+                f"{rel_path}:{lineno}: unqualified cloud KMS claim without disclosing external helper or custom HTTPS proxy bridge"
+            )
+
+    if UNQUALIFIED_KEYCHAIN_RE.search(joined):
+        if not has_negation and not KEYCHAIN_QUALIFICATION_RE.search(joined) and not in_non_goal_section:
+            lineno = _first_matching_line(block, UNQUALIFIED_KEYCHAIN_RE)
+            violations.append(
+                f"{rel_path}:{lineno}: unqualified cross-platform OS keychain claim without disclosing macOS/Linux-only or Windows limitation"
+            )
+
+    return violations
+
+
+def scan_rust_cli_doc_comments(rel_path: str, text: str) -> list[str]:
+    """Scan `///` CLI doc comments in a Rust file for unqualified signer backend claims."""
+    violations: list[str] = []
+    for block in iter_rust_doc_comment_blocks(text):
+        joined = " ".join(line for _, line in block)
+        violations.extend(
+            _scan_signer_backend_claims(rel_path, block, joined, in_non_goal_section=False)
+        )
+    return violations
+
+
+def _is_public_entry_or_guide(rel_path: str) -> bool:
+    return rel_path in ("README.md", "docs/README.md") or rel_path.startswith("docs/guides/")
+
+
+def _is_public_user_guide_or_onramp(rel_path: str) -> bool:
+    return (
+        rel_path in ("README.md", "docs/m2/README.md", "docs/m3/README.md")
+        or rel_path.startswith(("docs/guides/", "docs/onramp/"))
+    )
+
+
+def scan_hygiene_lines(rel_path: str, text: str) -> list[str]:
+    """Scan a markdown document for internal engineering leaks and merge markers."""
+    violations: list[str] = []
+    check_entry_or_guide = _is_public_entry_or_guide(rel_path)
+    check_user_guide = _is_public_user_guide_or_onramp(rel_path)
+
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if (check_user_guide or check_entry_or_guide) and LOCK_MODE_RE.search(line):
+            violations.append(f"{rel_path}:{lineno}: exposes internal Rust identifier `LockMode::`; use plain-English lock descriptions")
+        if MERGE_CONFLICT_MARKER_RE.match(line):
+            violations.append(f"{rel_path}:{lineno}: stray merge conflict marker")
+        if check_entry_or_guide and DEMAND_TEST_KIT_RE.search(line):
+            violations.append(f"{rel_path}:{lineno}: public entry point or guide links to internal `demand-test-kit.md`; link to `docs/guides/five-minute-demo.md` instead")
+        if check_user_guide and INTERNAL_MILESTONE_LABEL_RE.search(line):
+            violations.append(f"{rel_path}:{lineno}: internal milestone label (`M1`–`M9`) in public user guide or on-ramp doc")
+        if check_user_guide and INTERNAL_PLANNING_NOTE_RE.search(line):
+            violations.append(f"{rel_path}:{lineno}: internal planning note or internal `docs/m9/` tooling/schema reference in public user guide")
+
+    return violations
+
+
+def scan_markdown_text(
+    rel_path: str,
+    text: str,
+    *,
+    macos_ci_manual_only: bool = False,
+    release_distribution_present: bool = False,
+    homebrew_formula_present: bool = False,
+) -> list[str]:
+    """Scan a single markdown document and return human-readable violations."""
+    violations: list[str] = []
+    current_heading = ""
+
+    for block in iter_logical_blocks(text):
+        joined = " ".join(line.strip() for _, line in block)
+        first_line = block[0][1].lstrip()
+
+        if first_line.startswith("#"):
+            current_heading = joined
+
+        in_non_goal_section = bool(NON_GOAL_HEADING_RE.search(current_heading))
+
+        # 1. Check CNSA 2.0 mentions.
+        if CNSA_RE.search(joined):
+            lineno = _first_matching_line(block, CNSA_RE)
+            if first_line.startswith("|") or first_line.startswith("#"):
+                violations.append(
+                    f"{rel_path}:{lineno}: unqualified CNSA 2.0 label in table or heading"
+                )
+            elif not CNSA_NEGATION_RE.search(joined):
+                violations.append(
+                    f"{rel_path}:{lineno}: unqualified CNSA 2.0 claim without explicit non-compliance disclaimer"
+                )
+            else:
+                has_default = bool(re.search(r"\bdefault\b", joined, re.IGNORECASE))
+                has_strict = bool(re.search(r"\bstrict\b", joined, re.IGNORECASE))
+                has_both_profiles = bool(
+                    re.search(r"\b(?:neither|no)\s+profile\b", joined, re.IGNORECASE)
+                )
+                if has_default and not has_strict and not has_both_profiles:
+                    violations.append(
+                        f"{rel_path}:{lineno}: narrow CNSA 2.0 disclaimer mentions default profile without covering the strict profile"
+                    )
+
+        # 2. Check FIPS mentions outside factual NIST algorithm standards.
+        stripped_standards = ALLOWED_FIPS_ALGORITHM_STD_RE.sub("", joined)
+        if FIPS_RE.search(stripped_standards):
+            # Find the first line containing a non-standard FIPS mention.
+            lineno = block[0][0]
+            for cand_lineno, cand_line in block:
+                if FIPS_RE.search(ALLOWED_FIPS_ALGORITHM_STD_RE.sub("", cand_line)):
+                    lineno = cand_lineno
+                    break
+            if not FIPS_NEGATION_RE.search(joined):
+                violations.append(
+                    f"{rel_path}:{lineno}: unqualified FIPS build/module reference without stating that no FIPS-validated build is shipped"
+                )
+
+        # 3. Check unqualified platform support claims.
+        platform_patterns = [UNQUALIFIED_PLATFORM_RE]
+        if not release_distribution_present:
+            platform_patterns.append(UNQUALIFIED_PREBUILT_DIST_RE)
+        if not homebrew_formula_present:
+            platform_patterns.append(UNQUALIFIED_HOMEBREW_DIST_RE)
+        if not PLATFORM_NEGATION_RE.search(joined):
+            for pat in platform_patterns:
+                if pat.search(joined):
+                    lineno = _first_matching_line(block, pat)
+                    violations.append(
+                        f"{rel_path}:{lineno}: unqualified platform support or distribution claim without explicit disclaimer"
+                    )
+                    break
+
+        # 4. Check unshipped capability and signer backend claims.
+        if UNSHIPPED_FORGE_SERVER_RE.search(joined):
+            lineno = _first_matching_line(block, UNSHIPPED_FORGE_SERVER_RE)
+            violations.append(
+                f"{rel_path}:{lineno}: unshipped `forge --port` server command reference"
+            )
+
+        violations.extend(
+            _scan_signer_backend_claims(
+                rel_path, block, joined, in_non_goal_section=in_non_goal_section
+            )
+        )
+
+        if UNSHIPPED_CERT_RE.search(joined):
+            if not CAPABILITY_NEGATION_RE.search(joined):
+                lineno = _first_matching_line(block, UNSHIPPED_CERT_RE)
+                violations.append(
+                    f"{rel_path}:{lineno}: unqualified third-party compliance certification claim"
+                )
+
+        if UNSHIPPED_SERVICE_CLAIM_RE.search(joined):
+            if not CAPABILITY_NEGATION_RE.search(joined) and not in_non_goal_section:
+                lineno = _first_matching_line(block, UNSHIPPED_SERVICE_CLAIM_RE)
+                violations.append(
+                    f"{rel_path}:{lineno}: unqualified claim of a shipped daemon or production multi-user service"
+                )
+
+        violations.extend(_appliance.check_hosted_markdown_block(rel_path, block, joined))
+
+        # 5. Check bidirectional macOS CI / platform honesty.
+        if macos_ci_manual_only and MACOS_MENTION_RE.search(joined):
+            for clause in CLAUSE_SPLIT_RE.split(joined):
+                if (
+                    MACOS_MENTION_RE.search(clause)
+                    and CI_VALIDATION_RE.search(clause)
+                    and not MACOS_CI_NEGATION_RE.search(clause)
+                ):
+                    lineno = _first_matching_line(block, MACOS_MENTION_RE)
+                    violations.append(
+                        f"{rel_path}:{lineno}: claims CI validates or tests macOS while .github/workflows/check.yml gates the macos job to workflow_dispatch"
+                    )
+                    break
+        elif (
+            not macos_ci_manual_only
+            and not rel_path.startswith("sidecars/")
+            and BLANKET_MACOS_UNSUPPORTED_RE.search(joined)
+        ):
+            lineno = _first_matching_line(block, BLANKET_MACOS_UNSUPPORTED_RE)
+            violations.append(
+                f"{rel_path}:{lineno}: blanket unsupported macOS disclaimer while .github/workflows/check.yml runs macos CI continuously"
+            )
+
+    # 6. Check internal engineering leaks, merge markers, and public entry-point links.
+    violations.extend(scan_hygiene_lines(rel_path, text))
+
+    return violations
+
+
+def scan_repository(repo_root: Path) -> list[str]:
+    """Scan public markdown files, issue templates, and Rust CLI doc comments under repo_root."""
+    macos_ci_manual_only = repo_macos_ci_is_manual_only(repo_root)
+    release_dist = (repo_root / RELEASE_WORKFLOW_REL_PATH).is_file()
+    homebrew_present = (repo_root / HOMEBREW_FORMULA_REL_PATH).is_file()
+    violations: list[str] = []
+    scanned: set[Path] = set()
+    for rel in (*iter_public_markdown_files(repo_root), *iter_issue_template_files(repo_root)):
+        scanned.add(rel)
+        content = (repo_root / rel).read_text(encoding="utf-8")
+        violations.extend(
+            scan_markdown_text(
+                rel.as_posix(),
+                content,
+                macos_ci_manual_only=macos_ci_manual_only,
+                release_distribution_present=release_dist,
+                homebrew_formula_present=homebrew_present,
+            )
+        )
+        if not macos_ci_manual_only and rel == BUG_REPORT_TEMPLATE_REL_PATH and not APPLE_SILICON_MACOS_RE.search(content):
+            violations.append(
+                f"{rel.as_posix()}:1: omits Apple Silicon macOS option while .github/workflows/check.yml runs macos CI continuously"
+            )
+    for rel in PUBLIC_ENTRY_POINT_FILES:
+        if rel not in scanned and (repo_root / rel).is_file():
+            violations.extend(scan_hygiene_lines(rel.as_posix(), (repo_root / rel).read_text(encoding="utf-8")))
+    for rel in iter_rust_cli_files(repo_root):
+        content = (repo_root / rel).read_text(encoding="utf-8")
+        violations.extend(scan_rust_cli_doc_comments(rel.as_posix(), content))
+    violations.extend(_appliance.check_appliance_dockerfile_rust_pin(repo_root))
+    violations.extend(_appliance.check_appliance_preview_disclaimer(repo_root))
+    violations.extend(_appliance.scan_cli_help_and_prototype_sources(repo_root))
+    return violations
+
+
+def iter_spec_markdown_files(repo_root: Path) -> list[Path]:
+    """Return sorted M1-M5 spec markdown paths relative to repo_root."""
+    return [
+        path.relative_to(repo_root)
+        for rel_dir in SPEC_PATH_CHECK_DIRS
+        if (repo_root / rel_dir).is_dir()
+        for path in sorted((repo_root / rel_dir).rglob("*.md"))
+    ]
+
+
+def _is_placeholder_path(raw: str) -> bool:
+    return "<" in raw or ">" in raw or "*" in raw
+
+
+def scan_spec_paths_in_text(repo_root: Path, rel_path: Path, text: str) -> list[str]:
+    """Check backticked crate paths, relative links, and forbidden refs outside code fences."""
+    violations: list[str] = []
+    rel_posix = rel_path.as_posix()
+    fence_char: str | None = None
+    fence_len = 0
+
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        fence_match = FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)
+            if fence_char is None:
+                fence_char, fence_len = marker[0], len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len and not line[fence_match.end():].strip():
+                fence_char, fence_len = None, 0
+            continue
+        if fence_char is not None:
+            continue
+
+        forbidden = FORBIDDEN_SPEC_REF_RE.search(line)
+        if forbidden:
+            violations.append(f"{rel_posix}:{lineno}: forbidden dead spec reference `{forbidden.group(0)}`")
+
+        for match in BACKTICK_CRATE_PATH_RE.finditer(line):
+            raw = match.group(1)
+            if _is_placeholder_path(raw):
+                continue
+            target = raw.split("#", 1)[0].rstrip(".,;:")
+            if not (repo_root / target).exists():
+                violations.append(f"{rel_posix}:{lineno}: unresolved crate path `{raw}`")
+
+        for match in MARKDOWN_LINK_RE.finditer(line):
+            raw = match.group(1)
+            if raw.startswith(("http://", "https://", "mailto:", "#")) or _is_placeholder_path(raw):
+                continue
+            target = raw.split("#", 1)[0]
+            if target and not (repo_root / rel_path.parent / target).resolve().exists():
+                violations.append(f"{rel_posix}:{lineno}: unresolved relative markdown link `{raw}`")
+
+    return violations
+
+
+def scan_spec_paths(repo_root: Path) -> list[str]:
+    """Scan M1-M5 specification markdown files for dead paths, links, and forbidden refs."""
+    return [
+        violation
+        for rel in iter_spec_markdown_files(repo_root)
+        for violation in scan_spec_paths_in_text(repo_root, rel, (repo_root / rel).read_text(encoding="utf-8"))
+    ]
