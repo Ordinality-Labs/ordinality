@@ -33,15 +33,15 @@ pub mod file_sync_log {
     }
 }
 
-/// Adds `dir` and every ancestor through `git_dir` to `dirs`. `dir` itself
-/// must already be inside `git_dir`; malformed or nonrepresentable ref names
+/// Adds `dir` and every ancestor through `root` to `dirs`. `dir` itself
+/// must already be inside `root`; malformed or nonrepresentable ref names
 /// were rejected before the transaction.
-fn add_dir_chain(dirs: &mut BTreeSet<PathBuf>, git_dir: &Path, mut dir: PathBuf) {
-    if !dir.starts_with(git_dir) {
+fn add_dir_chain(dirs: &mut BTreeSet<PathBuf>, root: &Path, mut dir: PathBuf) {
+    if !dir.starts_with(root) {
         return;
     }
     loop {
-        let at_root = dir == git_dir;
+        let at_root = dir == root;
         dirs.insert(dir.clone());
         if at_root || !dir.pop() {
             break;
@@ -87,13 +87,26 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     }
 }
 
+fn snapshot_reftable_dir(dir: &Path) -> BTreeMap<OsString, FileStamp> {
+    let mut tables = BTreeMap::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if let Some(stamp) = file_stamp(&entry.path()) {
+                tables.insert(entry.file_name(), stamp);
+            }
+        }
+    }
+    tables
+}
+
 pub(super) enum BarrierSnapshot {
     Files {
         has_deletions: bool,
         packed_refs: Option<FileStamp>,
     },
     Reftable {
-        tables: BTreeMap<OsString, FileStamp>,
+        common_tables: BTreeMap<OsString, FileStamp>,
+        worktree_tables: Option<BTreeMap<OsString, FileStamp>>,
     },
 }
 
@@ -105,16 +118,13 @@ impl BarrierSnapshot {
                 packed_refs: file_stamp(&git.common_dir().join("packed-refs")),
             },
             RefStorage::Reftable => {
-                let mut tables = BTreeMap::new();
-                let dir = git.git_dir().join("reftable");
-                if let Ok(entries) = fs::read_dir(&dir) {
-                    for entry in entries.flatten() {
-                        if let Some(stamp) = file_stamp(&entry.path()) {
-                            tables.insert(entry.file_name(), stamp);
-                        }
-                    }
+                let common_tables = snapshot_reftable_dir(&git.common_dir().join("reftable"));
+                let worktree_tables = (git.git_dir() != git.common_dir())
+                    .then(|| snapshot_reftable_dir(&git.git_dir().join("reftable")));
+                Self::Reftable {
+                    common_tables,
+                    worktree_tables,
                 }
-                Self::Reftable { tables }
             }
         }
     }
@@ -148,6 +158,51 @@ fn sync_file_if_present(path: &Path) -> Result<(), CliError> {
         }
         Err(error) => Err(CliError::io(path, error)),
     }
+}
+
+fn sync_reftable_dir(
+    reftable_dir: &Path,
+    before_tables: Option<&BTreeMap<OsString, FileStamp>>,
+    dirs: &mut BTreeSet<PathBuf>,
+) -> Result<(), CliError> {
+    let tables_list = reftable_dir.join("tables.list");
+    sync_file_if_present(&tables_list)?;
+    match fs::read_dir(reftable_dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|error| CliError::io(reftable_dir, error))?;
+                let file_name = entry.file_name();
+                if file_name == OsStr::new("tables.list") {
+                    continue;
+                }
+                let path = entry.path();
+                if entry
+                    .file_type()
+                    .map_err(|error| CliError::io(path.as_path(), error))?
+                    .is_file()
+                {
+                    let should_sync = match before_tables {
+                        None => true,
+                        Some(before) => match before.get(&file_name) {
+                            None => true,
+                            Some(old_stamp) => file_stamp(&path).as_ref() != Some(old_stamp),
+                        },
+                    };
+                    if should_sync {
+                        sync_file_if_present(&path)?;
+                    }
+                }
+            }
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) => {}
+        Err(error) => return Err(CliError::io(reftable_dir, error)),
+    }
+    dirs.insert(reftable_dir.to_path_buf());
+    Ok(())
 }
 
 /// Syncs the files and directories that make the named ref and/or `HEAD`
@@ -223,54 +278,21 @@ where
             }
         }
         RefStorage::Reftable => {
-            if !names.is_empty() || flush_head {
-                let tables = git_dir.join("reftable");
-                let tables_list = tables.join("tables.list");
-                sync_file_if_present(&tables_list)?;
-                let before_tables = match snapshot {
-                    Some(BarrierSnapshot::Reftable { tables }) => Some(tables),
-                    _ => None,
-                };
-                match fs::read_dir(&tables) {
-                    Ok(entries) => {
-                        for entry in entries {
-                            let entry =
-                                entry.map_err(|error| CliError::io(tables.as_path(), error))?;
-                            let file_name = entry.file_name();
-                            if file_name == OsStr::new("tables.list") {
-                                continue;
-                            }
-                            let path = entry.path();
-                            if entry
-                                .file_type()
-                                .map_err(|error| CliError::io(path.as_path(), error))?
-                                .is_file()
-                            {
-                                let should_sync = match before_tables {
-                                    None => true,
-                                    Some(before) => match before.get(&file_name) {
-                                        None => true,
-                                        Some(old_stamp) => {
-                                            file_stamp(&path).as_ref() != Some(old_stamp)
-                                        }
-                                    },
-                                };
-                                if should_sync {
-                                    sync_file_if_present(&path)?;
-                                }
-                            }
-                        }
-                    }
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                        ) => {}
-                    Err(error) => return Err(CliError::io(tables.as_path(), error)),
-                }
-                dirs.insert(tables);
+            let (common_before, worktree_before) = match snapshot {
+                Some(BarrierSnapshot::Reftable {
+                    common_tables,
+                    worktree_tables,
+                }) => (Some(common_tables), worktree_tables.as_ref()),
+                _ => (None, None),
+            };
+            let is_linked_worktree = git_dir != common_dir;
+            if !names.is_empty() || (flush_head && !is_linked_worktree) {
+                sync_reftable_dir(&common_dir.join("reftable"), common_before, &mut dirs)?;
             }
             if flush_head {
+                if is_linked_worktree {
+                    sync_reftable_dir(&git_dir.join("reftable"), worktree_before, &mut dirs)?;
+                }
                 sync_file_if_present(&git_dir.join("HEAD"))?;
                 dirs.insert(git_dir.to_path_buf());
             }
