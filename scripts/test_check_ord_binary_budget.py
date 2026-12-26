@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import subprocess
 import sys
@@ -11,13 +10,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scripts import check_ord_binary_budget as MOD
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check-ord-binary-budget.py"
-
-SPEC = importlib.util.spec_from_file_location("check_ord_binary_budget", SCRIPT)
-assert SPEC is not None and SPEC.loader is not None
-MOD = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(MOD)
 
 
 class CheckOrdBinaryBudgetTests(unittest.TestCase):
