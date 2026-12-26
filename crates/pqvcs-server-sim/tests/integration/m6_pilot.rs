@@ -41,7 +41,7 @@ use super::m6_journey::{
     CLIENT_B1, SVC_ARCHIVE_INTAKE_MS, SVC_CANCEL_MS, SVC_REVIEW_MS,
 };
 use super::m6_witness::positive_receipt_for_journey;
-use crate::common::m6_signed_proof::load_repo_trust_anchors;
+use crate::common::m6_signed_proof::{load_repo_signer_keys, trust_anchors_from_signer_keys};
 
 const ALLOWED_PATH: &str = "demo/allowed.txt";
 const OUT_OF_SCOPE_PATH: &str = "demo/out-of-scope.txt";
@@ -149,7 +149,8 @@ fn json_field<'a>(value: &'a Value, field: &str) -> &'a Value {
 }
 
 use crate::m6_cache::{
-    alter_first_object_root_file, copy_tree, remove_first_object_root_file, warrant_eval_time,
+    alter_first_object_root_file, copy_tree, load_or_produce_pilot_production_in, m6_cache_dir,
+    ord_binary_sha384_hex, remove_first_object_root_file, warrant_eval_time, PilotProduction,
 };
 
 fn negative_replay_variant(
@@ -203,182 +204,181 @@ fn first_string(value: &Value, field: &str) -> String {
         .to_owned()
 }
 
-struct PilotProduction {
-    produced: ProducedProof,
-    positive_create: Value,
-    refusal: Value,
-    refusal_bytes: Vec<u8>,
-    agent_wrapper_exit_code: i32,
-    negative_exit_code: i32,
-    verify_exit_code: i32,
-}
-
 fn produce_agent_pilot_proof() -> PilotProduction {
-    let dir = TestDir::new("pilot-producer");
-    let repo = dir.path().join("repo");
-    let keys = dir.path().join("device-keys");
-    let sign_keys = dir.path().join("sign-keys");
-    for path in [&repo, &keys, &sign_keys] {
-        fs::create_dir_all(path).unwrap();
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        for path in [&keys, &sign_keys] {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    let ord_digest = ord_binary_sha384_hex();
+    let helper_digest = hex(&sha384(AGENT_HELPER.as_bytes()));
+    load_or_produce_pilot_production_in(&m6_cache_dir(), &ord_digest, &helper_digest, || {
+        let dir = TestDir::new("pilot-producer");
+        let repo = dir.path().join("repo");
+        let keys = dir.path().join("device-keys");
+        let sign_keys = dir.path().join("sign-keys");
+        for path in [&repo, &keys, &sign_keys] {
+            fs::create_dir_all(path).unwrap();
         }
-    }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&keys, &sign_keys] {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
 
-    run_git(&repo, &["init", "--quiet", "--template=", "-b", "main"]);
-    run_git(&repo, &["config", "user.name", "Ordinality M6 Pilot"]);
-    run_git(&repo, &["config", "user.email", "m6-pilot@ord.invalid"]);
-    let init = ord_in(&repo, &keys, &sign_keys, &["init", "--git"]);
-    assert!(
-        init.status.success(),
-        "ord init --git failed: {}{}",
-        String::from_utf8_lossy(&init.stdout),
-        String::from_utf8_lossy(&init.stderr)
-    );
+        run_git(&repo, &["init", "--quiet", "--template=", "-b", "main"]);
+        run_git(&repo, &["config", "user.name", "Ordinality M6 Pilot"]);
+        run_git(&repo, &["config", "user.email", "m6-pilot@ord.invalid"]);
+        let init = ord_in(&repo, &keys, &sign_keys, &["init", "--git"]);
+        assert!(
+            init.status.success(),
+            "ord init --git failed: {}{}",
+            String::from_utf8_lossy(&init.stdout),
+            String::from_utf8_lossy(&init.stderr)
+        );
 
-    let helper = dir.path().join("agent_action.py");
-    let positive_capture = dir.path().join("positive-proof-create.json");
-    let negative_capture = dir.path().join("negative-proof-create.json");
-    fs::write(&helper, AGENT_HELPER).unwrap();
-    let python = python_executable();
-    let mut agent_command = Command::new(ord_binary());
-    agent_command
-        .args(["agent", "--name", "m6-pilot", "--"])
-        .arg(&python)
-        .arg(&helper)
-        .arg(ord_binary())
-        .arg(&positive_capture)
-        .arg(&negative_capture)
-        .current_dir(&repo)
-        .env("PQVCS_KEY_DIR", &keys)
-        .env("PQVCS_SIGN_KEY_DIR", &sign_keys)
-        .env_remove("ORD_AGENT_RUN")
-        .env_remove("ORD_AGENT_KEY");
-    let agent = agent_command.output().expect("run pilot agent");
-    let agent_wrapper_exit_code = agent.status.code().unwrap_or(1);
-    assert_eq!(
-        agent_wrapper_exit_code,
-        1,
-        "the same-run out-of-scope proof create must be refused: {}{}",
-        String::from_utf8_lossy(&agent.stdout),
-        String::from_utf8_lossy(&agent.stderr)
-    );
+        let helper = dir.path().join("agent_action.py");
+        let positive_capture = dir.path().join("positive-proof-create.json");
+        let negative_capture = dir.path().join("negative-proof-create.json");
+        fs::write(&helper, AGENT_HELPER).unwrap();
+        let python = python_executable();
+        let mut agent_command = Command::new(ord_binary());
+        agent_command
+            .args(["agent", "--name", "m6-pilot", "--"])
+            .arg(&python)
+            .arg(&helper)
+            .arg(ord_binary())
+            .arg(&positive_capture)
+            .arg(&negative_capture)
+            .current_dir(&repo)
+            .env("PQVCS_KEY_DIR", &keys)
+            .env("PQVCS_SIGN_KEY_DIR", &sign_keys)
+            .env_remove("ORD_AGENT_RUN")
+            .env_remove("ORD_AGENT_KEY");
+        let agent = agent_command.output().expect("run pilot agent");
+        let agent_wrapper_exit_code = agent.status.code().unwrap_or(1);
+        assert_eq!(
+            agent_wrapper_exit_code,
+            1,
+            "the same-run out-of-scope proof create must be refused: {}{}",
+            String::from_utf8_lossy(&agent.stdout),
+            String::from_utf8_lossy(&agent.stderr)
+        );
 
-    let create_stdout = fs::read(&positive_capture).expect("positive create capture");
-    let refusal_bytes = fs::read(&negative_capture).expect("negative refusal capture");
-    let positive_create: Value =
-        serde_json::from_slice(&create_stdout).expect("positive create JSON");
-    assert_eq!(
-        positive_create.get("schema").and_then(Value::as_str),
-        Some("ordinality.cli.v1")
-    );
-    assert_eq!(
-        positive_create.get("ok").and_then(Value::as_bool),
-        Some(true)
-    );
-    let positive_data = positive_create.get("data").expect("positive create data");
-    assert_eq!(
-        positive_data.get("accepted").and_then(Value::as_bool),
-        Some(true)
-    );
-    assert_eq!(
-        positive_data.get("code").and_then(Value::as_str),
-        Some("OK")
-    );
-    assert!(positive_data
-        .get("warrant_path")
-        .and_then(Value::as_str)
-        .is_some_and(|path| path.starts_with(".ord/proofs/warrants/")));
+        let create_stdout = fs::read(&positive_capture).expect("positive create capture");
+        let refusal_bytes = fs::read(&negative_capture).expect("negative refusal capture");
+        let positive_create: Value =
+            serde_json::from_slice(&create_stdout).expect("positive create JSON");
+        assert_eq!(
+            positive_create.get("schema").and_then(Value::as_str),
+            Some("ordinality.cli.v1")
+        );
+        assert_eq!(
+            positive_create.get("ok").and_then(Value::as_bool),
+            Some(true)
+        );
+        let positive_data = positive_create.get("data").expect("positive create data");
+        assert_eq!(
+            positive_data.get("accepted").and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            positive_data.get("code").and_then(Value::as_str),
+            Some("OK")
+        );
+        assert!(positive_data
+            .get("warrant_path")
+            .and_then(Value::as_str)
+            .is_some_and(|path| path.starts_with(".ord/proofs/warrants/")));
 
-    let refusal: Value = serde_json::from_slice(&refusal_bytes).expect("refusal JSON");
-    assert_eq!(
-        refusal.get("schema").and_then(Value::as_str),
-        Some("ordinality.cli.v1")
-    );
-    assert_eq!(refusal.get("ok").and_then(Value::as_bool), Some(false));
-    let refusal_error = refusal.get("error").expect("refusal error");
-    assert_eq!(
-        refusal_error.get("kind").and_then(Value::as_str),
-        Some("proof_refused")
-    );
-    assert_eq!(
-        refusal_error.get("accepted").and_then(Value::as_bool),
-        Some(false)
-    );
-    assert_eq!(
-        refusal_error.get("code").and_then(Value::as_str),
-        Some("ERR_ACW_SCOPE")
-    );
-    assert_eq!(
-        refusal_error.get("field").and_then(Value::as_str),
-        Some("warrant.paths")
-    );
-    assert_eq!(
-        refusal_error.get("path").and_then(Value::as_str),
-        Some(OUT_OF_SCOPE_PATH)
-    );
-    assert!(refusal_error.get("proof_path").is_none());
-    assert!(refusal_error.get("proof_digest").is_none());
+        let refusal: Value = serde_json::from_slice(&refusal_bytes).expect("refusal JSON");
+        assert_eq!(
+            refusal.get("schema").and_then(Value::as_str),
+            Some("ordinality.cli.v1")
+        );
+        assert_eq!(refusal.get("ok").and_then(Value::as_bool), Some(false));
+        let refusal_error = refusal.get("error").expect("refusal error");
+        assert_eq!(
+            refusal_error.get("kind").and_then(Value::as_str),
+            Some("proof_refused")
+        );
+        assert_eq!(
+            refusal_error.get("accepted").and_then(Value::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            refusal_error.get("code").and_then(Value::as_str),
+            Some("ERR_ACW_SCOPE")
+        );
+        assert_eq!(
+            refusal_error.get("field").and_then(Value::as_str),
+            Some("warrant.paths")
+        );
+        assert_eq!(
+            refusal_error.get("path").and_then(Value::as_str),
+            Some(OUT_OF_SCOPE_PATH)
+        );
+        assert!(refusal_error.get("proof_path").is_none());
+        assert!(refusal_error.get("proof_digest").is_none());
 
-    let proof_relative = json_string(positive_data, "proof_path");
-    let proof_path = repo.join(&proof_relative);
-    let proof_bytes = fs::read(&proof_path).expect("read positive proof");
-    let verify_dir = dir.path().join("verify-fresh");
-    fs::create_dir_all(&verify_dir).unwrap();
-    let proof_input = proof_path.to_string_lossy().into_owned();
-    let signers_input = repo.join(".ord/signers").to_string_lossy().into_owned();
-    let eval_time = warrant_eval_time(&proof_bytes).unwrap_or_else(|| "0".to_owned());
-    let original_verify = ord_in(
-        &verify_dir,
-        &keys,
-        &sign_keys,
-        &[
-            "proof",
-            "verify",
-            &proof_input,
-            "--trust-anchors",
-            &signers_input,
-            "--evaluation-time",
-            &eval_time,
-            "--json",
-        ],
-    );
-    assert!(
-        original_verify.status.success(),
-        "original ord proof verify failed: {}{}",
-        String::from_utf8_lossy(&original_verify.stdout),
-        String::from_utf8_lossy(&original_verify.stderr)
-    );
-    let verify_exit_code = original_verify.status.code().unwrap_or(1);
-    let objects = archive_objects_for_proof(&repo, &proof_bytes);
-    let trust_anchors = load_repo_trust_anchors(&repo, true);
-    let signer_files = super::m6_export::collect_signer_files(&repo);
+        let proof_relative = json_string(positive_data, "proof_path");
+        let proof_path = repo.join(&proof_relative);
+        let proof_bytes = fs::read(&proof_path).expect("read positive proof");
+        let verify_dir = dir.path().join("verify-fresh");
+        fs::create_dir_all(&verify_dir).unwrap();
+        let proof_input = proof_path.to_string_lossy().into_owned();
+        let signers_input = repo.join(".ord/signers").to_string_lossy().into_owned();
+        let eval_time = warrant_eval_time(&proof_bytes).unwrap_or_else(|| "0".to_owned());
+        let original_verify = ord_in(
+            &verify_dir,
+            &keys,
+            &sign_keys,
+            &[
+                "proof",
+                "verify",
+                &proof_input,
+                "--trust-anchors",
+                &signers_input,
+                "--evaluation-time",
+                &eval_time,
+                "--json",
+            ],
+        );
+        assert!(
+            original_verify.status.success(),
+            "original ord proof verify failed: {}{}",
+            String::from_utf8_lossy(&original_verify.stdout),
+            String::from_utf8_lossy(&original_verify.stderr)
+        );
+        let verify_exit_code = original_verify.status.code().unwrap_or(1);
+        let objects = archive_objects_for_proof(&repo, &proof_bytes);
+        let signer_keys = load_repo_signer_keys(&repo);
+        let trust_anchors =
+            trust_anchors_from_signer_keys(&signer_keys, true).expect("trust anchors");
+        let signer_files = super::m6_export::collect_signer_files(&repo);
 
-    let mut stderr_bytes = init.stderr;
-    stderr_bytes.extend_from_slice(&agent.stderr);
-    stderr_bytes.extend_from_slice(&original_verify.stderr);
-    PilotProduction {
-        produced: ProducedProof {
-            proof_bytes,
-            objects,
-            trust_anchors,
-            signer_files,
-            original_verify_stdout: original_verify.stdout,
-            create_stdout,
-            stderr_bytes,
-            ord_invocations: 5,
-        },
-        positive_create,
-        refusal,
-        refusal_bytes,
-        agent_wrapper_exit_code,
-        negative_exit_code: agent_wrapper_exit_code,
-        verify_exit_code,
-    }
+        let mut stderr_bytes = init.stderr;
+        stderr_bytes.extend_from_slice(&agent.stderr);
+        stderr_bytes.extend_from_slice(&original_verify.stderr);
+        (
+            PilotProduction {
+                produced: ProducedProof {
+                    proof_bytes,
+                    objects,
+                    trust_anchors,
+                    signer_files,
+                    original_verify_stdout: original_verify.stdout,
+                    create_stdout,
+                    stderr_bytes,
+                    ord_invocations: 5,
+                },
+                positive_create,
+                refusal,
+                refusal_bytes,
+                agent_wrapper_exit_code,
+                negative_exit_code: agent_wrapper_exit_code,
+                verify_exit_code,
+            },
+            signer_keys,
+        )
+    })
 }
 
 struct IsolatedVerification {
