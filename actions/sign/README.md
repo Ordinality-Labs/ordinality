@@ -51,7 +51,8 @@ If your repository has immutable releases turned on, assets can't be added after
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `files` | (required) | Glob patterns, one per line, relative to the workspace. `**` matches any depth. Each pattern must match at least one regular file, or the step fails and names the pattern. |
-| `key` | (required) | The signing key's text, normally `${{ secrets.PQVCS_SIGNING_KEY }}`. If it is empty or malformed (for example, the secret is missing or not valid `pqvcs-secret-key-v1:` lowercase hex), the step fails before building. |
+| `key` | empty | The signing key's text, normally `${{ secrets.PQVCS_SIGNING_KEY }}`. Omit when using keyless GitHub OIDC (`permissions: id-token: write`). If provided and malformed (not valid `pqvcs-secret-key-v1:` lowercase hex), the step fails before building. |
+| `profile` | `default` | Signing profile for ephemeral keys generated in keyless OIDC mode (`default` or `strict`). |
 | `hash` | `sha384` | The artifact digest's hash: `sha384` or `sha512`. |
 | `tag` | empty | The release tag. Empty means the release event's tag, or the pushed tag on a tag push. |
 | `upload` | `auto` | `auto`: attach on a release event or a tag push, otherwise keep the files. `release`: always attach (fails before signing if no tag is found). `none`: never attach. |
@@ -63,6 +64,10 @@ If your repository has immutable releases turned on, assets can't be added after
 | `build-from-source` | `false` | `true` compiles `pqvcs-sign` from this repository's source with the pinned Rust `1.100.1` toolchain instead of downloading a prebuilt GitHub Release binary (useful for forks or unreleased commits). |
 | `verify-attestation` | `true` | `true` verifies the downloaded release archive's GitHub build provenance attestation via `gh attestation verify`. |
 | `cache` | `false` | Opt-in Cargo registry and `pqvcs-sign` target caching via SHA-pinned `actions/cache` (only used when `build-from-source: "true"`). Leave `false` (default) for clean uncached builds; set `true` only on trusted runners where reusing cached build outputs is acceptable. |
+| `timestamp-url` | empty | Optional RFC 3161 TSA URL for binding a timestamp token to OIDC attestations. |
+| `binary-version` | empty | Optional pinned release tag for downloading a SHA-384 verified prebuilt `pqvcs-sign` binary instead of building from source. |
+| `binary-sha384` | empty | Optional expected 96-hex SHA-384 digest for the prebuilt `pqvcs-sign` binary (otherwise looked up in `actions/sign/prebuilt-checksums.txt`). |
+| `binary-url` | empty | Optional explicit download URL for the prebuilt `pqvcs-sign` binary. |
 
 ## Outputs
 
@@ -71,6 +76,7 @@ If your repository has immutable releases turned on, assets can't be added after
 | `key-id` | The signing Key_ID. |
 | `signatures` | The `.pqsig` paths, one per line. |
 | `digests` | One line per signed file: `<Artifact_Digest>  <path>`, for example `sha384:<hex>  dist/app.tar.gz`. |
+| `attestations` | The `.oidc.json` OIDC attestation paths, one per line (populated in keyless OIDC mode). |
 
 ## What it does
 

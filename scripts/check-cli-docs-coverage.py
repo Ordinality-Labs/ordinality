@@ -20,9 +20,34 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
+try:
+    from scripts.cli_docs_parity import (
+        check_action_manifests_against_readmes,
+        check_duplicate_guide_headings,
+        check_extra_cli_docs,
+        check_guide_subcommands_and_flags,
+        check_pqvcs_sign_docs,
+        load_clap_cli_schema,
+    )
+except ModuleNotFoundError:
+    from cli_docs_parity import (  # type: ignore[import-not-found,no-redef]
+        check_action_manifests_against_readmes,
+        check_duplicate_guide_headings,
+        check_extra_cli_docs,
+        check_guide_subcommands_and_flags,
+        check_pqvcs_sign_docs,
+        load_clap_cli_schema,
+    )
+
 ROOT = Path(__file__).resolve().parents[1]
 CLI_MAIN = ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs"
 CLI_COMMANDS_DIR = ROOT / "crates" / "pqvcs-cli" / "src" / "commands"
+PQVCS_SIGN_SRC_DIR = ROOT / "crates" / "pqvcs-sign" / "src"
+ONRAMP_README = ROOT / "docs" / "onramp" / "README.md"
+EXTRA_CLI_DOCS: tuple[Path, ...] = (
+    ROOT / "AGENTS.md",
+    ROOT / "deploy" / "appliance" / "README.md",
+)
 README = ROOT / "README.md"
 USER_GUIDES: tuple[Path, ...] = (
     ROOT / "docs" / "m2" / "README.md",
@@ -467,6 +492,9 @@ def check_coverage_details(
     root: Path = ROOT,
     commands_dir: Path | Sequence[Path] | None = None,
     action_readmes: tuple[Path, ...] | None = None,
+    pqvcs_sign_src: Path | None = None,
+    onramp_readme: Path | None = None,
+    extra_cli_docs: tuple[Path, ...] | None = None,
 ) -> CoverageResult:
     """Return (cli_commands, documented_map, visible_surface, hidden_commands, errors)."""
     errors: list[str] = []
@@ -497,6 +525,39 @@ def check_coverage_details(
 
     present_guides = tuple(g for g in guides if g.is_file())
     documented = extract_documented_commands(present_guides, root=root)
+
+    resolved_cmd_dirs = _resolve_command_source_dirs(resolved_commands_dir)
+    ord_global_flags, ord_commands = load_clap_cli_schema(
+        (main_rs,), resolved_cmd_dirs
+    )
+    errors.extend(check_duplicate_guide_headings(present_guides, root, ord_commands))
+    errors.extend(
+        check_guide_subcommands_and_flags(
+            present_guides, root, ord_global_flags, ord_commands, visible_surface
+        )
+    )
+
+    resolved_extra_docs = (
+        extra_cli_docs
+        if extra_cli_docs is not None
+        else (EXTRA_CLI_DOCS if root.resolve() == ROOT.resolve() else ())
+    )
+    errors.extend(
+        check_extra_cli_docs(resolved_extra_docs, root, ord_global_flags, ord_commands)
+    )
+
+    resolved_sign_src = (
+        pqvcs_sign_src
+        if pqvcs_sign_src is not None
+        else (PQVCS_SIGN_SRC_DIR if root.resolve() == ROOT.resolve() else None)
+    )
+    resolved_onramp = (
+        onramp_readme
+        if onramp_readme is not None
+        else (ONRAMP_README if root.resolve() == ROOT.resolve() else None)
+    )
+    if resolved_sign_src is not None and resolved_onramp is not None:
+        errors.extend(check_pqvcs_sign_docs(resolved_sign_src, resolved_onramp, root))
 
     guide_list = ", ".join(
         g.resolve().relative_to(root.resolve()).as_posix()
@@ -590,6 +651,7 @@ def check_coverage_details(
                 errors.append(
                     f"Public GitHub Action README `{rel}` is not linked from README.md."
                 )
+        errors.extend(check_action_manifests_against_readmes(resolved_action_readmes, root))
     else:
         errors.append(f"README not found: {readme.as_posix()}")
 
@@ -609,6 +671,9 @@ def check_coverage(
     root: Path = ROOT,
     commands_dir: Path | Sequence[Path] | None = None,
     action_readmes: tuple[Path, ...] | None = None,
+    pqvcs_sign_src: Path | None = None,
+    onramp_readme: Path | None = None,
+    extra_cli_docs: tuple[Path, ...] | None = None,
 ) -> tuple[list[str], dict[str, list[str]], list[str]]:
     """Return (cli_commands, documented_map, errors)."""
     result = check_coverage_details(
@@ -618,6 +683,9 @@ def check_coverage(
         root=root,
         commands_dir=commands_dir,
         action_readmes=action_readmes,
+        pqvcs_sign_src=pqvcs_sign_src,
+        onramp_readme=onramp_readme,
+        extra_cli_docs=extra_cli_docs,
     )
     return result.cli_commands, result.documented, result.errors
 

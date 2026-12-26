@@ -82,8 +82,24 @@ _NON_COMMAND_ORD_SECOND_TOKENS = frozenset({
     "prototype", "prototypes", "repository", "repositories", "repo", "operation", "operations",
     "output", "outputs", "snapshot", "snapshots", "working", "local", "proofs", "receipt",
     "change", "changes", "tree", "graph", "bridge", "colocation", "colocated", "syntax",
-    "unknown-cmd",
+    "unknown-cmd", "signers", "runs", "history", "metadata", "policy",
 })
+_PROSE_ORD_STOP_RE = re.compile(
+    r"\s+(?:or|and|to|for|with|from|into|below|above|in|on|at|as|if|when|while|before|after|"
+    r"without|instead|then|that|which|completed|finished|succeeded|failed|"
+    r"output|command|commands|Resolve|to\s+clear)\b"
+    r"|\s+[\u2014(]|\s+--\s+|[.,;:?!)]+(?:\s|$)"
+)
+_DYNAMIC_SUBCMD_PARENTS = frozenset({
+    "agent", "branch", "config", "file", "git", "hosted", "key", "op", "pr",
+    "proof", "rehearse", "shelve", "stash", "tag", "workspace",
+})
+_RELEASE_WORKFLOW_REL = Path(".github/workflows/release.yml")
+_HOMEBREW_TMPL_REL = Path("packaging/homebrew/ordinality.rb.tmpl")
+_STALE_PROTOTYPE_DIST_PATTERNS = (
+    ("stale_source_only_claim", re.compile(r"\bsource-only\b|\bsource\s+preview\b", re.IGNORECASE)),
+    ("stale_no_release_binaries", re.compile(r"\bno\s+(?:published\s+)?(?:release|prebuilt)\s+binaries\b", re.IGNORECASE)),
+)
 
 
 def collect_prototype_files(
@@ -577,7 +593,7 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
         cleaned = cleaned.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
         cleaned = re.sub(r"\$\{[^}]+\}", "PLACEHOLDER", cleaned)
         for segment in re.split(r"\s*(?:&&|;|\|)\s*", cleaned):
-            seg = segment.strip()
+            seg = re.sub(r"\s+#.*$", "", segment).strip()
             if not re.match(r"^ord\s+", seg):
                 continue
             seg = seg.rstrip(".,;:)").strip()
@@ -644,6 +660,15 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                 stripped = line.strip()
                 if re.match(r"^(?:\$\s*)?ord\s+", stripped):
                     record(base_line + offset, stripped)
+        for m in re.finditer(
+            r"""<span\b[^>]*\bclass\s*=\s*(["'])[^"']*\bcode-chip\b[^"']*\1[^>]*>(.*?)</span>""",
+            text,
+            flags=re.DOTALL | re.IGNORECASE,
+        ):
+            base_line = text.count("\n", 0, m.start()) + 1
+            inner = re.sub(r"<[^>]+>", "", m.group(2)).strip()
+            if re.match(r"^(?:\$\s*)?ord\s+", inner):
+                record(base_line, inner)
         js_lit_re = re.compile(r"""'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`""")
         for sm in re.finditer(r"<script\b[^>]*>(.*?)</script>", text, flags=re.DOTALL | re.IGNORECASE):
             script_base = text.count("\n", 0, sm.start()) + 1
@@ -664,18 +689,38 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
 
     elif ext == ".js":
         for line_no, line in enumerate(text.splitlines(), start=1):
-            for lm in re.finditer(r"""(['"`])(ord\s+[^'"`\n\\]+)\1""", line):
-                candidate = lm.group(2)
+            for lm in re.finditer(r"""(['"`])((?:[^'"`\n\\]|\\.)+)\1""", line):
+                raw_lit = lm.group(2)
+                if "ord " not in raw_lit:
+                    continue
                 after = line[lm.end() :].lstrip()
                 before = line[: lm.start()].rstrip()
-                tokens_so_far = candidate.split()
-                ends_with_flag = bool(tokens_so_far and tokens_so_far[-1].startswith("-"))
-                if candidate.endswith(" ") and (
-                    after.startswith("+")
-                    or (ends_with_flag and (before.endswith("indexOf(") or before.endswith("startsWith(")))
-                ):
-                    candidate = candidate + "PLACEHOLDER"
-                record(line_no, candidate)
+                stripped_lit = raw_lit.strip()
+                if re.match(r"^(?:\$\s*)?ord\s+", stripped_lit):
+                    candidate = raw_lit
+                    if "<" in candidate and ">" in candidate:
+                        candidate = re.sub(r"<[^>]+>", "", candidate)
+                    tokens_so_far = re.sub(r"^\$\s*", "", candidate.strip()).split()
+                    ends_with_flag = bool(tokens_so_far and tokens_so_far[-1].startswith("-"))
+                    if candidate.endswith(" ") and after.startswith("+"):
+                        if len(tokens_so_far) == 2 and tokens_so_far[1] in _DYNAMIC_SUBCMD_PARENTS:
+                            continue
+                        candidate = candidate + "PLACEHOLDER"
+                    elif candidate.endswith(" ") and ends_with_flag and (
+                        before.endswith("indexOf(") or before.endswith("startsWith(")
+                    ):
+                        candidate = candidate + "PLACEHOLDER"
+                    record(line_no, candidate)
+                else:
+                    clean_lit = re.sub(r"<[^>]+>", " ", raw_lit) if ("<" in raw_lit and ">" in raw_lit) else raw_lit
+                    for pm in re.finditer(r"(?<![A-Za-z0-9_.-])(?:\$\s*)?(ord\s+[a-z][a-z0-9-]*[^\n]*)", clean_lit):
+                        frag = pm.group(1)
+                        stop = _PROSE_ORD_STOP_RE.search(frag)
+                        if stop:
+                            frag = frag[: stop.start()]
+                        frag = frag.strip()
+                        if frag and "[" not in frag and "<" not in frag:
+                            record(line_no, frag)
 
     elif ext == ".md":
         in_fence = False
@@ -922,3 +967,23 @@ def audit_cli_commands(
     if live_report is not None:
         report["live_execution"] = live_report
     return report
+
+
+def audit_distribution_honesty(
+    prototype_dir: Path = PROTOTYPE_DIR,
+    repo_root: Path = REPO_ROOT,
+) -> list[dict[str, object]]:
+    """Flag stale source-only claims in prototypes when release distribution files exist."""
+    release_present = (repo_root / _RELEASE_WORKFLOW_REL).is_file() or (
+        repo_root / _HOMEBREW_TMPL_REL
+    ).is_file()
+    if not release_present:
+        return []
+    hits: list[dict[str, object]] = []
+    for path in collect_prototype_files(prototype_dir, CLI_SCAN_EXTENSIONS):
+        rel = path.relative_to(prototype_dir).as_posix()
+        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            for rule, pattern in _STALE_PROTOTYPE_DIST_PATTERNS:
+                if pattern.search(line):
+                    hits.append({"file": rel, "line": line_no, "rule": rule})
+    return hits

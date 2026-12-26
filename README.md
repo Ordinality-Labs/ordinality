@@ -673,7 +673,7 @@ The Cargo workspace contains 34 crates under `crates/`:
   `crates/pqvcs-server-proofs`, `crates/pqvcs-server-qualification`, and
   `crates/pqvcs-server-sim`
 - **Build firewall, qualification, and test-adapter crates:**
-  `crates/pqvcs-build-firewall`, `crates/pqvcs-dev-feature-unify`,
+  `crates/pqvcs-build-firewall`,
   `crates/pqvcs-wire-test-support`, `crates/pqvcs-test-git-shim`,
   `crates/pqvcs-nextest-adapter-common`, `crates/pqvcs-e5-test-adapter`,
   `crates/pqvcs-feature-qualification-adapter`, and

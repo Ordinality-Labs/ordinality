@@ -60,7 +60,7 @@ ord pull --dry-run --json
 
 By default `ord pull` uses fast-forward-only integration (`--ff-only`) and suggests `ord pull --rebase` or `ord pull --merge` if the local branch has diverged. Pass `--rebase` to replay local changes on top of the fetched tip, `--merge` to create a native Ordinality merge revision, `-n` / `--dry-run` to preview without modifying history, or `--json` to emit the `ordinality.cli.v1` JSON envelope (`pqvcs/pull/v1`).
 
-### `ord git <colocate | sync | fetch | push | lfs | submodule | mapping>`
+### `ord git <colocate | sync | clone | fetch | pull | push | lfs | submodule | mapping>`
 
 The `ord git` subcommands manage and inspect the colocated Git bridge:
 
@@ -76,6 +76,8 @@ The `ord git` subcommands manage and inspect the colocated Git bridge:
   ord git sync
   ```
 
+- `ord git clone <url> [<directory>] [-b <branch> | --branch <branch>] [--depth <n>] [--recursive] [--json]`: clones a Git repository and initializes colocated `.ord` tracking in one step (equivalent to top-level `ord clone`).
+
 - `ord git fetch [--prune] [--all | <remote>] [<refspec>...]`: fetches from a Git remote (or all configured remotes with `--all`, mutually exclusive with `<remote>`) and immediately imports and synchronizes remote-tracking refs into Ordinality (exclusive write lock). Pass `--prune` to remove remote-tracking references that no longer exist on the remote:
 
   ```console
@@ -83,6 +85,8 @@ The `ord git` subcommands manage and inspect the colocated Git bridge:
   ord git fetch --prune origin
   ord git fetch --all
   ```
+
+- `ord git pull [--ff-only | --rebase | --merge] [-n | --dry-run] [--json] [<remote>] [<branch>]`: fetches from a Git remote and integrates upstream changes into the current branch (equivalent to top-level `ord pull`).
 
 - `ord git push [--stack [--include-trunk]] [--force] [-u | --set-upstream] [-n | --dry-run] [--no-verify] [<remote>] [<refspec>...]`: exports local changes, pushes to a Git remote (defaulting to the branch's configured remote or `origin`), and synchronizes updated remote-tracking refs into Ordinality (exclusive write lock). Pass `--stack` to push all local branches in the current stack using `--force-with-lease` (mutually exclusive with `<refspec>...`; `--include-trunk` requires `--stack`), `--force` to force-update safely with `--force-with-lease`, `-u` / `--set-upstream` to set upstream tracking, `-n` / `--dry-run` to preview without pushing, or `--no-verify` to skip repository `pre-push` hooks (allowed for human device signers only; refused in `ord agent` runs):
 

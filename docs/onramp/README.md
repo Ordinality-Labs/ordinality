@@ -197,6 +197,15 @@ Writes a new CI signing key to a new file (mode `0600` on Unix; never replaces a
 - `--out <PATH>`: Destination file path (required; must not already exist).
 - `--profile <P>`: New key's profile: `default` (default) or `strict`.
 
+#### `pqvcs-sign git-signer [OPTIONS]`
+
+GPG-compatible `gpg.program` adapter for signing and verifying Git commits and tags with `pqvcs-sign` keys.
+
+- `-b` / `--detach-sign`, `-s` / `--sign`, `-a` / `--armor`, `-u` / `--local-user <USER>`, `-o` / `--output <FILE>`: standard GPG signing options invoked by Git.
+- `--verify`: verify a detached commit or tag signature against pinned `--pin <KEY_ID>` / `--pins-file <PATH>` keys.
+- `--status-fd <FD>`, `--keyid-format <FMT>`, `--batch`, `--no-tty`, `-v` / `--verbose`, `--yes`: GPG compatibility options.
+- `--key-file <F>`, `--profile <P>`, `--signer-backend <BACKEND>`, `--key-uri <URI>`, `--ca-bundle <PATH>`: signing key selection and backend options.
+
 ### `--key-file` meanings
 
 `--key-file` has two different meanings depending on the subcommand:
