@@ -187,8 +187,8 @@ pub fn signed_agent_proof_for_scope(
     not_before: u64,
     expiry: u64,
 ) -> SignedM6Proof {
-    let cache_key = crate::m6_cache::signed_proof_cache_key(scope, not_before, expiry);
-    crate::m6_cache::load_or_build_signed_proof_in(
+    let cache_key = crate::m6_signed_proof_cache::signed_proof_cache_key(scope, not_before, expiry);
+    crate::m6_signed_proof_cache::load_or_build_signed_proof_in(
         &crate::m6_cache::m6_cache_dir(),
         &cache_key,
         scope,

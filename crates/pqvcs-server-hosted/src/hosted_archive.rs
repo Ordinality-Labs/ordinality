@@ -1492,8 +1492,7 @@ fn validate_archive_request_budgets(input: &ProofSetInput) -> Result<(), HostedA
     Ok(())
 }
 
-/// Validates cheap structural, disclosure, evaluation-time, and closure-membership
-/// invariants before `intake_input_digest` hashes `object.bytes`.
+/// Pre-validates structural, disclosure, clock, and closure invariants before intake hashing.
 fn prevalidate_proof_set_intake(
     input: &ProofSetInput,
     now_ms: u64,
@@ -1520,17 +1519,15 @@ fn prevalidate_proof_set_intake(
     let closure_roots = pqvcs_server_proofs::change_proof::object_closure_roots(&bundle.envelope);
     let mut supplied_closure = BTreeSet::new();
     for object in &input.objects {
-        if object.in_declared_closure {
-            if !closure_roots.contains(&object.object_id) {
-                return Err(HostedArchiveError::MalformedInput(
-                    "unselected closure object",
-                ));
-            }
-            supplied_closure.insert(object.object_id);
-        } else if object.kind == ArchiveObjectKind::Dependency {
+        let unselected = (object.in_declared_closure && !closure_roots.contains(&object.object_id))
+            || (!object.in_declared_closure && object.kind == ArchiveObjectKind::Dependency);
+        if unselected {
             return Err(HostedArchiveError::MalformedInput(
                 "unselected closure object",
             ));
+        }
+        if object.in_declared_closure {
+            supplied_closure.insert(object.object_id);
         }
         if !scope_service.evidence_class_permitted(&input.scope, object.class) {
             return Err(HostedArchiveError::MalformedInput(

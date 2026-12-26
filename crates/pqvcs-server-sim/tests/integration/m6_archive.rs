@@ -35,13 +35,13 @@ const CLIENT_B1: [u8; 16] = [21; 16];
 
 // Fixture-only service-clock values. They are synthetic logical milliseconds,
 // never wall-clock waits and never proof evidence inputs.
-const FIXTURE_RETENTION_MS: u64 = 1_209_600_000; // fourteen days in the fixture contract
-const FIXTURE_CANCELLATION_EXPORT_MS: u64 = 300_000;
-const SVC_T6_ARCHIVE_INTAKE_MS: u64 = 10_000;
+pub(crate) const FIXTURE_RETENTION_MS: u64 = 1_209_600_000; // fourteen days in the fixture contract
+pub(crate) const FIXTURE_CANCELLATION_EXPORT_MS: u64 = 300_000;
+pub(crate) const SVC_T6_ARCHIVE_INTAKE_MS: u64 = 10_000;
 const SVC_T7_CANCEL_MS: u64 = 20_000;
 const SVC_DELETE_AFTER_EXPIRY_MS: u64 = 60_000;
 
-fn digest(fill: u8) -> [u8; 48] {
+pub(crate) fn digest(fill: u8) -> [u8; 48] {
     [fill; 48]
 }
 
@@ -128,11 +128,11 @@ fn preview(scope: &HostedScope) -> EnrollmentPreview {
     .unwrap()
 }
 
-fn request(text: &str) -> HostedRequestId {
+pub(crate) fn request(text: &str) -> HostedRequestId {
     HostedRequestId::new(text.as_bytes().to_vec()).unwrap()
 }
 
-fn client_grants() -> BTreeSet<HostedGrant> {
+pub(crate) fn client_grants() -> BTreeSet<HostedGrant> {
     BTreeSet::from([
         HostedGrant::EnrolledReader,
         HostedGrant::EvidenceWriter,
@@ -143,22 +143,22 @@ fn client_grants() -> BTreeSet<HostedGrant> {
 
 use crate::common::hosted::admin_grants;
 
-struct Fixture {
-    scopes: HostedScopeService,
-    alpha: HostedScope,
+pub(crate) struct Fixture {
+    pub(crate) scopes: HostedScopeService,
+    pub(crate) alpha: HostedScope,
     beta: HostedScope,
     admin_a: HostedCaller,
-    a1: HostedCaller,
+    pub(crate) a1: HostedCaller,
     b1: HostedCaller,
-    signed: &'static SignedM6Proof,
+    pub(crate) signed: &'static SignedM6Proof,
 }
 
 impl Fixture {
-    fn proof_id(&self) -> [u8; 48] {
+    pub(crate) fn proof_id(&self) -> [u8; 48] {
         sha384(&self.signed.proof_bytes)
     }
 
-    fn proof_input(&self, extra_objects: Vec<ArchiveObjectInput>) -> ProofSetInput {
+    pub(crate) fn proof_input(&self, extra_objects: Vec<ArchiveObjectInput>) -> ProofSetInput {
         let mut objects = self.signed.closure_objects.clone();
         objects.extend(extra_objects);
         objects.sort_by(|a, b| a.name.cmp(&b.name));
@@ -194,7 +194,7 @@ fn cached_signed_proof() -> &'static SignedM6Proof {
     &SIGNED
 }
 
-fn m6_fixture() -> Fixture {
+pub(crate) fn m6_fixture() -> Fixture {
     let alpha = alpha_scope();
     let beta = beta_scope();
     let signed = cached_signed_proof();
@@ -240,7 +240,7 @@ fn dependency(name: &str, bytes: Vec<u8>) -> ArchiveObjectInput {
     }
 }
 
-fn archive_receipt(
+pub(crate) fn archive_receipt(
     archive: &mut HostedArchiveService,
     fixture: &Fixture,
     store: &mut SimArchiveStore,
@@ -706,192 +706,6 @@ fn m6_archive_retry_conflicting_payload_and_no_replace_race_are_not_merged() {
     assert_eq!(
         race_store.published_bytes(&race_fixture.alpha, race_fixture.proof_id()),
         Some(&b"winner"[..])
-    );
-}
-
-#[test]
-fn m6_archive_precheck_rejects_unselected_and_malformed_before_idempotency_while_preserving_conflict(
-) {
-    let fixture = m6_fixture();
-    let mut archive = HostedArchiveService::new();
-    let mut store = SimArchiveStore::new();
-    let valid_input = fixture.proof_input(Vec::new());
-    let _receipt = archive_receipt(
-        &mut archive,
-        &fixture,
-        &mut store,
-        "archive-precheck",
-        &valid_input,
-        SVC_T6_ARCHIVE_INTAKE_MS,
-    );
-
-    // Exact valid retry still returns InertRetry.
-    let retry = archive
-        .retain_proof_set(
-            fixture.a1,
-            &request("archive-precheck"),
-            &valid_input,
-            SVC_T6_ARCHIVE_INTAKE_MS,
-            &fixture.scopes,
-            &mut store,
-        )
-        .unwrap();
-    assert!(matches!(retry, HostOutcome::InertRetry(_)));
-
-    // Valid conflicting payload on the same request_id and on a fresh request_id
-    // with the same proof_id still returns HostOutcome::Conflict.
-    let mut conflicting = valid_input.clone();
-    conflicting.proof_name = "objects/valid-conflict.ocp".to_owned();
-    assert!(matches!(
-        archive
-            .retain_proof_set(
-                fixture.a1,
-                &request("archive-precheck"),
-                &conflicting,
-                SVC_T6_ARCHIVE_INTAKE_MS,
-                &fixture.scopes,
-                &mut store,
-            )
-            .unwrap(),
-        HostOutcome::Conflict
-    ));
-    assert!(matches!(
-        archive
-            .retain_proof_set(
-                fixture.a1,
-                &request("archive-precheck-other-id"),
-                &conflicting,
-                SVC_T6_ARCHIVE_INTAKE_MS,
-                &fixture.scopes,
-                &mut store,
-            )
-            .unwrap(),
-        HostOutcome::Conflict
-    ));
-
-    // Reusing the accepted request_id with an exact-budget 16 MiB unselected closure
-    // object must fail closed with MalformedInput("unselected closure object") before
-    // intake_input_digest and idempotency lookup (not HostOutcome::Conflict).
-    let filler_len = usize::try_from(MAX_ARCHIVE_REQUEST_BYTES)
-        .unwrap()
-        .checked_sub(fixture.signed.proof_bytes.len())
-        .unwrap();
-    let unselected_16m = fixture.proof_input_raw_objects(vec![ArchiveObjectInput {
-        name: "objects/z-unselected-16m.bin".to_owned(),
-        kind: ArchiveObjectKind::Dependency,
-        class: EvidenceClass::DependencyObjects,
-        object_id: [0x55; 48],
-        bytes: vec![0x55; filler_len],
-        in_declared_closure: true,
-    }]);
-    let err = archive
-        .retain_proof_set(
-            fixture.a1,
-            &request("archive-precheck"),
-            &unselected_16m,
-            SVC_T6_ARCHIVE_INTAKE_MS,
-            &fixture.scopes,
-            &mut store,
-        )
-        .unwrap_err();
-    assert_eq!(
-        err,
-        HostedArchiveError::MalformedInput("unselected closure object")
-    );
-
-    // Duplicate proof object, invalid object name, and forbidden evidence class
-    // must also fail closed before idempotency lookup.
-    let mut dup_proof = valid_input.clone();
-    dup_proof.objects.push(ArchiveObjectInput {
-        name: "objects/z-dup-proof.ocp".to_owned(),
-        kind: ArchiveObjectKind::Proof,
-        class: EvidenceClass::AcceptedProofBytes,
-        object_id: fixture.proof_id(),
-        bytes: fixture.signed.proof_bytes.clone(),
-        in_declared_closure: false,
-    });
-    assert_eq!(
-        archive
-            .retain_proof_set(
-                fixture.a1,
-                &request("archive-precheck"),
-                &dup_proof,
-                SVC_T6_ARCHIVE_INTAKE_MS,
-                &fixture.scopes,
-                &mut store,
-            )
-            .unwrap_err(),
-        HostedArchiveError::MalformedInput("duplicate proof object")
-    );
-
-    let mut invalid_name = valid_input.clone();
-    invalid_name.proof_name = "../escape.ocp".to_owned();
-    assert_eq!(
-        archive
-            .retain_proof_set(
-                fixture.a1,
-                &request("archive-precheck"),
-                &invalid_name,
-                SVC_T6_ARCHIVE_INTAKE_MS,
-                &fixture.scopes,
-                &mut store,
-            )
-            .unwrap_err(),
-        HostedArchiveError::MalformedInput("object name")
-    );
-
-    // Forbidden evidence class must also fail closed before idempotency lookup.
-    let mut restricted_scopes = HostedScopeService::new();
-    let restricted_preview = EnrollmentPreview::new(
-        fixture.alpha.clone(),
-        digest(99),
-        client_grants(),
-        TransferChoices::none().with(TransferKind::EvidenceRetention),
-        BTreeSet::from([
-            EvidenceClass::AcceptedProofBytes,
-            EvidenceClass::DependencyObjects,
-        ]),
-        RetentionTerms {
-            retention_ms: FIXTURE_RETENTION_MS,
-            cancellation_export_ms: FIXTURE_CANCELLATION_EXPORT_MS,
-        },
-        digest(100),
-    )
-    .unwrap();
-    assert!(matches!(
-        restricted_scopes
-            .enroll(
-                &request("enroll-restricted-precheck"),
-                restricted_preview,
-                vec![(fixture.a1.principal_id, client_grants())],
-            )
-            .unwrap(),
-        HostOutcome::Accepted(_)
-    ));
-    restricted_scopes
-        .set_proof_trust_anchors(&fixture.alpha, fixture.signed.trust_anchors.clone())
-        .unwrap();
-    let mut forbidden_class = valid_input.clone();
-    forbidden_class.objects.push(ArchiveObjectInput {
-        name: "objects/z-forbidden-class.bin".to_owned(),
-        kind: ArchiveObjectKind::WitnessEvidence,
-        class: EvidenceClass::WitnessEvidence,
-        object_id: [0x66; 48],
-        bytes: b"witness-bytes".to_vec(),
-        in_declared_closure: false,
-    });
-    assert_eq!(
-        archive
-            .retain_proof_set(
-                fixture.a1,
-                &request("archive-precheck"),
-                &forbidden_class,
-                SVC_T6_ARCHIVE_INTAKE_MS,
-                &restricted_scopes,
-                &mut store,
-            )
-            .unwrap_err(),
-        HostedArchiveError::MalformedInput("object evidence disclosure")
     );
 }
 
