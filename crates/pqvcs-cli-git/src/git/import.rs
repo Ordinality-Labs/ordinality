@@ -30,6 +30,7 @@ use super::refs::{self, GitState};
 use super::{
     git_unavailable_error, GitUnavailablePolicy, MAX_GIT_CONFIG_BYTES, MAX_SHALLOW_FILE_BYTES,
 };
+use crate::bridge_context::{set_mapping_or_sync_point, BridgeContextGitExt};
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
@@ -75,6 +76,7 @@ fn print_warning(message: &str) {
 
 #[doc(hidden)]
 pub mod fast_files;
+mod head;
 mod stale;
 use fast_files::{
     copy_state, fast_files_state_with_mapping, load_cached_sync_point_with_bridge,
@@ -936,31 +938,7 @@ pub fn filter_wc_state(
     }
 }
 
-/// Summary of commits and parked refs imported from colocated Git.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct ImportSummary {
-    /// Number of Git commits imported into the repository.
-    pub commits: usize,
-    /// Parked Git refs created during import (for example, `refs/ord/parked/main/1`).
-    pub parked_refs: Vec<Vec<u8>>,
-    /// Whether import was skipped because Git was unavailable or refused ownership.
-    pub unavailable: bool,
-}
-
-impl ImportSummary {
-    /// Returns `true` when no commits were imported, no refs were parked, and
-    /// Git did not degrade as unavailable.
-    pub fn is_empty(&self) -> bool {
-        self.commits == 0 && self.parked_refs.is_empty() && !self.unavailable
-    }
-
-    /// Merges another import summary into this one.
-    pub fn extend(&mut self, other: Self) {
-        self.commits = self.commits.saturating_add(other.commits);
-        self.parked_refs.extend(other.parked_refs);
-        self.unavailable |= other.unavailable;
-    }
-}
+pub use pqvcs_cli_bridge_api::ImportSummary;
 
 #[doc(hidden)]
 #[allow(missing_debug_implementations)]
@@ -974,6 +952,7 @@ pub struct Prepared {
     parked: Vec<Parked>,
     #[doc(hidden)]
     pub wc_state: Option<WcState>,
+    adopted_git_head: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1280,9 +1259,10 @@ pub fn prepare_import(
         }
     };
     let git_head_changed = sync.is_none_or(|sync| state.head != sync.head) || new_head != old_head;
+    let adopted_git_head = git_head_changed && !repo_head_changed;
     let wc_parent_head_matches = wc_first_git == new_head.as_ref();
     let mut wc_state = None;
-    if git_head_changed && !repo_head_changed && !wc_parent_head_matches {
+    if adopted_git_head && !wc_parent_head_matches {
         if let Some(head_git) = &new_head {
             let parent = mapping
                 .revision_for_git(head_git)
@@ -1386,6 +1366,7 @@ pub fn prepare_import(
         revisions,
         parked,
         wc_state,
+        adopted_git_head,
     })
 }
 
@@ -1468,7 +1449,7 @@ fn import_impl(
             FastFilesRead::State(state) => {
                 if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
                     if let Some(ctx) = ctx.as_deref_mut() {
-                        ctx.set_mapping_or_sync_point(idx, mapping, cached_sync);
+                        set_mapping_or_sync_point(ctx, idx, mapping, cached_sync);
                         ctx.set_git_state(state.clone());
                     }
                     return Ok(ImportOutcome::Synced(state, ImportSummary::default()));
@@ -1536,7 +1517,7 @@ fn import_impl(
         && same_state_for_sync(repo, idx, mapping.as_ref(), &state, sync, baseline, true)?
     {
         if let Some(ctx) = ctx.as_deref_mut() {
-            ctx.set_mapping_or_sync_point(idx, mapping, cached_sync);
+            set_mapping_or_sync_point(ctx, idx, mapping, cached_sync);
             ctx.set_git(git);
             ctx.set_config(cfg);
             ctx.set_git_state(state.clone());
@@ -1605,7 +1586,13 @@ fn import_impl(
         None,
     )?;
     if publish.is_none() && baseline.is_none() {
-        reconcile_local_head_after_import(repo, &op_id, &state.head, &prepared.view)?;
+        head::reconcile_local_head_after_import(
+            repo,
+            &op_id,
+            &state.head,
+            &prepared.view,
+            prepared.adopted_git_head,
+        )?;
     }
     if let Some(wc_state) = prepared.wc_state {
         wc_state.save(repo)?;
@@ -1634,34 +1621,6 @@ fn outcome_to_summary(outcome: ImportOutcome) -> ImportSummary {
         },
         ImportOutcome::Synced(_, summary) => summary,
     }
-}
-
-fn reconcile_local_head_after_import(
-    repo: &Repo,
-    op_id: &ObjectId,
-    git_head: &HeadState,
-    view: &View,
-) -> Result<(), CliError> {
-    use pqvcs_cli_core::head::{self, LocalHead};
-
-    let Some(current) = head::read(repo)? else {
-        return Ok(());
-    };
-    let desired = match git_head {
-        HeadState::Attached(ref_name) => match branch_for_ref(ref_name) {
-            Some(branch) if view.branch(&branch).is_some() => LocalHead::Attached(branch),
-            _ => LocalHead::Detached,
-        },
-        HeadState::Detached(_) => LocalHead::Detached,
-        HeadState::Unborn(ref_name) => match branch_for_ref(ref_name) {
-            Some(branch) => LocalHead::Attached(branch),
-            None => LocalHead::Detached,
-        },
-    };
-    if current != desired {
-        head::write_transition(repo, op_id, Some(current), &desired)?;
-    }
-    Ok(())
 }
 
 /// Imports Git-side changes using the command's signer.
