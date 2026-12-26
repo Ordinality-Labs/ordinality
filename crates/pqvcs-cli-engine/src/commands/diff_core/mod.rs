@@ -26,7 +26,7 @@ pub use self::render::{
 };
 
 /// Maximum blob size considered for fuzzy rename/copy similarity scoring.
-pub const MAX_SIMILARITY_BLOB_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_SIMILARITY_BLOB_BYTES: usize = 1024 * 1024;
 /// Maximum number of candidate files scored pairwise for fuzzy rename/copy detection.
 pub const MAX_FUZZY_CANDIDATES: usize = 256;
 
@@ -94,14 +94,27 @@ pub struct FileDiff {
     pub patch: Option<String>,
 }
 
+/// Controls how much per-file detail [`compute_tree_diffs`] computes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffDetail {
+    /// Only tree-diff metadata (`path`, `old_path`, `similarity`, `change`,
+    /// `before_kind`, `after_kind`); skips blob reads and line diffing.
+    MetadataOnly,
+    /// Computes `binary`, `insertions`, and `deletions` stats without
+    /// formatting unified patch hunks.
+    StatsOnly,
+    /// Computes stats and formats full unified (or word) patch hunks.
+    FullPatch,
+}
+
 /// Options controlling tree diff computation across `ord diff`, `ord show`, and
 /// `ord log -p`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiffOptions {
     /// Number of context lines around each hunk.
     pub context: usize,
-    /// Whether to generate unified patch text.
-    pub include_patch: bool,
+    /// Level of per-file detail to compute.
+    pub detail: DiffDetail,
     /// Whether to render inline word-level diffs.
     pub word_diff: bool,
     /// Optional rename detection similarity threshold (0..=100).
@@ -114,7 +127,7 @@ impl Default for DiffOptions {
     fn default() -> Self {
         Self {
             context: DEFAULT_CONTEXT_LINES,
-            include_patch: true,
+            detail: DiffDetail::FullPatch,
             word_diff: false,
             find_renames: None,
             find_copies: None,
@@ -222,7 +235,11 @@ pub fn diff_path_entries(
         &item,
         DiffOptions {
             context,
-            include_patch,
+            detail: if include_patch {
+                DiffDetail::FullPatch
+            } else {
+                DiffDetail::StatsOnly
+            },
             word_diff: false,
             find_renames: None,
             find_copies: None,
@@ -242,6 +259,23 @@ fn diff_planned_entry(
     let change = item.change;
     let before_kind = before.map(|entry| entry.kind);
     let after_kind = after.map(|entry| entry.kind);
+
+    if options.detail == DiffDetail::MetadataOnly {
+        return Ok(FileDiff {
+            path: path.to_vec(),
+            old_path: item.old_path.clone(),
+            similarity: item.similarity,
+            change,
+            before_kind,
+            after_kind,
+            binary: false,
+            insertions: None,
+            deletions: None,
+            patch: None,
+        });
+    }
+
+    let include_patch = options.detail == DiffDetail::FullPatch;
     let escaped_new = escape(path);
     let escaped_old = old_path.map_or_else(|| escaped_new.clone(), escape);
 
@@ -268,7 +302,7 @@ fn diff_planned_entry(
             } else {
                 diff_text_lines(old_slice, new_slice, options.context)
             };
-            let patch = if options.include_patch {
+            let patch = if include_patch {
                 let mut text = String::new();
                 let _ = writeln!(text, "diff --ord a/{escaped_old} b/{escaped_new}");
                 write_rename_copy_headers(
@@ -313,7 +347,7 @@ fn diff_planned_entry(
             });
         }
 
-        let patch = if options.include_patch {
+        let patch = if include_patch {
             let mut text = String::new();
             let _ = writeln!(text, "diff --ord a/{escaped_old} b/{escaped_new}");
             write_rename_copy_headers(
@@ -357,7 +391,7 @@ fn diff_planned_entry(
         });
     }
 
-    let patch = if options.include_patch {
+    let patch = if include_patch {
         let mut text = String::new();
         let _ = writeln!(text, "diff --ord a/{escaped_old} b/{escaped_new}");
         match (before, after) {

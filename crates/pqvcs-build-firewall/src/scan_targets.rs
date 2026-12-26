@@ -2,12 +2,13 @@
 //! boundary checks.
 
 #[doc(hidden)]
-pub const PRODUCTION_SCAN_TARGETS: [&str; 33] = [
+pub const PRODUCTION_SCAN_TARGETS: [&str; 34] = [
     "pqvcs-path-guard",
     "pqvcs-kernel",
     "pqvcs-keystore",
     "pqvcs-sign",
     "pqvcs-cli-core",
+    "pqvcs-cli-bridge-api",
     "pqvcs-cli-runtime",
     "pqvcs-cli-hosted",
     "pqvcs-cli-git",

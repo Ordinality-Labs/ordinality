@@ -4,6 +4,7 @@ use pqvcs_cli_engine::revset::by_revision_prefix;
 use pqvcs_cli_engine::revset::date::{parse_date_spec, DateBound};
 use pqvcs_cli_engine::revset::resolve;
 use pqvcs_cli_engine::revset::resolve_set;
+use pqvcs_cli_engine::revset::resolve_with_metadata;
 use pqvcs_cli_engine::revset::unknown_revision_with_suggestion;
 use pqvcs_cli_engine::revset::NoAuthorContext;
 use pqvcs_cli_engine::revset::RevsetContext;
@@ -553,3 +554,4 @@ fn resolves_remote_tracking_refs_with_local_precedence_and_explicit_disambiguati
 }
 
 mod cases_1;
+mod metadata;

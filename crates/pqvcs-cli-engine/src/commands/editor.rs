@@ -24,11 +24,9 @@ const NO_EDITOR_ERROR: &str = "no editor configured and no default editor found 
     run `ord config set --global core.editor <EDITOR>`, set $VISUAL or $EDITOR, or pass -m <MESSAGE>";
 
 /// Scissor line separating the user-editable message from ignored diff context.
-#[doc(hidden)]
 pub const SCISSOR_LINE: &str = "# ------------------------ >8 ------------------------";
 
 /// File name inside `.ord/` used to persist an interactive save draft on failure.
-#[doc(hidden)]
 pub const LAST_EDITMSG_FILE: &str = "LAST_EDITMSG";
 
 #[cfg(windows)]
@@ -128,7 +126,6 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
 
 /// Writes `message` to `<repo_dir>/LAST_EDITMSG` with private `0o600` permissions
 /// on Unix, atomically replacing any existing draft file.
-#[doc(hidden)]
 pub fn write_draft_message(repo_dir: &Path, message: &str) -> Result<PathBuf, CliError> {
     let dest = repo_dir.join(LAST_EDITMSG_FILE);
     for _ in 0..16u8 {
@@ -159,7 +156,6 @@ pub fn write_draft_message(repo_dir: &Path, message: &str) -> Result<PathBuf, Cl
 }
 
 /// Removes a persisted draft message file, ignoring `NotFound`.
-#[doc(hidden)]
 pub fn remove_draft_message(path: &Path) -> Result<(), CliError> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -255,16 +251,7 @@ fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
 }
 
 fn read_colocated_git_editor(repo: &Repo) -> Option<String> {
-    if !crate::git::colocate::is_colocated(repo) {
-        return None;
-    }
-    let Ok(crate::git::config::FoundGitConfig::Ready(_, git_config)) =
-        crate::git::config::find_and_read_read_only(repo)
-    else {
-        return None;
-    };
-    let bytes = git_config.editor?;
-    String::from_utf8(bytes).ok()
+    pqvcs_cli_bridge_api::read_colocated_git_editor(repo)
 }
 
 #[doc(hidden)]

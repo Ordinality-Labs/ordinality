@@ -1,5 +1,5 @@
-use pqvcs_cli_engine::commands::git_remotes::is_excluded_trunk;
 use pqvcs_cli_git::git::import::ImportSummary;
+use pqvcs_cli_git::git::remotes::is_excluded_trunk;
 use pqvcs_cli_git::git::sync::{ExportRefChange, ExportSummary, RefChangeKind};
 use pqvcs_cli_mutate::commands::git::{format_push_dry_run, format_sync_summary};
 use pqvcs_kernel::git::HeadState;
