@@ -221,114 +221,133 @@ where
                 .map_err(|error| TransportError::Rejected(error.to_string()))??;
             return encode_outcome(request.request_id, outcome, encode_export_artifact);
         }
-        let (scope_service, replayed_scopes) = self
-            .control_plane
-            .admission_state()
-            .map_err(|error| TransportError::Rejected(error.to_string()))?;
-        let mut scopes = self.configured_scopes.clone();
-        for (wire, core) in replayed_scopes {
-            scopes.entry(wire).or_insert(core);
+        if !matches!(
+            request.operation.as_str(),
+            "archive" | "export" | "cancel" | "purge"
+        ) {
+            return Err(TransportError::UnknownFrame);
         }
-        let core_scope = scopes
-            .get(&request.scope)
-            .cloned()
-            .ok_or(TransportError::ScopeDenied)?;
-        let caller = HostedCaller {
-            team_id: Some(core_scope.team_id),
-            principal_id: principal_id(identity),
-        };
         let request_id = HostedRequestId::new(request.request_id.clone())
             .map_err(|_| TransportError::MalformedFrame("requestID"))?;
-        let mut worker = self
-            .worker
-            .lock()
-            .map_err(|_| TransportError::Rejected("lifecycle worker lock poisoned".into()))?;
 
-        let request_digest = sha384(&request.payload);
-        let tx_context = LifecycleTransactionContext {
-            actor: identity.to_owned(),
-            scope: core_scope.clone(),
-            request_digest,
-        };
-
-        match request.operation.as_str() {
-            "archive" => {
-                let (input, expected) = decode_archive_payload(&request.payload)
-                    .map_err(|error| TransportError::Rejected(error.to_string()))?;
-                if input.scope != core_scope {
-                    return HostedResponse::new(request.request_id, "host-deny-scope", Vec::new());
-                }
-                worker.set_transaction_context(tx_context);
-                let result = worker.retain_proof_set_checked(
-                    caller,
-                    &request_id,
-                    &input,
-                    logical_time,
-                    &scope_service,
-                    &expected,
-                );
-                worker.clear_transaction_context();
-                let outcome =
-                    result.map_err(|error| TransportError::Rejected(error.to_string()))?;
-                encode_outcome(request.request_id, outcome, encode_archive_receipt)
+        if request.operation == "purge" {
+            if role != PeerRole::Operator {
+                return Err(TransportError::ScopeDenied);
             }
-            "export" => {
-                let ids = decode_export_payload(&request.payload)
-                    .map_err(|error| TransportError::Rejected(error.to_string()))?;
-                worker.set_transaction_context(tx_context);
-                let result = worker.create_export_checked(
-                    caller,
-                    &request_id,
-                    &core_scope,
-                    &ids,
-                    logical_time,
-                    &scope_service,
-                );
-                worker.clear_transaction_context();
-                let outcome =
-                    result.map_err(|error| TransportError::Rejected(error.to_string()))?;
-                encode_outcome(request.request_id, outcome, encode_export_artifact)
-            }
-            "download" => {
-                let export_id = HostedRequestId::new(request.payload.clone())
-                    .map_err(|_| TransportError::MalformedFrame("export requestID"))?;
-                let outcome = worker
-                    .download_export_checked(
-                        caller,
-                        &core_scope,
-                        &export_id,
-                        logical_time,
-                        &scope_service,
-                    )
-                    .map_err(|error| TransportError::Rejected(error.to_string()))?;
-                encode_outcome(request.request_id, outcome, encode_export_artifact)
-            }
-            "cancel" => {
-                worker.set_transaction_context(tx_context);
-                let result = worker.cancel_exports_checked(
-                    caller,
-                    &request_id,
-                    &core_scope,
-                    logical_time,
-                    &scope_service,
-                );
-                worker.clear_transaction_context();
-                let outcome =
-                    result.map_err(|error| TransportError::Rejected(error.to_string()))?;
-                encode_outcome(request.request_id, outcome, encode_cancel_receipt)
-            }
-            "purge" => {
-                if role != PeerRole::Operator {
-                    return Err(TransportError::ScopeDenied);
-                }
-                worker.set_transaction_context(tx_context);
-                let result = worker.run_purge_checked(&request_id, &core_scope, logical_time);
-                worker.clear_transaction_context();
-                let outcome =
-                    result.map_err(|error| TransportError::Rejected(error.to_string()))?;
-                encode_outcome(request.request_id, outcome, encode_deletion_report)
-            }
-            _ => Err(TransportError::UnknownFrame),
+            let core_scope = match self.configured_scopes.get(&request.scope).cloned() {
+                Some(scope) => scope,
+                None => self
+                    .control_plane
+                    .with_admission_scope(&request.scope, |_scope_service, replayed_core| {
+                        replayed_core.cloned()
+                    })
+                    .map_err(|error| TransportError::Rejected(error.to_string()))?
+                    .ok_or(TransportError::ScopeDenied)?,
+            };
+            let request_digest = sha384(&request.payload);
+            let tx_context = LifecycleTransactionContext {
+                actor: identity.to_owned(),
+                scope: core_scope.clone(),
+                request_digest,
+            };
+            let mut worker = self
+                .worker
+                .lock()
+                .map_err(|_| TransportError::Rejected("lifecycle worker lock poisoned".into()))?;
+            worker.set_transaction_context(tx_context);
+            let result = worker.run_purge_checked(&request_id, &core_scope, logical_time);
+            worker.clear_transaction_context();
+            let outcome = result.map_err(|error| TransportError::Rejected(error.to_string()))?;
+            return encode_outcome(request.request_id, outcome, encode_deletion_report);
         }
+
+        self.control_plane
+            .with_admission_scope(&request.scope, |scope_service, replayed_core| {
+                let core_scope = self
+                    .configured_scopes
+                    .get(&request.scope)
+                    .or(replayed_core)
+                    .cloned()
+                    .ok_or(TransportError::ScopeDenied)?;
+                let caller = HostedCaller {
+                    team_id: Some(core_scope.team_id),
+                    principal_id: principal_id(identity),
+                };
+                let request_digest = sha384(&request.payload);
+                let tx_context = LifecycleTransactionContext {
+                    actor: identity.to_owned(),
+                    scope: core_scope.clone(),
+                    request_digest,
+                };
+
+                match request.operation.as_str() {
+                    "archive" => {
+                        let (input, expected) = decode_archive_payload(&request.payload)
+                            .map_err(|error| TransportError::Rejected(error.to_string()))?;
+                        if input.scope != core_scope {
+                            return HostedResponse::new(
+                                request.request_id,
+                                "host-deny-scope",
+                                Vec::new(),
+                            );
+                        }
+                        let mut worker = self.worker.lock().map_err(|_| {
+                            TransportError::Rejected("lifecycle worker lock poisoned".into())
+                        })?;
+                        worker.set_transaction_context(tx_context);
+                        let result = worker.retain_proof_set_checked(
+                            caller,
+                            &request_id,
+                            &input,
+                            logical_time,
+                            scope_service,
+                            &expected,
+                        );
+                        worker.clear_transaction_context();
+                        let outcome =
+                            result.map_err(|error| TransportError::Rejected(error.to_string()))?;
+                        encode_outcome(request.request_id, outcome, encode_archive_receipt)
+                    }
+                    "export" => {
+                        let ids = decode_export_payload(&request.payload)
+                            .map_err(|error| TransportError::Rejected(error.to_string()))?;
+                        let mut worker = self.worker.lock().map_err(|_| {
+                            TransportError::Rejected("lifecycle worker lock poisoned".into())
+                        })?;
+                        worker.set_transaction_context(tx_context);
+                        let result = worker.create_export_checked(
+                            caller,
+                            &request_id,
+                            &core_scope,
+                            &ids,
+                            logical_time,
+                            scope_service,
+                        );
+                        worker.clear_transaction_context();
+                        let outcome =
+                            result.map_err(|error| TransportError::Rejected(error.to_string()))?;
+                        encode_outcome(request.request_id, outcome, encode_export_artifact)
+                    }
+                    "cancel" => {
+                        let mut worker = self.worker.lock().map_err(|_| {
+                            TransportError::Rejected("lifecycle worker lock poisoned".into())
+                        })?;
+                        worker.set_transaction_context(tx_context);
+                        let result = worker.cancel_exports_checked(
+                            caller,
+                            &request_id,
+                            &core_scope,
+                            logical_time,
+                            scope_service,
+                        );
+                        worker.clear_transaction_context();
+                        let outcome =
+                            result.map_err(|error| TransportError::Rejected(error.to_string()))?;
+                        encode_outcome(request.request_id, outcome, encode_cancel_receipt)
+                    }
+                    _ => Err(TransportError::UnknownFrame),
+                }
+            })
+            .map_err(|error| TransportError::Rejected(error.to_string()))?
     }
 }
