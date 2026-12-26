@@ -42,7 +42,7 @@ const INTERIM_PACKAGES: &[&str] = &[
     "pqvcs-cli",
     "pqvcs-keystore",
 ];
-const CLI_PACKAGE: &[&str] = &["pqvcs-cli"];
+const FAULT_TESTS_PACKAGE: &[&str] = &["pqvcs-cli-fault-tests"];
 
 /// One release selector run whose evidence is independently required.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -292,7 +292,7 @@ pub fn feature_qualification_plan() -> Vec<RunPlan> {
         },
         RunPlan {
             kind: RunKind::FaultInjection,
-            package_scope: PackageScope::Packages(CLI_PACKAGE),
+            package_scope: PackageScope::Packages(FAULT_TESTS_PACKAGE),
             feature_selection: FeatureSelection::Enabled("fault-injection"),
             selector: SelectorKind::FaultInjection,
             pinned_tests: &[],
@@ -948,12 +948,12 @@ mod tests {
     use super::*;
 
     // Feature: m4-server-core, Property AT-C19/AT-C20: release feature qualification exact selector and outcome closure
-
     const DEFAULT_TEST: &str =
         "pqvcs-server-core::pqvcs_server_core$feature_qualification::tests::dummy_default";
     const BACKEND_TEST: &str =
         "pqvcs-kernel::integration$unit::root_backend_tests::production_flag_is_refused";
-    const FAULT_TEST: &str = "pqvcs-cli::integration$prop_checkout_safety::prop_checkout_safety";
+    const FAULT_TEST: &str =
+        "pqvcs-cli-fault-tests::fault_integration$prop_checkout_safety::prop_checkout_safety";
     const EXTRA_TEST: &str =
         "pqvcs-server-core::pqvcs_server_core$feature_qualification::tests::extra";
     const IGNORED_TEST: &str =
