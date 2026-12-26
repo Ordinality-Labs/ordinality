@@ -1658,18 +1658,44 @@ try {
         $clippyMessageFormatArgs = @("--message-format=json-render-diagnostics")
     }
 
+    function Invoke-WithoutRustcWrapper([scriptblock]$Command) {
+        $hadRustcWrapper = Test-Path Env:RUSTC_WRAPPER
+        $prevRustcWrapper = $env:RUSTC_WRAPPER
+        $hadCargoBuildRustcWrapper = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER
+        $prevCargoBuildRustcWrapper = $env:CARGO_BUILD_RUSTC_WRAPPER
+        try {
+            $env:RUSTC_WRAPPER = ""
+            $env:CARGO_BUILD_RUSTC_WRAPPER = ""
+            & $Command
+        } finally {
+            if ($hadRustcWrapper) {
+                $env:RUSTC_WRAPPER = $prevRustcWrapper
+            } else {
+                Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue
+            }
+            if ($hadCargoBuildRustcWrapper) {
+                $env:CARGO_BUILD_RUSTC_WRAPPER = $prevCargoBuildRustcWrapper
+            } else {
+                Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
     if ($CiStatic) {
         $ciStaticClippyFault = ($ScopeFault -ne "false")
         $ciStaticClippyNoDefault = ($ScopeNoDefault -ne "false")
+        # PowerShell < 7.5 drops empty env vars, so also pass a Cargo --config
+        # override to disable build.rustc-wrapper on clippy-driver invocations.
+        $clippyWrapperArgs = @("--config", "build.rustc-wrapper=''")
 
-        Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs @clippyMessageFormatArgs -- -D warnings }
+        Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked --workspace --all-targets @featureArgs @clippyMessageFormatArgs -- -D warnings } }
         if ($ciStaticClippyFault) {
-            Record-CargoJsonUnits "cargo clippy (fault-injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings }
+            Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } }
         } else {
             Write-Host "==> cargo clippy (fault-injection) (skipped; outside fault closure)" -ForegroundColor Cyan
         }
         if ($ciStaticClippyNoDefault) {
-            Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings }
+            Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } }
         } else {
             Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
         }
