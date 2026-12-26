@@ -21,7 +21,8 @@ use super::{
     all_reachable_with_remotes_cached, by_change_prefix, by_revision_prefix, can_be_revset_alias,
     current_view_from, load_change_cached, parse_revset_with_aliases, resolve_prefix_base,
     revision_digits, strip_caret_offset, strip_tilde_offset, unknown_revision_with_suggestion,
-    walk_parents, Evaluator, ParentStep, RevsetContext, RevsetExpr, MIN_CHANGE_PREFIX,
+    walk_parents, Evaluator, ParentStep, ResolvedRevision, RevsetContext, RevsetExpr,
+    MIN_CHANGE_PREFIX,
 };
 
 /// Lazily loaded or caller-borrowed [`View`].
@@ -173,6 +174,13 @@ impl<'a> RevsetResolver<'a> {
 
     /// Resolves a single-revision expression `expr` to its [`ObjectId`].
     pub fn resolve(&mut self, expr: &str) -> Result<ObjectId, CliError> {
+        self.resolve_with_metadata(expr).map(|resolved| resolved.id)
+    }
+
+    /// Resolves a single-revision expression `expr`, also returning whether it
+    /// directly targets the live working-copy tip `@` (including via revset
+    /// aliases) with no parent-offset walk.
+    pub fn resolve_with_metadata(&mut self, expr: &str) -> Result<ResolvedRevision, CliError> {
         let mut seen = BTreeSet::new();
         self.resolve_single_inner(expr, &mut seen, 0)
     }
@@ -478,7 +486,7 @@ impl<'a> RevsetResolver<'a> {
         expr: &str,
         seen: &mut BTreeSet<String>,
         depth: usize,
-    ) -> Result<ObjectId, CliError> {
+    ) -> Result<ResolvedRevision, CliError> {
         let unknown = || CliError::UnknownRevision(expr.to_owned());
         if expr.is_empty() {
             return Err(unknown());
@@ -493,7 +501,12 @@ impl<'a> RevsetResolver<'a> {
         let mut alias_candidates: Vec<(&str, usize)> = Vec::new();
         loop {
             if let Some(base) = self.resolve_exact_base(remaining)? {
-                return walk_parents(self.store, base, &steps, expr, &mut self.changes);
+                let targets_working_copy = remaining == "@" && steps.is_empty();
+                let id = walk_parents(self.store, base, &steps, expr, &mut self.changes)?;
+                return Ok(ResolvedRevision {
+                    id,
+                    targets_working_copy,
+                });
             }
             if can_be_revset_alias(remaining) {
                 alias_candidates.push((remaining, steps.len()));
@@ -533,7 +546,11 @@ impl<'a> RevsetResolver<'a> {
                 &mut self.changes,
             ) {
                 Ok(base) => {
-                    return walk_parents(self.store, base, &steps, expr, &mut self.changes);
+                    let id = walk_parents(self.store, base, &steps, expr, &mut self.changes)?;
+                    return Ok(ResolvedRevision {
+                        id,
+                        targets_working_copy: false,
+                    });
                 }
                 Err(CliError::UnknownRevision(_)) => break,
                 Err(other) => return Err(other),
@@ -561,13 +578,18 @@ impl<'a> RevsetResolver<'a> {
                     seen.remove(candidate);
                     let base = base?;
                     let candidate_steps = steps.get(..step_count).unwrap_or(&steps);
-                    return walk_parents(
+                    let id = walk_parents(
                         self.store,
-                        base,
+                        base.id,
                         candidate_steps,
                         expr,
                         &mut self.changes,
-                    );
+                    )?;
+                    return Ok(ResolvedRevision {
+                        id,
+                        targets_working_copy: base.targets_working_copy
+                            && candidate_steps.is_empty(),
+                    });
                 }
             }
         }
