@@ -140,7 +140,7 @@ fn preseed_restart_fault_prefix(target_root: &Path) {
     assert_clean_seed_scan(target_root);
 }
 
-use crate::common::storage::read_all;
+use pqvcs_server_sim_test_support::storage::read_all;
 
 fn host_platform() -> MatrixHostPlatform {
     match std::env::consts::OS {
@@ -206,7 +206,9 @@ fn execute_rows() -> Vec<WindowsHistoryCaseEvidence> {
     let next = AtomicUsize::new(0);
     let results: Vec<Mutex<Option<WindowsHistoryCaseEvidence>>> =
         (0..cases.len()).map(|_| Mutex::new(None)).collect();
-    let worker_count = crate::common::workers().min(cases.len()).max(1);
+    let worker_count = pqvcs_server_sim_test_support::workers()
+        .min(cases.len())
+        .max(1);
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
             scope.spawn(|| loop {

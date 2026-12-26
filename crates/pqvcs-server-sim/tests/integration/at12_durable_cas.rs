@@ -4,7 +4,7 @@ use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
 use pqvcs_server_ops::cas::{CasError, CasLimits, CasNonce, CasStore, ObjectHasher};
 use pqvcs_server_sim::{SimStorageFs, SimStorageOperation};
 
-use crate::common::FoldHasher;
+use pqvcs_server_sim_test_support::FoldHasher;
 /// resistant and must never be used as production evidence.
 fn path(text: &str) -> StoragePath {
     StoragePath::parse(text.as_bytes()).expect("valid test path")

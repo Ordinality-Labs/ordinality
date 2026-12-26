@@ -27,7 +27,7 @@
     },
     "pqvcs-cli-git": {
       "unreferenced_pub": 79,
-      "own_test_only_pub": 327
+      "own_test_only_pub": 328
     },
     "pqvcs-cli-hosted": {
       "unreferenced_pub": 10,
@@ -162,7 +162,7 @@
       "own_test_only_pub": 47
     },
     "pqvcs-server-sim-test-support": {
-      "unreferenced_pub": 222,
+      "unreferenced_pub": 42,
       "own_test_only_pub": 0
     },
     "pqvcs-sign": {

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
-use crate::common::test_keys::{
+use crate::test_keys::{
     load_key_pair, TEST_ONLY_STRICT_M6_AGENT_KEY, TEST_ONLY_STRICT_M6_DEVICE_KEY,
 };
 
@@ -30,7 +30,7 @@ use pqvcs_wire::capsule;
 use pqvcs_wire::hosted_enrollment::{EvidenceClass, HostedRepositoryIdentity, HostedScope};
 
 pub const POSITIVE_PROOF: &[u8] =
-    include_bytes!("../../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
+    include_bytes!("../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
 
 pub struct SignedM6Proof {
     pub proof_bytes: Vec<u8>,

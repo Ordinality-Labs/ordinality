@@ -1363,6 +1363,7 @@ name = "pqvcs-server-sim-test-support"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "pqvcs-kernel",
  "pqvcs-server-admission",
  "pqvcs-server-concealment",
  "pqvcs-server-error",
