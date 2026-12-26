@@ -57,6 +57,8 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "README.md",
             "CONTRIBUTING.md",
             "SECURITY.md",
+            "deploy/appliance/README.md",
+            "deploy/appliance/Dockerfile",
             "docs/guides/integration-and-conflicts.md",
             "sidecars/sentry-telemetry/README.md",
             ".github/ISSUE_TEMPLATE/bug_report.yml",
@@ -95,9 +97,16 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
                 self.assertEqual(out["static_scripts"], "true")
                 self.assertEqual(out["linux_rust"], "false")
 
-        cli_out = self.classify_stdin("crates/pqvcs-cli/src/cli.rs\n", mode="check")
-        self.assertEqual(cli_out["docs_static"], "true")
-        self.assertEqual(cli_out["linux_rust"], "true")
+        for cli_help_path in (
+            "crates/pqvcs-cli/src/cli.rs",
+            "crates/pqvcs-cli/src/cli/help.rs",
+            "crates/pqvcs-cli/src/cli/dispatch.rs",
+            "crates/pqvcs-cli-hosted/src/hosted.rs",
+        ):
+            with self.subTest(cli_help_path=cli_help_path):
+                cli_out = self.classify_stdin(f"{cli_help_path}\n", mode="check")
+                self.assertEqual(cli_out["docs_static"], "true")
+                self.assertEqual(cli_out["linux_rust"], "true")
 
         non_docs_rust = self.classify_stdin("crates/pqvcs-kernel/src/lib.rs\n", mode="check")
         self.assertEqual(non_docs_rust["docs_static"], "false")

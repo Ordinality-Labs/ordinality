@@ -26,6 +26,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+try:
+    from scripts import doc_honesty_appliance as _appliance
+except ImportError:
+    import doc_honesty_appliance as _appliance
+
 REPO = Path(__file__).resolve().parents[1]
 
 PUBLIC_DOC_FILES = tuple(Path(p) for p in ("README.md", "CONTRIBUTING.md", "SECURITY.md"))
@@ -33,7 +38,7 @@ PUBLIC_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"))
 PUBLIC_DOC_DIRS = tuple(
     Path(p)
     for p in (
-        "docs/format-spec", "docs/onramp", "docs/guides", "docs/prototypes",
+        "deploy", "docs/format-spec", "docs/onramp", "docs/guides", "docs/prototypes",
         "docs/m2", "docs/m3", "docs/m4", "docs/m5", "docs/m6", "docs/m7",
         "docs/m8", "docs/m9", "sidecars",
     )
@@ -544,6 +549,8 @@ def scan_markdown_text(
                     f"{rel_path}:{lineno}: unqualified claim of a shipped daemon or production multi-user service"
                 )
 
+        violations.extend(_appliance.check_hosted_markdown_block(rel_path, block, joined))
+
         # 5. Check bidirectional macOS CI / platform honesty.
         if macos_ci_manual_only and MACOS_MENTION_RE.search(joined):
             for clause in CLAUSE_SPLIT_RE.split(joined):
@@ -599,6 +606,9 @@ def scan_repository(repo_root: Path) -> list[str]:
     for rel in PUBLIC_ENTRY_POINT_FILES:
         if rel not in scanned and (repo_root / rel).is_file():
             violations.extend(scan_hygiene_lines(rel.as_posix(), (repo_root / rel).read_text(encoding="utf-8")))
+    violations.extend(_appliance.check_appliance_dockerfile_rust_pin(repo_root))
+    violations.extend(_appliance.check_appliance_preview_disclaimer(repo_root))
+    violations.extend(_appliance.scan_cli_help_and_prototype_sources(repo_root))
     return violations
 
 
@@ -671,7 +681,8 @@ class DocHonestyRepositoryTests(unittest.TestCase):
     def test_public_docs_pass_honesty_scan(self) -> None:
         files = iter_public_markdown_files(REPO)
         for rel in (
-            "README.md", "CONTRIBUTING.md", "SECURITY.md", "docs/format-spec/03-keys-and-signatures.md",
+            "README.md", "CONTRIBUTING.md", "SECURITY.md", "deploy/appliance/README.md",
+            "docs/format-spec/03-keys-and-signatures.md",
             "docs/onramp/README.md", "docs/guides/agent-workflows.md", "docs/guides/five-minute-demo.md",
             "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md",
             "docs/prototypes/README.md", "sidecars/sentry-telemetry/README.md",
@@ -975,6 +986,9 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(scan_spec_paths(root), [])
+
+
+ApplianceAndHostedHonestyTests = _appliance.make_appliance_honesty_test_case(scan_repository)
 
 
 if __name__ == "__main__":
