@@ -655,12 +655,28 @@ class CliDocsCoverageTests(unittest.TestCase):
         ):
             self.assertIn(cmd, cmd_flags)
 
-        sign_inputs, sign_outputs = self.mod.extract_action_yaml_io(
-            (ROOT / "actions" / "sign" / "action.yml").read_text(encoding="utf-8")
+    def test_extract_action_yaml_io_parses_inputs_and_outputs(self) -> None:
+        inputs, outputs = self.mod.extract_action_yaml_io(
+            "name: Test Action\n"
+            "inputs:\n"
+            "  files:\n"
+            "    description: >-\n"
+            "      Files to sign.\n"
+            "    required: true\n"
+            "  key:\n"
+            "    required: false\n"
+            "  profile:\n"
+            "    default: default\n"
+            "outputs:\n"
+            "  bundle:\n"
+            "    description: Bundle path\n"
+            "  attestations:\n"
+            "    description: Attestation paths\n"
+            "runs:\n"
+            "  using: composite\n"
         )
-        self.assertEqual(len(sign_inputs), 18)
-        self.assertEqual(len(sign_outputs), 4)
-        self.assertIn("attestations", sign_outputs)
+        self.assertEqual(inputs, ["files", "key", "profile"])
+        self.assertEqual(outputs, ["bundle", "attestations"])
 
     def _build_synthetic_onramp_repo(self, tmp_root: Path) -> None:
         sign_src = tmp_root / "crates" / "pqvcs-sign" / "src"
