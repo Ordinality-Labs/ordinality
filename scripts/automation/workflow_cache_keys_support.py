@@ -12,18 +12,19 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
     check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
     windows_jobs = {
         "windows_build", "windows_static", "windows_e5", "windows_pr_core_build",
-        "windows_secondary_fault_build", "windows_secondary_no_default_build",
+        "windows_secondary_fault_build", "windows_secondary_no_default",
     }
     target_cache_jobs = (
         "linux_build",
         "linux_static",
         "linux_secondary",
+        "linux_verify_proof_action",
         "windows_build",
         "windows_static",
         "windows_e5",
         "windows_pr_core_build",
         "windows_secondary_fault_build",
-        "windows_secondary_no_default_build",
+        "windows_secondary_no_default",
         "macos_build",
         "macos_clippy",
         "macos_secondary",
@@ -45,10 +46,14 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
             test_case.assertIsNotNone(step_match, f"missing mtime restore step in {job_name}")
             assert step_match is not None
             step_body = step_match.group(1)
-            test_case.assertIn(
-                "if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''",
-                step_body,
+            expected_mtime_if = (
+                "if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
             )
+            if job_name == "linux_static":
+                expected_mtime_if = (
+                    "if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
+                )
+            test_case.assertIn(expected_mtime_if, step_body)
             if job_name in windows_jobs:
                 test_case.assertIn("shell: cmd", step_body)
                 test_case.assertNotIn("shell: pwsh", step_body)
@@ -95,7 +100,7 @@ def assert_secondary_jobs_restore_cargo_nextest_cache(
         "      - name: Check preinstalled cargo-nextest\n"
     )
     for job_name in (
-        "linux_secondary", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default_build",
+        "linux_secondary", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default",
     ):
         with test_case.subTest(nextest_restore_job=job_name):
             match = re.search(

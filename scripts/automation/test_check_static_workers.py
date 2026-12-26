@@ -10,9 +10,11 @@ import unittest
 from pathlib import Path
 
 try:
+    from scripts.automation.check_static_script_only_test import CheckShCiStaticScriptOnlyMixin
     from scripts.automation.check_static_workers_contract_test import CheckStaticWorkersContractMixin
     from scripts.automation.harness_helpers import write_stub_binary as _write_python_stub_binary
 except ModuleNotFoundError:
+    from check_static_script_only_test import CheckShCiStaticScriptOnlyMixin
     from check_static_workers_contract_test import CheckStaticWorkersContractMixin
     from harness_helpers import write_stub_binary as _write_python_stub_binary
 
@@ -93,7 +95,7 @@ class CheckStaticWorkersContractTest(CheckStaticWorkersContractMixin, unittest.T
     pass
 
 
-class CheckShCiStaticBehaviorTest(unittest.TestCase):
+class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -298,8 +300,8 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
             f"unexpected scripts/automation unittest run in --ci-static: {records}",
         )
         self.assertFalse(
-            any("scripts/m8-lab" in " ".join(r["args"]) and "unittest" in r["args"] for r in records),
-            f"unexpected scripts/m8-lab unittest run in --ci-static: {records}",
+            any("scripts/m8_lab" in " ".join(r["args"]) and "unittest" in r["args"] for r in records),
+            f"unexpected scripts/m8_lab unittest run in --ci-static: {records}",
         )
         fmt_records = [r for r in records if r["args"][:1] == ["scripts/check_fmt.py"]]
         self.assertEqual(len(fmt_records), 1, fmt_records)
@@ -345,13 +347,7 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
             env["CARGO_TARGET_DIR"] = str(target_dir)
             env["STUB_PYTHON_LOG"] = str(py_log)
             env.pop("CI", None)
-            return subprocess.run(
-                ["bash", str(repo / "scripts" / "check.sh"), "--ci-static", *extra_args],
-                cwd=repo,
-                env=env,
-                capture_output=True,
-                text=True,
-            )
+            return subprocess.run(["bash", str(repo / "scripts" / "check.sh"), "--ci-static", *extra_args], cwd=repo, env=env, capture_output=True, text=True)
 
         cases = (
             ("omitted_runs_both", [], True, True),
@@ -909,7 +905,6 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("Linux CI lane E5 checks passed.", proc.stdout)
         self.assertNotIn("==> cargo test --doc", proc.stdout)
-
         adapter_args = adapter_log.read_text(encoding="utf-8").splitlines()
         for flag in ("--profile", "ci", "--e5-only", "--archive-file", "--extract-to"):
             self.assertIn(flag, adapter_args)

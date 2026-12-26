@@ -1728,7 +1728,7 @@ try {
     }
 
     # Check all interim-backend packages in one invocation to unify dependencies.
-    $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-runtime", "-p", "pqvcs-cli-hosted", "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli-engine", "-p", "pqvcs-cli-proof", "-p", "pqvcs-cli-rehearse", "-p", "pqvcs-cli-agent", "-p", "pqvcs-cli-inspect", "-p", "pqvcs-cli-mutate", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
+    $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-bridge-api", "-p", "pqvcs-cli-runtime", "-p", "pqvcs-cli-hosted", "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli-engine", "-p", "pqvcs-cli-proof", "-p", "pqvcs-cli-rehearse", "-p", "pqvcs-cli-agent", "-p", "pqvcs-cli-inspect", "-p", "pqvcs-cli-mutate", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
     # Pass 3 Clippy only lints the three crates with mldsa-context cfg gates; CLI crates
     # are guarded by scripts/check-cli-mldsa-cfg.py and still built/tested via $interim.
     $interimClippy = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "--no-default-features")
@@ -2419,7 +2419,7 @@ try {
     }
     if (Test-StepEnabled "M8Lab") {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the M8 lab harness unit tests" }
-        $localStaticSteps.Add(@{ Name = "M8 lab harness unit tests"; Key = "m8_lab"; Weight = 2; Args = @("-m", "unittest", "discover", "-s", "scripts/m8-lab", "-p", "test_*.py") })
+        $localStaticSteps.Add(@{ Name = "M8 lab harness unit tests"; Key = "m8_lab"; Weight = 2; Args = @("-m", "unittest", "discover", "-s", "scripts/m8_lab", "-p", "test_*.py") })
     }
     if (Test-StepEnabled "M9Corpus") {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the M9 corpus, schema and byte-identical tests" }

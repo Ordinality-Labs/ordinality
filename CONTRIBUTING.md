@@ -92,15 +92,18 @@ cargo run -q --locked -p pqvcs-build-firewall -- .
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p pqvcs-build-firewall --all-targets --features provenance -- -D warnings
 cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli-fault-tests --lib --test fault_integration --features fault-injection -- -D warnings
-cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
+cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core -- -D warnings
 cargo test --locked -p pqvcs-hosted-client --lib
 cargo deny --locked --all-features check
 python3 scripts/privacy-guard.py
 python3 scripts/check-action-pins.py
 python3 scripts/naming-guard.py --strict-baseline
+python3 scripts/check-python-imports.py
+python3 scripts/check-cli-mldsa-cfg.py
 python3 scripts/check-no-path-attrs.py
 python3 scripts/check-wildcard-reexports.py
-python3 scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100
+python3 scripts/check-file-size-ratchet.py --check-slack
+python3 scripts/check-visibility-ratchet.py
 python3 scripts/check-cli-docs-coverage.py
 git diff --check
 ```

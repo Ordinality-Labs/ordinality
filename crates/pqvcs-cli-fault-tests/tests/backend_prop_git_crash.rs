@@ -25,7 +25,7 @@ use pqvcs_cli_core::test_env::EnvGuard;
 use pqvcs_cli_git::git::binary::Git;
 use pqvcs_cli_git::git::config::GitConfig;
 use pqvcs_cli_git::git::{colocate, mapping, sync};
-use pqvcs_cli_git::BridgeContext;
+use pqvcs_cli_git::{BridgeContext, BridgeContextGitExt};
 use pqvcs_cli_wc::wc::scan;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};

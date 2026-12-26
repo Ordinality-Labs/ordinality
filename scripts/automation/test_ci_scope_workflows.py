@@ -51,7 +51,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "windows_e5",
             "windows_pr_core_build",
             "windows_secondary_fault_build",
-            "windows_secondary_no_default_build",
+            "windows_secondary_no_default",
         )
         for job_name in compile_jobs:
             with self.subTest(job=job_name):
@@ -190,8 +190,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "windows_e5": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'",
             "windows_secondary_fault_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
             "windows_secondary_fault_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
-            "windows_secondary_no_default_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
-            "windows_secondary_no_default_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "windows_secondary_no_default": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
             "windows_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
         }
         for job_name, expected_if in expected_windows_ifs.items():
@@ -201,7 +200,63 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                     self._extract_check_workflow_job_body(workflow_text, job_name),
                 )
         linux_static_body = self._extract_check_workflow_job_body(workflow_text, "linux_static")
-        self.assertIn('scripts/check.sh --ci-static --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}"', linux_static_body)
+        self.assertIn("SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}", linux_static_body)
+        self.assertIn(
+            'scripts/check.sh --ci-static --scope-linux-rust "${SCOPE_LINUX_RUST}" --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}"',
+            linux_static_body,
+        )
+        rust_guarded_steps = (
+            "Setup pinned Rust toolchain",
+            "Restore sccache cache",
+            "Check preinstalled sccache",
+            "Install sccache",
+            "Save sccache cache",
+            "Export GitHub Actions cache env",
+            "Configure sccache",
+            "Restore mold cache",
+            "Check preinstalled mold",
+            "Install mold",
+            "Save mold cache",
+            "Cache Cargo registry and tools",
+            "Configure mold",
+            "Compute AWS-LC prefix cache key",
+            "Restore AWS-LC static prefix cache",
+            "Activate AWS-LC static prefix",
+            "Restore target cache",
+            "Restore source mtimes from target cache",
+            "Prepare target cache pruning",
+            "Check preinstalled cargo-deny",
+            "Restore cargo-deny cache",
+            "Install cargo-deny",
+            "Save cargo-deny cache",
+            "Restore cargo-deny advisory-db cache",
+            "Run Linux doctests",
+            "Prune stale target artifacts",
+            "Save target cache",
+            "Save cargo-deny advisory-db cache",
+        )
+        for step_name in rust_guarded_steps:
+            with self.subTest(linux_static_step=step_name):
+                step_match = re.search(
+                    rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)",
+                    linux_static_body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(step_match, f"missing step {step_name} in linux_static")
+                assert step_match is not None
+                if_line = next(
+                    (
+                        line.strip()
+                        for line in step_match.group(1).splitlines()
+                        if line.strip().startswith("if:")
+                    ),
+                    "",
+                )
+                self.assertIn(
+                    "needs.scope.outputs.linux_rust == 'true'",
+                    if_line,
+                    f"linux_static step {step_name!r} must be guarded by needs.scope.outputs.linux_rust == 'true', got: {if_line!r}",
+                )
         windows_static_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
         self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT"', windows_static_body)
 
@@ -243,7 +298,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         pr_cases = (
             ("docs-only-auto", "README.md", "docs update\n", "false", "false"),
             ("auto-only", "scripts/automation/dummy.py", "# automation\n", "true", "false"),
-            ("m8-lab-only", "scripts/m8-lab/m8_lab.py", "# m8 lab\n", "false", "true"),
+            ("m8-lab-only", "scripts/m8_lab/m8_lab.py", "# m8 lab\n", "false", "true"),
         )
         last_head = base
         for branch, rel_path, content, exp_auto, exp_m8 in pr_cases:
@@ -323,12 +378,18 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         worker_lines = auto_step_lines("Test worker helpers")
         self.assertIn("if: needs.scope.outputs.automation == 'true'", worker_lines)
-        self.assertIn("run: python3 scripts/automation/run_tests.py", worker_lines)
+        self.assertIn("AUTOMATION_EVENT_NAME: ${{ github.event_name }}", worker_lines)
+        self.assertIn('if [[ "$AUTOMATION_EVENT_NAME" == "pull_request" ]]; then', worker_lines)
+        self.assertIn(
+            "git diff --name-only HEAD^1 HEAD | python3 scripts/automation/run_tests.py --paths-stdin",
+            worker_lines,
+        )
+        self.assertIn("python3 scripts/automation/run_tests.py", worker_lines)
 
         m8_lab_lines = auto_step_lines("Test M8 lab harness")
         self.assertIn("if: needs.scope.outputs.m8_lab == 'true'", m8_lab_lines)
         self.assertIn(
-            "run: python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'",
+            "run: python3 -m unittest discover -s scripts/m8_lab -p 'test_*.py'",
             m8_lab_lines,
         )
 
@@ -356,7 +417,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         windows_body = self._extract_check_workflow_job_body(workflow_text, "windows")
         self.assertIn(
-            "needs: [scope, windows_build, windows_static, windows_e5, windows_pr_core_build, windows_pr_core_shard, windows_secondary_fault_build, windows_secondary_fault_shard, windows_secondary_no_default_build, windows_secondary_no_default_shard, windows_shard, windows_sentry_sidecar]",
+            "needs: [scope, windows_build, windows_static, windows_e5, windows_pr_core_build, windows_pr_core_shard, windows_secondary_fault_build, windows_secondary_fault_shard, windows_secondary_no_default, windows_shard, windows_sentry_sidecar]",
             windows_body,
         )
 
@@ -582,7 +643,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         assert step_match is not None
         step_lines = [line.strip() for line in step_match.group(1).splitlines()]
         self.assertIn(
-            "key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}",
+            "key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}",
             step_lines,
         )
         self.assertIn(

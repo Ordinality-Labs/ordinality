@@ -30,7 +30,7 @@ use crate::keys::{ensure_key_store_outside_repo, VerifiedKeyStore};
 use crate::ops::{record_batch_coalesced, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
-use crate::wc::scan::{RevisionScan, SnapshotReport};
+use crate::wc::scan::RevisionScan;
 
 mod format;
 mod patch;
@@ -299,6 +299,12 @@ fn save_with_terminal_and_input(
             let hooks_ran = crate::hooks::has_pre_save_hooks(&repo_root, &config, colocated)?;
             if hooks_ran {
                 crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+            } else {
+                crate::hooks::warn_skipped_tracked_hook(
+                    &repo_root,
+                    &config,
+                    crate::hooks::HookStage::PreSave,
+                );
             }
             let final_message = crate::hooks::run_commit_msg(
                 &repo_root,
@@ -364,6 +370,17 @@ fn save_with_terminal_and_input(
                     resolved_message = Some(final_msg);
                 }
                 repo = ctx.open_repo(LockMode::Write)?;
+            } else {
+                crate::hooks::warn_skipped_tracked_hook(
+                    repo.root(),
+                    repo.config(),
+                    crate::hooks::HookStage::PreSave,
+                );
+                crate::hooks::warn_skipped_tracked_hook(
+                    repo.root(),
+                    repo.config(),
+                    crate::hooks::HookStage::CommitMsg,
+                );
             }
         }
         let pre_editor_scan = (!hooks_ran).then_some(patch_pre_scan).flatten();
@@ -766,7 +783,13 @@ fn save_with_terminal_and_input(
                     ctx.write_warning(&err.to_string());
                 }
             }
-            Ok(false) => {}
+            Ok(false) => {
+                crate::hooks::warn_skipped_tracked_hook(
+                    &post_save_root,
+                    &post_save_config,
+                    crate::hooks::HookStage::PostSave,
+                );
+            }
             Err(err) => {
                 ctx.write_warning(&err.to_string());
             }
@@ -820,25 +843,9 @@ fn empty_tree_id(repo: &Repo) -> Result<ObjectId, CliError> {
     Ok(ObjectId::of_encoded(repo.config().hash, &empty))
 }
 
-/// The short form errors print for an Operation ID.
-pub fn id_prefix(id: &ObjectId) -> String {
-    let hex = hex::encode(id.digest());
-    let prefix: String = hex.chars().take(12).collect();
-    format!("{}:{prefix}", id.alg().name())
-}
-
-/// Prints a Snapshot's warnings on standard error. Printing is best-effort,
-/// as it is for warnings everywhere else in the CLI.
-pub fn print_snapshot_warnings(ctx: &RunContext, report: &SnapshotReport) {
-    for warning in &report.warnings {
-        ctx.write_warning(&warning.to_string());
-    }
-}
-
-/// Writes command output to standard output as one pipe-safe operation.
-pub fn write_stdout(ctx: &RunContext, text: &str) -> Result<(), CliError> {
-    ctx.print_stdout(text)
-}
+pub use pqvcs_cli_engine::commands::save_helpers::{
+    id_prefix, print_snapshot_warnings, write_stdout,
+};
 
 #[cfg(test)]
 mod tests;
