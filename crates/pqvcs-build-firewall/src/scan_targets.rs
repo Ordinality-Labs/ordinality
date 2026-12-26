@@ -8,13 +8,14 @@ pub(crate) const TRUST_CRATES: [&str; 4] = [
     "pqvcs-sign",
 ];
 
-pub(crate) const PRODUCTION_SCAN_TARGETS: [&str; 34] = [
+pub(crate) const PRODUCTION_SCAN_TARGETS: [&str; 35] = [
     "pqvcs-path-guard",
     "pqvcs-kernel-primitives",
     "pqvcs-kernel",
     "pqvcs-keystore",
     "pqvcs-sign",
     "pqvcs-cli-core",
+    "pqvcs-cli-bridge-api",
     "pqvcs-cli-runtime",
     "pqvcs-cli-hosted",
     "pqvcs-cli-git",

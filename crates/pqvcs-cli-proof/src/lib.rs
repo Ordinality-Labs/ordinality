@@ -18,18 +18,23 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod commands;
+pub mod proof;
 
 pub(crate) use pqvcs_cli_core::display;
 pub(crate) use pqvcs_cli_core::env;
 pub(crate) use pqvcs_cli_core::error;
+pub(crate) use pqvcs_cli_core::head;
+pub(crate) use pqvcs_cli_core::helpers;
 pub(crate) use pqvcs_cli_core::keys;
 pub(crate) use pqvcs_cli_core::ops;
 pub(crate) use pqvcs_cli_core::protected_compose;
 pub(crate) use pqvcs_cli_core::repo;
 pub(crate) use pqvcs_cli_core::temp_name;
 pub(crate) use pqvcs_cli_core::CliError;
-pub(crate) use pqvcs_cli_engine::proof;
 pub(crate) use pqvcs_cli_engine::wc;
+pub(crate) use pqvcs_cli_git::bridge_context;
+pub(crate) use pqvcs_cli_git::git;
+pub(crate) use pqvcs_cli_git::hooks;
 pub(crate) use pqvcs_cli_runtime::json;
 pub(crate) use pqvcs_cli_runtime::term;
 
@@ -37,3 +42,9 @@ pub(crate) use pqvcs_cli_runtime::term;
 pub(crate) use pqvcs_cli_core::mkfifo_for_test;
 #[cfg(test)]
 pub(crate) use pqvcs_cli_core::test_tmp;
+
+impl From<pqvcs_kernel::PrimitiveError> for proof::ProofSnapshotError {
+    fn from(error: pqvcs_kernel::PrimitiveError) -> Self {
+        Self::Cli(CliError::from(error))
+    }
+}
