@@ -101,7 +101,7 @@ if [ "$actual_sha384" != "$expected_sha384" ]; then
     exit 1
 fi
 
-chmod 755 -- "$tmp_bin"
+chmod -- 755 "$tmp_bin"
 mv -f -- "$tmp_bin" "$dest"
 trap - EXIT
 

@@ -247,7 +247,7 @@ oidc_jwt=
 timestamp_file=
 if [ "$auth_mode" = oidc ]; then
     oidc_tmp="$(mktemp -d "${RUNNER_TEMP:-/tmp}/pqvcs-sign-oidc.XXXXXX")" || fail "could not create OIDC temp directory"
-    chmod 700 -- "$oidc_tmp"
+    chmod -- 700 "$oidc_tmp"
     ephemeral_key_file="$oidc_tmp/ephemeral.key"
     keygen_json="$("$bin" keygen --json --profile "$profile" --out "$ephemeral_key_file")" || fail "ephemeral key generation failed"
     ephemeral_key_id="$(printf '%s\n' "$keygen_json" | jq -r '.data.key_id // empty')"
