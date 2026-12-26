@@ -4,7 +4,6 @@ age-bounded sccache-gha cache pruning, and single-pass nextest archiving."""
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import re
@@ -35,22 +34,16 @@ def _parse_kv(text: str) -> dict[str, str]:
     return out
 
 
+from scripts import ci_scope_graph as _ci_scope_graph
+from scripts import prune_gha_target_caches as _prune_gha_target_caches
+
+
 def _load_prune_gha_module():
-    spec = importlib.util.spec_from_file_location("prune_gha_target_caches_test_mod", PRUNE_SCRIPT)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    return _prune_gha_target_caches
 
 
 def _load_ci_scope_graph_module():
-    spec = importlib.util.spec_from_file_location("ci_scope_graph_test_mod", GRAPH_HELPER)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    return _ci_scope_graph
 
 
 class GhaSccacheProbeAndActionTest(unittest.TestCase):
@@ -491,7 +484,7 @@ cat "{caches_file.as_posix()}"
             ("windows_sentry_sidecar", "Restore sidecar Cargo registry cache", "Save sidecar Cargo registry cache", "sidecar_registry_cache"),
             ("windows_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
         ]
-        for job in ("linux_build", "linux_secondary", "linux_verify_proof_action", "windows_build", "windows_static", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default_build", "windows_pr_core_build", "macos_build", "macos_clippy", "macos_secondary"):
+        for job in ("linux_build", "linux_secondary", "linux_verify_proof_action", "windows_build", "windows_static", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default", "windows_pr_core_build", "macos_build", "macos_clippy", "macos_secondary"):
             expected_pairs.append((job, "Restore sccache cache", "Save sccache cache", "sccache_cache"))
         for job in ("linux_build", "linux_static", "linux_secondary", "linux_sign_action", "linux_verify_proof_action"):
             expected_pairs.append((job, "Restore mold cache", "Save mold cache", "mold_cache"))

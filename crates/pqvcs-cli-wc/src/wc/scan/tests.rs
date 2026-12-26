@@ -808,6 +808,7 @@ fn add_excludes_uses_pre_resolved_excludes_and_falls_back_when_unset() {
     assert!(t.contains_key("d.keep"));
 }
 
+mod delta_only;
 mod dirent_and_allocs;
 
 #[test]
@@ -946,3 +947,5 @@ fn scan_honors_ignore_case_from_git_wc_rules() {
     assert!(entries_cs.contains_key("app.LOG"));
     assert!(!entries_cs.contains_key("keep.log"));
 }
+
+mod scoped;
