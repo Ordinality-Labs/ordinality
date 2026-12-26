@@ -16,6 +16,7 @@ fn run_scan(f: &Fixture, retain_snapshot_tree: bool) -> RevisionScan {
         &f.idx,
         &[],
         &[],
+        &[],
         f.repo.store(),
         None,
         GitWcRules::default(),

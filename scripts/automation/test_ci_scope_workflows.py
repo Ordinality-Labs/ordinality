@@ -379,7 +379,13 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         worker_lines = auto_step_lines("Test worker helpers")
         self.assertIn("if: needs.scope.outputs.automation == 'true'", worker_lines)
-        self.assertIn("run: python3 scripts/automation/run_tests.py", worker_lines)
+        self.assertIn("AUTOMATION_EVENT_NAME: ${{ github.event_name }}", worker_lines)
+        self.assertIn('if [[ "$AUTOMATION_EVENT_NAME" == "pull_request" ]]; then', worker_lines)
+        self.assertIn(
+            "git diff --name-only HEAD^1 HEAD | python3 scripts/automation/run_tests.py --paths-stdin",
+            worker_lines,
+        )
+        self.assertIn("python3 scripts/automation/run_tests.py", worker_lines)
 
         m8_lab_lines = auto_step_lines("Test M8 lab harness")
         self.assertIn("if: needs.scope.outputs.m8_lab == 'true'", m8_lab_lines)
@@ -638,7 +644,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         assert step_match is not None
         step_lines = [line.strip() for line in step_match.group(1).splitlines()]
         self.assertIn(
-            "key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}",
+            "key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}",
             step_lines,
         )
         self.assertIn(
