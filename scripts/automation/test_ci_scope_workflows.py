@@ -186,7 +186,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         expected_windows_ifs = {
             "windows_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
-            "windows_static": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
+            "windows_static": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'",
             "windows_e5": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'",
             "windows_secondary_fault_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
             "windows_secondary_fault_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
@@ -207,10 +207,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         )
         rust_guarded_steps = (
             "Setup pinned Rust toolchain",
-            "Restore mold cache",
-            "Check preinstalled mold",
-            "Install mold",
-            "Save mold cache",
+            "Setup CI tools",
             "Cache Cargo registry and tools",
             "Configure mold",
             "Compute AWS-LC prefix cache key",
@@ -219,10 +216,6 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "Restore target cache",
             "Restore source mtimes from target cache",
             "Prepare target cache pruning",
-            "Check preinstalled cargo-deny",
-            "Restore cargo-deny cache",
-            "Install cargo-deny",
-            "Save cargo-deny cache",
             "Restore cargo-deny advisory-db cache",
             "Run Linux doctests",
             "Prune stale target artifacts",
