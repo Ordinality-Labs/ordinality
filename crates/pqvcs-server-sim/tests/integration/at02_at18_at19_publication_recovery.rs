@@ -85,6 +85,42 @@ fn publish_second(
         .expect("exact second pair recovery")
 }
 
+fn anchor_only_gap_from_crashes(runs: Vec<pqvcs_server_sim::CrashRun>, anchor: &[u8]) -> SimFs {
+    use pqvcs_server_foundation::storage::StorageFs;
+
+    let anchor_path = paths().leaf_path(2).expect("anchor path");
+    let dependent_path = paths().leaf_path(3).expect("dependent path");
+    // Batched leaf persistence writes both leaves before one sync_dirs barrier, so
+    // SimFs crash enumeration lands either after the durable Appending reservation
+    // (before both leaves) or after both leaves are durable. Start from the
+    // post-reservation Appending crash point and persist only the anchor leaf to
+    // model a mid-batch crash where the OS flushed the anchor before power loss.
+    let mut crashed = runs
+        .into_iter()
+        .find(|run| {
+            let mut probe = run.fs().clone();
+            probe.volatile_bytes(&anchor_path).is_none()
+                && probe.volatile_bytes(&dependent_path).is_none()
+                && publisher(&mut probe)
+                    .inspect_recovery(&Hasher)
+                    .is_ok_and(|report| {
+                        report.status == PublicationRecoveryStatus::ResumeReserved
+                            && report.reservation.is_some_and(|reservation| {
+                                reservation.stage == PublicationReservationStage::Appending
+                            })
+                    })
+        })
+        .expect("one crash point lands after durable Appending reservation and before leaves")
+        .into_fs();
+    crashed
+        .create_exclusive(&anchor_path, anchor)
+        .expect("persist anchor leaf before mid-batch crash");
+    crashed
+        .sync_dir(&anchor_path.parent())
+        .expect("sync anchor leaf directory");
+    crashed
+}
+
 fn gap_after_first_complete() -> (SimFs, Vec<u8>, Vec<u8>, PublicationCut) {
     let mut seed = SimFs::new();
     let (_first_anchor, _first_dependent, cut) = first_complete(&mut seed);
@@ -103,17 +139,8 @@ fn gap_after_first_complete() -> (SimFs, Vec<u8>, Vec<u8>, PublicationCut) {
     let runs = seed
         .enumerate_distinct_crashes(operation)
         .expect("enumerate crashes");
-    let anchor_path = paths().leaf_path(2).expect("anchor path");
-    let dependent_path = paths().leaf_path(3).expect("dependent path");
-    let run = runs
-        .into_iter()
-        .find(|run| {
-            let fs = run.fs();
-            fs.volatile_bytes(&anchor_path) == Some(anchor.as_slice())
-                && fs.volatile_bytes(&dependent_path).is_none()
-        })
-        .expect("one crash point lands after the durable anchor and before the dependent leaf");
-    (run.into_fs(), anchor, dependent, cut)
+    let crashed = anchor_only_gap_from_crashes(runs, &anchor);
+    (crashed, anchor, dependent, cut)
 }
 
 #[test]
@@ -405,17 +432,7 @@ fn at19_reserved_idle_gap_does_not_advance_idle_or_coverage_clocks() {
     let runs = seed
         .enumerate_distinct_crashes(operation)
         .expect("enumerate crashes");
-    let anchor_path = paths().leaf_path(2).expect("anchor path");
-    let dependent_path = paths().leaf_path(3).expect("dependent path");
-    let mut crashed = runs
-        .into_iter()
-        .find(|run| {
-            let fs = run.fs();
-            fs.volatile_bytes(&anchor_path) == Some(idle2_anchor.as_slice())
-                && fs.volatile_bytes(&dependent_path).is_none()
-        })
-        .expect("adjacent-leaf kill point")
-        .into_fs();
+    let mut crashed = anchor_only_gap_from_crashes(runs, &idle2_anchor);
 
     let gap = {
         let mut publisher = publisher(&mut crashed);
