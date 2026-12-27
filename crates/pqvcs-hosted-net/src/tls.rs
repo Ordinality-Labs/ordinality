@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 use aws_lc_rs::digest::{digest, SHA384};
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
-use rustls::server::WebPkiClientVerifier;
 use rustls::{
     ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
 };
@@ -31,7 +30,7 @@ mod verifier;
 
 pub(crate) use observations::DEFAULT_OBSERVATION_CAPACITY;
 pub use observations::{EndpointLog, EndpointRecord, TlsPhase, TransportEnd};
-use verifier::PinningClientVerifier;
+use verifier::{LeafDigestIndex, PinningClientVerifier};
 
 use crate::{
     client_framed_exchange_retryable, default_queue_capacity, default_worker_count,
@@ -85,17 +84,8 @@ impl TlsTrust {
         }
         Ok(store)
     }
-    fn leaf_status(&self, leaf: &[u8]) -> Result<(String, PeerRole, [u8; 48]), TransportError> {
-        let digest = cert_digest(leaf);
-        if self.revoked_leaf_digests.contains(&digest) {
-            return Err(TransportError::AuthenticationFailed);
-        }
-        for (identity, pin) in &self.pins {
-            if pin.leaf_digests.contains(&digest) {
-                return Ok((identity.clone(), pin.role, digest));
-            }
-        }
-        Err(TransportError::AuthenticationFailed)
+    fn build_digest_index(&self) -> Result<LeafDigestIndex, TransportError> {
+        LeafDigestIndex::from_pins(&self.pins, &self.revoked_leaf_digests)
     }
 }
 
@@ -282,14 +272,14 @@ fn verify_negotiated<C: TlsConn>(
 
 fn verify_leaf<C: TlsConn>(
     conn: &C,
-    trust: &TlsTrust,
+    digest_index: &LeafDigestIndex,
     expected_identity: Option<&str>,
     record: Option<&mut EndpointRecord>,
 ) -> Result<(String, PeerRole, [u8; 48]), TransportError> {
     let leaf = conn
         .leaf_cert()
         .ok_or(TransportError::AuthenticationFailed)?;
-    let (identity, role, digest) = trust.leaf_status(&leaf)?;
+    let (identity, role, digest) = digest_index.leaf_status(&leaf)?;
     if let Some(expected) = expected_identity
         && identity != expected
     {
@@ -307,17 +297,11 @@ fn verify_leaf<C: TlsConn>(
 fn server_config(
     trust: &TlsTrust,
     material: &TlsIdentityMaterial,
+    digest_index: Arc<LeafDigestIndex>,
 ) -> Result<ServerConfig, TransportError> {
     let roots = Arc::new(trust.root_store()?);
     let crypto = provider();
-    let inner = WebPkiClientVerifier::builder_with_provider(roots, crypto.clone())
-        .build()
-        .map_err(|_| TransportError::AuthenticationFailed)?;
-    let verifier = Arc::new(PinningClientVerifier {
-        inner,
-        pins: Arc::new(trust.pins.clone()),
-        revoked: Arc::new(trust.revoked_leaf_digests.clone()),
-    });
+    let verifier = PinningClientVerifier::new(roots, crypto.clone(), digest_index)?;
     let (chain, key) = material.certified_key()?;
     let mut config = ServerConfig::builder_with_provider(crypto)
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -439,7 +423,7 @@ impl fmt::Debug for TlsServiceConfig {
 pub struct TlsServiceListener<H> {
     listener: TcpListener,
     server_config: Arc<ServerConfig>,
-    trust: Arc<TlsTrust>,
+    digest_index: Arc<LeafDigestIndex>,
     framed_config: Arc<ServiceConfig>,
     handler: Arc<H>,
     challenges: Arc<Mutex<ChallengeTable>>,
@@ -452,7 +436,12 @@ pub struct TlsServiceListener<H> {
 impl<H: ServiceHandler> TlsServiceListener<H> {
     /// Binds the listener, validating the TLS configuration before any accept.
     pub fn bind(config: TlsServiceConfig, handler: H) -> Result<Self, TransportError> {
-        let server = server_config(&config.trust, &config.service_material)?;
+        let digest_index = Arc::new(config.trust.build_digest_index()?);
+        let server = server_config(
+            &config.trust,
+            &config.service_material,
+            Arc::clone(&digest_index),
+        )?;
         // Enroll every framed peer identity in the pin domain with matching role.
         for peer in &config.framed.peers {
             match config.trust.pins.get(&peer.identity) {
@@ -464,7 +453,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
         Ok(Self {
             listener,
             server_config: Arc::new(server),
-            trust: Arc::new(config.trust),
+            digest_index,
             framed_config: Arc::new(ServiceConfig {
                 bind: config.framed.bind,
                 challenge_lifetime: config.framed.challenge_lifetime,
@@ -513,7 +502,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
         Self::serve_stream_with_cancel(
             stream,
             &self.server_config,
-            &self.trust,
+            &self.digest_index,
             &self.framed_config,
             self.handler.as_ref(),
             &self.challenges,
@@ -556,7 +545,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
         queue_capacity: usize,
     ) -> Result<(), TransportError> {
         let server_config = Arc::clone(&self.server_config);
-        let trust = Arc::clone(&self.trust);
+        let digest_index = Arc::clone(&self.digest_index);
         let framed_config = Arc::clone(&self.framed_config);
         let handler = Arc::clone(&self.handler);
         let challenges = Arc::clone(&self.challenges);
@@ -574,7 +563,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
                 let _ = Self::serve_stream_with_cancel(
                     stream,
                     &server_config,
-                    &trust,
+                    &digest_index,
                     &framed_config,
                     handler.as_ref(),
                     &challenges,
@@ -591,7 +580,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
     fn serve_stream_with_cancel(
         mut stream: TcpStream,
         server_config: &Arc<ServerConfig>,
-        trust: &TlsTrust,
+        digest_index: &LeafDigestIndex,
         framed_config: &ServiceConfig,
         handler: &H,
         challenges: &Mutex<ChallengeTable>,
@@ -606,7 +595,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
         let result = Self::serve_stream_inner(
             &mut stream,
             server_config,
-            trust,
+            digest_index,
             framed_config,
             handler,
             challenges,
@@ -645,7 +634,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
     fn serve_stream_inner(
         stream: &mut TcpStream,
         server_config: &Arc<ServerConfig>,
-        trust: &TlsTrust,
+        digest_index: &LeafDigestIndex,
         framed_config: &ServiceConfig,
         handler: &H,
         challenges: &Mutex<ChallengeTable>,
@@ -669,7 +658,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
                     rec.failure_phase = Some(TlsPhase::Handshake);
                 }
             })?;
-            let (identity, role, _) = verify_leaf(&conn, trust, None, record.as_deref_mut())
+            let (identity, role, _) = verify_leaf(&conn, digest_index, None, record.as_deref_mut())
                 .inspect_err(|_| {
                     if let Some(rec) = record.as_deref_mut() {
                         rec.failure_phase = Some(TlsPhase::PeerVerification);
@@ -718,6 +707,7 @@ pub struct TlsClient {
     server_name: ServerName<'static>,
     client_config: Arc<ClientConfig>,
     trust: TlsTrust,
+    digest_index: Arc<LeafDigestIndex>,
     credential: PeerCredential,
     framed_service_identity: String,
     observations: EndpointLog,
@@ -737,6 +727,7 @@ impl TlsClient {
         if !trust.pins.contains_key(service_identity) {
             return Err(TransportError::AuthenticationFailed);
         }
+        let digest_index = Arc::new(trust.build_digest_index()?);
         let config = client_config(&trust, material)?;
         let server_name = ServerName::try_from(service_identity.to_string())
             .map_err(|_| TransportError::AuthenticationFailed)?;
@@ -746,6 +737,7 @@ impl TlsClient {
             server_name,
             client_config: Arc::new(config),
             trust,
+            digest_index,
             framed_service_identity: service_identity.to_string(),
             credential,
             observations: EndpointLog::disabled(),
@@ -811,12 +803,9 @@ impl TlsClient {
         if self.trust.revoked_leaf_digests.contains(&peer.leaf_digest) {
             return false;
         }
-        self.trust
-            .pins
-            .get(&self.service_identity)
-            .is_some_and(|pin| {
-                pin.role == peer.role && pin.leaf_digests.contains(&peer.leaf_digest)
-            })
+        self.digest_index
+            .lookup_digest(&peer.leaf_digest)
+            .is_some_and(|(id, role)| id == self.service_identity && role == peer.role)
     }
 
     fn checkout_trusted(&self) -> Option<PooledEntry<PooledTlsStream>> {
@@ -960,10 +949,17 @@ impl TlsClient {
         })?;
         let (peer_identity, role, leaf_digest) = verify_leaf(
             &conn,
-            &self.trust,
+            &self.digest_index,
             Some(&self.service_identity),
             record.as_deref_mut(),
         )
+        .and_then(|verified| {
+            if self.trust.revoked_leaf_digests.contains(&verified.2) {
+                Err(TransportError::AuthenticationFailed)
+            } else {
+                Ok(verified)
+            }
+        })
         .inspect_err(|_| {
             if let Some(rec) = record {
                 rec.failure_phase = Some(TlsPhase::PeerVerification);
