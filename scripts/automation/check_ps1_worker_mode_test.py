@@ -25,6 +25,7 @@ class CheckPs1WorkerModeMixin:
         self.assertIn("scripts/check_fmt.py", text)
         self.assertIn("scripts/naming-guard.py", text)
         self.assertIn("scripts/check-no-path-attrs.py", text)
+        self.assertIn("scripts/check-unused-cargo-deps.py", text)
         self.assertIn("scripts/check-cli-mldsa-cfg.py", text)
         self.assertIn("scripts/check-file-size-ratchet.py", text)
         self.assertIn("scripts/check-wildcard-reexports.py", text)
@@ -88,6 +89,7 @@ class CheckPs1WorkerModeMixin:
             "cli_mldsa_cfg",
             "archive_bin_allowlist",
             "no_path_attrs",
+            "unused_cargo_deps",
             "firewall",
         }
         self.assertEqual(set(weights), expected_keys, weights)

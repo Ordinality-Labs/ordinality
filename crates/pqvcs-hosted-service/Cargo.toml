@@ -31,7 +31,6 @@ pqvcs-proof-verifier = { path = "../pqvcs-proof-verifier", default-features = fa
 pqvcs-server-error.workspace = true
 pqvcs-server-foundation.workspace = true
 pqvcs-server-hosted.workspace = true
-pqvcs-server-identity.workspace = true
 pqvcs-server-ops.workspace = true
 pqvcs-server-proofs.workspace = true
 pqvcs-wire.workspace = true
@@ -42,6 +41,7 @@ serde_json.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+pqvcs-server-identity.workspace = true
 pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
 pqvcs-wire-proofs.workspace = true
 

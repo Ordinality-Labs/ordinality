@@ -171,6 +171,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         ("scripts/check_fmt.py",),
         ("scripts/naming-guard.py",),
         ("scripts/check-no-path-attrs.py",),
+        ("scripts/check-unused-cargo-deps.py",),
         ("scripts/check-file-size-ratchet.py", "--check-slack"),
         ("scripts/check-wildcard-reexports.py",),
         ("scripts/check-cli-mldsa-cfg.py",),
@@ -200,7 +201,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             f"if [ -n \"${{WORKER_TEST_STATIC_LOG_DIR:-}}\" ]; then\n"
             f"  if [ \"${{WORKER_TEST_STUB_STATIC:-0}}\" = \"1\" ]; then\n"
             f"    case \"${{1:-}}\" in\n"
-            f"      scripts/check_fmt.py|scripts/naming-guard.py|scripts/check-no-path-attrs.py|scripts/check-file-size-ratchet.py|scripts/check-wildcard-reexports.py|scripts/check-cli-mldsa-cfg.py|scripts/check-visibility-ratchet.py)\n"
+            f"      scripts/check_fmt.py|scripts/naming-guard.py|scripts/check-no-path-attrs.py|scripts/check-unused-cargo-deps.py|scripts/check-file-size-ratchet.py|scripts/check-wildcard-reexports.py|scripts/check-cli-mldsa-cfg.py|scripts/check-visibility-ratchet.py)\n"
             f"        out_file=\"$(mktemp \"$WORKER_TEST_STATIC_LOG_DIR/call-XXXXXX\")\"\n"
             f"        printf '%s\\0' \"$@\" > \"$out_file\"\n"
             f"        exit 0\n"

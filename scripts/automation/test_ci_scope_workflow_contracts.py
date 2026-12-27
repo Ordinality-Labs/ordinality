@@ -513,6 +513,8 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
             "scripts/naming-guard.py",
             "scripts/naming-guard-baseline.json",
             "scripts/check-no-path-attrs.py",
+            "scripts/check-unused-cargo-deps.py",
+            "scripts/test_check_unused_cargo_deps.py",
             "scripts/check-wildcard-reexports.py",
             "scripts/test_check_wildcard_reexports.py",
             "scripts/check-python-imports.py",

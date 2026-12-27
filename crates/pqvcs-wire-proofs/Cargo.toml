@@ -11,11 +11,9 @@ doctest = false
 
 [dependencies]
 aws-lc-rs.workspace = true
-pqvcs-server-error.workspace = true
 pqvcs-wire.workspace = true
 
 [dev-dependencies]
-pqvcs-wire-test-support.workspace = true
 serde_json.workspace = true
 
 [lints]

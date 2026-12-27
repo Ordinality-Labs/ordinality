@@ -129,23 +129,20 @@ pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 # Device_Key files (M2 Requirement 1.1), with features passed on as above.
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-proof-verifier = { path = "../pqvcs-proof-verifier", default-features = false }
-pqvcs-wire.workspace = true
-pqvcs-wire-proofs.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
-hex.workspace = true
-thiserror.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-rustix.workspace = true
 
 [dev-dependencies]
 pqvcs-cli-test-support.workspace = true
+pqvcs-wire.workspace = true
+pqvcs-wire-proofs.workspace = true
 proptest.workspace = true
 aws-lc-rs.workspace = true
+hex.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true
+rustix.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys.workspace = true

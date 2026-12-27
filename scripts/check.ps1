@@ -596,6 +596,7 @@ try {
         Format = "static"
         LegacyNames = "static"
         NoPathAttrs = "static"
+        UnusedCargoDeps = "static"
         WildcardReexports = "static"
         PythonImports = "static"
         CliMldsaCfg = "static"
@@ -616,6 +617,7 @@ try {
         SnapshotDrift = "static"
         ArtifactSchemas = "static"
         CheckFmtTests = "static"
+        UnusedCargoDepsTests = "static"
         DocHonesty = "static"
         PrototypeAudit = "static"
         PrototypeAuditTests = "static"
@@ -630,10 +632,10 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if ($Worker) {
-            return ($name -in @("Format", "NoPathAttrs", "CliMldsaCfg", "ArchiveBinAllowlist", "FileSizeRatchet", "VisibilityRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
+            return ($name -in @("Format", "NoPathAttrs", "UnusedCargoDeps", "CliMldsaCfg", "ArchiveBinAllowlist", "FileSizeRatchet", "VisibilityRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
         }
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab" -or $name -eq "SnapshotTests" -or $name -eq "SnapshotDrift" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
+            if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab" -or $name -eq "SnapshotTests" -or $name -eq "SnapshotDrift" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests" -or $name -eq "UnusedCargoDepsTests")) {
                 return $false
             }
             return $true
@@ -1917,6 +1919,10 @@ try {
                 $workerOrderedSteps.Add(@{ Name = "no #[path] attributes"; Prefix = $prefix; Skipped = $false })
                 $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-no-path-attrs.py") + $existingArgs) })
 
+                $prefix = Join-Path $staticTmpDir "unused_cargo_deps"
+                $workerOrderedSteps.Add(@{ Name = "unused Cargo dependencies"; Prefix = $prefix; Skipped = $false })
+                $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-unused-cargo-deps.py") + $existingArgs) })
+
                 $prefix = Join-Path $staticTmpDir "cli_mldsa_cfg"
                 $workerOrderedSteps.Add(@{ Name = "CLI mldsa-context cfg guard"; Prefix = $prefix; Skipped = $false })
                 $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-cli-mldsa-cfg.py") + $existingArgs) })
@@ -2068,6 +2074,7 @@ try {
     $runFormat = Test-StepEnabled "Format"
     $runLegacyNames = Test-StepEnabled "LegacyNames"
     $runNoPathAttrs = Test-StepEnabled "NoPathAttrs"
+    $runUnusedCargoDeps = Test-StepEnabled "UnusedCargoDeps"
     $runWildcardReexports = Test-StepEnabled "WildcardReexports"
     $runPythonImports = Test-StepEnabled "PythonImports"
     $runCliMldsaCfg = Test-StepEnabled "CliMldsaCfg"
@@ -2077,7 +2084,7 @@ try {
     $runBuildFirewall = Test-StepEnabled "BuildFirewall"
     $runCargoDeny = Test-StepEnabled "CargoDeny"
     $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runCargoDeny
-    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runCargoDeny
+    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runUnusedCargoDeps -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runCargoDeny
 
     $localWorkspaceRoot = (Get-Location).Path
     $localPreClippyOrderedSteps = [System.Collections.Generic.List[object]]::new()
@@ -2158,7 +2165,7 @@ try {
         }
 
         $localPreClippyPython = $null
-        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet) {
+        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runUnusedCargoDeps -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet) {
             $localPreClippyPython = Resolve-PythonCommand "the static Python guard and formatting checks"
         }
 
@@ -2178,6 +2185,11 @@ try {
             $prefix = Join-Path $localPreClippyTmpDir "no_path_attrs"
             $localPreClippyOrderedSteps.Add(@{ Name = "no #[path] attributes"; Prefix = $prefix })
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-no-path-attrs.py") })
+        }
+        if ($runUnusedCargoDeps) {
+            $prefix = Join-Path $localPreClippyTmpDir "unused_cargo_deps"
+            $localPreClippyOrderedSteps.Add(@{ Name = "unused Cargo dependencies"; Prefix = $prefix })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-unused-cargo-deps.py") })
         }
         if ($runWildcardReexports) {
             $prefix = Join-Path $localPreClippyTmpDir "wildcard_reexports"
@@ -2440,6 +2452,10 @@ try {
     if (Test-StepEnabled "CheckFmtTests") {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the parallel rustfmt helper unit tests" }
         $localStaticSteps.Add(@{ Name = "parallel rustfmt helper unit tests"; Key = "check_fmt_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_fmt.py") })
+    }
+    if (Test-StepEnabled "UnusedCargoDepsTests") {
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the unused Cargo dependency guard unit tests" }
+        $localStaticSteps.Add(@{ Name = "unused Cargo dependency guard unit tests"; Key = "unused_cargo_deps_tests"; Weight = 2; Args = @("-m", "unittest", "scripts/test_check_unused_cargo_deps.py") })
     }
     if (Test-StepEnabled "DocHonesty") {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the documentation honesty checks" }

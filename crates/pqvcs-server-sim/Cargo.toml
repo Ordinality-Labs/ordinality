@@ -43,7 +43,6 @@ test = false
 
 [dependencies]
 pqvcs-server-admission.workspace = true
-pqvcs-server-concealment.workspace = true
 pqvcs-server-error.workspace = true
 pqvcs-server-foundation.workspace = true
 pqvcs-server-governance.workspace = true
@@ -54,6 +53,7 @@ pqvcs-server-proofs.workspace = true
 pqvcs-wire.workspace = true
 
 [dev-dependencies]
+pqvcs-server-concealment.workspace = true
 pqvcs-server-sim-test-support.workspace = true
 pqvcs-evidence-gate-adapter = { path = "../pqvcs-evidence-gate-adapter" }
 pqvcs-server-qualification.workspace = true

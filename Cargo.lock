@@ -855,7 +855,6 @@ dependencies = [
  "pqvcs-wire-proofs",
  "proptest",
  "rustix",
- "thiserror",
  "windows-sys 0.61.2",
 ]
 
@@ -864,7 +863,6 @@ name = "pqvcs-cli-agent"
 version = "0.1.0"
 dependencies = [
  "clap",
- "getrandom 0.4.3",
  "hex",
  "libc",
  "pqvcs-cli-core",
@@ -908,7 +906,6 @@ dependencies = [
 name = "pqvcs-cli-engine"
 version = "0.1.0"
 dependencies = [
- "aws-lc-rs",
  "getrandom 0.4.3",
  "hex",
  "pqvcs-cli-bridge-api",
@@ -917,8 +914,6 @@ dependencies = [
  "pqvcs-cli-wc",
  "pqvcs-kernel",
  "pqvcs-keystore",
- "rustix",
- "thiserror",
 ]
 
 [[package]]
@@ -983,7 +978,6 @@ dependencies = [
 name = "pqvcs-cli-proof"
 version = "0.1.0"
 dependencies = [
- "aws-lc-rs",
  "clap",
  "hex",
  "pqvcs-cli-core",
@@ -1325,7 +1319,6 @@ dependencies = [
 name = "pqvcs-server-ops"
 version = "0.1.0"
 dependencies = [
- "aws-lc-rs",
  "crc32c",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
@@ -1439,9 +1432,7 @@ name = "pqvcs-wire-proofs"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
- "pqvcs-server-error",
  "pqvcs-wire",
- "pqvcs-wire-test-support",
  "serde_json",
 ]
 
