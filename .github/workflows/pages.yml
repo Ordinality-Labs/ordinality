@@ -1,10 +1,12 @@
-name: Publish Prototype Walkthrough
+name: Publish Documentation and Prototype Walkthrough
 
 on:
   push:
     branches: [main]
     paths:
-      - "docs/prototypes/**"
+      - "docs/**"
+      - "README.md"
+      - "book.toml"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -17,7 +19,7 @@ concurrency:
 
 jobs:
   build:
-    name: Audit and package prototypes
+    name: Build docs and package prototypes
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -29,13 +31,40 @@ jobs:
           python3 docs/prototypes/prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_audit.py
 
+      - name: Build mdBook documentation and stage prototypes
+        env:
+          MDBOOK_VERSION: "v0.5.4"
+          MDBOOK_ARCHIVE: "mdbook-v0.5.4-x86_64-unknown-linux-musl.tar.gz"
+          MDBOOK_SHA256: "5222beabd3e37dc5be0d18ff99b79058469354db5c220153a1b92db5ba12be89"
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+
+          curl -fsSL \
+            "https://github.com/rust-lang/mdBook/releases/download/${MDBOOK_VERSION}/${MDBOOK_ARCHIVE}" \
+            -o "${tmp_dir}/${MDBOOK_ARCHIVE}"
+          echo "${MDBOOK_SHA256}  ${tmp_dir}/${MDBOOK_ARCHIVE}" | sha256sum -c -
+          tar -xzf "${tmp_dir}/${MDBOOK_ARCHIVE}" -C "${tmp_dir}"
+
+          "${tmp_dir}/mdbook" build
+
+          # Stage static prototype walkthrough under /prototypes/ without test/audit Python scripts.
+          rm -rf book/prototypes book/__pycache__ book/m4 book/m5 book/m6 book/m7 book/m8 book/m9 book/agent-context
+          find book -maxdepth 1 -type f -name '*.py' -delete
+          mkdir -p book/prototypes
+          cp -R docs/prototypes/. book/prototypes/
+          find book/prototypes -type d -name '__pycache__' -exec rm -rf {} +
+          find book/prototypes -type f \( -name '*.py' -o -name '*.pyc' \) -delete
+          touch book/.nojekyll
+
       - name: Configure GitHub Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
-      - name: Upload prototype artifact
+      - name: Upload site artifact
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
-          path: docs/prototypes
+          path: book
 
   deploy:
     name: Deploy to GitHub Pages

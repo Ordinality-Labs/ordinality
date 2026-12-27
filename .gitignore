@@ -1,4 +1,5 @@
 /target
 /.worktrees
+/book
 **/*.rs.bk
 __pycache__/

@@ -17,7 +17,15 @@ commands, and preview limitations.
 
 ## User guides
 
-- [CLI command reference](reference/cli-commands.md) — complete index of all 48
+- [Five-minute onboarding tutorial](guides/tutorial.md) — step-by-step hands-on
+  walkthrough of `ord init`, `ord save`, `ord undo`, `ord agent`, and
+  `ord proof verify`.
+- [Migrating from Git](guides/git-migration.md) — Git-to-`ord` command
+  equivalence table, auto-snapshots, staging-free saves, and `.git` colocation.
+- [Migrating from Jujutsu (`jj`)](guides/jj-migration.md) — `jj`-to-`ord`
+  command equivalence table, signed operation logs, and portable `.ocp` proof
+  bundles.
+- [CLI command reference](reference/cli-commands.md) — complete index of all 51
   visible `ord` commands and their subcommands.
 - [Parallel agents sandbox demo](../examples/parallel-agents-demo/README.md) —
   self-contained runnable sample exercising `ord workspace`,
@@ -75,6 +83,9 @@ never use them for real signatures).
 
 ## Interactive workflow prototypes
 
+- [Hosted interactive walkthrough](https://ordinality-labs.github.io/ordinality/prototypes/) —
+  browser-based static walkthrough served alongside this documentation site
+  under `/prototypes/`.
 - [Web and core workflow prototypes](prototypes/README.md) — static local HTML
   prototypes illustrating the action log, conflict resolver, offline proof
   inspector, and Git bridge views.
