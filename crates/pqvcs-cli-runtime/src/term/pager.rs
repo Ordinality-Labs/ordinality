@@ -1,21 +1,236 @@
 //! Stdout paging and `ui.pager` command resolution and validation.
 
 use std::ffi::OsStr;
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 #[cfg(any(windows, test))]
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Stdio;
+use std::process::{Child, ChildStdin, Stdio};
 
 use pqvcs_cli_core::repo::bad;
 
 use crate::error::CliError;
+use crate::run_context::OutputBuffer;
 
 use super::Presentation;
+
+/// Buffer size for streaming stdout / pager writes (64 KiB).
+const STREAM_BUF_CAPACITY: usize = 64 * 1024;
 
 /// Default pager program and arguments when neither `ORD_PAGER` nor `PAGER` is set.
 const DEFAULT_PAGER_PROGRAM: &str = "less";
 const DEFAULT_PAGER_ARGS: &[&str] = &["-FRX"];
+
+/// Streaming writer that pipes output directly to a lazily spawned pager child,
+/// buffered stdout, or an in-memory capture buffer, ignoring `BrokenPipe` cleanly.
+#[derive(Debug)]
+pub struct PagedWriter {
+    target: PagedTarget,
+}
+
+#[derive(Debug)]
+enum PagedTarget {
+    Quiet,
+    Buffer(OutputBuffer),
+    DirectStdout(BufWriter<io::Stdout>),
+    PendingPager {
+        program: String,
+        args: Vec<String>,
+    },
+    Pager {
+        child: Child,
+        stdin: Option<BufWriter<ChildStdin>>,
+        program: String,
+    },
+    Closed,
+}
+
+impl PagedWriter {
+    pub(crate) fn quiet() -> Self {
+        Self {
+            target: PagedTarget::Quiet,
+        }
+    }
+
+    pub(crate) fn buffered(buffer: OutputBuffer) -> Self {
+        Self {
+            target: PagedTarget::Buffer(buffer),
+        }
+    }
+
+    pub(crate) fn stdout_or_pager(
+        presentation: Presentation,
+        configured_pager: Option<&str>,
+    ) -> Self {
+        if presentation.is_quiet() {
+            return Self::quiet();
+        }
+        if presentation.pager
+            && let Some((program, args)) = resolve_pager_command(configured_pager)
+        {
+            return Self {
+                target: PagedTarget::PendingPager { program, args },
+            };
+        }
+        Self {
+            target: PagedTarget::DirectStdout(BufWriter::with_capacity(
+                STREAM_BUF_CAPACITY,
+                io::stdout(),
+            )),
+        }
+    }
+
+    /// Returns `true` when output is suppressed (quiet mode) or the downstream
+    /// reader has closed the pipe (`BrokenPipe`), allowing callers to stop work
+    /// early.
+    pub fn is_closed(&self) -> bool {
+        matches!(self.target, PagedTarget::Quiet | PagedTarget::Closed)
+    }
+
+    /// Writes `text` to the underlying sink, lazily spawning the pager on the
+    /// first non-empty write and ignoring `BrokenPipe` cleanly.
+    pub fn write_str(&mut self, text: &str) -> Result<(), CliError> {
+        if text.is_empty() || self.is_closed() {
+            return Ok(());
+        }
+        if matches!(self.target, PagedTarget::PendingPager { .. }) {
+            let prev = std::mem::replace(&mut self.target, PagedTarget::Closed);
+            if let PagedTarget::PendingPager { program, args } = prev {
+                let mut command = crate::executable::command_for(OsStr::new(&program), None);
+                command.args(&args).stdin(Stdio::piped());
+                if let Ok(mut child) = command.spawn() {
+                    if let Some(stdin) = child.stdin.take() {
+                        self.target = PagedTarget::Pager {
+                            child,
+                            stdin: Some(BufWriter::with_capacity(STREAM_BUF_CAPACITY, stdin)),
+                            program,
+                        };
+                    } else {
+                        let _ = child.wait();
+                        self.target = PagedTarget::DirectStdout(BufWriter::with_capacity(
+                            STREAM_BUF_CAPACITY,
+                            io::stdout(),
+                        ));
+                    }
+                } else {
+                    self.target = PagedTarget::DirectStdout(BufWriter::with_capacity(
+                        STREAM_BUF_CAPACITY,
+                        io::stdout(),
+                    ));
+                }
+            }
+        }
+
+        let bytes = text.as_bytes();
+        match &mut self.target {
+            PagedTarget::Quiet | PagedTarget::Closed | PagedTarget::PendingPager { .. } => Ok(()),
+            PagedTarget::Buffer(buf) => {
+                buf.append(bytes);
+                Ok(())
+            }
+            PagedTarget::DirectStdout(out) => match out.write_all(bytes) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                    self.target = PagedTarget::Closed;
+                    Ok(())
+                }
+                Err(e) => {
+                    self.target = PagedTarget::Closed;
+                    Err(CliError::Io {
+                        path: PathBuf::from("standard output"),
+                        source: e,
+                    })
+                }
+            },
+            PagedTarget::Pager { stdin, .. } => {
+                let write_res = match stdin.as_mut() {
+                    Some(w) => w.write_all(bytes),
+                    None => Ok(()),
+                };
+                match write_res {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                        self.close_pager_child();
+                        Ok(())
+                    }
+                    Err(e) => {
+                        let program = self.close_pager_child().unwrap_or_default();
+                        Err(CliError::Io {
+                            path: PathBuf::from(program),
+                            source: e,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    /// Flushes any buffered output, closes the pager's stdin, and waits for the
+    /// pager child to exit.
+    pub fn finish(mut self) -> Result<(), CliError> {
+        self.finish_inner()
+    }
+
+    fn finish_inner(&mut self) -> Result<(), CliError> {
+        let target = std::mem::replace(&mut self.target, PagedTarget::Closed);
+        match target {
+            PagedTarget::Quiet
+            | PagedTarget::Closed
+            | PagedTarget::Buffer(_)
+            | PagedTarget::PendingPager { .. } => Ok(()),
+            PagedTarget::DirectStdout(mut out) => match out.flush() {
+                Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(CliError::Io {
+                    path: PathBuf::from("standard output"),
+                    source: e,
+                }),
+                _ => Ok(()),
+            },
+            PagedTarget::Pager {
+                mut child,
+                mut stdin,
+                program,
+            } => {
+                let flush_res = if let Some(mut w) = stdin.take() {
+                    let res = w.flush();
+                    drop(w);
+                    res
+                } else {
+                    Ok(())
+                };
+                let _ = child.wait();
+                match flush_res {
+                    Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(CliError::Io {
+                        path: PathBuf::from(program),
+                        source: e,
+                    }),
+                    _ => Ok(()),
+                }
+            }
+        }
+    }
+
+    fn close_pager_child(&mut self) -> Option<String> {
+        let target = std::mem::replace(&mut self.target, PagedTarget::Closed);
+        if let PagedTarget::Pager {
+            mut child,
+            mut stdin,
+            program,
+        } = target
+        {
+            drop(stdin.take());
+            let _ = child.wait();
+            Some(program)
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for PagedWriter {
+    fn drop(&mut self) {
+        let _ = self.finish_inner();
+    }
+}
 
 pub(super) fn print_direct_impl(text: &str) -> Result<(), CliError> {
     let mut out = io::stdout().lock();

@@ -97,10 +97,11 @@ pub struct DiffArgs {
 #[cfg(test)]
 pub(crate) use pqvcs_cli_engine::commands::diff_core::DiffChangeKind;
 pub(crate) use pqvcs_cli_engine::commands::diff_core::{
-    compute_tree_diffs, diff_path_entries, is_regular_file, plan_tree_diffs, render_name_only,
-    render_name_status_styled, render_patches_styled, render_patches_styled_with_options,
-    render_stat_entries_styled, render_stat_summary_styled, write_diff_files, write_diff_summary,
-    DiffDetail, DiffOptions, FileDiff, PatchRenderMode,
+    compute_tree_diffs, diff_path_entries, diff_planned_entry, is_regular_file, plan_tree_diffs,
+    render_name_only, render_name_status_styled, render_patches_styled,
+    render_patches_styled_with_options, render_stat_entries_styled, render_stat_summary_styled,
+    write_diff_files, write_diff_summary, write_diff_summary_counts, DiffDetail, DiffOptions,
+    FileDiff, PatchRenderMode,
 };
 
 /// Shows unified diffs or file stats for the working copy or between revisions
@@ -187,49 +188,120 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         find_renames: args.find_renames,
         find_copies: args.find_copies,
     };
-    let diffs = compute_tree_diffs(
+    let planned = plan_tree_diffs(
         &overlay,
         from_tree.as_ref(),
         &to_change.tree,
         &include,
         repo.config().name_folding(),
-        options,
+        options.find_renames,
+        options.find_copies,
     )?;
 
     if ctx.is_json() {
+        if include_patch {
+            let mut stream_err: Option<CliError> = None;
+            json::print_success_stream(ctx, "diff", |w| {
+                w.object(|obj| {
+                    obj.field_opt_str("from", from_id.as_ref().map(ObjectId::render).as_deref());
+                    obj.field_str("to", &to_id.render());
+                    let mut total_files = 0usize;
+                    let mut total_ins = 0usize;
+                    let mut total_del = 0usize;
+                    obj.field_array("files", |arr| {
+                        for item in &planned {
+                            match diff_planned_entry(&overlay, item, options) {
+                                Ok(entry) => {
+                                    total_files = total_files.saturating_add(1);
+                                    if let Some(ins) = entry.insertions {
+                                        total_ins = total_ins.saturating_add(ins);
+                                    }
+                                    if let Some(del) = entry.deletions {
+                                        total_del = total_del.saturating_add(del);
+                                    }
+                                    write_diff_files(arr, std::slice::from_ref(&entry), true);
+                                }
+                                Err(err) => {
+                                    stream_err = Some(err);
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                    obj.field_object("summary", |summary| {
+                        write_diff_summary_counts(summary, total_files, total_ins, total_del);
+                    });
+                });
+            })?;
+            if let Some(err) = stream_err {
+                return Err(err);
+            }
+            return Ok(());
+        }
+        let mut diffs = Vec::with_capacity(planned.len());
+        for item in &planned {
+            diffs.push(diff_planned_entry(&overlay, item, options)?);
+        }
         return json::print_success_stream(ctx, "diff", |w| {
             w.object(|obj| {
                 obj.field_opt_str("from", from_id.as_ref().map(ObjectId::render).as_deref());
                 obj.field_str("to", &to_id.render());
-                obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
+                obj.field_array("files", |arr| write_diff_files(arr, &diffs, false));
                 obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
             });
         });
     }
 
     let style = ctx.presentation().style();
-    let mut out = String::new();
+    let mut writer = ctx.paged_writer();
     if args.stat {
-        if diffs.is_empty() {
+        let mut out = String::new();
+        if planned.is_empty() {
             let _ = writeln!(out, "no changes");
         } else {
+            let mut diffs = Vec::with_capacity(planned.len());
+            for item in &planned {
+                diffs.push(diff_planned_entry(&overlay, item, options)?);
+            }
             render_stat_entries_styled(&mut out, &diffs, "", style);
             render_stat_summary_styled(&mut out, &diffs, style);
         }
-    } else if args.name_only {
-        render_name_only(&mut out, &diffs);
-    } else if args.name_status {
-        render_name_status_styled(&mut out, &diffs, style);
-    } else {
-        render_patches_styled_with_options(
-            &mut out,
-            &diffs,
-            style,
-            args.word_diff,
-            PatchRenderMode::from_context(ctx),
-        );
+        writer.write_str(&out)?;
+        return writer.finish();
     }
-    ctx.print_paged(&out)
+
+    let render_mode = PatchRenderMode::from_context(ctx);
+    let mut buf = String::new();
+    for item in &planned {
+        if writer.is_closed() {
+            break;
+        }
+        let entry = diff_planned_entry(&overlay, item, options)?;
+        if args.name_only {
+            buf.clear();
+            render_name_only(&mut buf, std::slice::from_ref(&entry));
+            writer.write_str(&buf)?;
+        } else if args.name_status {
+            buf.clear();
+            render_name_status_styled(&mut buf, std::slice::from_ref(&entry), style);
+            writer.write_str(&buf)?;
+        } else if render_mode == PatchRenderMode::Raw && !args.word_diff {
+            if let Some(patch) = &entry.patch {
+                writer.write_str(patch)?;
+            }
+        } else {
+            buf.clear();
+            render_patches_styled_with_options(
+                &mut buf,
+                std::slice::from_ref(&entry),
+                style,
+                args.word_diff,
+                render_mode,
+            );
+            writer.write_str(&buf)?;
+        }
+    }
+    writer.finish()
 }
 
 #[allow(clippy::too_many_arguments)]

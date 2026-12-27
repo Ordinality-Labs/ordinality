@@ -525,4 +525,54 @@ mod dag_tests {
 
         assert_eq!(blamed, vec![Some(r2)]);
     }
+
+    #[test]
+    fn blame_dag_runs_coalesces_unchanged_prefix_and_suffix_spans() {
+        let store = PerObjectCountingStore::new();
+        let b1 = put_blob(&store, b"a\nb\nc\nd\ne\nf\n");
+        let t1 = put_tree(&store, &[(b"big.txt", EntryKind::File, &b1)]);
+        let r1 = put_change(&store, 1, &[], &t1, 1_000);
+        let b2 = put_blob(&store, b"a\nb\nc\nD-edited\ne\nf\n");
+        let t2 = put_tree(&store, &[(b"big.txt", EntryKind::File, &b2)]);
+        let r2 = put_change(&store, 2, &[&r1], &t2, 2_000);
+
+        let mut change_cache = HashMap::new();
+        let mut tree_cache = TreeCache::new(&store);
+        let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
+        let names = vec![b"big.txt".to_vec()];
+
+        let runs = blame_dag_runs(
+            &store,
+            &mut change_cache,
+            &mut tree_cache,
+            &mut blob_cache,
+            &r2,
+            BlamePath {
+                names: &names,
+                folding: crate::wc::portable::NameFolding::default(),
+            },
+            0..6,
+        )
+        .unwrap();
+
+        // Expect exactly 3 coalesced runs: [0..3) -> r1, [3..4) -> r2, [4..6) -> r1.
+        assert_eq!(runs.runs().len(), 3);
+        assert_eq!(runs.runs()[0].start, 0);
+        assert_eq!(runs.runs()[0].len, 3);
+        assert_eq!(runs.revs()[runs.runs()[0].rev_idx], r1);
+        assert_eq!(runs.runs()[1].start, 3);
+        assert_eq!(runs.runs()[1].len, 1);
+        assert_eq!(runs.revs()[runs.runs()[1].rev_idx], r2);
+        assert_eq!(runs.runs()[2].start, 4);
+        assert_eq!(runs.runs()[2].len, 2);
+        assert_eq!(runs.revs()[runs.runs()[2].rev_idx], r1);
+
+        // Verify zero-allocation line helpers match split_lines across edge cases.
+        for sample in [&b""[..], b"\n", b"a\nb\n", b"a\r\nb\r\n", b"a\nb"] {
+            let expected = split_lines(sample);
+            assert_eq!(count_blame_lines(sample), expected.len());
+            let streamed: Vec<&[u8]> = iter_blame_lines(sample).collect();
+            assert_eq!(streamed, expected);
+        }
+    }
 }

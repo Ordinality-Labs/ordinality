@@ -17,9 +17,9 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::diff::{
-    compute_tree_diffs, render_patches_styled_with_options, render_stat_entries_styled,
-    render_stat_summary_styled, write_diff_files, write_diff_summary, DiffDetail, DiffOptions,
-    PatchRenderMode,
+    diff_planned_entry, plan_tree_diffs, render_patches_styled_with_options,
+    render_stat_entries_styled, render_stat_summary_styled, write_diff_files, write_diff_summary,
+    write_diff_summary_counts, DiffDetail, DiffOptions, PatchRenderMode,
 };
 use super::integrate::load_change;
 use super::log::{format_time, hex_prefix, prefix, warn_unreadable_key, Listing};
@@ -162,13 +162,14 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         find_renames: args.find_renames,
         find_copies: args.find_copies,
     };
-    let diffs = compute_tree_diffs(
+    let planned = plan_tree_diffs(
         &overlay,
         from_tree.as_ref(),
         &to_change.tree,
         &include,
         repo.config().name_folding(),
-        options,
+        options.find_renames,
+        options.find_copies,
     )?;
 
     let change_id_full = to_change.id.render();
@@ -176,6 +177,73 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let description_escaped = escape(&to_change.description);
 
     if ctx.is_json() {
+        if include_patch {
+            let mut stream_err: Option<CliError> = None;
+            json::print_success_stream(ctx, "show", |w| {
+                w.object(|obj| {
+                    obj.field_str("change_id", &change_id_full);
+                    obj.field_str("revision", &rev_full);
+                    obj.field_array("parents", |arr| {
+                        for parent in &to_change.parents {
+                            arr.str(&parent.render());
+                        }
+                    });
+                    obj.field_str("time", &format_time(time));
+                    obj.field_u64("time_ms", time);
+                    obj.field_str("signer", &signer);
+                    obj.field_opt_str("signer_key_id", signer_key_id.as_deref());
+                    obj.field_opt_str("agent_run", agent_run.as_deref());
+                    obj.field_opt_str("tag", (!tag_clean.is_empty()).then_some(tag_clean));
+                    obj.field_array("branches", |arr| {
+                        for branch in &branches {
+                            arr.str(branch);
+                        }
+                    });
+                    obj.field_array("tags", |arr| {
+                        for tag in &tags {
+                            arr.str(tag);
+                        }
+                    });
+                    obj.field_str("description", &description_escaped);
+                    obj.field_opt_str("from", from_id.as_ref().map(|id| id.render()).as_deref());
+                    obj.field_str("to", &rev_full);
+                    let mut total_files = 0usize;
+                    let mut total_ins = 0usize;
+                    let mut total_del = 0usize;
+                    obj.field_array("files", |arr| {
+                        for item in &planned {
+                            match diff_planned_entry(&overlay, item, options) {
+                                Ok(entry) => {
+                                    total_files = total_files.saturating_add(1);
+                                    if let Some(ins) = entry.insertions {
+                                        total_ins = total_ins.saturating_add(ins);
+                                    }
+                                    if let Some(del) = entry.deletions {
+                                        total_del = total_del.saturating_add(del);
+                                    }
+                                    write_diff_files(arr, std::slice::from_ref(&entry), true);
+                                }
+                                Err(err) => {
+                                    stream_err = Some(err);
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                    obj.field_object("summary", |summary| {
+                        write_diff_summary_counts(summary, total_files, total_ins, total_del);
+                    });
+                });
+            })?;
+            if let Some(err) = stream_err {
+                return Err(err);
+            }
+            return Ok(());
+        }
+        let mut diffs = Vec::with_capacity(planned.len());
+        for item in &planned {
+            diffs.push(diff_planned_entry(&overlay, item, options)?);
+        }
         return json::print_success_stream(ctx, "show", |w| {
             w.object(|obj| {
                 obj.field_str("change_id", &change_id_full);
@@ -204,7 +272,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 obj.field_str("description", &description_escaped);
                 obj.field_opt_str("from", from_id.as_ref().map(|id| id.render()).as_deref());
                 obj.field_str("to", &rev_full);
-                obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
+                obj.field_array("files", |arr| write_diff_files(arr, &diffs, false));
                 obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
             });
         });
@@ -213,20 +281,20 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let style = ctx.presentation().style();
     let time_mode = ctx.presentation().time;
     let now_ms = SystemClock.now();
-    let mut out = String::new();
+    let mut header = String::new();
 
     let change_short = prefix(&change_id_full, CHANGE_PREFIX);
     let rev_hex = hex::encode(to_id.digest());
     let rev_short = prefix(&rev_hex, HEX_PREFIX);
     let _ = writeln!(
-        out,
+        header,
         "{} {} ({})",
         style.header("Change:"),
         style.change_id_unique(change_short),
         style.dim(&change_id_full),
     );
     let _ = writeln!(
-        out,
+        header,
         "{} {} ({})",
         style.header("Revision:"),
         style.revision_id_unique(rev_short),
@@ -239,7 +307,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             .map(|p| hex_prefix(p.digest(), HEX_PREFIX))
             .collect();
         let _ = writeln!(
-            out,
+            header,
             "{} {}",
             style.header("Parents:"),
             parent_labels.join(" ")
@@ -247,7 +315,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     if !branches.is_empty() {
         let _ = writeln!(
-            out,
+            header,
             "{} {}",
             style.header("Branches:"),
             style.branch_badge(&branches.join(", "))
@@ -255,14 +323,14 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     if !tags.is_empty() {
         let _ = writeln!(
-            out,
+            header,
             "{} {}",
             style.header("Tags:"),
             style.branch_badge(&tags.join(", "))
         );
     }
     let _ = writeln!(
-        out,
+        header,
         "{} {}",
         style.header("Date:"),
         style.timestamp(&format_timestamp(time, time_mode, now_ms))
@@ -276,41 +344,67 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             style.warning(&format!("[{tag_clean}]"))
         )
     };
-    let _ = writeln!(out, "{} {signer_line}", style.header("Signer:"));
+    let _ = writeln!(header, "{} {signer_line}", style.header("Signer:"));
     if let Some(op) = creator
         && let Some(run) = &op.run
     {
         let _ = writeln!(
-            out,
+            header,
             "{} {}",
             style.header("Agent run:"),
             hex_prefix(run, RUN_PREFIX)
         );
     }
-    let _ = writeln!(out);
+    let _ = writeln!(header);
     if description_escaped.is_empty() {
-        let _ = writeln!(out, "    {}", style.dim("(no description)"));
+        let _ = writeln!(header, "    {}", style.dim("(no description)"));
     } else {
-        let _ = writeln!(out, "    {description_escaped}");
+        let _ = writeln!(header, "    {description_escaped}");
     }
-    let _ = writeln!(out);
+    let _ = writeln!(header);
+
+    let mut writer = ctx.paged_writer();
+    writer.write_str(&header)?;
 
     if args.stat {
-        if diffs.is_empty() {
-            let _ = writeln!(out, "no changes");
+        let mut stat_out = String::new();
+        if planned.is_empty() {
+            let _ = writeln!(stat_out, "no changes");
         } else {
-            render_stat_entries_styled(&mut out, &diffs, "", style);
-            render_stat_summary_styled(&mut out, &diffs, style);
+            let mut diffs = Vec::with_capacity(planned.len());
+            for item in &planned {
+                diffs.push(diff_planned_entry(&overlay, item, options)?);
+            }
+            render_stat_entries_styled(&mut stat_out, &diffs, "", style);
+            render_stat_summary_styled(&mut stat_out, &diffs, style);
         }
-    } else {
-        render_patches_styled_with_options(
-            &mut out,
-            &diffs,
-            style,
-            args.word_diff,
-            PatchRenderMode::from_context(ctx),
-        );
+        writer.write_str(&stat_out)?;
+        return writer.finish();
     }
 
-    ctx.print_paged(&out)
+    let render_mode = PatchRenderMode::from_context(ctx);
+    let mut buf = String::new();
+    for item in &planned {
+        if writer.is_closed() {
+            break;
+        }
+        let entry = diff_planned_entry(&overlay, item, options)?;
+        if render_mode == PatchRenderMode::Raw && !args.word_diff {
+            if let Some(patch) = &entry.patch {
+                writer.write_str(patch)?;
+            }
+        } else {
+            buf.clear();
+            render_patches_styled_with_options(
+                &mut buf,
+                std::slice::from_ref(&entry),
+                style,
+                args.word_diff,
+                render_mode,
+            );
+            writer.write_str(&buf)?;
+        }
+    }
+
+    writer.finish()
 }

@@ -1,12 +1,12 @@
 //! Pure-Rust, zero-panic byte-budgeted LRU blob cache for `blame_dag`.
 
 use std::collections::{HashMap, VecDeque};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
-use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
+use crate::commands::diff_core::read_file_compact;
 use crate::error::CliError;
 
 /// Default byte budget for cached historical blobs during `blame_dag`.
@@ -22,13 +22,16 @@ struct CachedBlob {
 ///
 /// Returns `Rc<Vec<u8>>` handles so a caller can hold both a child blob and a
 /// parent blob simultaneously during a diff even if their combined size
-/// exceeds `budget_bytes`.
+/// exceeds `budget_bytes`. Blobs larger than `budget_bytes` are tracked only
+/// via `Weak` references so they can be reused while the caller still holds a
+/// live handle, without being retained after the comparison step finishes.
 #[derive(Debug)]
 pub struct BlobCache {
     budget_bytes: usize,
     total_bytes: usize,
     tick: u64,
     entries: HashMap<ObjectId, CachedBlob>,
+    oversized: HashMap<ObjectId, Weak<Vec<u8>>>,
     order: VecDeque<(ObjectId, u64)>,
 }
 
@@ -40,6 +43,7 @@ impl BlobCache {
             total_bytes: 0,
             tick: 0,
             entries: HashMap::new(),
+            oversized: HashMap::new(),
             order: VecDeque::new(),
         }
     }
@@ -50,7 +54,14 @@ impl BlobCache {
     }
 
     /// Inserts a pre-loaded blob into the cache, evicting LRU entries if needed.
+    /// Blobs larger than `budget_bytes` are recorded weakly so they are never
+    /// strongly retained once the caller drops its handle.
     pub fn insert(&mut self, id: ObjectId, bytes: Rc<Vec<u8>>) {
+        let len = bytes.len();
+        if len > self.budget_bytes {
+            self.oversized.insert(id, Rc::downgrade(&bytes));
+            return;
+        }
         if let Some(entry) = self.entries.get_mut(&id) {
             let tick = self.tick.wrapping_add(1);
             self.tick = tick;
@@ -59,7 +70,6 @@ impl BlobCache {
             self.compact_order_if_needed();
             return;
         }
-        let len = bytes.len();
         self.evict_for(len);
         let tick = self.next_tick();
         self.total_bytes = self.total_bytes.saturating_add(len);
@@ -89,9 +99,19 @@ impl BlobCache {
             self.compact_order_if_needed();
             return Ok(bytes);
         }
+        if let Some(weak) = self.oversized.get(id) {
+            if let Some(bytes) = weak.upgrade() {
+                return Ok(bytes);
+            }
+            self.oversized.remove(id);
+        }
 
-        let bytes = Rc::new(read_file(store, id)?);
+        let bytes = Rc::new(read_file_compact(store, id)?);
         let len = bytes.len();
+        if len > self.budget_bytes {
+            self.oversized.insert(id.clone(), Rc::downgrade(&bytes));
+            return Ok(bytes);
+        }
         self.evict_for(len);
         let tick = self.next_tick();
         self.total_bytes = self.total_bytes.saturating_add(len);
@@ -204,10 +224,9 @@ mod tests {
         let mut cache = BlobCache::new(128);
         let a = cache.get_or_load(&store, &a_id).unwrap();
         let b = cache.get_or_load(&store, &b_id).unwrap();
-        assert_eq!(a.len(), 64);
-        assert_eq!(b.len(), 64);
-        assert_eq!(cache.total_bytes, 128);
-        assert_eq!(store.gets.get(), 2);
+        assert!(
+            a.len() == 64 && b.len() == 64 && cache.total_bytes == 128 && store.gets.get() == 2
+        );
 
         // Refresh `a` so `b` is least recently used.
         let _ = cache.get_or_load(&store, &a_id).unwrap();
@@ -215,10 +234,7 @@ mod tests {
 
         // Loading `c` evicts `b` while keeping `a` cached; caller still holds `b`.
         let c = cache.get_or_load(&store, &c_id).unwrap();
-        assert_eq!(c.len(), 64);
-        assert_eq!(b[0], b'b');
-        assert_eq!(cache.total_bytes, 128);
-        assert_eq!(store.gets.get(), 3);
+        assert!(c.len() == 64 && b[0] == b'b' && cache.total_bytes == 128 && store.gets.get() == 3);
 
         // `a` is a hit; `b` was evicted so reloading it hits the store.
         let _ = cache.get_or_load(&store, &a_id).unwrap();
@@ -226,13 +242,17 @@ mod tests {
         let _ = cache.get_or_load(&store, &b_id).unwrap();
         assert_eq!(store.gets.get(), 4);
 
-        // Even when two blobs each exceed the budget, the caller can hold both Rc handles simultaneously.
-        let mut tiny_cache = BlobCache::new(32);
-        let h1 = tiny_cache.get_or_load(&store, &a_id).unwrap();
-        let h2 = tiny_cache.get_or_load(&store, &b_id).unwrap();
+        // Oversized blobs allow two handles and weak reuse without strong retention.
+        let mut tiny = BlobCache::new(32);
+        let h1 = tiny.get_or_load(&store, &a_id).unwrap();
+        let h2 = tiny.get_or_load(&store, &b_id).unwrap();
         assert_eq!(h1[0], b'a');
         assert_eq!(h2[0], b'b');
-        assert_eq!(tiny_cache.entries.len(), 1);
-        assert_eq!(tiny_cache.total_bytes, 64);
+        assert!(tiny.entries.is_empty() && tiny.total_bytes == 0);
+        let h1_hit = tiny.get_or_load(&store, &a_id).unwrap();
+        assert!(Rc::ptr_eq(&h1, &h1_hit) && store.gets.get() == 6);
+        drop((h1, h1_hit, h2));
+        assert_eq!(tiny.get_or_load(&store, &a_id).unwrap()[0], b'a');
+        assert!(store.gets.get() == 7 && tiny.entries.is_empty() && tiny.total_bytes == 0);
     }
 }

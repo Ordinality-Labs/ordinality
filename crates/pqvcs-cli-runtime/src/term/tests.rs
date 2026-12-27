@@ -866,3 +866,30 @@ fn style_search_match_wraps_non_empty_text_only_when_colored() {
         .as_bytes()
         .contains(&0x1b));
 }
+
+#[test]
+fn paged_writer_streams_to_buffer_and_respects_quiet_mode() {
+    use crate::run_context::{OutputBuffer, RunContext};
+
+    let stdout_buf = OutputBuffer::new();
+    let stderr_buf = OutputBuffer::new();
+    let ctx = RunContext::without_directory(Presentation::plain())
+        .with_output_buffers(stdout_buf.clone(), stderr_buf.clone());
+    let mut writer = ctx.paged_writer();
+    assert!(!writer.is_closed());
+    writer.write_str("chunk-1\n").unwrap();
+    writer.write_str("").unwrap();
+    writer.write_str("chunk-2\n").unwrap();
+    writer.finish().unwrap();
+    assert_eq!(stdout_buf.take_bytes(), b"chunk-1\nchunk-2\n");
+
+    // Quiet mode suppresses all writes immediately.
+    let quiet_buf = OutputBuffer::new();
+    let quiet_ctx = RunContext::without_directory(Presentation::plain().with_quiet(true))
+        .with_output_buffers(quiet_buf.clone(), OutputBuffer::new());
+    let mut quiet_writer = quiet_ctx.paged_writer();
+    assert!(quiet_writer.is_closed());
+    quiet_writer.write_str("ignored\n").unwrap();
+    quiet_writer.finish().unwrap();
+    assert!(quiet_buf.take_bytes().is_empty());
+}

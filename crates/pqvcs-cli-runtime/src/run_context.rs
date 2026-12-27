@@ -49,7 +49,7 @@ impl OutputBuffer {
         }
     }
 
-    fn append(&self, data: &[u8]) {
+    pub(crate) fn append(&self, data: &[u8]) {
         match self.bytes.lock() {
             Ok(mut guard) => guard.extend_from_slice(data),
             Err(poisoned) => poisoned.into_inner().extend_from_slice(data),
@@ -501,6 +501,23 @@ impl RunContext {
         self.print_stdout(text)
     }
 
+    /// Opens a streaming writer that pipes output directly through a pager when
+    /// enabled by [`Self::presentation`] and writing to real process stdout, or
+    /// directly to the stdout sink otherwise. Quiet mode suppresses all output,
+    /// and `BrokenPipe` ends streaming cleanly.
+    pub fn paged_writer(&self) -> crate::term::PagedWriter {
+        if self.presentation.is_quiet() {
+            return crate::term::PagedWriter::quiet();
+        }
+        match &self.stdout {
+            OutputSink::Buffer(buf) => crate::term::PagedWriter::buffered(buf.clone()),
+            OutputSink::Stdout | OutputSink::Stderr => crate::term::PagedWriter::stdout_or_pager(
+                self.presentation,
+                self.pager_cmd.as_deref(),
+            ),
+        }
+    }
+
     /// Writes `text` through a pager when enabled by [`Self::presentation`] and
     /// writing to real process stdout; otherwise writes directly to the stdout sink.
     /// Suppressed when `presentation.is_quiet()` is true.
@@ -508,10 +525,9 @@ impl RunContext {
         if self.presentation.is_quiet() || text.is_empty() {
             return Ok(());
         }
-        if !matches!(self.stdout, OutputSink::Stdout) || !self.presentation.pager {
-            return self.print_stdout(text);
-        }
-        crate::term::print_paged_with_cmd(text, self.presentation, self.pager_cmd.as_deref())
+        let mut writer = self.paged_writer();
+        writer.write_str(text)?;
+        writer.finish()
     }
 
     /// Writes `text` to stderr (best-effort, matching `eprint!`).

@@ -300,3 +300,44 @@ fn compute_similarity_scores_identical_similar_and_disjoint_files() {
     assert!((70..100).contains(&sim), "sim={sim}");
     assert_eq!(compute_similarity(b"aaa\nbbb\n", b"xxx\nyyy\n"), 0);
 }
+
+#[test]
+fn diff_text_lines_and_words_handle_context_zero_trailing_newline_and_hunk_merging() {
+    // Pure insertion in the middle with context = 0.
+    let ins_zero = diff_text_lines(b"a\nb\nc\n", b"a\nb\nX\nc\n", 0);
+    assert_eq!(ins_zero.insertions, 1);
+    assert_eq!(ins_zero.deletions, 0);
+    assert_eq!(ins_zero.hunks, "@@ -0,0 +3,1 @@\n+X\n");
+
+    // Trailing newline removed on last line after a common prefix.
+    let no_nl = diff_text_lines(b"a\nb\n", b"a\nb", 1);
+    assert_eq!(no_nl.insertions, 1);
+    assert_eq!(no_nl.deletions, 1);
+    assert_eq!(
+        no_nl.hunks,
+        "@@ -1,2 +1,2 @@\n a\n-b\n+b\n\\ No newline at end of file\n"
+    );
+
+    // Common suffix without trailing newline is preserved as context.
+    let suf_no_nl = diff_text_lines(b"a\nb", b"x\nb", 1);
+    assert_eq!(
+        suf_no_nl.hunks,
+        "@@ -1,2 +1,2 @@\n-a\n+x\n b\n\\ No newline at end of file\n"
+    );
+
+    // Two changes separated by 2*context lines merge into one hunk; 2*context + 1 split.
+    let merged = diff_text_lines(b"1\n2\n3\n4\n5\n", b"1x\n2\n3\n4x\n5\n", 1);
+    assert_eq!(merged.hunks.matches("@@ ").count(), 1, "{}", merged.hunks);
+
+    let split = diff_text_lines(b"1\n2\n3\n4\n5\n6\n", b"1x\n2\n3\n4\n5x\n6\n", 1);
+    assert_eq!(split.hunks.matches("@@ ").count(), 2, "{}", split.hunks);
+
+    let word_split = diff_text_words(
+        b"alpha one\n2\n3\n4\nbeta two\n6\n",
+        b"alpha ONE\n2\n3\n4\nbeta TWO\n6\n",
+        1,
+    );
+    assert_eq!(word_split.hunks.matches("@@ ").count(), 2);
+    assert!(word_split.hunks.contains("alpha [-one-]{+ONE+}\n"));
+    assert!(word_split.hunks.contains("beta [-two-]{+TWO+}\n"));
+}

@@ -586,7 +586,18 @@ pub fn write_diff_summary<S: JsonSink>(obj: &mut JsonObject<'_, S>, diffs: &[Fil
         .iter()
         .filter_map(|d| d.deletions)
         .fold(0usize, usize::saturating_add);
-    obj.field_u64("files", u64::try_from(diffs.len()).unwrap_or(u64::MAX));
+    write_diff_summary_counts(obj, diffs.len(), total_ins, total_del);
+}
+
+/// Streams pre-accumulated aggregate file/insertion/deletion counts into the
+/// `summary` JSON object.
+pub fn write_diff_summary_counts<S: JsonSink>(
+    obj: &mut JsonObject<'_, S>,
+    files: usize,
+    total_ins: usize,
+    total_del: usize,
+) {
+    obj.field_u64("files", u64::try_from(files).unwrap_or(u64::MAX));
     obj.field_u64("insertions", u64::try_from(total_ins).unwrap_or(u64::MAX));
     obj.field_u64("deletions", u64::try_from(total_del).unwrap_or(u64::MAX));
 }
