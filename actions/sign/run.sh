@@ -22,10 +22,33 @@
 # subcommands used are `release view` and `release upload` (Requirement 12.15).
 set -euo pipefail
 
+# Bash 4.0+ is required for `globstar` and associative arrays (`declare -A`).
+# On macOS `/bin/bash` is 3.2; re-exec with a Bash 4+ binary if available.
+# Run this before unsetting INPUT_KEY / ACTIONS_ID_TOKEN_REQUEST_TOKEN so the
+# single re-exec handoff preserves them; the Bash 4+ process unsets them
+# immediately below.
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+    if [ "${PQVCS_SIGN_REEXEC:-0}" != 1 ]; then
+        for _bash_candidate in /opt/homebrew/bin/bash /usr/local/bin/bash; do
+            if [ -x "$_bash_candidate" ]; then
+                _bash_major="$(env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u PQVCS_OIDC_TOKEN "$_bash_candidate" -c 'printf "%s" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || echo 0)"
+                case "$_bash_major" in
+                '' | *[!0-9]*) _bash_major=0 ;;
+                esac
+                if [ "$_bash_major" -ge 4 ]; then
+                    exec env PQVCS_SIGN_REEXEC=1 "$_bash_candidate" "$0" "$@"
+                fi
+            fi
+        done
+    fi
+    printf '::error::actions/sign requires Bash 4.0 or newer (found %s)\n' "${BASH_VERSION:-unknown}" >&2
+    exit 1
+fi
+
 key="${INPUT_KEY-}"
 oidc_req_url="${ACTIONS_ID_TOKEN_REQUEST_URL-}"
 oidc_req_token="${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}"
-unset INPUT_KEY PQVCS_SIGNING_KEY ACTIONS_ID_TOKEN_REQUEST_TOKEN PQVCS_OIDC_TOKEN
+unset INPUT_KEY PQVCS_SIGNING_KEY ACTIONS_ID_TOKEN_REQUEST_TOKEN PQVCS_OIDC_TOKEN PQVCS_SIGN_REEXEC
 
 fail() {
     echo "::error::$*" >&2
