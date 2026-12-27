@@ -35,35 +35,50 @@ pub fn take_lock_index_read_count() -> usize {
 /// Filesystem metadata recorded when capturing `.git/index`, used to skip
 /// redundant full-file reads under `.git/index.lock` when the file is
 /// provably unchanged and not in a racy timestamp window.
-#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct IndexFileMetadata {
     len: u64,
     mtime: Option<SystemTime>,
+    #[cfg(unix)]
     dev: u64,
+    #[cfg(unix)]
     ino: u64,
+    #[cfg(unix)]
     ctime_sec: i64,
+    #[cfg(unix)]
     ctime_nsec: i64,
+    #[cfg(unix)]
     mtime_sec: i64,
+    #[cfg(unix)]
     mtime_nsec: i64,
 }
 
-#[cfg(unix)]
 impl IndexFileMetadata {
     fn from_fs(meta: &fs::Metadata) -> Self {
-        use std::os::unix::fs::MetadataExt;
-        Self {
-            len: meta.len(),
-            mtime: meta.modified().ok(),
-            dev: meta.dev(),
-            ino: meta.ino(),
-            ctime_sec: meta.ctime(),
-            ctime_nsec: meta.ctime_nsec(),
-            mtime_sec: meta.mtime(),
-            mtime_nsec: meta.mtime_nsec(),
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                len: meta.len(),
+                mtime: meta.modified().ok(),
+                dev: meta.dev(),
+                ino: meta.ino(),
+                ctime_sec: meta.ctime(),
+                ctime_nsec: meta.ctime_nsec(),
+                mtime_sec: meta.mtime(),
+                mtime_nsec: meta.mtime_nsec(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {
+                len: meta.len(),
+                mtime: meta.modified().ok(),
+            }
         }
     }
 
+    #[cfg(unix)]
     fn is_strictly_older_than(&self, capture_time: SystemTime) -> bool {
         let Ok(capture_dur) = capture_time.duration_since(UNIX_EPOCH) else {
             return false;
@@ -88,9 +103,9 @@ pub struct IndexSnapshot {
     pub(super) bytes: Option<Vec<u8>>,
     #[doc(hidden)]
     pub mtime: Option<SystemTime>,
-    #[cfg(unix)]
+    #[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix short-circuit
     pub(super) metadata: Option<IndexFileMetadata>,
-    #[cfg(unix)]
+    #[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix short-circuit
     pub(super) capture_time: SystemTime,
     pub(super) parsed: Option<Arc<dirc::ValidatedDirc>>,
 }
@@ -125,7 +140,6 @@ pub(super) fn read_index_file(path: &Path) -> Result<(Vec<u8>, Option<SystemTime
 /// Reads the current `.git/index` bytes and metadata, or `None` if `.git/index` is absent.
 #[doc(hidden)]
 pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
-    #[cfg(unix)]
     let capture_time = SystemTime::now();
     let path = git_dir.join("index");
     let mut file = match fs::File::open(&path) {
@@ -134,9 +148,7 @@ pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
             return Ok(IndexSnapshot {
                 bytes: None,
                 mtime: None,
-                #[cfg(unix)]
                 metadata: None,
-                #[cfg(unix)]
                 capture_time,
                 parsed: None,
             });
@@ -148,7 +160,6 @@ pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(|e| CliError::io(path.as_path(), e))?;
-    #[cfg(unix)]
     let metadata = fs_meta
         .as_ref()
         .filter(|meta| meta.len() == bytes.len() as u64)
@@ -156,9 +167,7 @@ pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
     Ok(IndexSnapshot {
         bytes: Some(bytes),
         mtime,
-        #[cfg(unix)]
         metadata,
-        #[cfg(unix)]
         capture_time,
         parsed: None,
     })
