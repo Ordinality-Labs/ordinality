@@ -29,7 +29,8 @@ pub(super) fn supports_json(command: &Command) -> bool {
             | HostedCommand::Status(_)
             | HostedCommand::PolicyImport(_) => true,
             #[cfg(feature = "hosted-client")]
-            HostedCommand::PolicyPull(_)
+            HostedCommand::Login(_)
+            | HostedCommand::PolicyPull(_)
             | HostedCommand::ProofPush(_)
             | HostedCommand::SyncStatus(_) => true,
             HostedCommand::Enroll(_)

@@ -98,7 +98,9 @@ use crate::CliError;
 use pqvcs_cli_mutate::commands::sparse::{self, SparseCommand};
 use pqvcs_cli_runtime::term::UiPreferences;
 
-use self::help::{help_topic_text, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT};
+use self::help::{
+    help_topic_text, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT,
+};
 
 /// Global options accepted before or after any `ord` subcommand.
 #[derive(Debug, Default, PartialEq, Eq, Args)]
@@ -148,6 +150,13 @@ struct GlobalArgs {
     /// Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose.
     #[arg(long = "json", global = true, help_heading = "Global Options")]
     json: bool,
+    /// Disable interactive prompts and editor launches; fail fast or use non-interactive defaults.
+    #[arg(
+        long = "non-interactive",
+        global = true,
+        help_heading = "Global Options"
+    )]
+    non_interactive: bool,
     /// Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds).
     #[arg(
         long = "lock-timeout",
@@ -200,7 +209,7 @@ enum Command {
     Init(InitArgs),
     /// Clone a Git repository and initialize Ordinality colocation in one step.
     Clone(CloneArgs),
-    /// Fetch from a Git remote and integrate upstream commits into the active branch.
+    /// Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged).
     Pull(PullArgs),
     /// Show what changed in the working copy.
     Status(StatusArgs),
@@ -280,15 +289,7 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
-    /// Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync).
-    ///
-    /// Default builds keep all `ord hosted` subcommands strictly offline on local
-    /// pins, policies, and transfer gates without contacting a remote host.
-    /// Building with `--features hosted-client` opts into TLS appliance sync
-    /// (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle`
-    /// fetches; `disable-sync` and `enable-sync` always remain offline local
-    /// transfer gate controls.
-    #[command(subcommand, hide = true)]
+    #[command(subcommand, about = HOSTED_ABOUT, long_about = HOSTED_LONG_ABOUT)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
@@ -410,7 +411,8 @@ fn run_with_sinks(
             Some((stdout, stderr)) => base.with_output_buffers(stdout, stderr),
             None => base,
         }
-        .with_presentation(presentation);
+        .with_presentation(presentation)
+        .with_non_interactive(cli.global.non_interactive);
         return version::version(a, &ctx);
     }
     let resolved = match caller_cwd {
@@ -426,6 +428,7 @@ fn run_with_sinks(
         None => resolved,
     }
     .with_presentation(presentation)
+    .with_non_interactive(cli.global.non_interactive)
     .with_pager_cmd(pager_cmd)
     .with_lock_timeout(cli.global.lock_timeout)
     .with_command_label(command_label(&cli.command));

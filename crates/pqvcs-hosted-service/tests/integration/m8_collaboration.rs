@@ -9,7 +9,7 @@ use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
 use pqvcs_server_foundation::rec_codec::Reader;
-use pqvcs_server_proofs::change_proof::{
+use pqvcs_server_proofs_change::change_proof::{
     canonical_policy_digest, decode as proof_decode, encode as proof_encode, evaluate,
     publication_digest, sha384, PccValue, ProofVerdict, RecordKind,
 };

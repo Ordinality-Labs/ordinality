@@ -1248,18 +1248,8 @@ fn summarize_run_with_precomputed(
     })
 }
 
-/// Classifies an agent run using [`OpIndex::run_is_open`] and a non-mutating
+/// Classifies an agent run using precomputed openness and a non-mutating
 /// shared lock probe on `.ord/runs/<run>/active`.
-#[cfg_attr(not(test), allow(dead_code))]
-fn classify_run_status(
-    repo: &Repo,
-    idx: &OpIndex,
-    start: &IndexedOp,
-    end: &IndexedOp,
-) -> Result<RunStatus, CliError> {
-    classify_run_status_with_open(repo, start, end, idx.run_is_open(&start.op_id))
-}
-
 fn classify_run_status_with_open(
     repo: &Repo,
     start: &IndexedOp,
@@ -1319,21 +1309,8 @@ pub(crate) fn run_workspace_name(repo: &Repo, start: &IndexedOp) -> String {
 }
 
 /// Every path changed by an Operation signed with the run's Agent_Key, or by
-/// the run closed Operation, between the start and end inclusive.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn changed_by_run(
-    repo: &Repo,
-    idx: &OpIndex,
-    start: &IndexedOp,
-    end: &IndexedOp,
-) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let workspace = run_workspace_name(repo, start);
-    let mut tree_cache = TreeCache::new(repo.store());
-    changed_by_run_with_cache(repo.store(), idx, start, end, &workspace, &mut tree_cache)
-}
-
-/// Structural implementation of [`changed_by_run`] that reuses a shared
-/// [`TreeCache`] across operations and callers.
+/// the run closed Operation, between the start and end inclusive, reusing a
+/// shared [`TreeCache`] across operations and callers.
 pub(crate) fn changed_by_run_with_cache(
     store: &dyn ObjectStore,
     idx: &OpIndex,

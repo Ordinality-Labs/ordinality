@@ -504,6 +504,8 @@ fn object_ids(objects: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeSet<Vec<u8>> {
 
 /// Verify a proof bundle without repository writes, locks, network, or clock access.
 pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
+    progress.phase("reading proof bundle...");
     let resolved_repo = args.repo.as_deref().map(|repo| ctx.resolve_external(repo));
     if let Some(repo) = &resolved_repo {
         validate_read_only(repo)?;
@@ -636,9 +638,15 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
         if required.is_empty() {
             BTreeMap::new()
         } else {
+            progress.phase_with_count(
+                "resolving proof objects...",
+                u64::try_from(required.len()).unwrap_or(u64::MAX),
+                None,
+            );
             resolve_objects_from_roots(&effective_roots, &required)?
         }
     };
+    progress.phase("verifying proof signatures and envelope...");
     let loaded_witness_anchors = match &args.witness_trust_anchors {
         Some(path) => {
             let resolved = ctx.resolve_external(path);
@@ -678,6 +686,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             verdict = ProofVerdict::Incomplete(IncompleteProof { missing });
         }
     }
+    progress.finish();
     match verdict {
         ProofVerdict::Accepted(proof) => {
             let witness_required = bundle
@@ -786,8 +795,15 @@ mod tests {
     #[test]
     fn proof_verify_output_shape_is_stable() {
         let refusal = PccRefusal::new(RefusalCode::PccSchemaUnsupported, "header.schema");
-        let output =
-            proof_output::format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, true);
+        let output = proof_output::format_verify_refusal_styled(
+            &refusal,
+            None,
+            None,
+            None,
+            ProofVersion::V1,
+            true,
+            crate::term::Style::plain(),
+        );
         assert!(output.contains("\"schema\":\"ordinality.cli.v1\""));
         assert!(output.contains("\"ok\":false"));
         assert!(output.contains("\"kind\":\"proof_refused\""));

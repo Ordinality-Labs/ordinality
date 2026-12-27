@@ -42,7 +42,7 @@ use pqvcs_server_identity::metadata_admission::{
     admit as admit_metadata, Candidate as MetadataCandidate, MetadataError,
     PreState as MetadataPreState, Use as MetadataUse,
 };
-use pqvcs_server_ops::cas::CasReference;
+use pqvcs_server_ops_core::cas::CasReference;
 
 /// How the deployment handles body-bearing Git material.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

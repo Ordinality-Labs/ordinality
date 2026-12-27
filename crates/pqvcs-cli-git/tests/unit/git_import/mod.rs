@@ -9,7 +9,9 @@ use pqvcs_cli_git::git::config::{self, GitConfig};
 use pqvcs_cli_git::git::convert::AttributeScratch;
 use pqvcs_cli_git::git::import::fast_files::{fast_files_state_with_mapping, FastFilesRead};
 use pqvcs_cli_git::git::import::import_tree::{flatten_tree, flatten_tree_cached};
-use pqvcs_cli_git::git::import::move_checkout::{checkout_tree_for_move, CheckoutMove};
+use pqvcs_cli_git::git::import::move_checkout::{
+    checkout_tree_for_move, CheckoutMove, TargetTreeReuse,
+};
 use pqvcs_cli_git::git::import::probe::ProbeCache;
 use pqvcs_cli_git::git::import::probe::{
     attribute_probe_tree, take_attribute_probe_tree_reads, take_conversion_dir_enters,
@@ -348,7 +350,6 @@ fn reference_checkout_tree_for_move(
             cfg.object_format,
             tree,
             b"",
-            true,
             &mut budget_cache,
             &mut tree_cache,
             &mut old_shape,
@@ -361,12 +362,13 @@ fn reference_checkout_tree_for_move(
         cfg.object_format,
         &parsed.tree,
         b"",
-        true,
         &mut budget_cache,
         &mut tree_cache,
         &mut new_shape,
     )
     .unwrap();
+    let new_empty_dirs =
+        collect_empty_git_dirs(reader, cfg.object_format, &parsed.tree, &mut tree_cache);
 
     let mut paths = BTreeSet::new();
     paths.extend(old_shape.leaves.keys().cloned());
@@ -407,7 +409,7 @@ fn reference_checkout_tree_for_move(
         }
     }
     hybrid.retain(|_, entry| entry.kind != EntryKind::Directory);
-    for path in &new_shape.empty_dirs {
+    for path in &new_empty_dirs {
         let mut prefix = path.clone();
         prefix.push(b'/');
         let blocked = hybrid.contains_key(path)
@@ -429,6 +431,53 @@ fn reference_checkout_tree_for_move(
         }
     }
     pqvcs_cli_core::wc::tree::build_tree(repo.store(), &hybrid).unwrap()
+}
+
+fn collect_empty_git_dirs(
+    reader: &mut CatFile,
+    format: ObjectFormat,
+    tree: &GitId,
+    tree_cache: &mut ParsedGitTreeCache,
+) -> BTreeSet<Vec<u8>> {
+    let mut empty_dirs = BTreeSet::new();
+    let mut work = vec![(tree.clone(), Vec::new(), true)];
+    while let Some((tree_id, dir_prefix, is_representable_path)) = work.pop() {
+        let entries = tree_cache.get_or_parse(reader, format, &tree_id).unwrap();
+        let mut representable = false;
+        let mut subdirs = Vec::new();
+        for entry in entries.iter() {
+            let path = if dir_prefix.is_empty() {
+                entry.name.clone()
+            } else {
+                let mut combined = Vec::with_capacity(
+                    dir_prefix
+                        .len()
+                        .saturating_add(1)
+                        .saturating_add(entry.name.len()),
+                );
+                combined.extend_from_slice(&dir_prefix);
+                combined.push(b'/');
+                combined.extend_from_slice(&entry.name);
+                combined
+            };
+            let name_valid = pqvcs_kernel::history::check_entry_name(&entry.name).is_ok();
+            let supported = matches!(
+                entry.mode,
+                0o040000 | 0o100644 | 0o100664 | 0o100755 | 0o120000 | 0o160000
+            );
+            if name_valid && supported {
+                representable = true;
+            }
+            if entry.mode == 0o040000 {
+                subdirs.push((entry.id.clone(), path, is_representable_path && name_valid));
+            }
+        }
+        if !representable && is_representable_path && !dir_prefix.is_empty() {
+            empty_dirs.insert(dir_prefix);
+        }
+        work.extend(subdirs.into_iter().rev());
+    }
+    empty_dirs
 }
 
 struct FailingSigner;

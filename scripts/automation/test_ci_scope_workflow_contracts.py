@@ -138,11 +138,11 @@ class CiScopeWorkflowContractsTest(
                     "",
                 )
                 expected_save_if = (
-                    "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'"
+                    "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'"
                 )
                 if job_name == "linux_static":
                     expected_save_if = (
-                        "if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'"
+                        "if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'"
                     )
                 if job_name in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default"):
                     expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
@@ -454,20 +454,22 @@ class CiScopeWorkflowContractsTest(
     def test_static_jobs_check_preinstalled_cargo_deny_before_cache(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux_static")
-        positions = [linux_body.find(f"- name: {s}") for s in ("Check preinstalled cargo-deny", "Restore cargo-deny cache", "Install cargo-deny", "Save cargo-deny cache")]
-        self.assertTrue(positions[0] > -1 and positions == sorted(positions) and len(set(positions)) == 4, positions)
-        def step_lines(name: str) -> set[str]:
-            m = re.search(rf"^      - name: {re.escape(name)}\n(.*?)(?=^      - |\Z)", linux_body, flags=re.MULTILINE | re.DOTALL)
-            self.assertIsNotNone(m, name)
-            assert m is not None
-            return {line.strip() for line in m.group(1).splitlines()}
-        cache_lines = step_lines("Restore cargo-deny cache")
-        self.assertIn("id: cargo_deny_cache", cache_lines)
-        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'", cache_lines)
-        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'", step_lines("Install cargo-deny"))
-        save_lines = step_lines("Save cargo-deny cache")
-        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'", save_lines)
-        self.assertIn("continue-on-error: true", save_lines)
+        setup_step = re.search(
+            r"^      - name: Setup CI tools\n(.*?)(?=^      - |\Z)",
+            linux_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(setup_step, "missing Setup CI tools step in linux_static")
+        assert setup_step is not None
+        setup_lines = {line.strip() for line in setup_step.group(1).splitlines()}
+        self.assertIn("if: needs.scope.outputs.linux_rust == 'true'", setup_lines)
+        self.assertIn("uses: ./actions/setup-ci-tools", setup_lines)
+        self.assertNotIn("save:", setup_step.group(1))
+        for obsolete in ("Restore cargo-deny cache", "Save cargo-deny cache", "Install cargo-deny"):
+            self.assertNotIn(obsolete, linux_body)
+        action_text = (ROOT / "actions" / "setup-ci-tools" / "action.yml").read_text(encoding="utf-8")
+        self.assertIn('cargo-deny --version 2>/dev/null)" == "cargo-deny 0.22.3"*', action_text)
+        self.assertIn("tool: cargo-deny@0.22.3", action_text)
         self.assertNotIn("cargo-deny", self._extract_check_workflow_job_body(workflow_text, "windows_static"))
 
     def test_static_jobs_cache_cargo_deny_advisory_db(self) -> None:
