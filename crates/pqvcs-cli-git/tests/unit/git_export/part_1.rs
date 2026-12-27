@@ -82,7 +82,11 @@ fn writes_parent_first_with_git_modes_and_reuses_unchanged_directory() {
         (b"regular".as_slice(), 0o100644, b"one\ntwo\n".as_slice()),
         (b"executable", 0o100755, b"#!script\n"),
         (b"link", 0o120000, b"regular"),
-        (b"conflicted", 0o100644, b"<<<<<<< current\nmine\r\n||||||| after agent run\nbase\n=======\n>>>>>>> before agent run\n"),
+        (
+            b"conflicted",
+            0o100644,
+            b"<<<<<<< current\r\nmine\r\n||||||| after agent run\r\nbase\n=======\r\n>>>>>>> before agent run\r\n",
+        ),
     ];
     let entries = scratch.tree_of(&body.tree);
     for (name, mode, bytes) in expected {
