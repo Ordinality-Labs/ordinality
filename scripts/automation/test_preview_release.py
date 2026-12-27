@@ -21,7 +21,7 @@ import zipfile
 from pathlib import Path
 
 try:
-    from scripts.release_workflow_test_support import (
+    from scripts.automation.release_workflow_test_support import (
         assert_preview_workflow_publish_isolation,
         assert_release_contract_guards_catch_regressions,
         assert_release_preview_tag_disjointness,
@@ -33,7 +33,7 @@ except ModuleNotFoundError:
         assert_release_preview_tag_disjointness,
     )
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 FETCH_SCRIPT = ROOT / "actions" / "fetch-preview-binary.sh"
 PREVIEW_WORKFLOW = ROOT / ".github" / "workflows" / "preview-release.yml"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
@@ -614,7 +614,11 @@ class PreviewReleaseContractTests(unittest.TestCase):
             self.assertIn(runner, text)
         self.assertIn("ord-${TAG}-${TARGET}.tar.gz", text)
         self.assertIn("pqvcs-sign-${TAG}-${TARGET}.tar.gz", text)
-        self.assertIn("needs: [resolve, build_linux, build_macos, build_windows_arm64, verify_windows_repro]", text)
+        self.assertIn("ord-tui-${TAG}-${TARGET}.tar.gz", text)
+        self.assertIn("ord-tui-$($env:TAG)-aarch64-pc-windows-msvc.zip", text)
+        self.assertIn("build_vscode:", text)
+        self.assertIn("ordinality-vscode-${TAG}.vsix", text)
+        self.assertIn("needs: [resolve, build_linux, build_macos, build_windows_arm64, verify_windows_repro, build_vscode]", text)
         self.assertIn("ad-hoc signed / unsigned", text)
         self.assertNotIn("Prebuilt macOS binaries are not published", text)
         self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", text)

@@ -3,6 +3,7 @@
 
 mod bootstrap;
 mod iam;
+mod iam_license;
 mod iam_types;
 mod oidc;
 mod oidc_server;
@@ -13,6 +14,7 @@ pub use iam::{
     configure_oidc, export_audit_jsonl, load_iam_state, register_repository,
     revoke_user_credential, RegisterRepoOptions,
 };
+pub(crate) use iam_license::count_active_oidc_seats;
 pub use oidc::{
     generate_es256_signing_key, resolve_grants_for_groups, sign_es256_jwt, verify_oidc_jwt, JwkKey,
     OidcConfig, OidcGroupBinding,
@@ -101,6 +103,9 @@ pub struct BootstrapOptions {
     pub license_file: Option<PathBuf>,
     /// Optional pinned ML-DSA-87 license issuer public key file corresponding to `license_file`.
     pub license_issuer_public_key: Option<PathBuf>,
+    /// Explicit non-production evaluation mode allowing bootstrap to self-mint a
+    /// local 30-day pilot license when `license_file` is omitted.
+    pub local_evaluation_pilot: bool,
 }
 
 impl Default for BootstrapOptions {
@@ -129,6 +134,7 @@ impl Default for BootstrapOptions {
             repository_signature_profile: "pqvcs-profile-default-v1".to_owned(),
             license_file: None,
             license_issuer_public_key: None,
+            local_evaluation_pilot: false,
         }
     }
 }
@@ -393,6 +399,28 @@ pub(super) fn write_file(path: &Path, bytes: &[u8], private: bool) -> Result<(),
     #[cfg(not(unix))]
     let _ = private;
     Ok(())
+}
+
+/// Atomically writes `bytes` to `path` via a unique sibling temp file,
+/// durability sync, and crash-safe rename so concurrent readers never observe
+/// partial contents.
+pub(super) fn write_file_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        create_dir(parent, false)?;
+    }
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("state");
+    let prefix = format!(".{file_name}.tmp");
+    pqvcs_kernel::atomic_rename::atomic_publish_file(
+        path,
+        bytes,
+        pqvcs_kernel::atomic_rename::AtomicPublishOptions::default()
+            .with_temp_prefix(&prefix)
+            .with_private_mode(private)
+            .with_sync_parent_dir(false),
+    )
+    .map_err(|err| format!("atomic write {}: {}", path.display(), err.source))
 }
 
 pub(super) fn write_pq_keypair(

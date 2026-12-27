@@ -705,24 +705,17 @@ pub fn build_evidence(opts: &BuildOptions<'_>) {
             if !fanout_path.is_dir() {
                 continue;
             }
-            let fanout_name = fanout_path
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
+            let fanout_name = fanout_path.file_name().unwrap().to_string_lossy();
             for leaf in fs::read_dir(&fanout_path).expect("read fanout dir") {
                 let leaf_path = leaf.expect("leaf entry").path();
                 if !leaf_path.is_file() {
                     continue;
                 }
-                let leaf_name = leaf_path
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned();
+                let leaf_name = leaf_path.file_name().unwrap().to_string_lossy();
                 let object_id = format!("{fanout_name}{leaf_name}");
-                let data = fs::read(&leaf_path).expect("read source object");
                 assert_eq!(object_id.len(), 96);
+                let raw = fs::read(&leaf_path).expect("read source object");
+                let data = pqvcs_kernel::store::decode_loose_sha384_hex(&object_id, raw).unwrap();
                 assert_eq!(hex::encode(sha384(&data)), object_id);
                 put_obj(&objects_dir, &data);
             }

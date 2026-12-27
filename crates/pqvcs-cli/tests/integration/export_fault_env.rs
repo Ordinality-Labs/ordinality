@@ -403,6 +403,120 @@ fn an_unknown_point_fails_instead_of_running_unfaulted() {
     recover(&ord);
 }
 
+fn read_op_counts(ord: &OrdHarness) -> (usize, usize) {
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let (idx, _) = pqvcs_cli::ops::OpIndex::open_read_only(&repo).unwrap();
+    let exports = idx
+        .ops()
+        .iter()
+        .filter(|op| op.op_type == pqvcs_kernel::record::op_type::GIT_EXPORT)
+        .count();
+    (idx.ops().len(), exports)
+}
+
+#[test]
+fn colocated_save_crash_after_refs_written_before_oplog_commit_rolls_back_git_refs_and_head() {
+    let ord = colocated("export-fault-env-coalesced-refs-rollback");
+    let before_main = git_text(&ord, &["rev-parse", "refs/heads/main"]);
+    let before_head = git_text(&ord, &["symbolic-ref", "HEAD"]);
+    let (ops_before, exports_before) = read_op_counts(&ord);
+
+    fs::write(ord.work().join("note.txt"), "uncommitted\n").unwrap();
+    let out = faulted(&ord, "refs-written", &["save", "-m", "uncommitted"])
+        .output()
+        .unwrap();
+    assert_exited_at(&ord, &out, "refs-written");
+
+    // Git refs moved to the new commit before the crash, while .ord/oplog was not committed yet.
+    let moved_main = git_text(&ord, &["rev-parse", "refs/heads/main"]);
+    assert_ne!(
+        moved_main, before_main,
+        "refs/heads/main should have moved before the crash"
+    );
+    let (ops_after_crash, _) = read_op_counts(&ord);
+    assert_eq!(
+        ops_after_crash, ops_before,
+        "oplog must not have committed before refs-written crash"
+    );
+
+    // Calling resume_export directly must roll back Git refs and HEAD to pre-save state.
+    {
+        let _env = isolate_in_process_env(&ord);
+        common::with_write_repo(&ord, |repo, idx, signer| {
+            sync::resume_export(repo, idx, signer).unwrap();
+        });
+    }
+    assert!(
+        !ord.work().join(MARKER).exists(),
+        "marker must be removed after rollback"
+    );
+    assert_eq!(
+        git_text(&ord, &["rev-parse", "refs/heads/main"]),
+        before_main,
+        "refs/heads/main must be restored to pre-save commit"
+    );
+    assert_eq!(
+        git_text(&ord, &["symbolic-ref", "HEAD"]),
+        before_head,
+        "HEAD must be restored to pre-save symbolic ref"
+    );
+    let (ops_after, exports_after) = read_op_counts(&ord);
+    assert_eq!(ops_after, ops_before);
+    assert_eq!(exports_after, exports_before);
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let summary = verify_repo(&repo).unwrap();
+    assert_eq!(summary.report.unrecovered_tail_bytes, 0);
+    git_ok(&ord, &["fsck", "--strict"]);
+}
+
+#[test]
+fn colocated_save_crash_after_oplog_commit_before_marker_removal_does_not_duplicate_git_export() {
+    let ord = colocated("export-fault-env-coalesced-op-recorded");
+    let before_main = git_text(&ord, &["rev-parse", "refs/heads/main"]);
+    let (_, exports_before) = read_op_counts(&ord);
+
+    fs::write(ord.work().join("note.txt"), "committed\n").unwrap();
+    let out = faulted(&ord, "operation-recorded", &["save", "-m", "committed"])
+        .output()
+        .unwrap();
+    assert_exited_at(&ord, &out, "operation-recorded");
+
+    let after_main = git_text(&ord, &["rev-parse", "refs/heads/main"]);
+    assert_ne!(after_main, before_main);
+    let (_, exports_after_crash) = read_op_counts(&ord);
+    assert_eq!(
+        exports_after_crash,
+        exports_before + 1,
+        "coalesced oplog commit should have recorded exactly one GIT_EXPORT"
+    );
+
+    {
+        let _env = isolate_in_process_env(&ord);
+        common::with_write_repo(&ord, |repo, idx, signer| {
+            sync::resume_export(repo, idx, signer).unwrap();
+        });
+    }
+    assert!(
+        !ord.work().join(MARKER).exists(),
+        "marker must be removed after resume_export"
+    );
+    assert_eq!(
+        git_text(&ord, &["rev-parse", "refs/heads/main"]),
+        after_main,
+        "refs/heads/main must remain at the committed save"
+    );
+    let (_, exports_after_resume) = read_op_counts(&ord);
+    assert_eq!(
+        exports_after_resume,
+        exports_before + 1,
+        "resume_export must not duplicate GIT_EXPORT"
+    );
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let summary = verify_repo(&repo).unwrap();
+    assert_eq!(summary.report.unrecovered_tail_bytes, 0);
+    git_ok(&ord, &["fsck", "--strict"]);
+}
+
 #[test]
 fn export_fault_env_specs_parse() {
     assert_eq!(parse("index-done"), Some((Point::IndexDone, Action::Exit)));

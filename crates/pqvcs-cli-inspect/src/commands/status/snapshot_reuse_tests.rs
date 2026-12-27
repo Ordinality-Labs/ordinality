@@ -361,3 +361,257 @@ fn status_read_only_reuses_snapshot_tree_and_wc_state_on_clean_and_dirty_repos()
         render_status_json(&cold_dirty),
     );
 }
+
+#[test]
+fn clean_status_defers_flat_entries_and_matches_legacy_fallback() {
+    use pqvcs_cli_core::wc::state::{PathState, WcRecord};
+
+    let mut f = fixture();
+    init(&mut f);
+    let key_store = pqvcs_keystore::KeyStore::file(
+        std::env::temp_dir().join(format!("ord-status-lazy-keys-{}", std::process::id())),
+    );
+    let verified = crate::keys::ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
+
+    std::fs::create_dir_all(f.repo.root().join("src")).unwrap();
+    std::fs::write(f.repo.root().join("src/lib.rs"), b"pub fn ok() {}\n").unwrap();
+    let _ = crate::commands::prepare(&f.repo, &mut f.idx, &f.device, &verified, &[]).unwrap();
+
+    // Verify resolve_status_snapshot does not eagerly materialize FlatEntries
+    // when SnapshotTreeState is absent (cached clean path).
+    let state = WcState::load(&f.repo).unwrap();
+    assert!(
+        state.has_extended_summary(),
+        "scan must populate FLAG_EXTENDED_SUMMARY on wc-state"
+    );
+    assert!(!state.has_conflicts());
+    assert!(!state.has_submodules());
+    assert!(!state.has_unmaterialized());
+    assert!(!state.has_pending());
+    assert!(!state.may_have_portability_warnings(f.repo.root()));
+
+    let mut bridge = BridgeContext::default();
+    bridge.set_wc_state(state.clone());
+    let resolved =
+        snapshot::resolve_status_snapshot(&f.repo, f.repo.store(), &f.idx, None, None, &mut bridge)
+            .unwrap();
+    assert!(
+        !resolved.current_entries.is_materialized(),
+        "resolve_status_snapshot must defer FlatEntries materialization"
+    );
+
+    // Clean status with extended summary flags matches legacy fallback (without
+    // FLAG_EXTENDED_SUMMARY) byte-for-byte.
+    let report = scan::SnapshotReport::default();
+    let mut fast_bridge = BridgeContext::default();
+    fast_bridge.set_wc_state(state.clone());
+    let fast_status =
+        collect_status(&f.repo, &f.idx, &report, &mut fast_bridge, Vec::new()).unwrap();
+
+    let mut legacy_state = state.clone();
+    let base = legacy_state.base_tree.clone();
+    legacy_state.set_base_tree(base, 0);
+    assert!(!legacy_state.has_extended_summary());
+    let mut legacy_bridge = BridgeContext::default();
+    legacy_bridge.set_wc_state(legacy_state);
+    let legacy_status =
+        collect_status(&f.repo, &f.idx, &report, &mut legacy_bridge, Vec::new()).unwrap();
+
+    assert_eq!(
+        status_render::render_status_text(&fast_status, Style::plain()),
+        status_render::render_status_text(&legacy_status, Style::plain()),
+    );
+    assert_eq!(
+        render_status_json(&fast_status),
+        render_status_json(&legacy_status),
+    );
+
+    // Legacy wc-state without FLAG_EXTENDED_SUMMARY still detects unmaterialized
+    // and pending records via fallback scans.
+    let mut legacy_flagged = state;
+    let base = legacy_flagged.base_tree.clone();
+    let sample_entry = legacy_flagged
+        .records
+        .iter()
+        .next()
+        .and_then(|(_, r)| r.state.entry_ref())
+        .map(|(kind, target)| Entry {
+            kind,
+            target: target.clone(),
+        })
+        .unwrap();
+    legacy_flagged.records.insert(
+        b"unmat.txt".to_vec(),
+        WcRecord {
+            state: PathState::Unmaterialized {
+                entry: sample_entry.clone(),
+                reason: b"not UTF-8".to_vec(),
+            },
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    legacy_flagged.records.insert(
+        b"pending.txt".to_vec(),
+        WcRecord {
+            state: PathState::Pending {
+                wanted: None,
+                disk: sample_entry.target,
+                reason: b"in use".to_vec(),
+            },
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    legacy_flagged.set_base_tree(base, 0);
+    let mut fallback_bridge = BridgeContext::default();
+    fallback_bridge.set_wc_state(legacy_flagged);
+    let fallback_status =
+        collect_status(&f.repo, &f.idx, &report, &mut fallback_bridge, Vec::new()).unwrap();
+    assert_eq!(fallback_status.unmaterialized.len(), 1);
+    assert_eq!(fallback_status.pending.len(), 1);
+}
+
+#[test]
+fn colocated_status_no_snapshot_hits_ref_state_cache_and_falls_back_on_mutations() {
+    use std::process::Command;
+    use std::thread;
+    use std::time::Duration;
+
+    use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, EnvGuard};
+    use pqvcs_cli_git::git::colocate;
+    use pqvcs_cli_git::git::import::import;
+    use pqvcs_cli_git::git::import::ref_state_cache::{
+        ref_state_cache_hit_count, ref_state_cache_miss_count, reset_ref_state_cache_counts,
+    };
+    use pqvcs_cli_git::git::refs;
+
+    fn run_git(root: &std::path::Path, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let mut f = fixture();
+    let root = f.repo.root().to_path_buf();
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &root);
+
+    run_git(&root, &["init", "-q", "-b", "main"]);
+    run_git(&root, &["config", "user.name", "Test User"]);
+    run_git(&root, &["config", "user.email", "test@example.com"]);
+    std::fs::write(root.join("file.txt"), b"initial\n").unwrap();
+    run_git(&root, &["add", "file.txt"]);
+    run_git(&root, &["commit", "-qm", "initial"]);
+    for i in 0..20 {
+        run_git(&root, &["branch", &format!("b-{i:02}")]);
+    }
+
+    init(&mut f);
+    colocate::colocate(&f.repo).unwrap();
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+
+    let settle_ms = if cfg!(windows) { 80 } else { 15 };
+    thread::sleep(Duration::from_millis(settle_ms));
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+
+    let cache_path = f.repo.dir().join("git").join("ref-state-cache");
+    let cache_before = std::fs::read(&cache_path).unwrap();
+
+    let run_ro_status = |repo: &Repo, idx: &OpIndex| -> StatusReport {
+        let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+        let mut scan = scan::scan_revision_with_store_for_status(repo, idx, &overlay).unwrap();
+        let snapshot_tree = scan.take_snapshot_tree();
+        let mut bridge = snapshot::read_only_bridge(scan.state, snapshot_tree);
+        collect_status_with_store_and_view(
+            repo,
+            &overlay,
+            idx,
+            scan.changed.map(|(view, _)| view),
+            None,
+            &scan.report,
+            &mut bridge,
+            Vec::new(),
+        )
+        .unwrap()
+    };
+
+    // 1. Clean read-only status hits ref-state-cache with 0 loose-ref reads and does not mutate cache.
+    reset_ref_state_cache_counts();
+    refs::reset_files_state_scan_count();
+    refs::reset_read_state_count();
+    let report = run_ro_status(&f.repo, &f.idx);
+    assert_eq!(ref_state_cache_hit_count(), 1);
+    assert_eq!(ref_state_cache_miss_count(), 0);
+    assert_eq!(refs::files_state_scan_count(), 0);
+    assert_eq!(refs::read_state_count(), 0);
+    assert_eq!(std::fs::read(&cache_path).unwrap(), cache_before);
+    let rendered = status_render::render_status_text(&report, Style::plain());
+    assert!(rendered.contains("main"), "expected HEAD main: {rendered}");
+
+    // 2. Modifying a loose ref invalidates cache and falls back without mutating ref-state-cache.
+    std::fs::write(root.join("file.txt"), b"second\n").unwrap();
+    run_git(&root, &["add", "file.txt"]);
+    run_git(&root, &["commit", "-qm", "second"]);
+    reset_ref_state_cache_counts();
+    refs::reset_read_state_count();
+    let _ = run_ro_status(&f.repo, &f.idx);
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(refs::read_state_count(), 1);
+    assert_eq!(std::fs::read(&cache_path).unwrap(), cache_before);
+
+    // Resync and settle.
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+    thread::sleep(Duration::from_millis(settle_ms));
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+
+    // 3. Deleting a loose ref invalidates cache and falls back.
+    run_git(&root, &["branch", "-D", "b-00"]);
+    reset_ref_state_cache_counts();
+    refs::reset_read_state_count();
+    let _ = run_ro_status(&f.repo, &f.idx);
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(refs::read_state_count(), 1);
+
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+    thread::sleep(Duration::from_millis(settle_ms));
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+
+    // 4. Packing refs invalidates cache and falls back.
+    run_git(&root, &["pack-refs", "--all"]);
+    reset_ref_state_cache_counts();
+    refs::reset_read_state_count();
+    let _ = run_ro_status(&f.repo, &f.idx);
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(refs::read_state_count(), 1);
+
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+    thread::sleep(Duration::from_millis(settle_ms));
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+
+    // 5. Moving HEAD invalidates cache, falls back, and observes new branch.
+    run_git(&root, &["checkout", "-q", "b-01"]);
+    reset_ref_state_cache_counts();
+    refs::reset_read_state_count();
+    let moved_report = run_ro_status(&f.repo, &f.idx);
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(refs::read_state_count(), 1);
+    let moved_rendered = status_render::render_status_text(&moved_report, Style::plain());
+    assert!(
+        moved_rendered.contains("b-01"),
+        "expected moved HEAD b-01: {moved_rendered}"
+    );
+}

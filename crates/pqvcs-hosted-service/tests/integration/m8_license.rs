@@ -11,15 +11,20 @@ use pqvcs_hosted_service::admission::{
     ControlCredential, FixtureControlDomain, ScopedAdmissionRequest, ScopedServiceAdmission,
     SignedRevisionInputs,
 };
-use pqvcs_hosted_service::appliance::{bootstrap_appliance, BootstrapOptions};
+use pqvcs_hosted_service::appliance::{
+    bootstrap_appliance, configure_oidc, generate_es256_signing_key, register_repository,
+    revoke_user_credential, sign_es256_jwt, BootstrapOptions, OidcConfig, OidcGroupBinding,
+    RegisterRepoOptions,
+};
 use pqvcs_hosted_service::daemon_backup::BACKUP_DAEMON_KIND;
 use pqvcs_hosted_service::daemon_config::DaemonConfig;
 use pqvcs_hosted_service::daemon_telemetry::TELEMETRY_DAEMON_KIND;
 use pqvcs_hosted_service::daemon_witness::WITNESS_DAEMON_KIND;
 use pqvcs_hosted_service::license::{
-    inspect_license_file, load_and_verify_license, ApplianceLicensePayload, EnterpriseEntitlement,
-    LicenseError, LicenseGate, LicenseInspectionReport, LicenseStatus, LicenseTier,
-    SignedApplianceLicense, VerifiedApplianceLicense,
+    inspect_license_file, is_pinned_vendor_issuer_key, load_and_verify_license,
+    load_and_verify_pinned_license, pinned_vendor_issuer_keys, ApplianceLicensePayload,
+    EnterpriseEntitlement, LicenseError, LicenseGate, LicenseInspectionReport, LicenseStatus,
+    LicenseTier, SignedApplianceLicense, VerifiedApplianceLicense,
 };
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -463,6 +468,7 @@ fn daemons_fail_closed_when_appliance_license_missing_tampered_unentitled_or_exp
     let opts = BootstrapOptions {
         output_dir: dir.clone(),
         skip_db: true,
+        local_evaluation_pilot: true,
         ..BootstrapOptions::default()
     };
     let out = bootstrap_appliance(&opts).expect("bootstrap appliance");
@@ -588,5 +594,303 @@ fn license_status_inspection_reports_active_grace_expired_and_tampered() {
     assert_eq!(tampered.status, "ERR_LICENSE_INVALID_SIGNATURE");
     assert!(!tampered.enterprise_writes_unlocked);
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bootstrap_rejects_omitted_license_unless_local_evaluation_pilot_is_explicit() {
+    let dir = temp_dir("pqvcs-bootstrap-no-pilot-flag");
+    let err = bootstrap_appliance(&BootstrapOptions {
+        output_dir: dir.clone(),
+        skip_db: true,
+        ..BootstrapOptions::default()
+    })
+    .expect_err("production bootstrap without --license-file must fail closed");
+    assert!(
+        err.contains("ERR_LICENSE_MISSING"),
+        "expected ERR_LICENSE_MISSING, got: {err}"
+    );
+    assert!(err.contains("--local-evaluation-pilot"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pinned_vendor_root_verification_rejects_unpinned_self_signed_keys() {
+    let dir = temp_dir("pqvcs-pinned-vendor-root-test");
+    let local_issuer = ml_dsa_keypair();
+    let test_root = ml_dsa_keypair();
+    assert!(!is_pinned_vendor_issuer_key(local_issuer.public()));
+    assert!(!pinned_vendor_issuer_keys().is_empty());
+
+    let payload = sample_payload(EnterpriseEntitlement::all_set());
+    let local_signed = SignedApplianceLicense::sign(payload.clone(), &local_issuer).unwrap();
+    let root_signed = SignedApplianceLicense::sign(payload, &test_root).unwrap();
+
+    let local_lic = dir.join("local-license.txt");
+    let local_pub = dir.join("local-issuer.pub");
+    let root_lic = dir.join("root-license.txt");
+    let root_pub = dir.join("root-issuer.pub");
+    fs::write(&local_lic, local_signed.encode_text().unwrap()).unwrap();
+    fs::write(
+        &local_pub,
+        PublicKeyFile {
+            key: local_issuer.public().clone(),
+        }
+        .encode()
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(&root_lic, root_signed.encode_text().unwrap()).unwrap();
+    fs::write(
+        &root_pub,
+        PublicKeyFile {
+            key: test_root.public().clone(),
+        }
+        .encode()
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Production compiled-in vendor root rejects self-signed local keys.
+    assert_eq!(
+        LicenseGate::load_from_files_pinned(&local_lic, Some(&local_pub)),
+        LicenseGate::Invalid(LicenseError::IssuerKeyMismatch)
+    );
+    assert_eq!(
+        LicenseGate::load_from_files_pinned(&local_lic, None),
+        LicenseGate::Invalid(LicenseError::IssuerKeyMismatch)
+    );
+
+    // Explicit pinned root set accepts matching key and rejects non-matching key.
+    let pinned_set = vec![test_root.public().clone()];
+    assert!(load_and_verify_pinned_license(&root_lic, Some(&root_pub), &pinned_set).is_ok());
+    assert!(load_and_verify_pinned_license(&root_lic, None, &pinned_set).is_ok());
+    assert_eq!(
+        load_and_verify_pinned_license(&local_lic, Some(&local_pub), &pinned_set),
+        Err(LicenseError::IssuerKeyMismatch)
+    );
+    assert_eq!(
+        LicenseGate::load_from_files_with_roots(&local_lic, Some(&local_pub), &pinned_set),
+        LicenseGate::Invalid(LicenseError::IssuerKeyMismatch)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn runtime_quota_enforcement_for_max_repos_max_seats_and_license_status_usage() {
+    use pqvcs_hosted_service::appliance::OidcExchangeServer;
+    use pqvcs_kernel::crypto::SecretKey;
+    use serde_json::{json, Value};
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::sync::Arc;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let dir = temp_dir("pqvcs-quota-enforcement-test");
+    let out = bootstrap_appliance(&BootstrapOptions {
+        output_dir: dir.clone(),
+        skip_db: true,
+        local_evaluation_pilot: true,
+        ..BootstrapOptions::default()
+    })
+    .expect("bootstrap local evaluation pilot");
+
+    // Re-sign the appliance license with tight quotas: max_repos = 2, max_seats = 1.
+    let issuer_sec_text =
+        fs::read_to_string(dir.join("keys").join("license-issuer.key")).expect("read issuer key");
+    let (_sec, issuer_pair) =
+        SecretKey::from_text_with_key_pair(&issuer_sec_text).expect("parse issuer key");
+    let tenant_id = out.scope.team_id;
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let now_ms = now_secs * 1000;
+
+    let write_quota_license = |max_seats: u64, max_repos: u64| {
+        let payload = ApplianceLicensePayload {
+            tenant_id,
+            tier: LicenseTier::Enterprise,
+            max_seats,
+            max_repos,
+            issued_at_ms: now_ms.saturating_sub(60_000),
+            expires_at_ms: now_ms.saturating_add(3_600_000),
+            grace_window_ms: 60_000,
+            entitlements: EnterpriseEntitlement::all_set(),
+        };
+        let text = SignedApplianceLicense::sign(payload, &issuer_pair)
+            .expect("sign quota license")
+            .encode_text()
+            .expect("encode quota license");
+        fs::write(&out.license_file, text).expect("write quota license");
+    };
+    write_quota_license(1, 2);
+
+    // 1. Repository quota: bootstrap already registered 1 repo; adding a 2nd succeeds, 3rd fails with ERR_LICENSE_QUOTA_EXCEEDED.
+    register_repository(
+        &dir,
+        &RegisterRepoOptions {
+            target: "refs/heads/main".to_owned(),
+            now_ms,
+            ..RegisterRepoOptions::default()
+        },
+    )
+    .expect("2nd repository within max_repos=2 should succeed");
+
+    let repo_err = register_repository(
+        &dir,
+        &RegisterRepoOptions {
+            target: "refs/heads/main".to_owned(),
+            now_ms,
+            ..RegisterRepoOptions::default()
+        },
+    )
+    .expect_err("3rd repository must fail with ERR_LICENSE_QUOTA_EXCEEDED");
+    assert!(
+        repo_err.contains("ERR_LICENSE_QUOTA_EXCEEDED"),
+        "expected ERR_LICENSE_QUOTA_EXCEEDED, got: {repo_err}"
+    );
+
+    // Increasing max_repos capacity unlocks registration.
+    write_quota_license(1, 3);
+    register_repository(
+        &dir,
+        &RegisterRepoOptions {
+            target: "refs/heads/main".to_owned(),
+            now_ms,
+            ..RegisterRepoOptions::default()
+        },
+    )
+    .expect("3rd repository should succeed after max_repos increases to 3");
+
+    // 2. OIDC seat quota (max_seats = 1): Alice succeeds, Alice refresh succeeds, Bob fails, revoking Alice lets Bob succeed.
+    let idp_key = generate_es256_signing_key().expect("es256 key");
+    let make_jwt = |sub: &str| {
+        let claims = json!({
+            "iss": "https://idp.example.com",
+            "aud": "ordinality-appliance",
+            "sub": sub,
+            "email": sub,
+            "groups": ["engineering"],
+            "iat": now_secs.saturating_sub(10),
+            "exp": now_secs + 3600,
+        });
+        sign_es256_jwt(&idp_key, "idp-key-1", &claims).expect("sign jwt")
+    };
+    let (alice_jwt, jwk) = make_jwt("alice@example.com");
+    let (bob_jwt, _) = make_jwt("bob@example.com");
+
+    configure_oidc(
+        &dir,
+        OidcConfig {
+            issuer: "https://idp.example.com".to_owned(),
+            audience: "ordinality-appliance".to_owned(),
+            groups_claim: "groups".to_owned(),
+            cert_ttl_secs: 600,
+            jwks: vec![jwk],
+            group_bindings: vec![OidcGroupBinding {
+                group: "engineering".to_owned(),
+                grants: vec!["enrolled-reader".to_owned()],
+                repository_ids: Vec::new(),
+            }],
+        },
+        now_ms,
+    )
+    .expect("configure_oidc");
+
+    let server = OidcExchangeServer::bind(dir.clone(), SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind OIDC server");
+    let handle = server.spawn().expect("spawn OIDC server");
+    let ca_der = fs::read(&out.ca_cert_der).expect("read ca.der");
+
+    let post_exchange = |jwt: &str| -> (u16, Value) {
+        let body = json!({"id_token": jwt}).to_string();
+        let raw = format!(
+            "POST /v1/oidc/exchange HTTP/1.1\r\nHost: appliance.ordinality.local\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(rustls::pki_types::CertificateDer::from(ca_der.clone()))
+            .expect("add CA");
+        let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let sni = rustls::pki_types::ServerName::try_from("appliance.ordinality.local".to_owned())
+            .expect("SNI");
+        let conn = rustls::ClientConnection::new(Arc::new(cfg), sni).expect("client conn");
+        let tcp = TcpStream::connect(handle.addr()).expect("connect");
+        let mut tls = rustls::StreamOwned::new(conn, tcp);
+        tls.write_all(raw.as_bytes()).expect("write");
+        tls.flush().expect("flush");
+        let mut resp = Vec::new();
+        let _ = tls.read_to_end(&mut resp);
+        let text = String::from_utf8(resp).expect("utf8");
+        let (head, body_text) = text.split_once("\r\n\r\n").expect("HTTP sep");
+        let status = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .expect("status");
+        (status, serde_json::from_str(body_text).expect("json"))
+    };
+
+    // Alice takes seat 1/1.
+    let (status, _) = post_exchange(&alice_jwt);
+    assert_eq!(status, 200, "first OIDC seat should succeed");
+
+    // Existing active seat (Alice) can refresh her short-lived certificate at capacity.
+    let (status, _) = post_exchange(&alice_jwt);
+    assert_eq!(
+        status, 200,
+        "existing active OIDC user must be able to refresh certificate at capacity"
+    );
+
+    // New subject (Bob) is rejected with 403 + ERR_LICENSE_QUOTA_EXCEEDED.
+    let (status, body) = post_exchange(&bob_jwt);
+    assert_eq!(status, 403, "new subject over max_seats must be rejected");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("ERR_LICENSE_QUOTA_EXCEEDED"),
+        "expected ERR_LICENSE_QUOTA_EXCEEDED, got: {body}"
+    );
+
+    // 3. license-status reports active seats (1/1) and active repos (3/3) in both text and JSON.
+    let report = inspect_license_file(&out.license_file, &out.license_issuer_public_key, now_ms);
+    assert_eq!(report.active_seats, Some(1));
+    assert_eq!(report.max_seats, Some(1));
+    assert_eq!(report.active_repos, Some(3));
+    assert_eq!(report.max_repos, Some(3));
+    let text = report.render_text();
+    assert!(text.contains("Seats usage:                1/1"), "{text}");
+    assert!(text.contains("Repositories usage:         3/3"), "{text}");
+    let json_report = report.to_json();
+    assert_eq!(json_report["activeSeats"], 1);
+    assert_eq!(json_report["maxSeats"], 1);
+    assert_eq!(json_report["activeRepos"], 3);
+    assert_eq!(json_report["maxRepos"], 3);
+
+    // 4. Revoking Alice immediately frees her seat so Bob can log in.
+    revoke_user_credential(&dir, "alice@example.com", now_ms).expect("revoke Alice");
+    let after_revoke =
+        inspect_license_file(&out.license_file, &out.license_issuer_public_key, now_ms);
+    assert_eq!(after_revoke.active_seats, Some(0));
+
+    let (status, body) = post_exchange(&bob_jwt);
+    assert_eq!(
+        status, 200,
+        "new subject should succeed after revoke frees a seat: {body}"
+    );
+
+    handle.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }
