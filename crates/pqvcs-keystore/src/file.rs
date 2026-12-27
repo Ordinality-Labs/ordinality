@@ -51,6 +51,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretKey, SecretText, SigAlgorithm};
 use pqvcs_kernel::KernelError;
 use zeroize::Zeroizing;
@@ -115,6 +116,7 @@ pub const DEVICE_KEY_DIR_NAME: &str = "pqvcs";
 pub const MAX_KEY_FILE_LEN: usize = 512;
 mod durability;
 mod private_io;
+mod rotate;
 pub use durability::durability_marker_name;
 use private_io::check_private_dir;
 #[cfg(not(unix))]
@@ -125,6 +127,7 @@ use private_io::{
     require_regular_file,
 };
 pub use private_io::{read_key_file, read_private_key_file};
+pub use rotate::RotatedKey;
 
 /// The Device_Key entry name for an algorithm binding (Requirement 7.5).
 pub fn device_entry_name(alg: SigAlgorithm) -> &'static str {

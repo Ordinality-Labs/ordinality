@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 
 use pqvcs_cli_core::wc::state::Entry;
-use pqvcs_cli_core::wc::tree::TreeCache;
+use pqvcs_cli_core::wc::tree::{validate_ord_tree_budget_cached, TreeCache};
 use pqvcs_cli_core::CliError;
 use pqvcs_cli_git::git::import::import_tree::flatten_tree_cached;
 use pqvcs_kernel::encoding::Canonical;
@@ -124,6 +124,9 @@ fn flatten_tree_cached_enforces_tree_budget_and_leaves_out_clean_on_error() {
         ),
         "unexpected entry-limit error: {err:?}"
     );
+    let oracle_err =
+        validate_ord_tree_budget_cached(&mut TreeCache::new(&store), &dag, b"").unwrap_err();
+    assert_eq!(format!("{err:?}"), format!("{oracle_err:?}"));
     assert_eq!(out.len(), 1);
     assert!(out.contains_key(b"sentinel".as_slice()));
 
@@ -159,6 +162,9 @@ fn flatten_tree_cached_enforces_tree_budget_and_leaves_out_clean_on_error() {
         ),
         "unexpected path-byte-limit error: {err:?}"
     );
+    let oracle_err =
+        validate_ord_tree_budget_cached(&mut TreeCache::new(&store), &wide, b"").unwrap_err();
+    assert_eq!(format!("{err:?}"), format!("{oracle_err:?}"));
     assert_eq!(out.len(), 1);
     assert!(out.contains_key(b"sentinel".as_slice()));
 
@@ -187,6 +193,9 @@ fn flatten_tree_cached_enforces_tree_budget_and_leaves_out_clean_on_error() {
         ),
         "unexpected depth-limit error: {err:?}"
     );
+    let oracle_err =
+        validate_ord_tree_budget_cached(&mut TreeCache::new(&store), &deep, b"").unwrap_err();
+    assert_eq!(format!("{err:?}"), format!("{oracle_err:?}"));
     assert_eq!(out.len(), 1);
     assert!(out.contains_key(b"sentinel".as_slice()));
 }
