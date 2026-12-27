@@ -19,17 +19,17 @@
 //! [`ActionLog`]: super::ActionLog
 //! [`Verifier`]: crate::verify::Verifier
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
-use super::KeyResolver;
-use crate::crypto::sign::{ParsedVerifyKey, VerifyScratch};
-use crate::crypto::{verify_signature, KeyId, Profile, PublicKey, Signature};
+use super::{KeyPresence, KeyResolver};
+use crate::crypto::sign::ParsedVerifyKey;
+use crate::crypto::{verify_signature, KeyId, Profile, PublicKey, Signature, VerifyWorkerPool};
 use crate::encoding::{Canonical, Decoder, DomainTag};
 use crate::error::{DecodeError, DelegationError, KernelError, SigError};
 pub(crate) use crate::identity::VerifiedDelegation;
 use crate::identity::{
-    verify_decoded_delegation, Approval, KeyState, KeyStateModel, KeyStateUndo, RecoveryPolicy,
-    MAX_DELEGATION_MS,
+    validate_decoded_delegation_pre_sig, validate_delegation_duration, Approval, KeyState,
+    KeyStateModel, KeyStateUndo, RecoveryPolicy, MAX_DELEGATION_MS,
 };
 use crate::record::{
     verify_payload, ActionRecord, ApprovalRecord, ApproverRole, DelegationRecord, IdentityRecord,
@@ -38,6 +38,88 @@ use crate::record::{
 
 /// Default maximum number of verified delegations cached in memory per log.
 pub(crate) const DEFAULT_DELEGATION_CACHE_CAPACITY: usize = 1024;
+
+/// Default maximum number of parsed verification keys cached in memory per log.
+pub(crate) const DEFAULT_PARSED_KEY_CACHE_CAPACITY: usize = 1024;
+
+/// Bounded, deterministic FIFO cache of pre-parsed verification keys keyed by
+/// [`KeyId`].
+///
+/// Lookups take `&self` so concurrent readers can share a read lock without
+/// mutation. Evicted entries fall back to [`KeyResolver::public_key`] and
+/// re-parsing.
+#[derive(Debug, Clone)]
+pub(crate) struct ParsedKeyCache {
+    capacity: usize,
+    entries: HashMap<KeyId, Arc<ParsedVerifyKey>>,
+    order: VecDeque<KeyId>,
+}
+
+impl ParsedKeyCache {
+    pub(crate) fn new() -> Self {
+        Self::with_capacity(DEFAULT_PARSED_KEY_CACHE_CAPACITY)
+    }
+
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            capacity,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn get(&self, key_id: &KeyId) -> Option<Arc<ParsedVerifyKey>> {
+        self.entries.get(key_id).cloned()
+    }
+
+    pub(crate) fn insert(&mut self, key_id: KeyId, parsed: Arc<ParsedVerifyKey>) {
+        if self.capacity == 0 || self.entries.contains_key(&key_id) {
+            return;
+        }
+        while self.entries.len() >= self.capacity {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(key_id);
+        self.entries.insert(key_id, parsed);
+    }
+}
+
+/// Borrowed reference to either an exclusively owned [`ParsedKeyCache`] (on
+/// [`ActionLog`]) or a read-mostly [`RwLock<ParsedKeyCache>`] (on
+/// [`ConcurrentActionLog`]).
+pub(crate) enum ParsedKeyCacheRef<'a> {
+    Exclusive(&'a mut ParsedKeyCache),
+    Shared(&'a RwLock<ParsedKeyCache>),
+}
+
+impl ParsedKeyCacheRef<'_> {
+    fn get(&self, key_id: &KeyId) -> Result<Option<Arc<ParsedVerifyKey>>, KernelError> {
+        match self {
+            Self::Exclusive(cache) => Ok(cache.get(key_id)),
+            Self::Shared(lock) => lock
+                .read()
+                .map(|guard| guard.get(key_id))
+                .map_err(|_| KernelError::InvalidParams("concurrent action log lock poisoned")),
+        }
+    }
+
+    fn insert(&mut self, key_id: KeyId, parsed: Arc<ParsedVerifyKey>) -> Result<(), KernelError> {
+        match self {
+            Self::Exclusive(cache) => {
+                cache.insert(key_id, parsed);
+                Ok(())
+            }
+            Self::Shared(lock) => lock
+                .write()
+                .map(|mut guard| guard.insert(key_id, parsed))
+                .map_err(|_| KernelError::InvalidParams("concurrent action log lock poisoned")),
+        }
+    }
+}
 
 /// Bounded, deterministic FIFO cache of verified delegations keyed by Entry_ID.
 ///
@@ -564,8 +646,7 @@ pub(crate) fn verify_decoded_identity_with_key(
     sig: &Signature,
 ) -> Result<(), KernelError> {
     check_header_binding(header, key, sig)?;
-    let mut scratch = VerifyScratch::new()?;
-    key.verify_signature(&mut scratch, payload, sig)?;
+    VerifyWorkerPool::verify_one(key, payload, sig.alg(), sig.bytes())?;
     Ok(())
 }
 
@@ -581,6 +662,27 @@ pub fn check_profile(payload: &[u8], tag: DomainTag, profile: Profile) -> Result
             expected: profile,
             found: declared.to_vec(),
         })
+    }
+}
+
+/// Checks that `keys` holds a matching key for `id` without cloning the
+/// [`PublicKey`], preserving the exact error variants of [`resolve`].
+fn check_key_present(
+    keys: &dyn KeyResolver,
+    id: &KeyId,
+    identity_position: u64,
+) -> Result<(), KernelError> {
+    match keys.key_presence(id) {
+        KeyPresence::Present => Ok(()),
+        KeyPresence::KeyIdMismatch => Err(SigError::KeyIdMismatch.into()),
+        KeyPresence::Missing => Err(KernelError::KeyState {
+            key: *id,
+            state: match keys.key_state(id, identity_position) {
+                // A key the resolver can't produce can't sign.
+                KeyState::Valid => KeyState::NotYetAdded,
+                other => other,
+            },
+        }),
     }
 }
 
@@ -604,6 +706,26 @@ fn resolve(
     }
 }
 
+/// Resolves a pre-parsed verification handle for `id`, checking key presence on
+/// `keys` first, looking up `cache` under a shared read lock, and parsing
+/// outside any cache write lock on a miss.
+fn resolve_parsed(
+    keys: &dyn KeyResolver,
+    id: &KeyId,
+    identity_position: u64,
+    cache: &mut ParsedKeyCacheRef<'_>,
+) -> Result<Arc<ParsedVerifyKey>, KernelError> {
+    check_key_present(keys, id, identity_position)?;
+    if let Some(parsed) = cache.get(id)? {
+        return Ok(parsed);
+    }
+    let pk = resolve(keys, id, identity_position)?;
+    // Parse outside any cache write lock so concurrent readers are never blocked.
+    let parsed = Arc::new(ParsedVerifyKey::from_public_key(&pk));
+    cache.insert(*id, Arc::clone(&parsed))?;
+    Ok(parsed)
+}
+
 /// [`KernelError::KeyState`] unless `id` is `Valid` at `identity_position`.
 fn require_valid(
     keys: &dyn KeyResolver,
@@ -614,6 +736,24 @@ fn require_valid(
         KeyState::Valid => Ok(()),
         state => Err(KernelError::KeyState { key: *id, state }),
     }
+}
+
+/// Verifies an already-decoded signed header's algorithm, profile, and
+/// component Key_ID binding against `key` and `sig`, then verifies `sig` over
+/// `payload` using the thread-local [`VerifyScratch`].
+fn verify_decoded_with_parsed_key(
+    header: &SignedHeader,
+    profile: Profile,
+    key: &ParsedVerifyKey,
+    payload: &[u8],
+    sig: &Signature,
+) -> Result<(), KernelError> {
+    if header.alg != sig.alg() || sig.alg().profile() != profile {
+        return Err(SigError::AlgorithmMismatch.into());
+    }
+    check_header_binding(header, key, sig)?;
+    VerifyWorkerPool::verify_one(key, payload, sig.alg(), sig.bytes())?;
+    Ok(())
 }
 
 /// Verifies an already-decoded signed header's algorithm and component Key_ID
@@ -632,14 +772,13 @@ pub(crate) fn verify_decoded_payload(
     if header.alg != sig.alg() || sig.alg().profile() != profile {
         return Err(SigError::AlgorithmMismatch.into());
     }
-    let expected_ids = pk.component_key_ids();
-    if header.component_key_ids.len() != expected_ids.len()
-        || header
-            .component_key_ids
-            .iter()
-            .zip(&expected_ids)
-            .any(|(declared, (_, id))| declared != id)
-    {
+    let (mldsa_id, ecdsa_id) = pk.component_key_id_pair();
+    let ids_match = match (header.component_key_ids.as_slice(), ecdsa_id) {
+        ([m, e], Some(ecdsa)) => *m == mldsa_id && *e == ecdsa,
+        ([m], None) => *m == mldsa_id,
+        _ => false,
+    };
+    if !ids_match {
         return Err(SigError::KeyIdMismatch.into());
     }
     verify_signature(pk, payload, sig)?;
@@ -647,8 +786,8 @@ pub(crate) fn verify_decoded_payload(
 }
 
 /// Authorizes a decoded direct (non-delegated) action record.
-#[doc(hidden)]
-pub fn authorize_decoded_direct_action(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn authorize_decoded_direct_action(
     header: &SignedHeader,
     action: &ActionRecord,
     profile: Profile,
@@ -656,17 +795,18 @@ pub fn authorize_decoded_direct_action(
     sig: &Signature,
     keys: &dyn KeyResolver,
     identity_position: u64,
+    key_cache: &mut ParsedKeyCacheRef<'_>,
 ) -> Result<(), KernelError> {
-    let pk = resolve(keys, &action.actor, identity_position)?;
-    verify_decoded_payload(header, profile, &pk, payload, sig)?;
+    let parsed = resolve_parsed(keys, &action.actor, identity_position, key_cache)?;
+    verify_decoded_with_parsed_key(header, profile, &parsed, payload, sig)?;
     require_valid(keys, &action.actor, identity_position)?;
     Ok(())
 }
 
 /// Authorizes a decoded delegation record and returns a [`VerifiedDelegation`]
 /// ready to be cached once durably persisted.
-#[doc(hidden)]
-pub fn authorize_decoded_delegation(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn authorize_decoded_delegation(
     header: &SignedHeader,
     delegation: DelegationRecord,
     profile: Profile,
@@ -674,9 +814,10 @@ pub fn authorize_decoded_delegation(
     sig: &Signature,
     keys: &dyn KeyResolver,
     identity_position: u64,
+    key_cache: &mut ParsedKeyCacheRef<'_>,
 ) -> Result<VerifiedDelegation, KernelError> {
-    let pk = resolve(keys, &delegation.delegator, identity_position)?;
-    verify_decoded_payload(header, profile, &pk, payload, sig)?;
+    let parsed = resolve_parsed(keys, &delegation.delegator, identity_position, key_cache)?;
+    verify_decoded_with_parsed_key(header, profile, &parsed, payload, sig)?;
     require_valid(keys, &delegation.delegator, identity_position)?;
     if delegation.expiry.saturating_sub(delegation.not_before) > MAX_DELEGATION_MS {
         return Err(DelegationError::TooLong.into());
@@ -689,29 +830,38 @@ pub fn authorize_decoded_delegation(
 /// Decodes and verifies a stored delegation entry on a cache miss (for example,
 /// on first lookup after [`ActionLog::open`](super::ActionLog::open) replay or
 /// after cache eviction).
-#[doc(hidden)]
-pub fn verify_stored_delegation(
+pub(crate) fn verify_stored_delegation(
     signed: &SignedRecord<DelegationRecord>,
     profile: Profile,
     keys: &dyn KeyResolver,
     identity_position: u64,
+    key_cache: &mut ParsedKeyCacheRef<'_>,
 ) -> Result<Arc<VerifiedDelegation>, KernelError> {
     // An earlier entry of another record type is not a delegation.
     let decoded = signed
         .decode_payload()
         .map_err(|_| KernelError::from(DelegationError::Missing))?;
-    let delegator = resolve(keys, &decoded.record.delegator, identity_position)?;
-    let parsed = ParsedVerifyKey::from_public_key(&delegator);
-    let mut scratch = VerifyScratch::new().map_err(|_| DelegationError::BadSignature)?;
-    verify_decoded_delegation(
+    let parsed = resolve_parsed(
+        keys,
+        &decoded.record.delegator,
+        identity_position,
+        key_cache,
+    )?;
+    validate_decoded_delegation_pre_sig(
         &decoded.header,
         &decoded.record,
-        &signed.payload,
         &signed.signature,
         profile,
         &parsed,
-        &mut scratch,
     )?;
+    VerifyWorkerPool::verify_one(
+        &parsed,
+        &signed.payload,
+        signed.signature.alg(),
+        signed.signature.bytes(),
+    )
+    .map_err(|_| DelegationError::BadSignature)?;
+    validate_delegation_duration(&decoded.record)?;
     Ok(Arc::new(VerifiedDelegation::from_verified(
         decoded.record,
         profile,
@@ -720,16 +870,14 @@ pub fn verify_stored_delegation(
 }
 
 /// Runs all server-time-independent checks for a delegated action against a
-/// cached [`VerifiedDelegation`]: delegator resolution and validity at
+/// cached [`VerifiedDelegation`]: delegator presence and validity at
 /// `identity_position`, agent Key_ID matching, signed header binding, and
-/// agent signature verification using [`ParsedVerifyKey::verify_signature`]
-/// with [`VerifyScratch`].
+/// agent signature verification via [`VerifyWorkerPool::verify_one`].
 ///
 /// Callers must still run [`crate::identity::delegation_covers`] against the
 /// exact `server_time` written into [`super::ServerEnvelope`].
 #[allow(clippy::too_many_arguments)]
-#[doc(hidden)]
-pub fn preverify_cached_delegated_action(
+pub(crate) fn preverify_cached_delegated_action(
     header: &SignedHeader,
     action: &ActionRecord,
     delegation: &VerifiedDelegation,
@@ -739,7 +887,7 @@ pub fn preverify_cached_delegated_action(
     identity_position: u64,
 ) -> Result<(), KernelError> {
     let delegator_id = delegation.delegator();
-    let _delegator = resolve(keys, &delegator_id, identity_position)?;
+    check_key_present(keys, &delegator_id, identity_position)?;
     require_valid(keys, &delegator_id, identity_position)?;
     if action.actor != delegation.agent_key_id() {
         return Err(DelegationError::NotCovered {
@@ -749,7 +897,6 @@ pub fn preverify_cached_delegated_action(
     }
     let agent_key = delegation.agent_verify_key();
     check_header_binding(header, agent_key, sig)?;
-    let mut scratch = VerifyScratch::new()?;
-    agent_key.verify_signature(&mut scratch, payload, sig)?;
+    VerifyWorkerPool::verify_one(agent_key, payload, sig.alg(), sig.bytes())?;
     Ok(())
 }
