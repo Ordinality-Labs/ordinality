@@ -1,6 +1,7 @@
 //! Layered agent guardrail policy resolution and `ord agent policy` reporting.
 
 use std::fmt::Write as _;
+use std::time::Duration;
 
 use clap::Args;
 
@@ -9,8 +10,9 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
 use crate::prefs::{
-    parse_agent_hours, parse_agent_pattern_list, validate_agent_profile_name, AgentProfileField,
-    LayeredPreferences, PrefKey, DEFAULT_AGENT_HOURS, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+    parse_agent_hours, parse_agent_pattern_list, validate_agent_profile_name, AgentDuration,
+    AgentProfileField, LayeredPreferences, PrefKey, ScopeViolationAction, DEFAULT_AGENT_NAME,
+    DEFAULT_AGENT_SCOPE,
 };
 use crate::repo::Repo;
 
@@ -29,10 +31,25 @@ pub struct AgentPolicyArgs {
 /// Checks `ord agent`'s arguments before touching the repository
 /// (Requirement 13.3; design.md, "CLI: agent runs").
 pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
+    if args.hours.is_some() && args.ttl.is_some() {
+        return Err(CliError::BadAgentArgs(
+            "--hours and --ttl cannot be used together",
+        ));
+    }
     if let Some(hours) = args.hours
         && !(1..=168).contains(&hours)
     {
         return Err(CliError::BadAgentArgs("--hours must be from 1 to 168"));
+    }
+    if let Some(ttl) = args.ttl
+        && !(AgentDuration::MIN..=AgentDuration::MAX).contains(&ttl)
+    {
+        return Err(CliError::BadAgentArgs("--ttl must be from 1s to 168h"));
+    }
+    if let Some(timeout) = args.timeout
+        && !(AgentDuration::MIN..=AgentDuration::MAX).contains(&timeout)
+    {
+        return Err(CliError::BadAgentArgs("--timeout must be from 1s to 168h"));
     }
     if let Some(name) = args.name.as_deref()
         && (name.is_empty() || name.len() > 64 || !name.bytes().all(|b| (0x20..=0x7e).contains(&b)))
@@ -102,10 +119,46 @@ pub(super) struct ResolvedAgentPolicy {
     pub(super) name_source: PolicySource,
     pub(super) hours: u64,
     pub(super) hours_source: PolicySource,
+    pub(super) ttl: Duration,
+    pub(super) ttl_source: PolicySource,
+    pub(super) timeout: Option<Duration>,
+    pub(super) timeout_source: PolicySource,
+    pub(super) on_scope_violation: ScopeViolationAction,
+    pub(super) on_scope_violation_source: PolicySource,
     pub(super) scope: Vec<String>,
     pub(super) scope_source: PolicySource,
     pub(super) deny_rules: Vec<ResolvedDenyRule>,
     pub(super) profiles: Vec<String>,
+}
+
+/// CLI-layer guardrail overrides passed to [`resolve_agent_policy`].
+#[derive(Debug, Default)]
+pub(super) struct CliPolicyOverrides<'a> {
+    pub(super) profile: Option<&'a str>,
+    pub(super) name: Option<&'a str>,
+    pub(super) hours: Option<u64>,
+    pub(super) ttl: Option<Duration>,
+    pub(super) timeout: Option<Duration>,
+    pub(super) on_scope_violation: Option<ScopeViolationAction>,
+    pub(super) scope: &'a [String],
+    pub(super) deny_path: &'a [String],
+    pub(super) no_default_deny: bool,
+}
+
+impl<'a> CliPolicyOverrides<'a> {
+    pub(super) fn from_args(args: &'a AgentArgs) -> Self {
+        Self {
+            profile: args.profile.as_deref(),
+            name: args.name.as_deref(),
+            hours: args.hours,
+            ttl: args.ttl,
+            timeout: args.timeout,
+            on_scope_violation: args.on_scope_violation.map(Into::into),
+            scope: &args.scope,
+            deny_path: &args.deny_path,
+            no_default_deny: args.no_default_deny,
+        }
+    }
 }
 
 impl ResolvedAgentPolicy {
@@ -119,14 +172,9 @@ impl ResolvedAgentPolicy {
 /// explicit CLI flags.
 pub(super) fn resolve_agent_policy(
     layered: &LayeredPreferences,
-    profile_arg: Option<&str>,
-    cli_name: Option<&str>,
-    cli_hours: Option<u64>,
-    cli_scope: &[String],
-    cli_deny_path: &[String],
-    no_default_deny: bool,
+    overrides: &CliPolicyOverrides<'_>,
 ) -> Result<ResolvedAgentPolicy, CliError> {
-    let profile = if let Some(raw_name) = profile_arg {
+    let profile = if let Some(raw_name) = overrides.profile {
         validate_agent_profile_name(raw_name)?;
         if !layered.has_agent_profile(raw_name) {
             return Err(CliError::UnknownAgentProfile(raw_name.to_owned()));
@@ -161,43 +209,135 @@ pub(super) fn resolve_agent_policy(
             name_source = PolicySource::LocalProfile(prof_name.clone());
         }
     }
-    if let Some(val) = cli_name {
+    if let Some(val) = overrides.name {
         name = val.to_owned();
         name_source = PolicySource::Cli;
     }
 
-    // 2. Resolve hours: default < global < local < global profile < local profile < CLI.
-    let mut hours = DEFAULT_AGENT_HOURS;
-    let mut hours_source = PolicySource::Default;
+    // 2. Resolve TTL (and backward-compatible hours): default < global < local < global profile < local profile < CLI.
+    //    Within each layer, `ttl` overrides `hours`.
+    let mut ttl = AgentDuration::DEFAULT_TTL;
+    let mut ttl_source = PolicySource::Default;
     if let Some(val) = layered.global().get(&PrefKey::AgentDefaultHours) {
-        hours = parse_agent_hours("agent.default_hours", val)?;
-        hours_source = PolicySource::Global;
+        let h = parse_agent_hours("agent.default_hours", val)?;
+        ttl = Duration::from_secs(h.saturating_mul(3_600));
+        ttl_source = PolicySource::Global;
+    }
+    if let Some(val) = layered.global().get(&PrefKey::AgentDefaultTtl) {
+        ttl = AgentDuration::parse_ttl("agent.default_ttl", val)?;
+        ttl_source = PolicySource::Global;
     }
     if let Some(val) = layered.local().get(&PrefKey::AgentDefaultHours) {
-        hours = parse_agent_hours("agent.default_hours", val)?;
-        hours_source = PolicySource::Local;
+        let h = parse_agent_hours("agent.default_hours", val)?;
+        ttl = Duration::from_secs(h.saturating_mul(3_600));
+        ttl_source = PolicySource::Local;
+    }
+    if let Some(val) = layered.local().get(&PrefKey::AgentDefaultTtl) {
+        ttl = AgentDuration::parse_ttl("agent.default_ttl", val)?;
+        ttl_source = PolicySource::Local;
+    }
+    if let Some(ref prof_name) = profile {
+        let hours_key = PrefKey::AgentProfile {
+            name: prof_name.clone(),
+            field: AgentProfileField::Hours,
+        };
+        let ttl_key = PrefKey::AgentProfile {
+            name: prof_name.clone(),
+            field: AgentProfileField::Ttl,
+        };
+        if let Some(val) = layered.global().get(&hours_key) {
+            let h = parse_agent_hours(&hours_key.as_key_string(), val)?;
+            ttl = Duration::from_secs(h.saturating_mul(3_600));
+            ttl_source = PolicySource::GlobalProfile(prof_name.clone());
+        }
+        if let Some(val) = layered.global().get(&ttl_key) {
+            ttl = AgentDuration::parse_ttl(&ttl_key.as_key_string(), val)?;
+            ttl_source = PolicySource::GlobalProfile(prof_name.clone());
+        }
+        if let Some(val) = layered.local().get(&hours_key) {
+            let h = parse_agent_hours(&hours_key.as_key_string(), val)?;
+            ttl = Duration::from_secs(h.saturating_mul(3_600));
+            ttl_source = PolicySource::LocalProfile(prof_name.clone());
+        }
+        if let Some(val) = layered.local().get(&ttl_key) {
+            ttl = AgentDuration::parse_ttl(&ttl_key.as_key_string(), val)?;
+            ttl_source = PolicySource::LocalProfile(prof_name.clone());
+        }
+    }
+    if let Some(h) = overrides.hours {
+        ttl = Duration::from_secs(h.saturating_mul(3_600));
+        ttl_source = PolicySource::Cli;
+    }
+    if let Some(val) = overrides.ttl {
+        ttl = val;
+        ttl_source = PolicySource::Cli;
+    }
+    let hours = ttl.as_secs() / 3_600;
+    let hours_source = ttl_source.clone();
+
+    // 3. Resolve wall-clock timeout: default (none) < global < local < global profile < local profile < CLI.
+    let mut timeout: Option<Duration> = None;
+    let mut timeout_source = PolicySource::Default;
+    if let Some(val) = layered.global().get(&PrefKey::AgentDefaultTimeout) {
+        timeout = Some(AgentDuration::parse_timeout("agent.default_timeout", val)?);
+        timeout_source = PolicySource::Global;
+    }
+    if let Some(val) = layered.local().get(&PrefKey::AgentDefaultTimeout) {
+        timeout = Some(AgentDuration::parse_timeout("agent.default_timeout", val)?);
+        timeout_source = PolicySource::Local;
     }
     if let Some(ref prof_name) = profile {
         let prof_key = PrefKey::AgentProfile {
             name: prof_name.clone(),
-            field: AgentProfileField::Hours,
+            field: AgentProfileField::Timeout,
         };
         let key_str = prof_key.as_key_string();
         if let Some(val) = layered.global().get(&prof_key) {
-            hours = parse_agent_hours(&key_str, val)?;
-            hours_source = PolicySource::GlobalProfile(prof_name.clone());
+            timeout = Some(AgentDuration::parse_timeout(&key_str, val)?);
+            timeout_source = PolicySource::GlobalProfile(prof_name.clone());
         }
         if let Some(val) = layered.local().get(&prof_key) {
-            hours = parse_agent_hours(&key_str, val)?;
-            hours_source = PolicySource::LocalProfile(prof_name.clone());
+            timeout = Some(AgentDuration::parse_timeout(&key_str, val)?);
+            timeout_source = PolicySource::LocalProfile(prof_name.clone());
         }
     }
-    if let Some(val) = cli_hours {
-        hours = val;
-        hours_source = PolicySource::Cli;
+    if let Some(val) = overrides.timeout {
+        timeout = Some(val);
+        timeout_source = PolicySource::Cli;
     }
 
-    // 3. Resolve scope: default < global < local < global profile < local profile < CLI.
+    // 4. Resolve on_scope_violation: default (revert) < global < local < global profile < local profile < CLI.
+    let mut on_scope_violation = ScopeViolationAction::DEFAULT;
+    let mut on_scope_violation_source = PolicySource::Default;
+    if let Some(val) = layered.global().get(&PrefKey::AgentOnScopeViolation) {
+        on_scope_violation = ScopeViolationAction::parse_pref("agent.on_scope_violation", val)?;
+        on_scope_violation_source = PolicySource::Global;
+    }
+    if let Some(val) = layered.local().get(&PrefKey::AgentOnScopeViolation) {
+        on_scope_violation = ScopeViolationAction::parse_pref("agent.on_scope_violation", val)?;
+        on_scope_violation_source = PolicySource::Local;
+    }
+    if let Some(ref prof_name) = profile {
+        let prof_key = PrefKey::AgentProfile {
+            name: prof_name.clone(),
+            field: AgentProfileField::OnScopeViolation,
+        };
+        let key_str = prof_key.as_key_string();
+        if let Some(val) = layered.global().get(&prof_key) {
+            on_scope_violation = ScopeViolationAction::parse_pref(&key_str, val)?;
+            on_scope_violation_source = PolicySource::GlobalProfile(prof_name.clone());
+        }
+        if let Some(val) = layered.local().get(&prof_key) {
+            on_scope_violation = ScopeViolationAction::parse_pref(&key_str, val)?;
+            on_scope_violation_source = PolicySource::LocalProfile(prof_name.clone());
+        }
+    }
+    if let Some(val) = overrides.on_scope_violation {
+        on_scope_violation = val;
+        on_scope_violation_source = PolicySource::Cli;
+    }
+
+    // 5. Resolve scope: default < global < local < global profile < local profile < CLI.
     let mut scope = vec![DEFAULT_AGENT_SCOPE.to_owned()];
     let mut scope_source = PolicySource::Default;
     if let Some(val) = layered.global().get(&PrefKey::AgentDefaultScope) {
@@ -223,9 +363,9 @@ pub(super) fn resolve_agent_policy(
             scope_source = PolicySource::LocalProfile(prof_name.clone());
         }
     }
-    if !cli_scope.is_empty() {
+    if !overrides.scope.is_empty() {
         let mut normalized = Vec::new();
-        for raw in cli_scope {
+        for raw in overrides.scope {
             let pat_bytes = normalize_scope_pattern(raw)?;
             let pat = String::from_utf8(pat_bytes)
                 .map_err(|_| CliError::BadAgentArgs("path scope pattern must be valid UTF-8"))?;
@@ -237,7 +377,7 @@ pub(super) fn resolve_agent_policy(
         scope_source = PolicySource::Cli;
     }
 
-    // 4. Resolve deny_paths additively across global, local, profile, and CLI
+    // 6. Resolve deny_paths additively across global, local, profile, and CLI
     //    unless `--no-default-deny` clears inherited preference rules.
     let mut deny_rules: Vec<ResolvedDenyRule> = Vec::new();
     let mut push_deny = |pattern: String, source: PolicySource| {
@@ -246,7 +386,7 @@ pub(super) fn resolve_agent_policy(
         }
     };
 
-    if !no_default_deny {
+    if !overrides.no_default_deny {
         if let Some(val) = layered.global().get(&PrefKey::AgentDenyPaths) {
             for pat in parse_agent_pattern_list("agent.deny_paths", val)? {
                 push_deny(pat, PolicySource::Global);
@@ -275,7 +415,7 @@ pub(super) fn resolve_agent_policy(
             }
         }
     }
-    for raw in cli_deny_path {
+    for raw in overrides.deny_path {
         let pat_bytes = normalize_scope_pattern(raw)?;
         let pat = String::from_utf8(pat_bytes)
             .map_err(|_| CliError::BadAgentArgs("path scope pattern must be valid UTF-8"))?;
@@ -288,6 +428,12 @@ pub(super) fn resolve_agent_policy(
         name_source,
         hours,
         hours_source,
+        ttl,
+        ttl_source,
+        timeout,
+        timeout_source,
+        on_scope_violation,
+        on_scope_violation_source,
         scope,
         scope_source,
         deny_rules,
@@ -302,16 +448,20 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
     let layered = LayeredPreferences::load(repo_dir.as_deref())?;
     let policy = resolve_agent_policy(
         &layered,
-        args.profile.as_deref(),
-        None,
-        None,
-        &[],
-        &[],
-        false,
+        &CliPolicyOverrides {
+            profile: args.profile.as_deref(),
+            ..CliPolicyOverrides::default()
+        },
     )?;
 
     if ctx.is_json() {
         let name = crate::display::escape_cow(policy.name.as_bytes());
+        let ttl_str = AgentDuration::format(policy.ttl);
+        let ttl_ms = u64::try_from(policy.ttl.as_millis()).unwrap_or(u64::MAX);
+        let timeout_str = policy.timeout.map(AgentDuration::format);
+        let timeout_ms = policy
+            .timeout
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         return json::print_success_stream(ctx, "agent policy", |w| {
             w.object(|obj| {
                 obj.field_opt_str("profile", policy.profile.as_deref());
@@ -319,6 +469,17 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
                 obj.field_str("name_source", &policy.name_source.label());
                 obj.field_u64("hours", policy.hours);
                 obj.field_str("hours_source", &policy.hours_source.label());
+                obj.field_str("ttl", &ttl_str);
+                obj.field_u64("ttl_ms", ttl_ms);
+                obj.field_str("ttl_source", &policy.ttl_source.label());
+                obj.field_opt_str("timeout", timeout_str.as_deref());
+                obj.field_opt_u64("timeout_ms", timeout_ms);
+                obj.field_str("timeout_source", &policy.timeout_source.label());
+                obj.field_str("on_scope_violation", policy.on_scope_violation.as_str());
+                obj.field_str(
+                    "on_scope_violation_source",
+                    &policy.on_scope_violation_source.label(),
+                );
                 obj.field_array("scope", |arr| {
                     for p in &policy.scope {
                         let p_esc = crate::display::escape_cow(p.as_bytes());
@@ -371,6 +532,29 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
         style.header("hours:"),
         policy.hours,
         style.dim(&format!("({})", policy.hours_source.label())),
+    );
+    let _ = writeln!(
+        out,
+        "{}        {}  {}",
+        style.header("ttl:"),
+        AgentDuration::format(policy.ttl),
+        style.dim(&format!("({})", policy.ttl_source.label())),
+    );
+    let timeout_text = policy
+        .timeout
+        .map_or_else(|| style.dim("(none)"), AgentDuration::format);
+    let _ = writeln!(
+        out,
+        "{}    {timeout_text}  {}",
+        style.header("timeout:"),
+        style.dim(&format!("({})", policy.timeout_source.label())),
+    );
+    let _ = writeln!(
+        out,
+        "{}  {}  {}",
+        style.header("on_scope_violation:"),
+        policy.on_scope_violation.as_str(),
+        style.dim(&format!("({})", policy.on_scope_violation_source.label())),
     );
     let scope_text = policy
         .scope

@@ -537,7 +537,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
     let change_time = preloaded_agent_warrant
         .as_ref()
         .map(|(_, warrant, _)| warrant.fields.not_before);
-    let (captured, overlay) = capture_working_copy_for_proof(
+    let (mut captured, overlay) = capture_working_copy_for_proof(
         &repo,
         &idx,
         args.message.as_deref(),
@@ -716,7 +716,6 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         .cloned()
         .ok_or(KernelError::InvalidParams("proof create needs init"))?;
     let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
-    let now = SystemClock.now();
     let recorded = super::save::record_saved_revision(
         &repo,
         &mut idx,
@@ -724,10 +723,9 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         &view,
         &scan_revision,
         &scan_change,
-        now,
+        SystemClock.now(),
     )?;
-    let save_op = recorded.op;
-    let now = recorded.now;
+    let (save_op, now) = (recorded.op, recorded.now);
     let save_position = idx
         .ops()
         .iter()
@@ -737,7 +735,9 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
 
     (|| -> Result<String, CliError> {
         let mut bridge = super::BridgeContext::default();
-        captured.scan.state.save(&repo)?;
+        if captured.scan.changed.is_some() || captured.scan.save_state() {
+            captured.scan.persist_state(&repo)?;
+        }
         bridge.set_wc_state(captured.scan.state);
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
 

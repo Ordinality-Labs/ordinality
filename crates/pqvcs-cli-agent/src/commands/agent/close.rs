@@ -7,14 +7,18 @@ use std::io;
 
 use clap::Args;
 use pqvcs_cli_core::keys::{existing_device_signer_verified, KeyStoreProvider};
+use pqvcs_cli_engine::commands::restore_paths::apply_restore_paths;
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::record::{op_type, ActionType};
+use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 #[cfg(test)]
 use pqvcs_keystore::KeyStore;
 
 use super::metadata::{write_run_metadata, RunMetadata};
-use super::scope::{enforce_view_diff_scope, take_reported_scope_violation};
+use super::scope::{enforce_view_diff_scope, take_reported_scope_violation, uncovered_paths};
 use super::{current_view, resolve_run};
 use crate::commands::{self, BridgeContext, RunContext};
 use crate::error::CliError;
@@ -24,8 +28,11 @@ use crate::json;
 use crate::keys::existing_device_signer;
 use crate::keys::{device_signer, Signer, SignerProvider};
 use crate::ops::{record, OpIndex};
+use crate::prefs::ScopeViolationAction;
 use crate::repo::{LockMode, Repo};
 use crate::wc;
+use crate::wc::state::WcState;
+use crate::wc::tree::TreeCache;
 
 /// Arguments of `ord agent close`.
 #[derive(Debug, Args)]
@@ -144,11 +151,12 @@ fn close_dead_runs_with(
         }
     };
     for run in open {
-        let scan = wc::scan::scan_revision(repo, idx, &[])?;
+        let mut scan = wc::scan::scan_revision(repo, idx, &[])?;
         for warning in &scan.report.warnings {
             crate::helpers::write_warning(&warning.to_string());
         }
-        let (view, created) = match scan.changed {
+        let did_change = scan.changed.is_some();
+        let (view, created) = match scan.changed.take() {
             Some((view, rev)) => (view, vec![rev]),
             None => (current_view(repo, idx)?, Vec::new()),
         };
@@ -163,7 +171,9 @@ fn close_dead_runs_with(
         )?;
         // WC_State describes the Operation_Log only once the run closed
         // Operation naming its Revision is durable.
-        scan.state.save(repo)?;
+        if did_change || scan.save_state() {
+            scan.persist_state(repo)?;
+        }
     }
     Ok(())
 }
@@ -371,6 +381,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
     crate::commands::log::print(&out, ctx)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_after_child_exit(
     repo: &Repo,
     run: &[u8; 16],
@@ -379,12 +390,19 @@ pub(super) fn finalize_after_child_exit(
     expiry: u64,
     now: u64,
     child_exit_code: i32,
+    on_scope_violation: ScopeViolationAction,
 ) -> Result<(), CliError> {
     run_metadata.exit_code = Some(child_exit_code);
     write_run_metadata(repo, run, run_metadata)?;
     let mut idx = crate::commands::open_index_write(repo)?;
     if now < expiry {
-        end_run(repo, &mut idx, agent, child_exit_code != 0)
+        end_run(
+            repo,
+            &mut idx,
+            agent,
+            child_exit_code != 0,
+            on_scope_violation,
+        )
     } else {
         Err(CliError::AgentWindow)
     }
@@ -395,9 +413,13 @@ pub(super) fn resolve_child_exit_after_end(
     child_exit_code: i32,
     exit_status: i32,
     allow_expired_exit: bool,
+    timeout_error: Option<CliError>,
 ) -> Result<i32, CliError> {
     match end_result {
-        Ok(()) => Ok(exit_status),
+        Ok(()) => match timeout_error {
+            Some(err) => Err(err),
+            None => Ok(exit_status),
+        },
         Err(CliError::AgentWindow) => {
             delegation_expired(Some(child_exit_code));
             if allow_expired_exit {
@@ -422,20 +444,80 @@ fn import_git_before_end_snapshot(
     Ok(())
 }
 
+/// Reverts only the out-of-scope paths in `new_view` back to the pre-run tree
+/// on disk using `apply_restore_paths` and `wc::checkout::checkout_with_state`.
+/// Returns `Ok(true)` when every rejected path was cleanly reverted on disk.
+fn revert_rejected_scope_paths(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    agent: &Signer,
+    new_view: &View,
+    scan_state: WcState,
+    bridge: &mut BridgeContext,
+) -> Result<bool, CliError> {
+    let Signer::Agent { delegation, .. } = agent else {
+        return Ok(false);
+    };
+    let Some(before_view_id) = idx.current_view() else {
+        return Ok(false);
+    };
+    let before_view =
+        View::decode(&repo.store().get(before_view_id)?).map_err(KernelError::from)?;
+    let before_wc = repo.workspace_working_copy(&before_view)?;
+    let after_wc = repo.workspace_working_copy(new_view)?;
+    let before_change = Change::decode(&repo.store().get(before_wc)?).map_err(KernelError::from)?;
+    let after_change = Change::decode(&repo.store().get(after_wc)?).map_err(KernelError::from)?;
+
+    let mut changed_paths = BTreeSet::new();
+    let mut tree_cache = TreeCache::new(repo.store());
+    tree_cache.diff_paths_into(&before_change.tree, &after_change.tree, &mut changed_paths)?;
+    let all_changed: Vec<Vec<u8>> = changed_paths.into_iter().collect();
+    let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
+    let rejected_raw = uncovered_paths(
+        &delegation_record,
+        &repo.config().repository,
+        ActionType::Land,
+        &all_changed,
+    );
+    if rejected_raw.is_empty() {
+        return Ok(false);
+    }
+
+    let reverted_tree = apply_restore_paths(
+        &mut tree_cache,
+        &after_change.tree,
+        &before_change.tree,
+        &rejected_raw,
+    )?;
+    let (report, wc_state) = wc::checkout::checkout_with_state(
+        repo,
+        idx,
+        agent,
+        &after_change.tree,
+        &reverted_tree,
+        Some(scan_state),
+    )?;
+    bridge.set_wc_state(wc_state);
+    Ok(report.pending.is_empty() && report.unmaterialized.is_empty() && report.left.is_empty())
+}
+
 /// Step 6's end Snapshot and run end Operation, both as the Agent_Key.
 /// [`record`] refuses any agent-signed Operation whose time is outside the
 /// Delegation; then nothing more is recorded, WC_State is left unsaved if the
 /// Snapshot was refused, and the next writing command closes the run as dead.
 ///
 /// When the working-copy diff violates the delegation's path scope, the
-/// rejected snapshot is not recorded, `RUN_END` is still recorded at the last
-/// valid view so the run is not left dead, and the [`CliError::AgentScopeViolation`]
-/// error (with its `ord restore <path>` hint) is returned.
+/// rejected snapshot is not recorded, rejected paths are automatically reverted
+/// on disk to the pre-run tree unless `on_scope_violation` is
+/// [`ScopeViolationAction::Keep`], `RUN_END` is still recorded at the last
+/// valid view so the run is not left dead, and [`CliError::AgentScopeViolation`]
+/// is returned.
 pub(super) fn end_run(
     repo: &Repo,
     idx: &mut OpIndex,
     agent: &Signer,
     child_failed: bool,
+    on_scope_violation: ScopeViolationAction,
 ) -> Result<(), CliError> {
     let mut bridge = BridgeContext::default();
     let reported_scope_paths = take_reported_scope_violation(repo, agent);
@@ -465,7 +547,40 @@ pub(super) fn end_run(
                     Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
                     Err(error) => return Err(error),
                 },
-                Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
+                Err(mut scope_err @ CliError::AgentScopeViolation { .. }) => {
+                    if on_scope_violation == ScopeViolationAction::Revert
+                        && let Some((ref new_view, _)) = scan.changed
+                    {
+                        match revert_rejected_scope_paths(
+                            repo,
+                            idx,
+                            agent,
+                            new_view,
+                            scan.state,
+                            &mut bridge,
+                        ) {
+                            Ok(true) => {
+                                if let CliError::AgentScopeViolation {
+                                    ref mut reverted, ..
+                                } = scope_err
+                                {
+                                    *reverted = true;
+                                }
+                            }
+                            Ok(false) => {
+                                crate::helpers::write_warning(
+                                    "could not automatically revert all out-of-scope paths; run 'ord restore' to clean remaining files",
+                                );
+                            }
+                            Err(err) => {
+                                crate::helpers::write_warning(&format!(
+                                    "could not automatically revert out-of-scope paths: {err}"
+                                ));
+                            }
+                        }
+                    }
+                    Some(scope_err)
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -546,5 +661,93 @@ pub(super) fn delegation_expired(child_exit: Option<i32>) {
             "ord: the agent run's delegation expired (child exited {code}); recording no end operation"
         ),
         None => eprintln!("ord: the agent run's delegation expired; recording no end operation"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::test_support::{fixture, init};
+    use pqvcs_cli_core::wc::state::{self, WcState};
+    use pqvcs_kernel::clock::{Clock, SystemClock};
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+    use pqvcs_kernel::record::{ActionType, DelegationRecord, DelegationScope, SignedRecord};
+    use std::fs;
+
+    #[test]
+    fn close_dead_runs_with_appends_journal_delta_instead_of_rewriting_base() {
+        let mut f = fixture();
+        for i in 0..60usize {
+            let p = f.repo.root().join(format!("f{i:03}.txt"));
+            fs::write(p, format!("body-{i:03}\n")).unwrap();
+        }
+        init(&mut f);
+        wc::scan::snapshot(&f.repo, &mut f.idx, &f.device).unwrap();
+        WcState::load(&f.repo).unwrap().save(&f.repo).unwrap();
+
+        let base_path = state::path(&f.repo);
+        let jpath = state::journal_path(&f.repo);
+        let base_bytes = fs::read(&base_path).unwrap();
+        assert!(!jpath.exists());
+
+        // Start a dead agent run (unlocked `active` file).
+        let run = [0x42u8; 16];
+        let agent_key = KeyPair::generate(Profile::Default).unwrap();
+        let now = SystemClock.now();
+        let del_rec = DelegationRecord {
+            delegator: f.device.key().key_id(),
+            agent_public_key: agent_key.public().clone(),
+            workload: b"local:agent".to_vec(),
+            agent_run: run.to_vec(),
+            scopes: vec![DelegationScope {
+                repository: f.repo.config().repository.to_vec(),
+                patterns: vec![b"**".to_vec()],
+                actions: vec![ActionType::Land],
+            }],
+            not_before: now.saturating_sub(1_000),
+            expiry: now.saturating_add(3_600_000),
+        };
+        let delegation = SignedRecord::sign(&del_rec, f.device.key(), Profile::Default).unwrap();
+        let delegation_id = delegation.entry_id(f.repo.config().hash);
+        let agent = Signer::Agent {
+            key: agent_key,
+            delegation,
+            delegation_id,
+            run,
+        };
+        let view = current_view(&f.repo, &f.idx).unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &agent,
+            op_type::RUN_START,
+            &view,
+            &[],
+            None,
+        )
+        .unwrap();
+        let active_dir = f.repo.dir().join("runs").join(hex::encode(run));
+        fs::create_dir_all(&active_dir).unwrap();
+        fs::write(active_dir.join("active"), b"").unwrap();
+
+        // Edit one file while the dead run is open.
+        fs::write(f.repo.root().join("f000.txt"), b"edited-in-dead-run\n").unwrap();
+
+        close_dead_runs_with(&f.repo, &mut f.idx, &f.device, || Ok(None)).unwrap();
+
+        assert_eq!(
+            fs::read(&base_path).unwrap(),
+            base_bytes,
+            "close_dead_runs_with must append journal delta instead of rewriting base"
+        );
+        assert!(
+            jpath.exists(),
+            "close_dead_runs_with must create .ord/wc-state.journal"
+        );
+        let loaded = WcState::load(&f.repo).unwrap();
+        assert_eq!(
+            loaded.records.get(b"f000.txt".as_slice()).unwrap().size,
+            b"edited-in-dead-run\n".len() as u64
+        );
     }
 }
