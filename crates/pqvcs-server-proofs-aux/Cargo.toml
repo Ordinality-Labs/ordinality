@@ -1,0 +1,34 @@
+[package]
+name = "pqvcs-server-proofs-aux"
+description = "Sans-I/O server auxiliary proof harnesses, proof serving, merkle projection, marker verifier and checkpoints"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+test = false
+bench = false
+doctest = false
+
+[dependencies]
+aws-lc-rs.workspace = true
+pqvcs-server-error.workspace = true
+pqvcs-server-foundation.workspace = true
+pqvcs-server-identity.workspace = true
+pqvcs-server-ops-core.workspace = true
+pqvcs-server-proofs-core.workspace = true
+pqvcs-server-proofs-custody.workspace = true
+pqvcs-server-proofs-witness.workspace = true
+pqvcs-wire.workspace = true
+
+[dev-dependencies]
+pqvcs-wire-test-support.workspace = true
+
+[[test]]
+name = "unit"
+path = "tests/unit/main.rs"
+
+[lints]
+workspace = true
