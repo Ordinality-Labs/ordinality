@@ -797,6 +797,8 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "scripts/update-third-party-notice.py", "scripts/verifier-admission-checkpoint.sh",
             ".github/dependabot.yml", ".github/hooks/entire.json", ".gitleaks.toml",
             "examples/ci/sign-release.yml", "examples/ci/verify-proofs.yml",
+            "examples/parallel-agents-demo/README.md", "examples/parallel-agents-demo/run.sh",
+            "examples/parallel-agents-demo/starter/src/lib.rs",
             "actions/compare-repro-records/action.yml", "actions/sign/action.yml", "actions/sign/run.sh",
             "actions/verify-proof/action.yml", "actions/verify-proof/run.sh",
             "actions/fetch-preview-binary.sh",

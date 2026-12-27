@@ -35,6 +35,8 @@ use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::temp_name;
 
+mod persist;
+
 /// Arguments of `ord proof create`.
 #[derive(Debug, Args)]
 pub struct ProofCreateArgs {
@@ -437,6 +439,7 @@ fn capture_working_copy_for_proof<'a>(
     input: CaptureInput<'_>,
     backing: &'a dyn ObjectStore,
     change_time: Option<u64>,
+    bridge: Option<&mut super::BridgeContext>,
 ) -> Result<(proof::CapturedSnapshot, proof::ScanOverlayStore<'a>), proof::ProofSnapshotError> {
     let overlay = proof::ScanOverlayStore::new(backing, repo.config().hash);
     let mut scan =
@@ -456,7 +459,7 @@ fn capture_working_copy_for_proof<'a>(
         overlay.put(&described_view.encode()?)?;
         scan.changed = Some((described_view, described_revision));
     }
-    let snapshot = proof::capture_scan_with_store(repo, idx, &scan, input, &overlay)?;
+    let snapshot = proof::capture_scan_with_store(repo, idx, &scan, input, &overlay, bridge)?;
     Ok((proof::CapturedSnapshot { scan, snapshot }, overlay))
 }
 
@@ -540,6 +543,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         .as_ref()
         .map(|(_, warrant, _)| warrant.fields.not_before);
     progress.phase("scanning working copy...");
+    let mut bridge = super::BridgeContext::default();
     let (mut captured, overlay) = capture_working_copy_for_proof(
         &repo,
         &idx,
@@ -547,6 +551,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         input,
         repo.store(),
         change_time,
+        Some(&mut bridge),
     )
     .map_err(|error| match error {
         proof::ProofSnapshotError::Cli(error) => error,
@@ -707,45 +712,32 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         validate_output_target(output_path)?;
     }
     progress.phase("recording operation and objects...");
-    let batch = repo.store().batch();
-    overlay.persist_into(&batch)?;
-    if let Some(signed_warrant) = &signed_warrant {
-        batch.put(&signed_warrant.payload)?;
-    }
-    batch.finish()?;
-
-    let scan_change =
-        Change::decode(&repo.store().get(&scan_revision)?).map_err(KernelError::from)?;
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams("proof create needs init"))?;
-    let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
-    let recorded = super::save::record_saved_revision(
+    let scan_change = Change::decode(&overlay.get(&scan_revision)?).map_err(KernelError::from)?;
+    let persisted = persist::stage_and_record_proof_save(
         &repo,
         &mut idx,
         &signer,
-        &view,
+        &overlay,
+        signed_warrant.as_ref(),
         &scan_revision,
         &scan_change,
-        SystemClock.now(),
+        &mut captured.scan,
+        &mut bridge,
     )?;
-    let (save_op, now) = (recorded.op, recorded.now);
-    let save_position = idx
-        .ops()
-        .iter()
-        .find(|op| op.op_id == save_op)
-        .map(|op| op.position as u64)
-        .unwrap_or(0);
+    let save_op = persisted.save_op.clone();
+    let save_position = persisted.save_position;
+    let now = persisted.now;
 
     progress.phase("assembling proof bundle...");
     let rendered = (|| -> Result<String, CliError> {
-        let mut bridge = super::BridgeContext::default();
-        if captured.scan.changed.is_some() || captured.scan.save_state() {
-            captured.scan.persist_state(&repo)?;
-        }
-        bridge.set_wc_state(captured.scan.state);
-        super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+        persist::finish_persisted_proof_export(
+            &repo,
+            &mut idx,
+            &signer,
+            captured.scan,
+            persisted,
+            &mut bridge,
+        )?;
 
         let integrated_tree = scan_change.tree.digest().to_vec();
         let unsigned_integration = integration_record(IntegrationRecordFields {
@@ -820,6 +812,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
                     before: &snapshot.repository.git,
                     ordinal_head: snapshot.proposal.change_id,
                 },
+                Some(&mut bridge),
             )
             .map_err(|error| CliError::Proof(error.to_string()))?;
             match publication_snapshot.facts.outcome {
