@@ -563,7 +563,7 @@ fn observe_git(
     if !bridge.is_colocated(repo) {
         return Ok(None);
     }
-    let dot_git = bridge.validated_dot_git(repo)?;
+    let git_dirs = bridge.resolved_git_dirs(repo)?;
     let (git, config) = match (bridge.take_git(), bridge.take_config()) {
         (Some(git), Some(config)) => (git, config),
         (Some(git), None) => match config::read(&git, repo) {
@@ -617,7 +617,7 @@ fn observe_git(
     };
     let upstream = observe_upstream(&git, &state);
     let operation = index::in_progress(git.git_dir())?;
-    let sparse_file = bridge.sparse_checkout_exists(&dot_git);
+    let sparse_file = bridge.sparse_checkout_exists(&git_dirs);
     let sparse = if !config.sparse_checkout && !sparse_file {
         Vec::new()
     } else {
@@ -677,10 +677,10 @@ fn observe_upstream(git: &Git, state: &GitState) -> Option<UpstreamStatus> {
     let local_oid = state.refs.get(local_ref)?;
     // Fast path: avoid spawning `git` on repositories with no branch upstream
     // tracking configured (preserves zero-child `ord status` on the no-change path).
-    if let Ok(BoundedFile::Bytes(cfg)) = read_bounded(
-        &git.git_dir().join("config"),
-        crate::git::MAX_GIT_CONFIG_BYTES,
-    ) {
+    // Read `common_dir/config` so linked worktrees share the zero-child fast path.
+    if let Ok(BoundedFile::Bytes(cfg)) =
+        read_bounded(&git.config_path(), crate::git::MAX_GIT_CONFIG_BYTES)
+    {
         let lower = cfg.to_ascii_lowercase();
         let has_branch_section = lower.windows(b"[branch ".len()).any(|w| w == b"[branch ");
         let has_merge_key = lower.windows(b"merge".len()).any(|w| w == b"merge");
