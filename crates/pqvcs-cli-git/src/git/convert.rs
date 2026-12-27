@@ -32,7 +32,8 @@ pub use self::filter_state::{
 use self::workers::parse_hash_object_id;
 #[doc(hidden)]
 pub use self::workers::{
-    clean_batch_with_git, smudge_batch_with_attributes, smudge_with_attributes,
+    clean_batch_with_git, clean_batch_with_git_with_budget, filter_worker_count_with_budget,
+    smudge_batch_with_attributes, smudge_batch_with_attributes_with_budget, smudge_with_attributes,
     work_tree_matches_attributes,
 };
 

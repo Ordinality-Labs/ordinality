@@ -852,3 +852,17 @@ fn strip_ansi_handles_plain_sgr_standalone_esc_and_unterminated_csi() {
     assert_eq!(strip_ansi("before\x1b[31"), "before");
     assert_eq!(strip_ansi("before\x1b["), "before");
 }
+
+#[test]
+fn style_search_match_wraps_non_empty_text_only_when_colored() {
+    assert_eq!(
+        Style::colored().search_match("needle"),
+        "\x1b[1;31mneedle\x1b[0m"
+    );
+    assert_eq!(Style::colored().search_match(""), "");
+    assert_eq!(Style::plain().search_match("needle"), "needle");
+    assert!(!Style::plain()
+        .search_match("needle")
+        .as_bytes()
+        .contains(&0x1b));
+}
