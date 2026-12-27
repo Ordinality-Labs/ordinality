@@ -116,6 +116,11 @@ pub(crate) fn write_summary_json<S: crate::json::JsonSink>(
                             s.field_str("kind", "device");
                             s.field_opt_str("label", signer.label.as_deref());
                             s.field_bool("trusted", signer.trusted);
+                            s.field_bool("revoked", signer.revoked);
+                            s.field_opt_str(
+                                "revocation_reason",
+                                signer.revocation_reason.as_deref(),
+                            );
                         }
                         SignerKind::Agent { run } => {
                             let run_hex = hex::encode(run);
@@ -127,6 +132,11 @@ pub(crate) fn write_summary_json<S: crate::json::JsonSink>(
                             }
                             s.field_opt_str("label", signer.label.as_deref());
                             s.field_bool("trusted", signer.trusted);
+                            s.field_bool("revoked", signer.revoked);
+                            s.field_opt_str(
+                                "revocation_reason",
+                                signer.revocation_reason.as_deref(),
+                            );
                         }
                     }
                 });
@@ -165,6 +175,11 @@ pub fn summary_json(summary: &Summary) -> Json {
                     ("kind", Json::text("device")),
                     ("label", Json::opt_text(signer.label.as_deref())),
                     ("trusted", Json::Bool(signer.trusted)),
+                    ("revoked", Json::Bool(signer.revoked)),
+                    (
+                        "revocation_reason",
+                        Json::opt_text(signer.revocation_reason.as_deref()),
+                    ),
                 ]),
                 SignerKind::Agent { run } => {
                     let mut fields = vec![
@@ -177,6 +192,11 @@ pub fn summary_json(summary: &Summary) -> Json {
                     }
                     fields.push(("label", Json::opt_text(signer.label.as_deref())));
                     fields.push(("trusted", Json::Bool(signer.trusted)));
+                    fields.push(("revoked", Json::Bool(signer.revoked)));
+                    fields.push((
+                        "revocation_reason",
+                        Json::opt_text(signer.revocation_reason.as_deref()),
+                    ));
                     Json::Object(fields)
                 }
             }
@@ -310,6 +330,16 @@ pub fn render_styled(summary: &Summary, style: Style) -> String {
 }
 
 fn format_signer_trust_suffix(signer: &VerifiedSigner) -> String {
+    if signer.revoked {
+        let status = match &signer.revocation_reason {
+            Some(reason) => format!("revoked: {}", escape(reason.as_bytes())),
+            None => "revoked".to_owned(),
+        };
+        return match &signer.label {
+            Some(label) => format!(" ({}, {status})", escape(label.as_bytes())),
+            None => format!(" ({status})"),
+        };
+    }
     match (&signer.label, signer.trusted) {
         (None, false) => String::new(),
         (None, true) => " (trusted)".to_owned(),

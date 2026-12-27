@@ -339,7 +339,7 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ## Command reference
 
-The `ord` CLI ships 46 local commands covering everyday version control,
+The `ord` CLI ships 47 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -362,6 +362,11 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord apply` | Apply unified diff patches to the working copy. |
 | `ord undo` | Take back the last operation—or an entire agent run via `ord undo --run <prefix>`—files included. |
 | `ord redo` | Redo the last undone operation, files included. |
+
+### Setup, maintenance, and diagnostics
+
+| Command | Description |
+| --- | --- |
 | `ord gc` | Pack loose objects into compressed packfiles and clean up stale files. |
 | `ord doctor` | Inspect stranded local work, interrupted operations, and stale locks (read-only). |
 | `ord config` | Inspect or update repository configuration and preferences (`list`, `get`, `set`, `unset`, `path`). |
@@ -375,6 +380,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | --- | --- |
 | `ord describe` | Update the description of a revision. |
 | `ord squash` | Fold changes from one revision into another. |
+| `ord absorb` | Conservatively fold unambiguous hunks into their originating ancestor revisions. |
 | `ord split` | Partition a revision into two sequential revisions by path. |
 | `ord abandon` | Remove revisions from the active history and reparent their children. |
 | `ord rebase` | Rebase revisions onto a new destination, preserving conflicts. |
@@ -391,7 +397,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
 | `ord who` | Show this computer's device key, or who changed a path. |
-| `ord key` | Export, list, label, and manage local trust for signer keys (`export`, `list`, `label`, `trust`, `untrust`). |
+| `ord key` | Export, list, label, rotate, revoke, and manage local trust and team manifests for signer keys (`export`, `export-manifest`, `import`, `list`, `label`, `trust`, `untrust`, `rotate`, `revoke`). |
 
 ### Inspection and Git colocation
 

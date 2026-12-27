@@ -1,0 +1,76 @@
+//! Validation for user preference values set via `ord config set`.
+
+use pqvcs_cli_core::prefs::{
+    parse_diff_context, tokenize_alias_value, validate_agent_pref_value, validate_raw_value,
+    LogTemplate, PrefKey,
+};
+use pqvcs_cli_engine::commands::{difftool, mergetool};
+use pqvcs_cli_runtime::term::{validate_pager_command, ColorChoice, TimePref};
+
+use crate::commands::editor;
+use crate::error::CliError;
+use crate::repo::bad;
+
+pub(super) fn validate_pref_value(
+    key: &PrefKey,
+    value: &str,
+    existing_tool_cmd: Option<&str>,
+) -> Result<(), CliError> {
+    let key_str = key.as_key_string();
+    validate_raw_value(&key_str, value)?;
+    match key {
+        PrefKey::CoreEditor => editor::validate_editor_value(value),
+        PrefKey::UserName | PrefKey::UserEmail => {
+            if value.trim().is_empty() {
+                return Err(bad(&key_str, "value cannot be empty or whitespace-only"));
+            }
+            Ok(())
+        }
+        PrefKey::UiColor => {
+            if ColorChoice::parse(value).is_none() {
+                return Err(bad("ui.color", "expected 'auto', 'always', or 'never'"));
+            }
+            Ok(())
+        }
+        PrefKey::UiPager => validate_pager_command(value),
+        PrefKey::UiTime => {
+            if TimePref::parse(value).is_none() {
+                return Err(bad("ui.time", "expected 'auto', 'relative', or 'utc'"));
+            }
+            Ok(())
+        }
+        PrefKey::DiffContext => {
+            let _ = parse_diff_context(value)?;
+            Ok(())
+        }
+        PrefKey::DiffTool => difftool::validate_tool(value, existing_tool_cmd),
+        PrefKey::DiffToolCmd => difftool::validate_tool_cmd(value),
+        PrefKey::MergeTool => mergetool::validate_tool(value, existing_tool_cmd),
+        PrefKey::MergeToolCmd => mergetool::validate_tool_cmd(value),
+        PrefKey::LogDefaultRevset => {
+            if value.trim().is_empty() {
+                return Err(bad("log.default_revset", "revset cannot be empty"));
+            }
+            Ok(())
+        }
+        PrefKey::LogTemplate => {
+            let _ = LogTemplate::parse(value)?;
+            Ok(())
+        }
+        PrefKey::AgentDefaultName
+        | PrefKey::AgentDefaultHours
+        | PrefKey::AgentDefaultScope
+        | PrefKey::AgentDenyPaths
+        | PrefKey::AgentProfile { .. } => validate_agent_pref_value(key, value),
+        PrefKey::Alias(_) => {
+            let _ = tokenize_alias_value(value)?;
+            Ok(())
+        }
+        PrefKey::RevsetAlias(_) => {
+            if value.trim().is_empty() {
+                return Err(bad(&key_str, "revset alias target cannot be empty"));
+            }
+            Ok(())
+        }
+    }
+}
