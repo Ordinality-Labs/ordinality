@@ -844,3 +844,8 @@ fn builtin_commands_matches_clap_subcommands_without_duplicates() {
         "prefs::BUILTIN_COMMANDS drifted from clap top-level subcommands"
     );
 }
+
+#[test]
+fn prerendered_top_level_help_matches_build_cli_command_byte_for_byte() {
+    super::help::tests::assert_prerendered_top_level_help_parity();
+}
