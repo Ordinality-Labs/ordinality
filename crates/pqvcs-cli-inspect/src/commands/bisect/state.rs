@@ -103,9 +103,9 @@ pub(crate) struct BisectState {
 }
 
 impl BisectState {
-    /// Returns the path to `.ord/bisect-state.json`.
+    /// Returns the path to `<workspace>/.ord/bisect-state.json`.
     pub(crate) fn path(repo: &Repo) -> PathBuf {
-        repo.dir().join(STATE_FILE)
+        repo.workspace_dir().join(STATE_FILE)
     }
 
     /// Returns `LockMode::Read` when `.ord/bisect-state.json` exists in
@@ -149,9 +149,9 @@ impl BisectState {
         Self::from_json_str_with_path(&path, text).map(Some)
     }
 
-    /// Atomically writes `.ord/bisect-state.json`.
+    /// Atomically writes `<workspace>/.ord/bisect-state.json`.
     pub(crate) fn save(&self, repo: &Repo) -> Result<(), CliError> {
-        let dir = repo.dir();
+        let dir = repo.workspace_dir();
         let target = Self::path(repo);
         let encoded = self.to_json_string();
         let suffix = random_hex()?;
@@ -172,7 +172,7 @@ impl BisectState {
         flush_dir(dir)
     }
 
-    /// Removes `.ord/bisect-state.json` if present and flushes `.ord/`.
+    /// Removes `<workspace>/.ord/bisect-state.json` if present and flushes the workspace `.ord/`.
     pub(crate) fn remove(repo: &Repo) -> Result<(), CliError> {
         let path = Self::path(repo);
         match fs::remove_file(&path) {
@@ -180,11 +180,11 @@ impl BisectState {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(source) => return Err(CliError::Io { path, source }),
         }
-        flush_dir(repo.dir())
+        flush_dir(repo.workspace_dir())
     }
 
-    /// Removes `.ord/bisect-state.json` even if it is a non-regular entry such as
-    /// a directory or symlink, and flushes `.ord/`.
+    /// Removes `<workspace>/.ord/bisect-state.json` even if it is a non-regular entry such as
+    /// a directory or symlink, and flushes the workspace `.ord/`.
     pub(crate) fn remove_force(repo: &Repo) -> Result<(), CliError> {
         let path = Self::path(repo);
         match fs::symlink_metadata(&path) {
@@ -197,7 +197,7 @@ impl BisectState {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(source) => return Err(CliError::Io { path, source }),
         }
-        flush_dir(repo.dir())
+        flush_dir(repo.workspace_dir())
     }
 
     /// Returns the good set as a set of revisions.

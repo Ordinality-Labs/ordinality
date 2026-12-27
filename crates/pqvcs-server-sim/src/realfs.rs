@@ -7,9 +7,13 @@
 //! process-exit hook exists only for the fault-runner helper process and is never armed in
 //! ordinary simulation tests.
 
+#[cfg(target_os = "linux")]
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -27,12 +31,25 @@ const HEADER_LEN_U64: u64 = 32;
 const LOCK_NAME: &str = ".orf-lock";
 const TEMP_PREFIX: &str = ".orf-tmp-";
 const MAX_SYNC_WORKERS: usize = 16;
+/// Minimum number of staged writes or unique directories on Linux before
+/// [`RealFs`] switches from per-entry `sync_all` to per-mount `syncfs(2)`.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub const LINUX_SYNCFS_THRESHOLD: usize = 2;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 struct PendingTempWrite {
-    file: File,
+    file: Option<File>,
     temp: PathBuf,
     host: PathBuf,
+}
+
+fn sync_pending_file(item: &PendingTempWrite) -> io::Result<()> {
+    if let Some(file) = item.file.as_ref() {
+        file.sync_all()
+    } else {
+        File::open(&item.temp)?.sync_all()
+    }
 }
 
 fn sync_worker_count(task_count: usize) -> usize {
@@ -46,8 +63,10 @@ fn sync_files_parallel(pending: &[PendingTempWrite]) -> Result<(), StorageFailur
     if pending.is_empty() {
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    syncfs_hook::record_fallback_file_syncs(pending.len());
     if let [only] = pending {
-        return only.file.sync_all().map_err(io_failure);
+        return sync_pending_file(only).map_err(io_failure);
     }
     let workers = sync_worker_count(pending.len());
     let next_index = AtomicUsize::new(0);
@@ -60,7 +79,7 @@ fn sync_files_parallel(pending: &[PendingTempWrite]) -> Result<(), StorageFailur
                     let Some(item) = pending.get(idx) else {
                         break;
                     };
-                    item.file.sync_all()?;
+                    sync_pending_file(item)?;
                 }
                 Ok(())
             }));
@@ -93,6 +112,8 @@ fn sync_dirs_parallel(dirs: &[PathBuf]) -> Result<(), StorageFailure> {
     if dirs.is_empty() {
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    syncfs_hook::record_fallback_dir_syncs(dirs.len());
     if let [only] = dirs {
         return sync_dir(only).map_err(io_failure);
     }
@@ -542,7 +563,7 @@ impl StorageFs for RealFs {
         } else {
             let mut seen_hosts = BTreeSet::new();
             let mut created_parents = BTreeSet::new();
-            let mut pending = Vec::with_capacity(items.len());
+            let mut pending: Vec<PendingTempWrite> = Vec::with_capacity(items.len());
             for ((_, bytes), host) in items.iter().zip(hosts.iter()) {
                 if host.exists() || !seen_hosts.insert(host.clone()) {
                     outcomes.push(CreateExclusiveOutcome::AlreadyExists);
@@ -565,15 +586,45 @@ impl StorageFs for RealFs {
                 self.bytes_written = self
                     .bytes_written
                     .saturating_add(u64::try_from(encoded.len()).unwrap_or(u64::MAX));
+                #[cfg(target_os = "linux")]
+                let retained_file = {
+                    let next_len = pending.len().saturating_add(1);
+                    if next_len < LINUX_SYNCFS_THRESHOLD {
+                        Some(file)
+                    } else {
+                        drop(file);
+                        if next_len == LINUX_SYNCFS_THRESHOLD {
+                            for item in &mut pending {
+                                item.file = None;
+                            }
+                        }
+                        None
+                    }
+                };
+                #[cfg(not(target_os = "linux"))]
+                let retained_file = Some(file);
                 pending.push(PendingTempWrite {
-                    file,
+                    file: retained_file,
                     temp,
                     host: host.clone(),
                 });
                 outcomes.push(CreateExclusiveOutcome::Created);
             }
 
-            sync_files_parallel(&pending)?;
+            #[cfg(target_os = "linux")]
+            let synced_via_syncfs = if pending.len() >= LINUX_SYNCFS_THRESHOLD {
+                syncfs_hook::record_phase1_retained_handles(&pending);
+                let parent_dirs: Vec<PathBuf> = created_parents.into_iter().collect();
+                syncfs_mounts(&parent_dirs)?
+            } else {
+                false
+            };
+            #[cfg(not(target_os = "linux"))]
+            let synced_via_syncfs = false;
+
+            if !synced_via_syncfs {
+                sync_files_parallel(&pending)?;
+            }
 
             for PendingTempWrite { file, temp, host } in pending {
                 drop(file);
@@ -669,6 +720,10 @@ impl StorageFs for RealFs {
             unique.insert(host_path(&self.root, path)?);
         }
         let dirs: Vec<PathBuf> = unique.into_iter().collect();
+        #[cfg(target_os = "linux")]
+        if dirs.len() >= LINUX_SYNCFS_THRESHOLD && syncfs_mounts(&dirs)? {
+            return Ok(());
+        }
         sync_dirs_parallel(&dirs)
     }
 
@@ -704,4 +759,122 @@ fn sync_dir(path: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 fn sync_dir(_path: &Path) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn is_syncfs_unsupported(err: &io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(code)
+            if code == rustix::io::Errno::NOSYS.raw_os_error()
+                || code == rustix::io::Errno::PERM.raw_os_error()
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn syncfs_dir(dir: &File) -> io::Result<()> {
+    syncfs_hook::before_call()?;
+    rustix::fs::syncfs(dir).map_err(io::Error::from)
+}
+
+#[cfg(target_os = "linux")]
+fn syncfs_mounts(dirs: &[PathBuf]) -> Result<bool, StorageFailure> {
+    let mut mounts: BTreeMap<u64, &Path> = BTreeMap::new();
+    for dir in dirs {
+        let dev = fs::metadata(dir).map_err(io_failure)?.dev();
+        mounts.entry(dev).or_insert(dir.as_path());
+    }
+    for dir in mounts.values() {
+        let handle = File::open(dir).map_err(io_failure)?;
+        match syncfs_dir(&handle) {
+            Ok(()) => {}
+            Err(err) if is_syncfs_unsupported(&err) => return Ok(false),
+            Err(err) => return Err(io_failure(err)),
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+#[allow(missing_docs)]
+pub mod syncfs_hook {
+    use std::cell::RefCell;
+    use std::io;
+
+    use super::PendingTempWrite;
+
+    #[derive(Default)]
+    struct State {
+        calls: usize,
+        fail_errno: Option<i32>,
+        fallback_file_syncs: usize,
+        fallback_dir_syncs: usize,
+        last_phase1_retained_handles: Option<usize>,
+    }
+
+    thread_local! {
+        static STATE: RefCell<State> = RefCell::new(State::default());
+    }
+
+    pub fn reset() {
+        STATE.with(|s| *s.borrow_mut() = State::default());
+    }
+
+    pub fn fail_with_errno(errno: i32) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = 0;
+            state.fail_errno = Some(errno);
+            state.fallback_file_syncs = 0;
+            state.fallback_dir_syncs = 0;
+            state.last_phase1_retained_handles = None;
+        });
+    }
+
+    pub fn take_counts() -> (usize, usize, usize, Option<usize>) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            let result = (
+                state.calls,
+                state.fallback_file_syncs,
+                state.fallback_dir_syncs,
+                state.last_phase1_retained_handles,
+            );
+            *state = State::default();
+            result
+        })
+    }
+
+    pub(super) fn before_call() -> io::Result<()> {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = state.calls.saturating_add(1);
+            if let Some(errno) = state.fail_errno {
+                return Err(io::Error::from_raw_os_error(errno));
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn record_fallback_file_syncs(count: usize) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.fallback_file_syncs = state.fallback_file_syncs.saturating_add(count);
+        });
+    }
+
+    pub(super) fn record_fallback_dir_syncs(count: usize) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.fallback_dir_syncs = state.fallback_dir_syncs.saturating_add(count);
+        });
+    }
+
+    pub(super) fn record_phase1_retained_handles(pending: &[PendingTempWrite]) {
+        let retained = pending.iter().filter(|item| item.file.is_some()).count();
+        STATE.with(|s| {
+            s.borrow_mut().last_phase1_retained_handles = Some(retained);
+        });
+    }
 }

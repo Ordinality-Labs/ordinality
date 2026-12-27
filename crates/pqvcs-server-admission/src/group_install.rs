@@ -20,11 +20,12 @@
 //! Journal leaves passed to [`JournalRootVerifier`] are event payloads only,
 //! never frame lengths or CRC bytes.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
-use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::storage::{
-    FenceToken, PublishMode, PublishReceipt, StorageFs, StoragePath,
+    CreateExclusiveOutcome, FenceToken, PublishMode, PublishReceipt, StorageFs, StoragePath,
 };
 use pqvcs_server_foundation::wire::{WireError, WireErrorKind};
 use pqvcs_server_governance::earliest_error::MAX_NATIVE_FRAME_BODY_BYTES;
@@ -914,21 +915,8 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
             descriptor,
         )?;
 
-        let segment_path = self.paths.segment_path(descriptor)?;
-        let journal_receipt = self.install_segment(&segment_path, input.frame_bytes())?;
-
-        let frontier_bytes = new_frontier
-            .encode(self.native_hash)
-            .map_err(|_| GroupInstallError::InvalidInput("frontier.encode"))?;
-        let frontier_path = self.paths.frontier_path(&descriptor.new)?;
-        self.install_frontier(&frontier_path, &frontier_bytes)?;
-
-        let descriptor_bytes = descriptor
-            .encode(self.role, self.native_hash)
-            .map_err(|_| GroupInstallError::InvalidInput("descriptor.encode"))?;
-        let descriptor_path = self.paths.descriptor_path(descriptor)?;
-        self.install_binding(descriptor, input)?;
-        let descriptor_created = self.install_descriptor(&descriptor_path, &descriptor_bytes)?;
+        let (journal_receipt, descriptor_created) =
+            self.install_immutable_objects(descriptor, input, &new_frontier)?;
 
         let new_hwm = Hwm {
             tuple: descriptor.new.clone(),
@@ -1336,41 +1324,62 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         Ok(true)
     }
 
-    fn install_segment(
+    fn install_immutable_objects(
         &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-    ) -> Result<PublishReceipt, GroupInstallError> {
-        match self.storage.create_exclusive(path, bytes) {
-            Ok(()) | Err(StorageFailure::AlreadyExists) => {}
-            Err(error) => return Err(GroupInstallError::Storage(error)),
-        }
-        self.verify_exact_object(path, bytes)?;
-        self.storage
-            .sync_dir(&path.parent())
+        descriptor: &Descriptor,
+        input: &GroupInstallInput,
+        new_frontier: &MerkleFrontier,
+    ) -> Result<(PublishReceipt, bool), GroupInstallError> {
+        let segment_path = self.paths.segment_path(descriptor)?;
+        let segment_bytes = input.frame_bytes();
+        let frontier_bytes = new_frontier
+            .encode(self.native_hash)
+            .map_err(|_| GroupInstallError::InvalidInput("frontier.encode"))?;
+        let frontier_path = self.paths.frontier_path(&descriptor.new)?;
+        let binding_bytes = input.install_binding().unwrap_or(NO_INSTALL_BINDING);
+        let binding_path = self.paths.install_binding_path(descriptor)?;
+        let descriptor_bytes = descriptor
+            .encode(self.role, self.native_hash)
+            .map_err(|_| GroupInstallError::InvalidInput("descriptor.encode"))?;
+        let descriptor_path = self.paths.descriptor_path(descriptor)?;
+
+        let batch = [
+            (&segment_path, segment_bytes),
+            (&frontier_path, frontier_bytes.as_slice()),
+            (&binding_path, binding_bytes),
+            (&descriptor_path, descriptor_bytes.as_slice()),
+        ];
+        let outcomes = self
+            .storage
+            .create_exclusive_batch(&batch)
             .map_err(GroupInstallError::Storage)?;
+        if outcomes.len() != batch.len() {
+            let err = BackendError::new(BackendErrorKind::ProtocolViolation);
+            return Err(GroupInstallError::Storage(StorageFailure::Backend(err)));
+        }
+        let descriptor_created = outcomes.get(3).copied() == Some(CreateExclusiveOutcome::Created);
+
+        self.verify_exact_object(&segment_path, segment_bytes)?;
+        self.verify_exact_object(&frontier_path, &frontier_bytes)?;
+        self.validate_install_binding(descriptor, binding_bytes)?;
+        self.verify_exact_object(&descriptor_path, &descriptor_bytes)?;
+
+        let mut parents = BTreeSet::new();
+        parents.insert(segment_path.parent());
+        parents.insert(frontier_path.parent());
+        parents.insert(binding_path.parent());
+        parents.insert(descriptor_path.parent());
+        let sync_paths: Vec<&StoragePath> = parents.iter().collect();
+        self.storage
+            .sync_dirs(&sync_paths)
+            .map_err(GroupInstallError::Storage)?;
+
         let (generation, fence) = self
             .storage
-            .object_metadata(path)
+            .object_metadata(&segment_path)
             .map_err(GroupInstallError::Storage)?
             .ok_or(GroupInstallError::MissingJournal)?;
-        Ok(PublishReceipt { generation, fence })
-    }
-
-    fn install_frontier(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-    ) -> Result<(), GroupInstallError> {
-        match self.storage.create_exclusive(path, bytes) {
-            Ok(()) | Err(StorageFailure::AlreadyExists) => {}
-            Err(error) => return Err(GroupInstallError::Storage(error)),
-        }
-        self.verify_exact_object(path, bytes)?;
-        self.storage
-            .sync_dir(&path.parent())
-            .map_err(GroupInstallError::Storage)?;
-        Ok(())
+        Ok((PublishReceipt { generation, fence }, descriptor_created))
     }
 
     fn validate_predecessor(
@@ -1419,41 +1428,6 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         )
         .map_err(GroupInstallError::InvalidCommittedJournal)?;
         Ok(bytes)
-    }
-
-    fn install_descriptor(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-    ) -> Result<bool, GroupInstallError> {
-        let created = match self.storage.create_exclusive(path, bytes) {
-            Ok(()) => true,
-            Err(StorageFailure::AlreadyExists) => false,
-            Err(error) => return Err(GroupInstallError::Storage(error)),
-        };
-        self.verify_exact_object(path, bytes)?;
-        self.storage
-            .sync_dir(&path.parent())
-            .map_err(GroupInstallError::Storage)?;
-        Ok(created)
-    }
-
-    fn install_binding(
-        &mut self,
-        descriptor: &Descriptor,
-        input: &GroupInstallInput,
-    ) -> Result<(), GroupInstallError> {
-        let expected = input.install_binding().unwrap_or(NO_INSTALL_BINDING);
-        let path = self.paths.install_binding_path(descriptor)?;
-        match self.storage.create_exclusive(&path, expected) {
-            Ok(()) | Err(StorageFailure::AlreadyExists) => {}
-            Err(error) => return Err(GroupInstallError::Storage(error)),
-        }
-        self.validate_install_binding(descriptor, expected)?;
-        self.storage
-            .sync_dir(&path.parent())
-            .map_err(GroupInstallError::Storage)?;
-        Ok(())
     }
 
     fn validate_install_binding(

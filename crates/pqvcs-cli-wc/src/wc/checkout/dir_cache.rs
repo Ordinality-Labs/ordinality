@@ -25,7 +25,7 @@ use rustix::fs::{statat, AtFlags};
 #[cfg(unix)]
 use rustix::io::Errno;
 #[cfg(unix)]
-use rustix::process::{getrlimit, Resource};
+use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
 
 #[cfg(any(not(unix), test))]
 use super::descendant_bounds;
@@ -55,7 +55,12 @@ pub(super) const MAX_DIR_FD_CACHE_CAP: usize = 4096;
 /// Descriptor headroom reserved for `WRITE_BATCH_SIZE` staged files,
 /// `SYNC_WORKERS` sync threads, repository FDs, and standard streams.
 #[cfg(unix)]
-pub(super) const DIR_FD_HEADROOM: u64 = 256;
+pub(super) const DIR_FD_HEADROOM: u64 = 128;
+
+/// Desired soft `RLIMIT_NOFILE` ceiling: enough to fill [`MAX_DIR_FD_CACHE_CAP`]
+/// while keeping [`DIR_FD_HEADROOM`] descriptors free.
+#[cfg(unix)]
+pub(super) const TARGET_NOFILE_SOFT_LIMIT: u64 = (MAX_DIR_FD_CACHE_CAP as u64) + DIR_FD_HEADROOM;
 
 mod probe;
 
@@ -88,8 +93,36 @@ pub(super) fn dir_fd_cache_cap_for_nofile(soft_limit: Option<u64>) -> usize {
 }
 
 #[cfg(unix)]
+pub(super) fn target_nofile_soft_limit(limit: Rlimit) -> Option<u64> {
+    let current = limit.current?;
+    let desired = match limit.maximum {
+        Some(max) => TARGET_NOFILE_SOFT_LIMIT.min(max),
+        None => TARGET_NOFILE_SOFT_LIMIT,
+    };
+    (desired > current).then_some(desired)
+}
+
+#[cfg(unix)]
+fn raise_nofile_soft_limit() -> Option<u64> {
+    let current_limit = getrlimit(Resource::Nofile);
+    let Some(target) = target_nofile_soft_limit(current_limit) else {
+        return current_limit.current;
+    };
+    let updated = Rlimit {
+        current: Some(target),
+        maximum: current_limit.maximum,
+    };
+    match setrlimit(Resource::Nofile, updated) {
+        Ok(()) => Some(target),
+        // Best-effort: ignore permission or invalid-argument errors (e.g.
+        // container caps or OS per-process ceilings) and keep the existing limit.
+        Err(_) => current_limit.current,
+    }
+}
+
+#[cfg(unix)]
 fn default_dir_fd_cache_cap() -> usize {
-    dir_fd_cache_cap_for_nofile(getrlimit(Resource::Nofile).current)
+    dir_fd_cache_cap_for_nofile(raise_nofile_soft_limit())
 }
 
 #[cfg(all(test, unix))]
@@ -372,7 +405,7 @@ impl DirFdCache {
         self.index.len()
     }
 
-    #[cfg(test)]
+    #[cfg(any(target_os = "linux", test))]
     pub(super) fn cap(&self) -> usize {
         self.cap
     }
