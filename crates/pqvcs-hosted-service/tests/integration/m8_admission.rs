@@ -10,12 +10,12 @@ use pqvcs_hosted_service::admission::{
 };
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_hosted::hosted_scope::{
-    HostOutcome, HostedCaller, HostedOperation, HostedRequestId, HostedScopeService,
-};
-use pqvcs_server_ops::hosted_terms::{
+use pqvcs_server_hosted_ops::hosted_terms::{
     ExternalAdmissionError, ExternalApprovalV1, ExternalTermsV1, G1Signature, G2Disposition,
     RolloutAuthority, TenantConsent,
+};
+use pqvcs_server_hosted_runtime::hosted_scope::{
+    HostOutcome, HostedCaller, HostedOperation, HostedRequestId, HostedScopeService,
 };
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
