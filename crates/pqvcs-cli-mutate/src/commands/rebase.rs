@@ -12,12 +12,6 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use super::dry_run::{compute_wc_diff, render_wc_diff, run_dry_run, write_wc_diff_fields};
-use super::integrate::{
-    after_snapshot, dedup_preserving_order, descendants_of, descendants_of_target_cached,
-    ensure_no_existing_conflicts, format_conflict_summary, format_dry_run_conflicts, load_change,
-    load_change_cached, load_current_view, parents_tree, reachable_children_cached,
-    resolve_revisions, resolve_single, rev_prefix, topo_sort_cached,
-};
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
@@ -30,6 +24,12 @@ use crate::revset;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+use pqvcs_cli_engine::commands::integrate::{
+    after_snapshot, dedup_preserving_order, descendants_of, descendants_of_target_cached,
+    ensure_no_existing_conflicts, format_conflict_summary, format_dry_run_conflicts, load_change,
+    load_change_cached, load_current_view, parents_tree, reachable_children_cached,
+    resolve_revisions, resolve_single, rev_prefix, topo_sort_cached,
+};
 
 /// Stable schema tag for `ord rebase --json` payloads.
 pub(crate) const REBASE_JSON_SCHEMA: &str = "pqvcs/rebase/v1";

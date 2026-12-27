@@ -1234,11 +1234,9 @@ fn rewrite_and_replay_in(
     target_tree: ObjectId,
 ) -> Result<RewritePlan, CliError> {
     let now = SystemClock.now();
-    let mut changes: HashMap<ObjectId, Change> = HashMap::new();
-    changes.insert(target_rev.clone(), target_change.clone());
-    let old_wc_tree = load_change_cached(store, &view.working_copy, &mut changes)?
-        .tree
-        .clone();
+    let mut changes = HashMap::from([(target_rev.clone(), target_change.clone())]);
+    let old_wc = load_change_cached(store, &view.working_copy, &mut changes)?;
+    let old_wc_tree = old_wc.tree.clone();
     let descendants = descendants_of_target_cached(store, view, target_rev, &mut changes)?;
     let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
 
@@ -1255,8 +1253,7 @@ fn rewrite_and_replay_in(
     };
     let resolved_id = store.put(&resolved_change.encode()?)?;
 
-    let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
-    rewritten.insert(target_rev.clone(), resolved_id.clone());
+    let mut rewritten = HashMap::from([(target_rev.clone(), resolved_id.clone())]);
     let mut created: Vec<ObjectId> = vec![resolved_id.clone()];
 
     for desc_id in desc_order {
