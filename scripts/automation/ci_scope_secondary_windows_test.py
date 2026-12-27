@@ -12,7 +12,7 @@ BASE_WINDOWS_PR_ENV = {
     "FULL_CI": "false",
     "SCOPE_CACHE_PRUNING": "false",
     "WINDOWS_BUILD_RESULT": "skipped",
-    "WINDOWS_STATIC_RESULT": "skipped",
+    "WINDOWS_STATIC_RESULT": "success",
     "WINDOWS_PR_CORE_BUILD_RESULT": "success",
     "WINDOWS_PR_CORE_SHARD_RESULT": "success",
     "WINDOWS_SECONDARY_FAULT_BUILD_RESULT": "skipped",
@@ -427,7 +427,7 @@ WINDOWS_GATE_CASES = (
         0,
     ),
     (
-        "pr_without_full_ci_or_cache_pruning_allows_skipped_windows_build_static_and_secondary",
+        "pr_without_full_ci_or_cache_pruning_allows_skipped_windows_build_and_secondary",
         {
             **BASE_WINDOWS_PR_ENV,
             "SCOPE_FAULT": "true",
@@ -435,6 +435,11 @@ WINDOWS_GATE_CASES = (
             "WINDOWS_SECONDARY_LANES": '["NoDefaultTests","FaultTests"]',
         },
         0,
+    ),
+    (
+        "pr_without_full_ci_with_skipped_windows_static_fails",
+        {**BASE_WINDOWS_PR_ENV, "WINDOWS_STATIC_RESULT": "skipped"},
+        1,
     ),
     (
         "pr_without_full_ci_fails_closed_when_windows_static_failed",
@@ -458,6 +463,7 @@ WINDOWS_GATE_CASES = (
             "SCOPE_FAULT": "true",
             "SCOPE_CACHE_PRUNING": "true",
             "WINDOWS_BUILD_RESULT": "success",
+            "WINDOWS_STATIC_RESULT": "skipped",
             "WINDOWS_SECONDARY_FAULT_BUILD_RESULT": "success",
         },
         1,
@@ -493,6 +499,7 @@ WINDOWS_GATE_CASES = (
             **BASE_WINDOWS_PR_ENV,
             "FULL_CI": "true",
             "WINDOWS_BUILD_RESULT": "success",
+            "WINDOWS_STATIC_RESULT": "skipped",
             "WINDOWS_PR_CORE_BUILD_RESULT": "skipped",
             "WINDOWS_PR_CORE_SHARD_RESULT": "skipped",
             "WINDOWS_SHARD_RESULT": "success",
@@ -520,6 +527,7 @@ WINDOWS_GATE_CASES = (
             **BASE_WINDOWS_PR_ENV,
             "EVENT_NAME": "push",
             "WINDOWS_BUILD_RESULT": "success",
+            "WINDOWS_STATIC_RESULT": "skipped",
             "WINDOWS_PR_CORE_BUILD_RESULT": "skipped",
             "WINDOWS_PR_CORE_SHARD_RESULT": "skipped",
             "WINDOWS_SHARD_RESULT": "success",
