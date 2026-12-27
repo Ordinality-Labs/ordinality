@@ -107,7 +107,7 @@ pub(crate) use pqvcs_cli_engine::commands::diff_core::{
 /// under a shared read lock.
 pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
-    let prefs = LayeredPreferences::load(Some(repo.dir()))?;
+    let prefs = ctx.layered_preferences(Some(repo.dir()))?;
     let effective_tool =
         if ctx.is_json() || args.stat || args.name_only || args.name_status || args.word_diff {
             None
@@ -130,7 +130,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     ))?;
     let persisted_view = View::decode(&overlay.get(view_id)?).map_err(KernelError::from)?;
 
-    let mut endpoints = resolve_endpoints(&repo, &overlay, &idx, &persisted_view, args)?;
+    let mut endpoints = resolve_endpoints(&repo, &overlay, &idx, &persisted_view, args, &prefs)?;
     if endpoints.from_is_wc || endpoints.to_is_wc {
         let path_scope: &[Vec<u8>] = if args.find_renames.is_none() && args.find_copies.is_none() {
             &include
@@ -280,10 +280,17 @@ fn resolve_endpoints(
     idx: &crate::ops::OpIndex,
     view: &View,
     args: &DiffArgs,
+    prefs: &LayeredPreferences,
 ) -> Result<ResolvedEndpoints, CliError> {
     if let Some(rev_expr) = &args.revision {
-        let to: ResolvedRevision =
-            revset::resolve_with_metadata(repo, store, idx, Some(view), rev_expr)?;
+        let to: ResolvedRevision = revset::resolve_with_metadata_with_prefs(
+            repo,
+            store,
+            idx,
+            Some(view),
+            rev_expr,
+            prefs,
+        )?;
         let to_change = load_change(store, &to.id)?;
         let from_id = to_change.parents.first().cloned();
         return Ok(ResolvedEndpoints {
@@ -308,14 +315,28 @@ fn resolve_endpoints(
 
     let (from_id, from_is_wc) = match &args.from {
         Some(expr) => {
-            let resolved = revset::resolve_with_metadata(repo, store, idx, Some(view), expr)?;
+            let resolved = revset::resolve_with_metadata_with_prefs(
+                repo,
+                store,
+                idx,
+                Some(view),
+                expr,
+                prefs,
+            )?;
             (resolved.id, resolved.targets_working_copy)
         }
         None => (repo.workspace_working_copy(view)?.clone(), true),
     };
     let (to_id, to_is_wc) = match &args.to {
         Some(expr) => {
-            let resolved = revset::resolve_with_metadata(repo, store, idx, Some(view), expr)?;
+            let resolved = revset::resolve_with_metadata_with_prefs(
+                repo,
+                store,
+                idx,
+                Some(view),
+                expr,
+                prefs,
+            )?;
             (resolved.id, resolved.targets_working_copy)
         }
         None => (repo.workspace_working_copy(view)?.clone(), true),

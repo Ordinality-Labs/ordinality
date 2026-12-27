@@ -38,6 +38,7 @@ const PKCS11_HELPER_VAR: &str = "PQVCS_PKCS11_HELPER";
 /// Environment variable for a default PKCS#11 shared library path when `module-path` is omitted from the URI.
 const PKCS11_MODULE_VAR: &str = "PQVCS_PKCS11_MODULE";
 /// Environment variable for the PKCS#11 user PIN.
+#[cfg(feature = "pkcs11")]
 const PKCS11_PIN_VAR: &str = "PQVCS_PKCS11_PIN";
 /// Environment variable for a local PKCS#11 token store directory (testing/mock HSM).
 const PKCS11_TOKEN_DIR_VAR: &str = "PQVCS_PKCS11_TOKEN_DIR";
@@ -111,239 +112,8 @@ pub trait SignerBackend: fmt::Debug + Send + Sync {
     fn sign(&self, message: &[u8]) -> Result<Signature, KernelError>;
 }
 
-/// Parsed key URI targeting a pluggable signer backend.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KeyUri {
-    /// Local key file (`file://<path>`).
-    File(PathBuf),
-    /// OS keychain entry (`keychain://<service>/<account>`).
-    OsKeychain {
-        /// Keychain service name.
-        service: String,
-        /// Keychain account/label name.
-        account: String,
-        /// Canonical normalized URI string.
-        raw: String,
-    },
-    /// RFC 7512 PKCS#11 URI (`pkcs11:token=...;object=...`).
-    Pkcs11 {
-        /// Token label (optional if slot-id is given).
-        token: Option<String>,
-        /// Key object label.
-        object: String,
-        /// Optional slot ID.
-        slot_id: Option<String>,
-        /// Optional PKCS#11 module path.
-        module_path: Option<String>,
-        /// Canonical URI string.
-        raw: String,
-    },
-    /// Cloud KMS key URI (`kms://<provider>/<key-id>`, `awskms://...`,
-    /// `gcpkms://...`, `azurekms://...`).
-    CloudKms {
-        /// Cloud provider identifier (`aws`, `gcp`, `azure`, `local`, etc.).
-        provider: String,
-        /// Provider-specific key identifier or resource path.
-        key_id: String,
-        /// Canonical URI string.
-        raw: String,
-    },
-}
-
-impl KeyUri {
-    /// Parses a key URI string into a typed [`KeyUri`].
-    pub fn parse(input: &str) -> Result<Self, KeyStoreError> {
-        let trimmed = input.trim();
-        if trimmed.is_empty() {
-            return Err(KeyStoreError::Backend {
-                backend: "key-uri",
-                reason: "key URI must not be empty".to_owned(),
-            });
-        }
-        if let Some(rest) = trimmed.strip_prefix("file://") {
-            if rest.is_empty() {
-                return Err(KeyStoreError::Backend {
-                    backend: "software",
-                    reason: "file:// URI is missing a path".to_owned(),
-                });
-            }
-            return Ok(Self::File(PathBuf::from(rest)));
-        }
-        if let Some(rest) = trimmed.strip_prefix("keychain://") {
-            let (service, account) = match rest.split_once('/') {
-                Some((s, a)) if !s.is_empty() && !a.is_empty() => (s, a),
-                None if !rest.is_empty() => ("pqvcs-sign", rest),
-                _ => {
-                    return Err(KeyStoreError::Backend {
-                        backend: "os-keychain",
-                        reason: "expected keychain://<service>/<account> or keychain://<account>"
-                            .to_owned(),
-                    });
-                }
-            };
-            validate_uri_segment("os-keychain", service)?;
-            validate_uri_segment("os-keychain", account)?;
-            return Ok(Self::OsKeychain {
-                service: service.to_owned(),
-                account: account.to_owned(),
-                raw: format!("keychain://{service}/{account}"),
-            });
-        }
-        if let Some(rest) = trimmed.strip_prefix("pkcs11:") {
-            return parse_pkcs11_uri(rest, trimmed);
-        }
-        if let Some(rest) = trimmed.strip_prefix("kms://") {
-            let Some((provider, key_id)) = rest.split_once('/') else {
-                return Err(KeyStoreError::Backend {
-                    backend: "cloud-kms",
-                    reason: "expected kms://<provider>/<key-id>".to_owned(),
-                });
-            };
-            if provider.is_empty() || key_id.is_empty() {
-                return Err(KeyStoreError::Backend {
-                    backend: "cloud-kms",
-                    reason: "expected kms://<provider>/<key-id>".to_owned(),
-                });
-            }
-            validate_uri_segment("cloud-kms", provider)?;
-            validate_kms_key_id(key_id)?;
-            return Ok(Self::CloudKms {
-                provider: provider.to_owned(),
-                key_id: key_id.to_owned(),
-                raw: trimmed.to_owned(),
-            });
-        }
-        for (prefix, provider) in [
-            ("awskms://", "aws"),
-            ("gcpkms://", "gcp"),
-            ("azurekms://", "azure"),
-        ] {
-            if let Some(rest) = trimmed.strip_prefix(prefix) {
-                let key_id = rest.trim_start_matches('/');
-                if key_id.is_empty() {
-                    return Err(KeyStoreError::Backend {
-                        backend: "cloud-kms",
-                        reason: format!("expected {prefix}<key-id>"),
-                    });
-                }
-                validate_kms_key_id(key_id)?;
-                return Ok(Self::CloudKms {
-                    provider: provider.to_owned(),
-                    key_id: key_id.to_owned(),
-                    raw: trimmed.to_owned(),
-                });
-            }
-        }
-        Err(KeyStoreError::Backend {
-            backend: "key-uri",
-            reason: format!(
-                "unsupported key URI scheme in '{trimmed}'; expected keychain://, pkcs11:, kms://, awskms://, gcpkms://, azurekms://, or file://"
-            ),
-        })
-    }
-
-    /// The backend kind implied by this URI.
-    pub fn backend_kind(&self) -> SignerBackendKind {
-        match self {
-            Self::File(_) => SignerBackendKind::Software,
-            Self::OsKeychain { .. } => SignerBackendKind::OsKeychain,
-            Self::Pkcs11 { .. } => SignerBackendKind::Pkcs11,
-            Self::CloudKms { .. } => SignerBackendKind::CloudKms,
-        }
-    }
-}
-
-fn validate_uri_segment(backend: &'static str, s: &str) -> Result<(), KeyStoreError> {
-    if s.is_empty()
-        || s == "."
-        || s == ".."
-        || s.contains("..")
-        || s.contains('/')
-        || s.contains('\\')
-        || s.bytes().any(|b| b.is_ascii_control())
-    {
-        return Err(KeyStoreError::Backend {
-            backend,
-            reason: format!("invalid URI segment '{s}'"),
-        });
-    }
-    Ok(())
-}
-
-fn validate_kms_key_id(key_id: &str) -> Result<(), KeyStoreError> {
-    if key_id.is_empty()
-        || key_id.contains("..")
-        || key_id.contains('\\')
-        || key_id.bytes().any(|b| b.is_ascii_control())
-    {
-        return Err(KeyStoreError::Backend {
-            backend: "cloud-kms",
-            reason: format!("invalid KMS key identifier '{key_id}'"),
-        });
-    }
-    Ok(())
-}
-
-fn parse_pkcs11_uri(body: &str, raw: &str) -> Result<KeyUri, KeyStoreError> {
-    let mut token: Option<String> = None;
-    let mut object: Option<String> = None;
-    let mut slot_id: Option<String> = None;
-    let mut module_path: Option<String> = None;
-
-    let (path_part, query_part) = match body.split_once('?') {
-        Some((p, q)) => (p, Some(q)),
-        None => (body, None),
-    };
-    for pair in path_part.split(';').filter(|s| !s.is_empty()) {
-        let Some((k, v)) = pair.split_once('=') else {
-            return Err(KeyStoreError::Backend {
-                backend: "pkcs11",
-                reason: format!("malformed PKCS#11 attribute '{pair}'"),
-            });
-        };
-        let v = v.trim();
-        if v.is_empty() || v.bytes().any(|b| b.is_ascii_control()) {
-            return Err(KeyStoreError::Backend {
-                backend: "pkcs11",
-                reason: format!("invalid PKCS#11 value for '{k}'"),
-            });
-        }
-        match k.trim() {
-            "token" => token = Some(v.to_owned()),
-            "object" => object = Some(v.to_owned()),
-            "slot-id" => slot_id = Some(v.to_owned()),
-            "module-path" => module_path = Some(v.to_owned()),
-            _ => {}
-        }
-    }
-    if let Some(query) = query_part {
-        for pair in query.split('&').filter(|s| !s.is_empty()) {
-            if let Some((k, v)) = pair.split_once('=')
-                && k.trim() == "module-path"
-                && !v.trim().is_empty()
-            {
-                module_path = Some(v.trim().to_owned());
-            }
-        }
-    }
-    let Some(object) = object else {
-        return Err(KeyStoreError::Backend {
-            backend: "pkcs11",
-            reason: "PKCS#11 URI must specify object=<label>".to_owned(),
-        });
-    };
-    validate_uri_segment("pkcs11", &object)?;
-    if let Some(ref t) = token {
-        validate_uri_segment("pkcs11", t)?;
-    }
-    Ok(KeyUri::Pkcs11 {
-        token,
-        object,
-        slot_id,
-        module_path,
-        raw: raw.to_owned(),
-    })
-}
+mod uri;
+pub use uri::KeyUri;
 
 /// Software-backed [`SignerBackend`] wrapping an in-memory [`KeyPair`].
 #[derive(Debug)]
@@ -408,6 +178,7 @@ enum BackendImpl {
     /// Local vault / token / mock-KMS key pair loaded from a private backend directory.
     LocalVault { pair: KeyPair },
     /// Native PKCS#11 HSM / smart-card handle backed by `pqvcs-platform-signers`.
+    #[cfg(feature = "pkcs11")]
     NativePkcs11(pqvcs_platform_signers::pkcs11::NativePkcs11Handle),
 }
 
@@ -423,6 +194,7 @@ impl fmt::Debug for BackendImpl {
                 .debug_struct("LocalVault")
                 .field("key_id", &pair.key_id())
                 .finish(),
+            #[cfg(feature = "pkcs11")]
             Self::NativePkcs11(handle) => fmt::Debug::fmt(handle, f),
         }
     }
@@ -433,6 +205,7 @@ impl BackendImpl {
         match self {
             Self::Helper { public, .. } => public,
             Self::LocalVault { pair } => pair.public(),
+            #[cfg(feature = "pkcs11")]
             Self::NativePkcs11(handle) => handle.public_key(),
         }
     }
@@ -440,6 +213,7 @@ impl BackendImpl {
     fn sign(&self, message: &[u8]) -> Result<Signature, KernelError> {
         match self {
             Self::LocalVault { pair } => pair.sign(message),
+            #[cfg(feature = "pkcs11")]
             Self::NativePkcs11(handle) => handle.sign(message),
             Self::Helper { pool, public } => pool.sign(message, public.alg()),
         }
@@ -505,7 +279,21 @@ fn open_helper(
     })
 }
 
-fn load_vault_key_file(backend: &'static str, path: &Path) -> Result<KeyPair, KeyStoreError> {
+fn helper_metadata(
+    backend: &'static str,
+    program: PathBuf,
+    uri: &str,
+) -> Result<(KeyId, SigAlgorithm), KeyStoreError> {
+    let inner = open_helper(backend, program, uri)?;
+    let public = inner.public_key();
+    Ok((public.key_id(), public.alg()))
+}
+
+fn load_vault_key_file_with<T>(
+    backend: &'static str,
+    path: &Path,
+    decode: impl FnOnce(&str) -> Result<T, KernelError>,
+) -> Result<T, KeyStoreError> {
     let bytes = read_private_key_file(path)?.ok_or_else(|| KeyStoreError::Backend {
         backend,
         reason: format!("vault entry {} is larger than 512 bytes", path.display()),
@@ -514,9 +302,22 @@ fn load_vault_key_file(backend: &'static str, path: &Path) -> Result<KeyPair, Ke
         backend,
         reason: format!("vault entry {} is not valid UTF-8", path.display()),
     })?;
-    let (secret, pair) = SecretKey::from_text_with_key_pair(text)?;
-    drop(secret);
-    Ok(pair)
+    Ok(decode(text)?)
+}
+
+fn load_vault_key_file(backend: &'static str, path: &Path) -> Result<KeyPair, KeyStoreError> {
+    load_vault_key_file_with(backend, path, |text| {
+        let (secret, pair) = SecretKey::from_text_with_key_pair(text)?;
+        drop(secret);
+        Ok(pair)
+    })
+}
+
+fn load_vault_key_metadata(
+    backend: &'static str,
+    path: &Path,
+) -> Result<(KeyId, SigAlgorithm), KeyStoreError> {
+    load_vault_key_file_with(backend, path, SecretKey::metadata_from_text)
 }
 
 pub(crate) fn decode_hex_strict(s: &str) -> Option<Vec<u8>> {
@@ -582,6 +383,26 @@ impl OsKeychainSigner {
             uri: uri.to_owned(),
             inner: BackendImpl::LocalVault { pair },
         })
+    }
+
+    /// Loads `(KeyId, SigAlgorithm)` metadata for `keychain://<service>/<account>`
+    /// without expanding cryptographic keypairs for local vault or native OS
+    /// keychain entries.
+    pub fn load_metadata(
+        service: &str,
+        account: &str,
+        uri: &str,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<(KeyId, SigAlgorithm), KeyStoreError> {
+        if let Some(helper) = env(KEYCHAIN_HELPER_VAR).filter(|v| !v.is_empty()) {
+            return helper_metadata("os-keychain", PathBuf::from(helper), uri);
+        }
+        if let Some(dir) = env(KEYCHAIN_STORE_DIR_VAR).filter(|v| !v.is_empty()) {
+            let entry_path = PathBuf::from(dir).join(service).join(account);
+            return load_vault_key_metadata("os-keychain", &entry_path);
+        }
+        let secret_text = lookup_native_os_keychain(service, account)?;
+        Ok(SecretKey::metadata_from_text(&secret_text)?)
     }
 }
 
@@ -664,6 +485,7 @@ fn lookup_native_os_keychain(
     }
 }
 
+#[cfg(feature = "pkcs11")]
 fn extract_pkcs11_pin_from_uri(uri: &str) -> Option<Zeroizing<String>> {
     let (_, query) = uri.split_once('?')?;
     for pair in query.split('&') {
@@ -675,6 +497,48 @@ fn extract_pkcs11_pin_from_uri(uri: &str) -> Option<Zeroizing<String>> {
         }
     }
     None
+}
+
+fn resolve_pkcs11_module(
+    module_path: Option<&str>,
+    uri: &str,
+    env: &impl Fn(&str) -> Option<OsString>,
+) -> Result<PathBuf, KeyStoreError> {
+    let resolved_module = module_path.map(PathBuf::from).or_else(|| {
+        env(PKCS11_MODULE_VAR)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    });
+    resolved_module.ok_or_else(|| KeyStoreError::Backend {
+        backend: "pkcs11",
+        reason: format!(
+            "no PKCS#11 module configured for '{uri}'; pass module-path=<PATH> in the pkcs11: URI or set {PKCS11_MODULE_VAR} (or {PKCS11_HELPER_VAR} / {PKCS11_TOKEN_DIR_VAR})"
+        ),
+    })
+}
+
+#[cfg(feature = "pkcs11")]
+fn resolve_pkcs11_pin(
+    uri: &str,
+    env: &impl Fn(&str) -> Option<OsString>,
+) -> Option<Zeroizing<String>> {
+    let env_pin = env(PKCS11_PIN_VAR)
+        .filter(|v| !v.is_empty())
+        .and_then(|v| v.into_string().ok())
+        .map(Zeroizing::new);
+    let uri_pin = extract_pkcs11_pin_from_uri(uri);
+    env_pin.or(uri_pin)
+}
+
+#[cfg(not(feature = "pkcs11"))]
+fn pkcs11_feature_disabled_error(module: &Path) -> KeyStoreError {
+    KeyStoreError::Backend {
+        backend: "pkcs11",
+        reason: format!(
+            "native PKCS#11 module loading ('{}') is disabled in this build; rebuild with `--features pkcs11` or configure {PKCS11_HELPER_VAR} / {PKCS11_TOKEN_DIR_VAR}",
+            module.display()
+        ),
+    }
 }
 
 /// PKCS#11 HSM / smart-card [`SignerBackend`].
@@ -723,42 +587,88 @@ impl Pkcs11Signer {
                 inner: BackendImpl::LocalVault { pair },
             });
         }
-        let resolved_module = module_path.map(PathBuf::from).or_else(|| {
-            env(PKCS11_MODULE_VAR)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        });
-        let Some(module) = resolved_module else {
-            return Err(KeyStoreError::Backend {
-                backend: "pkcs11",
-                reason: format!(
-                    "no PKCS#11 module configured for '{uri}'; pass module-path=<PATH> in the pkcs11: URI or set {PKCS11_MODULE_VAR} (or {PKCS11_HELPER_VAR} / {PKCS11_TOKEN_DIR_VAR})"
-                ),
-            });
-        };
-        let env_pin = env(PKCS11_PIN_VAR)
-            .filter(|v| !v.is_empty())
-            .and_then(|v| v.into_string().ok())
-            .map(Zeroizing::new);
-        let uri_pin = extract_pkcs11_pin_from_uri(uri);
-        let pin = env_pin.or(uri_pin);
-        let opts = pqvcs_platform_signers::pkcs11::Pkcs11OpenOptions {
-            module_path: &module,
-            slot_id,
-            token,
-            object,
-            pin: pin.as_deref().map(String::as_str),
-        };
-        let handle = pqvcs_platform_signers::pkcs11::open_native_pkcs11(&opts).map_err(
-            |e: pqvcs_platform_signers::pkcs11::Pkcs11Error| KeyStoreError::Backend {
-                backend: "pkcs11",
-                reason: e.to_string(),
-            },
-        )?;
-        Ok(Self {
-            uri: uri.to_owned(),
-            inner: BackendImpl::NativePkcs11(handle),
-        })
+        let module = resolve_pkcs11_module(module_path, uri, &env)?;
+        #[cfg(feature = "pkcs11")]
+        {
+            let pin = resolve_pkcs11_pin(uri, &env);
+            let opts = pqvcs_platform_signers::pkcs11::Pkcs11OpenOptions {
+                module_path: &module,
+                slot_id,
+                token,
+                object,
+                pin: pin.as_deref().map(String::as_str),
+            };
+            let handle = pqvcs_platform_signers::pkcs11::open_native_pkcs11(&opts).map_err(
+                |e: pqvcs_platform_signers::pkcs11::Pkcs11Error| KeyStoreError::Backend {
+                    backend: "pkcs11",
+                    reason: e.to_string(),
+                },
+            )?;
+            Ok(Self {
+                uri: uri.to_owned(),
+                inner: BackendImpl::NativePkcs11(handle),
+            })
+        }
+        #[cfg(not(feature = "pkcs11"))]
+        {
+            let _ = slot_id;
+            Err(pkcs11_feature_disabled_error(&module))
+        }
+    }
+
+    /// Loads `(KeyId, SigAlgorithm)` metadata for an RFC 7512 `pkcs11:` URI
+    /// without expanding cryptographic keypairs or keeping a signing session open.
+    pub fn load_metadata(
+        token: Option<&str>,
+        object: &str,
+        uri: &str,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<(KeyId, SigAlgorithm), KeyStoreError> {
+        Self::load_metadata_with_options(token, object, None, None, uri, env)
+    }
+
+    /// Loads `(KeyId, SigAlgorithm)` metadata for a PKCS#11 key with explicit
+    /// `slot_id` and `module_path` attributes without expanding keypairs or
+    /// keeping a signing session open.
+    pub fn load_metadata_with_options(
+        token: Option<&str>,
+        object: &str,
+        slot_id: Option<&str>,
+        module_path: Option<&str>,
+        uri: &str,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<(KeyId, SigAlgorithm), KeyStoreError> {
+        if let Some(helper) = env(PKCS11_HELPER_VAR).filter(|v| !v.is_empty()) {
+            return helper_metadata("pkcs11", PathBuf::from(helper), uri);
+        }
+        if let Some(dir) = env(PKCS11_TOKEN_DIR_VAR).filter(|v| !v.is_empty()) {
+            let token_dir = token.unwrap_or("default");
+            let entry_path = PathBuf::from(dir).join(token_dir).join(object);
+            return load_vault_key_metadata("pkcs11", &entry_path);
+        }
+        let module = resolve_pkcs11_module(module_path, uri, &env)?;
+        #[cfg(feature = "pkcs11")]
+        {
+            let pin = resolve_pkcs11_pin(uri, &env);
+            let opts = pqvcs_platform_signers::pkcs11::Pkcs11OpenOptions {
+                module_path: &module,
+                slot_id,
+                token,
+                object,
+                pin: pin.as_deref().map(String::as_str),
+            };
+            pqvcs_platform_signers::pkcs11::load_native_pkcs11_metadata(&opts).map_err(
+                |e: pqvcs_platform_signers::pkcs11::Pkcs11Error| KeyStoreError::Backend {
+                    backend: "pkcs11",
+                    reason: e.to_string(),
+                },
+            )
+        }
+        #[cfg(not(feature = "pkcs11"))]
+        {
+            let _ = slot_id;
+            Err(pkcs11_feature_disabled_error(&module))
+        }
     }
 }
 
@@ -820,6 +730,31 @@ impl CloudKmsSigner {
             ),
         })
     }
+
+    /// Loads `(KeyId, SigAlgorithm)` metadata for `kms://<provider>/<key-id>`
+    /// (or `awskms://`, `gcpkms://`, `azurekms://`) without expanding keypairs
+    /// when reading from `PQVCS_KMS_MOCK_DIR`.
+    pub fn load_metadata(
+        provider: &str,
+        key_id: &str,
+        uri: &str,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<(KeyId, SigAlgorithm), KeyStoreError> {
+        if let Some(helper) = env(KMS_HELPER_VAR).filter(|v| !v.is_empty()) {
+            return helper_metadata("cloud-kms", PathBuf::from(helper), uri);
+        }
+        if let Some(dir) = env(KMS_MOCK_DIR_VAR).filter(|v| !v.is_empty()) {
+            let safe_id = key_id.replace('/', "_");
+            let entry_path = PathBuf::from(dir).join(provider).join(safe_id);
+            return load_vault_key_metadata("cloud-kms", &entry_path);
+        }
+        Err(KeyStoreError::Backend {
+            backend: "cloud-kms",
+            reason: format!(
+                "no cloud KMS provider configured for '{uri}'; set PQVCS_KMS_ENDPOINT, {KMS_HELPER_VAR}, or {KMS_MOCK_DIR_VAR}"
+            ),
+        })
+    }
 }
 
 impl SignerBackend for CloudKmsSigner {
@@ -841,71 +776,7 @@ impl SignerBackend for CloudKmsSigner {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use pqvcs_kernel::crypto::verify_signature;
+mod tests;
 
-    #[test]
-    fn key_uri_parses_all_supported_schemes() {
-        assert_eq!(
-            KeyUri::parse("keychain://corp-sign/release").unwrap(),
-            KeyUri::OsKeychain {
-                service: "corp-sign".to_owned(),
-                account: "release".to_owned(),
-                raw: "keychain://corp-sign/release".to_owned(),
-            }
-        );
-        assert_eq!(
-            KeyUri::parse("keychain://release").unwrap(),
-            KeyUri::OsKeychain {
-                service: "pqvcs-sign".to_owned(),
-                account: "release".to_owned(),
-                raw: "keychain://pqvcs-sign/release".to_owned(),
-            }
-        );
-        assert_eq!(
-            KeyUri::parse("pkcs11:token=yubihsm;object=release-key;slot-id=0").unwrap(),
-            KeyUri::Pkcs11 {
-                token: Some("yubihsm".to_owned()),
-                object: "release-key".to_owned(),
-                slot_id: Some("0".to_owned()),
-                module_path: None,
-                raw: "pkcs11:token=yubihsm;object=release-key;slot-id=0".to_owned(),
-            }
-        );
-        assert_eq!(
-            KeyUri::parse("kms://aws/alias/prod-release").unwrap(),
-            KeyUri::CloudKms {
-                provider: "aws".to_owned(),
-                key_id: "alias/prod-release".to_owned(),
-                raw: "kms://aws/alias/prod-release".to_owned(),
-            }
-        );
-        assert_eq!(
-            KeyUri::parse("gcpkms://projects/p/locations/global/keyRings/r/cryptoKeys/k").unwrap(),
-            KeyUri::CloudKms {
-                provider: "gcp".to_owned(),
-                key_id: "projects/p/locations/global/keyRings/r/cryptoKeys/k".to_owned(),
-                raw: "gcpkms://projects/p/locations/global/keyRings/r/cryptoKeys/k".to_owned(),
-            }
-        );
-    }
-
-    #[test]
-    fn key_uri_rejects_traversal_and_unknown_schemes() {
-        assert!(KeyUri::parse("http://example.com/key").is_err());
-        assert!(KeyUri::parse("keychain://../escape").is_err());
-        assert!(KeyUri::parse("pkcs11:token=hsm").is_err());
-        assert!(KeyUri::parse("kms://aws/../../etc/passwd").is_err());
-    }
-
-    #[test]
-    fn software_signer_signs_and_verifies() {
-        let pair = KeyPair::generate(Profile::Default).unwrap();
-        let signer = SoftwareSigner::new(pair, "test software key");
-        assert_eq!(signer.kind(), SignerBackendKind::Software);
-        let msg = b"canonical statement bytes";
-        let sig = signer.sign(msg).unwrap();
-        assert!(verify_signature(signer.public_key(), msg, &sig).is_ok());
-    }
-}
+#[cfg(test)]
+mod pkcs11_tests;
