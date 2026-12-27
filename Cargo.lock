@@ -1325,6 +1325,7 @@ name = "pqvcs-server-identity"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "pqvcs-kernel",
  "pqvcs-path-guard",
  "pqvcs-server-error",
  "pqvcs-server-foundation",

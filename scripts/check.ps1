@@ -2356,47 +2356,49 @@ try {
         exit $localClippyExit
     }
 
+    function Resolve-CargoTargetDir {
+        if ($env:CARGO_TARGET_DIR) {
+            if ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $env:CARGO_TARGET_DIR)) }
+        } else { Join-Path (Get-Location).Path "target" }
+    }
     function Invoke-BinaryConformanceSuites {
         $pythonCommand = Resolve-PythonCommand "the binary-dependent M8 conformance tests"
-        $hadReplayBin = Test-Path Env:ORD_M8_REPLAY_BIN
-        $originalReplayBin = $env:ORD_M8_REPLAY_BIN
+        $hadReplayBin = Test-Path Env:ORD_M8_REPLAY_BIN; $originalReplayBin = $env:ORD_M8_REPLAY_BIN
         try {
             if (-not $hadReplayBin -or [string]::IsNullOrEmpty($env:ORD_M8_REPLAY_BIN)) {
-                $targetDir = if ($env:CARGO_TARGET_DIR) {
-                    if ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $env:CARGO_TARGET_DIR)) }
-                } else {
-                    Join-Path (Get-Location).Path "target"
-                }
-                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                    Record-CargoJsonUnits "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-cli --bin ord }
-                } else {
-                    Step "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked -q -p pqvcs-cli --bin ord }
-                }
+                $targetDir = Resolve-CargoTargetDir
+                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-cli --bin ord } } else { Step "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked -q -p pqvcs-cli --bin ord } }
                 $ordExeName = if ($IsLinux -or $IsMacOS) { "ord" } else { "ord.exe" }
                 $ordCandidate = Join-Path (Join-Path $targetDir "debug") $ordExeName
-                if (-not (Test-Path -LiteralPath $ordCandidate -PathType Leaf)) {
-                    throw "Expected ord binary at $ordCandidate after cargo build -p pqvcs-cli --bin ord."
-                }
+                if (-not (Test-Path -LiteralPath $ordCandidate -PathType Leaf)) { throw "Expected ord binary at $ordCandidate after cargo build -p pqvcs-cli --bin ord." }
                 $env:ORD_M8_REPLAY_BIN = $ordCandidate
             }
             Step "conformance suites (docs/m8 binary)" { & $pythonCommand -m unittest docs/m8/test_qualification_cases.py }
-        } finally {
-            if ($hadReplayBin) {
-                $env:ORD_M8_REPLAY_BIN = $originalReplayBin
-            } else {
-                Remove-Item Env:ORD_M8_REPLAY_BIN -ErrorAction SilentlyContinue
-            }
-        }
+        } finally { if ($hadReplayBin) { $env:ORD_M8_REPLAY_BIN = $originalReplayBin } else { Remove-Item Env:ORD_M8_REPLAY_BIN -ErrorAction SilentlyContinue } }
     }
-    $localBgTmpDir = $null
-    $localStaticSteps = [System.Collections.Generic.List[object]]::new()
-    $localStaticPythonPurpose = $null
+    $localBgTmpDir = $null; $localStaticSteps = [System.Collections.Generic.List[object]]::new(); $localStaticPythonPurpose = $null
     if (Test-StepEnabled "WireTables") {
         $localStaticPythonPurpose = "the M4 and M7 wire table checks"
         $localStaticSteps.Add(@{ Name = "M4 wire table check"; Key = "wire_m4"; Weight = 1; Args = @("docs/m4/gen_wire_table.py", "--check") })
         $localStaticSteps.Add(@{ Name = "M7 wire table check"; Key = "wire_m7"; Weight = 1; Args = @("docs/m7/gen_wire_table.py", "--check") })
     }
+    $hadPrimitiveBoundary = Test-Path Env:PQVCS_PRIMITIVE_BOUNDARY; $originalPrimitiveBoundary = $env:PQVCS_PRIMITIVE_BOUNDARY
+    $localPrimitiveBoundary = $null
     if (Test-StepEnabled "ConformanceStatic") {
+        if (-not $hadPrimitiveBoundary -or [string]::IsNullOrEmpty($env:PQVCS_PRIMITIVE_BOUNDARY)) {
+            $boundaryTargetDir = Resolve-CargoTargetDir
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                Record-CargoJsonUnits "cargo build (aws_lc_primitive_boundary)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-server-identity --example aws_lc_primitive_boundary }
+            } else {
+                Step "cargo build (aws_lc_primitive_boundary)" { cargo build @cargoWrapperArgs --locked -q -p pqvcs-server-identity --example aws_lc_primitive_boundary }
+            }
+            $boundaryExeName = if ($IsLinux -or $IsMacOS) { "aws_lc_primitive_boundary" } else { "aws_lc_primitive_boundary.exe" }
+            $boundaryCandidate = Join-Path (Join-Path (Join-Path $boundaryTargetDir "debug") "examples") $boundaryExeName
+            if (-not (Test-Path -LiteralPath $boundaryCandidate -PathType Leaf)) { throw "Expected aws_lc_primitive_boundary binary at $boundaryCandidate after cargo build -p pqvcs-server-identity --example aws_lc_primitive_boundary." }
+            $boundaryEnvValue = $boundaryCandidate.Replace('\', '/')
+            if ($boundaryEnvValue -match '\s') { $boundaryEnvValue = '"' + $boundaryEnvValue.Replace('"', '\"') + '"' }
+            $localPrimitiveBoundary = $boundaryEnvValue
+        }
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the docs/m4..m8 static conformance suites" }
         foreach ($suiteDir in @("docs/m4", "docs/m5", "docs/m6", "docs/m7")) {
             $suiteKey = "conformance_" + ($suiteDir -replace '[^A-Za-z0-9_]', '_')
@@ -2478,18 +2480,16 @@ try {
                 $env:ORD_FMT_PARITY_RECEIPT = $localStaticFmtReceiptPath
                 Remove-Item Env:ORD_FMT_PARITY_RC_PATH -ErrorAction SilentlyContinue
             }
+            if ($localPrimitiveBoundary) { $env:PQVCS_PRIMITIVE_BOUNDARY = $localPrimitiveBoundary }
             Invoke-ParallelBgSteps (Get-Location).Path $scheduledSpecs (Get-BoundedBgJobLimit)
             $localStaticExit = 0
             foreach ($spec in $orderedSpecs) {
                 $stepExit = Write-BgStepResult $spec.Name $spec.Prefix
-                if ($stepExit -ne 0) {
-                    $localStaticExit = $stepExit
-                }
+                if ($stepExit -ne 0) { $localStaticExit = $stepExit }
             }
-            if ($localStaticExit -ne 0) {
-                exit $localStaticExit
-            }
+            if ($localStaticExit -ne 0) { exit $localStaticExit }
         } finally {
+            if ($localPrimitiveBoundary) { if ($hadPrimitiveBoundary) { $env:PQVCS_PRIMITIVE_BOUNDARY = $originalPrimitiveBoundary } else { Remove-Item Env:PQVCS_PRIMITIVE_BOUNDARY -ErrorAction SilentlyContinue } }
             if ($localBgTmpDir) {
                 Remove-Item -LiteralPath $localBgTmpDir -Recurse -Force -ErrorAction SilentlyContinue
                 $localBgTmpDir = $null

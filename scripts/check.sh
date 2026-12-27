@@ -928,20 +928,20 @@ if [[ -n "$ci_static" ]]; then
     static_fmt_receipt="$static_tmp/fmt-parity.json"
     static_wildcard_receipt="$static_tmp/wildcard-reexports.json"
     static_python_imports_receipt="$static_tmp/python-imports.json"
-    firewall_bin=""
-
+    firewall_bin=""; boundary_bin=""
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
         target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
-        firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"
+        firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"; boundary_bin="${target_dir%/}/debug/examples/aws_lc_primitive_boundary"
         run_bg_step "$static_tmp/metadata" generate_static_cargo_metadata "$static_metadata_json" &
         pid_metadata=$!
         if [[ -n "$active_units_file" ]]; then
             record_cargo_json_units "cargo build (pqvcs-build-firewall)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-build-firewall
+            record_cargo_json_units "cargo build (aws_lc_primitive_boundary)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-server-identity --example aws_lc_primitive_boundary
         else
             step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall
+            step "cargo build (aws_lc_primitive_boundary)" cargo build --locked -q -p pqvcs-server-identity --example aws_lc_primitive_boundary
         fi
-        wait "$pid_metadata" || true; pid_metadata=""
-        static_metadata_rc=0
+        wait "$pid_metadata" || true; pid_metadata=""; static_metadata_rc=0
         flush_bg_step "cargo metadata (shared static graph)" "$static_tmp/metadata" || static_metadata_rc=$?
         if [[ "$static_metadata_rc" -ne 0 ]]; then exit "$static_metadata_rc"; fi
 
@@ -979,7 +979,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/python_imports" "$python" scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
-            bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m4" "$python" -m unittest discover -s docs/m4 -p 'test_*.py'
+            bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m4" env PQVCS_PRIMITIVE_BOUNDARY="${PQVCS_PRIMITIVE_BOUNDARY:-$boundary_bin}" "$python" -m unittest discover -s docs/m4 -p 'test_*.py'
             bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m7" "$python" -m unittest discover -s docs/m7 -p 'test_*.py'
             bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m8_static" run_m8_static_conformance_suites
         fi
