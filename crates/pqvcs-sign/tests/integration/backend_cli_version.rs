@@ -74,6 +74,16 @@ fn cli_help_documents_https_transport_feature_gate() {
             stdout.contains("--features https-transport"),
             "pqvcs-sign {args:?} missing --features https-transport:\n{stdout}"
         );
+        if args == ["--help"] {
+            assert!(
+                stdout.contains("Official prebuilt binaries include"),
+                "pqvcs-sign --help should state official prebuilt binaries include https-transport:\n{stdout}"
+            );
+            assert!(
+                !stdout.contains("Default and prebuilt binaries are"),
+                "pqvcs-sign --help still claims prebuilt binaries are offline-only:\n{stdout}"
+            );
+        }
     }
 }
 

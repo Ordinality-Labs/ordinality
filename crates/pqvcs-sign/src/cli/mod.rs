@@ -72,9 +72,10 @@ pub(crate) struct GlobalArgs {
 /// `PQVCS_KMS_ENDPOINT`; no native cloud SDKs), plus online HTTPS or offline
 /// OIDC JWKS verification, optional transparency log inclusion proofs
 /// (`--tlog-url` / `--tlog-key`), and RFC 3161 TSA verification; makes no FIPS
-/// or CNSA 2.0 certification claims. Default and prebuilt binaries are
-/// offline-only for HTTPS; online HTTPS workflows (`PQVCS_KMS_ENDPOINT`, online
-/// OIDC JWKS discovery, and `--tlog-url`) require rebuilding with
+/// or CNSA 2.0 certification claims. Official prebuilt binaries include
+/// `--features https-transport`, while default source builds are offline-only
+/// for HTTPS; online HTTPS workflows (`PQVCS_KMS_ENDPOINT`, online OIDC JWKS
+/// discovery, and `--tlog-url`) on source builds require rebuilding with
 /// `--features https-transport` (for offline OIDC verification, pass
 /// `--oidc-jwks` or `--offline`).
 #[derive(Debug, Parser)]
