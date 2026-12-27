@@ -233,8 +233,13 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                 self.assertIn("path: sidecars/sentry-telemetry/target", lines)
                 self.assertIn("hashFiles('rust-toolchain.toml')", body)
                 self.assertIn("hashFiles('sidecars/sentry-telemetry/Cargo.lock')", body)
+                expected_tools_key = (
+                    "ci-tools-${{ runner.os }}-${{ runner.arch }}-sccache-0.21.0-mold-3.0.0-nextest-0.9.152-deny-0.22.3"
+                    if job_name == "linux_sentry_sidecar"
+                    else "ci-tools-${{ runner.os }}-${{ runner.arch }}-sccache-0.21.0-nextest-0.9.152"
+                )
                 self.assertIn("tool: nextest@0.9.152", lines)
-                self.assertIn("key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152", lines)
+                self.assertIn(f"key: {expected_tools_key}", lines)
                 self.assertNotIn("SENTRY_DSN", body)
                 for cmd in expected_commands:
                     self.assertIn(cmd, body)

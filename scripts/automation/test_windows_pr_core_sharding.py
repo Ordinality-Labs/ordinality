@@ -86,12 +86,12 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             build_body,
         )
         self.assertIn("uses: ./actions/setup-rust-toolchain", build_body)
-        self.assertIn("- name: Restore sccache cache", build_body)
-        self.assertIn("- name: Save sccache cache", build_body)
+        self.assertIn("- name: Restore CI tools cache", build_body)
+        self.assertNotIn("- name: Save CI tools cache", build_body)
         self.assertIn("- name: Restore packed Cargo registry cache", build_body)
         self.assertIn("- name: Restore AWS-LC static prefix cache", build_body)
         self.assertIn("- name: Restore target cache", build_body)
-        self.assertIn("- name: Restore cargo-nextest cache", build_body)
+        self.assertIn("- name: Check preinstalled cargo-nextest", build_body)
         self.assertIn(
             './scripts/check.ps1 -CiPrCore -CiBuild -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
             build_body,
@@ -111,7 +111,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("shard: [1, 2, 3]", shard_body)
         self.assertIn('RUSTC_WRAPPER: ""', shard_body)
         self.assertIn("PROPTEST_CASES: 32", shard_body)
-        self.assertIn("- name: Restore cargo-nextest cache", shard_body)
+        self.assertNotIn("actions/cache", shard_body)
         self.assertIn("cargo-nextest nextest --version", shard_body)
         self.assertIn("name: windows-pr-core-archive", shard_body)
         self.assertIn(

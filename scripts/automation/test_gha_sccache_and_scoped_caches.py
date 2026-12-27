@@ -421,6 +421,7 @@ cat "{caches_file.as_posix()}"
             if f"uses: actions/cache@{cache_sha}" in step_body:
                 for forbidden_prefix in (
                     "playwright-chromium-",
+                    "ci-tools-",
                     "cargo-nextest-",
                     "sccache-",
                     "mold-",
@@ -437,22 +438,15 @@ cat "{caches_file.as_posix()}"
         expected_pairs = [
             ("linux_prototype_browser", "Restore Playwright Chromium browser binaries cache", "Save Playwright Chromium browser binaries cache", "playwright_cache"),
             ("linux_pulumi", "Restore npm cache", "Save npm cache", "npm_cache"),
-            ("linux_static", "Restore cargo-deny cache", "Save cargo-deny cache", "cargo_deny_cache"),
-            ("linux_build", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
-            ("windows_build", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
-            ("macos_build", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
+            ("linux_build", "Restore CI tools cache", "Save CI tools cache", "tools_cache"),
+            ("windows_build", "Restore CI tools cache", "Save CI tools cache", "tools_cache"),
+            ("macos_build", "Restore CI tools cache", "Save CI tools cache", "tools_cache"),
             ("macos_extra_checks", "Restore Homebrew Bash 4+ cache", "Save Homebrew Bash 4+ cache", "homebrew_bash_cache"),
-            ("linux_sentry_sidecar", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
-            ("windows_sentry_sidecar", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
             ("linux_sentry_sidecar", "Restore sidecar Cargo registry cache", "Save sidecar Cargo registry cache", "sidecar_registry_cache"),
             ("linux_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
             ("windows_sentry_sidecar", "Restore sidecar Cargo registry cache", "Save sidecar Cargo registry cache", "sidecar_registry_cache"),
             ("windows_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
         ]
-        for job in ("linux_build", "linux_static", "linux_secondary", "linux_verify_proof_action", "windows_build", "windows_static", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default", "windows_pr_core_build", "macos_build", "macos_clippy", "macos_extra_checks", "macos_secondary"):
-            expected_pairs.append((job, "Restore sccache cache", "Save sccache cache", "sccache_cache"))
-        for job in ("linux_build", "linux_static", "linux_secondary", "linux_sign_action", "linux_verify_proof_action"):
-            expected_pairs.append((job, "Restore mold cache", "Save mold cache", "mold_cache"))
 
         for job_name, restore_name, save_name, step_id in expected_pairs:
             with self.subTest(job=job_name, cache_step=save_name):

@@ -454,20 +454,20 @@ class CiScopeWorkflowContractsTest(
     def test_static_jobs_check_preinstalled_cargo_deny_before_cache(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux_static")
-        positions = [linux_body.find(f"- name: {s}") for s in ("Check preinstalled cargo-deny", "Restore cargo-deny cache", "Install cargo-deny", "Save cargo-deny cache")]
-        self.assertTrue(positions[0] > -1 and positions == sorted(positions) and len(set(positions)) == 4, positions)
+        positions = [linux_body.find(f"- name: {s}") for s in ("Restore CI tools cache", "Check preinstalled cargo-deny", "Install cargo-deny")]
+        self.assertTrue(positions[0] > -1 and positions == sorted(positions) and len(set(positions)) == 3, positions)
         def step_lines(name: str) -> set[str]:
             m = re.search(rf"^      - name: {re.escape(name)}\n(.*?)(?=^      - |\Z)", linux_body, flags=re.MULTILINE | re.DOTALL)
             self.assertIsNotNone(m, name)
             assert m is not None
             return {line.strip() for line in m.group(1).splitlines()}
-        cache_lines = step_lines("Restore cargo-deny cache")
-        self.assertIn("id: cargo_deny_cache", cache_lines)
-        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'", cache_lines)
-        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'", step_lines("Install cargo-deny"))
-        save_lines = step_lines("Save cargo-deny cache")
-        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'", save_lines)
-        self.assertIn("continue-on-error: true", save_lines)
+        cache_lines = step_lines("Restore CI tools cache")
+        self.assertIn("id: tools_cache", cache_lines)
+        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'", cache_lines)
+        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && steps.preinstalled.outputs.deny != 'true'", step_lines("Install cargo-deny"))
+        self.assertNotIn("- name: Restore cargo-deny cache", linux_body)
+        self.assertNotIn("- name: Save cargo-deny cache", linux_body)
+        self.assertNotIn("- name: Save CI tools cache", linux_body)
         self.assertNotIn("cargo-deny", self._extract_check_workflow_job_body(workflow_text, "windows_static"))
 
     def test_static_jobs_cache_cargo_deny_advisory_db(self) -> None:

@@ -118,7 +118,8 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             windows_static,
         )
         self.assertNotIn("-CiLane E5", windows_static)
-        self.assertNotIn("cargo-nextest", windows_static)
+        self.assertNotIn("Install cargo-nextest", windows_static)
+        self.assertNotIn("tool: nextest@", windows_static)
         windows_e5 = self._extract_check_workflow_job_body(
             workflow_text, "windows_e5"
         )
