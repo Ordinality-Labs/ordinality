@@ -261,9 +261,7 @@ jobs:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         run: |
           set -euo pipefail
-          python3 docs/prototypes/test_home_workbench.py
-          python3 docs/prototypes/test_conflict_resolver_keyboard.py
-          python3 docs/prototypes/test_action_log_cli_drawer.py
+          python3 docs/prototypes/run_browser_tests.py
 
   linux_docs_static:
     name: check (linux docs static)
@@ -501,16 +499,6 @@ jobs:
           key: ${{ steps.nextest_cache.outputs.cache-primary-key }}
       - name: Build Linux nextest archive
         run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
-      - name: Run agent workflows doc smoke test
-        run: |
-          if [[ ! -x target/debug/ord ]]; then
-            cargo build --locked -p pqvcs-cli --bin ord
-          fi
-          bash scripts/agent-workflows-doc-smoke.sh --ord target/debug/ord
-      - name: Build release ord and run live prototype CLI audit
-        run: |
-          cargo build --locked --release -p pqvcs-cli --bin ord
-          python3 docs/prototypes/prototype_audit.py --exec-ord-bin target/release/ord
       - name: Upload Linux nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1198,6 +1186,38 @@ jobs:
           chmod +x "$PQVCS_E5_TEST_ADAPTER_BIN"
           scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"
 
+  linux_cli_smoke:
+    name: check (linux cli smoke)
+    needs: [scope, linux_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download Linux nextest archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-nextest-archive
+          path: ${{ runner.temp }}
+      - name: Extract debug ord binary
+        run: |
+          extract_dir="${RUNNER_TEMP}/ord-extract"
+          mkdir -p "$extract_dir"
+          tar --zstd -xf "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" -C "$extract_dir" target/debug/ord
+          ord_bin="${extract_dir}/target/debug/ord"
+          chmod +x "$ord_bin"
+          if [[ ! -x "$ord_bin" ]]; then
+            echo "Extracted ord binary not found or not executable: $ord_bin" >&2
+            exit 1
+          fi
+          echo "ORD_BIN=${ord_bin}" >> "$GITHUB_ENV"
+      - name: Run agent workflows doc smoke test
+        run: bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"
+      - name: Run live prototype CLI audit
+        run: python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"
+
   linux_sign_action:
     name: check (linux sign action)
     needs: [scope]
@@ -1721,20 +1741,6 @@ jobs:
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
         run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
-      - name: Restore target cache
-        id: target_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target
-          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
-          restore-keys: |
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Restore source mtimes from target cache
-        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
-        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare bootstrap placeholder for source-build
         id: bootstrap
         shell: bash
@@ -2237,7 +2243,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, prune_target_caches_dry_run]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -2291,6 +2297,7 @@ jobs:
           LINUX_SHARD_RESULT: ${{ needs.linux_shard.result }}
           LINUX_REFUSALS_RESULT: ${{ needs.linux_refusals.result }}
           LINUX_E5_RESULT: ${{ needs.linux_e5.result }}
+          LINUX_CLI_SMOKE_RESULT: ${{ needs.linux_cli_smoke.result }}
           LINUX_SIGN_ACTION_RESULT: ${{ needs.linux_sign_action.result }}
           LINUX_SIGN_ACTION_COLD_RESULT: ${{ needs.linux_sign_action_cold.result }}
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
@@ -2313,6 +2320,7 @@ jobs:
           echo "linux_shard result: $LINUX_SHARD_RESULT"
           echo "linux_refusals result: $LINUX_REFUSALS_RESULT"
           echo "linux_e5 result: $LINUX_E5_RESULT"
+          echo "linux_cli_smoke result: $LINUX_CLI_SMOKE_RESULT"
           echo "linux_sign_action result: $LINUX_SIGN_ACTION_RESULT"
           echo "linux_sign_action_cold result: $LINUX_SIGN_ACTION_COLD_RESULT"
           echo "linux_verify_proof_action result: $LINUX_VERIFY_PROOF_ACTION_RESULT"
@@ -2510,6 +2518,7 @@ jobs:
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
                   ( "$LINUX_REFUSALS_RESULT" == "skipped" || "$LINUX_REFUSALS_RESULT" == "success" ) &&
                   ( "$LINUX_E5_RESULT" == "skipped" || "$LINUX_E5_RESULT" == "success" ) &&
+                  ( "$LINUX_CLI_SMOKE_RESULT" == "skipped" || "$LINUX_CLI_SMOKE_RESULT" == "success" ) &&
                   ( "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ) &&
                   ( "$LINUX_SIGN_ACTION_COLD_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_COLD_RESULT" == "success" ) &&
                   ( "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ) &&
@@ -2563,6 +2572,7 @@ jobs:
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
                   ( "$LINUX_REFUSALS_RESULT" == "skipped" || "$LINUX_REFUSALS_RESULT" == "success" ) &&
                   ( "$LINUX_E5_RESULT" == "skipped" || "$LINUX_E5_RESULT" == "success" ) &&
+                  ( "$LINUX_CLI_SMOKE_RESULT" == "skipped" || "$LINUX_CLI_SMOKE_RESULT" == "success" ) &&
                   "$sign_action_ok" == "true" &&
                   "$verify_proof_action_ok" == "true" &&
                   "$sentry_sidecar_ok" == "true" ]]; then
@@ -2620,7 +2630,8 @@ jobs:
             "linux_build:$LINUX_BUILD_RESULT" \
             "linux_static:$LINUX_STATIC_RESULT" \
             "linux_shard:$LINUX_SHARD_RESULT" \
-            "linux_refusals:$LINUX_REFUSALS_RESULT"; do
+            "linux_refusals:$LINUX_REFUSALS_RESULT" \
+            "linux_cli_smoke:$LINUX_CLI_SMOKE_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
             if [[ "$result" != "success" ]]; then
@@ -4827,12 +4838,21 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
       MACOS_TESTED_PACKAGES: >-
+        -p pqvcs-path-guard
         -p pqvcs-kernel
         -p pqvcs-keystore
         -p pqvcs-sign
         -p pqvcs-cli-core
         -p pqvcs-cli-wc
         -p pqvcs-cli-git
+        -p pqvcs-cli-runtime
+        -p pqvcs-cli-hosted
+        -p pqvcs-cli-engine
+        -p pqvcs-cli-proof
+        -p pqvcs-cli-rehearse
+        -p pqvcs-cli-agent
+        -p pqvcs-cli-inspect
+        -p pqvcs-cli-mutate
         -p pqvcs-cli
         -p pqvcs-wire
         -p pqvcs-wire-proofs
@@ -4983,226 +5003,18 @@ jobs:
         run: |
           read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
           cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 1 --locked "${macos_pkgs[@]}"
+          cargo nextest list --locked "${macos_pkgs[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
             cargo test --locked --no-run --message-format=json-render-diagnostics "${macos_pkgs[@]}" >> "$CARGO_ACTIVE_UNITS_FILE"
           fi
-      - name: Ensure Bash 4+ and jq for macOS smoke tests
-        run: |
-          set -euo pipefail
-          bash4=""
-          for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
-            [[ -n "$candidate" && -x "$candidate" ]] || continue
-            major="$("$candidate" -c 'printf "%s\n" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || echo 0)"
-            if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 4 )); then
-              bash4="$candidate"
-              break
-            fi
-          done
-          if [[ -z "$bash4" ]]; then
-            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install bash
-            bash4="$(brew --prefix bash)/bin/bash"
-          fi
-          echo "$(dirname "$bash4")" >> "$GITHUB_PATH"
-          if ! command -v jq >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install jq
-          fi
-      - name: Smoke-test pqvcs-sign locally on macOS
-        run: |
-          sign_bin="$PWD/target/debug/pqvcs-sign"
-          onramp_bash=""
-          for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
-            [[ -n "$candidate" && -x "$candidate" ]] || continue
-            major="$("$candidate" -c 'printf "%s\n" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || echo 0)"
-            if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 4 )); then
-              onramp_bash="$candidate"
-              break
-            fi
-          done
-          if [[ -n "$onramp_bash" ]] && command -v jq >/dev/null 2>&1; then
-            tmp_onramp="$(mktemp -d)"
-            trap 'rm -rf "$tmp_onramp"' EXIT
-            default_log="$tmp_onramp/default.log"
-            strict_log="$tmp_onramp/strict.log"
-            total_jobs="${ONRAMP_TEST_JOBS:-4}"
-            if [[ ! "$total_jobs" =~ ^[0-9]+$ ]] || (( total_jobs < 2 )); then
-              per_mode_jobs=1
-            else
-              per_mode_jobs=$(( total_jobs / 2 ))
-            fi
-            (
-              PQVCS_SIGN_BIN="$sign_bin" \
-              ONRAMP_TEST_JOBS="$per_mode_jobs" \
-                "$onramp_bash" scripts/onramp-action-test.sh default
-            ) >"$default_log" 2>&1 &
-            default_pid=$!
-            (
-              PQVCS_SIGN_BIN="$sign_bin" \
-              ONRAMP_TEST_JOBS="$per_mode_jobs" \
-                "$onramp_bash" scripts/onramp-action-test.sh strict
-            ) >"$strict_log" 2>&1 &
-            strict_pid=$!
-            default_rc=0
-            strict_rc=0
-            wait "$default_pid" || default_rc=$?
-            wait "$strict_pid" || strict_rc=$?
-            echo "==> onramp-action-test (default)"
-            cat "$default_log"
-            echo "==> onramp-action-test (strict)"
-            cat "$strict_log"
-            if (( default_rc != 0 )); then
-              echo "onramp-action-test (default) failed with exit code $default_rc" >&2
-            fi
-            if (( strict_rc != 0 )); then
-              echo "onramp-action-test (strict) failed with exit code $strict_rc" >&2
-            fi
-            if (( default_rc != 0 )); then
-              exit "$default_rc"
-            fi
-            if (( strict_rc != 0 )); then
-              exit "$strict_rc"
-            fi
-          else
-            echo "Bash 4+ or jq unavailable on macOS runner; running direct pqvcs-sign smoke check."
-            tmp_smoke="$(mktemp -d)"
-            trap 'rm -rf "$tmp_smoke"' EXIT
-            printf 'macos-smoke\n' > "$tmp_smoke/artifact.txt"
-            env -u CI PQVCS_SIGN_KEY_DIR="$tmp_smoke/keys" "$sign_bin" sign "$tmp_smoke/artifact.txt"
-            key_id="$(env -u CI PQVCS_SIGN_KEY_DIR="$tmp_smoke/keys" "$sign_bin" key --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["key_id"])')"
-            "$sign_bin" verify --key "$key_id" "$tmp_smoke/artifact.txt"
-          fi
-      - name: Test pqvcs-sign (--features https-transport)
-        run: |
-          cargo nextest run --locked --profile ci -p pqvcs-sign --features https-transport --lib --test integration
-          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
-            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-sign --features https-transport --lib --test integration >> "$CARGO_ACTIVE_UNITS_FILE"
-          fi
-      - name: Smoke-test actions/verify-proof locally on macOS
-        run: |
-          set -euo pipefail
-          verify_bash=""
-          for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
-            [[ -n "$candidate" && -x "$candidate" ]] || continue
-            major="$("$candidate" -c 'printf "%s\n" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || echo 0)"
-            if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 4 )); then
-              verify_bash="$candidate"
-              break
-            fi
-          done
-          if [[ -z "$verify_bash" ]]; then
-            echo "Bash 4+ is required to smoke-test actions/verify-proof on macOS." >&2
-            exit 1
-          fi
-          command -v jq >/dev/null 2>&1 || { echo "jq is required to smoke-test actions/verify-proof on macOS." >&2; exit 1; }
-
-          ord_bin="$PWD/target/debug/ord"
-          tmp_verify="$(mktemp -d)"
-          trap 'rm -rf "$tmp_verify"' EXIT
-          smoke_home="$tmp_verify/home"
-          smoke_repo="$tmp_verify/repo"
-          smoke_workspace="$tmp_verify/workspace"
-          mkdir -p "$smoke_home" "$smoke_repo" "$smoke_workspace"
-
-          (
-            cd "$smoke_repo"
-            HOME="$smoke_home" PQVCS_KEY_DIR="$smoke_home/.ord-keys" "$ord_bin" init --no-git >/dev/null
-            printf 'ordinality macos verify-proof smoke fixture\n' > hello.txt
-            HOME="$smoke_home" PQVCS_KEY_DIR="$smoke_home/.ord-keys" "$ord_bin" proof create -m "macos smoke test" --output "$smoke_workspace/valid.ocp" --json >/dev/null
-          )
-          cp -R "$smoke_repo/.ord/signers" "$smoke_workspace/signers"
-          cp "$smoke_workspace/valid.ocp" "$smoke_workspace/refused.ocp"
-          python3 - "$smoke_workspace/refused.ocp" <<'PY'
-          from pathlib import Path
-          import sys
-
-          path = Path(sys.argv[1])
-          data = bytearray(path.read_bytes())
-          data[-1] ^= 0xFF
-          path.write_bytes(data)
-          PY
-
-          GITHUB_WORKSPACE="$smoke_workspace" \
-          INPUT_FILES="valid.ocp" \
-          INPUT_TRUST_ANCHORS="signers" \
-            "$verify_bash" ./actions/verify-proof/run.sh --validate-only
-
-          accept_out="$tmp_verify/accept.out"
-          accept_summary="$tmp_verify/accept.summary.md"
-          : > "$accept_out"
-          : > "$accept_summary"
-          ORD_BIN="$ord_bin" \
-          GITHUB_WORKSPACE="$smoke_workspace" \
-          GITHUB_OUTPUT="$accept_out" \
-          GITHUB_STEP_SUMMARY="$accept_summary" \
-          INPUT_FILES="valid.ocp" \
-          INPUT_TRUST_ANCHORS="signers" \
-            "$verify_bash" ./actions/verify-proof/run.sh
-
-          refuse_out="$tmp_verify/refuse.out"
-          refuse_summary="$tmp_verify/refuse.summary.md"
-          : > "$refuse_out"
-          : > "$refuse_summary"
-          refuse_rc=0
-          ORD_BIN="$ord_bin" \
-          GITHUB_WORKSPACE="$smoke_workspace" \
-          GITHUB_OUTPUT="$refuse_out" \
-          GITHUB_STEP_SUMMARY="$refuse_summary" \
-          INPUT_FILES="refused.ocp" \
-          INPUT_TRUST_ANCHORS="signers" \
-            "$verify_bash" ./actions/verify-proof/run.sh || refuse_rc=$?
-          if (( refuse_rc != 1 )); then
-            echo "Expected refused proof verification to exit 1, got $refuse_rc" >&2
-            exit 1
-          fi
-
-          python3 - "$accept_out" "$refuse_out" <<'PY'
-          import json
-          import sys
-          from pathlib import Path
-
-          def parse_github_output(path: Path) -> dict[str, str]:
-              lines = path.read_text(encoding="utf-8").splitlines()
-              out: dict[str, str] = {}
-              i = 0
-              while i < len(lines):
-                  line = lines[i]
-                  if "<<" in line:
-                      key, delim = line.split("<<", 1)
-                      i += 1
-                      val_lines = []
-                      while i < len(lines) and lines[i] != delim:
-                          val_lines.append(lines[i])
-                          i += 1
-                      out[key] = "\n".join(val_lines)
-                  elif "=" in line:
-                      key, val = line.split("=", 1)
-                      out[key] = val
-                  i += 1
-              return out
-
-          accept = parse_github_output(Path(sys.argv[1]))
-          assert accept.get("status") == "accepted", accept
-          assert accept.get("verified-count") == "1", accept
-          accept_results = json.loads(accept["results-json"])
-          assert len(accept_results) == 1, accept_results
-          assert accept_results[0]["status"] == "accepted", accept_results
-          assert accept_results[0]["exit_code"] == 0, accept_results
-          assert accept_results[0]["result"]["schema"] == "pqvcs/proof-verify-result/v1", accept_results
-
-          refuse = parse_github_output(Path(sys.argv[2]))
-          assert refuse.get("status") == "refused", refuse
-          assert refuse.get("verified-count") == "0", refuse
-          refuse_results = json.loads(refuse["results-json"])
-          assert len(refuse_results) == 1, refuse_results
-          assert refuse_results[0]["status"] == "refused", refuse_results
-          assert refuse_results[0]["exit_code"] == 1, refuse_results
-          assert refuse_results[0]["result"]["schema"] == "pqvcs/proof-refusal/v1", refuse_results
-          PY
       - name: Upload macOS nextest archive
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-nextest-archive
-          path: ${{ runner.temp }}/macos-nextest-archive.tar.zst
+          path: |
+            ${{ runner.temp }}/macos-nextest-archive.tar.zst
+            ${{ runner.temp }}/macos-nextest-list.json
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -5247,12 +5059,21 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
       MACOS_TESTED_PACKAGES: >-
+        -p pqvcs-path-guard
         -p pqvcs-kernel
         -p pqvcs-keystore
         -p pqvcs-sign
         -p pqvcs-cli-core
         -p pqvcs-cli-wc
         -p pqvcs-cli-git
+        -p pqvcs-cli-runtime
+        -p pqvcs-cli-hosted
+        -p pqvcs-cli-engine
+        -p pqvcs-cli-proof
+        -p pqvcs-cli-rehearse
+        -p pqvcs-cli-agent
+        -p pqvcs-cli-inspect
+        -p pqvcs-cli-mutate
         -p pqvcs-cli
         -p pqvcs-wire
         -p pqvcs-wire-proofs
@@ -5604,17 +5425,408 @@ jobs:
         with:
           name: macos-nextest-archive
           path: ${{ runner.temp }}
+      - name: Compute weighted macOS shard filter (shard ${{ matrix.shard }}/4)
+        run: |
+          python3 scripts/automation/macos_weighted_shard.py \
+            --test-list-json "${RUNNER_TEMP}/macos-nextest-list.json" \
+            --weights-file .config/linux-shard-weights.json \
+            --shard "${{ matrix.shard }}" \
+            --shard-count 4 \
+            --base-config .config/nextest.toml \
+            --output-config "${RUNNER_TEMP}/macos-shard-${{ matrix.shard }}-nextest.toml"
       - name: Test CLI, colocation, wire, and proof crates (default features, shard ${{ matrix.shard }}/4)
         run: |
           cargo-nextest nextest run \
             --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" \
             --workspace-remap . \
-            --profile ci \
-            --partition "hash:${{ matrix.shard }}/4"
+            --config-file "${RUNNER_TEMP}/macos-shard-${{ matrix.shard }}-nextest.toml" \
+            --profile ci-weighted-shard
+
+  macos_extra_checks:
+    name: check (macos extra checks)
+    needs: [scope, macos_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Restore sccache cache
+        id: sccache_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/sccache*
+            ~/.install-action/bin/sccache*
+          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
+      - name: Check preinstalled sccache
+        id: preinstalled_sccache
+        if: runner.environment == 'github-hosted'
+        run: |
+          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
+            if [[ -x "$candidate_dir/sccache" ]]; then
+              export PATH="$candidate_dir:$PATH"
+              echo "$candidate_dir" >> "$GITHUB_PATH"
+              break
+            fi
+          done
+          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
+            echo "sccache=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install sccache
+        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
+        continue-on-error: true
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
+        with:
+          tool: sccache@0.21.0
+      - name: Save sccache cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/bin/sccache*
+            ~/.install-action/bin/sccache*
+          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Compute AWS-LC prefix cache key
+        id: aws_lc_key
+        if: runner.environment == 'github-hosted'
+        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
+      - name: Restore AWS-LC static prefix cache
+        id: aws_lc_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Activate AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+      - name: Restore cargo-nextest cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-nextest*
+            ~/.install-action/bin/cargo-nextest*
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
+      - name: Check preinstalled cargo-nextest
+        id: preinstalled
+        run: |
+          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
+            if [[ -x "$candidate_dir/cargo-nextest" ]]; then
+              export PATH="$candidate_dir:$PATH"
+              echo "$candidate_dir" >> "$GITHUB_PATH"
+              break
+            fi
+          done
+          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
+            echo "nextest=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install cargo-nextest
+        if: steps.preinstalled.outputs.nextest != 'true'
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
+        with:
+          tool: nextest@0.9.152
+      - name: Restore Homebrew Bash 4+ cache
+        id: homebrew_bash_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /opt/homebrew/bin/bash
+            /opt/homebrew/opt/bash
+            /opt/homebrew/Cellar/bash
+            /opt/homebrew/opt/ncurses
+            /opt/homebrew/Cellar/ncurses
+          key: homebrew-bash-${{ runner.os }}-${{ runner.arch }}-v1
+      - name: Ensure Bash 4+ and jq for macOS smoke tests
+        run: |
+          set -euo pipefail
+          bash4=""
+          for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
+            [[ -n "$candidate" && -x "$candidate" ]] || continue
+            major="$("$candidate" -c 'printf "%s\n" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || echo 0)"
+            if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 4 )); then
+              bash4="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$bash4" ]]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install bash
+            bash4="$(brew --prefix bash)/bin/bash"
+          fi
+          echo "$(dirname "$bash4")" >> "$GITHUB_PATH"
+          if ! command -v jq >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install jq
+          fi
+      - name: Save Homebrew Bash 4+ cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.homebrew_bash_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: |
+            /opt/homebrew/bin/bash
+            /opt/homebrew/opt/bash
+            /opt/homebrew/Cellar/bash
+            /opt/homebrew/opt/ncurses
+            /opt/homebrew/Cellar/ncurses
+          key: ${{ steps.homebrew_bash_cache.outputs.cache-primary-key }}
+      - name: Download macOS nextest archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-nextest-archive
+          path: ${{ runner.temp }}
+      - name: Extract prebuilt pqvcs-sign and ord from macOS nextest archive
+        run: |
+          set -euo pipefail
+          extract_dir="${RUNNER_TEMP}/macos-smoke-extract"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          archive_path="${RUNNER_TEMP}/macos-nextest-archive.tar.zst"
+          extracted=0
+          if command -v zstd >/dev/null 2>&1; then
+            if zstd -dc "$archive_path" | tar -xf - -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord 2>/dev/null; then
+              extracted=1
+            fi
+          elif tar -xf "$archive_path" -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord 2>/dev/null; then
+            extracted=1
+          fi
+          if [[ "$extracted" -ne 1 || ! -x "$extract_dir/target/debug/pqvcs-sign" || ! -x "$extract_dir/target/debug/ord" ]]; then
+            cargo-nextest nextest list \
+              --archive-file "$archive_path" \
+              --extract-to "$extract_dir" \
+              --workspace-remap . >/dev/null
+          fi
+          sign_bin="$extract_dir/target/debug/pqvcs-sign"
+          ord_bin="$extract_dir/target/debug/ord"
+          if [[ ! -x "$sign_bin" ]]; then
+            echo "Expected prebuilt pqvcs-sign binary in macOS nextest archive at $sign_bin" >&2
+            exit 1
+          fi
+          if [[ ! -x "$ord_bin" ]]; then
+            echo "Expected prebuilt ord binary in macOS nextest archive at $ord_bin" >&2
+            exit 1
+          fi
+          echo "MACOS_SMOKE_SIGN_BIN=${sign_bin}" >> "$GITHUB_ENV"
+          echo "MACOS_SMOKE_ORD_BIN=${ord_bin}" >> "$GITHUB_ENV"
+      - name: Smoke-test pqvcs-sign locally on macOS
+        run: |
+          sign_bin="$MACOS_SMOKE_SIGN_BIN"
+          onramp_bash=""
+          for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
+            [[ -n "$candidate" && -x "$candidate" ]] || continue
+            major="$("$candidate" -c 'printf "%s\n" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || echo 0)"
+            if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 4 )); then
+              onramp_bash="$candidate"
+              break
+            fi
+          done
+          if [[ -n "$onramp_bash" ]] && command -v jq >/dev/null 2>&1; then
+            tmp_onramp="$(mktemp -d)"
+            trap 'rm -rf "$tmp_onramp"' EXIT
+            default_log="$tmp_onramp/default.log"
+            strict_log="$tmp_onramp/strict.log"
+            total_jobs="${ONRAMP_TEST_JOBS:-4}"
+            if [[ ! "$total_jobs" =~ ^[0-9]+$ ]] || (( total_jobs < 2 )); then
+              per_mode_jobs=1
+            else
+              per_mode_jobs=$(( total_jobs / 2 ))
+            fi
+            (
+              PQVCS_SIGN_BIN="$sign_bin" \
+              ONRAMP_TEST_JOBS="$per_mode_jobs" \
+                "$onramp_bash" scripts/onramp-action-test.sh default
+            ) >"$default_log" 2>&1 &
+            default_pid=$!
+            (
+              PQVCS_SIGN_BIN="$sign_bin" \
+              ONRAMP_TEST_JOBS="$per_mode_jobs" \
+                "$onramp_bash" scripts/onramp-action-test.sh strict
+            ) >"$strict_log" 2>&1 &
+            strict_pid=$!
+            default_rc=0
+            strict_rc=0
+            wait "$default_pid" || default_rc=$?
+            wait "$strict_pid" || strict_rc=$?
+            echo "==> onramp-action-test (default)"
+            cat "$default_log"
+            echo "==> onramp-action-test (strict)"
+            cat "$strict_log"
+            if (( default_rc != 0 )); then
+              echo "onramp-action-test (default) failed with exit code $default_rc" >&2
+            fi
+            if (( strict_rc != 0 )); then
+              echo "onramp-action-test (strict) failed with exit code $strict_rc" >&2
+            fi
+            if (( default_rc != 0 )); then
+              exit "$default_rc"
+            fi
+            if (( strict_rc != 0 )); then
+              exit "$strict_rc"
+            fi
+          else
+            echo "Bash 4+ or jq unavailable on macOS runner; running direct pqvcs-sign smoke check."
+            tmp_smoke="$(mktemp -d)"
+            trap 'rm -rf "$tmp_smoke"' EXIT
+            printf 'macos-smoke\n' > "$tmp_smoke/artifact.txt"
+            env -u CI PQVCS_SIGN_KEY_DIR="$tmp_smoke/keys" "$sign_bin" sign "$tmp_smoke/artifact.txt"
+            key_id="$(env -u CI PQVCS_SIGN_KEY_DIR="$tmp_smoke/keys" "$sign_bin" key --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["key_id"])')"
+            "$sign_bin" verify --key "$key_id" "$tmp_smoke/artifact.txt"
+          fi
+      - name: Smoke-test actions/verify-proof locally on macOS
+        run: |
+          set -euo pipefail
+          verify_bash=""
+          for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
+            [[ -n "$candidate" && -x "$candidate" ]] || continue
+            major="$("$candidate" -c 'printf "%s\n" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || echo 0)"
+            if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 4 )); then
+              verify_bash="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$verify_bash" ]]; then
+            echo "Bash 4+ is required to smoke-test actions/verify-proof on macOS." >&2
+            exit 1
+          fi
+          command -v jq >/dev/null 2>&1 || { echo "jq is required to smoke-test actions/verify-proof on macOS." >&2; exit 1; }
+
+          ord_bin="$MACOS_SMOKE_ORD_BIN"
+          tmp_verify="$(mktemp -d)"
+          trap 'rm -rf "$tmp_verify"' EXIT
+          smoke_home="$tmp_verify/home"
+          smoke_repo="$tmp_verify/repo"
+          smoke_workspace="$tmp_verify/workspace"
+          mkdir -p "$smoke_home" "$smoke_repo" "$smoke_workspace"
+
+          (
+            cd "$smoke_repo"
+            HOME="$smoke_home" PQVCS_KEY_DIR="$smoke_home/.ord-keys" "$ord_bin" init --no-git >/dev/null
+            printf 'ordinality macos verify-proof smoke fixture\n' > hello.txt
+            HOME="$smoke_home" PQVCS_KEY_DIR="$smoke_home/.ord-keys" "$ord_bin" proof create -m "macos smoke test" --output "$smoke_workspace/valid.ocp" --json >/dev/null
+          )
+          cp -R "$smoke_repo/.ord/signers" "$smoke_workspace/signers"
+          cp "$smoke_workspace/valid.ocp" "$smoke_workspace/refused.ocp"
+          python3 - "$smoke_workspace/refused.ocp" <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          data = bytearray(path.read_bytes())
+          data[-1] ^= 0xFF
+          path.write_bytes(data)
+          PY
+
+          GITHUB_WORKSPACE="$smoke_workspace" \
+          INPUT_FILES="valid.ocp" \
+          INPUT_TRUST_ANCHORS="signers" \
+            "$verify_bash" ./actions/verify-proof/run.sh --validate-only
+
+          accept_out="$tmp_verify/accept.out"
+          accept_summary="$tmp_verify/accept.summary.md"
+          : > "$accept_out"
+          : > "$accept_summary"
+          ORD_BIN="$ord_bin" \
+          GITHUB_WORKSPACE="$smoke_workspace" \
+          GITHUB_OUTPUT="$accept_out" \
+          GITHUB_STEP_SUMMARY="$accept_summary" \
+          INPUT_FILES="valid.ocp" \
+          INPUT_TRUST_ANCHORS="signers" \
+            "$verify_bash" ./actions/verify-proof/run.sh
+
+          refuse_out="$tmp_verify/refuse.out"
+          refuse_summary="$tmp_verify/refuse.summary.md"
+          : > "$refuse_out"
+          : > "$refuse_summary"
+          refuse_rc=0
+          ORD_BIN="$ord_bin" \
+          GITHUB_WORKSPACE="$smoke_workspace" \
+          GITHUB_OUTPUT="$refuse_out" \
+          GITHUB_STEP_SUMMARY="$refuse_summary" \
+          INPUT_FILES="refused.ocp" \
+          INPUT_TRUST_ANCHORS="signers" \
+            "$verify_bash" ./actions/verify-proof/run.sh || refuse_rc=$?
+          if (( refuse_rc != 1 )); then
+            echo "Expected refused proof verification to exit 1, got $refuse_rc" >&2
+            exit 1
+          fi
+
+          python3 - "$accept_out" "$refuse_out" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          def parse_github_output(path: Path) -> dict[str, str]:
+              lines = path.read_text(encoding="utf-8").splitlines()
+              out: dict[str, str] = {}
+              i = 0
+              while i < len(lines):
+                  line = lines[i]
+                  if "<<" in line:
+                      key, delim = line.split("<<", 1)
+                      i += 1
+                      val_lines = []
+                      while i < len(lines) and lines[i] != delim:
+                          val_lines.append(lines[i])
+                          i += 1
+                      out[key] = "\n".join(val_lines)
+                  elif "=" in line:
+                      key, val = line.split("=", 1)
+                      out[key] = val
+                  i += 1
+              return out
+
+          accept = parse_github_output(Path(sys.argv[1]))
+          assert accept.get("status") == "accepted", accept
+          assert accept.get("verified-count") == "1", accept
+          accept_results = json.loads(accept["results-json"])
+          assert len(accept_results) == 1, accept_results
+          assert accept_results[0]["status"] == "accepted", accept_results
+          assert accept_results[0]["exit_code"] == 0, accept_results
+          assert accept_results[0]["result"]["schema"] == "pqvcs/proof-verify-result/v1", accept_results
+
+          refuse = parse_github_output(Path(sys.argv[2]))
+          assert refuse.get("status") == "refused", refuse
+          assert refuse.get("verified-count") == "0", refuse
+          refuse_results = json.loads(refuse["results-json"])
+          assert len(refuse_results) == 1, refuse_results
+          assert refuse_results[0]["status"] == "refused", refuse_results
+          assert refuse_results[0]["exit_code"] == 1, refuse_results
+          assert refuse_results[0]["result"]["schema"] == "pqvcs/proof-refusal/v1", refuse_results
+          PY
+      - name: Test pqvcs-sign (--features https-transport)
+        run: |
+          cargo nextest run --locked --profile ci -p pqvcs-sign --features https-transport --lib --test integration
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
 
   macos:
     name: check (macos apple silicon)
-    needs: [scope, macos_build, macos_clippy, macos_shard, macos_secondary]
+    needs: [scope, macos_build, macos_clippy, macos_shard, macos_extra_checks, macos_secondary]
     if: always() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'full-ci'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -5635,12 +5847,14 @@ jobs:
           MACOS_BUILD_RESULT: ${{ needs.macos_build.result }}
           MACOS_CLIPPY_RESULT: ${{ needs.macos_clippy.result }}
           MACOS_SHARD_RESULT: ${{ needs.macos_shard.result }}
+          MACOS_EXTRA_CHECKS_RESULT: ${{ needs.macos_extra_checks.result }}
           MACOS_SECONDARY_RESULT: ${{ needs.macos_secondary.result }}
         run: |
           echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, macos_rust=$SCOPE_MACOS_RUST, macos_specific=$SCOPE_MACOS_SPECIFIC, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, lanes=$MACOS_SECONDARY_LANES, event=$EVENT_NAME, full_ci=$FULL_CI)"
           echo "macos_build result: $MACOS_BUILD_RESULT"
           echo "macos_clippy result: $MACOS_CLIPPY_RESULT"
           echo "macos_shard result: $MACOS_SHARD_RESULT"
+          echo "macos_extra_checks result: $MACOS_EXTRA_CHECKS_RESULT"
           echo "macos_secondary result: $MACOS_SECONDARY_RESULT"
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "Scope classification failed, was cancelled, or did not complete."
@@ -5650,6 +5864,7 @@ jobs:
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
+                  ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
               echo "macOS checks were skipped for draft pull request."
               exit 0
@@ -5660,11 +5875,12 @@ jobs:
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
+                  ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
               echo "macOS Rust checks were skipped because this run did not require macOS Rust checks."
               exit 0
             fi
-            echo "macOS job had unexpected result when macOS Rust checks were not required (build=$MACOS_BUILD_RESULT, clippy=$MACOS_CLIPPY_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT)."
+            echo "macOS job had unexpected result when macOS Rust checks were not required (build=$MACOS_BUILD_RESULT, clippy=$MACOS_CLIPPY_RESULT, shard=$MACOS_SHARD_RESULT, extra_checks=$MACOS_EXTRA_CHECKS_RESULT, secondary=$MACOS_SECONDARY_RESULT)."
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_MACOS_SPECIFIC" != "true" ]]; then
@@ -5672,8 +5888,9 @@ jobs:
               if [[ "$MACOS_BUILD_RESULT" == "success" &&
                     ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
                     ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
+                    ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
                     ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
-                echo "macOS cache-pruning dry-run passed; clippy, shard, and secondary lanes skipped on non-full-ci pull request."
+                echo "macOS cache-pruning dry-run passed; clippy, shard, extra_checks, and secondary lanes skipped on non-full-ci pull request."
                 exit 0
               fi
               echo "macOS cache-pruning dry-run failed or had unexpected downstream job result."
@@ -5682,6 +5899,7 @@ jobs:
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
+                  ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
               echo "macOS Rust checks were skipped on non-full-ci pull request."
               exit 0
@@ -5703,7 +5921,8 @@ jobs:
           for pair in \
             "macos_build:$MACOS_BUILD_RESULT" \
             "macos_clippy:$MACOS_CLIPPY_RESULT" \
-            "macos_shard:$MACOS_SHARD_RESULT"; do
+            "macos_shard:$MACOS_SHARD_RESULT" \
+            "macos_extra_checks:$MACOS_EXTRA_CHECKS_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
             if [[ "$result" != "success" ]]; then
