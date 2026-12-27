@@ -15,17 +15,53 @@ import {
   StatusTreeProvider,
 } from "./providers";
 
+export const DEFAULT_EXECUTABLE_PATH = "ord";
+
+export interface ExecutablePathResolution {
+  executablePath: string;
+  ignoredWorkspaceOverride: boolean;
+}
+
+export function resolveExecutablePath(
+  config: Pick<vscode.WorkspaceConfiguration, "inspect">
+): ExecutablePathResolution {
+  const inspected = config.inspect<string>("executablePath");
+  const ignoredWorkspaceOverride =
+    inspected?.workspaceValue !== undefined ||
+    inspected?.workspaceFolderValue !== undefined ||
+    inspected?.workspaceLanguageValue !== undefined ||
+    inspected?.workspaceFolderLanguageValue !== undefined;
+  const candidate = inspected?.globalValue ?? inspected?.defaultValue;
+  const executablePath =
+    typeof candidate === "string" && candidate.trim().length > 0
+      ? candidate
+      : DEFAULT_EXECUTABLE_PATH;
+  return { executablePath, ignoredWorkspaceOverride };
+}
+
+let warnedWorkspaceExecutablePath = false;
+
 function getWorkspaceRoot(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 }
 
 function createClient(): OrdClient | undefined {
+  if (!vscode.workspace.isTrusted) {
+    return undefined;
+  }
   const repoDir = getWorkspaceRoot();
   if (!repoDir) {
     return undefined;
   }
   const config = vscode.workspace.getConfiguration("ordinality");
-  const executablePath = config.get<string>("executablePath", "ord");
+  const { executablePath, ignoredWorkspaceOverride } =
+    resolveExecutablePath(config);
+  if (ignoredWorkspaceOverride && !warnedWorkspaceExecutablePath) {
+    warnedWorkspaceExecutablePath = true;
+    void vscode.window.showWarningMessage?.(
+      "Ordinality ignored 'ordinality.executablePath' from workspace settings. Configure it in User or Remote (Machine) settings instead."
+    );
+  }
   const lockTimeout = config.get<string>("lockTimeout", "5s");
   return new OrdClient({ executablePath, repoDir, lockTimeout });
 }
@@ -41,6 +77,7 @@ function showError(err: unknown): void {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  warnedWorkspaceExecutablePath = false;
   const contentProvider = new OrdinalityContentProvider(createClient);
   const statusProvider = new StatusTreeProvider(createClient, getWorkspaceRoot);
   const logProvider = new LogTreeProvider(createClient);
@@ -233,6 +270,12 @@ export function activate(context: vscode.ExtensionContext): void {
   watcher.onDidCreate(scheduleRefresh);
   watcher.onDidDelete(scheduleRefresh);
   context.subscriptions.push(watcher);
+
+  if (typeof vscode.workspace.onDidGrantWorkspaceTrust === "function") {
+    context.subscriptions.push(
+      vscode.workspace.onDidGrantWorkspaceTrust(refreshAll)
+    );
+  }
 }
 
 export function deactivate(): void {

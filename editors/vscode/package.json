@@ -22,6 +22,15 @@
     "onCommand:ordinality.refresh",
     "onCommand:ordinality.blameActiveFile"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Ordinality requires a trusted workspace before invoking the `ord` CLI executable.",
+      "restrictedConfigurations": [
+        "ordinality.executablePath"
+      ]
+    }
+  },
   "main": "./out/extension.js",
   "contributes": {
     "viewsContainers": {
@@ -126,7 +135,9 @@
         "ordinality.executablePath": {
           "type": "string",
           "default": "ord",
-          "description": "Path to the Ordinality `ord` CLI executable."
+          "scope": "machine",
+          "restricted": true,
+          "description": "Path to the Ordinality `ord` CLI executable. Configured in User or Remote (Machine) settings; workspace overrides are ignored."
         },
         "ordinality.lockTimeout": {
           "type": "string",
@@ -139,7 +150,7 @@
   "scripts": {
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile && node --test test/ordClient.test.mjs",
+    "test": "npm run compile && node --test test/ordClient.test.mjs test/executablePathScope.test.mjs",
     "package": "npm run compile && npx --no-install vsce package"
   },
   "devDependencies": {

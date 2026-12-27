@@ -190,6 +190,7 @@ export class OrdClient {
       "show",
       "-r",
       revision,
+      "--",
       relPath,
     ];
     try {
@@ -212,7 +213,7 @@ export class OrdClient {
   }
 
   public blame(relPath: string): Promise<BlameData> {
-    return this.callJson<BlameData>(["blame", relPath]);
+    return this.callJson<BlameData>(["blame", "--", relPath]);
   }
 
   public evolog(revision = "@"): Promise<EvologData> {
@@ -240,6 +241,6 @@ export class OrdClient {
   }
 
   public proofShow(bundlePath: string): Promise<ProofShowData> {
-    return this.callJson<ProofShowData>(["proof", "show", bundlePath]);
+    return this.callJson<ProofShowData>(["proof", "show", "--", bundlePath]);
   }
 }
