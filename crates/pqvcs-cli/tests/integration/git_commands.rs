@@ -794,7 +794,7 @@ fn readonly_commands_warn_on_stderr_when_git_is_stale_without_mutating_repo() {
 
     for args in [
         &["log"][..],
-        &["who"][..],
+        &["who", "note.txt"][..],
         &["file", "show", "note.txt"][..],
         &["git", "mapping", "--json"][..],
     ] {

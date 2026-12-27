@@ -335,17 +335,139 @@ fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
 }
 
+fn is_non_interactive_step(step: &TodoStep) -> bool {
+    matches!(
+        step,
+        TodoStep::Pick(_) | TodoStep::Fixup(_) | TodoStep::Drop(_)
+    )
+}
+
+enum BatchConflict {
+    Pick(ObjectId),
+    Fixup(ObjectId),
+}
+
+fn execute_non_interactive_batch(
+    state: &mut RebaseState,
+    ctx: &RunContext,
+) -> Result<Option<BatchConflict>, CliError> {
+    let repo = ctx.open_repo(LockMode::Write)?;
+    let hash_alg = repo.config().hash;
+    repo.with_store_batch(|batch| {
+        let mut cache = TreeCache::new(batch);
+        while state.remaining.front().is_some_and(is_non_interactive_step) {
+            let Some(step) = state.remaining.pop_front() else {
+                break;
+            };
+            match step {
+                TodoStep::Drop(oid) => {
+                    state.rewritten.insert(oid, state.current_head.clone());
+                }
+                TodoStep::Pick(oid) => {
+                    let old_change = load_change(batch, &oid)?;
+                    let now = SystemClock.now();
+                    let (new_id, conflicts) = replay_revision(
+                        &mut cache,
+                        hash_alg,
+                        &oid,
+                        &old_change,
+                        vec![state.current_head.clone()],
+                        now,
+                    )?;
+                    state.current_head = new_id.clone();
+                    state.had_commit_step = true;
+                    state.rewritten.insert(oid, new_id.clone());
+                    state.created.push(new_id.clone());
+                    if !conflicts.is_empty() {
+                        return Ok(Some(BatchConflict::Pick(new_id)));
+                    }
+                }
+                TodoStep::Fixup(oid) => {
+                    if !state.had_commit_step {
+                        return Err(CliError::Integrate(
+                            "cannot squash or fixup without a previous commit in the todo list"
+                                .to_owned(),
+                        ));
+                    }
+                    let prev_change = load_change(batch, &state.current_head)?;
+                    let src_change = load_change(batch, &oid)?;
+                    let src_parent_tree = parents_tree(
+                        &mut cache,
+                        hash_alg,
+                        &src_change.parents,
+                        ConflictOrigin::Rebase,
+                    )?
+                    .tree;
+                    let (merged_tree, conflicts) = if src_parent_tree == prev_change.tree {
+                        (src_change.tree.clone(), Vec::new())
+                    } else {
+                        let merged = tree_merge::merge_trees_with_cache(
+                            &mut cache,
+                            hash_alg,
+                            &src_parent_tree,
+                            &prev_change.tree,
+                            &src_change.tree,
+                            ConflictOrigin::Rebase,
+                        )?;
+                        (merged.tree, merged.conflicts)
+                    };
+                    let folded = Change {
+                        id: prev_change.id,
+                        parents: prev_change.parents,
+                        predecessors: vec![state.current_head.clone(), oid.clone()],
+                        tree: merged_tree,
+                        description: prev_change.description,
+                        time: SystemClock.now(),
+                    };
+                    let folded_id = batch.put(&folded.encode()?)?;
+                    let old_head = state.current_head.clone();
+                    state.current_head = folded_id.clone();
+                    for mapped in state.rewritten.values_mut() {
+                        if *mapped == old_head {
+                            *mapped = folded_id.clone();
+                        }
+                    }
+                    state.rewritten.insert(oid, folded_id.clone());
+                    state.created.push(folded_id.clone());
+                    if !conflicts.is_empty() {
+                        return Ok(Some(BatchConflict::Fixup(folded_id)));
+                    }
+                }
+                _ => unreachable!("guarded by is_non_interactive_step"),
+            }
+        }
+        Ok(None)
+    })
+}
+
 fn execute_todo_state(
     mut state: RebaseState,
     force: bool,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
-    while let Some(step) = state.remaining.pop_front() {
-        match step {
-            TodoStep::Drop(oid) => {
-                state.rewritten.insert(oid, state.current_head.clone());
+    while let Some(next) = state.remaining.front() {
+        if is_non_interactive_step(next) {
+            if let Some(conflict) = execute_non_interactive_batch(&mut state, ctx)? {
+                pause_rebase(&state, force, ctx)?;
+                return Err(match conflict {
+                    BatchConflict::Pick(final_id) => CliError::Integrate(format!(
+                        "conflict while rebasing {}; resolve conflicts and run 'ord rebase --continue' or 'ord rebase --abort'",
+                        rev_prefix(&final_id)
+                    )),
+                    BatchConflict::Fixup(folded_id) => CliError::Integrate(format!(
+                        "conflict while squashing into {}; resolve conflicts and run 'ord rebase --continue' or 'ord rebase --abort'",
+                        rev_prefix(&folded_id)
+                    )),
+                });
             }
-            TodoStep::Pick(ref oid) | TodoStep::Reword(ref oid) | TodoStep::Edit(ref oid) => {
+            continue;
+        }
+
+        let Some(step) = state.remaining.pop_front() else {
+            break;
+        };
+        match step {
+            TodoStep::Reword(ref oid) | TodoStep::Edit(ref oid) => {
                 let oid = oid.clone();
                 let is_reword = matches!(step, TodoStep::Reword(_));
                 let is_edit = matches!(step, TodoStep::Edit(_));
@@ -416,15 +538,13 @@ fn execute_todo_state(
                     );
                 }
             }
-            TodoStep::Squash(ref oid) | TodoStep::Fixup(ref oid) => {
-                let oid = oid.clone();
+            TodoStep::Squash(oid) => {
                 if !state.had_commit_step {
                     return Err(CliError::Integrate(
                         "cannot squash or fixup without a previous commit in the todo list"
                             .to_owned(),
                     ));
                 }
-                let is_squash = matches!(step, TodoStep::Squash(_));
                 let (prev_change, merged_tree, conflicts, combined_template, editor_spec) = {
                     let repo = ctx.open_repo(LockMode::Write)?;
                     let hash_alg = repo.config().hash;
@@ -462,23 +582,16 @@ fn execute_todo_state(
                     } else {
                         format!("{prev_msg}\n\n{src_msg}")
                     };
-                    let spec = if is_squash {
-                        Some(super::rebase::interactive::resolve_interactive_editor(
-                            ctx,
-                            &repo,
-                            ctx.stdin_is_interactive(),
-                        )?)
-                    } else {
-                        None
-                    };
+                    let spec = super::rebase::interactive::resolve_interactive_editor(
+                        ctx,
+                        &repo,
+                        ctx.stdin_is_interactive(),
+                    )?;
                     (prev_change, merged_tree, conflicts, combined_template, spec)
                 };
 
-                let final_description = if let Some(spec) = editor_spec {
-                    prompt_message_with(&spec, &combined_template)?.into_bytes()
-                } else {
-                    prev_change.description.clone()
-                };
+                let final_description =
+                    prompt_message_with(&editor_spec, &combined_template)?.into_bytes();
 
                 let folded_id = {
                     let repo = ctx.open_repo(LockMode::Write)?;
@@ -526,6 +639,9 @@ fn execute_todo_state(
                         escape(cmd.as_bytes())
                     )));
                 }
+            }
+            TodoStep::Pick(_) | TodoStep::Fixup(_) | TodoStep::Drop(_) => {
+                unreachable!("handled by execute_non_interactive_batch");
             }
         }
     }
