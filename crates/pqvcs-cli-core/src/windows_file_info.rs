@@ -84,7 +84,7 @@ pub const fn is_regular_file_attributes(attrs: u32) -> bool {
 /// Converts a Windows `FILETIME` (100-ns ticks since 1601-01-01 UTC) into
 /// nanoseconds since the Unix epoch (1970-01-01 UTC), returning `0` for zero,
 /// pre-epoch, or overflowing timestamps.
-pub const fn filetime_to_unix_ns(ft: FILETIME) -> u64 {
+const fn filetime_to_unix_ns(ft: FILETIME) -> u64 {
     let ticks = ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
     let Some(since_unix_100ns) = ticks.checked_sub(WINDOWS_EPOCH_OFFSET_100NS) else {
         return 0;
@@ -98,7 +98,7 @@ pub const fn filetime_to_unix_ns(ft: FILETIME) -> u64 {
 /// Queries [`WindowsFileInfo`] from an already-open `File` handle via
 /// `GetFileType` and `GetFileInformationByHandle`. Returns `Ok(None)` if the
 /// handle is not a non-reparse regular disk file.
-pub fn query_regular_file_info(file: &File) -> io::Result<Option<WindowsFileInfo>> {
+fn query_regular_file_info(file: &File) -> io::Result<Option<WindowsFileInfo>> {
     let handle = file.as_raw_handle();
     // SAFETY: `handle` is borrowed from a live `std::fs::File` for the
     // duration of this call.
