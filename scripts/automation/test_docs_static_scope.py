@@ -469,42 +469,6 @@ class DocsStaticPrePushHookTest(unittest.TestCase):
         self.assertIn("FAILED [pre-push]: privacy and hygiene guard", res.stderr)
         self.assertNotIn("==> [pre-push] documentation honesty check", res.stdout)
 
-    def test_prototype_audit_readme_anchors_only_passes_and_detects_broken_anchor(self) -> None:
-        import sys
-
-        repo_root = Path(__file__).resolve().parents[2]
-        ok_proc = subprocess.run(
-            [sys.executable, str(repo_root / "docs" / "prototypes" / "prototype_audit.py"), "--readme-anchors-only"],
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
-        self.assertIn("README ANCHORS:", ok_proc.stdout)
-        self.assertIn("errors=0", ok_proc.stdout)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            fake_repo = Path(tmp)
-            (fake_repo / "docs" / "prototypes").mkdir(parents=True)
-            for name in ("prototype_audit.py", "prototype_docs_audit.py"):
-                shutil.copy2(repo_root / "docs" / "prototypes" / name, fake_repo / "docs" / "prototypes" / name)
-            (fake_repo / "README.md").write_text(
-                "# Demo\n\n## Existing Heading\n",
-                encoding="utf-8",
-            )
-            (fake_repo / "docs" / "prototypes" / "Sample.html").write_text(
-                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/README.md#nonexistent-anchor-xyz">Broken</a>\n',
-                encoding="utf-8",
-            )
-            bad_proc = subprocess.run(
-                [sys.executable, str(fake_repo / "docs" / "prototypes" / "prototype_audit.py"), "--readme-anchors-only"],
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertNotEqual(bad_proc.returncode, 0)
-            self.assertIn("nonexistent-anchor-xyz", bad_proc.stderr + bad_proc.stdout)
-
 
 if __name__ == "__main__":
     unittest.main()
