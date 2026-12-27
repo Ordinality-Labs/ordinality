@@ -772,9 +772,15 @@ fn accept_loop_accepts_idle_connections_rapidly() {
 
     samples.sort();
     let median = samples[samples.len() / 2];
+    #[cfg(unix)]
     assert!(
         median < Duration::from_millis(10),
-        "idle-arrival accept median latency should be sub-millisecond (got {median:?}, samples={samples:?})"
+        "idle-arrival accept median latency should be sub-millisecond on Unix (got {median:?}, samples={samples:?})"
+    );
+    #[cfg(not(unix))]
+    assert!(
+        median < Duration::from_millis(200),
+        "idle-arrival accept median latency should stay bounded on non-Unix fallback (got {median:?}, samples={samples:?})"
     );
 }
 
