@@ -38,6 +38,8 @@ const FORMAT_HEADER: &str = "format = 1";
 pub const MAX_TRUST_STORE_LEN: u64 = 1024 * 1024;
 /// Maximum label length in UTF-8 bytes.
 pub const MAX_LABEL_LEN: usize = 256;
+/// Maximum revocation reason length in UTF-8 bytes.
+const MAX_REASON_LEN: usize = 256;
 
 /// Which scope an entry or resolved setting came from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -68,25 +70,33 @@ pub struct TrustEntry {
     /// Optional human-readable label.
     pub label: Option<String>,
     /// Optional trust decision (`Some(true)` = trusted, `Some(false)` =
-    /// explicitly untrusted, `None` = unset in this scope).
+    /// explicitly untrusted or revoked, `None` = unset in this scope).
     pub trusted: Option<bool>,
+    /// Whether this key has been explicitly revoked in this scope.
+    pub revoked: bool,
+    /// Optional revocation reason (only meaningful when `revoked` is `true`).
+    pub revocation_reason: Option<String>,
 }
 
 impl TrustEntry {
-    /// Returns `true` when this entry carries neither a label nor a trust flag.
+    /// Returns `true` when this entry carries neither a label, trust flag, nor revocation.
     pub fn is_empty(&self) -> bool {
-        self.label.is_none() && self.trusted.is_none()
+        self.label.is_none() && self.trusted.is_none() && !self.revoked
     }
 }
 
-/// The effective label, trust status, and scope for a `Key_ID` after merging
-/// repo-local overrides over user-global entries.
+/// The effective label, trust status, revocation status, and scope for a
+/// `Key_ID` after merging repo-local overrides over user-global entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedTrust {
     /// Effective human-readable label, if any.
     pub label: Option<String>,
-    /// Whether this key is locally trusted.
+    /// Whether this key is locally trusted (always `false` when `revoked` is `true`).
     pub trusted: bool,
+    /// Whether this key is revoked.
+    pub revoked: bool,
+    /// Optional revocation reason when `revoked` is `true`.
+    pub revocation_reason: Option<String>,
     /// Scope providing the highest-precedence entry for this key.
     pub scope: TrustScope,
 }
@@ -151,7 +161,8 @@ impl ScopeStore {
             let Some(trust_str) = parts.next() else {
                 return Err(malformed_line(&shown_path, line_no));
             };
-            let label_hex = parts.next();
+            let label_col = parts.next();
+            let reason_col = parts.next();
             if parts.next().is_some() {
                 return Err(malformed_line(&shown_path, line_no));
             }
@@ -161,18 +172,23 @@ impl ScopeStore {
                     "trust store {shown_path} line {line_no}: invalid Key_ID"
                 ))
             })?;
-            let trusted = match trust_str {
-                "trusted" => Some(true),
-                "untrusted" => Some(false),
-                "unset" => None,
+            let (trusted, revoked) = match trust_str {
+                "trusted" => (Some(true), false),
+                "untrusted" => (Some(false), false),
+                "unset" => (None, false),
+                "revoked" => (Some(false), true),
                 _ => {
                     return Err(CliError::Key(format!(
                         "trust store {shown_path} line {line_no}: invalid trust value"
                     )));
                 }
             };
-            let label = match label_hex {
+            if !revoked && reason_col.is_some() {
+                return Err(malformed_line(&shown_path, line_no));
+            }
+            let label = match label_col {
                 None => None,
+                Some("-") if revoked && reason_col.is_some() => None,
                 Some(hex_str) => {
                     let raw = hex::decode(hex_str).map_err(|_| {
                         CliError::Key(format!(
@@ -188,9 +204,34 @@ impl ScopeStore {
                     Some(label)
                 }
             };
+            let revocation_reason = match reason_col {
+                None => None,
+                Some(hex_str) => {
+                    let raw = hex::decode(hex_str).map_err(|_| {
+                        CliError::Key(format!(
+                            "trust store {shown_path} line {line_no}: invalid revocation reason encoding"
+                        ))
+                    })?;
+                    let reason = String::from_utf8(raw).map_err(|_| {
+                        CliError::Key(format!(
+                            "trust store {shown_path} line {line_no}: revocation reason is not valid UTF-8"
+                        ))
+                    })?;
+                    validate_reason(&reason)?;
+                    Some(reason)
+                }
+            };
 
             if entries
-                .insert(key_id, TrustEntry { label, trusted })
+                .insert(
+                    key_id,
+                    TrustEntry {
+                        label,
+                        trusted,
+                        revoked,
+                        revocation_reason,
+                    },
+                )
                 .is_some()
             {
                 return Err(CliError::Key(format!(
@@ -207,6 +248,28 @@ impl ScopeStore {
         out.push('\n');
         for (key_id, entry) in &self.entries {
             if entry.is_empty() {
+                continue;
+            }
+            if entry.revoked {
+                let _ = write!(out, "{} revoked", hex::encode(key_id.as_bytes()));
+                match (&entry.label, &entry.revocation_reason) {
+                    (None, None) => {}
+                    (Some(label), None) => {
+                        out.push(' ');
+                        out.push_str(&hex::encode(label.as_bytes()));
+                    }
+                    (None, Some(reason)) => {
+                        out.push_str(" - ");
+                        out.push_str(&hex::encode(reason.as_bytes()));
+                    }
+                    (Some(label), Some(reason)) => {
+                        out.push(' ');
+                        out.push_str(&hex::encode(label.as_bytes()));
+                        out.push(' ');
+                        out.push_str(&hex::encode(reason.as_bytes()));
+                    }
+                }
+                out.push('\n');
                 continue;
             }
             let trust_str = match entry.trusted {
@@ -253,12 +316,38 @@ impl ScopeStore {
     }
 
     /// Marks `id` as trusted in this scope, optionally setting its label.
+    /// Clears any prior revocation state in this scope.
     pub fn set_trusted(&mut self, id: KeyId, label: Option<String>) -> Result<(), CliError> {
         if let Some(ref l) = label {
             validate_label(l)?;
         }
         let entry = self.entries.entry(id).or_default();
         entry.trusted = Some(true);
+        entry.revoked = false;
+        entry.revocation_reason = None;
+        if let Some(label) = label {
+            entry.label = Some(label);
+        }
+        Ok(())
+    }
+
+    /// Marks `id` as explicitly revoked in this scope with an optional reason.
+    pub fn set_revoked(
+        &mut self,
+        id: KeyId,
+        reason: Option<String>,
+        label: Option<String>,
+    ) -> Result<(), CliError> {
+        if let Some(ref r) = reason {
+            validate_reason(r)?;
+        }
+        if let Some(ref l) = label {
+            validate_label(l)?;
+        }
+        let entry = self.entries.entry(id).or_default();
+        entry.trusted = Some(false);
+        entry.revoked = true;
+        entry.revocation_reason = reason;
         if let Some(label) = label {
             entry.label = Some(label);
         }
@@ -274,15 +363,19 @@ impl ScopeStore {
     pub fn clear_trust(&mut self, id: KeyId, record_explicit_untrust: bool) -> bool {
         if record_explicit_untrust {
             let entry = self.entries.entry(id).or_default();
-            let changed = entry.trusted != Some(false);
+            let changed = entry.trusted != Some(false) || entry.revoked;
             entry.trusted = Some(false);
+            entry.revoked = false;
+            entry.revocation_reason = None;
             return changed;
         }
         let Some(entry) = self.entries.get_mut(&id) else {
             return false;
         };
-        let changed = entry.trusted.is_some();
+        let changed = entry.trusted.is_some() || entry.revoked;
         entry.trusted = None;
+        entry.revoked = false;
+        entry.revocation_reason = None;
         if entry.is_empty() {
             self.entries.remove(&id);
         }
@@ -368,7 +461,13 @@ impl TrustStore {
                 *id,
                 ResolvedTrust {
                     label: g.label.clone(),
-                    trusted: g.trusted.unwrap_or(false),
+                    trusted: !g.revoked && g.trusted.unwrap_or(false),
+                    revoked: g.revoked,
+                    revocation_reason: if g.revoked {
+                        g.revocation_reason.clone()
+                    } else {
+                        None
+                    },
                     scope: TrustScope::Global,
                 },
             );
@@ -379,14 +478,28 @@ impl TrustStore {
                 .label
                 .clone()
                 .or_else(|| base.as_ref().and_then(|b| b.label.clone()));
-            let trusted = l
-                .trusted
-                .unwrap_or_else(|| base.as_ref().is_some_and(|b| b.trusted));
+            let (trusted, revoked, revocation_reason) = if l.revoked {
+                (
+                    false,
+                    true,
+                    l.revocation_reason
+                        .clone()
+                        .or_else(|| base.as_ref().and_then(|b| b.revocation_reason.clone())),
+                )
+            } else if let Some(local_trusted) = l.trusted {
+                (local_trusted, false, None)
+            } else if let Some(b) = &base {
+                (b.trusted, b.revoked, b.revocation_reason.clone())
+            } else {
+                (false, false, None)
+            };
             entries.insert(
                 *id,
                 ResolvedTrust {
                     label,
                     trusted,
+                    revoked,
+                    revocation_reason,
                     scope: TrustScope::Local,
                 },
             );
@@ -405,9 +518,24 @@ impl TrustStore {
         self.entries.get(id).and_then(|e| e.label.as_deref())
     }
 
-    /// Returns whether `id` is locally trusted.
+    /// Returns whether `id` is locally trusted (always `false` if revoked).
     pub fn is_trusted(&self, id: &KeyId) -> bool {
-        self.entries.get(id).is_some_and(|e| e.trusted)
+        self.entries
+            .get(id)
+            .is_some_and(|e| e.trusted && !e.revoked)
+    }
+
+    /// Returns whether `id` is explicitly revoked.
+    pub fn is_revoked(&self, id: &KeyId) -> bool {
+        self.entries.get(id).is_some_and(|e| e.revoked)
+    }
+
+    /// Returns the revocation reason for `id`, if revoked with a reason.
+    pub fn revocation_reason(&self, id: &KeyId) -> Option<&str> {
+        self.entries
+            .get(id)
+            .filter(|e| e.revoked)
+            .and_then(|e| e.revocation_reason.as_deref())
     }
 
     /// Returns all merged entries in sorted `Key_ID` order.
@@ -453,6 +581,22 @@ pub fn validate_label(label: &str) -> Result<(), CliError> {
         return Err(CliError::Key(format!(
             "label is too long ({} bytes; maximum is {MAX_LABEL_LEN} bytes)",
             label.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Validates a human-readable revocation reason.
+fn validate_reason(reason: &str) -> Result<(), CliError> {
+    if reason.is_empty() {
+        return Err(CliError::Key(
+            "revocation reason must not be empty".to_owned(),
+        ));
+    }
+    if reason.len() > MAX_REASON_LEN {
+        return Err(CliError::Key(format!(
+            "revocation reason is too long ({} bytes; maximum is {MAX_REASON_LEN} bytes)",
+            reason.len()
         )));
     }
     Ok(())
@@ -555,6 +699,8 @@ mod tests {
             Some(&ResolvedTrust {
                 label: Some("local-a".to_owned()),
                 trusted: true,
+                revoked: false,
+                revocation_reason: None,
                 scope: TrustScope::Local,
             })
         );
@@ -563,6 +709,8 @@ mod tests {
             Some(&ResolvedTrust {
                 label: Some("global-b".to_owned()),
                 trusted: false,
+                revoked: false,
+                revocation_reason: None,
                 scope: TrustScope::Local,
             })
         );
@@ -571,9 +719,58 @@ mod tests {
             Some(&ResolvedTrust {
                 label: Some("local-c".to_owned()),
                 trusted: true,
+                revoked: false,
+                revocation_reason: None,
                 scope: TrustScope::Local,
             })
         );
+    }
+
+    #[test]
+    fn revocation_round_trips_and_merges_with_backward_compatible_format_1() {
+        let a = key_id(0x11);
+        let b = key_id(0x22);
+        let c = key_id(0x33);
+
+        let mut global = ScopeStore::default();
+        global.set_trusted(a, Some("alice".to_owned())).unwrap();
+        global
+            .set_revoked(
+                b,
+                Some("lost laptop".to_owned()),
+                Some("bob-old".to_owned()),
+            )
+            .unwrap();
+        global
+            .set_revoked(c, Some("compromised key".to_owned()), None)
+            .unwrap();
+
+        let rendered = global.render();
+        assert!(rendered.starts_with("format = 1\n"), "{rendered}");
+        let parsed = ScopeStore::parse(rendered.as_bytes(), Path::new("key-trust")).unwrap();
+        assert_eq!(parsed, global);
+
+        // Local label-only override preserves global revocation; local revocation overrides global trust.
+        let mut local = ScopeStore::default();
+        local.set_label(b, "bob-renamed".to_owned()).unwrap();
+        local
+            .set_revoked(a, Some("rotated".to_owned()), None)
+            .unwrap();
+
+        let merged = TrustStore::merge(&global, &local);
+        assert!(merged.is_revoked(&a));
+        assert!(!merged.is_trusted(&a));
+        assert_eq!(merged.label(&a), Some("alice"));
+        assert_eq!(merged.revocation_reason(&a), Some("rotated"));
+
+        assert!(merged.is_revoked(&b));
+        assert!(!merged.is_trusted(&b));
+        assert_eq!(merged.label(&b), Some("bob-renamed"));
+        assert_eq!(merged.revocation_reason(&b), Some("lost laptop"));
+
+        assert!(merged.is_revoked(&c));
+        assert_eq!(merged.label(&c), None);
+        assert_eq!(merged.revocation_reason(&c), Some("compromised key"));
     }
 
     #[test]
