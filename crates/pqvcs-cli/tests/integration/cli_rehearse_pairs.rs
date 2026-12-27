@@ -7,11 +7,11 @@ use std::fs;
 use std::process::Output;
 use std::sync::OnceLock;
 
-use pqvcs_cli_test_support::git::{
-    git_ok, run_ord_in_process, run_ord_in_process_with_env, write_loose_branch,
-};
+use pqvcs_cli_test_support::git::{git_ok, run_ord_in_process, run_ord_in_process_with_env};
 use pqvcs_cli_test_support::git::{init_git, RepoTemplate};
-use pqvcs_cli_test_support::git_in_process::{init_default_in_process, save_message_in_process};
+use pqvcs_cli_test_support::git_in_process::{
+    init_default_in_process, save_message_in_process, write_loose_branch,
+};
 use pqvcs_cli_test_support::m9_support::{digest_diff, tree_digest};
 use pqvcs_cli_test_support::{shared_keys, OrdHarness};
 

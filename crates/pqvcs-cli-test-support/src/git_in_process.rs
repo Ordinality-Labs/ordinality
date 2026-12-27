@@ -209,3 +209,68 @@ pub fn run_agent_in_process(
     let ctx = super::run_context_with_child_dir(ord);
     pqvcs_cli::commands::agent::run_agent_in_process(args, &ctx)
 }
+
+/// Creates Git branch `refs/heads/<name>` from commit OID `from` with `files`
+/// written as loose blobs/trees/commit in-process (spawning zero Git processes)
+/// and returns the new commit's lowercase hex OID.
+pub fn write_loose_branch(
+    ord: &OrdHarness,
+    from: &str,
+    name: &str,
+    files: &[(&str, Vec<u8>)],
+) -> String {
+    let from_id = super::git::git_id_from_hex(from);
+    let format = from_id.format();
+    let git = pqvcs_cli::git::binary::Git::find(&ord.work()).unwrap();
+    let mut cat = pqvcs_cli::git::objects::CatFile::start(&git).unwrap();
+    let (kind, commit_body) = cat
+        .read(&from_id)
+        .unwrap()
+        .unwrap_or_else(|| panic!("parent commit {from} missing"));
+    assert_eq!(kind, pqvcs_kernel::git::GitObjectType::Commit);
+    let parsed = pqvcs_kernel::git::parse_commit_body(format, &commit_body).unwrap();
+    let (tree_kind, base_tree_body) = cat
+        .read(&parsed.tree)
+        .unwrap()
+        .expect("parent commit tree missing");
+    assert_eq!(tree_kind, pqvcs_kernel::git::GitObjectType::Tree);
+    let mut entries = pqvcs_cli::git::objects::parse_tree(format, &base_tree_body).unwrap();
+
+    let objects_dir = git.common_dir().join("objects");
+    let writer = pqvcs_cli::git::objects::LooseWriter::new(objects_dir, format);
+    for (path, bytes) in files {
+        assert!(
+            !path.contains('/'),
+            "write_loose_branch currently expects top-level file paths, got {path}"
+        );
+        let blob_id = writer
+            .write(pqvcs_kernel::git::GitObjectType::Blob, bytes)
+            .unwrap();
+        let name_bytes = path.as_bytes();
+        if let Some(existing) = entries.iter_mut().find(|e| e.name == name_bytes) {
+            existing.mode = 0o100_644;
+            existing.id = blob_id;
+        } else {
+            entries.push(pqvcs_cli::git::objects::GitTreeEntry {
+                mode: 0o100_644,
+                name: name_bytes.to_vec(),
+                id: blob_id,
+            });
+        }
+    }
+
+    let new_tree_body = pqvcs_cli::git::objects::tree_body(&entries).unwrap();
+    let new_tree_id = writer
+        .write(pqvcs_kernel::git::GitObjectType::Tree, &new_tree_body)
+        .unwrap();
+    let new_tree_hex = hex::encode(new_tree_id.bytes());
+    let commit_hex = super::git::write_loose_commit(&writer, &new_tree_hex, Some(from), name);
+    writer.flush().unwrap();
+
+    let ref_path = git.common_dir().join("refs").join("heads").join(name);
+    if let Some(parent) = ref_path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(&ref_path, format!("{commit_hex}\n")).unwrap();
+    commit_hex
+}
