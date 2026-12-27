@@ -3,12 +3,12 @@
 #[cfg(test)]
 use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsStr;
 use std::io::Write;
 
 use clap::Args;
 use pqvcs_cli_core::wc::portable::portability_warnings;
 use pqvcs_cli_engine::wc::scan::{self, Warning};
+use pqvcs_cli_git::git::remotes::{observe_all_upstreams, BranchUpstream};
 use pqvcs_cli_git::{git::lfs, BridgeContextGitExt};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::git::{GitId, HeadState};
@@ -519,16 +519,6 @@ mod attributes;
 use self::attributes::status_attributes;
 use self::attributes::LazyStatusAttributes;
 
-/// Upstream tracking status for the attached Git branch.
-struct UpstreamStatus {
-    /// Upstream ref name (with `refs/remotes/` stripped when applicable).
-    name: Vec<u8>,
-    /// Commits reachable from local branch but not upstream.
-    ahead: u64,
-    /// Commits reachable from upstream but not local branch.
-    behind: u64,
-}
-
 /// What `ord status` learned about the colocated Git repository.
 enum GitObservation {
     /// The Bridge can read Git.
@@ -538,7 +528,7 @@ enum GitObservation {
         /// `HEAD` and the managed refs as Git has them now.
         state: GitState,
         /// Ahead/behind counts against the configured upstream ref, if any.
-        upstream: Option<UpstreamStatus>,
+        upstream: Option<Box<BranchUpstream>>,
         /// The Git operation in progress, if one blocks `HEAD` and the index.
         operation: Option<&'static str>,
         /// Paths skip-worktree because of Git's sparse checkout, not the Bridge.
@@ -615,7 +605,7 @@ fn observe_git(
             state
         }
     };
-    let upstream = observe_upstream(&git, &state);
+    let upstream = observe_upstream(&git, &state).map(Box::new);
     let operation = index::in_progress(git.git_dir())?;
     let sparse_file = bridge.sparse_checkout_exists(&git_dirs);
     let sparse = if !config.sparse_checkout && !sparse_file {
@@ -656,95 +646,14 @@ fn observe_git(
     }))
 }
 
-#[cfg(unix)]
-fn os_ref_name(name: &[u8]) -> Option<&OsStr> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(OsStr::from_bytes(name))
-}
-
-#[cfg(not(unix))]
-fn os_ref_name(name: &[u8]) -> Option<&OsStr> {
-    std::str::from_utf8(name).ok().map(OsStr::new)
-}
-
 /// Computes ahead/behind commit counts for the attached local branch against
-/// its configured Git upstream ref, returning `None` when no upstream is set
-/// or the upstream ref does not exist locally yet.
-fn observe_upstream(git: &Git, state: &GitState) -> Option<UpstreamStatus> {
+/// its configured Git upstream ref using the shared batched helper.
+fn observe_upstream(git: &Git, state: &GitState) -> Option<BranchUpstream> {
     let HeadState::Attached(local_ref) = &state.head else {
         return None;
     };
-    let local_oid = state.refs.get(local_ref)?;
-    // Fast path: avoid spawning `git` on repositories with no branch upstream
-    // tracking configured (preserves zero-child `ord status` on the no-change path).
-    // Read `common_dir/config` so linked worktrees share the zero-child fast path.
-    if let Ok(BoundedFile::Bytes(cfg)) =
-        read_bounded(&git.config_path(), crate::git::MAX_GIT_CONFIG_BYTES)
-    {
-        let lower = cfg.to_ascii_lowercase();
-        let has_branch_section = lower.windows(b"[branch ".len()).any(|w| w == b"[branch ");
-        let has_merge_key = lower.windows(b"merge".len()).any(|w| w == b"merge");
-        if !has_branch_section || !has_merge_key {
-            return None;
-        }
-    }
-    let local_ref_os = os_ref_name(local_ref)?;
-    let upstream_out = git
-        .run(
-            &[
-                OsStr::new("for-each-ref"),
-                OsStr::new("--format=%(upstream)"),
-                OsStr::new("--"),
-                local_ref_os,
-            ],
-            b"",
-        )
-        .ok()?;
-    let upstream_ref = upstream_out
-        .split(|&b| b == b'\n')
-        .next()
-        .unwrap_or_default();
-    if upstream_ref.is_empty() {
-        return None;
-    }
-    let upstream_oid = state.refs.get(upstream_ref)?;
-    let display_name = upstream_ref
-        .strip_prefix(b"refs/remotes/")
-        .or_else(|| upstream_ref.strip_prefix(b"refs/heads/"))
-        .unwrap_or(upstream_ref)
-        .to_vec();
-    if local_oid == upstream_oid {
-        return Some(UpstreamStatus {
-            name: display_name,
-            ahead: 0,
-            behind: 0,
-        });
-    }
-    let range = format!(
-        "{}...{}",
-        hex::encode(local_oid.bytes()),
-        hex::encode(upstream_oid.bytes())
-    );
-    let counts_out = git
-        .run(
-            &[
-                OsStr::new("rev-list"),
-                OsStr::new("--left-right"),
-                OsStr::new("--count"),
-                OsStr::new(&range),
-            ],
-            b"",
-        )
-        .ok()?;
-    let line = std::str::from_utf8(&counts_out).ok()?.trim();
-    let mut parts = line.split_ascii_whitespace();
-    let ahead: u64 = parts.next()?.parse().ok()?;
-    let behind: u64 = parts.next()?.parse().ok()?;
-    Some(UpstreamStatus {
-        name: display_name,
-        ahead,
-        behind,
-    })
+    let branch = local_ref.strip_prefix(b"refs/heads/")?;
+    observe_all_upstreams(git).remove(branch)
 }
 
 /// Whether `.ord/git/export-pending` records a pending Git index update.
@@ -798,7 +707,7 @@ fn render_git_section(
             pending_index,
             ..
         } => {
-            render_git_head(out, state, upstream.as_ref(), style);
+            render_git_head(out, state, upstream.as_deref(), style);
             render_parked_branches(out, state, view, rev_unique, style);
             if *pending_index {
                 line(
@@ -825,8 +734,11 @@ fn render_git_section(
     }
 }
 
-fn format_upstream_tracking(upstream: &UpstreamStatus) -> String {
+fn format_upstream_tracking(upstream: &BranchUpstream) -> String {
     let name = escape(&upstream.name);
+    if upstream.gone {
+        return format!("tracking {name}, gone");
+    }
     match (upstream.ahead, upstream.behind) {
         (0, 0) => format!("tracking {name}, up to date"),
         (ahead, 0) => format!("tracking {name}, ahead {ahead}"),
@@ -838,7 +750,7 @@ fn format_upstream_tracking(upstream: &UpstreamStatus) -> String {
 fn render_git_head(
     out: &mut String,
     state: &GitState,
-    upstream: Option<&UpstreamStatus>,
+    upstream: Option<&BranchUpstream>,
     style: Style,
 ) {
     match &state.head {
