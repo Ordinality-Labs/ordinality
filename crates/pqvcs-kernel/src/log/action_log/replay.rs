@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use super::super::authorize::{check_profile, record_type, RecordType};
-use super::super::{ServerEnvelope, StoredEntry};
+use super::super::{ServerEnvelope, StoredEntry, StoredEntryRef};
 use super::LogState;
 use crate::crypto::Profile;
 use crate::encoding::Canonical;
@@ -25,8 +25,12 @@ use crate::merkle::leaf_hash;
 pub(super) const REPLAY_PARALLEL_THRESHOLD: usize = 64;
 
 /// Maximum number of entries buffered per batch when streaming from
-/// [`LogStorage::iter`](super::super::LogStorage::iter) in [`ActionLog::open`](super::ActionLog::open).
+/// [`LogStorage::iter`](super::super::LogStorage::iter) in [`ActionLog::open`](super::ActionLog::open)
+/// or [`FileLogStorage`](super::super::FileLogStorage) in [`ActionLog::open_file`](super::ActionLog::open_file).
 pub(super) const REPLAY_OPEN_BATCH_SIZE: usize = 1024;
+
+/// Maximum byte budget per streamed frame batch in [`ActionLog::open_file`](super::ActionLog::open_file).
+pub(super) const REPLAY_OPEN_BATCH_BYTES: usize = 8 * 1024 * 1024;
 
 /// Per-entry decoded fields and digests computed in the parallel pre-hash stage.
 pub(super) struct PrehashedEntry {
@@ -40,32 +44,32 @@ pub(super) struct PrehashedEntry {
 /// Decodes and hashes one stored entry independently of prior log state.
 pub(super) fn prehash_entry(
     index: u64,
-    stored: &StoredEntry,
+    stored: StoredEntryRef<'_>,
     alg: HashAlgorithm,
     profile: Profile,
     is_identity: bool,
 ) -> Result<PrehashedEntry, KernelError> {
     let corrupt = KernelError::Corrupt { index };
     let env =
-        ServerEnvelope::decode(&stored.envelope).map_err(|_| KernelError::Corrupt { index })?;
+        ServerEnvelope::decode(stored.envelope).map_err(|_| KernelError::Corrupt { index })?;
     if env.index != index {
         return Err(corrupt);
     }
-    let entry_id = alg.digest(&stored.payload);
+    let entry_id = alg.digest(stored.payload);
     if env.entry_id != entry_id {
         return Err(corrupt);
     }
-    if env.sig_hash != alg.digest(stored.signature.bytes()) {
+    if env.sig_hash != alg.digest(stored.signature_bytes) {
         return Err(corrupt);
     }
-    let Ok((kind, tag)) = record_type(is_identity, &stored.payload) else {
+    let Ok((kind, tag)) = record_type(is_identity, stored.payload) else {
         return Err(corrupt);
     };
-    if check_profile(&stored.payload, tag, profile).is_err() {
+    if check_profile(stored.payload, tag, profile).is_err() {
         return Err(corrupt);
     }
-    let envelope_hash = alg.digest(&stored.envelope);
-    let merkle_leaf = leaf_hash(alg, &stored.envelope);
+    let envelope_hash = alg.digest(stored.envelope);
+    let merkle_leaf = leaf_hash(alg, stored.envelope);
     Ok(PrehashedEntry {
         prev_entry_hash: env.prev_entry_hash,
         entry_id,
@@ -118,7 +122,7 @@ fn prehash_entries_parallel(
             break;
         };
         let res = match entry_index(base_index, idx) {
-            Ok(index) => prehash_entry(index, stored, alg, profile, is_identity),
+            Ok(index) => prehash_entry(index, stored.as_ref(), alg, profile, is_identity),
             Err(err) => Err(err),
         };
         if res.is_err() {
@@ -177,7 +181,7 @@ impl LogState {
         let mut index = base_index;
         for (stored, slot) in entries.iter().zip(slots) {
             let prehashed = slot.into_inner().ok_or(KernelError::Corrupt { index })??;
-            self.apply_prehashed(index, stored, prehashed)?;
+            self.apply_prehashed(index, stored.as_ref(), prehashed)?;
             index = index.checked_add(1).ok_or(KernelError::Corrupt { index })?;
         }
         Ok(index)
