@@ -9,6 +9,8 @@ docs/m8/compatibility-vectors/manifest.json
 docs/m8/compatibility-manifest.json
 docs/m8/case-fragments/**
 docs/m7/qualification-case-manifest.json
+docs/m7/independent-audit-m7.md
+docs/m7/m6-postfix-audit-ledger.md
 docs/m9/corpus/**
 crates/pqvcs-kernel/vectors/**
 Cargo.lock

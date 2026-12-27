@@ -605,6 +605,63 @@ bc0cf692d21fdf45eaf2514b1ae99e657f3dc508450a8cbe0bc923e16ad5d9a84be53abf6244333a
 9c13e23d87a5d07e6ed32d6f1826cb17379e3deda800cdf60129c4a49731f0b43478d2113b05524732bbbd8d56186d67e017141b2d8f35e8e3dc2c96aa3da671 ; SHA-512 Object_ID digest
 ```
 
+### 6.3 Multi-workspace `pqvcs/gitsync/v2` vectors
+
+When one or more secondary workspaces have recorded `HEAD` states, `Git_Sync_Record` uses domain tag `pqvcs/gitsync/v2` and appends field 7: a non-empty list of `(workspace_name: bytes, head_kind: u64, head_value: bytes)` entries sorted strictly ascending by `workspace_name`, excluding empty names and `default`. In [vector `sync-records-v2.txt`](../../crates/pqvcs-kernel/vectors/git/sync-records-v2.txt):
+
+**Case `sha1-with-secondary-workspaces` (`sync-records-v2.txt`).**
+
+```hex sync-records-v2.txt sha1-with-secondary-workspaces encoding
+70717663732f67697473796e632f763200 ; domain tag pqvcs/gitsync/v2, then NUL
+0000000000000001         ; 1 object format: sha1
+0000000000000001         ; 2 default HEAD kind: attached
+0000000f 726566732f68656164732f6d61696e ; 3 default HEAD ref name
+00000002                 ; 4 managed ref count
+00000012 726566732f68656164732f66656174757265 ; refs/heads/feature
+00000014 1111111111111111111111111111111111111111 ; commit id
+0000000f 726566732f68656164732f6d61696e ; refs/heads/main
+00000014 64ae1fb64118eb18ff1b9ba6924a86923bcf276e ; commit id
+00000001                 ; 5 Git_Commit_Record count
+00000006 736861333834 00000030 ce713fa11480d0425e8629512c46a3f9367bc09acf3816ff5313d3415fde9cf162a61dee1d25800ccf5a422b46c6b650 ; commit record
+00000001                 ; 6 Revision count
+00000006 736861333834 00000030 444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444 ; revision
+00000002                 ; 7 secondary workspace HEAD count
+00000007 6167656e742d61 0000000000000001 00000012 726566732f68656164732f66656174757265 ; agent-a attached refs/heads/feature
+00000007 6167656e742d62 0000000000000002 00000014 64ae1fb64118eb18ff1b9ba6924a86923bcf276e ; agent-b detached commit
+```
+
+```hex sync-records-v2.txt sha1-with-secondary-workspaces sha384
+8163785a7bdb7ee07c16125e31818ec09ce642634ddbe4d2ebf204923b53c4a8f7a81d938c1a0fc29c3ed7ab76744ab8 ; SHA-384 Object_ID digest
+```
+
+```hex sync-records-v2.txt sha1-with-secondary-workspaces sha512
+c3c2c1e110de0f7bbf504ed9be7feed807bc61569553b060f664eeaa1107b2e3cf259a0329d2fd40e545cd11345b30962d58b76cad2693eff3e59bf26c3f1c57 ; SHA-512 Object_ID digest
+```
+
+**Case `sha256-with-secondary-unborn` (`sync-records-v2.txt`).**
+
+```hex sync-records-v2.txt sha256-with-secondary-unborn encoding
+70717663732f67697473796e632f763200 ; domain tag pqvcs/gitsync/v2, then NUL
+0000000000000002         ; 1 object format: sha256
+0000000000000002         ; 2 default HEAD kind: detached
+00000020 2222222222222222222222222222222222222222222222222222222222222222 ; 3 default HEAD commit
+00000001                 ; 4 managed ref count
+0000000f 726566732f68656164732f6d61696e ; refs/heads/main
+00000020 2222222222222222222222222222222222222222222222222222222222222222 ; commit id
+00000000                 ; 5 Git_Commit_Record count
+00000000                 ; 6 Revision count
+00000001                 ; 7 secondary workspace HEAD count
+00000006 726576696577 0000000000000003 0000000e 726566732f68656164732f776970 ; review unborn refs/heads/wip
+```
+
+```hex sync-records-v2.txt sha256-with-secondary-unborn sha384
+1e3fc2c90ea00634cef3497e2feffdf850a3b148518dbeed106d1e036274b4bec303870d52a539fe4186a09beb3e9430 ; SHA-384 Object_ID digest
+```
+
+```hex sync-records-v2.txt sha256-with-secondary-unborn sha512
+1036cd90fad1d1c2dde26ab74d7705803bc11b8781fc4b1d57c2ce4a88927345e8b6540ea13cc04da4e0e80aab8bb6418897697429702e122ff38562b0481d76 ; SHA-512 Object_ID digest
+```
+
 ## 7. Git_Link (`pqvcs/gitlink/v1`) and Entry_Kind 6
 
 A Git_Link holds a submodule's commit ID (Requirement 2.4):
