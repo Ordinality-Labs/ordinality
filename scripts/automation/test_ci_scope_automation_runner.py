@@ -81,7 +81,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
-                    "cache_pruning": "true",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
                 {
@@ -93,7 +93,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
-                    "cache_pruning": "true",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
             ),

@@ -88,7 +88,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         for job_name, expected_if, expected_needs in (
             (
                 "windows_secondary_fault_build",
-                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
+                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
                 "needs: [scope]",
             ),
             (
@@ -98,13 +98,14 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             ),
             (
                 "windows_secondary_no_default",
-                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
+                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
                 "needs: [scope]",
             ),
         ):
             job_body = self._extract_check_workflow_job_body(workflow_text, job_name)
             self.assertIn(expected_if, job_body)
             self.assertIn(expected_needs, job_body)
+            self.assertNotIn("needs.scope.outputs.cache_pruning == 'true'\n", job_body)
         for job_name, lane in (
             ("windows_secondary_fault_build", "FaultTests"),
         ):

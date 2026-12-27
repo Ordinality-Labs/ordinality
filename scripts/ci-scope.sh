@@ -146,7 +146,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            .github/workflows/check.yml|scripts/check.ps1|scripts/check.sh|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py)
+            scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py)
                 cache_pruning=true
                 ;;
         esac
