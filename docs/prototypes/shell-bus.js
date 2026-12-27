@@ -12,10 +12,96 @@
       .replace(/"/g, '&quot;');
   }
 
+  function normalizeActionLog(data) {
+    var items = (data && data.actionLogItems) || {};
+    var order = (data && data.actionLogOrder) || Object.keys(items);
+    if (!order.length) return data;
+    var legacy = Array.isArray(data.actionLog) ? data.actionLog : [];
+    var undoCfg = data.actionLogUndo || null;
+    data.actionLog = order
+      .map(function (id) {
+        var item = items[id];
+        if (!item) return null;
+        var match = legacy.find(function (e) {
+          return (
+            (e.id && e.id === id) ||
+            (item.proofId && e.proofId === item.proofId) ||
+            (item.bridgeId && e.changeId === item.bridgeId)
+          );
+        });
+        var actor =
+          item.actor === 'bridge' ||
+          (item.node === 'root' && String(item.title || '').indexOf('Bridge') !== -1)
+            ? 'bridge'
+            : item.actor || (match && match.actorType) || 'human';
+        var summaryHtml = item.cardSummaryMuted
+          ? escapeHtml(item.cardSummaryPrefix || '') +
+            ' <span class="summary-mono-ink">' +
+            escapeHtml(item.cardSummaryTarget || '') +
+            '</span>'
+          : '<span class="' +
+            (actor === 'agent' ? 'actor-agent' : 'actor-human') +
+            '">' +
+            escapeHtml(item.cardActorLabel || '') +
+            '</span> ' +
+            escapeHtml(item.cardVerb || '') +
+            ' <span class="' +
+            (item.cardSummaryStyle === 'mono' ? 'summary-mono' : 'summary-strong') +
+            '">' +
+            escapeHtml(item.cardSummaryTarget || '') +
+            '</span>';
+        var paths =
+          item.paths ||
+          (match && match.paths) ||
+          (item.files || []).map(function (f) {
+            return f.path;
+          });
+        var isUndoTarget = undoCfg && undoCfg.targetRevId === id;
+        return Object.assign({}, item, {
+          id: id,
+          opId: item.opId || (match && match.opId) || 'op_' + id,
+          runId:
+            item.runId !== undefined
+              ? item.runId
+              : match && match.runId !== undefined
+                ? match.runId
+                : isUndoTarget
+                  ? undoCfg.runId
+                  : null,
+          changeId: item.changeId || (match && match.changeId) || item.bridgeId || 'ord-change-' + id,
+          actor: actor,
+          actorType: actor,
+          node: item.node || (match && match.delegationNode) || 'root',
+          delegationNode: item.node || (match && match.delegationNode) || 'root',
+          timeLabel: item.timeLabel || item.cardTime || 'just now',
+          summaryHtml: item.summaryHtml || summaryHtml,
+          summaryMuted: Boolean(item.cardSummaryMuted || item.summaryMuted),
+          summary:
+            item.summary ||
+            (match && match.summary) ||
+            (item.cardSummaryMuted
+              ? (item.cardSummaryPrefix || '') + ' ' + (item.cardSummaryTarget || '')
+              : (item.cardActorLabel || '') +
+                ' ' +
+                (item.cardVerb || '') +
+                ' ' +
+                (item.cardSummaryTarget || '')),
+          warrantTag: item.warrantTag || (isUndoTarget ? undoCfg.warrantTag : null),
+          reversible: item.reversible !== false,
+          reverted: Boolean(item.reverted),
+          preservedLabel:
+            item.preservedLabel || (match && match.preservedLabel) || 'prior checkpoints',
+          paths: paths
+        });
+      })
+      .filter(Boolean);
+    return data;
+  }
+
   function cloneRepoFixtures(repoId) {
     var byRepo = global.ORD_FIXTURES_BY_REPO || {};
     var source = byRepo[repoId] || global.ORD_FIXTURES;
-    return JSON.parse(JSON.stringify(source));
+    return normalizeActionLog(JSON.parse(JSON.stringify(source)));
   }
 
   function syncSelectOptions(selectEl, options, selectedVal) {
@@ -55,9 +141,14 @@
       data.hostedPolicy.policyReleases.find(function (r) {
         return !r.activated;
       }) || data.hostedPolicy.policyReleases[0];
+    var maxActionId = (data.actionLog || []).reduce(function (acc, entry) {
+      var num = parseInt(entry.id, 10);
+      return !isNaN(num) && num > acc ? num : acc;
+    }, 4092);
     return {
       activeRevId: defaultRev,
       data: data,
+      nextActionLogId: maxActionId + 1,
       selectedConflictId: data.conflicts[0] ? data.conflicts[0].id : '',
       selectedHunkIndex: 0,
       resolverProofStatus: {},
@@ -112,8 +203,7 @@
 
   function renderActionLogRepoStructure(state) {
     var treeEl = document.getElementById('delegation-tree');
-    var cardsEl = document.getElementById('action-cards');
-    if (!treeEl || !cardsEl || treeEl.dataset.repoId === state.repoId) return;
+    if (!treeEl || treeEl.dataset.repoId === state.repoId) return;
     treeEl.dataset.repoId = state.repoId;
 
     var treeNodes = (state.data && state.data.actionLogTree) || [];
@@ -158,97 +248,9 @@
         );
       })
       .join('');
-
-    var items = (state.data && state.data.actionLogItems) || {};
-    var order = (state.data && state.data.actionLogOrder) || Object.keys(items);
-    var undoCfg = (state.data && state.data.actionLogUndo) || null;
-    cardsEl.innerHTML = order
-      .map(function (id) {
-        var item = items[id];
-        if (!item) return '';
-        var isUndoTarget = undoCfg && undoCfg.targetRevId === id;
-        var badgeCls =
-          item.actor === 'agent' ? 'card-kind-badge card-kind-agent' : 'card-kind-badge';
-        var badgeIdAttr = isUndoTarget ? ' id="' + escapeHtml(undoCfg.badgeId) + '"' : '';
-        var summaryHtml = item.cardSummaryMuted
-          ? '<span class="card-summary card-summary-muted">' +
-            escapeHtml(item.cardSummaryPrefix || '') +
-            ' <span class="summary-mono-ink">' +
-            escapeHtml(item.cardSummaryTarget || '') +
-            '</span></span>'
-          : '<span class="card-summary"><span class="' +
-            (item.actor === 'agent' ? 'actor-agent' : 'actor-human') +
-            '">' +
-            escapeHtml(item.cardActorLabel || '') +
-            '</span> ' +
-            escapeHtml(item.cardVerb || '') +
-            ' <span class="' +
-            (item.cardSummaryStyle === 'mono' ? 'summary-mono' : 'summary-strong') +
-            '">' +
-            escapeHtml(item.cardSummaryTarget || '') +
-            '</span></span>';
-        var undoHtml = '';
-        if (isUndoTarget) {
-          undoHtml =
-            '<div class="card-actions"><div class="card-actions-row">' +
-            '<button class="al-btn-primary" id="preview-undo-btn" type="button" aria-expanded="false" aria-controls="dry-run-panel">Preview Undo Run #' +
-            escapeHtml(undoCfg.runId) +
-            '</button><span class="warrant-tag">' +
-            escapeHtml(undoCfg.warrantTag) +
-            '</span></div><div class="dry-run-panel is-hidden" id="dry-run-panel" role="region" aria-label="Undo dry-run preview">' +
-            '<div class="dry-run-header"><span class="dry-run-status" id="dry-run-status">Dry-run ready</span><span class="dry-run-impact">' +
-            escapeHtml(undoCfg.impactSummary) +
-            '</span></div><ul class="dry-run-files" aria-label="Planned file operations">' +
-            undoCfg.files
-              .map(function (f) {
-                return (
-                  '<li><span class="dry-run-op' +
-                  (f.keep ? ' dry-run-op-keep' : '') +
-                  '">' +
-                  escapeHtml(f.op) +
-                  '</span><span>' +
-                  escapeHtml(f.label) +
-                  '</span></li>'
-                );
-              })
-              .join('') +
-            '</ul><div class="dry-run-controls">' +
-            '<button class="btn-confirm" id="confirm-undo-btn" type="button">' +
-            escapeHtml(undoCfg.confirmButtonLabel) +
-            '</button><button class="btn-ghost" id="cancel-undo-btn" type="button">Dismiss</button></div>' +
-            '<div class="undo-feedback is-hidden" id="undo-feedback">' +
-            escapeHtml(undoCfg.feedbackMessage) +
-            '</div></div></div>';
-        }
-        return (
-          '<article class="action-card" data-id="' +
-          escapeHtml(item.id) +
-          '" data-actor="' +
-          escapeHtml(item.actor) +
-          '" data-node="' +
-          escapeHtml(item.node) +
-          '"><button class="action-card-select" type="button" aria-pressed="false">' +
-          '<span class="card-top"><span class="card-badges"><span class="card-id">#' +
-          escapeHtml(item.id) +
-          '</span><span class="' +
-          badgeCls +
-          '"' +
-          badgeIdAttr +
-          '>' +
-          escapeHtml(item.title) +
-          '</span></span><span class="card-time tabular-nums">' +
-          escapeHtml(item.cardTime || '') +
-          '</span></span>' +
-          summaryHtml +
-          '</button>' +
-          undoHtml +
-          '</article>'
-        );
-      })
-      .join('');
   }
 
-  function formatCliLogOutput(state, repoLabel, hasExplicitFilter) {
+  function formatCliLogOutput(state, repoLabel, hasExplicitFilter, matchesFilterFn) {
     if (state.activeView === 'rehearsal-matrix' && !hasExplicitFilter) {
       var cands = (state.data.rehearsal && state.data.rehearsal.candidates) || [];
       return (
@@ -262,21 +264,17 @@
           .join('\n')
       );
     }
-    var items = (state.data && state.data.actionLogItems) || {};
-    var order = (state.data && state.data.actionLogOrder) || Object.keys(items);
-    var matchingItems = order
-      .map(function (k) {
-        return items[k];
-      })
-      .filter(function (item) {
-        if (!item) return false;
-        var actorMatch = state.actionLogFilter === 'all' || item.actor === state.actionLogFilter;
-        var nodeMatch =
-          state.actionLogNode === 'all' ||
-          state.actionLogNode === 'root' ||
-          item.node === state.actionLogNode;
-        return actorMatch && nodeMatch;
-      });
+    var entries = (state.data && state.data.actionLog) || [];
+    var matchingItems = entries.filter(function (item) {
+      if (!item) return false;
+      if (typeof matchesFilterFn === 'function') return matchesFilterFn(item);
+      var actor = item.actor || item.actorType || 'human';
+      var node = item.node || item.delegationNode || 'root';
+      var actorMatch = state.actionLogFilter === 'all' || actor === state.actionLogFilter;
+      var nodeMatch =
+        state.actionLogNode === 'all' || state.actionLogNode === 'root' || node === state.actionLogNode;
+      return actorMatch && nodeMatch;
+    });
     return (
       'repo: ' +
       repoLabel +
@@ -285,7 +283,15 @@
         ? '0 matching action log events.'
         : matchingItems
             .map(function (item) {
-              return '#' + item.id + '  ' + item.node + '  ' + item.title;
+              return (
+                '#' +
+                item.id +
+                '  ' +
+                (item.node || item.delegationNode) +
+                '  ' +
+                item.title +
+                (item.reverted ? ' (Reverted)' : '')
+              );
             })
             .join('\n'))
     );

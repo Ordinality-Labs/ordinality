@@ -66,12 +66,12 @@
   base.actionLogOrder = ['4092', '4091', '4090'];
   base.changeToActionId = {
     'ord-change-4b20': '4092',
+    'ord-change-1b04': '4092',
     'ord-change-4092': '4092',
     'ord-change-3e90': '4091',
     'ord-change-4091': '4091',
     'ord-change-7c1b': '4090',
-    'ord-change-4090': '4090',
-    'ord-change-1b04': '4090'
+    'ord-change-4090': '4090'
   };
   base.actionLogTree = [
     { id: 'root', label: 'Repo Root', indent: 0, kind: 'root' },
@@ -105,6 +105,9 @@
   base.actionLogItems = {
     '4092': {
       id: '4092',
+      opId: 'op_91f3a8',
+      runId: null,
+      changeId: 'ord-change-4b20',
       title: 'Human Checkpoint',
       cardTime: '2m ago',
       cardActorLabel: 'dan',
@@ -114,8 +117,10 @@
       actor: 'human',
       node: 'human:dan',
       proofId: 'pcc_1b049a12',
-      bridgeId: 'ord-change-1b04',
-      conflictId: 'store-rs',
+      bridgeId: 'ord-change-4b20',
+      conflictId: 'session-rs',
+      preservedLabel: 'prior checkpoints',
+      paths: ['src/auth/cookie.rs'],
       subtitle: 'actor: human:dan · device-signed checkpoint · 1 file in src/auth/',
       proof: {
         pccHash: 'sha384:4d19a7c2...e14f',
@@ -149,6 +154,9 @@
     },
     '4091': {
       id: '4091',
+      opId: 'op_91f4c2',
+      runId: '8f2a',
+      changeId: 'ord-change-3e90',
       title: 'Agent Run #8f2a',
       cardTime: '5m ago',
       cardActorLabel: 'agent:refactor-bot',
@@ -160,6 +168,9 @@
       proofId: 'pcc_8f2a9c41',
       bridgeId: 'ord-change-3e90',
       conflictId: 'token-rs',
+      warrantTag: 'Warrant #w-92',
+      preservedLabel: '#4092',
+      paths: ['src/auth/token.rs', 'src/auth/session.rs'],
       subtitle: 'actor: agent:refactor-bot · warrant: #w-92 · 4 files in src/auth/',
       proof: {
         pccHash: 'sha384:9f82c1e4...7b0a',
@@ -206,16 +217,21 @@
     },
     '4090': {
       id: '4090',
+      opId: 'op_91f1d0',
+      runId: null,
+      changeId: 'ord-change-7c1b',
       title: '.git Bridge Synced',
       cardTime: '14m ago',
       cardSummaryMuted: true,
       cardSummaryPrefix: 'Imported existing Git history alongside',
       cardSummaryTarget: '.git',
-      actor: 'human',
+      actor: 'bridge',
       node: 'root',
       proofId: 'pcc_7c1b02e8',
       bridgeId: 'ord-change-7c1b',
       conflictId: 'token-rs',
+      preservedLabel: '.git HEAD',
+      paths: ['.ord/bridge/refs.json'],
       subtitle: 'actor: repo-root · git bridge import · 1 ref synchronized',
       proof: {
         pccHash: 'sha384:2a71e09b...c318',
