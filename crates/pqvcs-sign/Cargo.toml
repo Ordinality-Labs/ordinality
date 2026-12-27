@@ -18,7 +18,7 @@ bench = false
 [features]
 # Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
 # --no-default-features gives the Interim_Build (interim algorithm ID).
-default = ["mldsa-context", "pqvcs-kernel/default", "pqvcs-keystore/default"]
+default = ["mldsa-context", "pqvcs-kernel/default", "pqvcs-keystore/default", "pqvcs-platform-signers/default"]
 mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-keystore/mldsa-context", "pqvcs-platform-signers/mldsa-context"]
 # Opt-in HTTPS transport over rustls (with aws-lc-rs) for cloud KMS signing,
 # online OIDC JWKS discovery, and transparency log submission. Off by default
@@ -43,6 +43,7 @@ aws-lc-rs.workspace = true
 pqvcs-sign-test-support.workspace = true
 proptest.workspace = true
 rcgen.workspace = true
+rustls-pki-types.workspace = true
 
 [lints]
 workspace = true
