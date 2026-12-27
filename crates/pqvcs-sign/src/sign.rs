@@ -107,16 +107,16 @@ pub struct SignArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
-    /// Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11`, `cloud-kms`).
+    /// Select a signer backend (`software`, Unix-only `os-keychain`, external-helper `pkcs11`, or external-helper/HTTPS-proxy `cloud-kms`).
     #[arg(long = "signer-backend", value_enum, value_name = "BACKEND")]
     pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...`, `kms://...`).
+    /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
     #[arg(long = "key-uri", value_name = "URI")]
     pub key_uri: Option<String>,
     /// Submit signed statements to this HTTPS transparency log and write <FILE>.pqsig.tlog.json.
     #[arg(long = "tlog-url", value_name = "URL")]
     pub tlog_url: Option<String>,
-    /// Trusted PEM CA bundle for HTTPS cloud KMS or transparency log endpoints.
+    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy (`PQVCS_KMS_ENDPOINT`) or transparency log endpoints.
     #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the key must have.

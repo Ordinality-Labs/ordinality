@@ -70,7 +70,7 @@ inputs:
     description: "true verifies the downloaded release archive's GitHub build provenance attestation via gh attestation verify."
     default: "true"
   cache:
-    description: "Opt-in Cargo registry and `pqvcs-sign` target caching via SHA-pinned `actions/cache` (only used with `build-from-source: true`). Defaults to false for clean uncached builds."
+    description: "Opt-in Cargo registry and `pqvcs-sign` target caching via SHA-pinned `actions/cache`, applied whenever a source build runs (either `build-from-source: true` or after a prebuilt download fallback via `--allow-fallback`). Defaults to false for clean uncached builds."
     default: "false"
   timestamp-url:
     description: Optional RFC 3161 TSA URL for binding a timestamp token to OIDC attestations.

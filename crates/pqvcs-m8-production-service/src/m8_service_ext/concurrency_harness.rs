@@ -8,11 +8,14 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use super::super::{IncidentRole, OnCallSchedule, OnCallSlot};
 use pqvcs_hosted_net::{
     HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole, ServiceHandler,
     TransportError,
 };
-use pqvcs_hosted_service::payload;
+use pqvcs_hosted_service::operations::ServiceOperationsAdapter;
+use pqvcs_hosted_service::operators::{IndependentOperatorBinding, IndependentOperatorBindings};
+use pqvcs_hosted_service::{hosted_scope_digest, payload};
 use pqvcs_hosted_store::transaction::{
     CommitInput, FencedCommitReceipt, FencedResolution, FencedTransactionStore, ImmutableObject,
     ImmutableWriteReceipt, OperationIntent, TransactionCoverage,
@@ -578,6 +581,82 @@ pub(super) fn test_operator_bindings() -> IndependentOperatorBindings {
 }
 
 pub(super) fn fixture_scope() -> (CoreScope, WireScope, [u8; 48], KeyPair, Vec<u8>) {
+    fixture_scope_with_key(1, KeyPair::generate(Profile::Strict).unwrap())
+}
+
+pub(super) fn fixture_scope_n(
+    index: u32,
+    key: &KeyPair,
+) -> (CoreScope, WireScope, [u8; 48], Vec<u8>) {
+    let mut team_id = [1u8; 16];
+    let idx_bytes = index.to_be_bytes();
+    team_id[12..16].copy_from_slice(&idx_bytes);
+    let mut repository_id = [2u8; 16];
+    repository_id[12..16].copy_from_slice(&idx_bytes);
+    let mut authority_journal_id = [3u8; 16];
+    authority_journal_id[12..16].copy_from_slice(&idx_bytes);
+    let mut target_log_id = [4u8; 16];
+    target_log_id[12..16].copy_from_slice(&idx_bytes);
+    let target = format!("refs/heads/tenant-{index}");
+    let core_scope = CoreScope {
+        team_id,
+        repository: HostedRepositoryIdentity {
+            repository_id,
+            format: 1,
+            hash_algorithm: b"sha384".to_vec(),
+            signature_profile: Profile::Strict.id().to_vec(),
+        },
+        authority_journal_id,
+        target_log_id,
+        target: target.as_bytes().to_vec(),
+    };
+    let wire = WireScope::new(
+        team_id,
+        repository_id,
+        authority_journal_id,
+        target_log_id,
+        &target,
+    )
+    .unwrap();
+    let scope_digest = hosted_scope_digest(&core_scope).unwrap();
+    let transfers = TransferChoices::none()
+        .with(TransferKind::PolicyDistribution)
+        .with(TransferKind::ReviewSharing)
+        .with(TransferKind::EvidenceRetention);
+    let preview = EnrollmentPreview::new(
+        core_scope.clone(),
+        *key.key_id().as_bytes(),
+        BTreeSet::from([
+            HostedGrant::EnrolledReader,
+            HostedGrant::PolicyPublisher,
+            HostedGrant::Reviewer,
+            HostedGrant::EvidenceWriter,
+            HostedGrant::Exporter,
+            HostedGrant::RetentionAdministrator,
+        ]),
+        transfers,
+        BTreeSet::from([
+            EvidenceClass::PolicyReleases,
+            EvidenceClass::AcceptedProofBytes,
+            EvidenceClass::RefusalReports,
+            EvidenceClass::ReviewEvents,
+        ]),
+        RetentionTerms {
+            retention_ms: 100_000,
+            cancellation_export_ms: 5_000,
+        },
+        [5; 48],
+    )
+    .unwrap()
+    .encode_vec()
+    .unwrap();
+    (core_scope, wire, scope_digest, preview)
+}
+
+fn fixture_scope_with_key(
+    _seed: u8,
+    key: KeyPair,
+) -> (CoreScope, WireScope, [u8; 48], KeyPair, Vec<u8>) {
     let core_scope = CoreScope {
         team_id: [1; 16],
         repository: HostedRepositoryIdentity {
@@ -592,7 +671,6 @@ pub(super) fn fixture_scope() -> (CoreScope, WireScope, [u8; 48], KeyPair, Vec<u
     };
     let wire = WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main").unwrap();
     let scope_digest = hosted_scope_digest(&core_scope).unwrap();
-    let key = KeyPair::generate(Profile::Strict).unwrap();
     let transfers = TransferChoices::none()
         .with(TransferKind::PolicyDistribution)
         .with(TransferKind::ReviewSharing)
