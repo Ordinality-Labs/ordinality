@@ -210,6 +210,9 @@ fn multi_repo_oidc_rbac_revocation_and_siem_audit_end_to_end() {
         groups_claim: "groups".to_owned(),
         cert_ttl_secs: 1800,
         jwks: vec![jwk],
+        jwks_uri: None,
+        jwks_refresh_secs: 300,
+        jwks_ca_cert_file: None,
         group_bindings: vec![
             OidcGroupBinding {
                 group: "engineering".to_owned(),
@@ -438,6 +441,9 @@ fn resolve_grants_for_groups_enforces_homogeneous_unscoped_scopes() {
         groups_claim: "groups".to_owned(),
         cert_ttl_secs: 1800,
         jwks: Vec::new(),
+        jwks_uri: None,
+        jwks_refresh_secs: 300,
+        jwks_ca_cert_file: None,
         group_bindings: vec![
             OidcGroupBinding {
                 group: "org-auditors".to_owned(),
@@ -609,6 +615,9 @@ fn mixed_scope_unscoped_oidc_exchange_rejected_and_scoped_exchanges_isolated() {
         groups_claim: "groups".to_owned(),
         cert_ttl_secs: 1800,
         jwks: vec![jwk],
+        jwks_uri: None,
+        jwks_refresh_secs: 300,
+        jwks_ca_cert_file: None,
         group_bindings: vec![
             OidcGroupBinding {
                 group: "org-auditors".to_owned(),

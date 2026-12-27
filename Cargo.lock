@@ -1254,6 +1254,7 @@ name = "pqvcs-m8-production-service"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "libc",
  "pqvcs-hosted-net",
  "pqvcs-hosted-service",
  "pqvcs-hosted-store",

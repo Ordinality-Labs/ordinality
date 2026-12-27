@@ -75,13 +75,15 @@ pub fn is_mutating_operation(operation: &str) -> bool {
     matches!(operation, "archive" | "export" | "cancel" | "purge")
 }
 
+use crate::hot_reload::SharedConfiguredScopes;
+
 /// Logical-clock lifecycle and portable-exit handler backed by a durable store
 /// (defaulting to `PgHostedStore`) and [`LifecycleWorker`].
 pub struct LifecycleExitHandler<S = PgHostedStore, C = S> {
     control_plane: Arc<ControlPlaneService<C>>,
     worker: Mutex<LifecycleWorker<S>>,
     read_handle: LifecycleReadHandle<S>,
-    configured_scopes: BTreeMap<WireScope, CoreScope>,
+    configured_scopes: SharedConfiguredScopes,
     trusted_time: TrustedServiceTime,
 }
 
@@ -129,9 +131,18 @@ where
             control_plane,
             worker: Mutex::new(worker),
             read_handle,
-            configured_scopes,
+            configured_scopes: SharedConfiguredScopes::new(configured_scopes),
             trusted_time: TrustedServiceTime::Known(trusted_time),
         }
+    }
+
+    /// Replaces the internal configured-scopes handle with a shared hot-reloadable snapshot.
+    pub(crate) fn with_shared_configured_scopes(
+        mut self,
+        configured_scopes: SharedConfiguredScopes,
+    ) -> Self {
+        self.configured_scopes = configured_scopes;
+        self
     }
 
     /// Installs the M8 fenced transaction coordinator, mandatory custody
@@ -198,8 +209,8 @@ where
             let outcome = self
                 .control_plane
                 .with_admission_scope(&request.scope, |scope_service, replayed_core| {
-                    let core_scope = self
-                        .configured_scopes
+                    let configured = self.configured_scopes.snapshot();
+                    let core_scope = configured
                         .get(&request.scope)
                         .or(replayed_core)
                         .cloned()
@@ -234,7 +245,12 @@ where
             if role != PeerRole::Operator {
                 return Err(TransportError::ScopeDenied);
             }
-            let core_scope = match self.configured_scopes.get(&request.scope).cloned() {
+            let core_scope = match self
+                .configured_scopes
+                .snapshot()
+                .get(&request.scope)
+                .cloned()
+            {
                 Some(scope) => scope,
                 None => self
                     .control_plane
@@ -263,8 +279,8 @@ where
 
         self.control_plane
             .with_admission_scope(&request.scope, |scope_service, replayed_core| {
-                let core_scope = self
-                    .configured_scopes
+                let configured = self.configured_scopes.snapshot();
+                let core_scope = configured
                     .get(&request.scope)
                     .or(replayed_core)
                     .cloned()

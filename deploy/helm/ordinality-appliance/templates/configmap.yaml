@@ -14,3 +14,5 @@ data:
   OIDC_AUDIENCE: {{ .Values.oidc.audience | quote }}
   OIDC_GROUPS_CLAIM: {{ .Values.oidc.groupsClaim | quote }}
   OIDC_CERT_TTL_SECS: {{ .Values.oidc.certTtlSecs | quote }}
+  OIDC_JWKS_URI: {{ .Values.oidc.jwksUri | quote }}
+  OIDC_JWKS_REFRESH_SECS: {{ .Values.oidc.jwksRefreshSecs | quote }}

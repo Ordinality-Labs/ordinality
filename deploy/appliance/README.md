@@ -171,34 +171,55 @@ restart the appliance services.
    After stopping the appliance (`docker compose down`), every exported `.ocp`
    proof continues to verify offline using `ord proof verify`.
 
-## Multi-Repository Registration, OIDC IAM, Revocation & SIEM Export
+## Multi-Repository Registration, OIDC IAM, Hot Reload & SIEM Export
 
 A single-tenant appliance can host multiple repositories with per-user
 short-lived mTLS certificates minted from corporate OIDC tokens (Okta, Microsoft
-Entra ID, Auth0, Keycloak) and tamper-evident SIEM JSONL audit logs:
+Entra ID, Auth0, Keycloak) and tamper-evident SIEM JSONL audit logs.
+
+`pqvcs-m8-production-service` automatically hot-reloads `tls.peers`,
+`tls.revokedLeafDigestsHex`, and `scopes` whenever `service-config.json` changes
+on disk (or on `SIGHUP`), validating every candidate config completely before
+swapping in-memory state and enforcing revocations on active keep-alive mTLS
+sessions without dropping listeners or requiring a restart. The Docker Compose
+stack runs `oidc-serve` alongside `hosted-service` on port `8448`
+(`${APPLIANCE_OIDC_PORT:-8448}:8448`).
 
 ```sh
 # 1. Register an additional repository under the same single-tenant appliance
+#    (hot-reloaded by hosted-service without restart)
 pqvcs-appliance repo-add \
   --appliance-dir /var/lib/ordinality \
   --target refs/heads/main
 
-# 2. Configure OIDC JWT verification (pinned JWKS) and group-to-HostedGrant RBAC
+# 2a. Configure OIDC JWT verification with cached TLS 1.3 JWKS discovery
+#     (automatically refreshes on key rotation with a 30s kid-miss cooldown):
+pqvcs-appliance oidc-configure \
+  --appliance-dir /var/lib/ordinality \
+  --issuer https://idp.example.com \
+  --audience ordinality-appliance \
+  --jwks-uri https://idp.example.com/.well-known/jwks.json \
+  --jwks-refresh-secs 300 \
+  --cert-ttl-secs 3600 \
+  --group-binding "engineering=enrolled-reader,evidence-writer" \
+  --group-binding "security-admins=enrolled-reader,policy-publisher,audit-reader"
+
+# 2b. Or for air-gapped deployments (zero outbound network calls), pin a static JWKS file:
 pqvcs-appliance oidc-configure \
   --appliance-dir /var/lib/ordinality \
   --issuer https://idp.example.com \
   --audience ordinality-appliance \
   --jwks-file /etc/ordinality/jwks.json \
   --cert-ttl-secs 3600 \
-  --group-binding "engineering=enrolled-reader,evidence-writer" \
-  --group-binding "security-admins=enrolled-reader,policy-publisher,audit-reader"
+  --group-binding "engineering=enrolled-reader,evidence-writer"
 
-# 3. Serve the TLS 1.3 OIDC token-exchange endpoint (port 8448)
+# 3. Serve the TLS 1.3 OIDC token-exchange endpoint (started automatically by docker compose on port 8448)
 pqvcs-appliance oidc-serve \
   --appliance-dir /var/lib/ordinality \
   --bind 0.0.0.0:8448
 
 # 4. Developer obtains short-lived per-user mTLS credentials via OIDC
+#    (admitted immediately via hot reload without restarting hosted-service)
 ord hosted login --id-token-env ORD_OIDC_ID_TOKEN
 # or interactive RFC 8628 device-code flow:
 ord hosted login \
@@ -207,6 +228,7 @@ ord hosted login \
   --client-id ordinality-cli
 
 # 5. Revoke an individual user's mTLS credentials immediately
+#    (terminates active keep-alive sessions and rejects new handshakes without restart)
 pqvcs-appliance user-revoke \
   --appliance-dir /var/lib/ordinality \
   --subject alice@example.com

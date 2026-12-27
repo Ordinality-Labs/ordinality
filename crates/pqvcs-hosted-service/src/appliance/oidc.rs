@@ -11,6 +11,11 @@ use aws_lc_rs::signature::{
 use pqvcs_wire::hosted_enrollment::HostedGrant;
 use serde_json::{json, Value};
 
+use super::jwks_cache::{
+    get_or_fetch_jwks, refresh_jwks_on_kid_miss, validate_jwks_uri, DEFAULT_JWKS_REFRESH_SECS,
+    MAX_JWKS_REFRESH_SECS,
+};
+
 const DEFAULT_GROUPS_CLAIM: &str = "groups";
 
 /// JSON Web Key entry (supports EC P-256 `ES256` and RSA `RS256`).
@@ -163,8 +168,16 @@ pub struct OidcConfig {
     pub groups_claim: String,
     /// Lifetime in seconds for minted short-lived per-user mTLS client certificates.
     pub cert_ttl_secs: u64,
-    /// Pinned public JWKs used to verify OIDC ID tokens offline (no unpinned runtime fetches).
+    /// Pinned public JWKs used to verify OIDC ID tokens offline (no unpinned runtime fetches
+    /// when `jwks_uri` is `None`).
     pub jwks: Vec<JwkKey>,
+    /// Optional HTTPS JWKS discovery endpoint URL for automatic IdP key rotation.
+    /// Leave `None` for air-gapped deployments using static `--jwks-file` / inline `jwksJson`.
+    pub jwks_uri: Option<String>,
+    /// Cache TTL in seconds for keys fetched from `jwks_uri` (default 300s).
+    pub jwks_refresh_secs: u64,
+    /// Optional path to a PEM or DER CA certificate file used to verify `jwks_uri` TLS 1.3.
+    pub jwks_ca_cert_file: Option<String>,
     /// OIDC group-to-`HostedGrant` RBAC mappings.
     pub group_bindings: Vec<OidcGroupBinding>,
 }
@@ -181,8 +194,17 @@ impl OidcConfig {
         if self.cert_ttl_secs == 0 || self.cert_ttl_secs > 7 * 24 * 60 * 60 {
             return Err("OIDC cert_ttl_secs must be between 1 and 604800 seconds".to_owned());
         }
-        if self.jwks.is_empty() {
-            return Err("OIDC config requires at least one JWK public key".to_owned());
+        if let Some(uri) = self.jwks_uri.as_deref() {
+            validate_jwks_uri(uri)?;
+            if self.jwks_refresh_secs == 0 || self.jwks_refresh_secs > MAX_JWKS_REFRESH_SECS {
+                return Err(format!(
+                    "OIDC jwks_refresh_secs must be between 1 and {MAX_JWKS_REFRESH_SECS} seconds"
+                ));
+            }
+        } else if self.jwks.is_empty() {
+            return Err(
+                "OIDC config requires at least one JWK public key or a jwks_uri".to_owned(),
+            );
         }
         if self.group_bindings.is_empty() {
             return Err("OIDC config requires at least one group_bindings mapping".to_owned());
@@ -207,22 +229,49 @@ impl OidcConfig {
     /// Serializes this OIDC configuration to JSON.
     #[must_use]
     pub fn to_json(&self) -> Value {
-        json!({
-            "issuer": self.issuer,
-            "audience": self.audience,
-            "groups_claim": if self.groups_claim.is_empty() {
-                DEFAULT_GROUPS_CLAIM
+        let mut map = serde_json::Map::new();
+        map.insert("issuer".to_owned(), Value::String(self.issuer.clone()));
+        map.insert("audience".to_owned(), Value::String(self.audience.clone()));
+        map.insert(
+            "groups_claim".to_owned(),
+            Value::String(if self.groups_claim.is_empty() {
+                DEFAULT_GROUPS_CLAIM.to_owned()
             } else {
-                &self.groups_claim
-            },
-            "cert_ttl_secs": self.cert_ttl_secs,
-            "jwks": self.jwks.iter().map(JwkKey::to_json).collect::<Vec<_>>(),
-            "group_bindings": self
-                .group_bindings
-                .iter()
-                .map(OidcGroupBinding::to_json)
-                .collect::<Vec<_>>(),
-        })
+                self.groups_claim.clone()
+            }),
+        );
+        map.insert("cert_ttl_secs".to_owned(), json!(self.cert_ttl_secs));
+        map.insert(
+            "jwks".to_owned(),
+            Value::Array(self.jwks.iter().map(JwkKey::to_json).collect()),
+        );
+        if let Some(uri) = &self.jwks_uri {
+            map.insert("jwks_uri".to_owned(), Value::String(uri.clone()));
+            map.insert(
+                "jwks_refresh_secs".to_owned(),
+                json!(if self.jwks_refresh_secs == 0 {
+                    DEFAULT_JWKS_REFRESH_SECS
+                } else {
+                    self.jwks_refresh_secs
+                }),
+            );
+        }
+        if let Some(ca_file) = &self.jwks_ca_cert_file {
+            map.insert(
+                "jwks_ca_cert_file".to_owned(),
+                Value::String(ca_file.clone()),
+            );
+        }
+        map.insert(
+            "group_bindings".to_owned(),
+            Value::Array(
+                self.group_bindings
+                    .iter()
+                    .map(OidcGroupBinding::to_json)
+                    .collect(),
+            ),
+        );
+        Value::Object(map)
     }
 
     /// Parses an `OidcConfig` from JSON.
@@ -249,13 +298,30 @@ impl OidcConfig {
             .get("cert_ttl_secs")
             .and_then(Value::as_u64)
             .unwrap_or(3600);
-        let jwks = obj
-            .get("jwks")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "OIDC config missing jwks array".to_owned())?
-            .iter()
-            .map(JwkKey::from_json)
-            .collect::<Result<Vec<_>, _>>()?;
+        let jwks_uri = obj
+            .get("jwks_uri")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let jwks_refresh_secs = obj
+            .get("jwks_refresh_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_JWKS_REFRESH_SECS);
+        let jwks_ca_cert_file = obj
+            .get("jwks_ca_cert_file")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let jwks = match obj.get("jwks") {
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .map(JwkKey::from_json)
+                .collect::<Result<Vec<_>, _>>()?,
+            None if jwks_uri.is_some() => Vec::new(),
+            _ => return Err("OIDC config missing jwks array".to_owned()),
+        };
         let group_bindings = obj
             .get("group_bindings")
             .and_then(Value::as_array)
@@ -269,6 +335,9 @@ impl OidcConfig {
             groups_claim,
             cert_ttl_secs,
             jwks,
+            jwks_uri,
+            jwks_refresh_secs,
+            jwks_ca_cert_file,
             group_bindings,
         };
         cfg.validate()?;
@@ -438,17 +507,32 @@ pub fn verify_oidc_jwt(
     }
 
     let signing_input = format!("{}.{}", parts[0], parts[1]);
-    let mut verified = false;
-    for jwk in &config.jwks {
-        if let Some(req_kid) = kid
-            && let Some(key_kid) = jwk.kid.as_deref()
-            && key_kid != req_kid
-        {
-            continue;
+    let verify_against = |keys: &[JwkKey]| -> bool {
+        for jwk in keys {
+            if let Some(req_kid) = kid
+                && let Some(key_kid) = jwk.kid.as_deref()
+                && key_kid != req_kid
+            {
+                continue;
+            }
+            if verify_jws_with_jwk(alg, jwk, signing_input.as_bytes(), &sig_bytes) {
+                return true;
+            }
         }
-        if verify_jws_with_jwk(alg, jwk, signing_input.as_bytes(), &sig_bytes) {
-            verified = true;
-            break;
+        false
+    };
+
+    let mut verified = verify_against(&config.jwks);
+    if !verified && let Some(jwks_uri) = config.jwks_uri.as_deref() {
+        let ca_file = config.jwks_ca_cert_file.as_deref();
+        let (cached_keys, fetched_now) =
+            get_or_fetch_jwks(jwks_uri, ca_file, config.jwks_refresh_secs, now_secs)?;
+        verified = verify_against(&cached_keys);
+        if !verified
+            && !fetched_now
+            && let Some(refreshed) = refresh_jwks_on_kid_miss(jwks_uri, ca_file, now_secs)?
+        {
+            verified = verify_against(&refreshed);
         }
     }
     if !verified {

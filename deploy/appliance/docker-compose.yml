@@ -144,6 +144,29 @@ services:
     networks:
       - appliance_net
 
+  oidc-serve:
+    build:
+      context: ../..
+      dockerfile: deploy/appliance/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      appliance-bootstrap:
+        condition: service_completed_successfully
+      hosted-service:
+        condition: service_started
+    entrypoint: ["/usr/local/bin/pqvcs-appliance", "oidc-serve"]
+    command:
+      - "--appliance-dir"
+      - "/var/lib/ordinality"
+      - "--bind"
+      - "0.0.0.0:8448"
+    ports:
+      - "${APPLIANCE_OIDC_PORT:-8448}:8448"
+    volumes:
+      - appliance_state:/var/lib/ordinality
+    networks:
+      - appliance_net
+
 volumes:
   postgres_data:
   appliance_state:

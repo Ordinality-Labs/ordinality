@@ -8,11 +8,18 @@
 //! intake remains closed; startup requires `syntheticOnly: true` and a numeric
 //! loopback bind address.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![cfg(feature = "postgres")]
 
+mod hot_reload;
+#[cfg(test)]
+mod hot_reload_tests;
 mod m8_service_ext;
 mod siem_audit;
+use hot_reload::{
+    parse_bootstrap_enrollments, parse_tls_peers_and_revocations, spawn_config_watcher,
+    ConfigReloader, SharedConfiguredScopes, SharedScopeDigests, DEFAULT_POLL_INTERVAL,
+};
 use siem_audit::{ensure_configured_scopes_enrolled, SiemAuditHook};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,10 +33,10 @@ use std::time::Duration;
 
 use aws_lc_rs::aead::{Aad, Nonce, RandomizedNonceKey, AES_256_GCM};
 use aws_lc_rs::hmac;
-use pqvcs_hosted_net::tls::{PeerPin, TlsIdentityMaterial, TlsServiceConfig, TlsTrust};
+use pqvcs_hosted_net::tls::{TlsIdentityMaterial, TlsServiceConfig, TlsTrust};
 use pqvcs_hosted_net::{
-    CancellationToken, HostedRequest, HostedResponse, HostedScope as WireScope, PeerCredential,
-    PeerRole, ServiceConfig, ServiceHandler, TransportError,
+    CancellationToken, HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole,
+    ServiceConfig, ServiceHandler, TransportError,
 };
 use pqvcs_hosted_service::admission::{
     ControlCredential, FixtureControlDomain, PinnedApprovalKeys, ScopedServiceAdmission,
@@ -1164,6 +1171,7 @@ struct ProductionMutationGate<H, C, S, St, Cv> {
     inner: H,
     scope_digest: [u8; 48],
     scope_digests: BTreeMap<WireScope, [u8; 48]>,
+    shared_scope_digests: Option<SharedScopeDigests>,
     commit_time_ms: u64,
     operations: Mutex<ServiceOperationsAdapter<C, S>>,
     audit_source: Option<AuditChainSource>,
@@ -1222,6 +1230,7 @@ where
             inner,
             scope_digest,
             scope_digests: BTreeMap::new(),
+            shared_scope_digests: None,
             commit_time_ms,
             operations: Mutex::new(operations),
             audit_source: None,
@@ -1307,10 +1316,21 @@ where
         Ok(())
     }
 
+    fn with_shared_scope_digests(mut self, digests: SharedScopeDigests) -> Self {
+        self.shared_scope_digests = Some(digests);
+        self
+    }
+
     fn resolve_request_scope_digest(
         &self,
         request: &HostedRequest,
     ) -> Result<[u8; 48], TransportError> {
+        if let Some(shared) = self.shared_scope_digests.as_ref() {
+            let map = shared.snapshot();
+            if let Some(digest) = map.get(&request.scope) {
+                return Ok(*digest);
+            }
+        }
         if let Some(digest) = self.scope_digests.get(&request.scope) {
             return Ok(*digest);
         }
@@ -1331,7 +1351,11 @@ where
                 return hosted_scope_digest(&preview.scope);
             }
         }
-        if self.scope_digests.is_empty() {
+        let shared_empty = self
+            .shared_scope_digests
+            .as_ref()
+            .is_none_or(|shared| shared.snapshot().is_empty());
+        if self.scope_digests.is_empty() && shared_empty {
             return Ok(self.scope_digest);
         }
         Err(TransportError::Rejected(
@@ -1608,7 +1632,7 @@ struct ControlPlaneAdmissionProvider<S = PgHostedStore> {
     build_digest: Option<[u8; 48]>,
     trusted_time: TimeIntervalMs,
     revoked_signer_keys: BTreeSet<[u8; 48]>,
-    configured_scopes: BTreeMap<WireScope, CoreScope>,
+    configured_scopes: SharedConfiguredScopes,
 }
 
 impl<S: HostedStateStore + Send + 'static> IngressContextProvider
@@ -1622,9 +1646,10 @@ impl<S: HostedStateStore + Send + 'static> IngressContextProvider
             .service
             .admission_state()
             .map_err(|_| IngressError::InternalError)?;
+        let configured_scopes = self.configured_scopes.snapshot();
         let mut enrolled_scopes = BTreeMap::new();
         for (wire, core) in replayed_scopes {
-            if let Some(configured) = self.configured_scopes.get(&wire)
+            if let Some(configured) = configured_scopes.get(&wire)
                 && configured != &core
             {
                 return Err(IngressError::InternalError);
@@ -1650,8 +1675,9 @@ impl<S: HostedStateStore + Send + 'static> IngressContextProvider
         wire_scope: &WireScope,
         f: impl FnOnce(&IngressEvaluationView<'_>) -> Result<R, IngressError>,
     ) -> Result<R, IngressError> {
+        let configured_scopes = self.configured_scopes.snapshot();
         let ctx = ControlPlaneAdmissionContext {
-            configured_scopes: &self.configured_scopes,
+            configured_scopes: &configured_scopes,
             credential: self.credential,
             tenant_id: self.tenant_id,
             terms_revision: self.terms_revision,
@@ -1887,6 +1913,9 @@ fn run(config_path: &Path) -> Result<(), String> {
     } else {
         None
     };
+    let shared_configured_scopes = SharedConfiguredScopes::new(configured_scopes.clone());
+    let shared_scope_digests = SharedScopeDigests::from_configured_scopes(&configured_scopes)
+        .map_err(|_| "ERR_M8_SERVICE_CONFIG: mutation gate configured scopes".to_owned())?;
     let provider = ControlPlaneAdmissionProvider {
         service: Arc::clone(&control_plane),
         credential: ControlCredential::IsolatedFixture(domain),
@@ -1896,7 +1925,7 @@ fn run(config_path: &Path) -> Result<(), String> {
         build_digest,
         trusted_time,
         revoked_signer_keys,
-        configured_scopes: configured_scopes.clone(),
+        configured_scopes: shared_configured_scopes.clone(),
     };
 
     let tls = object(&config, "tls")?;
@@ -1928,7 +1957,6 @@ fn run(config_path: &Path) -> Result<(), String> {
                 .and_then(|path| read_file(&base, path, "tls.rootCertificatesDer"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let mut pins = BTreeMap::new();
     let service_leaf_digests = fixed_hex_array::<48>(
         array(tls, "serviceLeafDigestsHex")?,
         "serviceLeafDigestsHex[]",
@@ -1942,58 +1970,16 @@ fn run(config_path: &Path) -> Result<(), String> {
     let configured_leaf = service_material
         .cert_chain_der
         .first()
+        .cloned()
         .ok_or_else(|| "ERR_M8_SERVICE_CONFIG: service certificate chain is empty".to_owned())?;
-    if !service_leaf_digests.contains(&pqvcs_hosted_net::tls::cert_digest(configured_leaf)) {
+    if !service_leaf_digests.contains(&pqvcs_hosted_net::tls::cert_digest(&configured_leaf)) {
         return fail(
             "ERR_M8_SERVICE_CONFIG",
             "service leaf digest pins do not include the configured leaf certificate",
         );
     }
-    let mut framed_peers = Vec::new();
-    for peer in array(tls, "peers")? {
-        let identity = string(peer, "identity")?;
-        let role = match string(peer, "role")?.as_str() {
-            "client" => PeerRole::Client,
-            "operator" => PeerRole::Operator,
-            _ => return fail("ERR_M8_SERVICE_CONFIG", "peer role"),
-        };
-        let secret = read_file(&base, &string(peer, "secretFile")?, "tls peer secretFile")?;
-        if secret.len() < 32 {
-            return fail(
-                "ERR_M8_SERVICE_CONFIG",
-                "peer secret must be at least 32 bytes",
-            );
-        }
-        let mut credential = if role == PeerRole::Client {
-            PeerCredential::client(identity.clone(), secret)
-        } else {
-            PeerCredential::operator(identity.clone(), secret)
-        };
-        if let Some(scopes) = peer.get("scopes").and_then(Value::as_array) {
-            for scope_value in scopes {
-                credential = credential.allow_scope(parse_tls_scope(scope_value)?);
-            }
-        }
-        framed_peers.push(credential);
-        let leaf_digests =
-            fixed_hex_array::<48>(array(peer, "leafDigestsHex")?, "leafDigestsHex[]")?;
-        if leaf_digests.is_empty() {
-            return fail(
-                "ERR_M8_SERVICE_CONFIG",
-                "peer must pin at least one leaf digest",
-            );
-        }
-        if pins
-            .insert(identity, PeerPin { role, leaf_digests })
-            .is_some()
-        {
-            return fail("ERR_M8_SERVICE_CONFIG", "duplicate TLS peer identity");
-        }
-    }
-    let revoked_leaf_digests = fixed_hex_array::<48>(
-        array(tls, "revokedLeafDigestsHex")?,
-        "revokedLeafDigestsHex[]",
-    )?;
+    let (pins, revoked_leaf_digests, framed_peers) = parse_tls_peers_and_revocations(tls, &base)?;
+    let startup_root_certs_der = root_certs_der.clone();
     let tls_config = TlsServiceConfig {
         bind,
         service_material,
@@ -2027,7 +2013,8 @@ fn run(config_path: &Path) -> Result<(), String> {
             configured_scopes.clone(),
             trusted_time,
         )
-        .map_err(|_| "ERR_M8_SERVICE_CONFIG: lifecycle/exit handler init".to_owned())?,
+        .map_err(|_| "ERR_M8_SERVICE_CONFIG: lifecycle/exit handler init".to_owned())?
+        .with_shared_configured_scopes(shared_configured_scopes.clone()),
     );
     let (audit_committer, replayed_audit_events) = DurableAuditCommitter::open(audit_store)?;
     let spool_path = resolve_path(&base, &string(operations_config, "telemetrySpoolFile")?)?;
@@ -2232,59 +2219,17 @@ fn run(config_path: &Path) -> Result<(), String> {
         );
     }
 
-    let bootstrap_entries: Vec<&Value> = match config.get("bootstrapEnrollment") {
-        None => Vec::new(),
-        Some(value) if value.is_object() => vec![value],
-        Some(value) if value.is_array() => {
-            let items = value.as_array().expect("checked array");
-            if items.iter().any(|item| !item.is_object()) {
-                return fail(
-                    "ERR_M8_SERVICE_CONFIG",
-                    "bootstrapEnrollment entries must be objects",
-                );
-            }
-            items.iter().collect()
-        }
-        Some(_) => {
-            return fail(
-                "ERR_M8_SERVICE_CONFIG",
-                "bootstrapEnrollment must be an object or array of objects",
-            );
-        }
-    };
-    for bootstrap in bootstrap_entries {
-        let preview_file = string(bootstrap, "previewFile")?;
-        let preview = read_file(&base, &preview_file, "bootstrapEnrollment.previewFile")?;
-        let actor = string(bootstrap, "actor")?;
-        let request_id = hex_bytes(bootstrap, "requestIdHex")?;
-        let identities = array(bootstrap, "identities")?
-            .iter()
-            .map(|value| {
-                value.as_str().map(str::to_owned).ok_or_else(|| {
-                    "ERR_M8_SERVICE_CONFIG: bootstrap identity must be a string".to_owned()
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let identity_refs = identities.iter().map(String::as_str).collect::<Vec<_>>();
-        let enrollment_preview = EnrollmentPreview::decode(&preview)
-            .map_err(|_| "ERR_M8_SERVICE_CONFIG: bootstrap enrollment preview".to_owned())?;
-        let bootstrap_wire = WireScope::new(
-            enrollment_preview.scope.team_id,
-            enrollment_preview.scope.repository.repository_id,
-            enrollment_preview.scope.authority_journal_id,
-            enrollment_preview.scope.target_log_id,
-            String::from_utf8(enrollment_preview.scope.target.clone())
-                .map_err(|_| "ERR_M8_SERVICE_CONFIG: bootstrap target is not UTF-8".to_owned())?,
-        )
-        .map_err(|_| "ERR_M8_SERVICE_CONFIG: bootstrap scope".to_owned())?;
-        if configured_scopes.get(&bootstrap_wire) != Some(&enrollment_preview.scope) {
-            return fail(
-                "ERR_M8_SERVICE_CONFIG",
-                "bootstrap enrollment scope is not an exact configured scope",
-            );
-        }
+    let bootstrap_specs = parse_bootstrap_enrollments(&config, &base, &configured_scopes)?;
+    let mut initial_enrolled_scopes = BTreeSet::new();
+    for spec in &bootstrap_specs {
+        let identity_refs: Vec<&str> = spec.identities.iter().map(String::as_str).collect();
         let response = control_plane
-            .enroll_bootstrap(&actor, request_id, &preview, &identity_refs)
+            .enroll_bootstrap(
+                &spec.actor,
+                spec.request_id.clone(),
+                &spec.preview,
+                &identity_refs,
+            )
             .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: bootstrap enrollment".to_owned())?;
         if !matches!(
             response.outcome.as_str(),
@@ -2295,11 +2240,15 @@ fn run(config_path: &Path) -> Result<(), String> {
                 format!("bootstrap enrollment outcome {}", response.outcome),
             );
         }
+        initial_enrolled_scopes.insert(spec.wire_scope.clone());
     }
     let (_, enrolled_scopes) = control_plane
         .admission_state()
         .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: control-plane admission state".to_owned())?;
     ensure_configured_scopes_enrolled(&configured_scopes, &enrolled_scopes)?;
+    for wire in enrolled_scopes.keys() {
+        initial_enrolled_scopes.insert(wire.clone());
+    }
 
     let ops_dr_recovery = Arc::new(Mutex::new(recovery.clone()));
     let ops_dr_rollout = Arc::new(Mutex::new(
@@ -2332,6 +2281,7 @@ fn run(config_path: &Path) -> Result<(), String> {
     )
     .with_configured_scopes(&configured_scopes)
     .map_err(|_| "ERR_M8_SERVICE_CONFIG: mutation gate configured scopes".to_owned())?
+    .with_shared_scope_digests(shared_scope_digests.clone())
     .with_inline_lifecycle_transactions()
     .with_audit_source(Arc::new(move || audit_source_plane.audit_chains()))
     .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: operations audit chain sync".to_owned())?
@@ -2348,6 +2298,17 @@ fn run(config_path: &Path) -> Result<(), String> {
 
     let listener = EncryptedIntakeListener::bind(tls_config, dispatcher)
         .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: TLS listener bind".to_owned())?;
+    let reloader = ConfigReloader::new(
+        config_path.to_path_buf(),
+        &configured_leaf,
+        &startup_root_certs_der,
+        listener.reload_handle(),
+        shared_configured_scopes,
+        shared_scope_digests,
+        control_plane,
+        initial_enrolled_scopes,
+    );
+    let _watcher = spawn_config_watcher(reloader, DEFAULT_POLL_INTERVAL, true)?;
     listener
         .serve_until(&CancellationToken::new())
         .map_err(|_| "ERR_M8_SERVICE_RUNTIME: TLS listener".to_owned())

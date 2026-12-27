@@ -357,6 +357,14 @@ jobs:
           fetch-depth: 1
       - name: Validate appliance Compose configuration
         run: docker compose -f deploy/appliance/docker-compose.yml config --quiet
+      - name: Lint and render appliance Helm chart
+        run: |
+          set -euo pipefail
+          helm lint deploy/helm/ordinality-appliance --set postgres.password=ci-lint-placeholder
+          helm template ordinality-ci deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder \
+            --set oidc.jwksUri=https://idp.example.com/.well-known/jwks.json \
+            --set oidc.jwksRefreshSecs=300 >/dev/null
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build appliance container image

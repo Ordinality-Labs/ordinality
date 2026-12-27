@@ -1100,21 +1100,7 @@ impl<H: ServiceHandler> ServiceListener<H> {
         if !(1..=MAX_CHALLENGE_LIFETIME_MS).contains(&challenge_lifetime_ms) {
             return Err(TransportError::MalformedFrame("challengeLifetime"));
         }
-        if config.peers.is_empty() {
-            return Err(TransportError::MalformedFrame("peerCredential"));
-        }
-        let mut identities = BTreeSet::new();
-        for peer in &config.peers {
-            if peer.identity.is_empty()
-                || peer.identity.len() > 128
-                || !peer.identity.is_ascii()
-                || peer.identity == config.service_identity
-                || peer.secret.len() < 32
-                || !identities.insert(peer.identity.as_str())
-            {
-                return Err(TransportError::MalformedFrame("peerCredential"));
-            }
-        }
+        tls::validate_service_peers(&config.service_identity, &config.peers)?;
         let listener = TcpListener::bind(config.bind).map_err(io_error)?;
         Ok(Self {
             listener,
@@ -1210,7 +1196,7 @@ impl<H: ServiceHandler> ServiceListener<H> {
             .map_err(io_error)?;
         serve_framed_session(
             stream,
-            config,
+            tls::PeerConfigSource::Static(config),
             handler,
             challenges,
             redeemed_nonces,
@@ -1238,7 +1224,7 @@ fn send_error<S: Write>(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
     stream: &mut S,
-    config: &ServiceConfig,
+    config_source: tls::PeerConfigSource<'_>,
     handler: &H,
     challenge_table: &Mutex<ChallengeTable>,
     nonce_table: &Mutex<NonceTable>,
@@ -1274,6 +1260,11 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
         };
 
         let (identity, hello_scope, request_descriptor) = decode_hello(&hello)?;
+        let active_config = match config_source.resolve() {
+            Ok(active) => active,
+            Err(error) => return send_error(stream, error, cancel),
+        };
+        let config = active_config.config();
         let Some(peer) = config.peers.iter().find(|p| p.identity == identity) else {
             return send_error(stream, TransportError::AuthenticationFailed, cancel);
         };
@@ -1390,6 +1381,9 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
             return send_error(stream, error, cancel);
         }
 
+        if let Err(error) = config_source.verify_active() {
+            return send_error(stream, error, cancel);
+        }
         let handled = {
             let _peer_guard = PeerIdentityGuard::enter(identity.clone());
             handler.handle_authenticated(peer.role, &identity, request)

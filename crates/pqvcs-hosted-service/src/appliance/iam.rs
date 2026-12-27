@@ -3,7 +3,8 @@
 //! tamper-evident SIEM JSONL audit export.
 
 use std::collections::{BTreeSet, HashSet};
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use pqvcs_hosted_net::tls::cert_digest;
@@ -37,12 +38,71 @@ pub fn load_iam_state(appliance_dir: &Path) -> Result<ApplianceIamState, String>
     ApplianceIamState::from_json(&val)
 }
 
-/// Saves `iam-state.json` to `appliance_dir`.
+/// Acquires an exclusive advisory lock file inside `appliance_dir` so
+/// concurrent IAM read-modify-write operations cannot race or lose updates.
+fn acquire_lock_file(lock_path: &Path) -> Result<File, String> {
+    if let Some(parent) = lock_path.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path)
+        .map_err(|err| format!("open lock {}: {err}", lock_path.display()))?;
+    file.lock()
+        .map_err(|err| format!("lock {}: {err}", lock_path.display()))?;
+    Ok(file)
+}
+
+/// Atomically writes `bytes` to `target_path` using a per-file lock, a unique
+/// sibling temporary file, `sync_all`, and `fs::rename` so concurrent writers
+/// or readers never observe partial JSON.
+fn atomic_write_locked(target_path: &Path, lock_path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let _lock = acquire_lock_file(lock_path)?;
+    let parent = target_path
+        .parent()
+        .ok_or_else(|| format!("target path {} has no parent", target_path.display()))?;
+    fs::create_dir_all(parent).map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
+    let file_name = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("state");
+    let nonce = hex::encode(random_bytes::<8>()?);
+    let tmp_path = parent.join(format!(".{file_name}.{}.{nonce}.tmp", std::process::id()));
+    let write_res = (|| -> Result<(), String> {
+        let mut tmp = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp_path)
+            .map_err(|err| format!("create temp {}: {err}", tmp_path.display()))?;
+        tmp.write_all(bytes)
+            .map_err(|err| format!("write temp {}: {err}", tmp_path.display()))?;
+        tmp.sync_all()
+            .map_err(|err| format!("sync temp {}: {err}", tmp_path.display()))?;
+        drop(tmp);
+        pqvcs_kernel::atomic_rename::rename_with_retry(&tmp_path, target_path).map_err(|err| {
+            format!(
+                "rename {} -> {}: {err}",
+                tmp_path.display(),
+                target_path.display()
+            )
+        })
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
+/// Saves `iam-state.json` to `appliance_dir` using a lock file and atomic rename.
 pub fn save_iam_state(appliance_dir: &Path, state: &ApplianceIamState) -> Result<(), String> {
     let path = appliance_dir.join(IAM_STATE_FILE);
+    let lock_path = appliance_dir.join(format!(".{IAM_STATE_FILE}.lock"));
     let bytes = serde_json::to_vec_pretty(&state.to_json())
         .map_err(|err| format!("serialize iam-state.json: {err}"))?;
-    write_file(&path, &bytes, false)
+    atomic_write_locked(&path, &lock_path, &bytes)
 }
 
 /// Registers an additional repository under an existing single-tenant appliance,
@@ -52,6 +112,7 @@ pub fn register_repository(
     appliance_dir: &Path,
     opts: &RegisterRepoOptions,
 ) -> Result<RegisteredRepository, String> {
+    let _iam_lock = acquire_lock_file(&appliance_dir.join(".iam.lock"))?;
     let mut state = load_iam_state(appliance_dir)?;
     let team_id = decode_fixed_hex::<16>(&state.team_id_hex, "team_id_hex")?;
     let witness_roster_digest = decode_fixed_hex::<48>(
@@ -305,6 +366,7 @@ pub fn register_repository(
 /// mappings on the appliance.
 pub fn configure_oidc(appliance_dir: &Path, config: OidcConfig, now_ms: u64) -> Result<(), String> {
     config.validate()?;
+    let _iam_lock = acquire_lock_file(&appliance_dir.join(".iam.lock"))?;
     let mut state = load_iam_state(appliance_dir)?;
     let scope_digest = primary_scope_digest(&state)?;
     state.oidc = Some(config);
@@ -329,6 +391,7 @@ pub fn exchange_oidc_token(
     requested_repo_id: Option<&str>,
     now_ms: u64,
 ) -> Result<OidcExchangeResult, String> {
+    let _iam_lock = acquire_lock_file(&appliance_dir.join(".iam.lock"))?;
     let mut state = load_iam_state(appliance_dir)?;
     let exporter = JsonlAuditExporter::new(appliance_dir.join(&state.audit_jsonl_file));
     let fallback_scope = primary_scope_digest(&state)?;
@@ -524,6 +587,7 @@ pub fn revoke_user_credential(
     subject_or_identity: &str,
     now_ms: u64,
 ) -> Result<RevokeUserResult, String> {
+    let _iam_lock = acquire_lock_file(&appliance_dir.join(".iam.lock"))?;
     let mut state = load_iam_state(appliance_dir)?;
     let mut revoked_identities = Vec::new();
     let mut revoked_leaf_digests_hex = Vec::new();
@@ -729,9 +793,10 @@ fn load_service_config_json(appliance_dir: &Path) -> Result<Value, String> {
 
 fn save_service_config_json(appliance_dir: &Path, val: &Value) -> Result<(), String> {
     let path = appliance_dir.join("service-config.json");
+    let lock_path = appliance_dir.join(".service-config.json.lock");
     let bytes = serde_json::to_vec_pretty(val)
         .map_err(|err| format!("serialize service-config.json: {err}"))?;
-    write_file(&path, &bytes, false)
+    atomic_write_locked(&path, &lock_path, &bytes)
 }
 
 fn decode_fixed_hex<const N: usize>(raw: &str, field: &str) -> Result<[u8; N], String> {

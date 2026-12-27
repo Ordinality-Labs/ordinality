@@ -284,7 +284,7 @@ classify_paths() {
             infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;;
         esac
         case "$path" in
-            deploy/appliance/*|rust-toolchain.toml|Cargo.lock|.github/workflows/check.yml|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;;
+            deploy/appliance/*|deploy/helm/*|rust-toolchain.toml|Cargo.lock|.github/workflows/check.yml|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;;
         esac
 
         local crate_name=""

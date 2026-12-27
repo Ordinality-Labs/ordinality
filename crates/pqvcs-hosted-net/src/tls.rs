@@ -30,7 +30,9 @@ mod verifier;
 
 pub(crate) use observations::DEFAULT_OBSERVATION_CAPACITY;
 pub use observations::{EndpointLog, EndpointRecord, TlsPhase, TransportEnd};
-use verifier::{LeafDigestIndex, PinningClientVerifier};
+pub use verifier::TlsPeerReloadHandle;
+pub(crate) use verifier::{validate_service_peers, PeerConfigSource, SharedTlsPeers};
+use verifier::{LeafDigestIndex, PinningClientVerifier, TlsPeerSnapshot};
 
 use crate::{
     client_framed_exchange_retryable, default_queue_capacity, default_worker_count,
@@ -297,11 +299,11 @@ fn verify_leaf<C: TlsConn>(
 fn server_config(
     trust: &TlsTrust,
     material: &TlsIdentityMaterial,
-    digest_index: Arc<LeafDigestIndex>,
+    peers: SharedTlsPeers,
 ) -> Result<ServerConfig, TransportError> {
     let roots = Arc::new(trust.root_store()?);
     let crypto = provider();
-    let verifier = PinningClientVerifier::new(roots, crypto.clone(), digest_index)?;
+    let verifier = PinningClientVerifier::new(roots, crypto.clone(), peers)?;
     let (chain, key) = material.certified_key()?;
     let mut config = ServerConfig::builder_with_provider(crypto)
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -423,8 +425,7 @@ impl fmt::Debug for TlsServiceConfig {
 pub struct TlsServiceListener<H> {
     listener: TcpListener,
     server_config: Arc<ServerConfig>,
-    digest_index: Arc<LeafDigestIndex>,
-    framed_config: Arc<ServiceConfig>,
+    peers: SharedTlsPeers,
     handler: Arc<H>,
     challenges: Arc<Mutex<ChallengeTable>>,
     redeemed_nonces: Arc<Mutex<NonceTable>>,
@@ -436,30 +437,18 @@ pub struct TlsServiceListener<H> {
 impl<H: ServiceHandler> TlsServiceListener<H> {
     /// Binds the listener, validating the TLS configuration before any accept.
     pub fn bind(config: TlsServiceConfig, handler: H) -> Result<Self, TransportError> {
-        let digest_index = Arc::new(config.trust.build_digest_index()?);
-        let server = server_config(
-            &config.trust,
-            &config.service_material,
-            Arc::clone(&digest_index),
+        let snapshot = TlsPeerSnapshot::new(
+            &config.trust.pins,
+            &config.trust.revoked_leaf_digests,
+            config.framed,
         )?;
-        // Enroll every framed peer identity in the pin domain with matching role.
-        for peer in &config.framed.peers {
-            match config.trust.pins.get(&peer.identity) {
-                Some(pin) if pin.role == peer.role => {}
-                _ => return Err(TransportError::AuthenticationFailed),
-            }
-        }
+        let peers = SharedTlsPeers::new(snapshot);
+        let server = server_config(&config.trust, &config.service_material, peers.clone())?;
         let listener = TcpListener::bind(config.bind).map_err(io_err)?;
         Ok(Self {
             listener,
             server_config: Arc::new(server),
-            digest_index,
-            framed_config: Arc::new(ServiceConfig {
-                bind: config.framed.bind,
-                challenge_lifetime: config.framed.challenge_lifetime,
-                service_identity: config.framed.service_identity,
-                peers: config.framed.peers,
-            }),
+            peers,
             handler: Arc::new(handler),
             challenges: Arc::new(Mutex::new(ChallengeTable::new())),
             redeemed_nonces: Arc::new(Mutex::new(NonceTable::new())),
@@ -467,6 +456,10 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
             keep_alive: KeepAliveConfig::default(),
             accepted_connections: Arc::new(AtomicUsize::new(0)),
         })
+    }
+    /// Returns a cloneable handle for atomically reloading peer pins, revocations, and credentials.
+    pub fn reload_handle(&self) -> TlsPeerReloadHandle {
+        TlsPeerReloadHandle::new(self.peers.clone())
     }
     /// Overrides the server-side keep-alive bounds for persistent TLS connections.
     pub fn with_keep_alive(mut self, keep_alive: KeepAliveConfig) -> Self {
@@ -502,8 +495,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
         Self::serve_stream_with_cancel(
             stream,
             &self.server_config,
-            &self.digest_index,
-            &self.framed_config,
+            &self.peers,
             self.handler.as_ref(),
             &self.challenges,
             &self.redeemed_nonces,
@@ -545,8 +537,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
         queue_capacity: usize,
     ) -> Result<(), TransportError> {
         let server_config = Arc::clone(&self.server_config);
-        let digest_index = Arc::clone(&self.digest_index);
-        let framed_config = Arc::clone(&self.framed_config);
+        let peers = self.peers.clone();
         let handler = Arc::clone(&self.handler);
         let challenges = Arc::clone(&self.challenges);
         let redeemed_nonces = Arc::clone(&self.redeemed_nonces);
@@ -563,8 +554,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
                 let _ = Self::serve_stream_with_cancel(
                     stream,
                     &server_config,
-                    &digest_index,
-                    &framed_config,
+                    &peers,
                     handler.as_ref(),
                     &challenges,
                     &redeemed_nonces,
@@ -580,8 +570,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
     fn serve_stream_with_cancel(
         mut stream: TcpStream,
         server_config: &Arc<ServerConfig>,
-        digest_index: &LeafDigestIndex,
-        framed_config: &ServiceConfig,
+        peers: &SharedTlsPeers,
         handler: &H,
         challenges: &Mutex<ChallengeTable>,
         redeemed_nonces: &Mutex<NonceTable>,
@@ -595,8 +584,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
         let result = Self::serve_stream_inner(
             &mut stream,
             server_config,
-            digest_index,
-            framed_config,
+            peers,
             handler,
             challenges,
             redeemed_nonces,
@@ -634,8 +622,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
     fn serve_stream_inner(
         stream: &mut TcpStream,
         server_config: &Arc<ServerConfig>,
-        digest_index: &LeafDigestIndex,
-        framed_config: &ServiceConfig,
+        peers: &SharedTlsPeers,
         handler: &H,
         challenges: &Mutex<ChallengeTable>,
         redeemed_nonces: &Mutex<NonceTable>,
@@ -646,7 +633,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
         configure_socket(stream)?;
         let mut conn = ServerConnection::new(Arc::clone(server_config))
             .map_err(|_| TransportError::AuthenticationFailed)?;
-        let verified = (|| -> Result<(String, PeerRole), TransportError> {
+        let verified = (|| -> Result<(String, PeerRole, [u8; 48]), TransportError> {
             conn.complete_io_bounded(stream, Deadline::after(Duration::from_secs(15)), cancel)
                 .inspect_err(|_| {
                     if let Some(rec) = record.as_deref_mut() {
@@ -658,15 +645,17 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
                     rec.failure_phase = Some(TlsPhase::Handshake);
                 }
             })?;
-            let (identity, role, _) = verify_leaf(&conn, digest_index, None, record.as_deref_mut())
-                .inspect_err(|_| {
-                    if let Some(rec) = record.as_deref_mut() {
-                        rec.failure_phase = Some(TlsPhase::PeerVerification);
-                    }
-                })?;
-            Ok((identity, role))
+            let snapshot = peers.load()?;
+            let (identity, role, digest) =
+                verify_leaf(&conn, &snapshot.digest_index, None, record.as_deref_mut())
+                    .inspect_err(|_| {
+                        if let Some(rec) = record.as_deref_mut() {
+                            rec.failure_phase = Some(TlsPhase::PeerVerification);
+                        }
+                    })?;
+            Ok((identity, role, digest))
         })();
-        let (tls_identity, tls_role) = match verified {
+        let (tls_identity, tls_role, leaf_digest) = match verified {
             Ok(peer) => peer,
             Err(error) => {
                 graceful_reject_server(&mut conn, stream, cancel);
@@ -676,7 +665,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
         let mut framed = StreamOwned::new(conn, stream.try_clone().map_err(io_err)?);
         map_alert_unit(serve_framed_session(
             &mut framed,
-            framed_config,
+            PeerConfigSource::Shared(peers, leaf_digest),
             handler,
             challenges,
             redeemed_nonces,

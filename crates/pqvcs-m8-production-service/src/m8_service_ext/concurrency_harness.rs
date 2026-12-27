@@ -55,7 +55,7 @@ struct ConcurrencyStoreInner {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct ConcurrencyStore {
+pub(crate) struct ConcurrencyStore {
     inner: Arc<Mutex<ConcurrencyStoreInner>>,
 }
 

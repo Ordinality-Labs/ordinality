@@ -4133,10 +4133,10 @@ mod gate_tests {
             build_digest: Some([0xBB; 48]),
             trusted_time: TimeIntervalMs::new(100, 100).unwrap(),
             revoked_signer_keys: BTreeSet::new(),
-            configured_scopes: BTreeMap::from([
+            configured_scopes: crate::hot_reload::SharedConfiguredScopes::new(BTreeMap::from([
                 (ws_configured_only.clone(), cs_configured_only.clone()),
                 (ws_conflict.clone(), cs_conflict_configured),
-            ]),
+            ])),
         };
 
         // Replayed-only scope resolves without being in configured_scopes.
