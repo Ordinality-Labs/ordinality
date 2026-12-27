@@ -13,7 +13,8 @@ use crate::error::CliError;
 use crate::git::binary::Git;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
-use pqvcs_cli_git::git::remotes::{is_excluded_trunk, resolve_remote_trunk};
+use pqvcs_cli_engine::commands::integrate::discover_stack_branches;
+use pqvcs_cli_git::git::remotes::{collect_trunk_revs, is_excluded_trunk, resolve_remote_trunk};
 
 #[derive(Debug, Clone)]
 pub(super) struct StackEntry {
@@ -24,9 +25,10 @@ pub(super) struct StackEntry {
     pub(super) git_head: Option<String>,
 }
 
-/// Collects all local stack branches reachable from the working copy and orders
-/// them topologically from bottom (targeting `trunk`) to top (each targeting its
-/// immediate parent branch in the stack).
+/// Collects all local stack branches reachable from the working copy (both
+/// ancestors above trunk and descendants of the working-copy parents) and
+/// orders them topologically from bottom (targeting `trunk`) to top (each
+/// targeting its immediate parent branch in the stack).
 pub(super) fn collect_ordered_stack(
     repo: &Repo,
     idx: &OpIndex,
@@ -38,28 +40,38 @@ pub(super) fn collect_ordered_stack(
         return Ok(Vec::new());
     };
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
-    let wc = Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
-    let mut roots = wc.parents;
-    roots.push(view.working_copy.clone());
-    let reachable = crate::revset::ancestors_of(repo, roots)?;
+    let active_wc = repo.workspace_working_copy(&view)?;
+    let mapping = crate::git::mapping::load_read_only(repo, idx)?;
     let remote_trunk = resolve_remote_trunk(git, remote);
-
-    let mut raw_branches: Vec<(String, ObjectId)> = Vec::new();
-    for (name_bytes, rev) in view.branches() {
-        if crate::git::drift::base_for_parked_branch(name_bytes).is_some() {
-            continue;
-        }
-        if !reachable.contains(rev) {
-            continue;
-        }
-        let Ok(branch) = std::str::from_utf8(name_bytes) else {
-            continue;
-        };
-        if branch == trunk || is_excluded_trunk(branch, remote_trunk.as_deref()) {
-            continue;
-        }
-        raw_branches.push((branch.to_owned(), rev.clone()));
+    let mut trunk_revs = collect_trunk_revs(&view, &mapping, remote, remote_trunk.as_deref());
+    if let Some(rev) = view.branch(trunk.as_bytes())
+        && !trunk_revs.contains(rev)
+    {
+        trunk_revs.push(rev.clone());
     }
+    let remote_trunk_ref = format!("{remote}/{trunk}");
+    if let Some(rev) = mapping.remote_branches().get(remote_trunk_ref.as_bytes())
+        && !trunk_revs.contains(rev)
+    {
+        trunk_revs.push(rev.clone());
+    }
+
+    let raw_branches = discover_stack_branches(
+        repo.store(),
+        &view,
+        active_wc,
+        &trunk_revs,
+        false,
+        |name_bytes| {
+            if crate::git::drift::base_for_parked_branch(name_bytes).is_some() {
+                return true;
+            }
+            let Ok(branch) = std::str::from_utf8(name_bytes) else {
+                return true;
+            };
+            branch == trunk || is_excluded_trunk(branch, remote_trunk.as_deref())
+        },
+    )?;
 
     if raw_branches.is_empty() {
         return Ok(Vec::new());
