@@ -151,6 +151,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
             "scripts/guard_git.py",
             "scripts/privacy-guard.py",
             "scripts/naming-guard.py",
+            "scripts/naming_guard.py",
             "scripts/naming-guard-baseline.json",
         ):
             self.assertEqual(classify(f"{auto_path}\n")["automation"], "true")
@@ -397,6 +398,122 @@ class GitHooksGuardsTest(GitHooksTestBase):
         self.assertIn("FAILED [pre-push]: naming hygiene guard", push_res.stderr)
         self.assertIn("use 'ord' instead", push_res.stderr)
         self.assertFalse(check_log.exists())
+
+    def test_pre_push_runs_strict_baseline_when_naming_guard_or_guard_git_changes(self):
+        self.init_hook_repo(cargo_env_fails=True, real_naming_guard=True)
+        bin_dir = self.make_cargo_stubs()
+        args_log = self.tmp_root / "naming_args.log"
+        check_log = self.tmp_root / "naming_full_check.log"
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_NAMING_ARGS_LOG=args_log,
+            HOOK_TEST_CHECK_LOG=check_log,
+        )
+
+        real_shim = (self.repo / "scripts" / "naming-guard.py").read_text(encoding="utf-8")
+        arg_stub = (
+            "import json, os, sys\n"
+            "with open(os.environ['HOOK_TEST_NAMING_ARGS_LOG'], 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        )
+        write_text(self.repo / "scripts" / "naming-guard.py", arg_stub)
+        git(
+            self.repo,
+            "add",
+            "scripts/naming-guard.py",
+            "scripts/naming_guard.py",
+            "scripts/guard_git.py",
+        )
+        git(self.repo, "commit", "-m", "install naming arg stub")
+        stub_base = git(self.repo, "rev-parse", "HEAD")
+
+        def run_stub_args(new_sha: str, old_sha: str) -> list[str]:
+            res = self.run_hook(
+                ".githooks/pre-push",
+                env,
+                f"refs/heads/main {new_sha} refs/heads/main {old_sha}\n",
+                "origin",
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            lines = args_log.read_text(encoding="utf-8").splitlines()
+            args_log.unlink()
+            return lines
+
+        # Unrelated doc edit uses diff-scoped --rev-range.
+        write_text(self.repo / "docs" / "stub-doc.md", "clean doc\n")
+        git(self.repo, "add", "docs/stub-doc.md")
+        git(self.repo, "commit", "-m", "unrelated doc edit")
+        stub_doc_sha = git(self.repo, "rev-parse", "HEAD")
+        self.assertEqual(
+            run_stub_args(stub_doc_sha, stub_base),
+            [f'["--rev-range", "{stub_base}..{stub_doc_sha}"]'],
+        )
+
+        # Editing scripts/naming_guard.py or scripts/guard_git.py triggers --strict-baseline.
+        for rel_path in ("scripts/naming_guard.py", "scripts/guard_git.py"):
+            with self.subTest(stub_trigger=rel_path):
+                git(self.repo, "reset", "--hard", stub_doc_sha)
+                with open(self.repo / rel_path, "a", encoding="utf-8", newline="\n") as handle:
+                    handle.write("\n# touch for strict-baseline trigger\n")
+                git(self.repo, "add", rel_path)
+                git(self.repo, "commit", "-m", f"touch {rel_path}")
+                edited_sha = git(self.repo, "rev-parse", "HEAD")
+                self.assertEqual(
+                    run_stub_args(edited_sha, stub_doc_sha),
+                    ['["--strict-baseline"]'],
+                )
+
+        # End-to-end with real naming-guard.py: stale baseline entry on an untouched file
+        # is ignored on unrelated doc edits (--rev-range) but fails pre-push when
+        # scripts/naming_guard.py or scripts/guard_git.py changes (--strict-baseline).
+        git(self.repo, "reset", "--hard", stub_doc_sha)
+        write_text(self.repo / "scripts" / "naming-guard.py", real_shim)
+        write_text(self.repo / "docs" / "untouched.md", "clean untouched doc\n")
+        write_text(
+            self.repo / "scripts" / "naming-guard-baseline.json",
+            '{"schema_version": 1, "brand_exemptions": {}, "files": {"docs/untouched.md": 1}}\n',
+        )
+        git(
+            self.repo,
+            "add",
+            "scripts/naming-guard.py",
+            "docs/untouched.md",
+            "scripts/naming-guard-baseline.json",
+        )
+        git(self.repo, "commit", "-m", "install real naming guard with stale baseline")
+        real_base = git(self.repo, "rev-parse", "HEAD")
+
+        write_text(self.repo / "docs" / "unrelated.md", "clean unrelated doc\n")
+        git(self.repo, "add", "docs/unrelated.md")
+        git(self.repo, "commit", "-m", "unrelated doc change")
+        real_doc_sha = git(self.repo, "rev-parse", "HEAD")
+        doc_push = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {real_doc_sha} refs/heads/main {real_base}\n",
+            "origin",
+        )
+        self.assertEqual(doc_push.returncode, 0, doc_push.stdout + doc_push.stderr)
+        self.assertIn("Naming guard passed (1 changed files checked).", doc_push.stdout)
+
+        for rel_path in ("scripts/naming_guard.py", "scripts/guard_git.py"):
+            with self.subTest(real_trigger=rel_path):
+                git(self.repo, "reset", "--hard", real_doc_sha)
+                with open(self.repo / rel_path, "a", encoding="utf-8", newline="\n") as handle:
+                    handle.write("\n# touch for real strict-baseline scan\n")
+                git(self.repo, "add", rel_path)
+                git(self.repo, "commit", "-m", f"modify {rel_path}")
+                edited_sha = git(self.repo, "rev-parse", "HEAD")
+                strict_fail = self.run_hook(
+                    ".githooks/pre-push",
+                    env,
+                    f"refs/heads/main {edited_sha} refs/heads/main {real_doc_sha}\n",
+                    "origin",
+                )
+                self.assertNotEqual(strict_fail.returncode, 0)
+                self.assertIn("FAILED [pre-push]: naming hygiene guard", strict_fail.stderr)
+                self.assertIn("docs/untouched.md: baseline allows 1, found 0", strict_fail.stderr)
+                self.assertFalse(check_log.exists())
 
     def test_pre_commit_scopes_empty_diffs_and_detached_head_docs(self):
         self.init_hook_repo(cargo_env_fails=True, real_privacy_guard=True)
