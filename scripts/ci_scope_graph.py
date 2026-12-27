@@ -6,6 +6,8 @@ Reads newline-delimited changed repo-relative paths from stdin and emits:
   no_default=<true|false>
   e5=<true|false>
   doctest=<true|false>
+  sign_action=<true|false>
+  verify_proof_action=<true|false>
 
 With --worker-plan, also emits worker scoping entries:
   FAIL_CLOSED=<0|1>
@@ -83,6 +85,9 @@ E5_STATIC_ROOTS = frozenset(
         "pqvcs-server-qualification",
     }
 )
+SIGN_ACTION_ROOTS = frozenset({"pqvcs-sign"})
+VERIFY_PROOF_ACTION_ROOTS = frozenset({"pqvcs-cli"})
+ACTION_LANES = frozenset({"sign_action", "verify_proof_action"})
 
 # Paths that always fail closed and enable all secondary lanes when Rust checks run.
 FAIL_CLOSED_PATTERNS = (
@@ -100,10 +105,27 @@ FAIL_CLOSED_PATTERNS = (
     ".github/workflows/check.yml",
 )
 
-# Non-crate fixture paths consumed exclusively by a single crate's tests/.
-SINGLE_CRATE_FIXTURE_PATTERNS: tuple[tuple[str, str], ...] = (
-    ("docs/onramp/format.md", "pqvcs-sign"),
-    ("artifacts/*/*.schema.json", "pqvcs-evidence-gate-adapter"),
+# Non-crate fixture paths consumed by one or more crates' tests/.
+CRATE_FIXTURE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("docs/onramp/format.md", ("pqvcs-sign",)),
+    ("artifacts/*/*.schema.json", ("pqvcs-evidence-gate-adapter",)),
+    ("docs/format-spec/*", ("pqvcs-kernel",)),
+    ("docs/m2/format.md", ("pqvcs-kernel",)),
+    ("docs/m3/format.md", ("pqvcs-kernel",)),
+    ("docs/m4/approved-wire-table.json", ("pqvcs-server-sim",)),
+    ("docs/m4/operations-guide.md", ("pqvcs-server-hosted",)),
+    ("docs/m4/standalone-format/*.json", ("pqvcs-server-sim",)),
+    ("docs/m6/local_baseline.py", ("pqvcs-server-sim",)),
+    ("docs/m7/wire-tables.json", ("pqvcs-server-proofs",)),
+    ("docs/m7/wire-vectors/*", ("pqvcs-wire-proofs", "pqvcs-server-proofs")),
+    (
+        "docs/m7/roster-transition-vectors/*",
+        ("pqvcs-wire", "pqvcs-server-proofs", "pqvcs-hosted-service"),
+    ),
+    ("docs/m9/schemas/*", ("pqvcs-cli",)),
+)
+SINGLE_CRATE_FIXTURE_PATTERNS: tuple[tuple[str, str], ...] = tuple(
+    (pat, crates[0]) for pat, crates in CRATE_FIXTURE_PATTERNS if len(crates) == 1
 )
 
 # Binary replay inputs exercised by the E5 lane (docs/m8/test_qualification_cases.py).
@@ -193,6 +215,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check-wildcard-reexports.py",
     "scripts/check_wildcard_reexports.py",
     "scripts/test_check_wildcard_reexports.py",
+    "scripts/rust_lexer.py",
     "scripts/check-python-imports.py",
     "scripts/check_python_imports.py",
     "scripts/test_check_python_imports.py",
@@ -207,10 +230,14 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/visibility-ratchet-baseline.json",
     "scripts/check-cli-docs-coverage.py",
     "scripts/check_cli_docs_coverage.py",
+    "scripts/cli_docs_parity.py",
+    "scripts/artifact_schema_fixtures.py",
     "scripts/test_artifact_schemas.py",
     "scripts/test_artifact_schemas_batch.py",
     "scripts/validate_artifact_schemas.py",
     "scripts/test_doc_honesty.py",
+    "scripts/doc_honesty_scanner.py",
+    "scripts/doc_honesty_appliance.py",
     "examples/ci/*",
     "actions/compare-repro-records/*",
     "actions/fetch-preview-binary.sh",
@@ -249,11 +276,16 @@ def _matches_any(path: str, patterns: tuple[str, ...]) -> bool:
     return any(fnmatch.fnmatchcase(path, pat) for pat in patterns)
 
 
-def _match_single_crate_fixture(path: str) -> str | None:
-    for pat, crate_name in SINGLE_CRATE_FIXTURE_PATTERNS:
+def _match_fixture_crates(path: str) -> tuple[str, ...]:
+    for pat, crate_names in CRATE_FIXTURE_PATTERNS:
         if fnmatch.fnmatchcase(path, pat):
-            return crate_name
-    return None
+            return crate_names
+    return ()
+
+
+def _match_single_crate_fixture(path: str) -> str | None:
+    crates = _match_fixture_crates(path)
+    return crates[0] if crates else None
 
 
 def _load_toml(path: Path) -> dict:
@@ -399,7 +431,13 @@ def load_workspace_closures(
     required_roots = (
         custom_roots
         if custom_roots is not None
-        else (FAULT_ROOTS | NO_DEFAULT_ROOTS | E5_STATIC_ROOTS)
+        else (
+            FAULT_ROOTS
+            | NO_DEFAULT_ROOTS
+            | E5_STATIC_ROOTS
+            | SIGN_ACTION_ROOTS
+            | VERIFY_PROOF_ACTION_ROOTS
+        )
     )
     missing_roots = sorted(required_roots - set(pkg_to_member_dir))
     if missing_roots:
@@ -460,6 +498,10 @@ def load_workspace_closures(
         "no_default_clippy": compute_closure(NO_DEFAULT_CLIPPY_ROOTS),
         "e5": compute_closure(E5_STATIC_ROOTS),
         "doctest": compute_closure(doctest_roots),
+        "sign_action": compute_closure(SIGN_ACTION_ROOTS, with_root_dev=False),
+        "verify_proof_action": compute_closure(
+            VERIFY_PROOF_ACTION_ROOTS, with_root_dev=False
+        ),
     }
     return member_dir_to_pkg, closures
 
@@ -504,15 +546,18 @@ def _classify_lanes_for_graph(
                 lanes["e5"] = True
             continue
 
-        fixture_crate = _match_single_crate_fixture(path)
-        if fixture_crate is not None:
-            pkg = member_dir_to_pkg.get(f"crates/{fixture_crate}")
-            if pkg is None:
-                return {key: True for key in lane_keys}
-            for lane_name in lane_keys:
-                roots, _non_root_deps = closures[lane_name]
-                if pkg in roots:
-                    lanes[lane_name] = True
+        fixture_crates = _match_fixture_crates(path)
+        if fixture_crates:
+            for fixture_crate in fixture_crates:
+                pkg = member_dir_to_pkg.get(f"crates/{fixture_crate}")
+                if pkg is None:
+                    return {key: True for key in lane_keys}
+                for lane_name in lane_keys:
+                    if lane_name in ACTION_LANES:
+                        continue
+                    roots, _non_root_deps = closures[lane_name]
+                    if pkg in roots:
+                        lanes[lane_name] = True
             continue
 
         if _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
@@ -529,6 +574,8 @@ def _classify_lanes_for_graph(
             for lane_name in lane_keys:
                 roots, non_root_deps = closures[lane_name]
                 if pkg in roots:
+                    if lane_name == "verify_proof_action" and is_dep_non_lib:
+                        continue
                     lanes[lane_name] = True
                 elif pkg in non_root_deps and not is_dep_non_lib:
                     lanes[lane_name] = True
@@ -557,6 +604,24 @@ def classify_secondary_lanes(
 ) -> dict[str, bool]:
     resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
     return classify_secondary_lanes_for_graph(resolved_graph, paths)
+
+
+def classify_action_lanes_for_graph(
+    graph: WorkspaceGraph, paths: list[str]
+) -> dict[str, bool]:
+    return _classify_lanes_for_graph(
+        graph, paths, ("sign_action", "verify_proof_action")
+    )
+
+
+def classify_action_lanes(
+    repo_root: Path,
+    paths: list[str],
+    *,
+    graph: WorkspaceGraph | None = None,
+) -> dict[str, bool]:
+    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
+    return classify_action_lanes_for_graph(resolved_graph, paths)
 
 
 def classify_no_default_clippy(
@@ -665,12 +730,15 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
         if _matches_any(path, FAIL_CLOSED_PATTERNS):
             fail_closed = True
             break
-        fixture_crate = _match_single_crate_fixture(path)
-        if fixture_crate is not None:
-            if (resolved_root / "crates" / fixture_crate / "Cargo.toml").is_file():
-                changed_crates.add(fixture_crate)
-            else:
-                fail_closed = True
+        fixture_crates = _match_fixture_crates(path)
+        if fixture_crates:
+            for fixture_crate in fixture_crates:
+                if (resolved_root / "crates" / fixture_crate / "Cargo.toml").is_file():
+                    changed_crates.add(fixture_crate)
+                else:
+                    fail_closed = True
+                    break
+            if fail_closed:
                 break
         elif _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
             pass
@@ -741,8 +809,11 @@ def main(argv: list[str] | None = None) -> int:
     raw_paths = sys.stdin.read().splitlines()
     graph = load_workspace_graph(repo_root)
     lanes = classify_secondary_lanes_for_graph(graph, raw_paths)
+    action_lanes = classify_action_lanes_for_graph(graph, raw_paths)
     for key in ("fault", "no_default", "e5", "doctest"):
         print(f"{key}={'true' if lanes[key] else 'false'}")
+    for key in ("sign_action", "verify_proof_action"):
+        print(f"{key}={'true' if action_lanes[key] else 'false'}")
     if args.worker_plan:
         plan = compute_worker_plan(repo_root, raw_paths)
         print(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")

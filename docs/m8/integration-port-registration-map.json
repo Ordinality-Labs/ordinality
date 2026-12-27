@@ -192,8 +192,8 @@
         "path": "crates/pqvcs-hosted-store/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 979,
-        "sha384": "sha384:e9d17b7e9195bad375f0a1c798fef21c4107bee909014ac0977c18bd25970740bf0a7520bec4177a8158ee43ba059c78",
+        "bytes": 1034,
+        "sha384": "sha384:c0d046090815f95cbb78b67d587705a69120dce3bc28298af7df6c36e4da88bab8941c926d30398f780465d0c0bed71c",
         "notes": "integrator-owned manifest for pqvcs-hosted-store"
       },
       {
@@ -1094,8 +1094,8 @@
       "implementationPins": [
         {
           "path": "crates/pqvcs-hosted-store/src/lib.rs",
-          "bytes": 76392,
-          "sha384": "sha384:8084fc37da0071c5e5fdd39b9030d93d1084c651253fd209a97281f2bbded92eaaa559e11014225ceb23ab81799cdef9"
+          "bytes": 76209,
+          "sha384": "sha384:339eec80d5f6a15430d0f68955b08b3ec9982dc36dd42afe89fc5e8285d7b7d21b353068af71fa8db2c767c35a174cc8"
         }
       ],
       "absentSymbols": []
@@ -1131,8 +1131,8 @@
       "implementationPins": [
         {
           "path": "crates/pqvcs-hosted-store/src/lib.rs",
-          "bytes": 76392,
-          "sha384": "sha384:8084fc37da0071c5e5fdd39b9030d93d1084c651253fd209a97281f2bbded92eaaa559e11014225ceb23ab81799cdef9"
+          "bytes": 76209,
+          "sha384": "sha384:339eec80d5f6a15430d0f68955b08b3ec9982dc36dd42afe89fc5e8285d7b7d21b353068af71fa8db2c767c35a174cc8"
         }
       ],
       "absentSymbols": []
@@ -1163,15 +1163,15 @@
       "definitionPins": [
         {
           "path": "crates/pqvcs-hosted-store/src/lib.rs",
-          "bytes": 76392,
-          "sha384": "sha384:8084fc37da0071c5e5fdd39b9030d93d1084c651253fd209a97281f2bbded92eaaa559e11014225ceb23ab81799cdef9"
+          "bytes": 76209,
+          "sha384": "sha384:339eec80d5f6a15430d0f68955b08b3ec9982dc36dd42afe89fc5e8285d7b7d21b353068af71fa8db2c767c35a174cc8"
         }
       ],
       "implementationPins": [
         {
           "path": "crates/pqvcs-hosted-store/src/lib.rs",
-          "bytes": 76392,
-          "sha384": "sha384:8084fc37da0071c5e5fdd39b9030d93d1084c651253fd209a97281f2bbded92eaaa559e11014225ceb23ab81799cdef9"
+          "bytes": 76209,
+          "sha384": "sha384:339eec80d5f6a15430d0f68955b08b3ec9982dc36dd42afe89fc5e8285d7b7d21b353068af71fa8db2c767c35a174cc8"
         }
       ],
       "absentSymbols": []
