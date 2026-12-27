@@ -521,11 +521,11 @@ fn scan_loose_tags(
         .collect();
     if let Some(sync) = sync_point {
         known_commits.extend(sync.refs().iter().map(|(_, id)| id.clone()));
-        if let HeadState::Detached(id) = &sync.head {
-            known_commits.insert(id.clone());
-        }
+        known_commits.extend(sync.all_heads().filter_map(|(_, h)| match h {
+            HeadState::Detached(id) => Some(id.clone()),
+            _ => None,
+        }));
     }
-
     if has_loose_tags_dir {
         let mut stack = vec![(dir, b"refs/tags".to_vec(), 0usize)];
         while let Some((current_dir, current_prefix, depth)) = stack.pop() {
