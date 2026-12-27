@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: check-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'full-ci')) && github.ref || github.run_id }}
+  group: check-${{ ((github.event_name == 'pull_request' && (github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'full-ci'))) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -160,6 +160,21 @@ jobs:
       - name: Cache Cargo registry and tools
         if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
         uses: ./actions/cargo-registry-cache
+      - name: Compute AWS-LC prefix cache key
+        id: aws_lc_key
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
+      - name: Restore AWS-LC static prefix cache
+        id: aws_lc_cache
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Activate AWS-LC static prefix
+        id: aws_lc_prefix
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
       - name: Prebuild aws_lc_primitive_boundary
         if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
         env:
@@ -341,13 +356,17 @@ jobs:
           fetch-depth: 1
       - name: Validate appliance Compose configuration
         run: docker compose -f deploy/appliance/docker-compose.yml config --quiet
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build appliance container image
-        run: |
-          set -euo pipefail
-          docker build \
-            --file deploy/appliance/Dockerfile \
-            --tag ordinality-appliance:ci-smoke \
-            .
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/appliance/Dockerfile
+          load: true
+          tags: ordinality-appliance:ci-smoke
+          cache-from: type=gha,scope=appliance-container
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=appliance-container' || '' }}
       - name: Smoke-test compiled appliance binaries
         run: |
           set -euo pipefail
@@ -419,13 +438,36 @@ jobs:
       - name: Restore AWS-LC static prefix cache
         id: aws_lc_cache
         if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        run: sleep 5
+      - name: Restore AWS-LC static prefix cache (retry 1)
+        id: aws_lc_cache_retry_1
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        run: sleep 10
+      - name: Restore AWS-LC static prefix cache (retry 2)
+        id: aws_lc_cache_retry_2
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Activate AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
       - name: Restore target cache
         id: target_cache
@@ -563,6 +605,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      ORD_BUILD_COMMIT: static-check
       RUSTC_WRAPPER: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -595,13 +638,36 @@ jobs:
       - name: Restore AWS-LC static prefix cache
         id: aws_lc_cache
         if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
+        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        run: sleep 5
+      - name: Restore AWS-LC static prefix cache (retry 1)
+        id: aws_lc_cache_retry_1
+        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
+        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        run: sleep 10
+      - name: Restore AWS-LC static prefix cache (retry 2)
+        id: aws_lc_cache_retry_2
+        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Activate AWS-LC static prefix
         id: aws_lc_prefix
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
       - name: Restore target cache
         id: target_cache
@@ -716,13 +782,36 @@ jobs:
       - name: Restore AWS-LC static prefix cache
         id: aws_lc_cache
         if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        run: sleep 5
+      - name: Restore AWS-LC static prefix cache (retry 1)
+        id: aws_lc_cache_retry_1
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        run: sleep 10
+      - name: Restore AWS-LC static prefix cache (retry 2)
+        id: aws_lc_cache_retry_2
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Activate AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
       - name: Compute lane target cache hash
         id: lane_cache_key
@@ -921,14 +1010,40 @@ jobs:
         run: |
           chmod +x "$PQVCS_E5_TEST_ADAPTER_BIN"
           scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"
-      - name: Setup pinned Rust toolchain (standalone binary replay)
+      - name: Cache ord binary (standalone binary replay)
+        id: ord_cache
         if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/ord
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**') }}
+      - name: Setup pinned Rust toolchain (standalone binary replay)
+        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true'
         uses: ./actions/setup-rust-toolchain
+      - name: Cache Cargo registry and tools
+        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/cargo-registry-cache
+      - name: Compute AWS-LC prefix cache key
+        id: aws_lc_key
+        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
+      - name: Restore AWS-LC static prefix cache
+        id: aws_lc_cache
+        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Activate AWS-LC static prefix
+        id: aws_lc_prefix
+        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+      - name: Build ord binary (standalone binary replay)
+        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        run: cargo build --locked -q -p pqvcs-cli --bin ord
       - name: Run Linux E5 binary replay (standalone)
         if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'
-        run: |
-          cargo build --locked -q -p pqvcs-cli --bin ord
-          ORD_M8_REPLAY_BIN="${PWD}/target/debug/ord" python3 -m unittest docs/m8/test_qualification_cases.py
+        run: ORD_M8_REPLAY_BIN="${PWD}/target/debug/ord" python3 -m unittest docs/m8/test_qualification_cases.py
 
   linux_cli_smoke:
     name: check (linux cli smoke)
@@ -1007,13 +1122,36 @@ jobs:
       - name: Restore AWS-LC static prefix cache
         id: aws_lc_cache
         if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        run: sleep 5
+      - name: Restore AWS-LC static prefix cache (retry 1)
+        id: aws_lc_cache_retry_1
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        run: sleep 10
+      - name: Restore AWS-LC static prefix cache (retry 2)
+        id: aws_lc_cache_retry_2
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Activate AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
       - name: Prepare golden test key and sample fixtures
         id: prepare
@@ -1339,13 +1477,36 @@ jobs:
       - name: Restore AWS-LC static prefix cache
         id: aws_lc_cache
         if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        run: sleep 5
+      - name: Restore AWS-LC static prefix cache (retry 1)
+        id: aws_lc_cache_retry_1
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        run: sleep 10
+      - name: Restore AWS-LC static prefix cache (retry 2)
+        id: aws_lc_cache_retry_2
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Activate AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
       - name: Prepare bootstrap placeholder for source-build
         id: bootstrap
@@ -2430,13 +2591,38 @@ jobs:
       - name: Restore AWS-LC static prefix cache
         id: aws_lc_cache
         if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: Start-Sleep -Seconds 5
+      - name: Restore AWS-LC static prefix cache (retry 1)
+        id: aws_lc_cache_retry_1
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: Start-Sleep -Seconds 10
+      - name: Restore AWS-LC static prefix cache (retry 2)
+        id: aws_lc_cache_retry_2
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Activate AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         shell: pwsh
         run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
       - name: Restore target cache
@@ -2576,6 +2762,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      ORD_BUILD_COMMIT: static-check
       RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
@@ -2637,13 +2824,38 @@ jobs:
       - name: Restore AWS-LC static prefix cache
         id: aws_lc_cache
         if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: Start-Sleep -Seconds 5
+      - name: Restore AWS-LC static prefix cache (retry 1)
+        id: aws_lc_cache_retry_1
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: Start-Sleep -Seconds 10
+      - name: Restore AWS-LC static prefix cache (retry 2)
+        id: aws_lc_cache_retry_2
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Activate AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         shell: pwsh
         run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
       - name: Restore target cache
@@ -2799,13 +3011,38 @@ jobs:
       - name: Restore AWS-LC static prefix cache
         id: aws_lc_cache
         if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: Start-Sleep -Seconds 5
+      - name: Restore AWS-LC static prefix cache (retry 1)
+        id: aws_lc_cache_retry_1
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: Start-Sleep -Seconds 10
+      - name: Restore AWS-LC static prefix cache (retry 2)
+        id: aws_lc_cache_retry_2
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Activate AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         shell: pwsh
         run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
       - name: Compute lane target cache hash
@@ -2867,7 +3104,7 @@ jobs:
   windows_secondary_fault_build:
     name: check (windows FaultTests build)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -2947,13 +3184,38 @@ jobs:
       - name: Restore AWS-LC static prefix cache
         id: aws_lc_cache
         if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: Start-Sleep -Seconds 5
+      - name: Restore AWS-LC static prefix cache (retry 1)
+        id: aws_lc_cache_retry_1
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: Start-Sleep -Seconds 10
+      - name: Restore AWS-LC static prefix cache (retry 2)
+        id: aws_lc_cache_retry_2
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Activate AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         shell: pwsh
         run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
       - name: Compute lane target cache hash
@@ -3154,7 +3416,7 @@ jobs:
   windows_secondary_no_default_build:
     name: check (windows NoDefaultTests build)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -3234,13 +3496,38 @@ jobs:
       - name: Restore AWS-LC static prefix cache
         id: aws_lc_cache
         if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: Start-Sleep -Seconds 5
+      - name: Restore AWS-LC static prefix cache (retry 1)
+        id: aws_lc_cache_retry_1
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: Start-Sleep -Seconds 10
+      - name: Restore AWS-LC static prefix cache (retry 2)
+        id: aws_lc_cache_retry_2
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Activate AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         shell: pwsh
         run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
       - name: Compute lane target cache hash
@@ -3675,13 +3962,38 @@ jobs:
       - name: Restore AWS-LC static prefix cache
         id: aws_lc_cache
         if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: Start-Sleep -Seconds 5
+      - name: Restore AWS-LC static prefix cache (retry 1)
+        id: aws_lc_cache_retry_1
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: Start-Sleep -Seconds 10
+      - name: Restore AWS-LC static prefix cache (retry 2)
+        id: aws_lc_cache_retry_2
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Activate AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         shell: pwsh
         run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
       - name: Restore target cache
@@ -4038,7 +4350,7 @@ jobs:
             fi
           fi
           if [[ "$SCOPE_FAULT" == "true" ]]; then
-            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_CACHE_PRUNING" != "true" ]]; then
+            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
               if [[ "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" != "skipped" && "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" != "success" ]]; then
                 echo "windows_secondary_fault_build failed, was cancelled, or did not complete (result=$WINDOWS_SECONDARY_FAULT_BUILD_RESULT)."
                 failed=1
@@ -4069,7 +4381,7 @@ jobs:
             done
           fi
           if [[ "$SCOPE_NO_DEFAULT" == "true" ]]; then
-            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_CACHE_PRUNING" != "true" ]]; then
+            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
               if [[ "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" != "skipped" && "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" != "success" ]]; then
                 echo "windows_secondary_no_default_build failed, was cancelled, or did not complete (result=$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT)."
                 failed=1
@@ -4152,7 +4464,7 @@ jobs:
   macos_build:
     name: check (macos build)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true' || needs.scope.outputs.macos_specific == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -4214,13 +4526,36 @@ jobs:
       - name: Restore AWS-LC static prefix cache
         id: aws_lc_cache
         if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        run: sleep 5
+      - name: Restore AWS-LC static prefix cache (retry 1)
+        id: aws_lc_cache_retry_1
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        run: sleep 10
+      - name: Restore AWS-LC static prefix cache (retry 2)
+        id: aws_lc_cache_retry_2
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Activate AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
       - name: Restore target cache
         id: target_cache
@@ -4313,6 +4648,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      ORD_BUILD_COMMIT: static-check
       MACOS_TESTED_PACKAGES: >-
         -p pqvcs-path-guard
         -p pqvcs-kernel
@@ -4350,13 +4686,36 @@ jobs:
       - name: Restore AWS-LC static prefix cache
         id: aws_lc_cache
         if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        run: sleep 5
+      - name: Restore AWS-LC static prefix cache (retry 1)
+        id: aws_lc_cache_retry_1
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        run: sleep 10
+      - name: Restore AWS-LC static prefix cache (retry 2)
+        id: aws_lc_cache_retry_2
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Activate AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
       - name: Restore target cache
         id: target_cache
@@ -4448,13 +4807,36 @@ jobs:
       - name: Restore AWS-LC static prefix cache
         id: aws_lc_cache
         if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        run: sleep 5
+      - name: Restore AWS-LC static prefix cache (retry 1)
+        id: aws_lc_cache_retry_1
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        run: sleep 10
+      - name: Restore AWS-LC static prefix cache (retry 2)
+        id: aws_lc_cache_retry_2
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Activate AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
       - name: Compute lane target cache hash
         id: lane_cache_key
@@ -4601,13 +4983,36 @@ jobs:
       - name: Restore AWS-LC static prefix cache
         id: aws_lc_cache
         if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        run: sleep 5
+      - name: Restore AWS-LC static prefix cache (retry 1)
+        id: aws_lc_cache_retry_1
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_key.outputs.key }}
+      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        run: sleep 10
+      - name: Restore AWS-LC static prefix cache (retry 2)
+        id: aws_lc_cache_retry_2
+        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
       - name: Activate AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
+        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
       - name: Restore Homebrew Bash 4+ cache
         id: homebrew_bash_cache
@@ -5037,18 +5442,6 @@ jobs:
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_MACOS_SPECIFIC" != "true" ]]; then
-            if [[ "$SCOPE_CACHE_PRUNING" == "true" ]]; then
-              if [[ "$MACOS_BUILD_RESULT" == "success" &&
-                    "$MACOS_CLIPPY_RESULT" == "success" &&
-                    ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                    ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
-                    ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
-                echo "macOS cache-pruning dry-run and clippy passed; shard, extra_checks, and secondary lanes skipped on non-full-ci pull request."
-                exit 0
-              fi
-              echo "macOS cache-pruning dry-run or clippy failed or had unexpected downstream job result."
-              exit 1
-            fi
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   "$MACOS_CLIPPY_RESULT" == "success" &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
@@ -5098,7 +5491,7 @@ jobs:
 
   prune_target_caches:
     name: prune target caches
-    needs: [linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default_build, macos_build, macos_clippy, macos_secondary]
+    needs: [linux_appliance_container, linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default_build, macos_build, macos_clippy, macos_secondary]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5

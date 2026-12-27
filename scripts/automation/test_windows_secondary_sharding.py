@@ -330,7 +330,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
         self.assertIn("name: check (windows FaultTests build)", fault_build)
         self.assertIn("needs: [scope]", fault_build)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             fault_build,
         )
         self.assertIn("name: windows-FaultTests-archive", fault_build)
@@ -378,7 +378,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
         self.assertIn("name: check (windows NoDefaultTests build)", no_default_build)
         self.assertIn("needs: [scope]", no_default_build)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             no_default_build,
         )
         self.assertIn("name: windows-NoDefaultTests-archive", no_default_build)
@@ -611,21 +611,24 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
                 0,
             ),
             (
-                "cache_pruning_pr_fails_when_secondary_build_skipped",
+                "cache_pruning_pr_allows_skipped_secondary_builds",
                 {
                     "EVENT_NAME": "pull_request",
                     "FULL_CI": "false",
                     "SCOPE_CACHE_PRUNING": "true",
                     "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "true",
                     "WINDOWS_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_PR_CORE_BUILD_RESULT": "success",
                     "WINDOWS_PR_CORE_SHARD_RESULT": "success",
                     "WINDOWS_SECONDARY_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_SECONDARY_FAULT_SHARD_RESULT": "skipped",
+                    "WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT": "skipped",
+                    "WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "skipped",
                 },
-                1,
+                0,
             ),
             (
                 "full_ci_pr_requires_secondary_build_and_shard_fails_when_skipped",
