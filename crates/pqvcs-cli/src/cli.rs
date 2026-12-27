@@ -85,6 +85,7 @@ use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
 use crate::commands::workspace::{self, WorkspaceCommand};
+use crate::commands::{cherry_pick, CherryPickArgs};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
 use crate::prefs::LayeredPreferences;
 use crate::repo::Repo;
@@ -264,6 +265,9 @@ enum Command {
     Merge(MergeArgs),
     /// Copy revisions with new Change_IDs, optionally onto a new destination.
     Duplicate(DuplicateArgs),
+    /// Replay revisions linearly onto the active branch or working copy.
+    #[command(name = "cherry-pick", visible_alias = "pick")]
+    CherryPick(CherryPickArgs),
     /// Inspect and resolve working-copy conflicts.
     Resolve(ResolveArgs),
     /// Take files back from another revision.
@@ -377,6 +381,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Rebase(_) => "rebase",
         Command::Merge(_) => "merge",
         Command::Duplicate(_) => "duplicate",
+        Command::CherryPick(_) => "cherry-pick",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
         Command::Shelve(cmd) => match cmd {
@@ -479,6 +484,7 @@ fn command_name(command: &Command) -> &'static str {
             None | Some(StashCommand::List(_)) => "stash list",
             Some(StashCommand::Push(_)) => "stash push",
             Some(StashCommand::Pop(_)) => "stash pop",
+            Some(StashCommand::Show(_)) => "stash show",
             Some(StashCommand::Drop(_)) => "stash drop",
         },
         Command::Tag(cmd) => match cmd {
@@ -533,7 +539,10 @@ fn supports_json(command: &Command) -> bool {
         Command::Agent(args) if args.subcommand.is_none() => false,
         Command::Op(OpCommand::Restore(_)) => false,
         Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
-        Command::Stash(args) => matches!(args.subcommand, None | Some(StashCommand::List(_))),
+        Command::Stash(args) => matches!(
+            args.subcommand,
+            None | Some(StashCommand::List(_) | StashCommand::Show(_))
+        ),
         Command::Proof(ProofCommand::Protect(_)) => false,
         Command::Hosted(cmd) => match &**cmd {
             HostedCommand::Preview(_)
@@ -670,6 +679,7 @@ fn run_with_sinks(
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
+        Command::CherryPick(a) => cherry_pick::cherry_pick(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
         Command::Shelve(command) => shelve::shelve(command, &ctx),
@@ -730,6 +740,7 @@ fn command_label(command: &Command) -> &'static str {
         Command::Rebase(_) => "rebase",
         Command::Merge(_) => "merge",
         Command::Duplicate(_) => "duplicate",
+        Command::CherryPick(_) => "cherry-pick",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
         Command::Apply(_) => "apply",
@@ -880,6 +891,23 @@ pub fn run_binary() -> ExitCode {
         if let Some(topic_text) = help_topic_text(rest) {
             let _ = std::io::Write::write_all(&mut std::io::stdout(), topic_text.as_bytes());
             return ExitCode::SUCCESS;
+        }
+        if let Some(top_help) = help::resolve_top_level_help(
+            &raw_args,
+            || std::io::IsTerminal::is_terminal(&std::io::stdout()),
+            || std::io::IsTerminal::is_terminal(&std::io::stderr()),
+        ) {
+            match top_help.stream {
+                help::TopLevelHelpStream::Stdout => {
+                    let _ =
+                        std::io::Write::write_all(&mut std::io::stdout(), top_help.text.as_bytes());
+                }
+                help::TopLevelHelpStream::Stderr => {
+                    let _ =
+                        std::io::Write::write_all(&mut std::io::stderr(), top_help.text.as_bytes());
+                }
+            }
+            return ExitCode::from(top_help.exit_code);
         }
         if let Some(fast) = match_fast_path(rest) {
             return execute_fast_path_binary(&fast);
