@@ -319,6 +319,37 @@ class PreCommitHooksTest(
         self.assertNotIn("fmt --all -- --check", cargo_calls)
         self.assertIn("clippy --locked --workspace --lib --bins --tests --examples -- -D warnings", cargo_calls)
 
+    def test_pre_commit_mixed_crate_fixture_and_global_workspace_fallback(self):
+        self.init_hook_repo()
+        for crate in ("pqvcs-cli", "pqvcs-server-sim"):
+            write_text(self.repo / "crates" / crate / "Cargo.toml", f'[package]\nname = "{crate}"\nversion = "0.1.0"\n')
+            write_text(self.repo / "crates" / crate / "src" / "lib.rs", "pub fn ok() {}\n")
+        git(self.repo, "add", "crates")
+        git(self.repo, "commit", "-m", "add stub crates")
+
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo_mixed.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+
+        # Mixed crate + fixture scopes clippy to both owning crates.
+        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() {}\n")
+        write_text(self.repo / "docs" / "m4" / "approved-wire-table.json", "{}\n")
+        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs", "docs/m4/approved-wire-table.json")
+        res_fixture = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res_fixture.returncode, 0, res_fixture.stdout + res_fixture.stderr)
+        fixture_calls = cargo_log.read_text(encoding="utf-8")
+        self.assertIn("clippy --locked -p pqvcs-cli -p pqvcs-server-sim --lib --bins --tests --examples -- -D warnings", fixture_calls)
+        self.assertNotIn("--workspace", fixture_calls)
+
+        # Adding a workspace-wide Rust trigger (scripts/check.sh) forces --workspace fallback.
+        cargo_log.unlink()
+        write_text(self.repo / "scripts" / "check.sh", "#!/usr/bin/env bash\nexit 0\n")
+        git(self.repo, "add", "scripts/check.sh")
+        res_global = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res_global.returncode, 0, res_global.stdout + res_global.stderr)
+        global_calls = cargo_log.read_text(encoding="utf-8")
+        self.assertIn("clippy --locked --workspace --lib --bins --tests --examples -- -D warnings", global_calls)
+
     def test_pre_commit_excludes_deleted_rs_files_from_rustfmt(self):
         self.init_hook_repo()
         write_text(self.repo / "src" / "old.rs", "pub fn old() {}\n")

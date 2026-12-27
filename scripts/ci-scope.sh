@@ -60,28 +60,11 @@ promote_tier() {
 }
 
 set_fail_closed_scope_defaults() {
-    rust=true
-    linux_rust=true
-    windows_rust=true
-    macos_rust=true
-    macos_specific=true
-    static_scripts=true
-    conformance_static=true
-    docs_static=true
-    prototype_browser=true
-    binary_replay=true
-    deps=true
-    actions=true
-    action_pins=true
-    automation=true
-    m8_lab=true
-    cache_pruning=true
-    sign_action=true
-    verify_proof_action=true
-    action_cold=true
-    sentry_sidecar=true
-    pulumi=true
-    appliance_container=true
+    rust=true; linux_rust=true; windows_rust=true; macos_rust=true; macos_specific=true; rust_workspace=true
+    static_scripts=true; conformance_static=true; docs_static=true; prototype_browser=true; binary_replay=true
+    deps=true; actions=true; action_pins=true; automation=true; m8_lab=true; cache_pruning=true
+    sign_action=true; verify_proof_action=true; action_cold=true
+    sentry_sidecar=true; pulumi=true; appliance_container=true
     tier=high-risk-core
     affected_crates=""
 }
@@ -98,28 +81,11 @@ classify_paths() {
     local crates_list=""
     local first_crate=""
     local multi_crates=false
-    rust=false
-    linux_rust=false
-    windows_rust=false
-    macos_rust=false
-    macos_specific=false
-    static_scripts=false
-    conformance_static=false
-    docs_static=false
-    prototype_browser=false
-    binary_replay=false
-    deps=false
-    actions=false
-    action_pins=false
-    automation=false
-    m8_lab=false
-    cache_pruning=false
-    sign_action=false
-    verify_proof_action=false
-    action_cold=false
-    sentry_sidecar=false
-    pulumi=false
-    appliance_container=false
+    rust=false; linux_rust=false; windows_rust=false; macos_rust=false; macos_specific=false; rust_workspace=false
+    static_scripts=false; conformance_static=false; docs_static=false; prototype_browser=false; binary_replay=false
+    deps=false; actions=false; action_pins=false; automation=false; m8_lab=false; cache_pruning=false
+    sign_action=false; verify_proof_action=false; action_cold=false
+    sentry_sidecar=false; pulumi=false; appliance_container=false
     tier=docs
     while IFS= read -r path; do
         path="${path%$'\r'}"
@@ -287,22 +253,34 @@ classify_paths() {
             deploy/appliance/*|rust-toolchain.toml|Cargo.lock|.github/workflows/check.yml|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;;
         esac
 
-        local crate_name=""
+        local crate_names=""
         if [[ "$path" =~ ^crates/([^/]+)/ ]]; then
-            crate_name="${BASH_REMATCH[1]}"
+            crate_names="${BASH_REMATCH[1]}"
         else
             case "$path" in
-                docs/onramp/format.md) crate_name="pqvcs-sign" ;;
-                artifacts/*/*.schema.json) crate_name="pqvcs-evidence-gate-adapter" ;;
+                docs/onramp/format.md) crate_names="pqvcs-sign" ;;
+                artifacts/*/*.schema.json) crate_names="pqvcs-evidence-gate-adapter" ;;
+                docs/format-spec/*|docs/m2/format.md|docs/m3/format.md) crate_names="pqvcs-kernel" ;;
+                docs/m4/approved-wire-table.json|docs/m4/standalone-format/*.json|docs/m6/local_baseline.py) crate_names="pqvcs-server-sim" ;;
+                docs/m4/operations-guide.md) crate_names="pqvcs-server-hosted" ;;
+                docs/m7/wire-tables.json) crate_names="pqvcs-server-proofs" ;;
+                docs/m7/wire-vectors/*) crate_names="pqvcs-wire-proofs pqvcs-server-proofs" ;;
+                docs/m7/roster-transition-vectors/*) crate_names="pqvcs-wire pqvcs-server-proofs pqvcs-hosted-service" ;;
+                docs/m9/schemas/*) crate_names="pqvcs-cli" ;;
             esac
         fi
-        if [[ -n "$crate_name" ]]; then
-            if [[ -z "$first_crate" ]]; then
-                first_crate="$crate_name"
-            elif [[ "$crate_name" != "$first_crate" ]]; then
-                multi_crates=true
-            fi
-            crates_list+="${crate_name}"$'\n'
+        if [[ -n "$crate_names" ]]; then
+            local _crate
+            for _crate in $crate_names; do
+                if [[ -z "$first_crate" ]]; then
+                    first_crate="$_crate"
+                elif [[ "$_crate" != "$first_crate" ]]; then
+                    multi_crates=true
+                fi
+                crates_list+="${_crate}"$'\n'
+            done
+        elif [[ "$path_rust" == true ]]; then
+            rust_workspace=true
         fi
 
         if [[ "$path_deps" == true ]]; then
@@ -391,8 +369,8 @@ if [[ "$classify_stdin" == true ]]; then
     else
         set_fail_closed_scope_defaults
     fi
-    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\npulumi=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
-        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$macos_specific" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$pulumi" "$appliance_container" "$tier" "$affected_crates"
+    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\npulumi=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
+        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$pulumi" "$appliance_container" "$tier" "$affected_crates"
     exit 0
 fi
 
@@ -979,9 +957,9 @@ if [[ "$mode" == "check" ]]; then
 fi
 
 if [[ "$mode" == "check" ]]; then
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
 else
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
 fi
 cat <<EOF >> "$GITHUB_OUTPUT"
 rust=$gha_rust
@@ -989,6 +967,7 @@ linux_rust=$gha_linux_rust
 windows_rust=$gha_windows_rust
 macos_rust=$gha_macos_rust
 macos_specific=$macos_specific
+rust_workspace=$rust_workspace
 static_scripts=$static_scripts
 conformance_static=$conformance_static
 docs_static=$docs_static

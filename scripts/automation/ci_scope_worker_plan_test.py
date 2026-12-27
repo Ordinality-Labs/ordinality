@@ -161,3 +161,68 @@ class CiScopeWorkerPlanMixin:
         )
         self.assertTrue(plan.fail_closed)
         self.assertEqual(plan.crates, ())
+
+    def test_worker_plan_non_secondary_ci_config_patterns(self) -> None:
+        graph = self._ci_scope_graph
+        scoped_ci_config_paths = (
+            ".config/windows-shard-weights.json",
+            ".config/linux-shard-weights.json",
+            ".config/nextest.toml",
+            ".config/nextest-archive-bins.txt",
+            "actions/configure-windows-lld-link/action.yml",
+            "scripts/check_fmt.py",
+            "scripts/test_check_fmt.py",
+            "scripts/prune-target-cache.py",
+            "scripts/prune_target_cache.py",
+            "scripts/prune_target_cache_units.py",
+            "scripts/cargo-env.sh",
+            "scripts/sccache-probe.sh",
+            "scripts/sccache-probe.ps1",
+            "scripts/aws-lc-prefix.py",
+            "scripts/aws_lc_prefix.py",
+            "scripts/onramp-action-test.sh",
+            "scripts/generate-firewall-graph.py",
+            "scripts/generate_firewall_graph.py",
+            "actions/cargo-registry-cache/action.yml",
+            "actions/export-gha-cache-env/action.yml",
+            "actions/setup-ci-tools/action.yml",
+        )
+        for ci_path in scoped_ci_config_paths:
+            with self.subTest(standalone_ci_config=ci_path):
+                plan = graph.compute_worker_plan(ROOT, [ci_path])
+                self.assertFalse(plan.fail_closed, f"{ci_path} should not fail closed")
+                self.assertEqual(plan.crates, ())
+            with self.subTest(mixed_ci_config=ci_path):
+                mixed_plan = graph.compute_worker_plan(
+                    ROOT, ["crates/pqvcs-bench/src/lib.rs", ci_path]
+                )
+                self.assertFalse(mixed_plan.fail_closed, f"mixed {ci_path} should not fail closed")
+                self.assertEqual(mixed_plan.crates, ("pqvcs-bench",))
+
+        # CLI subprocess contract check on representative audited CI helper (standalone + mixed).
+        cli_standalone = self._run_worker_plan("scripts/check_fmt.py\n")
+        self.assertIn("FAIL_CLOSED=0", cli_standalone)
+        self.assertIn("fault=false", cli_standalone)
+        self.assertIn("no_default=false", cli_standalone)
+        self.assertEqual([ln for ln in cli_standalone if ln.startswith("CRATE=")], [])
+
+        cli_mixed = self._run_worker_plan(
+            "crates/pqvcs-bench/src/lib.rs\nscripts/check_fmt.py\n"
+        )
+        self.assertIn("FAIL_CLOSED=0", cli_mixed)
+        self.assertIn("fault=false", cli_mixed)
+        self.assertIn("no_default=false", cli_mixed)
+        self.assertEqual(
+            [ln for ln in cli_mixed if ln.startswith("CRATE=")],
+            ["CRATE=pqvcs-bench"],
+        )
+
+        # Workspace-wide lint config files must continue to fail closed in compute_worker_plan.
+        for lint_cfg in ("rustfmt.toml", "clippy.toml"):
+            with self.subTest(fail_closed_lint_cfg=lint_cfg):
+                self.assertTrue(graph.compute_worker_plan(ROOT, [lint_cfg]).fail_closed)
+                self.assertTrue(
+                    graph.compute_worker_plan(
+                        ROOT, ["crates/pqvcs-bench/src/lib.rs", lint_cfg]
+                    ).fail_closed
+                )

@@ -943,6 +943,46 @@ class PrePushHooksTest(
         self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 4)
         self.assertTrue(check_log.exists())
 
+    def test_pre_push_mixed_crate_fixture_and_global_workspace_fallback(self):
+        self.init_hook_repo()
+        for crate in ("pqvcs-cli", "pqvcs-server-sim"):
+            write_text(self.repo / "crates" / crate / "Cargo.toml", f'[package]\nname = "{crate}"\nversion = "0.1.0"\n')
+            write_text(self.repo / "crates" / crate / "src" / "lib.rs", "pub fn ok() {}\n")
+        write_executable(self.repo / "scripts" / "check.sh", '#!/bin/sh\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\nexit 0\n')
+        git(self.repo, "add", "crates", "scripts/check.sh")
+        git(self.repo, "commit", "-m", "add stub crates and check.sh")
+        base_sha = git(self.repo, "rev-parse", "HEAD")
+
+        bin_dir = self.tmp_root / "mixed_push_bin"
+        bin_dir.mkdir()
+        write_executable(bin_dir / "pwsh", '#!/bin/sh\nprintf \'pwsh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\nexit 0\n')
+        check_log = self.tmp_root / "mixed_push_check.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+
+        # Mixed crate + fixture passes --package for both owning crates.
+        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() {}\n")
+        write_text(self.repo / "docs" / "m4" / "approved-wire-table.json", "{}\n")
+        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs", "docs/m4/approved-wire-table.json")
+        git(self.repo, "commit", "-m", "mixed crate and fixture")
+        fixture_sha = git(self.repo, "rev-parse", "HEAD")
+        res_fixture = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {fixture_sha} refs/heads/main {base_sha}\n", "origin")
+        self.assertEqual(res_fixture.returncode, 0, res_fixture.stdout + res_fixture.stderr)
+        fixture_out = check_log.read_text(encoding="utf-8")
+        self.assertIn("--package pqvcs-cli --package pqvcs-server-sim", fixture_out)
+        self.assertNotIn("--workspace", fixture_out)
+
+        # Mixed crate + scripts/check.sh falls back to --workspace.
+        check_log.unlink()
+        write_text(self.repo / "scripts" / "check.sh", '#!/bin/sh\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\n# touched\nexit 0\n')
+        git(self.repo, "add", "scripts/check.sh")
+        git(self.repo, "commit", "-m", "touch scripts/check.sh")
+        global_sha = git(self.repo, "rev-parse", "HEAD")
+        res_global = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {global_sha} refs/heads/main {base_sha}\n", "origin")
+        self.assertEqual(res_global.returncode, 0, res_global.stdout + res_global.stderr)
+        global_out = check_log.read_text(encoding="utf-8")
+        self.assertIn("--workspace", global_out)
+        self.assertNotIn("--package pqvcs-cli", global_out)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -945,6 +945,37 @@ class CiScopeWorkflowContractsTest(
         _, synthetic_unmapped = self._find_unmapped_check_workflow_jobs(synthetic_workflow)
         self.assertEqual(synthetic_unmapped, ["check (synthetic unmapped lane)"])
 
+    def test_crate_fixture_patterns_parity_between_shell_and_graph(self) -> None:
+        graph = self._ci_scope_graph
+        self.assertGreater(len(graph.CRATE_FIXTURE_PATTERNS), 0)
+
+        for pattern, expected_crates in graph.CRATE_FIXTURE_PATTERNS:
+            sample_path = pattern.replace("*", "sample")
+            expected_sorted = ",".join(sorted(expected_crates))
+            with self.subTest(fixture_pattern=pattern, sample_path=sample_path):
+                self.assertEqual(graph._match_fixture_crates(sample_path), expected_crates)
+                scoped = self.run_classify_stdin(f"{sample_path}\n", mode="check", include_metadata=True)
+                self.assertEqual(scoped["rust"], "true")
+                self.assertEqual(scoped["rust_workspace"], "false")
+                self.assertEqual(
+                    scoped["affected_crates"],
+                    expected_sorted,
+                    f"scripts/ci-scope.sh affected_crates drifted from CRATE_FIXTURE_PATTERNS for {pattern!r}",
+                )
+
+        tracked = [p for p in git(ROOT, "ls-files").splitlines() if p]
+        matched_tracked = 0
+        for path in tracked:
+            fixture_crates = graph._match_fixture_crates(path)
+            if not fixture_crates:
+                continue
+            matched_tracked += 1
+            scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+            self.assertEqual(scoped["rust"], "true", path)
+            self.assertEqual(scoped["rust_workspace"], "false", path)
+            self.assertEqual(scoped["affected_crates"], ",".join(sorted(fixture_crates)), path)
+        self.assertGreaterEqual(matched_tracked, 57)
+
 
 if __name__ == "__main__":
     unittest.main()
