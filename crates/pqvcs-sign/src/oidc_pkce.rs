@@ -61,12 +61,16 @@ pub(crate) fn discover_oidc_endpoints(
     issuer: &str,
     ca_bundle: Option<&Path>,
 ) -> Result<OidcEndpoints, ToolError> {
-    let base = issuer.trim_end_matches('/');
+    let base = issuer.trim().trim_end_matches('/');
     HttpsUrl::parse(base).map_err(ToolError::OidcVerification)?;
     let discovery_url = format!("{base}/.well-known/openid-configuration");
     let body = https_get_utf8(&discovery_url, MAX_OIDC_HTTP_BYTES, ca_bundle, None)
         .map_err(|e| ToolError::OidcVerification(format!("OIDC discovery failed: {e}")))?;
-    let root = parse_json(&body)
+    parse_oidc_discovery_endpoints(&body)
+}
+
+pub(crate) fn parse_oidc_discovery_endpoints(body: &str) -> Result<OidcEndpoints, ToolError> {
+    let root = parse_json(body)
         .map_err(|e| ToolError::OidcVerification(format!("invalid OIDC discovery JSON: {e}")))?;
     let obj = root.as_object().ok_or_else(|| {
         ToolError::OidcVerification("OIDC discovery document must be a JSON object".to_owned())
@@ -76,13 +80,15 @@ pub(crate) fn discover_oidc_endpoints(
         .and_then(JsonValue::as_str)
         .ok_or_else(|| {
             ToolError::OidcVerification("OIDC discovery missing authorization_endpoint".to_owned())
-        })?;
+        })?
+        .trim();
     let token_ep = obj
         .get("token_endpoint")
         .and_then(JsonValue::as_str)
         .ok_or_else(|| {
             ToolError::OidcVerification("OIDC discovery missing token_endpoint".to_owned())
-        })?;
+        })?
+        .trim();
     HttpsUrl::parse(auth_ep).map_err(ToolError::OidcVerification)?;
     HttpsUrl::parse(token_ep).map_err(ToolError::OidcVerification)?;
     Ok(OidcEndpoints {
@@ -360,34 +366,16 @@ fn wait_for_localhost_callback(
 }
 
 fn try_open_browser(url: &str) {
+    if url != url.trim() || HttpsUrl::parse(url).is_err() {
+        return;
+    }
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(url).spawn();
     #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .spawn();
+    let _ = pqvcs_platform_signers::win_shell::open_https_url(url);
     #[cfg(all(unix, not(target_os = "macos")))]
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pkce_pair_generates_s256_challenge() {
-        let pkce = PkcePair::generate().unwrap();
-        assert!(pkce.verifier.len() >= 43);
-        let recomputed = encode_url(&sha256_digest(pkce.verifier.as_bytes()));
-        assert_eq!(pkce.challenge, recomputed);
-    }
-
-    #[test]
-    fn parse_callback_request_extracts_code_and_state() {
-        let (code, state) =
-            parse_callback_request("GET /callback?code=abc123&state=xyz%2D9 HTTP/1.1").unwrap();
-        assert_eq!(code, "abc123");
-        assert_eq!(state, "xyz-9");
-        assert!(parse_callback_request("GET /callback?error=access_denied HTTP/1.1").is_err());
-    }
-}
+mod tests;

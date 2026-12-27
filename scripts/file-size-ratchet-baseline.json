@@ -329,7 +329,6 @@
     "crates/pqvcs-sign/src/error.rs": 29,
     "crates/pqvcs-sign/src/json.rs": 66,
     "crates/pqvcs-sign/src/oidc_jwks.rs": 276,
-    "crates/pqvcs-sign/src/oidc_pkce.rs": 21,
     "crates/pqvcs-sign/src/output.rs": 107,
     "crates/pqvcs-sign/src/rekor.rs": 31,
     "crates/pqvcs-sign/src/rfc3161.rs": 51,
