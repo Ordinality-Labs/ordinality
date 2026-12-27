@@ -93,7 +93,7 @@ pub fn apply_binary_block(block: &BinaryBlock, source: Option<&[u8]>) -> Result<
 }
 
 /// Decodes Git's base85 line format into raw compressed bytes.
-pub fn decode_base85_lines(lines: &[&[u8]]) -> Result<Vec<u8>, CliError> {
+pub(crate) fn decode_base85_lines(lines: &[&[u8]]) -> Result<Vec<u8>, CliError> {
     let mut out = Vec::new();
     for &line in lines {
         let Some(&len_char) = line.first() else {
@@ -168,7 +168,7 @@ fn base85_value(ch: u8) -> Result<u8, CliError> {
 }
 
 /// Applies a Git binary delta stream to `base`, enforcing `max_output_len`.
-pub fn apply_git_delta(
+pub(crate) fn apply_git_delta(
     base: &[u8],
     delta: &[u8],
     max_output_len: usize,
