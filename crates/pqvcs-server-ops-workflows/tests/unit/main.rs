@@ -1,0 +1,32 @@
+//! Consolidated unit tests for `pqvcs-server-ops-workflows`.
+
+mod check_stmt;
+mod checkpoint_validation;
+mod ci_coordinator;
+mod ci_retries;
+mod conditional_companion;
+mod evidence_manifest;
+mod fork_evidence;
+mod history_horizon;
+mod hold_subject;
+mod intent;
+mod log_bootstrap;
+mod m8_cutover;
+mod monitor_state;
+mod operations_automation;
+mod persistence_checkpoint;
+mod profile_promotion;
+mod protected_admission_checkpoint;
+mod quota;
+mod quota_incremental_tests;
+mod reserved;
+mod reserved_checkpoint;
+mod reserved_hash;
+mod reserved_work;
+mod rule_manifest;
+mod scan_evidence;
+mod scan_input;
+mod scheduler;
+mod transport_negotiation;
+mod trusted_workflow;
+mod unpublished_work;

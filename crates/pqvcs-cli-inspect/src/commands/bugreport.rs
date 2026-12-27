@@ -372,6 +372,9 @@ fn collect_repo_diagnostic(
 }
 
 fn collect_recent_ops(repo: &Repo) -> (Vec<RecentOpSummary>, Option<u64>) {
+    if repo.verify_oplog_owner().is_err() {
+        return (Vec::new(), None);
+    }
     let oplog_path = repo.dir().join("oplog");
     let Ok(scan) = OpLogFile::scan_read_only_prefix(&oplog_path) else {
         return (Vec::new(), None);

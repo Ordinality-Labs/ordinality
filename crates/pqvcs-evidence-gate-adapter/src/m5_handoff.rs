@@ -506,6 +506,25 @@ fn parse_packet<'a>(value: &'a Value) -> Result<M5HandoffPacket<'a>, AdapterErro
     })
 }
 
+fn verify_m5_handoff_capability_value(
+    value: &Value,
+    commit: &str,
+    tree: &str,
+) -> Result<M5BuildEvidenceInput, AdapterError> {
+    let packet = parse_packet(value)?;
+    evaluate_m5_handoff_capability(FreezeTree { commit, tree }, &packet)
+        .map_err(AdapterError::M5Handoff)
+}
+
+#[cfg(test)]
+fn verify_m5_handoff_packet_value(
+    value: &Value,
+    commit: &str,
+    tree: &str,
+) -> Result<M5HandoffReport, AdapterError> {
+    verify_m5_handoff_capability_value(value, commit, tree).map(|capability| capability.report)
+}
+
 /// Parses and evaluates one immutable M5 handoff packet against exact
 /// externally supplied freeze object IDs, returning the build/evidence
 /// capability input derived from that validated packet.
@@ -518,9 +537,7 @@ pub fn verify_m5_handoff_capability(
     tree: &str,
 ) -> Result<M5BuildEvidenceInput, AdapterError> {
     let value = read_json_file(path)?;
-    let packet = parse_packet(&value)?;
-    evaluate_m5_handoff_capability(FreezeTree { commit, tree }, &packet)
-        .map_err(AdapterError::M5Handoff)
+    verify_m5_handoff_capability_value(&value, commit, tree)
 }
 
 /// Parses and evaluates one immutable M5 handoff packet against exact
@@ -692,7 +709,7 @@ mod tests {
         })
     }
 
-    fn valid_packet() -> Value {
+    fn build_valid_packet() -> Value {
         json!({
             "schema_version": M5_HANDOFF_PACKET_SCHEMA,
             "freeze": {"commit": A40, "tree": B40},
@@ -731,6 +748,15 @@ mod tests {
         })
     }
 
+    fn base_valid_packet() -> &'static Value {
+        static PACKET: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+        PACKET.get_or_init(build_valid_packet)
+    }
+
+    fn valid_packet() -> Value {
+        base_valid_packet().clone()
+    }
+
     fn with_packet_file<T>(
         packet: &Value,
         verify: impl FnOnce(&Path) -> Result<T, AdapterError>,
@@ -752,16 +778,19 @@ mod tests {
     }
 
     fn verify_json(packet: &Value) -> Result<M5HandoffReport, AdapterError> {
-        with_packet_file(packet, |path| verify_m5_handoff_packet(path, A40, B40))
+        verify_m5_handoff_packet_value(packet, A40, B40)
     }
 
     fn verify_capability_json(packet: &Value) -> Result<M5BuildEvidenceInput, AdapterError> {
-        with_packet_file(packet, |path| verify_m5_handoff_capability(path, A40, B40))
+        verify_m5_handoff_capability_value(packet, A40, B40)
     }
 
     #[test]
     fn strict_packet_positive_closes_without_implying_m5_authorization() {
-        let report = verify_json(&valid_packet()).expect("valid strict packet");
+        let report = with_packet_file(base_valid_packet(), |path| {
+            verify_m5_handoff_packet(path, A40, B40)
+        })
+        .expect("valid strict packet");
         assert_eq!(report.df07_rows, 2);
         assert_eq!(report.experiment1_rows, 48);
         assert_eq!(
@@ -772,7 +801,7 @@ mod tests {
 
     #[test]
     fn closed_packet_produces_build_evidence_input_without_change_authorization() {
-        let capability = verify_capability_json(&valid_packet()).expect("valid strict packet");
+        let capability = verify_capability_json(base_valid_packet()).expect("valid strict packet");
         assert_eq!(capability.freeze_commit, A40);
         assert_eq!(capability.freeze_tree, B40);
         assert_eq!(capability.evidence_manifest_sha256, hex64('c'));
