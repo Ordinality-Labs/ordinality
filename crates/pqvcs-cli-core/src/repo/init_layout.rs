@@ -8,7 +8,6 @@ use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 
 use crate::error::CliError;
-use crate::repo_workspace::OPLOG_LOCK_FILE;
 use crate::temp_name;
 use crate::wc::portable::Normalization;
 
@@ -145,7 +144,6 @@ pub(super) fn build_layout(
     // An empty file is an empty Operation_Log.
     create_flushed(&temp.join("oplog"), b"")?;
     create_flushed(&temp.join("lock"), b"")?;
-    create_flushed(&temp.join(OPLOG_LOCK_FILE), b"")?;
     for name in ["objects", "signers", "runs"] {
         let path = temp.join(name);
         fs::create_dir(&path).map_err(|e| CliError::io(path.as_path(), e))?;

@@ -2552,7 +2552,7 @@ jobs:
   windows_static:
     name: check (windows static)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -3450,6 +3450,8 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
+      - name: Configure lld-link
+        uses: ./actions/configure-windows-lld-link
       - name: Restore sidecar Cargo registry cache
         id: sidecar_registry_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3994,13 +3996,8 @@ jobs:
             echo "windows_build failed, was cancelled, or did not complete (result=$WINDOWS_BUILD_RESULT)."
             failed=1
           fi
-          if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_CACHE_PRUNING" != "true" ]]; then
-            if [[ "$WINDOWS_STATIC_RESULT" != "skipped" && "$WINDOWS_STATIC_RESULT" != "success" ]]; then
-              echo "windows_static failed, was cancelled, or did not complete (result=$WINDOWS_STATIC_RESULT)."
-              failed=1
-            fi
-          elif [[ "$WINDOWS_STATIC_RESULT" != "success" ]]; then
-            echo "windows_static failed, was cancelled, or did not complete (result=$WINDOWS_STATIC_RESULT)."
+          if [[ "$WINDOWS_STATIC_RESULT" != "success" ]]; then
+            echo "windows_static failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_STATIC_RESULT)."
             failed=1
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
@@ -4197,7 +4194,7 @@ jobs:
   macos_clippy:
     name: check (macos clippy)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -4778,9 +4775,12 @@ jobs:
   macos:
     name: check (macos apple silicon)
     needs: [scope, macos_build, macos_clippy, macos_shard, macos_extra_checks, macos_secondary]
-    if: always() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'full-ci'))
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
     steps:
       - name: Require macOS checks to pass
         shell: bash
@@ -4794,6 +4794,15 @@ jobs:
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
           MACOS_SECONDARY_LANES: ${{ needs.scope.outputs.macos_secondary_lanes }}
           EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+          LABEL_NAME: ${{ github.event.label.name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          CHECK_NAME: check (macos apple silicon)
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           MACOS_BUILD_RESULT: ${{ needs.macos_build.result }}
           MACOS_CLIPPY_RESULT: ${{ needs.macos_clippy.result }}
@@ -4807,6 +4816,87 @@ jobs:
           echo "macos_shard result: $MACOS_SHARD_RESULT"
           echo "macos_extra_checks result: $MACOS_EXTRA_CHECKS_RESULT"
           echo "macos_secondary result: $MACOS_SECONDARY_RESULT"
+          if [[ "${EVENT_NAME:-}" == "pull_request" && "${EVENT_ACTION:-}" == "labeled" && !( "${IS_DRAFT:-}" == "false" && "${LABEL_NAME:-}" == "full-ci" ) ]]; then
+            if [[ "${IS_DRAFT:-}" == "true" ]]; then
+              echo "Draft PR labeled event (label='${LABEL_NAME:-}'): skipping macOS check gate."
+              exit 0
+            fi
+            python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          repo = os.environ.get("GH_REPO", "").strip()
+          head_sha = os.environ.get("HEAD_SHA", "").strip()
+          token = os.environ.get("GITHUB_TOKEN", "").strip()
+          check_name = os.environ.get("CHECK_NAME", "").strip()
+          current_run_id = os.environ.get("CURRENT_RUN_ID", "").strip()
+          api_url = (os.environ.get("GITHUB_API_URL") or "https://api.github.com").rstrip("/")
+          label_name = os.environ.get("LABEL_NAME", "")
+
+          if not (repo and head_sha and token and check_name and current_run_id):
+              print(
+                  f"Unrelated labeled event (label={label_name!r}): missing GitHub context to verify prior {check_name!r} status; failing closed."
+              )
+              sys.exit(1)
+
+          query = urllib.parse.urlencode({"check_name": check_name, "filter": "all", "per_page": 100})
+          url = f"{api_url}/repos/{repo}/commits/{head_sha}/check-runs?{query}"
+          req = urllib.request.Request(
+              url,
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {token}",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "ordinality-ci-gate",
+              },
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  payload = json.loads(resp.read().decode("utf-8"))
+          except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+              print(
+                  f"Unrelated labeled event (label={label_name!r}): failed to query prior {check_name!r} status on {head_sha}: {exc}; failing closed."
+              )
+              sys.exit(1)
+
+          current_run_marker = f"/actions/runs/{current_run_id}/"
+          candidates = [
+              cr
+              for cr in payload.get("check_runs", [])
+              if isinstance(cr, dict)
+              and cr.get("name") == check_name
+              and isinstance(cr.get("app"), dict)
+              and cr["app"].get("id") == 15368
+              and current_run_marker not in (cr.get("details_url") or "")
+              and cr.get("status") == "completed"
+              and cr.get("conclusion") not in (None, "", "skipped")
+          ]
+          if not candidates:
+              print(
+                  f"Unrelated labeled event (label={label_name!r}): no prior completed {check_name!r} check run on {head_sha}; failing closed."
+              )
+              sys.exit(1)
+
+          candidates.sort(key=lambda cr: (cr.get("completed_at") or "", int(cr.get("id") or 0)), reverse=True)
+          latest = candidates[0]
+          conclusion = latest.get("conclusion")
+          if conclusion == "success":
+              print(
+                  f"Unrelated labeled event (label={label_name!r}): preserving prior {check_name!r} conclusion 'success' (check_run_id={latest.get('id')}) on {head_sha}."
+              )
+              sys.exit(0)
+
+          print(
+              f"Unrelated labeled event (label={label_name!r}): prior {check_name!r} check run (check_run_id={latest.get('id')}) concluded with {conclusion!r} on {head_sha}; failing closed."
+          )
+          sys.exit(1)
+          PY
+            exit $?
+          fi
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "Scope classification failed, was cancelled, or did not complete."
             exit 1
@@ -4837,22 +4927,22 @@ jobs:
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_MACOS_SPECIFIC" != "true" ]]; then
             if [[ "$SCOPE_CACHE_PRUNING" == "true" ]]; then
               if [[ "$MACOS_BUILD_RESULT" == "success" &&
-                    ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
+                    "$MACOS_CLIPPY_RESULT" == "success" &&
                     ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
                     ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
                     ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
-                echo "macOS cache-pruning dry-run passed; clippy, shard, extra_checks, and secondary lanes skipped on non-full-ci pull request."
+                echo "macOS cache-pruning dry-run and clippy passed; shard, extra_checks, and secondary lanes skipped on non-full-ci pull request."
                 exit 0
               fi
-              echo "macOS cache-pruning dry-run failed or had unexpected downstream job result."
+              echo "macOS cache-pruning dry-run or clippy failed or had unexpected downstream job result."
               exit 1
             fi
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
-                  ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
+                  "$MACOS_CLIPPY_RESULT" == "success" &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
                   ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
-              echo "macOS Rust checks were skipped on non-full-ci pull request."
+              echo "macOS clippy passed; build, shard, extra_checks, and secondary lanes skipped on non-full-ci pull request."
               exit 0
             fi
             echo "Non-full-ci pull request had unexpected macOS job result."
