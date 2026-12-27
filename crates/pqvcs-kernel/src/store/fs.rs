@@ -41,6 +41,10 @@ pub use batch_hooks::{batch_get_hook, stage_write_hook};
 #[cfg(all(debug_assertions, target_os = "linux"))]
 #[doc(hidden)]
 pub use batch_hooks::{sync_data_hook, syncfs_hook};
+pub use loose::{
+    decode_loose_bytes as decode_loose_object_bytes, decode_loose_sha384_bytes,
+    decode_loose_sha384_hex, materialize_decoded_sha384_dir,
+};
 pub use loose_counter::LooseObjectStats;
 #[cfg(debug_assertions)]
 use sync_pool::MAX_SYNC_WORKERS;
