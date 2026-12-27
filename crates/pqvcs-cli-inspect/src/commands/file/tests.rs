@@ -1,3 +1,6 @@
+use std::ops::ControlFlow;
+
+use super::super::file_search::PatternMatcher;
 use super::*;
 
 #[test]
@@ -94,76 +97,50 @@ fn search_file_streaming_skips_chunked_binary_and_matches_across_chunks() {
     assert_eq!(text_matches.len(), 1);
     assert_eq!(text_matches[0].0, 50_001);
     assert_eq!(text_matches[0].1, b"line-050000-payload");
+
+    // Early exit (`ControlFlow::Break`) stops reading remaining chunks.
+    store.gets.set(0);
+    let first_line_needle = PatternMatcher::compile("line-000000", true, false).unwrap();
+    let mut found = false;
+    stream_text_lines(&store, &text_id, |_line_no, line| {
+        if first_line_needle.is_match(line) {
+            found = true;
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .unwrap();
+    assert!(found);
+    assert_eq!(
+        store.gets.get(),
+        2,
+        "early-exit search (-l) should fetch only manifest + first chunk"
+    );
 }
 
 #[test]
-fn blob_cache_evicts_lru_within_byte_budget_and_supports_two_active_handles() {
-    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-    use pqvcs_kernel::hash::HashAlgorithm;
-    use pqvcs_kernel::store::MemoryStore;
-    use std::cell::Cell;
+fn highlight_search_line_escapes_control_bytes_before_ansi_wrapping() {
+    let raw = b"pre \x1b[32mMATCH\x07 post";
+    let matcher = PatternMatcher::compile("MATCH", true, false).unwrap();
+    let colored = highlight_search_line(raw, &matcher, Style::colored());
+    assert_eq!(colored, "pre \\x1b[32m\x1b[1;31mMATCH\x1b[0m\\x07 post");
+    let plain = highlight_search_line(raw, &matcher, Style::plain());
+    assert_eq!(plain, "pre \\x1b[32mMATCH\\x07 post");
 
-    struct CountingStore {
-        inner: MemoryStore,
-        gets: Cell<usize>,
-    }
+    // Control characters inside the matched span itself are escaped before SGR wrapping.
+    let ctrl_matcher = PatternMatcher::compile("\x1b\\[32m", false, false).unwrap();
+    let ctrl_colored = highlight_search_line(raw, &ctrl_matcher, Style::colored());
+    assert_eq!(
+        ctrl_colored,
+        "pre \x1b[1;31m\\x1b[32m\x1b[0mMATCH\\x07 post"
+    );
 
-    impl ObjectStore for CountingStore {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.inner.put(encoded)
-        }
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.gets.set(self.gets.get() + 1);
-            self.inner.get(id)
-        }
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.inner.contains(id)
-        }
-    }
-
-    let store = CountingStore {
-        inner: MemoryStore::new(HashAlgorithm::Sha384),
-        gets: Cell::new(0),
-    };
-    let params = ChunkerParams::default();
-    let a_id = store_file(&store, HashAlgorithm::Sha384, &[b'a'; 64], &params).unwrap();
-    let b_id = store_file(&store, HashAlgorithm::Sha384, &[b'b'; 64], &params).unwrap();
-    let c_id = store_file(&store, HashAlgorithm::Sha384, &[b'c'; 64], &params).unwrap();
-
-    // Budget fits two 64-byte blobs (128 bytes total).
-    let mut cache = BlobCache::new(128);
-    let a = cache.get_or_load(&store, &a_id).unwrap();
-    let b = cache.get_or_load(&store, &b_id).unwrap();
-    assert_eq!(a.len(), 64);
-    assert_eq!(b.len(), 64);
-    assert_eq!(cache.total_bytes, 128);
-    assert_eq!(store.gets.get(), 2);
-
-    // Refresh `a` so `b` is least recently used.
-    let _ = cache.get_or_load(&store, &a_id).unwrap();
-    assert_eq!(store.gets.get(), 2);
-
-    // Loading `c` evicts `b` while keeping `a` cached; caller still holds `b`.
-    let c = cache.get_or_load(&store, &c_id).unwrap();
-    assert_eq!(c.len(), 64);
-    assert_eq!(b[0], b'b');
-    assert_eq!(cache.total_bytes, 128);
-    assert_eq!(store.gets.get(), 3);
-
-    // `a` is a hit; `b` was evicted so reloading it hits the store.
-    let _ = cache.get_or_load(&store, &a_id).unwrap();
-    assert_eq!(store.gets.get(), 3);
-    let _ = cache.get_or_load(&store, &b_id).unwrap();
-    assert_eq!(store.gets.get(), 4);
-
-    // Even when two blobs each exceed the budget, the caller can hold both Rc handles simultaneously.
-    let mut tiny_cache = BlobCache::new(32);
-    let h1 = tiny_cache.get_or_load(&store, &a_id).unwrap();
-    let h2 = tiny_cache.get_or_load(&store, &b_id).unwrap();
-    assert_eq!(h1[0], b'a');
-    assert_eq!(h2[0], b'b');
-    assert_eq!(tiny_cache.entries.len(), 1);
-    assert_eq!(tiny_cache.total_bytes, 64);
+    // Zero-length regex produces no empty ANSI wrappers.
+    let zero_matcher = PatternMatcher::compile("^", false, false).unwrap();
+    let zero_colored = highlight_search_line(b"hello", &zero_matcher, Style::colored());
+    assert_eq!(zero_colored, "hello");
+    assert!(!zero_colored.as_bytes().contains(&0x1b));
 }
 
 mod dag_tests {
@@ -286,7 +263,7 @@ mod dag_tests {
             &mut tree_cache,
             &mut blob_cache,
             tip,
-            blame::BlamePath {
+            BlamePath {
                 names: &names,
                 case_insensitive: false,
             },
@@ -348,7 +325,7 @@ mod dag_tests {
             &mut tree_cache,
             &mut blob_cache,
             tip,
-            blame::BlamePath {
+            BlamePath {
                 names: &names,
                 case_insensitive: false,
             },
@@ -417,7 +394,7 @@ mod dag_tests {
             &mut tree_cache,
             &mut blob_cache,
             &r_merge,
-            blame::BlamePath {
+            BlamePath {
                 names: &names,
                 case_insensitive: false,
             },
@@ -501,7 +478,7 @@ mod dag_tests {
             &mut tree_cache,
             &mut blob_cache,
             &r2,
-            blame::BlamePath {
+            BlamePath {
                 names: &names,
                 case_insensitive: false,
             },

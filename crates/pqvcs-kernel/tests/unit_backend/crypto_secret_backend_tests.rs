@@ -565,3 +565,147 @@ fn metadata_from_text_validates_framing_without_expanding_key_pair() {
         &tampered_text
     )));
 }
+
+#[test]
+fn composite_key_pair_matches_serial_derivation_bit_for_bit() {
+    let (expected_pk, sk) = rfc("composite");
+    let (seed, ecdsa_form) = sk.split_at(MLDSA_SEED_LEN);
+    let seed_arr: &[u8; MLDSA_SEED_LEN] = seed.try_into().unwrap();
+
+    let mut algs = vec![SigAlgorithm::InterimMlDsa87EcdsaP384];
+    if cfg!(feature = "mldsa-context") {
+        algs.push(SigAlgorithm::CompositeMlDsa87EcdsaP384);
+    }
+
+    for alg in algs {
+        let serial_mldsa = MlDsaPrivate::from_seed(seed_arr).unwrap();
+        let serial_ecdsa = EcdsaPrivate::from_private_key_der(ecdsa_form).unwrap();
+        let serial_pair = KeyPair::from_parts(alg, serial_mldsa, Some(serial_ecdsa)).unwrap();
+
+        let encoded = rfc_composite_encoding(alg);
+        let secret = SecretKey::decode(&encoded).unwrap();
+        let rebuilt = secret.key_pair().unwrap();
+
+        assert_eq!(rebuilt.key_id(), serial_pair.key_id());
+        assert_eq!(rebuilt.public().encode(), serial_pair.public().encode());
+        assert_eq!(rebuilt.public().encode(), expected_pk);
+        assert_eq!(rebuilt.alg(), alg);
+    }
+}
+
+#[test]
+fn composite_secret_key_exact_rejection_messages_preserved() {
+    let (_, sk) = rfc("composite");
+    let (seed, ecdsa_der) = sk.split_at(MLDSA_SEED_LEN);
+    let alg = SigAlgorithm::InterimMlDsa87EcdsaP384;
+
+    // Wrong private key length.
+    let short = SecretKey {
+        alg,
+        private: SecretBytes::copy_of(&sk[..95]),
+        key_id: KeyId([0; 48]),
+    };
+    assert!(matches!(
+        short.key_pair(),
+        Err(KernelError::SecretKey("private key has the wrong length"))
+    ));
+
+    // Malformed RFC 5915 wrapper bytes.
+    let mut bad_form = ecdsa_der.to_vec();
+    bad_form[0] ^= 0x01;
+    let bad_form_key = SecretKey {
+        alg,
+        private: SecretBytes::copy_of(&[seed, &bad_form].concat()),
+        key_id: KeyId([0; 48]),
+    };
+    assert!(matches!(
+        bad_form_key.key_pair(),
+        Err(KernelError::SecretKey(ERR_ECDSA_FORM))
+    ));
+
+    // Out-of-range ECDSA scalar (zero and group order n).
+    for bad_scalar in [[0u8; 48], P384_ORDER] {
+        let bad_scalar_key = SecretKey {
+            alg,
+            private: SecretBytes::copy_of(&[seed, &form(&bad_scalar)].concat()),
+            key_id: KeyId([0; 48]),
+        };
+        assert!(matches!(
+            bad_scalar_key.key_pair(),
+            Err(KernelError::SecretKey(ERR_ECDSA_SCALAR))
+        ));
+    }
+
+    // Valid private bytes with mismatched Key_ID.
+    let good = SecretKey::decode(&rfc_composite_encoding(alg)).unwrap();
+    let mut wrong_id = good.key_id().0;
+    wrong_id[0] ^= 0x01;
+    let mismatched = SecretKey {
+        alg,
+        private: SecretBytes::copy_of(good.private.as_slice()),
+        key_id: KeyId(wrong_id),
+    };
+    assert!(matches!(
+        mismatched.key_pair(),
+        Err(KernelError::SecretKey(
+            "Key_ID does not match the private key"
+        ))
+    ));
+}
+
+#[test]
+fn concurrent_composite_key_pair_and_generate_exportable_succeed() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    let encoded = rfc_composite_encoding(SigAlgorithm::InterimMlDsa87EcdsaP384);
+    let expected_key = SecretKey::decode(&encoded).unwrap();
+    let expected_pair = expected_key.key_pair().unwrap();
+    let expected_pk = Arc::new(expected_pair.public().encode());
+    let expected_id = expected_pair.key_id();
+    let rfc_text = Arc::new(expected_key.to_text().unwrap().as_str().to_owned());
+
+    const THREADS: usize = 6;
+    const ITERS: usize = 8;
+    let barrier = Arc::new(Barrier::new(THREADS));
+
+    let handles: Vec<_> = (0..THREADS)
+        .map(|tid| {
+            let barrier = Arc::clone(&barrier);
+            let expected_pk = Arc::clone(&expected_pk);
+            let rfc_text = Arc::clone(&rfc_text);
+            thread::spawn(move || {
+                barrier.wait();
+                for iter in 0..ITERS {
+                    // Concurrent SecretKey::from_text_with_key_pair / key_pair.
+                    let (loaded, pair) = SecretKey::from_text_with_key_pair(&rfc_text).unwrap();
+                    assert_eq!(loaded.key_id(), expected_id);
+                    assert_eq!(pair.key_id(), expected_id);
+                    assert_eq!(pair.public().encode(), *expected_pk);
+
+                    // Concurrent KeyPair::generate_exportable round-trip.
+                    let (generated, secret) =
+                        KeyPair::generate_exportable(Profile::Default).unwrap();
+                    assert_eq!(secret.private.0.len(), 96);
+                    assert_eq!(secret.private.0.capacity(), 96);
+                    let text = secret.to_text().unwrap();
+                    let (reloaded, rebuilt) =
+                        SecretKey::from_text_with_key_pair(text.as_str()).unwrap();
+                    assert_eq!(reloaded, secret);
+                    assert_eq!(rebuilt.key_id(), generated.key_id());
+                    assert_eq!(rebuilt.public().encode(), generated.public().encode());
+
+                    if iter == 0 {
+                        let msg = format!("thread-{tid}-iter-{iter}");
+                        let sig = generated.sign(msg.as_bytes()).unwrap();
+                        verify_signature(rebuilt.public(), msg.as_bytes(), &sig).unwrap();
+                    }
+                }
+            })
+        })
+        .collect();
+
+    for handle in handles {
+        handle.join().unwrap();
+    }
+}

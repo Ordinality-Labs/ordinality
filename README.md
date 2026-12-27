@@ -56,9 +56,10 @@ flowchart LR
 The excerpt below was captured directly from a compiled `ord` binary in a
 disposable Git repository. It initializes Ordinality beside Git, runs a
 path-scoped coding agent (`--scope "src/**"` with `--deny-path "src/secrets/**"`),
-refuses an out-of-scope write to `src/secrets/key.txt` with exit code `1` and
-unchanged history, creates and verifies a portable proof bundle offline, and
-rolls back the accepted agent run in one command:
+refuses an out-of-scope write to `src/secrets/key.txt` with exit code `1`,
+automatically reverts the rejected file, and leaves history unchanged, creates
+and verifies a portable proof bundle offline, and rolls back the accepted agent
+run in one command:
 
 ```console
 $ export ORD="${ORD:-ordinality}"   # or path to target/release-dist/ord
@@ -74,10 +75,8 @@ saved xqxyoqxz (1 added, 0 modified, 0 deleted): add helper
 proof /tmp/ord-demo.TVKCTB/repo/.ord/objects/sha384/4a/19b6afe6362f4fe6384039921ea710f33d22c42b839a9e5e9917a020b15a457ba88a0e158009f5f42f5619ff8ef6e1
 $ "$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" -- sh -c 'mkdir -p src/secrets && printf "top-secret\n" > src/secrets/key.txt && "$ORD" save -m "leak secret"'; echo "exit=$?"
 ord: path(s) out of delegation scope: src/secrets/key.txt (allowed: src/**; denied: src/secrets/**)
-hint: run 'ord restore src/secrets/key.txt'
+hint: rejected path(s) were kept on disk; run 'ord restore src/secrets/key.txt'
 exit=1
-$ "$ORD" restore src/secrets/key.txt
-restored src/secrets/key.txt
 $ printf 'release notes\n' > NOTES.md && "$ORD" proof create -m "add notes" --output notes.ocp
 proof /tmp/ord-demo.TVKCTB/repo/notes.ocp
 $ "$ORD" proof verify --repo . notes.ocp
@@ -214,7 +213,8 @@ may require clearing quarantine attributes or allowing execution in Privacy &
 Security.
 
 The container builds `pqvcs-cli` and `pqvcs-sign` with the pinned Rust 1.100.1
-toolchain and includes `ord`, `ordinality`, `pqvcs-sign`, `ord-demo`, `git`,
+toolchain (default features only, so `pqvcs-sign` is offline-only for HTTPS
+unless rebuilt with `--features https-transport`) and includes `ord`, `ordinality`, `pqvcs-sign`, `ord-demo`, `git`,
 `bash`, and `python3` ready for the disposable-repository quickstart. The
 bundled `ord-demo` wrapper runs the five-minute proof demo under
 `/opt/ordinality`; pass `--network=none` so Step 6's offline verification
@@ -339,7 +339,7 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ## Command reference
 
-The `ord` CLI ships 46 local commands covering everyday version control,
+The `ord` CLI ships 48 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -355,13 +355,18 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord save` | Describe the current change and start a new one (supports `--amend` and path-scoped saves). |
 | `ord branch` | Create, list, move, or delete signed branches synced with colocated Git `refs/heads/*` (`list`, `create`, `set`, `delete`); also aliased as `ord bookmark`. |
 | `ord switch` | Switch the working copy and local `.ord/head` to a branch or detached revision, syncing colocated Git `HEAD` (alias `checkout`). |
-| `ord stash` | Save, list, reapply, or drop uncommitted working-copy changes as signed stashes (`push`, `list`, `pop`, `drop`). |
+| `ord stash` | Save, list, inspect, reapply, or drop uncommitted working-copy changes as signed stashes (`push`, `list`, `show`, `pop`, `drop`). |
 | `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
 | `ord restore` | Take files back from another revision. |
 | `ord shelve` | Park and reapply uncommitted working-copy edits as named local shelves (`push`, `list`, `show`, `apply`, `pop`, `drop`). |
 | `ord apply` | Apply unified diff patches to the working copy. |
 | `ord undo` | Take back the last operation—or an entire agent run via `ord undo --run <prefix>`—files included. |
 | `ord redo` | Redo the last undone operation, files included. |
+
+### Setup, maintenance, and diagnostics
+
+| Command | Description |
+| --- | --- |
 | `ord gc` | Pack loose objects into compressed packfiles and clean up stale files. |
 | `ord doctor` | Inspect stranded local work, interrupted operations, and stale locks (read-only). |
 | `ord config` | Inspect or update repository configuration and preferences (`list`, `get`, `set`, `unset`, `path`). |
@@ -375,6 +380,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | --- | --- |
 | `ord describe` | Update the description of a revision. |
 | `ord squash` | Fold changes from one revision into another. |
+| `ord absorb` | Conservatively fold unambiguous hunks into their originating ancestor revisions. |
 | `ord split` | Partition a revision into two sequential revisions by path. |
 | `ord abandon` | Remove revisions from the active history and reparent their children. |
 | `ord rebase` | Rebase revisions onto a new destination, preserving conflicts. |
@@ -391,7 +397,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
 | `ord who` | Show this computer's device key, or who changed a path. |
-| `ord key` | Export, list, label, and manage local trust for signer keys (`export`, `list`, `label`, `trust`, `untrust`). |
+| `ord key` | Export, list, label, rotate, revoke, and manage local trust and team manifests for signer keys (`export`, `export-manifest`, `import`, `list`, `label`, `trust`, `untrust`, `rotate`, `revoke`). |
 
 ### Inspection and Git colocation
 
@@ -406,10 +412,11 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
 | `ord bisect` | Binary-search revision history with local-only state and offline signer/run attribution (`start`, `good`, `bad`, `skip`, `run`, `status`, `reset`). |
 | `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`, `mapping`, and drift handling). |
-| `ord pr` | List, view, create (single or stacked with optional verified `.ocp` proof receipts), review, or merge pull or merge requests on GitHub or GitLab via `gh`/`glab` (`list`, `view`, `create`, `review`, `merge`). |
+| `ord pr` | Check readiness offline, or list, view, create (single or stacked with optional verified `.ocp` proof receipts), review, or merge pull or merge requests on GitHub or GitLab via `gh`/`glab` (`check`, `list`, `view`, `create`, `review`, `merge`). |
+| `ord rehearse` | Rehearse candidate branches and pull requests in memory without modifying the working copy or refs (`inventory`, `pairs`, `plan`, `package`, `pr`). |
 
-> **Experimental preview commands (hidden from default `ord --help`):**
-> `ord hosted` (strictly local, offline enrollment pins, signed policies, and sync gates; never contacts a remote server) and `ord rehearse` (read-only candidate integration rehearsal; unstable command name pending product decision D5) remain available for opted-in evaluation and qualification. Run `ord hosted --help` or `ord rehearse --help` to inspect their subcommands.
+> **Experimental preview command (hidden from default `ord --help`):**
+> `ord hosted` (offline enrollment pins, signed policies, and sync gates by default; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) remains available for opted-in evaluation and qualification. Run `ord hosted --help` to inspect its subcommands.
 
 ## Important limitations
 
@@ -429,11 +436,19 @@ history editing, agent attribution, portable proofs, and Git colocation.
   online/offline OIDC JWKS verification, signed revocation manifests
   (`--revocation-file`), RFC 3161 TSA verification (`--tsa-cert`), and opt-in
   transparency log proofs (`--tlog-url` / `--tlog-key`); no hosted public
-  transparency log service is operated by default in this preview. It ships no
+  transparency log service is operated by default in this preview. Published
+  release/preview archives, Homebrew packages, the GHCR evaluation container,
+  installer builds (`scripts/install-ord.sh` / `scripts/install-ord.ps1`),
+  GitHub Action builds, and default source builds compile `pqvcs-sign` with
+  default features only and are offline-only for HTTPS (`--tlog-url`, online
+  OIDC JWKS discovery, and `PQVCS_KMS_ENDPOINT` require rebuilding from source
+  with `--features https-transport`; for offline OIDC verification, pass
+  `--oidc-jwks` or `--offline`). It ships no
   native PKCS#11 HSM driver, no native cloud KMS SDK, and no native Windows OS
   keychain integration: PKCS#11 delegates to an external `PQVCS_PKCS11_HELPER`
   executable, cloud KMS delegates to an external `PQVCS_KMS_HELPER` executable
-  or a custom `PQVCS_KMS_ENDPOINT` HTTPS JSON proxy, and native OS keychain
+  or a custom `PQVCS_KMS_ENDPOINT` HTTPS JSON proxy (requires
+  `--features https-transport`), and native OS keychain
   lookup works on macOS and Linux only (Windows requires an external helper).
 - Neither the default composite profile nor the strict ML-DSA-87 profile is
   represented as CNSA 2.0 compliant, and no FIPS-validated build or
@@ -715,10 +730,55 @@ The Cargo workspace contains 49 crates under `crates/`:
   `.ocp` proof bundle verification with `ord proof verify`
 - `scripts`: build, validation, installation, and notice-maintenance scripts
 
+## Community vs. Enterprise tiers
+
+Ordinality uses an **open-core** model designed for frictionless local developer
+adoption and air-gapped enterprise security deployments:
+
+| Capability | Community (Apache-2.0) | Enterprise Self-Hosted Appliance (Commercial) |
+| --- | --- | --- |
+| Local `ord` CLI, Git colocation bridge, and working-copy workflows | Included (free, zero-network) | Included |
+| `pqvcs-sign` artifact signing and `pqvcs-kernel` trust primitives | Included (free, zero-network) | Included |
+| Offline `.ocp` proof creation and `ord proof verify` | Included forever (no license or network required) | Included forever |
+| Read-only audit inspection and `pqvcs-appliance export` | Permanently unlocked | Permanently unlocked (even after license expiration) |
+| Self-hosted single-tenant governance appliance (`pqvcs-m8-production-service`) | Not included | Included (offline ML-DSA-87 signed license) |
+| Multi-witness orchestration (`witness-operator` daemons) | Not included | Included |
+| Backup custody daemons (`backup-custody`) and durable recovery | Not included | Included |
+| Compliance audit bundles and telemetry/audit daemon (`telemetry-server`) | Not included | Included |
+| Enterprise policy publishing and governance write admission | Not included | Included |
+| Support & SLA | Public GitHub channels ([SUPPORT.md](SUPPORT.md)) | Contractual enterprise SLA & private pilot channel |
+
+### Commercial licensing and pricing overview
+
+- **Self-hosted single-tenant only:** Commercial licenses target self-hosted
+  single-tenant appliance deployments (see [deploy/appliance/README.md](deploy/appliance/README.md)).
+  Hosted multi-tenant SaaS, self-serve billing, and public witness networks
+  remain out of scope.
+- **100% offline ML-DSA-87 license verification:** Enterprise appliances verify
+  canonical ML-DSA-87 signed license files locally using `pqvcs-kernel` and
+  `aws-lc-rs` with zero phone-home telemetry and zero outbound network calls.
+  Licenses encode tenant ID, tier, seat and repository limits, issue/expiry
+  timestamps, and a post-expiry grace window.
+- **Pricing model overview:** Annual subscription per self-hosted appliance
+  tiered by licensed seats and repositories, with custom enterprise pilot
+  agreements for security and compliance teams.
+- **No evidence lock-in:** If a commercial license expires past its grace window
+  or is not renewed, new enterprise write operations fail closed with an
+  actionable diagnostic, while read-only audit inspection,
+  `pqvcs-appliance export`, and offline `ord proof verify` remain permanently
+  unlocked.
+- **Request an enterprise pilot or license:** See the private enterprise pilot
+  contact path in [SUPPORT.md](SUPPORT.md).
+
 ## License and security reports
 
-Ordinality is licensed under the Apache License, Version 2.0; see
-[LICENSE](LICENSE). Third-party package notices are in [NOTICE](NOTICE).
+Community crates (`ord`, `pqvcs-sign`, `pqvcs-kernel`, `pqvcs-proof-verifier`,
+and offline `.ocp` verification) are licensed under the Apache License,
+Version 2.0; see [LICENSE](LICENSE) and the workspace licensing boundary in
+`[workspace.metadata.ordinality.licensing]` in [Cargo.toml](Cargo.toml).
+Self-hosted enterprise appliance capabilities in `pqvcs-hosted-service` and
+`pqvcs-m8-production-service` require an offline ML-DSA-87 signed commercial
+license. Third-party package notices are in [NOTICE](NOTICE).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local build prerequisites,
 validation checks, and pull request guidelines.

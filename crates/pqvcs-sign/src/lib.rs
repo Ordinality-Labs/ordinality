@@ -30,8 +30,6 @@ pub(crate) mod git_signer;
 pub(crate) mod https;
 pub(crate) mod https_kms;
 pub(crate) mod json;
-#[doc(hidden)]
-pub mod json_parse;
 pub mod keys;
 pub(crate) mod oidc;
 pub(crate) mod oidc_jwks;

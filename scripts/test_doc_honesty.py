@@ -27,6 +27,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scripts import doc_honesty_appliance as _appliance
 from scripts.doc_honesty_scanner import (
     APPLE_SILICON_MACOS_RE,
     BUG_REPORT_TEMPLATE_REL_PATH,
@@ -90,7 +91,7 @@ class DocHonestyRepositoryTests(unittest.TestCase):
         }
         self.assertEqual(release_targets, expected_targets)
         self.assertEqual(preview_targets, expected_targets)
-        self.assertIn("!v*-preview.*", release_text)
+        self.assertIn("!v*-*", release_text)
         self.assertIn("SHA256SUMS", release_text)
         self.assertIn("SHA256SUMS", preview_text)
         self.assertNotIn("SHA256SUMS.txt", preview_text)
@@ -617,6 +618,153 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(scan_repository(root), [])
+
+    def test_prefilter_matches_unfiltered_scan_across_repo_and_synthetic_inputs(self) -> None:
+        sample_files = (
+            Path("README.md"),
+            Path("CONTRIBUTING.md"),
+            Path("SECURITY.md"),
+            Path("docs/README.md"),
+            Path("docs/onramp/README.md"),
+            Path("docs/guides/proofs-and-hosted.md"),
+            Path("actions/sign/README.md"),
+            Path("actions/verify-proof/README.md"),
+            BUG_REPORT_TEMPLATE_REL_PATH,
+        )
+        macos_ci_manual = repo_macos_ci_is_manual_only(REPO)
+        for rel in sample_files:
+            text = (REPO / rel).read_text(encoding="utf-8")
+            with_pf = scan_markdown_text(
+                rel.as_posix(), text, macos_ci_manual_only=macos_ci_manual, _use_prefilter=True
+            )
+            without_pf = scan_markdown_text(
+                rel.as_posix(), text, macos_ci_manual_only=macos_ci_manual, _use_prefilter=False
+            )
+            self.assertEqual(with_pf, without_pf, f"Prefilter mismatch on {rel}")
+
+        synthetic_cases = [
+            ("README.md", "The strict profile is CNSA 2.0 compliant.\n"),
+            ("README.md", "Ordinality ships a FIPS-validated build.\n"),
+            ("README.md", "Install via Homebrew on Intel macOS.\n"),
+            ("README.md", "Supports native HSMs via PKCS#11 drivers.\n"),
+            ("README.md", "CI tests on Linux and macOS.\n"),
+            (
+                "README.md",
+                "## Non-goals\n\nHardware-backed keys via HSM are not supported.\n\n"
+                "## Features\n\nSupports native HSMs via PKCS#11 drivers.\n",
+            ),
+            ("docs/README.md", "See LockMode::Exclusive and demand-test-kit.md.\n"),
+            ("CONTRIBUTING.md", "Plain prose with no trigger keywords at all.\n"),
+        ]
+        for rel, text in synthetic_cases:
+            with_pf = scan_markdown_text(rel, text, macos_ci_manual_only=True, _use_prefilter=True)
+            without_pf = scan_markdown_text(rel, text, macos_ci_manual_only=True, _use_prefilter=False)
+            self.assertEqual(with_pf, without_pf, f"Prefilter mismatch on synthetic {rel}: {text!r}")
+
+    def test_changed_file_cli_scans_only_requested_paths(self) -> None:
+        import subprocess
+        import sys
+        from scripts.doc_honesty_scanner import scan_paths
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in (
+                "README.md",
+                "CONTRIBUTING.md",
+                "docs/README.md",
+                "docs/format-spec/01-test.md",
+                ".github/workflows/check.yml",
+                ".github/workflows/release.yml",
+                ".github/workflows/preview-release.yml",
+            ):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+            (root / ".github/workflows/check.yml").write_text("jobs:\n  linux:\n    runs-on: ubuntu-latest\n", encoding="utf-8")
+            (root / ".github/workflows/release.yml").write_text("target: x86_64-unknown-linux-gnu\n", encoding="utf-8")
+            (root / ".github/workflows/preview-release.yml").write_text("target: x86_64-unknown-linux-gnu\n", encoding="utf-8")
+            # Untouched file has a deliberate violation; changed-file scan of clean file must ignore it.
+            (root / "README.md").write_text("The strict profile is CNSA 2.0 compliant.\n", encoding="utf-8")
+            (root / "CONTRIBUTING.md").write_text("# Contributing\n\nClean guide.\n", encoding="utf-8")
+            (root / "docs/README.md").write_text("# Docs\n\nInternal `LockMode::Exclusive` leak.\n", encoding="utf-8")
+            (root / "docs/format-spec/01-test.md").write_text("See `crates/does-not-exist/src/lib.rs`.\n", encoding="utf-8")
+
+            self.assertEqual(scan_paths(root, ["CONTRIBUTING.md", "deleted/file.md"]), [])
+            self.assertTrue(any("CNSA 2.0" in v for v in scan_paths(root, ["README.md"])))
+            self.assertTrue(any("LockMode::" in v for v in scan_paths(root, ["docs/README.md"])))
+            self.assertTrue(
+                any("crates/does-not-exist/src/lib.rs" in v for v in scan_paths(root, ["docs/format-spec/01-test.md"]))
+            )
+
+            ok_proc = subprocess.run(
+                [sys.executable, str(REPO / "scripts" / "doc_honesty_scanner.py"), "--repo-root", str(root), "--paths-stdin"],
+                input="CONTRIBUTING.md\n",
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
+
+            bad_proc = subprocess.run(
+                [sys.executable, str(REPO / "scripts" / "doc_honesty_scanner.py"), "--repo-root", str(root), "README.md"],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertNotEqual(bad_proc.returncode, 0)
+            self.assertIn("CNSA 2.0", bad_proc.stderr)
+
+    def test_demo_stdout_honesty_rejects_misleading_phrases_and_passes_on_repo(self) -> None:
+        from scripts.doc_honesty_scanner import scan_paths
+
+        self.assertEqual(_appliance.scan_demo_contract_stdout(REPO), [])
+        bad_text = "\n".join(
+            [
+                "Ordinality Proof five-minute demand-test transcript",
+                "Evidence mode: implementation mode; production evidence",
+                "run the frozen M5-0.1 five-minute demo contract",
+                "Production evidence: true",
+            ]
+        )
+        violations = _appliance.scan_demo_output_text("demo", bad_text)
+        self.assertEqual(len(violations), 4, violations)
+        self.assertTrue(any("demand-test" in v for v in violations), violations)
+        self.assertTrue(any("production evidence" in v for v in violations), violations)
+        self.assertTrue(any("`M5`" in v for v in violations), violations)
+
+        clean_text = "\n".join(
+            [
+                "Ordinality five-minute demo transcript",
+                "Execution mode: compiled ord binary (local preview)",
+                "Compiled ord binary verified: true",
+                "write m5-demo-summary.json to archive",
+            ]
+        )
+        self.assertEqual(_appliance.scan_demo_output_text("demo", clean_text), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            demo_file = root / "docs/m5/demo_contract.py"
+            demo_file.parent.mkdir(parents=True)
+            demo_file.write_text(
+                "import argparse\n"
+                "def render_demand_transcript(summary, positive, negative):\n"
+                "    return 'Ordinality Proof five-minute demand-test transcript\\nProduction evidence: true\\n'\n"
+                "def render_human(summary, transcript=None):\n"
+                "    return 'Ordinality five-minute demo passed (compiled ord binary (local preview))\\n'\n"
+                "def build_parser():\n"
+                "    return argparse.ArgumentParser(description='run the frozen M5-0.1 five-minute demo contract')\n",
+                encoding="utf-8",
+            )
+            repo_violations = scan_repository(root)
+            self.assertTrue(any("demand-test" in v for v in repo_violations), repo_violations)
+            self.assertTrue(any("production evidence" in v for v in repo_violations), repo_violations)
+            self.assertTrue(any("`M5`" in v for v in repo_violations), repo_violations)
+
+            path_violations = scan_paths(root, ["docs/m5/demo_contract.py"])
+            self.assertEqual(path_violations, repo_violations)
+
+
+ApplianceAndHostedHonestyTests = _appliance.make_appliance_honesty_test_case(scan_repository)
 
 
 if __name__ == "__main__":

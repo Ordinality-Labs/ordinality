@@ -14,8 +14,11 @@ use std::path::{Path, PathBuf};
 use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile};
 use pqvcs_kernel::hash::HashAlgorithm;
+use pqvcs_kernel::json::{
+    parse_with_options, DuplicateKeyPolicy, JsonValue, LeadingZeroPolicy, NumberMode, ParseOptions,
+    SurrogatePolicy,
+};
 use pqvcs_kernel::merkle::leaf_hash;
-use pqvcs_sign::json_parse::{parse_json, JsonValue};
 use pqvcs_sign::tlog::{render_tlog_proof_json, tlog_checkpoint_payload, tlog_leaf_payload};
 use pqvcs_sign::{oidc_binding_payload, revocation_signing_payload, RevocationEntryKind};
 
@@ -266,11 +269,26 @@ fn matches_schema_pattern(pattern: &str, value: &str) -> bool {
     }
 }
 
+fn parse_json(input: &str) -> Result<JsonValue, String> {
+    parse_with_options(
+        input,
+        ParseOptions {
+            max_depth: 32,
+            duplicate_keys: DuplicateKeyPolicy::Overwrite,
+            surrogates: SurrogatePolicy::Reject,
+            leading_zeros: LeadingZeroPolicy::Allow,
+            numbers: NumberMode::IntU64OrI64,
+        },
+    )
+    .map_err(|err| err.to_string())
+}
+
 fn json_type_name(val: &JsonValue) -> &'static str {
     match val {
         JsonValue::Null => "null",
         JsonValue::Bool(_) => "boolean",
         JsonValue::U64(_) | JsonValue::I64(_) => "integer",
+        JsonValue::RawNumber(_) => "number",
         JsonValue::String(_) => "string",
         JsonValue::Array(_) => "array",
         JsonValue::Object(_) => "object",
@@ -372,7 +390,7 @@ fn validate_against_schema(
                 }
             }
         }
-        JsonValue::Null | JsonValue::Bool(_) => {}
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::RawNumber(_) => {}
     }
 
     Ok(())

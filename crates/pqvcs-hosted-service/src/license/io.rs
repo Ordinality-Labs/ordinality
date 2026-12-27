@@ -1,0 +1,315 @@
+//! Offline license file I/O, operator inspection reports, and UTC formatting
+//! helpers for `pqvcs-appliance license-status`.
+
+use std::fs;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use pqvcs_kernel::crypto::{PublicKey, SigAlgorithm};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::record::PublicKeyFile;
+use serde_json::{json, Value};
+
+use super::{
+    LicenseError, LicenseStatus, SignedApplianceLicense, VerifiedApplianceLicense,
+    RENEWAL_INSTRUCTIONS,
+};
+
+/// Maximum accepted license file size in bytes.
+const MAX_LICENSE_FILE_BYTES: u64 = 64 * 1024;
+/// Maximum accepted issuer public key file size in bytes.
+const MAX_ISSUER_KEY_FILE_BYTES: u64 = 64 * 1024;
+
+/// Loads a canonical `PublicKeyFile` from disk and ensures it is an ML-DSA-87 key.
+fn load_issuer_public_key(path: &Path) -> Result<PublicKey, LicenseError> {
+    let meta = fs::metadata(path).map_err(|err| {
+        LicenseError::Io(format!(
+            "cannot read license issuer key {}: {err}",
+            path.display()
+        ))
+    })?;
+    if !meta.is_file() || meta.len() > MAX_ISSUER_KEY_FILE_BYTES {
+        return Err(LicenseError::Io(format!(
+            "license issuer key {} is not a bounded regular file",
+            path.display()
+        )));
+    }
+    let bytes = fs::read(path).map_err(|err| {
+        LicenseError::Io(format!(
+            "cannot read license issuer key {}: {err}",
+            path.display()
+        ))
+    })?;
+    let key_file = PublicKeyFile::decode(&bytes)
+        .map_err(|_| LicenseError::Malformed("issuer public key file"))?;
+    if key_file.key.alg() != SigAlgorithm::MlDsa87 {
+        return Err(LicenseError::UnsupportedAlgorithm);
+    }
+    Ok(key_file.key)
+}
+
+/// Loads and cryptographically verifies an offline ML-DSA-87 license file
+/// against a pinned issuer public key file.
+pub fn load_and_verify_license(
+    license_path: &Path,
+    issuer_key_path: &Path,
+) -> Result<VerifiedApplianceLicense, LicenseError> {
+    let issuer_pk = load_issuer_public_key(issuer_key_path)?;
+    let meta = fs::metadata(license_path).map_err(|err| {
+        LicenseError::Io(format!(
+            "cannot read license file {}: {err}",
+            license_path.display()
+        ))
+    })?;
+    if !meta.is_file() || meta.len() > MAX_LICENSE_FILE_BYTES {
+        return Err(LicenseError::Io(format!(
+            "license file {} is not a bounded regular file",
+            license_path.display()
+        )));
+    }
+    let text = fs::read_to_string(license_path).map_err(|err| {
+        LicenseError::Io(format!(
+            "cannot read license file {}: {err}",
+            license_path.display()
+        ))
+    })?;
+    let signed = SignedApplianceLicense::decode_text(&text)?;
+    signed.verify(&issuer_pk)
+}
+
+/// Human- and machine-readable license status report produced by
+/// `pqvcs-appliance license-status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LicenseInspectionReport {
+    /// Whether the ML-DSA-87 signature verified against the pinned issuer key.
+    pub signature_valid: bool,
+    /// Status string (`active`, `grace-period`, `not-yet-valid`, `expired`, or error code).
+    pub status: String,
+    /// Whether enterprise writes and daemons are currently unlocked.
+    pub enterprise_writes_unlocked: bool,
+    /// Tenant ID in lowercase hex, if decoded.
+    pub tenant_id_hex: Option<String>,
+    /// License tier, if decoded.
+    pub tier: Option<String>,
+    /// Maximum seats, if decoded.
+    pub max_seats: Option<u64>,
+    /// Maximum repositories, if decoded.
+    pub max_repos: Option<u64>,
+    /// Issue timestamp in UTC epoch milliseconds, if decoded.
+    pub issued_at_ms: Option<u64>,
+    /// Expiry timestamp in UTC epoch milliseconds, if decoded.
+    pub expires_at_ms: Option<u64>,
+    /// Grace window end timestamp in UTC epoch milliseconds, if decoded.
+    pub grace_ends_at_ms: Option<u64>,
+    /// Active enterprise entitlements when unlocked (or listed entitlements when inspected).
+    pub entitlements: Vec<String>,
+    /// Diagnostic error message when invalid or expired.
+    pub diagnostic: Option<String>,
+    /// Actionable renewal instructions.
+    pub renewal_instructions: String,
+}
+
+impl LicenseInspectionReport {
+    /// Renders the report as human-readable operator CLI output.
+    pub fn render_text(&self) -> String {
+        let mut lines = Vec::new();
+        lines.push(format!("License status:             {}", self.status));
+        lines.push(format!(
+            "Signature (ML-DSA-87):      {}",
+            if self.signature_valid {
+                "valid"
+            } else {
+                "INVALID"
+            }
+        ));
+        lines.push(format!(
+            "Enterprise writes/daemons:  {}",
+            if self.enterprise_writes_unlocked {
+                "unlocked"
+            } else {
+                "locked (fail-closed)"
+            }
+        ));
+        lines.push(
+            "Audit & offline export:     permanently unlocked (`pqvcs-appliance export`, `ord proof verify`)"
+                .to_owned(),
+        );
+        if let Some(tenant) = &self.tenant_id_hex {
+            lines.push(format!("Tenant ID:                  {tenant}"));
+        }
+        if let Some(tier) = &self.tier {
+            lines.push(format!("Tier:                       {tier}"));
+        }
+        if let (Some(seats), Some(repos)) = (self.max_seats, self.max_repos) {
+            lines.push(format!(
+                "Limits:                     {seats} seats / {repos} repositories"
+            ));
+        }
+        if let Some(issued) = self.issued_at_ms {
+            lines.push(format!(
+                "Issued at:                  {} ({issued} ms)",
+                format_utc_ms(issued)
+            ));
+        }
+        if let Some(expires) = self.expires_at_ms {
+            lines.push(format!(
+                "Expires at:                 {} ({expires} ms)",
+                format_utc_ms(expires)
+            ));
+        }
+        if let Some(grace_end) = self.grace_ends_at_ms {
+            lines.push(format!(
+                "Grace period ends at:       {} ({grace_end} ms)",
+                format_utc_ms(grace_end)
+            ));
+        }
+        if self.entitlements.is_empty() {
+            lines.push("Active entitlements:        (none)".to_owned());
+        } else {
+            lines.push(format!(
+                "Active entitlements:        {}",
+                self.entitlements.join(", ")
+            ));
+        }
+        if let Some(diag) = &self.diagnostic {
+            lines.push(format!("Diagnostic:                 {diag}"));
+        }
+        lines.push(format!(
+            "Renewal instructions:       {}",
+            self.renewal_instructions
+        ));
+        lines.join("\n")
+    }
+
+    /// Renders the report as structured JSON.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "schema": "pqvcs/appliance-license-status/v1",
+            "signatureValid": self.signature_valid,
+            "status": self.status,
+            "enterpriseWritesUnlocked": self.enterprise_writes_unlocked,
+            "auditAndExportPermanentlyUnlocked": true,
+            "tenantIdHex": self.tenant_id_hex,
+            "tier": self.tier,
+            "maxSeats": self.max_seats,
+            "maxRepos": self.max_repos,
+            "issuedAtMs": self.issued_at_ms,
+            "issuedAtUtc": self.issued_at_ms.map(format_utc_ms),
+            "expiresAtMs": self.expires_at_ms,
+            "expiresAtUtc": self.expires_at_ms.map(format_utc_ms),
+            "graceEndsAtMs": self.grace_ends_at_ms,
+            "graceEndsAtUtc": self.grace_ends_at_ms.map(format_utc_ms),
+            "entitlements": self.entitlements,
+            "diagnostic": self.diagnostic,
+            "renewalInstructions": self.renewal_instructions,
+        })
+    }
+}
+
+/// Inspects an offline license file against a pinned ML-DSA-87 issuer public
+/// key at `now_ms`, returning a full operator report without outbound network I/O.
+pub fn inspect_license_file(
+    license_path: &Path,
+    issuer_key_path: &Path,
+    now_ms: u64,
+) -> LicenseInspectionReport {
+    match load_and_verify_license(license_path, issuer_key_path) {
+        Ok(verified) => {
+            let p = verified.payload();
+            let status = verified.status_at(now_ms);
+            let unlocked = status.allows_enterprise_writes() && p.tier.is_commercial_enterprise();
+            let entitlements = if unlocked {
+                p.entitlements
+                    .iter()
+                    .map(|e| e.as_str().to_owned())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let diagnostic = match status {
+                LicenseStatus::Active if p.tier.is_commercial_enterprise() => None,
+                LicenseStatus::Active => Some(LicenseError::InsufficientTier(p.tier).to_string()),
+                LicenseStatus::InGracePeriod { grace_ends_at_ms } => Some(format!(
+                    "License expired at {}; operating in grace period until {}. Renew before grace ends to avoid write lockouts.",
+                    format_utc_ms(p.expires_at_ms),
+                    format_utc_ms(grace_ends_at_ms),
+                )),
+                LicenseStatus::NotYetValid => Some(
+                    LicenseError::NotYetValid {
+                        issued_at_ms: p.issued_at_ms,
+                    }
+                    .to_string(),
+                ),
+                LicenseStatus::Expired { grace_ends_at_ms } => Some(
+                    LicenseError::Expired {
+                        expires_at_ms: p.expires_at_ms,
+                        grace_ends_at_ms,
+                    }
+                    .to_string(),
+                ),
+            };
+            LicenseInspectionReport {
+                signature_valid: true,
+                status: status.as_str().to_owned(),
+                enterprise_writes_unlocked: unlocked,
+                tenant_id_hex: Some(hex::encode(p.tenant_id)),
+                tier: Some(p.tier.as_str().to_owned()),
+                max_seats: Some(p.max_seats),
+                max_repos: Some(p.max_repos),
+                issued_at_ms: Some(p.issued_at_ms),
+                expires_at_ms: Some(p.expires_at_ms),
+                grace_ends_at_ms: Some(p.grace_ends_at_ms()),
+                entitlements,
+                diagnostic,
+                renewal_instructions: RENEWAL_INSTRUCTIONS.to_owned(),
+            }
+        }
+        Err(err) => LicenseInspectionReport {
+            signature_valid: false,
+            status: err.code().to_owned(),
+            enterprise_writes_unlocked: false,
+            tenant_id_hex: None,
+            tier: None,
+            max_seats: None,
+            max_repos: None,
+            issued_at_ms: None,
+            expires_at_ms: None,
+            grace_ends_at_ms: None,
+            entitlements: Vec::new(),
+            diagnostic: Some(err.to_string()),
+            renewal_instructions: RENEWAL_INSTRUCTIONS.to_owned(),
+        },
+    }
+}
+
+/// Current wall-clock UTC timestamp in epoch milliseconds.
+pub fn current_time_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Formats UTC epoch milliseconds as an ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SSZ`)
+/// without external date/time crate dependencies.
+pub(super) fn format_utc_ms(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let secs_of_day = total_secs % 86_400;
+    let days_since_epoch = (total_secs / 86_400) as i64;
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+
+    // Howard Hinnant's civil-from-days algorithm (UTC Gregorian calendar).
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
