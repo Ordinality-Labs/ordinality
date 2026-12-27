@@ -1,12 +1,14 @@
 #![cfg(unix)]
 
 use super::dir_cache::{
-    checkout_probe, configured_dir_fd_cache_cap, dir_fd_cache_cap_for_nofile, DirFdCache,
-    DirLookup, DEFAULT_DIR_FD_CACHE_CAP, MAX_DIR_FD_CACHE_CAP, MIN_DIR_FD_CACHE_CAP,
+    checkout_probe, configured_dir_fd_cache_cap, dir_fd_cache_cap_for_nofile,
+    target_nofile_soft_limit, DirFdCache, DirLookup, DEFAULT_DIR_FD_CACHE_CAP,
+    MAX_DIR_FD_CACHE_CAP, MIN_DIR_FD_CACHE_CAP, TARGET_NOFILE_SOFT_LIMIT,
 };
 use super::*;
 use crate::wc::portable::Normalization;
 use crate::wc::test_support::{current_tree, root, setup};
+use rustix::process::Rlimit;
 
 const NTFS: NameFolding = NameFolding {
     case: true,
@@ -31,20 +33,20 @@ fn configured_dir_fd_cache_cap_scales_with_rlimit_and_honors_override() {
     // Fallback when soft limit is unavailable (RLIM_INFINITY / None).
     assert_eq!(dir_fd_cache_cap_for_nofile(None), DEFAULT_DIR_FD_CACHE_CAP);
 
-    // Below 512: reserve half the soft limit, clamped to lower floor of 64.
+    // Below 256: reserve half the soft limit, clamped to lower floor of 64.
     assert_eq!(dir_fd_cache_cap_for_nofile(Some(0)), MIN_DIR_FD_CACHE_CAP);
     assert_eq!(dir_fd_cache_cap_for_nofile(Some(64)), MIN_DIR_FD_CACHE_CAP);
     assert_eq!(dir_fd_cache_cap_for_nofile(Some(100)), MIN_DIR_FD_CACHE_CAP);
     assert_eq!(dir_fd_cache_cap_for_nofile(Some(128)), 64);
-    assert_eq!(dir_fd_cache_cap_for_nofile(Some(256)), 128);
-    assert_eq!(dir_fd_cache_cap_for_nofile(Some(400)), 200);
-    assert_eq!(dir_fd_cache_cap_for_nofile(Some(511)), 255);
+    assert_eq!(dir_fd_cache_cap_for_nofile(Some(200)), 100);
+    assert_eq!(dir_fd_cache_cap_for_nofile(Some(255)), 127);
 
-    // At or above 512: reserve 256 descriptors for staging/sync/repo/std streams.
-    assert_eq!(dir_fd_cache_cap_for_nofile(Some(512)), 256);
-    assert_eq!(dir_fd_cache_cap_for_nofile(Some(1024)), 768);
-    assert_eq!(dir_fd_cache_cap_for_nofile(Some(4096)), 3840);
-    assert_eq!(dir_fd_cache_cap_for_nofile(Some(4352)), 4096);
+    // At or above 256: reserve 128 descriptors for staging/sync/repo/std streams.
+    assert_eq!(dir_fd_cache_cap_for_nofile(Some(256)), 128);
+    assert_eq!(dir_fd_cache_cap_for_nofile(Some(512)), 384);
+    assert_eq!(dir_fd_cache_cap_for_nofile(Some(1024)), 896);
+    assert_eq!(dir_fd_cache_cap_for_nofile(Some(4096)), 3968);
+    assert_eq!(dir_fd_cache_cap_for_nofile(Some(4224)), 4096);
 
     // Upper ceiling clamp at 4096.
     assert_eq!(
@@ -54,6 +56,80 @@ fn configured_dir_fd_cache_cap_scales_with_rlimit_and_honors_override() {
     assert_eq!(
         dir_fd_cache_cap_for_nofile(Some(u64::MAX)),
         MAX_DIR_FD_CACHE_CAP
+    );
+
+    // Soft-limit raise target across low, equal, and high hard limits.
+    assert_eq!(
+        target_nofile_soft_limit(Rlimit {
+            current: Some(1024),
+            maximum: Some(512),
+        }),
+        None,
+        "must never lower soft limit even if hard limit is lower"
+    );
+    assert_eq!(
+        target_nofile_soft_limit(Rlimit {
+            current: Some(1024),
+            maximum: Some(1024),
+        }),
+        None,
+        "hard-capped 1024 environment is a no-op"
+    );
+    assert_eq!(
+        target_nofile_soft_limit(Rlimit {
+            current: Some(1024),
+            maximum: Some(2048),
+        }),
+        Some(2048),
+        "raises soft limit up to intermediate hard limit"
+    );
+    assert_eq!(
+        target_nofile_soft_limit(Rlimit {
+            current: Some(1024),
+            maximum: Some(TARGET_NOFILE_SOFT_LIMIT),
+        }),
+        Some(TARGET_NOFILE_SOFT_LIMIT),
+        "raises soft limit to target when hard limit equals target"
+    );
+    assert_eq!(
+        target_nofile_soft_limit(Rlimit {
+            current: Some(1024),
+            maximum: Some(1_048_576),
+        }),
+        Some(TARGET_NOFILE_SOFT_LIMIT),
+        "caps raise at TARGET_NOFILE_SOFT_LIMIT under high hard limit"
+    );
+    assert_eq!(
+        target_nofile_soft_limit(Rlimit {
+            current: Some(1024),
+            maximum: None,
+        }),
+        Some(TARGET_NOFILE_SOFT_LIMIT),
+        "caps raise at TARGET_NOFILE_SOFT_LIMIT when hard limit is unlimited"
+    );
+    assert_eq!(
+        target_nofile_soft_limit(Rlimit {
+            current: Some(TARGET_NOFILE_SOFT_LIMIT),
+            maximum: Some(1_048_576),
+        }),
+        None,
+        "no-op when soft limit already meets target"
+    );
+    assert_eq!(
+        target_nofile_soft_limit(Rlimit {
+            current: Some(TARGET_NOFILE_SOFT_LIMIT + 4096),
+            maximum: Some(1_048_576),
+        }),
+        None,
+        "must never lower a soft limit already above target"
+    );
+    assert_eq!(
+        target_nofile_soft_limit(Rlimit {
+            current: None,
+            maximum: None,
+        }),
+        None,
+        "must never lower an unlimited soft limit"
     );
 
     // Default cap queries live RLIMIT_NOFILE and stays within [64, 4096].
