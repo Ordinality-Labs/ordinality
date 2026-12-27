@@ -36,10 +36,11 @@ body:
     id: platform
     attributes:
       label: Platform
-      description: Note that Intel macOS (`x86_64-apple-darwin`) is not supported natively in this preview (use the Linux evaluation container).
+      description: Select the platform where you observed the issue (note that macOS prebuilt binaries are ad-hoc signed / unsigned and not Apple Developer notarized).
       options:
         - Linux
         - macOS (Apple Silicon)
+        - macOS (Intel)
         - Windows
         - Other
     validations:
