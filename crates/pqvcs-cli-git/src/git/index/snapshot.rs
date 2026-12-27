@@ -103,7 +103,9 @@ pub struct IndexSnapshot {
     pub(super) bytes: Option<Vec<u8>>,
     #[doc(hidden)]
     pub mtime: Option<SystemTime>,
+    #[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix short-circuit
     pub(super) metadata: Option<IndexFileMetadata>,
+    #[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix short-circuit
     pub(super) capture_time: SystemTime,
     pub(super) parsed: Option<Arc<dirc::ValidatedDirc>>,
 }

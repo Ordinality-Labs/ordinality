@@ -13,10 +13,13 @@ pub use pqvcs_cli_inspect::commands::{
     bugreport, config, diff, doctor, file, gc, key, log, op, orphan, provenance, range_diff, show,
     status, tag, verify, version, who,
 };
-pub(crate) use pqvcs_cli_mutate::commands::absorb;
 pub use pqvcs_cli_mutate::commands::{
     abandon, apply, branch, describe, duplicate, git, init, merge, rebase, resolve, restore,
     shelve, split, squash, stash, switch, workspace,
+};
+pub(crate) use pqvcs_cli_mutate::commands::{
+    absorb,
+    cherry_pick::{self, CherryPickArgs},
 };
 #[cfg(any(test, debug_assertions))]
 #[allow(unused_imports)]
