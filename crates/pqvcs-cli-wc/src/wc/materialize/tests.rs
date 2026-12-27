@@ -983,3 +983,6 @@ fn materialize_unix_dir_cache_evicts_folded_aliases_on_removal_and_prune() {
     assert!(!mat.dir_cache.contains(b"Prune"));
     assert!(!mat.dir_cache.contains(b"prune"));
 }
+
+#[cfg(not(unix))]
+mod non_unix_cache_tests;
