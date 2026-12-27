@@ -23,7 +23,7 @@ class CiScopeToolchainContractsMixin:
             "windows_e5",
             "windows_pr_core_build",
             "windows_secondary_fault_build",
-            "windows_secondary_no_default",
+            "windows_secondary_no_default_build",
             "windows_sentry_sidecar",
             "macos_build",
             "macos_clippy",
@@ -60,6 +60,7 @@ class CiScopeToolchainContractsMixin:
             "linux_e5",
             "windows_shard",
             "windows_secondary_fault_shard",
+            "windows_secondary_no_default_shard",
             "windows_pr_core_shard",
             "macos_shard",
         ):
