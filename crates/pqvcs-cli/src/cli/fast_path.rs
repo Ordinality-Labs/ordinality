@@ -3,7 +3,12 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
+use pqvcs_cli_core::helpers;
+use pqvcs_cli_runtime::term::UiPreferences;
+
+use super::{finish_exit_code, load_ui_preferences};
 use crate::commands::config::{self, ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::version::{self, VersionArgs};
@@ -431,4 +436,52 @@ pub(super) fn run_fast_path(
             )
         }
     }
+}
+
+pub(super) fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
+    if fast.command == FastPathCommand::Version
+        && fast.change_dir.is_empty()
+        && fast.repository.is_none()
+    {
+        let presentation = Presentation {
+            verbosity: fast.verbosity(),
+            ..if fast.is_json() {
+                Presentation::json()
+            } else {
+                Presentation::plain()
+            }
+        };
+        presentation.verbose("running command: version");
+        let ctx = RunContext::without_directory(presentation);
+        let result = version::version(&VersionArgs {}, &ctx);
+        return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
+    }
+    let is_json = fast.is_json();
+    let ui_prefs = if is_json {
+        UiPreferences::default()
+    } else {
+        load_ui_preferences(None, &fast.change_dir, fast.repository.as_deref())
+    };
+    let presentation = Presentation::resolve_with_prefs(
+        fast.color,
+        fast.no_pager,
+        None,
+        is_json,
+        fast.verbosity(),
+        &ui_prefs,
+    );
+    let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+    let result = run_fast_path(fast, None, None, presentation, ui_prefs.pager);
+    if result.is_ok() {
+        return ExitCode::SUCCESS;
+    }
+    let ctx = match RunContext::current() {
+        Ok(ctx) => ctx.with_presentation(presentation),
+        Err(e) => {
+            let rendered = e.diagnostic().render_terminal();
+            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
+            return ExitCode::FAILURE;
+        }
+    };
+    ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx))
 }
