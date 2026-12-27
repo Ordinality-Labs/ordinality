@@ -76,10 +76,10 @@ use format::{
 };
 pub use format::{GraphStyleArg, LogFormat};
 
-use topo::{
-    find_effective_parents, find_effective_parents_within_explored, make_topo_key,
-    topo_sort_revisions, TopoKey,
+use super::rev_order::{
+    ensure_change_cached, make_topo_key, resolve_effective_parents, topo_sort_revisions, TopoKey,
 };
+use topo::find_effective_parents_within_explored;
 
 pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 /// Largest blob read for line-level `--stat` diffing before reporting `Bin`.
@@ -798,11 +798,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
         // Compute effective parent edges within `selected` (nearest selected
         // ancestors), preserving edges when intermediate revisions are filtered.
-        let mut effective_parents = HashMap::with_capacity(selected.len());
-        for id in &selected {
-            let parents = find_effective_parents(self.store, id, &selected, &mut changes)?;
-            effective_parents.insert(id.clone(), parents);
-        }
+        let effective_parents =
+            resolve_effective_parents(self.store, &selected, None, &mut changes)?;
 
         let working_copy = view.as_ref().map(|v| v.working_copy.clone());
         let mut ordered = topo_sort_revisions(
@@ -1498,20 +1495,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         let bytes = self.store.get(id)?;
         Ok(Change::decode(&bytes).map_err(KernelError::from)?)
     }
-}
-
-/// Ensures `id` is decoded and stored in `changes` using at most one store read.
-fn ensure_change_cached(
-    store: &impl ObjectStore,
-    id: &ObjectId,
-    changes: &mut HashMap<ObjectId, Change>,
-) -> Result<(), CliError> {
-    if !changes.contains_key(id) {
-        let bytes = store.get(id)?;
-        let change = Change::decode(&bytes).map_err(KernelError::from)?;
-        changes.insert(id.clone(), change);
-    }
-    Ok(())
 }
 
 /// Whether `id` changed at least one path in `paths` relative to every parent.
