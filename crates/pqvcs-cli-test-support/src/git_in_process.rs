@@ -1,7 +1,5 @@
 //! In-process `RunContext` helpers for colocated Git bridge integration tests.
 
-#![allow(dead_code)]
-
 use std::path::Path;
 
 use super::OrdHarness;
@@ -103,6 +101,7 @@ pub fn save_message_in_process(ord: &OrdHarness, message: &str, allow_empty: boo
             no_verify: false,
             verbose: false,
             patch: false,
+            dry_run: false,
             paths: Vec::new(),
         },
     );

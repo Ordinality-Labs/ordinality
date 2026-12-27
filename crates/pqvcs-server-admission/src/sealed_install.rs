@@ -828,7 +828,7 @@ fn closed_run_binding_digest(
     input: &SealedInstallInput<'_>,
     run_input: &ClosedRunAdmissionInput<'_>,
 ) -> Vec<u8> {
-    let mut preimage = b"pqvcs/sealed-install-binding/closed-run/v1 ".to_vec();
+    let mut preimage = b"pqvcs/sealed-install-binding/closed-run/v1\0".to_vec();
     put_u64(&mut preimage, run_input.disposition as u64);
     put_u64(&mut preimage, run_input.journal_seq);
     put_u64(&mut preimage, run_input.request_outcome);

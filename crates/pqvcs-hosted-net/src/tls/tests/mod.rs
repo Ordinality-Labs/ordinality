@@ -10,6 +10,7 @@ use rcgen::{
 
 mod handshake;
 mod keep_alive;
+mod observations;
 
 // ----- fixture certificate machinery (test-only, rcgen with zero features) -----
 
@@ -257,7 +258,9 @@ fn start_service(world: &World, trust: TlsTrust) -> Rig {
         trust,
         framed,
     };
-    let listener = TlsServiceListener::bind(config, handler).unwrap();
+    let listener = TlsServiceListener::bind(config, handler)
+        .unwrap()
+        .with_observation_capacity(DEFAULT_OBSERVATION_CAPACITY);
     let addr = listener.local_addr().unwrap();
     Rig {
         listener,
@@ -284,6 +287,7 @@ fn client_for(world: &World, trust: TlsTrust, addr: SocketAddr) -> TlsClient {
         SERVICE,
     )
     .unwrap()
+    .with_observation_capacity(DEFAULT_OBSERVATION_CAPACITY)
 }
 
 fn exchange_once(client: &TlsClient) -> Result<HostedResponse, TransportError> {

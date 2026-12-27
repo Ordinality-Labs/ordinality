@@ -5,7 +5,6 @@ use std::path::Path;
 use pqvcs_kernel::artifact::{Claims, VerifiedArtifact};
 
 use crate::display::{escape, utc_time};
-use crate::error::ToolError;
 use crate::json::{JsonObject, JsonSink};
 use crate::keys::profile_name;
 use crate::oidc::VerifiedOidcAttestation;
@@ -126,19 +125,21 @@ pub(crate) fn write_claims_fields<S: JsonSink>(obj: &mut JsonObject<'_, S>, c: &
     obj.field_u64("signed_at_ms", c.signing_time);
 }
 
-/// Prints the Claims, escaped; an absent claim shows as `(none)`.
-pub(crate) fn print_claims(c: &Claims) -> Result<(), ToolError> {
+/// Writes the Claims into `BatchOut`, escaped; an absent claim shows as `(none)`.
+pub(crate) fn print_claims(out: &mut BatchOut, c: &Claims) {
     let show = |v: &Option<Vec<u8>>| match v {
         Some(b) => format!("\"{}\"", escape(b)),
         None => "(none)".to_owned(),
     };
-    outln!("  name       {}", show(&c.name));
-    outln!("  repository {}", show(&c.source_repository));
-    outln!("  revision   {}", show(&c.source_revision));
-    outln!("  tag        {}", show(&c.release_tag));
-    outln!("  run        {}", show(&c.ci_run));
-    outln!("  signed at  {} (UTC)", utc_time(c.signing_time));
-    Ok(())
+    out.line(format_args!("  name       {}", show(&c.name)));
+    out.line(format_args!("  repository {}", show(&c.source_repository)));
+    out.line(format_args!("  revision   {}", show(&c.source_revision)));
+    out.line(format_args!("  tag        {}", show(&c.release_tag)));
+    out.line(format_args!("  run        {}", show(&c.ci_run)));
+    out.line(format_args!(
+        "  signed at  {} (UTC)",
+        utc_time(c.signing_time)
+    ));
 }
 
 /// Writes the Claims into `BatchOut`, separating claims checked against the

@@ -1,13 +1,15 @@
-//! `ord switch <target> [-c|--create] [--detach] [-r|--revision <REV>] [-n|--dry-run] [-f|--force] [--json]`:
-//! switch the active branch or detach HEAD, snapshotting working-copy changes,
-//! checking out the target tree crash-safely, updating `.ord/head`, and
-//! syncing colocated Git `HEAD`.
+//! `ord switch <target> [-c|--create] [--detach] [-r|--revision <REV>] [--carry | --discard] [-n|--dry-run] [-f|--force] [--json]`:
+//! switch the active branch or detach HEAD, guarding unsaved working-copy
+//! edits unless `--carry` or `--discard` is passed, checking out the target
+//! tree crash-safely, updating `.ord/head`, and syncing colocated Git `HEAD`.
+
+use std::fmt::Write as _;
 
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, View};
+use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -27,7 +29,10 @@ use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
+use crate::wc::overlay::ScanOverlayStore;
+use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
+use crate::wc::tree_merge;
 
 /// Arguments of `ord switch`.
 #[derive(Debug, Args)]
@@ -49,6 +54,12 @@ pub struct SwitchArgs {
         requires = "create"
     )]
     pub revision: Option<String>,
+    /// Carry unsaved working-copy edits onto the target branch or revision.
+    #[arg(long, conflicts_with = "discard")]
+    pub carry: bool,
+    /// Discard unsaved working-copy edits into an unreferenced snapshot revision and switch cleanly.
+    #[arg(long, conflicts_with = "carry")]
+    pub discard: bool,
     /// Preview planned branch and working-copy changes without mutating `.ord/`, `.git/`, or the working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
@@ -57,13 +68,22 @@ pub struct SwitchArgs {
     pub force: bool,
 }
 
+struct OrphanedSnapshot {
+    change_id: ChangeId,
+    revision: ObjectId,
+}
+
 struct SwitchPlan {
     current: Change,
     target_rev: ObjectId,
     target_change: Change,
+    next_tree: ObjectId,
     next_branches: Vec<(Vec<u8>, ObjectId)>,
     next_head: LocalHead,
     created_branch: bool,
+    carried_edits: bool,
+    orphaned: Option<OrphanedSnapshot>,
+    conflicts: Vec<Vec<u8>>,
 }
 
 /// Switches to an existing branch, creates and switches to a new branch, or
@@ -71,6 +91,10 @@ struct SwitchPlan {
 pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return switch_dry_run(args, ctx);
+    }
+
+    if !args.carry && !args.discard {
+        refuse_dirty_before_prepare(args, ctx)?;
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -96,14 +120,18 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
             id: ChangeId::random()?,
             parents: vec![plan.target_rev.clone()],
             predecessors: Vec::new(),
-            tree: plan.target_change.tree.clone(),
-            description: Vec::new(),
+            tree: plan.next_tree.clone(),
+            description: if plan.carried_edits {
+                plan.current.description.clone()
+            } else {
+                Vec::new()
+            },
             time: SystemClock.now(),
         };
         let next_wc_id = repo.store().put(&next_wc.encode()?)?;
         let next_view = view.with_branches(plan.next_branches.clone())?;
         let next_view = repo.with_workspace_revision(&next_view, next_wc_id.clone())?;
-        checkout::begin(&repo, &plan.current.tree, &plan.target_change.tree)?;
+        checkout::begin(&repo, &plan.current.tree, &plan.next_tree)?;
         Ok((plan, before_head, next_wc_id, next_view))
     })()
     .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
@@ -119,13 +147,15 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
 
     let post = (|| -> Result<(), CliError> {
-        let checkout_report = checkout::checkout(
+        let (checkout_report, wc_state) = checkout::checkout_with_state(
             &repo,
             &mut idx,
             &signer,
             &plan.current.tree,
-            &plan.target_change.tree,
+            &plan.next_tree,
+            bridge.take_wc_state(),
         )?;
+        bridge.set_wc_state(wc_state);
         head::write_transition(&repo, &op, before_head, &plan.next_head)?;
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
         let output = render_switch_output(&plan, &op, &checkout_report, ctx.is_json());
@@ -138,13 +168,81 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     })
 }
 
+fn refuse_dirty_before_prepare(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = ctx.open_repo(LockMode::Read)?;
+    super::undo::refuse_git_in_progress(&repo, args.force)?;
+    let idx = super::open_index_read_only(&repo)?;
+    let Some(view_id) = idx.current_view() else {
+        return Ok(());
+    };
+    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+    let effective_view = match scan.changed {
+        Some((view, _)) => view,
+        None => load_view(&overlay, view_id)?,
+    };
+    let active_wc = repo.workspace_working_copy(&effective_view)?;
+    let current = load_change(&overlay, active_wc)?;
+    let parent_tree = parent_tree_of(&repo, &overlay, &current)?;
+    if current.tree != parent_tree {
+        return Err(dirty_switch_error(args));
+    }
+    Ok(())
+}
+
+fn parent_tree_of(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    change: &Change,
+) -> Result<ObjectId, CliError> {
+    match change.parents.first() {
+        Some(parent) => Ok(load_change(store, parent)?.tree),
+        None => Ok(ObjectId::of_encoded(
+            repo.config().hash,
+            &Tree::empty().encode()?,
+        )),
+    }
+}
+
+fn format_switch_carry_suggestion(args: &SwitchArgs) -> String {
+    let mut cmd = String::from("ord switch");
+    if args.detach {
+        cmd.push_str(" --detach");
+        if let Some(target) = args.target.as_deref() {
+            cmd.push(' ');
+            cmd.push_str(&escape(target.as_bytes()));
+        }
+    } else {
+        if args.create {
+            cmd.push_str(" -c");
+        }
+        if let Some(target) = args.target.as_deref() {
+            cmd.push(' ');
+            cmd.push_str(&escape(target.as_bytes()));
+        }
+        if let Some(rev) = args.revision.as_deref() {
+            cmd.push_str(" -r ");
+            cmd.push_str(&escape(rev.as_bytes()));
+        }
+    }
+    cmd.push_str(" --carry");
+    cmd
+}
+
+fn dirty_switch_error(args: &SwitchArgs) -> CliError {
+    let carry_cmd = format_switch_carry_suggestion(args);
+    CliError::Switch(format!(
+        "working copy has unsaved edits; files were kept unchanged; run 'ord save', 'ord stash push', '{carry_cmd}' (--carry) to carry edits, or pass --discard to abandon them"
+    ))
+}
+
 fn switch_dry_run(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord switch", |state| {
         let view = state.effective_view()?;
         let plan = plan_switch(state.repo, state.overlay, state.idx, &view, args)?;
         if ctx.is_json() {
             let mut cache = TreeCache::new(state.overlay);
-            let diff = cache.diff_trees(&plan.current.tree, &plan.target_change.tree)?;
+            let diff = cache.diff_trees(&plan.current.tree, &plan.next_tree)?;
             let mut changes = Vec::with_capacity(diff.len());
             for (path, entry) in &diff {
                 let action = match (&entry.old, &entry.new) {
@@ -166,6 +264,10 @@ fn switch_dry_run(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
                     ("created_branch", Json::Bool(plan.created_branch)),
                     ("revision", Json::text(format_object_id(&plan.target_rev))),
                     ("change_id", Json::text(plan.target_change.id.render())),
+                    ("carried_edits", Json::Bool(plan.carried_edits)),
+                    ("orphaned_change_id", orphaned_change_id_json(&plan)),
+                    ("orphaned_revision", orphaned_revision_json(&plan)),
+                    ("conflicts", conflicts_json(&plan.conflicts)),
                     ("paths", Json::Array(changes)),
                 ]),
             );
@@ -173,13 +275,37 @@ fn switch_dry_run(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
 
         let header = format_dry_run_header(&plan);
-        let out = render_dry_run_preview(
+        let mut out = render_dry_run_preview(
             state.overlay,
             &header,
             &plan.current.tree,
-            &plan.target_change.tree,
+            &plan.next_tree,
             ctx.presentation().style(),
         )?;
+        if plan.carried_edits {
+            out.push_str("would carry unsaved edits onto target\n");
+            if !plan.conflicts.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "would create {} {}",
+                    plan.conflicts.len(),
+                    if plan.conflicts.len() == 1 {
+                        "conflict"
+                    } else {
+                        "conflicts"
+                    },
+                );
+            }
+        }
+        if let Some(orphaned) = &plan.orphaned {
+            let orphan_change_id = orphaned.change_id.render();
+            let orphan_change = prefix(&orphan_change_id, CHANGE_PREFIX);
+            let orphan_rev = hex_prefix(orphaned.revision.digest(), HEX_PREFIX);
+            let _ = writeln!(
+                out,
+                "warning: would discard unsaved edits into snapshot {orphan_change} ({orphan_rev}); recover with 'ord undo' or 'ord restore --from {orphan_change}'"
+            );
+        }
         write_stdout(ctx, &out)
     })
 }
@@ -193,8 +319,14 @@ fn plan_switch(
 ) -> Result<SwitchPlan, CliError> {
     let active_wc = repo.workspace_working_copy(view)?;
     let current = load_change(store, active_wc)?;
+    let parent_tree = parent_tree_of(repo, store, &current)?;
+    let has_unsaved_edits = current.tree != parent_tree;
 
-    if args.detach {
+    if has_unsaved_edits && !args.carry && !args.discard {
+        return Err(dirty_switch_error(args));
+    }
+
+    let (target_rev, target_change, next_branches, next_head, created_branch) = if args.detach {
         let rev_expr = args.target.as_deref().unwrap_or("@-");
         let target_rev = revset::resolve_with(repo, store, idx, Some(view), rev_expr)?;
         if target_rev == *active_wc {
@@ -204,74 +336,113 @@ fn plan_switch(
             ));
         }
         let target_change = load_change(store, &target_rev)?;
-        return Ok(SwitchPlan {
-            current,
+        (
             target_rev,
             target_change,
-            next_branches: view.branches().to_vec(),
-            next_head: LocalHead::Detached,
-            created_branch: false,
-        });
-    }
+            view.branches().to_vec(),
+            LocalHead::Detached,
+            false,
+        )
+    } else {
+        let target_name = args
+            .target
+            .as_deref()
+            .ok_or_else(|| CliError::Switch("switch requires a target branch name".to_owned()))?;
+        let name_bytes = target_name.as_bytes();
 
-    let target_name = args
-        .target
-        .as_deref()
-        .ok_or_else(|| CliError::Switch("switch requires a target branch name".to_owned()))?;
-    let name_bytes = target_name.as_bytes();
-
-    if args.create {
-        validate_branch_name(target_name)?;
-        if let Some(conflict) = find_branch_conflict(view.branches(), name_bytes) {
-            return Err(CliError::Branch(format!(
-                "cannot create branch '{}': conflicts with existing branch '{}'; delete '{}' or choose a different name",
-                escape(name_bytes),
-                escape(conflict),
-                escape(conflict),
-            )));
+        if args.create {
+            validate_branch_name(target_name)?;
+            if let Some(conflict) = find_branch_conflict(view.branches(), name_bytes) {
+                return Err(CliError::Branch(format!(
+                    "cannot create branch '{}': conflicts with existing branch '{}'; delete '{}' or choose a different name",
+                    escape(name_bytes),
+                    escape(conflict),
+                    escape(conflict),
+                )));
+            }
+            if view.branch(name_bytes).is_some() {
+                return Err(CliError::Switch(format!(
+                    "branch '{}' already exists; run 'ord switch {}' to switch to it",
+                    escape(name_bytes),
+                    escape(name_bytes),
+                )));
+            }
+            let start_expr = args.revision.as_deref().unwrap_or("@-");
+            let target_rev = revset::resolve_with(repo, store, idx, Some(view), start_expr)?;
+            if target_rev == *active_wc {
+                return Err(CliError::Switch(
+                    "cannot create a branch at the working-copy change '@'; save it first or pass '-r @-'"
+                        .to_owned(),
+                ));
+            }
+            let target_change = load_change(store, &target_rev)?;
+            let mut next_branches = view.branches().to_vec();
+            next_branches.push((name_bytes.to_vec(), target_rev.clone()));
+            (
+                target_rev,
+                target_change,
+                next_branches,
+                LocalHead::Attached(name_bytes.to_vec()),
+                true,
+            )
+        } else {
+            let Some(target_rev) = view.branch(name_bytes).cloned() else {
+                return Err(CliError::Switch(format!(
+                    "branch '{}' does not exist; pass --create (-c) to create it or --detach to switch to a revision",
+                    escape(name_bytes),
+                )));
+            };
+            let target_change = load_change(store, &target_rev)?;
+            (
+                target_rev,
+                target_change,
+                view.branches().to_vec(),
+                LocalHead::Attached(name_bytes.to_vec()),
+                false,
+            )
         }
-        if view.branch(name_bytes).is_some() {
-            return Err(CliError::Switch(format!(
-                "branch '{}' already exists; run 'ord switch {}' to switch to it",
-                escape(name_bytes),
-                escape(name_bytes),
-            )));
-        }
-        let start_expr = args.revision.as_deref().unwrap_or("@-");
-        let target_rev = revset::resolve_with(repo, store, idx, Some(view), start_expr)?;
-        if target_rev == *active_wc {
-            return Err(CliError::Switch(
-                "cannot create a branch at the working-copy change '@'; save it first or pass '-r @-'"
-                    .to_owned(),
-            ));
-        }
-        let target_change = load_change(store, &target_rev)?;
-        let mut next_branches = view.branches().to_vec();
-        next_branches.push((name_bytes.to_vec(), target_rev.clone()));
-        return Ok(SwitchPlan {
-            current,
-            target_rev,
-            target_change,
-            next_branches,
-            next_head: LocalHead::Attached(name_bytes.to_vec()),
-            created_branch: true,
-        });
-    }
-
-    let Some(target_rev) = view.branch(name_bytes).cloned() else {
-        return Err(CliError::Switch(format!(
-            "branch '{}' does not exist; pass --create (-c) to create it or --detach to switch to a revision",
-            escape(name_bytes),
-        )));
     };
-    let target_change = load_change(store, &target_rev)?;
+
+    let (next_tree, carried_edits, orphaned, conflicts) = if !has_unsaved_edits {
+        (target_change.tree.clone(), false, None, Vec::new())
+    } else if args.carry {
+        if target_change.tree == parent_tree {
+            (current.tree.clone(), true, None, Vec::new())
+        } else {
+            let mut cache = TreeCache::new(store);
+            let merged = tree_merge::merge_trees_with_cache(
+                &mut cache,
+                repo.config().hash,
+                &parent_tree,
+                &target_change.tree,
+                &current.tree,
+                ConflictOrigin::Rebase,
+            )?;
+            (merged.tree, true, None, merged.conflicts)
+        }
+    } else {
+        (
+            target_change.tree.clone(),
+            false,
+            Some(OrphanedSnapshot {
+                change_id: current.id,
+                revision: active_wc.clone(),
+            }),
+            Vec::new(),
+        )
+    };
+
     Ok(SwitchPlan {
         current,
         target_rev,
         target_change,
-        next_branches: view.branches().to_vec(),
-        next_head: LocalHead::Attached(name_bytes.to_vec()),
-        created_branch: false,
+        next_tree,
+        next_branches,
+        next_head,
+        created_branch,
+        carried_edits,
+        orphaned,
+        conflicts,
     })
 }
 
@@ -286,6 +457,24 @@ fn head_json(head: &LocalHead) -> Json {
             ("branch", Json::Null),
         ]),
     }
+}
+
+fn orphaned_change_id_json(plan: &SwitchPlan) -> Json {
+    match &plan.orphaned {
+        Some(orphaned) => Json::text(orphaned.change_id.render()),
+        None => Json::Null,
+    }
+}
+
+fn orphaned_revision_json(plan: &SwitchPlan) -> Json {
+    match &plan.orphaned {
+        Some(orphaned) => Json::text(format_object_id(&orphaned.revision)),
+        None => Json::Null,
+    }
+}
+
+fn conflicts_json(conflicts: &[Vec<u8>]) -> Json {
+    Json::Array(conflicts.iter().map(|p| Json::text(escape(p))).collect())
 }
 
 fn format_dry_run_header(plan: &SwitchPlan) -> String {
@@ -330,6 +519,10 @@ fn render_switch_output(
                     "removed",
                     Json::Number(u64::try_from(checkout_report.removed.len()).unwrap_or(u64::MAX)),
                 ),
+                ("carried_edits", Json::Bool(plan.carried_edits)),
+                ("orphaned_change_id", orphaned_change_id_json(plan)),
+                ("orphaned_revision", orphaned_revision_json(plan)),
+                ("conflicts", conflicts_json(&plan.conflicts)),
             ]),
         );
     }
@@ -337,7 +530,7 @@ fn render_switch_output(
     let change_id = plan.target_change.id.render();
     let change = prefix(&change_id, CHANGE_PREFIX);
     let rev = hex_prefix(plan.target_rev.digest(), HEX_PREFIX);
-    match &plan.next_head {
+    let mut out = match &plan.next_head {
         LocalHead::Attached(name) if plan.created_branch => {
             format!("switched to new branch {} ({change} {rev})\n", escape(name))
         }
@@ -347,7 +540,29 @@ fn render_switch_output(
         LocalHead::Detached => {
             format!("HEAD is now detached at {change} {rev}\n")
         }
+    };
+    if plan.carried_edits && !plan.conflicts.is_empty() {
+        let _ = writeln!(
+            out,
+            "{} conflicted {}; run 'ord resolve --list' to inspect",
+            plan.conflicts.len(),
+            if plan.conflicts.len() == 1 {
+                "path"
+            } else {
+                "paths"
+            },
+        );
     }
+    if let Some(orphaned) = &plan.orphaned {
+        let orphan_change_id = orphaned.change_id.render();
+        let orphan_change = prefix(&orphan_change_id, CHANGE_PREFIX);
+        let orphan_rev = hex_prefix(orphaned.revision.digest(), HEX_PREFIX);
+        let _ = writeln!(
+            out,
+            "warning: discarded unsaved edits were snapshotted in {orphan_change} ({orphan_rev}); recover with 'ord undo' or 'ord restore --from {orphan_change}'"
+        );
+    }
+    out
 }
 
 fn format_object_id(id: &ObjectId) -> String {
