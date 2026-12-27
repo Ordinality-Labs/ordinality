@@ -830,13 +830,18 @@ fn capture_reuses_the_last_index_cache_and_git_add_invalidates_it() {
 
     fs::write(scratch.work.join("a.txt"), "staged\n").unwrap();
     git_ok(&scratch, &["add", "a.txt"]);
+    let mutated_snap = snapshot_index(&scratch.git_dir()).unwrap();
+    assert!(
+        cached_index_tree(&git, &mutated_snap, Some(&tree)).is_none(),
+        "git add must invalidate the last-index cache"
+    );
     let _ = fs::remove_file(&log);
     let outcome = capture_staged_with(&git, Some(&tree), None, &FAST).unwrap();
     assert!(matches!(outcome, CaptureOutcome::Rescue(_)), "{outcome:?}");
     let starts = fs::read_to_string(&log).unwrap_or_default();
     assert!(
-        starts.lines().any(|line| line.contains("write-tree")),
-        "index mutation did not invalidate the cache: {starts}"
+        !starts.lines().any(|line| line.contains("write-tree")),
+        "DIRC v2/v3 rescue should not spawn write-tree: {starts}"
     );
 }
 
