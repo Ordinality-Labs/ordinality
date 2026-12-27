@@ -13,11 +13,15 @@ The byte formats are in [format.md](format.md). The GitHub Action is described i
 
 ## Install
 
-- **Preview binaries (Linux `x86_64`, Windows `x86_64`, and Apple Silicon macOS `aarch64-apple-darwin`):** Download the platform archive and `SHA256SUMS.txt` from the latest `v0.1.0-preview.N` GitHub Prerelease on [`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases), verify the archive checksum with `sha256sum -c SHA256SUMS.txt --ignore-missing` (or `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` on macOS, or `Get-FileHash` on Windows), and extract `pqvcs-sign` and `ord`.
+- **Prebuilt binaries (Linux `x86_64`/`aarch64`, macOS Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`, Windows `x86_64`/`aarch64`):** Download `pqvcs-sign-<tag>-<target>.tar.gz` (or `.zip` on Windows) and `SHA256SUMS` from the latest tagged release or `v0.1.0-preview.N` GitHub Prerelease on [`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases), verify the archive checksum with `sha256sum -c SHA256SUMS --ignore-missing` (or `shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS, or `Get-FileHash` on Windows), and extract `pqvcs-sign`.
+- **Homebrew (macOS Apple Silicon/Intel and Linux `x86_64`/ARM64):** Run `brew tap Ordinality-Labs/tap && brew install ordinality` (installs `ord`, `ordinality`, and `pqvcs-sign`).
 - **Evaluation container (GHCR):** Run `docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview` (no repository clone or local Rust toolchain required).
-- **From source:** `cargo install --locked --path crates/pqvcs-sign`.
+- **From source (default, offline-only for HTTPS):** `cargo install --locked --path crates/pqvcs-sign`.
+- **From source with online HTTPS transport (opt-in):** `cargo install --locked --path crates/pqvcs-sign --features https-transport`.
 
-Apple Silicon macOS (`aarch64-apple-darwin`) preview binaries are ad-hoc signed and not Apple Developer notarized. Intel macOS (`x86_64-apple-darwin`) is not supported natively; Intel macOS evaluators should use the Linux evaluation container.
+Preview binaries, Homebrew packages, the GHCR evaluation container, and default `cargo install --locked --path crates/pqvcs-sign` builds omit `https-transport` so default builds remain strictly zero-network. Online HTTPS workflows (`--tlog-url` / `PQVCS_TLOG_URL`, online OIDC JWKS discovery, and `PQVCS_KMS_ENDPOINT`) require rebuilding from source with `--features https-transport`; for offline OIDC verification with a default binary, pass `--oidc-jwks` or `--offline`. Check whether a binary has HTTPS transport compiled in with `pqvcs-sign --version` (or the `https_transport` boolean in `pqvcs-sign --version --json`).
+
+macOS prebuilt binaries (`aarch64-apple-darwin` and `x86_64-apple-darwin`) are ad-hoc signed / unsigned and not Apple Developer notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security.
 
 ## Day one in GitHub Actions
 
@@ -132,7 +136,7 @@ For a CI key, `pqvcs-sign setup-ci --repo owner/name --replace` creates a new ke
 | `--json` | Global. Write one minified JSON envelope (`ordinality.sign.v1`) to standard output on success, or to standard error on runtime failures (exit `1`). Conflicts with `-q`/`--quiet` and `setup-ci --print-secret`. |
 | `-q`, `--quiet` | Global. Suppress standard output on success. Conflicts with `--json` and `setup-ci --print-secret`. |
 | `--color <WHEN>` | Global. When to emit ANSI color in human-readable output: `auto` (default, interactive terminals unless disabled by environment), `always` (still forced off for `--json`), or `never`. |
-| `-V`, `--version` | Top-level only. Print the version, the build kind, and the composite algorithm ID. Cannot be combined with a subcommand. |
+| `-V`, `--version` | Top-level only. Print the version, the build kind, the composite algorithm ID, and HTTPS transport status (`https_transport` boolean in `--json` mode). Cannot be combined with a subcommand. |
 | `-h`, `--help` | Print help (`-h` for a summary, `--help` for full descriptions). |
 
 ### Subcommands and flags
@@ -154,8 +158,8 @@ Signs one or more regular files and writes `<file>.pqsig` for each.
 - `--key-file <F>`: Load a **private signing key file** instead of `PQVCS_SIGNING_KEY` or the laptop key.
 - `--signer-backend <BACKEND>`: Select a pluggable signer backend: `software`, `os-keychain`, `pkcs11` (delegates to an external `PQVCS_PKCS11_HELPER`; does not ship native in-process HSM drivers), or `cloud-kms`.
 - `--key-uri <URI>`: Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...` via external `PQVCS_PKCS11_HELPER` since `pqvcs-sign` does not ship native in-process HSM drivers, or `kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...`).
-- `--tlog-url <URL>`: Submit signed statements to this HTTPS transparency log and write `<FILE>.pqsig.tlog.json` (or set `PQVCS_TLOG_URL`).
-- `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) or transparency log endpoints (or set `PQVCS_CA_BUNDLE`).
+- `--tlog-url <URL>`: Submit signed statements to this HTTPS transparency log and write `<FILE>.pqsig.tlog.json` (or set `PQVCS_TLOG_URL`; requires `--features https-transport`).
+- `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) or transparency log endpoints (or set `PQVCS_CA_BUNDLE`; requires `--features https-transport`).
 - `--profile <P>`: Require the selected signing key to have profile `default` or `strict` (or create a new laptop key with that profile if none exists).
 
 #### `pqvcs-sign verify [OPTIONS] <FILES>...`
@@ -164,12 +168,12 @@ Verifies one or more files against pinned public Key_IDs or OIDC-attested epheme
 
 - `--key <KEY_ID>`: Pin a 96-character hex Key_ID published by the project. Repeatable.
 - `--key-file <PATH>`: Load **pinned public Key_IDs** from a UTF-8 file (one 96-character hex Key_ID per line; blank lines and `#` comments ignored; at least one Key_ID required; up to 64 KiB per file). Repeatable.
-- `--oidc-issuer <URL>`: Verify an OIDC-attested ephemeral key issued by this issuer URL (default: `https://token.actions.githubusercontent.com`).
-- `--oidc-repo <OWNER/NAME>`: Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`).
+- `--oidc-issuer <URL>`: Verify an OIDC-attested ephemeral key issued by this issuer URL (default: `https://token.actions.githubusercontent.com`; online OIDC JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
+- `--oidc-repo <OWNER/NAME>`: Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`; online OIDC JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
 - `--oidc-jwks <PATH>`: Path to an offline OIDC JWKS JSON snapshot (or set `PQVCS_OIDC_JWKS_FILE`).
 - `--oidc-attestation <PATH>`: Explicit OIDC attestation file (default: `<FILE>.pqsig.oidc.json` or `oidc-attestation.json`).
-- `--offline`: Disable online HTTPS OIDC discovery; require explicit `--oidc-jwks` or cached JWKS.
-- `--ca-bundle <PATH>`: Optional PEM CA bundle for HTTPS OIDC discovery (or set `PQVCS_CA_BUNDLE`).
+- `--offline`: Disable online HTTPS OIDC discovery (which requires `--features https-transport`); require explicit `--oidc-jwks` or cached JWKS.
+- `--ca-bundle <PATH>`: Optional PEM CA bundle for HTTPS OIDC discovery (or set `PQVCS_CA_BUNDLE`; requires `--features https-transport`).
 - `--tlog-proof <PATH>`: Explicit transparency log proof file (requires `--tlog-key` or `--tlog-root`; default: `<FILE>.pqsig.tlog.json` when pinned; one input file only).
 - `--tlog-key <KEY_ID>`: Require and pin this transparency log operator Key_ID (96 hex characters).
 - `--tlog-root <HEX>`: Require and pin this transparency log checkpoint Merkle root hash (hex).
@@ -197,7 +201,7 @@ Shows the Key_ID, profile, and source that `pqvcs-sign` would sign with (creatin
 - `--key-file <F>`: Inspect a **private signing key file** instead of `PQVCS_SIGNING_KEY` or the laptop key.
 - `--signer-backend <BACKEND>`: Select a pluggable signer backend: `software`, `os-keychain`, `pkcs11` (delegates to an external `PQVCS_PKCS11_HELPER`; does not ship native in-process HSM drivers), or `cloud-kms`.
 - `--key-uri <URI>`: Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...` via external `PQVCS_PKCS11_HELPER` since `pqvcs-sign` does not ship native in-process HSM drivers, or `kms://...`).
-- `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints (or set `PQVCS_CA_BUNDLE`).
+- `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints (or set `PQVCS_CA_BUNDLE`; requires `--features https-transport`).
 - `--profile <P>`: Require the selected key to have profile `default` or `strict`.
 
 ##### `pqvcs-sign key rotate [OPTIONS] --new-key-out <PATH> --manifest-out <PATH>`
@@ -210,7 +214,7 @@ Rotates a signing key, generating a replacement key and writing or updating a si
 - `--key-file <F>`: Existing **private signing key file** to rotate instead of `PQVCS_SIGNING_KEY` or the laptop key.
 - `--signer-backend <BACKEND>`: Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11` via external `PQVCS_PKCS11_HELPER` — does not ship native in-process HSM drivers, or `cloud-kms`).
 - `--key-uri <URI>`: Key URI for a pluggable signer backend.
-- `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints.
+- `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints (requires `--features https-transport`).
 - `--profile <P>`: Profile for the new replacement key (`default` or `strict`; defaults to the existing key's profile).
 
 ##### `pqvcs-sign key revoke [OPTIONS] --out <PATH>`
@@ -224,7 +228,7 @@ Revokes a signing key, emitting or updating a signed revocation manifest (`ordin
 - `--key-file <F>`: Load a **private signing key file** instead of `PQVCS_SIGNING_KEY` or the laptop key.
 - `--signer-backend <BACKEND>`: Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11` via external `PQVCS_PKCS11_HELPER` — does not ship native in-process HSM drivers, or `cloud-kms`).
 - `--key-uri <URI>`: Key URI for a pluggable signer backend.
-- `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints.
+- `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints (requires `--features https-transport`).
 - `--profile <P>`: Require the signing key to have profile `default` or `strict`.
 
 ##### `pqvcs-sign key attest-oidc [OPTIONS] --out <PATH>`
@@ -236,7 +240,7 @@ Binds an ephemeral signing key to a GitHub OIDC JWT (read from `PQVCS_OIDC_TOKEN
 - `--key-file <F>`: Load the ephemeral **private signing key file** instead of `PQVCS_SIGNING_KEY`.
 - `--signer-backend <BACKEND>`: Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11` via external `PQVCS_PKCS11_HELPER` — does not ship native in-process HSM drivers, or `cloud-kms`).
 - `--key-uri <URI>`: Key URI for a pluggable signer backend.
-- `--ca-bundle <PATH>`: Optional PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints (or set `PQVCS_CA_BUNDLE`).
+- `--ca-bundle <PATH>`: Optional PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints (or set `PQVCS_CA_BUNDLE`; requires `--features https-transport`).
 - `--profile <P>`: Require the ephemeral key to have profile `default` or `strict`.
 
 #### `pqvcs-sign setup-ci [OPTIONS] --repo <OWNER/NAME>`
@@ -272,7 +276,7 @@ GPG-compatible `gpg.program` adapter for signing and verifying Git commits and t
 - `--key-file <F>`: Load a **private signing key file** instead of `PQVCS_SIGNING_KEY` or the laptop key.
 - `--signer-backend <BACKEND>`: Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11` via external `PQVCS_PKCS11_HELPER` — does not ship native in-process HSM drivers, or `cloud-kms`).
 - `--key-uri <URI>`: Key URI for a pluggable signer backend.
-- `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints.
+- `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints (requires `--features https-transport`).
 - `--profile <P>`: Require the signing key to have profile `default` or `strict`.
 - `--pin <KEY_ID>`: Pinned Key_ID allowed when verifying (96 hex characters). Repeatable.
 - `--pins-file <PATH>`: File containing allowed Key_IDs when verifying.
@@ -298,7 +302,13 @@ Violating any of these rules exits with status `2`:
 
 ## Default builds and interim builds
 
-Source builds with default features (including `cargo install --locked --path crates/pqvcs-sign`) are **Default_Builds**: default-profile keys and signatures use the RFC 10073 algorithm ID `id-MLDSA87-ECDSA-P384-SHA512`. `pqvcs-sign --version` says `default build`.
+Source builds with default features (including `cargo install --locked --path crates/pqvcs-sign`), preview binaries, Homebrew packages, and the GHCR evaluation container are **Default_Builds**: default-profile keys and signatures use the RFC 10073 algorithm ID `id-MLDSA87-ECDSA-P384-SHA512`, and HTTPS transport is disabled (`https-transport disabled`) so default builds remain strictly zero-network. `pqvcs-sign --version` prints `default build` and `https-transport disabled` (or `https-transport enabled`), and `pqvcs-sign --version --json` reports `"https_transport": false` (or `true`).
+
+To enable online HTTPS transport (`--tlog-url` / `PQVCS_TLOG_URL`, online OIDC JWKS discovery, and `PQVCS_KMS_ENDPOINT`), install from source with the opt-in feature:
+
+```
+cargo install --locked --path crates/pqvcs-sign --features https-transport
+```
 
 Building from source with `--no-default-features` gives an **Interim_Build**, which lacks the ML-DSA context-string support RFC 10073 needs. Its default-profile keys and signatures use the interim ID `pqvcs-interim-MLDSA87-ECDSA-P384-SHA512`. Default_Builds verify interim signatures. An Interim_Build can't load RFC-bound keys or verify RFC 10073 signatures, and says "unsupported in this build" instead of reporting a bad signature. Interim keys and RFC keys are different keys with different Key_IDs: moving from one to the other means a new key and a new published Key_ID.
 
@@ -306,16 +316,16 @@ Building from source with `--no-default-features` gives an **Interim_Build**, wh
 
 A successful `verify` means: the holder of the pinned key signed a statement that names exactly this file's digest, length and name. These limits apply:
 
-- **Optional transparency log and timestamps.** Signatures work offline without any external service. When signing with `--tlog-url <https://...>` (or `PQVCS_TLOG_URL`), `pqvcs-sign` records the canonical `.pqsig` statement in an HTTPS transparency log and writes `<FILE>.pqsig.tlog.json`. `verify` validates the post-quantum signed checkpoint and RFC 9162 Merkle inclusion proof offline (pinning `--tlog-key` and/or `--tlog-root`), and also supports verifying bound RFC 3161 TSA timestamps (`--tsa-cert`). Without a transparency log proof or verified TSA timestamp, a signature proves which key signed, not when it signed.
+- **Optional transparency log and timestamps.** Signatures work offline without any external service. When signing with `--tlog-url <https://...>` (or `PQVCS_TLOG_URL`, which requires rebuilding `pqvcs-sign` with `--features https-transport`), `pqvcs-sign` records the canonical `.pqsig` statement in an HTTPS transparency log and writes `<FILE>.pqsig.tlog.json`. `verify` validates the post-quantum signed checkpoint and RFC 9162 Merkle inclusion proof offline (pinning `--tlog-key` and/or `--tlog-root`), and also supports verifying bound RFC 3161 TSA timestamps (`--tsa-cert`). Without a transparency log proof or verified TSA timestamp, a signature proves which key signed, not when it signed.
 - **Signatures never expire.** An old release's file and its genuine signature still verify. The name check stops a renamed file; pinning the digest, or passing `--tag`, stops an old release being served as a new one.
 - **Claims are only claims.** The signing time, repository, revision, tag and CI run in a signature are written by the signer. Neither GitHub nor anyone else attests to them unless backed by OIDC attestation or a transparency log. `verify` lists `name` (always) and any metadata flags you passed (`--repo`, `--revision`, `--tag`, `--run`) under "claims checked (matched against your inputs; not attested by a third-party log)" and lists the remaining claims and signing time under "unchecked signer claims (not checked by anyone)". `inspect` checks nothing and prints all claims under "claims made by the signer (not checked by anyone)".
-- **Pluggable signer backends.** In addition to local software keys (`software`, `--key-file`, `PQVCS_SIGNING_KEY`), `pqvcs-sign` supports pluggable signer bridges via `--signer-backend` and `--key-uri`: OS keychain (`os-keychain`, `keychain://...`), PKCS#11 bridge (`pkcs11`, `pkcs11:...`), and cloud KMS bridge (`cloud-kms`, `kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...`). Software keys are not hardware-backed, and the tool ships no native in-process PKCS#11/HSM drivers, no native cloud KMS SDKs, and no native Windows OS keychain integration: native OS keychain lookup works on macOS (`security`) and Linux (`secret-tool`) only (Windows requires an external helper), PKCS#11 signing delegates to an external `PQVCS_PKCS11_HELPER` executable (parsed `slot_id` and `module_path` URI fields are not passed to drivers), and `kms://`, `awskms://`, `gcpkms://`, and `azurekms://` URIs talk to a custom HTTPS JSON bridge (`PQVCS_KMS_ENDPOINT`) or an external `PQVCS_KMS_HELPER` executable rather than native AWS, GCP, or Azure SDKs. For software keys, the tool clears its own copies of key bytes from memory; copies held by the operating system, CI system, or cryptography library are outside its control.
-- **Online/offline OIDC verification and revocation.** `verify --oidc-repo` / `--oidc-issuer` supports bounded HTTPS OIDC discovery (`/.well-known/openid-configuration` -> `jwks_uri`) with atomic local caching and automatic refresh on `kid` rotation, as well as strictly offline verification (`--offline`, `--oidc-jwks`, `PQVCS_OIDC_JWKS_FILE`). Signed revocation and rotation manifests (`pqvcs-sign key revoke` / `key rotate`) can be checked offline with `--revocation-file`.
+- **Pluggable signer backends.** In addition to local software keys (`software`, `--key-file`, `PQVCS_SIGNING_KEY`), `pqvcs-sign` supports pluggable signer bridges via `--signer-backend` and `--key-uri`: OS keychain (`os-keychain`, `keychain://...`), PKCS#11 bridge (`pkcs11`, `pkcs11:...`), and cloud KMS bridge (`cloud-kms`, `kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...`). Software keys are not hardware-backed, and the tool ships no native in-process PKCS#11/HSM drivers, no native cloud KMS SDKs, and no native Windows OS keychain integration: native OS keychain lookup works on macOS (`security`) and Linux (`secret-tool`) only (Windows requires an external helper), PKCS#11 signing delegates to an external `PQVCS_PKCS11_HELPER` executable (parsed `slot_id` and `module_path` URI fields are not passed to drivers), and `kms://`, `awskms://`, `gcpkms://`, and `azurekms://` URIs talk to a custom HTTPS JSON bridge (`PQVCS_KMS_ENDPOINT`, which requires `--features https-transport`) or an external `PQVCS_KMS_HELPER` executable rather than native AWS, GCP, or Azure SDKs. For software keys, the tool clears its own copies of key bytes from memory; copies held by the operating system, CI system, or cryptography library are outside its control.
+- **Online/offline OIDC verification and revocation.** `verify --oidc-repo` / `--oidc-issuer` supports bounded HTTPS OIDC discovery (`/.well-known/openid-configuration` -> `jwks_uri`, requiring `--features https-transport`) with atomic local caching and automatic refresh on `kid` rotation, as well as strictly offline verification (`--offline`, `--oidc-jwks`, `PQVCS_OIDC_JWKS_FILE`) which works in default offline-only builds. Signed revocation and rotation manifests (`pqvcs-sign key revoke` / `key rotate`) can be checked offline with `--revocation-file`.
 - **File bytes only.** A signature says nothing about how a file was built (it is not build provenance), and nothing about the repository's Git history.
 - **Compliance.** Neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant. The strict profile (ML-DSA-87 alone) is also out of line with BSI and ANSSI guidance, which asks for hybrid signatures. No FIPS-validated build or cryptographic certification is offered.
-- **Supported platforms and tested runners.** CI tests `pqvcs-sign` on Linux, Apple Silicon macOS (`macos-15`), and Windows, and tests the GitHub Action on Linux runners only. Preview prereleases (`v0.1.0-preview.N`) publish checksummed binaries for Linux (`x86_64-unknown-linux-gnu`), Windows (`x86_64-pc-windows-msvc`), and Apple Silicon macOS (`aarch64-apple-darwin`, ad-hoc signed and not Apple Developer notarized). Intel macOS (`x86_64-apple-darwin`) is not supported in this preview.
+- **Supported platforms and tested runners.** Continuous CI tests `pqvcs-sign` on Linux (`x86_64`), Apple Silicon macOS (`macos-15`), and Windows (`x86_64`), and tests the GitHub Action on Linux runners only. Tagged releases and `v0.1.0-preview.N` prereleases publish checksummed (`SHA256SUMS`) `pqvcs-sign-<tag>-<target>` binaries for all 6 targets: Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`), macOS (Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`; ad-hoc signed / unsigned and not Apple Developer notarized), and Windows (`x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`).
 - **Windows key file.** On Windows the laptop key file inherits the access rules of `%LOCALAPPDATA%`; the tool sets none of its own.
 
 ## Recording signatures in a transparency log
 
-The signed statement inside each `.pqsig` file uses the same signed-record rules as the rest of Ordinality, so a transparency log records existing signature files as they are without re-signing. Pass `--tlog-url <https://...>` (or set `PQVCS_TLOG_URL`) to `pqvcs-sign sign` to submit the canonical statement and save `<FILE>.pqsig.tlog.json` alongside `<FILE>.pqsig`. During `pqvcs-sign verify`, pass `--tlog-key <KEY_ID>` and/or `--tlog-root <HEX>` (and optionally `--tlog-proof <PATH>`) to require and verify the signed checkpoint and Merkle inclusion proof offline. When combined with `--oidc-repo` / `--oidc-issuer`, the witnessed `integrated_time_ms` proves signing occurred within the short-lived OIDC JWT validity window even after the JWT has expired.
+The signed statement inside each `.pqsig` file uses the same signed-record rules as the rest of Ordinality, so a transparency log records existing signature files as they are without re-signing. Pass `--tlog-url <https://...>` (or set `PQVCS_TLOG_URL`) to `pqvcs-sign sign` (requires a binary built with `--features https-transport`) to submit the canonical statement and save `<FILE>.pqsig.tlog.json` alongside `<FILE>.pqsig`. During `pqvcs-sign verify`, pass `--tlog-key <KEY_ID>` and/or `--tlog-root <HEX>` (and optionally `--tlog-proof <PATH>`) to require and verify the signed checkpoint and Merkle inclusion proof offline. When combined with `--oidc-repo` / `--oidc-issuer`, the witnessed `integrated_time_ms` proves signing occurred within the short-lived OIDC JWT validity window even after the JWT has expired.

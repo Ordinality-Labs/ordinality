@@ -257,12 +257,12 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             },
         )
         for conformance_path in (
+            "docs/wire_cursor_common.py",
+            "docs/harness_common.py",
             "docs/m4/README.md",
             "docs/m4/wire_table_data.py",
             "docs/m5/test_proof_fixtures.py",
             "docs/m6/test_local_baseline.py",
-            "docs/m7/wire-tables.json",
-            "docs/m7/wire-vectors/manifest.json",
             "docs/m8/tasks.md",
             "docs/m8/qualification-case-registry.json",
             "docs/m8/compatibility-manifest.json",
@@ -272,6 +272,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                     f"{conformance_path}\n", mode="check", include_metadata=True
                 )
                 self.assertEqual(out_check["conformance_static"], "true")
+                self.assertEqual(out_check["macos_rust"], "false")
                 self.assertEqual(
                     self.run_classify_stdin(f"{conformance_path}\n", mode="check"),
                     {
@@ -289,6 +290,54 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 )
                 self.assertEqual(
                     self.run_classify_stdin(f"{conformance_path}\n", mode="codeql"),
+                    {
+                        "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                        "m8_lab": "false",
+                        "cache_pruning": "false",
+                        "sign_action": "false",
+                    },
+                )
+
+        for promoted_conformance_path in (
+            "docs/m4/approved-wire-table.json",
+            "docs/m4/operations-guide.md",
+            "docs/m4/standalone-format/manifest.json",
+            "docs/m6/local_baseline.py",
+            "docs/m7/wire-tables.json",
+            "docs/m7/wire-vectors/manifest.json",
+            "docs/m7/roster-transition-vectors/manifest.json",
+            "docs/m7/roster-transition-vectors/accept-epoch-1.bin",
+            "docs/m9/schemas/rehearsal-v1.schema.json",
+        ):
+            with self.subTest(promoted_conformance_path=promoted_conformance_path):
+                out_check = self.run_classify_stdin(
+                    f"{promoted_conformance_path}\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(out_check["conformance_static"], "true")
+                self.assertEqual(out_check["macos_rust"], "false")
+                self.assertEqual(
+                    self.run_classify_stdin(f"{promoted_conformance_path}\n", mode="check"),
+                    {
+                        "rust": "true",
+                        "linux_rust": "true",
+                        "windows_rust": "false",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                        "m8_lab": "false",
+                        "cache_pruning": "false",
+                        "sign_action": "false",
+                    },
+                )
+                self.assertEqual(
+                    self.run_classify_stdin(f"{promoted_conformance_path}\n", mode="codeql"),
                     {
                         "rust": "false",
                         "linux_rust": "false",
@@ -591,6 +640,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             ("scripts/install-hooks.ps1", "false", "false", "false", "false"),
             ("scripts/install-hooks.sh", "false", "false", "false", "false"),
             ("scripts/guard_git.py", "false", "false", "true", "false"),
+            ("scripts/rust_lexer.py", "false", "false", "true", "false"),
             ("scripts/privacy-guard.py", "false", "false", "true", "false"),
             ("scripts/prune-gha-target-caches.py", "false", "false", "true", "true"),
             ("scripts/update-third-party-notice.py", "false", "false", "false", "false"),
@@ -754,7 +804,8 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "deploy/appliance/README.md", "deploy/appliance/docker-compose.yml",
             "packaging/homebrew/ordinality.rb.tmpl",
             "pyproject.toml",
-            "scripts/__init__.py", "scripts/render-homebrew-formula.py",
+            "scripts/__init__.py", "scripts/release_workflow_test_support.py",
+            "scripts/render-homebrew-formula.py",
             "scripts/fetch-release-binary.sh", "scripts/test_preview_release.py",
             "scripts/test_release_distribution.py",
         )
@@ -870,6 +921,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             ("actions/sign/run.sh", "true", "true", "false"),
             ("actions/sign/README.md", "true", "true", "false"),
             ("actions/fetch-preview-binary.sh", "true", "true", "true"),
+            ("scripts/fetch-release-binary.sh", "false", "true", "true"),
             ("crates/pqvcs-sign/src/main.rs", "false", "true", "false"),
             ("crates/pqvcs-sign/Cargo.toml", "false", "true", "false"),
             ("actions/verify-proof/action.yml", "true", "false", "true"),
@@ -901,6 +953,32 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 self.assertEqual((out["actions"], out["sign_action"], out["verify_proof_action"]), (exp_actions, exp_sign, exp_verify))
         empty = self.run_classify_stdin("", mode="check", include_metadata=True, use_subprocess=True)
         self.assertEqual((empty["actions"], empty["sign_action"], empty["verify_proof_action"]), ("true", "true", "true"))
+
+    def test_action_graph_scoping_closures_and_fail_closed(self) -> None:
+        _, sign_deps = self._workspace_graph.closures["sign_action"]
+        _, cli_deps = self._workspace_graph.closures["verify_proof_action"]
+        self.assertEqual(sign_deps, frozenset({"pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard"}))
+        self.assertGreaterEqual(len(cli_deps), 21)
+        for dep in sorted(sign_deps):
+            self.assertEqual(self.classify_action_graph_in_process([f"crates/{dep}/src/lib.rs"])["sign_action"], "true", dep)
+        for dep in sorted(cli_deps):
+            self.assertEqual(self.classify_action_graph_in_process([f"crates/{dep}/src/lib.rs"])["verify_proof_action"], "true", dep)
+        for skipped in ("crates/pqvcs-kernel/tests/example.rs", "crates/pqvcs-kernel/benches/b.rs", "crates/pqvcs-kernel/examples/e.rs", "crates/pqvcs-cli/tests/smoke.rs", "crates/pqvcs-bench/src/lib.rs"):
+            self.assertEqual(self.classify_action_graph_in_process([skipped]), {"sign_action": "false", "verify_proof_action": "false"}, skipped)
+        for pr_key, exp_sign, exp_verify in (
+            ("kernel_src", "true", "true"),
+            ("proof_verifier_src", "false", "true"),
+            ("kernel_tests_only", "false", "false"),
+            ("cli_tests_only", "false", "false"),
+            ("bench_plus_fetch_release", "true", "true"),
+        ):
+            with self.subTest(gha_action_pr=pr_key):
+                out = self.run_gha_mode(self._workspace_template_repo, {"EVENT_NAME": "pull_request", "BASE_SHA": self._workspace_base_sha, "HEAD_SHA": self._workspace_pr_shas[pr_key]}, mode="check", include_metadata=True)
+                self.assertEqual((out["sign_action"], out["verify_proof_action"]), (exp_sign, exp_verify))
+        repo, base = self.init_workspace_repo()
+        (repo / "Cargo.toml").write_text("[workspace\nbroken\n", encoding="utf-8")
+        fc = self.run_gha_mode(repo, {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": self._workspace_pr_shas["sim_tests_only"]}, mode="check", include_metadata=True)
+        self.assertEqual((fc["sign_action"], fc["verify_proof_action"]), ("true", "true"))
 
 
 if __name__ == "__main__":

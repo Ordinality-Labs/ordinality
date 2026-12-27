@@ -402,3 +402,40 @@ fn proof_create_clean_tree_exits_with_proof_specific_diagnostic() {
         "expected actionable proof hint after save, got: {after_save_stderr}"
     );
 }
+
+#[test]
+fn proof_create_appends_wc_state_journal_without_rewriting_base() {
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-create-delta-journal");
+    assert!(ord.run_in_process(["init", "--no-git"]).status.success());
+    for i in 0..60usize {
+        fs::write(
+            ord.work().join(format!("f{i:03}.txt")),
+            format!("v1-{i:03}\n"),
+        )
+        .unwrap();
+    }
+    assert!(ord.run_in_process(["save", "-m", "base"]).status.success());
+
+    let base_path = ord.work().join(".ord/wc-state");
+    let jpath = ord.work().join(".ord/wc-state.journal");
+    let base_bytes = fs::read(&base_path).unwrap();
+    assert!(!jpath.exists());
+
+    fs::write(ord.work().join("f000.txt"), b"proof-change\n").unwrap();
+    let create = ord.run_in_process(["proof", "create"]);
+    assert!(
+        create.status.success(),
+        "proof create failed: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    assert_eq!(
+        fs::read(&base_path).unwrap(),
+        base_bytes,
+        "proof create must append journal delta instead of rewriting base .ord/wc-state"
+    );
+    assert!(
+        jpath.exists(),
+        "proof create must create .ord/wc-state.journal"
+    );
+    assert!(ord.run_in_process(["verify"]).status.success());
+}
