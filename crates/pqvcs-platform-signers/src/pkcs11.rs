@@ -669,7 +669,6 @@ pub fn store_data_object(opts: &Pkcs11OpenOptions<'_>, value: &[u8]) -> Result<(
 }
 
 #[cfg(test)]
-#[path = "pkcs11_tests.rs"]
 mod pool_tests;
 
 #[cfg(test)]
