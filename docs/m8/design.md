@@ -35,7 +35,7 @@ independent pins + local keys + Git
 | Owner | Boundary and responsibility |
 | --- | --- |
 | `pqvcs-kernel`, `pqvcs-sign`, `pqvcs-keystore` | Existing canonical bytes, enabled profiles and local signing. No service driver, account or network on the trust path. |
-| `pqvcs-server-core` | Bounded pure codecs, `change_proof`, `protected_proof`, `roster_transition`, quorum, reconciliation, scope, terms and incident decisions. Accept typed verified inputs; no ambient time or I/O. |
+| `pqvcs-wire`, `pqvcs-wire-proofs`, `pqvcs-server-proofs`, `pqvcs-server-ops` | Bounded pure codecs, `change_proof`, `protected_proof`, `roster_transition`, quorum, reconciliation, scope, terms and incident decisions. Accept typed verified inputs; no ambient time or I/O. |
 | `pqvcs-cli` | Preview, ACW, Git rereads, explicit opt-in `hosted-client`, proof composition and read-only verification. Default and no-default builds stay independently usable within their enabled profiles. |
 | `pqvcs-hosted-net` | Authenticated bounded transport for client, service and operator. No grant, proof verdict or fallback trust. |
 | `pqvcs-hosted-service` | Production listener, admission, orchestration, scoped workers and operations. Keep development harnesses out of the qualified entry point. |
