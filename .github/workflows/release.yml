@@ -122,6 +122,11 @@ jobs:
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
 
+      - name: Restore Cargo registry cache
+        uses: ./actions/cargo-registry-cache
+        with:
+          save: "false"
+
       - name: Build ord and pqvcs-sign (release-dist)
         shell: bash
         env:
