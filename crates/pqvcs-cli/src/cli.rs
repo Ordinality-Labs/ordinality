@@ -39,6 +39,7 @@ use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::bisect::{self, BisectCommand};
 use crate::commands::branch::{self, BranchArgs, BranchCommand};
 use crate::commands::bugreport::{self, BugreportArgs};
+use crate::commands::cherry_pick::{self, CherryPickArgs};
 use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand};
 use crate::commands::describe::{self, DescribeArgs};
@@ -258,6 +259,9 @@ enum Command {
     Merge(MergeArgs),
     /// Copy revisions with new Change_IDs, optionally onto a new destination.
     Duplicate(DuplicateArgs),
+    /// Replay revisions linearly onto the active branch or working copy.
+    #[command(name = "cherry-pick", visible_alias = "pick")]
+    CherryPick(CherryPickArgs),
     /// Inspect and resolve working-copy conflicts.
     Resolve(ResolveArgs),
     /// Take files back from another revision.
@@ -365,6 +369,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Rebase(_) => "rebase",
         Command::Merge(_) => "merge",
         Command::Duplicate(_) => "duplicate",
+        Command::CherryPick(_) => "cherry-pick",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
         Command::Shelve(cmd) => match cmd {
@@ -628,6 +633,7 @@ fn run_with_sinks(
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
+        Command::CherryPick(a) => cherry_pick::cherry_pick(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
         Command::Shelve(command) => shelve::shelve(command, &ctx),
@@ -680,6 +686,7 @@ fn command_label(command: &Command) -> &'static str {
         Command::Rebase(_) => "rebase",
         Command::Merge(_) => "merge",
         Command::Duplicate(_) => "duplicate",
+        Command::CherryPick(_) => "cherry-pick",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
         Command::Apply(_) => "apply",

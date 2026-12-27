@@ -1,9 +1,11 @@
-//! Mutating command handlers (`abandon`, `apply`, `describe`, `duplicate`,
-//! `init`, `merge`, `rebase`, `redo`, `resolve`, `restore`, `split`, `squash`).
+//! Mutating command handlers (`abandon`, `apply`, `cherry-pick`, `describe`,
+//! `duplicate`, `init`, `merge`, `rebase`, `redo`, `resolve`, `restore`,
+//! `split`, `squash`).
 
 pub mod abandon;
 pub mod apply;
 pub mod branch;
+pub mod cherry_pick;
 pub mod describe;
 pub mod duplicate;
 pub mod git;

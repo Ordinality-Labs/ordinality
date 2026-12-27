@@ -14,8 +14,8 @@ pub use pqvcs_cli_inspect::commands::{
 };
 pub(crate) use pqvcs_cli_mutate::commands::stash;
 pub use pqvcs_cli_mutate::commands::{
-    abandon, apply, branch, describe, duplicate, git, init, merge, rebase, resolve, restore,
-    shelve, split, squash, switch, workspace,
+    abandon, apply, branch, cherry_pick, describe, duplicate, git, init, merge, rebase, resolve,
+    restore, shelve, split, squash, switch, workspace,
 };
 pub use pqvcs_cli_proof::commands::save;
 pub(crate) use pqvcs_cli_proof::commands::{proof_create, proof_protect, proof_show, proof_verify};

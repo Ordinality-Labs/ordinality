@@ -75,6 +75,8 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "rebase",
     "merge",
     "duplicate",
+    "cherry-pick",
+    "pick",
     "resolve",
     "restore",
     "shelve",
