@@ -142,6 +142,11 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
         LockMode::Write
     };
     let repo = ctx.open_repo(lock_mode)?;
+    let _maint_lock = if args.dry_run {
+        None
+    } else {
+        Some(Repo::acquire_maintenance_lock(repo.dir())?)
+    };
     let summary = gc_repo_with_key_store(&repo, args, SystemClock.now(), ctx.key_store_dir())?;
     if ctx.is_json() {
         json::print_success_stream(ctx, "gc", |w| write_summary_json(w, &summary))?;

@@ -24,6 +24,7 @@ use std::sync::Arc;
 mod batch;
 #[cfg(debug_assertions)]
 mod batch_hooks;
+mod loose_probe;
 mod sync_pool;
 
 pub use batch::FsStoreBatch;
@@ -283,52 +284,7 @@ impl FsStore {
     pub fn list_loose_objects(&self) -> Result<Vec<(ObjectId, u64)>, KernelError> {
         let mut out = Vec::new();
         for alg in HashAlgorithm::ALL {
-            let alg_dir = self.root.join("objects").join(alg.name());
-            let shards = match fs::read_dir(&alg_dir) {
-                Ok(entries) => entries,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
-            };
-            for shard in shards {
-                let shard = shard?;
-                let shard_name = shard.file_name();
-                let Some(prefix) = shard_name.to_str() else {
-                    continue;
-                };
-                if prefix.len() != 2
-                    || !prefix
-                        .bytes()
-                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                    || !shard.file_type()?.is_dir()
-                {
-                    continue;
-                }
-                for entry in fs::read_dir(shard.path())? {
-                    let entry = entry?;
-                    let name = entry.file_name();
-                    let Some(rest) = name.to_str() else {
-                        continue;
-                    };
-                    if rest.starts_with(TEMP_PREFIX) || !entry.file_type()?.is_file() {
-                        continue;
-                    }
-                    let full_hex = format!("{prefix}{rest}");
-                    if full_hex.len() != alg.len().saturating_mul(2)
-                        || !full_hex
-                            .bytes()
-                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                    {
-                        continue;
-                    }
-                    let Ok(digest) = hex::decode(&full_hex) else {
-                        continue;
-                    };
-                    if let Ok(id) = ObjectId::from_digest(alg, &digest) {
-                        let len = entry.metadata()?.len();
-                        out.push((id, len));
-                    }
-                }
-            }
+            self.collect_loose_objects_for_alg(alg, &mut out)?;
         }
         out.sort_by(|a, b| a.0.digest().cmp(b.0.digest()));
         Ok(out)

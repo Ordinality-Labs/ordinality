@@ -824,8 +824,11 @@ pub fn run_binary() -> ExitCode {
     if complete::try_handle_env_completion() {
         return ExitCode::SUCCESS;
     }
-    crate::ensure_dead_run_closer_registered();
     let raw_args: Vec<OsString> = std::env::args_os().collect();
+    if let Some(code) = pqvcs_cli_proof::commands::auto_pack::try_run_worker_from_args(&raw_args) {
+        return ExitCode::from(code);
+    }
+    crate::ensure_dead_run_closer_registered();
     if let Some(rest) = raw_args.get(1..) {
         if let Some(topic_text) = help_topic_text(rest) {
             let _ = std::io::Write::write_all(&mut std::io::stdout(), topic_text.as_bytes());

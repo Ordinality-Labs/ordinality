@@ -35,6 +35,26 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    pqvcs_cli_proof::commands::auto_pack::with_in_process_sync_default(|| {
+        run_in_process_inner(caller_cwd, args)
+    })
+}
+
+fn run_in_process_inner<I, S>(caller_cwd: &Path, args: I) -> InProcessOutput
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut raw_args: Vec<OsString> = vec![OsString::from("ord")];
+    raw_args.extend(args.into_iter().map(|a| a.as_ref().to_os_string()));
+    if let Some(code) = pqvcs_cli_proof::commands::auto_pack::try_run_worker_from_args(&raw_args) {
+        return InProcessOutput {
+            exit_code: i32::from(code),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+    }
+
     crate::ensure_dead_run_closer_registered();
     let stdout_buf = OutputBuffer::new();
     let stderr_buf = OutputBuffer::new();
@@ -50,9 +70,6 @@ where
             };
         }
     };
-
-    let mut raw_args: Vec<OsString> = vec![OsString::from("ord")];
-    raw_args.extend(args.into_iter().map(|a| a.as_ref().to_os_string()));
 
     if let Some(rest) = raw_args.get(1..) {
         if let Some(topic_text) = help_topic_text(rest) {

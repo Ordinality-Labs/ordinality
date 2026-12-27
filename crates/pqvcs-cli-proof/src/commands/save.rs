@@ -714,6 +714,7 @@ fn save_with_terminal_and_input(
         }
     };
     let post_save_root = repo.root().to_path_buf();
+    let post_save_dir = repo.dir().to_path_buf();
     let post_save_config = repo.config().clone();
     if ctx.is_json() {
         let out = json::success_stream("save", 384, |w| {
@@ -782,15 +783,21 @@ fn save_with_terminal_and_input(
                 source: Box::new(source),
             })?;
     }
-    if let Err(err) = super::auto_pack::maybe_auto_pack(&repo, preserve_loose.as_ref()) {
-        ctx.write_warning(&format!("automatic packfile compaction skipped: {err}"));
-    }
-    // Release the repository write lock before running `post-save` hooks so
-    // hooks can invoke read-only `ord` commands without lock contention.
+    // Release the repository write lock before dispatching background
+    // auto-pack or running `post-save` hooks so neither holds `.ord/lock`
+    // across foreground completion or blocks read-only commands.
     drop(bridge);
     drop(signer);
     drop(idx);
     drop(repo);
+    if let Err(err) = super::auto_pack::maybe_dispatch_auto_pack(
+        &post_save_root,
+        &post_save_dir,
+        &post_save_config,
+        preserve_loose.as_ref(),
+    ) {
+        ctx.write_warning(&format!("automatic packfile compaction skipped: {err}"));
+    }
     if !args.no_verify {
         match crate::hooks::has_post_save_hooks(&post_save_root, &post_save_config) {
             Ok(true) => {

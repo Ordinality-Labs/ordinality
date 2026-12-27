@@ -213,4 +213,13 @@ impl MergedPackSnapshot {
         }
         Ok(total)
     }
+
+    pub(super) fn object_ids(&self, alg: HashAlgorithm) -> Result<Vec<ObjectId>, KernelError> {
+        let idx = self.alg_index(alg);
+        let mut out = Vec::with_capacity(idx.count);
+        for digest in idx.digests.chunks_exact(idx.digest_len) {
+            out.push(ObjectId::from_digest(alg, digest)?);
+        }
+        Ok(out)
+    }
 }

@@ -102,6 +102,15 @@ impl PackIndexSnapshot {
     pub fn lookup_uncompressed_len(&self, id: &ObjectId) -> Result<Option<u32>, KernelError> {
         Ok(self.merged.lookup_uncompressed_len(id))
     }
+
+    /// Returns every distinct packed [`ObjectId`] matching `alg` in this snapshot
+    /// in deterministic digest order.
+    pub fn object_ids(
+        &self,
+        alg: crate::hash::HashAlgorithm,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        self.merged.object_ids(alg)
+    }
 }
 
 /// Validated read snapshot of published pack indexes bound to a [`PackCache`].
