@@ -73,6 +73,8 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
     }
 }
 
+mod remote;
+
 #[allow(unused_imports)]
 pub use crate::git_in_process::git_sync_in_process;
 #[allow(unused_imports)]
@@ -99,6 +101,8 @@ pub use crate::git_in_process::try_status_with_git_shim_in_process;
 pub use crate::git_in_process::undo_in_process;
 #[allow(unused_imports)]
 pub use crate::git_in_process::undo_run_in_process;
+#[allow(unused_imports)]
+pub use remote::{bare_remote_with_seed, colocated_with_bare_remote};
 
 /// Writes a loose Git commit object through [`pqvcs_cli::git::objects::LooseWriter`]
 /// with the standard isolated test identity and returns its lowercase hex OID.
@@ -301,7 +305,7 @@ impl RepoTemplate {
 /// Initializes a colocated `.ord` repository inside `ord.work()` in-process,
 /// producing the same on-disk `.ord` and `.git` layout as `init_git(ord, "false")`
 /// followed by `ord init`.
-fn init_colocated_in_process(ord: &OrdHarness) {
+pub(crate) fn init_colocated_in_process(ord: &OrdHarness) {
     init_git(ord, "false");
     let mut env = isolate_git_env(ord);
     env.remove("ORD_TEST_FAULT");
@@ -347,63 +351,6 @@ fn init_colocated_in_process(ord: &OrdHarness) {
 
 static COLOCATED_REPO: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_SAVE_REPO: OnceLock<RepoTemplate> = OnceLock::new();
-static COLOCATED_WITH_BARE_REMOTE: OnceLock<RepoTemplate> = OnceLock::new();
-static BARE_REMOTE_WITH_SEED: OnceLock<RepoTemplate> = OnceLock::new();
-
-fn git_in_dir(dir: &Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    let mut command = Command::new(git_executable());
-    command.current_dir(dir).args(args);
-    isolate_git(&mut command, ord);
-    let out = command.output().expect("run Git in directory");
-    assert!(
-        out.status.success(),
-        "git {args:?} in {} failed: {out:?}",
-        dir.display()
-    );
-    out.stdout
-}
-
-/// Rewrites `remote.origin.url` in `<repo_root>/.git/config` to point to
-/// `bare`, preserving per-test isolation when instantiating cached remote
-/// templates.
-fn rewrite_origin_url(repo_root: &Path, bare: &Path) {
-    let config_path = repo_root.join(".git/config");
-    let contents = fs::read_to_string(&config_path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", config_path.display()));
-    let normalized = bare
-        .to_str()
-        .expect("bare remote path must be valid UTF-8")
-        .replace('\\', "/");
-
-    let mut out = String::with_capacity(contents.len() + normalized.len());
-    let mut in_origin = false;
-    let mut replaced = false;
-    for line in contents.split_inclusive('\n') {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            in_origin = trimmed == "[remote \"origin\"]";
-            out.push_str(line);
-        } else if in_origin
-            && (trimmed.starts_with("url =")
-                || trimmed.starts_with("url=")
-                || trimmed.starts_with("url\t="))
-        {
-            out.push_str("\turl = ");
-            out.push_str(&normalized);
-            out.push('\n');
-            replaced = true;
-        } else {
-            out.push_str(line);
-        }
-    }
-    assert!(
-        replaced,
-        "failed to rewrite [remote \"origin\"] url in {}",
-        config_path.display()
-    );
-    fs::write(&config_path, out)
-        .unwrap_or_else(|error| panic!("write {}: {error}", config_path.display()));
-}
 
 /// Instantiates a fresh colocated repository (`init_git(..., "false")` +
 /// in-process `ord init` equivalent) from a process-wide [`RepoTemplate`].
@@ -430,110 +377,6 @@ pub fn colocated_with_save_repo(name: &str) -> OrdHarness {
             })
         })
         .instantiate(name)
-}
-
-/// Instantiates a fresh colocated repository (with one baseline `ord save`
-/// `note.txt = "first\n"`), a bare `origin` remote (`remote.git`), and a peer
-/// clone (`peer`) from a process-wide [`RepoTemplate`].
-///
-/// Automatic Git maintenance and GC are disabled on all three repositories,
-/// and `remote.origin.url` is rewritten to the per-test `remote.git` path in
-/// both the local worktree and the peer clone.
-pub fn colocated_with_bare_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
-    let template = COLOCATED_WITH_BARE_REMOTE.get_or_init(|| {
-        RepoTemplate::sharing_keys(
-            "shared-colocated-bare-remote",
-            super::shared_keys(),
-            |ord| {
-                init_colocated_in_process(ord);
-                fs::write(ord.work().join("note.txt"), b"first\n").unwrap();
-                ok_ord_in_process(ord, &["save", "-m", "first"]);
-
-                let bare = ord.dir().join("remote.git");
-                let peer = ord.dir().join("peer");
-                fs::create_dir_all(&bare).unwrap();
-                git_in_dir(
-                    &bare,
-                    ord,
-                    &["init", "--bare", "--quiet", "--template=", "-b", "main"],
-                );
-                disable_git_maintenance_at(&bare);
-
-                git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
-                git_ok(ord, &["push", "-q", "-u", "origin", "main"]);
-                ok_ord_in_process(ord, &["git", "sync"]);
-
-                git_in_dir(
-                    ord.dir(),
-                    ord,
-                    &[
-                        "-c",
-                        "maintenance.auto=false",
-                        "-c",
-                        "gc.auto=0",
-                        "clone",
-                        "--quiet",
-                        "--template=",
-                        bare.to_str().unwrap(),
-                        peer.to_str().unwrap(),
-                    ],
-                );
-                disable_git_maintenance_at(&peer);
-                append_git_config_at(
-                    &peer,
-                    "\n[user]\n\tname = Peer\n\temail = peer@example.com\n",
-                );
-            },
-        )
-    });
-    let ord = template.instantiate(name);
-    let bare = ord.dir().join("remote.git");
-    let peer = ord.dir().join("peer");
-    super::fixture::copy_dir_linking_objects(&template.ord().dir().join("remote.git"), &bare);
-    super::fixture::copy_dir_linking_objects(&template.ord().dir().join("peer"), &peer);
-    rewrite_origin_url(&ord.work(), &bare);
-    rewrite_origin_url(&peer, &bare);
-    (ord, bare, peer)
-}
-
-/// Instantiates a fresh bare Git remote (`origin.git`) paired with a seeded
-/// non-colocated Git clone (`ord.work()`) containing `readme.txt = "hello remote\n"`
-/// on `main`, copied from a process-wide [`RepoTemplate`].
-///
-/// Automatic Git maintenance and GC are disabled on both repositories, and
-/// `remote.origin.url` in the seed clone is rewritten to the per-test
-/// `origin.git` path.
-pub fn bare_remote_with_seed(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
-    let template = BARE_REMOTE_WITH_SEED.get_or_init(|| {
-        RepoTemplate::sharing_keys("shared-bare-remote-seed", super::shared_keys(), |ord| {
-            let bare = ord.dir().join("origin.git");
-            let seed = ord.work();
-            fs::create_dir_all(&bare).unwrap();
-            git_in_dir(
-                &bare,
-                ord,
-                &["init", "--bare", "--quiet", "--template=", "-b", "main"],
-            );
-            disable_git_maintenance_at(&bare);
-
-            init_git_on_branch(ord, "main");
-            append_git_config_at(
-                &seed,
-                "\n[user]\n\tname = Remote Author\n\temail = remote@example.com\n",
-            );
-            fs::write(seed.join("readme.txt"), b"hello remote\n").unwrap();
-            git_ok(ord, &["add", "readme.txt"]);
-            git_ok(ord, &["commit", "-q", "-m", "initial remote commit"]);
-            git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
-            git_ok(ord, &["push", "-q", "-u", "origin", "main"]);
-        })
-    });
-    let ord = template.instantiate(name);
-    let bare = ord.dir().join("origin.git");
-    let seed = ord.work();
-    super::fixture::copy_dir_linking_objects(&template.ord().dir().join("origin.git"), &bare);
-    rewrite_origin_url(&seed, &bare);
-    (ord, bare, seed)
 }
 
 pub fn ord_command(ord: &OrdHarness, args: &[&str]) -> Command {
