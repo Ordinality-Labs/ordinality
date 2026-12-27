@@ -463,4 +463,97 @@ mod tests {
             lines.join("\n")
         );
     }
+
+    #[test]
+    fn clean_cloned_repo_status_spawns_zero_git_processes() {
+        let ord = OrdHarness::shared("git-cloned-status-zero-spawns");
+        let origin_dir = ord.dir().join("origin.git");
+        fs::create_dir_all(&origin_dir).unwrap();
+        let init_bare = Command::new("git")
+            .args(["init", "-q", "--bare", "--initial-branch=main"])
+            .current_dir(&origin_dir)
+            .output()
+            .expect("git init --bare");
+        assert!(init_bare.status.success());
+
+        // Seed origin with one commit via a temporary working repo.
+        let seed_dir = ord.dir().join("seed");
+        fs::create_dir_all(&seed_dir).unwrap();
+        for args in [
+            &["init", "-q", "--initial-branch=main"][..],
+            &["config", "user.name", "Test"][..],
+            &["config", "user.email", "test@ord.invalid"][..],
+        ] {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&seed_dir)
+                .output()
+                .expect("git seed");
+            assert!(out.status.success());
+        }
+        fs::write(seed_dir.join("a.txt"), b"hello\n").unwrap();
+        for args in [
+            &["add", "a.txt"][..],
+            &["commit", "-q", "-m", "initial"][..],
+            &["remote", "add", "origin", origin_dir.to_str().unwrap()][..],
+            &["push", "-q", "-u", "origin", "main"][..],
+        ] {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&seed_dir)
+                .output()
+                .expect("git seed push");
+            assert!(out.status.success());
+        }
+
+        // Clone origin into ord.work() so .git/config has [branch "main"] + merge + remote.origin.fetch.
+        let _ = fs::remove_dir_all(ord.work());
+        let clone = Command::new("git")
+            .args([
+                "clone",
+                "-q",
+                origin_dir.to_str().unwrap(),
+                ord.work().to_str().unwrap(),
+            ])
+            .output()
+            .expect("git clone");
+        assert!(clone.status.success());
+
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init", "--git"]);
+
+        let log_path = ord.dir().join("status-cloned-spawns.log");
+        let wrapper = make_counting_git_wrapper(ord.dir(), &log_path);
+
+        // Warm config-cache with wrapper path once.
+        let mut warm = ord_command(&ord, &["status"]);
+        warm.env("ORD_GIT", &wrapper);
+        let warm_out = String::from_utf8_lossy(&ok(warm).stdout).into_owned();
+        assert!(
+            warm_out.contains("tracking origin/main, up to date"),
+            "expected upstream status in warm output:\n{warm_out}"
+        );
+        fs::write(&log_path, b"").unwrap();
+
+        // Steady-state warm status on cloned repo must spawn 0 Git processes.
+        let mut status = ord_command(&ord, &["status"]);
+        status.env("ORD_GIT", &wrapper);
+        let status_out = String::from_utf8_lossy(&ok(status).stdout).into_owned();
+        assert!(
+            status_out.contains("tracking origin/main, up to date"),
+            "expected upstream status in steady-state output:\n{status_out}"
+        );
+
+        let lines: Vec<String> = fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .map(ToOwned::to_owned)
+            .collect();
+        assert_eq!(
+            lines.len(),
+            0,
+            "expected 0 Git spawns on clean cloned repo status, got {}:\n{}",
+            lines.len(),
+            lines.join("\n")
+        );
+    }
 }

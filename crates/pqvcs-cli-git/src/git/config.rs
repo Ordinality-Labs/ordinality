@@ -109,6 +109,13 @@ pub struct GitConfig {
     /// `-c` overrides). `None` means unset; `Some(empty)` means explicitly
     /// disabled.
     pub hooks_path: Option<PathBuf>,
+    /// Configured `branch.<name>.remote` values, keyed by case-sensitive branch name.
+    pub branch_remotes: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Configured `branch.<name>.merge` values, keyed by case-sensitive branch name.
+    pub branch_merges: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Configured `remote.<name>.fetch` refspec lists in precedence order, keyed
+    /// by case-sensitive remote name.
+    pub remote_fetches: BTreeMap<Vec<u8>, Vec<Vec<u8>>>,
 }
 
 impl GitConfig {
@@ -551,8 +558,44 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         non_deterministic_filters: BTreeSet::new(),
         lfs_storage: None,
         hooks_path: None,
+        branch_remotes: BTreeMap::new(),
+        branch_merges: BTreeMap::new(),
+        remote_fetches: BTreeMap::new(),
     };
     for entry in entries {
+        if let Some(branch) = subsection_key(&entry.key, b"branch.", b".remote") {
+            if entry.has_value && !entry.value.is_empty() {
+                config
+                    .branch_remotes
+                    .insert(branch.to_vec(), entry.value.clone());
+            } else {
+                config.branch_remotes.remove(branch);
+            }
+            continue;
+        }
+        if let Some(branch) = subsection_key(&entry.key, b"branch.", b".merge") {
+            if entry.has_value && !entry.value.is_empty() {
+                config
+                    .branch_merges
+                    .insert(branch.to_vec(), entry.value.clone());
+            } else {
+                config.branch_merges.remove(branch);
+            }
+            continue;
+        }
+        if let Some(remote) = subsection_key(&entry.key, b"remote.", b".fetch") {
+            if entry.has_value && !entry.value.is_empty() {
+                config
+                    .remote_fetches
+                    .entry(remote.to_vec())
+                    .or_default()
+                    .push(entry.value.clone());
+            } else {
+                // An empty `remote.<name>.fetch` entry resets the refspec list.
+                config.remote_fetches.remove(remote);
+            }
+            continue;
+        }
         if is_filter_command_key(&entry.key) {
             // The last value wins, and an empty one disables the filter.
             if entry.has_value && !entry.value.is_empty() {
@@ -825,6 +868,25 @@ fn parse_ref_storage(value: &[u8]) -> Result<RefStorage, CliError> {
 /// ASCII-lowercases a key or enum value.
 fn ascii_lower(bytes: &[u8]) -> Vec<u8> {
     bytes.iter().map(|b| b.to_ascii_lowercase()).collect()
+}
+
+/// Extracts the case-sensitive `<name>` subsection from a `<section>.<name>.<var>`
+/// key where `<section>` and `<var>` are matched ASCII-case-insensitively.
+fn subsection_key<'a>(key: &'a [u8], prefix: &[u8], suffix: &[u8]) -> Option<&'a [u8]> {
+    let min_len = prefix.len().saturating_add(suffix.len());
+    if key.len() <= min_len {
+        return None;
+    }
+    let (head, rest) = key.split_at_checked(prefix.len())?;
+    if !head.eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    let name_len = rest.len().checked_sub(suffix.len())?;
+    let (name, tail) = rest.split_at_checked(name_len)?;
+    if name.is_empty() || !tail.eq_ignore_ascii_case(suffix) {
+        return None;
+    }
+    Some(name)
 }
 
 /// Whether `key` names a `filter.<name>.clean`, `.smudge`, or `.process`

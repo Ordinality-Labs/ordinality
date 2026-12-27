@@ -37,7 +37,7 @@ pub fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 #[doc(hidden)]
 pub fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "7");
+    line(&mut out, "format", "8");
     line(
         &mut out,
         "version",
@@ -144,6 +144,17 @@ pub fn render_cache(cache: &Cache) -> String {
     for driver in &cache.config.non_deterministic_filters {
         line(&mut out, "non_deterministic_filter", &escape_ascii(driver));
     }
+    for (branch, remote) in &cache.config.branch_remotes {
+        line(&mut out, "branch_remote", &render_pair(branch, remote));
+    }
+    for (branch, merge) in &cache.config.branch_merges {
+        line(&mut out, "branch_merge", &render_pair(branch, merge));
+    }
+    for (remote, fetches) in &cache.config.remote_fetches {
+        for refspec in fetches {
+            line(&mut out, "remote_fetch", &render_pair(remote, refspec));
+        }
+    }
     line(&mut out, "home", &render_option_bytes(&cache.home));
     line(
         &mut out,
@@ -229,6 +240,13 @@ fn render_candidate(candidate: &CandidateFile) -> String {
     }
 }
 
+/// Renders one `<escaped_key_len> <escaped_key> <escaped_value>` pair.
+fn render_pair(key: &[u8], value: &[u8]) -> String {
+    let escaped_key = escape_ascii(key);
+    let escaped_value = escape_ascii(value);
+    format!("{} {} {}", escaped_key.len(), escaped_key, escaped_value)
+}
+
 /// Parses a cache file. Anything unexpected makes the whole cache invalid.
 #[doc(hidden)]
 pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
@@ -268,6 +286,9 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut filters = BTreeMap::new();
     let mut filter_required = BTreeSet::new();
     let mut non_deterministic_filters = BTreeSet::new();
+    let mut branch_remotes = BTreeMap::new();
+    let mut branch_merges = BTreeMap::new();
+    let mut remote_fetches: BTreeMap<Vec<u8>, Vec<Vec<u8>>> = BTreeMap::new();
     let mut saw_end = false;
 
     for text_line in body.split('\n') {
@@ -276,7 +297,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
         }
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "7")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "8")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "git_dir" => {
@@ -332,6 +353,18 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
                 }
                 non_deterministic_filters.insert(driver);
             }
+            "branch_remote" => {
+                let (branch, remote) = parse_pair(value)?;
+                branch_remotes.insert(branch, remote);
+            }
+            "branch_merge" => {
+                let (branch, merge) = parse_pair(value)?;
+                branch_merges.insert(branch, merge);
+            }
+            "remote_fetch" => {
+                let (remote, refspec) = parse_pair(value)?;
+                remote_fetches.entry(remote).or_default().push(refspec);
+            }
             "end" => {
                 if value != "1" {
                     return None;
@@ -379,6 +412,9 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             non_deterministic_filters,
             lfs_storage: lfs_storage?,
             hooks_path: hooks_path?,
+            branch_remotes,
+            branch_merges,
+            remote_fetches,
         },
     })
 }
@@ -510,6 +546,20 @@ fn parse_candidate(value: &str) -> Option<CandidateFile> {
         path: path_from_bytes(&bytes).ok()?,
         key: None,
     })
+}
+
+/// Parses `<escaped_key_len> <escaped_key> <escaped_value>`.
+fn parse_pair(value: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (len_str, rest) = value.split_once(' ')?;
+    let key_len: usize = len_str.parse().ok()?;
+    let (raw_key, tail) = rest.split_at_checked(key_len)?;
+    let raw_val = tail.strip_prefix(' ')?;
+    let key = unescape(raw_key.as_bytes())?;
+    let val = unescape(raw_val.as_bytes())?;
+    if key.is_empty() || val.is_empty() {
+        return None;
+    }
+    Some((key, val))
 }
 
 /// Parses `<escaped filter key>=<escaped filter command>`.

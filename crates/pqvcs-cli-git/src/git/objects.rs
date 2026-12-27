@@ -259,6 +259,32 @@ impl CatFile {
         Ok(response)
     }
 
+    /// Reads an object's type and body in-process from local packfiles or loose
+    /// object files without ever spawning `git cat-file --batch`.
+    ///
+    /// Returns `None` if replacement refs may apply, if the object is absent
+    /// locally, or if inflating the local object fails.
+    pub(crate) fn read_in_process(&mut self, id: &GitId) -> Option<(GitObjectType, Vec<u8>)> {
+        if !self.allow_in_process {
+            return None;
+        }
+        if let Some((kind, body)) = self
+            .ensure_packs(id.format())
+            .and_then(|packs| packs.read_object(id))
+        {
+            #[cfg(debug_assertions)]
+            record_cat_file_read(kind);
+            return Some((kind, body));
+        }
+        let hex = hex::encode(id.bytes());
+        let (shard, name) = hex.split_at_checked(2)?;
+        let path = self.git.common_dir().join("objects").join(shard).join(name);
+        let (kind, body) = zlib::read_loose_zlib(&path).ok()?;
+        #[cfg(debug_assertions)]
+        record_cat_file_read(kind);
+        Some((kind, body))
+    }
+
     /// Reads an object's type and body, or returns `None` if it is missing.
     ///
     /// Drop this reader after an error, since the batch stream may not be aligned.

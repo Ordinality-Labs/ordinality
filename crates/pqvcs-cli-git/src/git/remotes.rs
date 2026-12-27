@@ -19,6 +19,9 @@ use pqvcs_kernel::KernelError;
 use crate::git::binary::Git;
 use crate::git::mapping::Mapping;
 
+mod upstream;
+pub use self::upstream::observe_branch_upstream;
+
 /// Upstream tracking status for a local Git branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BranchUpstream {

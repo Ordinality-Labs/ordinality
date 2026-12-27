@@ -136,6 +136,9 @@ fn sample_cache() -> Cache {
             lfs_storage: None,
             hooks_path: None,
             partial_clone_remote: None,
+            branch_remotes: BTreeMap::new(),
+            branch_merges: BTreeMap::new(),
+            remote_fetches: BTreeMap::new(),
         },
     }
 }
