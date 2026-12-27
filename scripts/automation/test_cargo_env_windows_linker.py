@@ -71,16 +71,22 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
             write_text(bin_dir / "rust-lld.exe", "stub")
         return sysroot
 
-    def source_cargo_env(self, bin_dir, *, preset_linker=None):
+    def source_cargo_env_vars(self, bin_dir, *, preset_linker=None, extra_env=None):
         env = {"PATH": str(bin_dir)}
         if preset_linker is not None:
             env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"] = preset_linker
+        if extra_env:
+            env.update(extra_env)
         script = (
             "set -eu\n"
             f'. "{shell_path(ROOT / "scripts" / "cargo-env.sh")}"\n'
             'printf \'LINKER=%s\\n\' "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER-<unset>}"\n'
+            'printf \'MSVC_RUSTFLAGS=%s\\n\' "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS-<unset>}"\n'
             "if command -v _cargo_env_mold_link_works >/dev/null 2>&1; then\n"
             "  printf 'LEAKED_FN=_cargo_env_mold_link_works\\n'\n"
+            "fi\n"
+            "if command -v _cargo_env_sccache_live >/dev/null 2>&1; then\n"
+            "  printf 'LEAKED_FN=_cargo_env_sccache_live\\n'\n"
             "fi\n"
             "printf '===VARS===\\n'\n"
             "set\n"
@@ -94,9 +100,12 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         header, _, vars_dump = result.stdout.partition("===VARS===\n")
         linker = None
+        msvc_rustflags = None
         for line in header.splitlines():
             if line.startswith("LINKER="):
                 linker = line.split("=", 1)[1]
+            elif line.startswith("MSVC_RUSTFLAGS="):
+                msvc_rustflags = line.split("=", 1)[1]
             self.assertFalse(line.startswith("LEAKED_FN="), f"leaked helper function: {line}")
         leaked_vars = [
             line.split("=", 1)[0]
@@ -104,6 +113,10 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
             if line.startswith("_cargo_env_")
         ]
         self.assertEqual(leaked_vars, [], f"leaked temporary variables: {leaked_vars}")
+        return linker, msvc_rustflags
+
+    def source_cargo_env(self, bin_dir, *, preset_linker=None):
+        linker, _ = self.source_cargo_env_vars(bin_dir, preset_linker=preset_linker)
         return linker
 
     def test_preserves_caller_override(self):
@@ -168,6 +181,71 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
                 )
                 linker = self.source_cargo_env(bin_dir)
                 self.assertEqual(linker, "<unset>")
+
+    def test_appends_debug_none_on_windows_when_dev_or_test_debug_is_zero(self):
+        bin_dir = self.make_stub_bin("bin_debug_none", with_lld_link=True)
+        cases = (
+            ("dev_zero_unset_rustflags", {"CARGO_PROFILE_DEV_DEBUG": "0"}, "-C link-arg=/DEBUG:NONE"),
+            ("test_zero_unset_rustflags", {"CARGO_PROFILE_TEST_DEBUG": "0"}, "-C link-arg=/DEBUG:NONE"),
+            (
+                "test_zero_with_nonzero_dev",
+                {"CARGO_PROFILE_DEV_DEBUG": "2", "CARGO_PROFILE_TEST_DEBUG": "0"},
+                "-C link-arg=/DEBUG:NONE",
+            ),
+            (
+                "append_to_existing_flags",
+                {
+                    "CARGO_PROFILE_DEV_DEBUG": "0",
+                    "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": "-C target-feature=+crt-static",
+                },
+                "-C target-feature=+crt-static -C link-arg=/DEBUG:NONE",
+            ),
+            (
+                "non_debug_prefix_still_appends",
+                {
+                    "CARGO_PROFILE_DEV_DEBUG": "0",
+                    "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": "-C link-arg=/DEBUGTYPE:CV",
+                },
+                "-C link-arg=/DEBUGTYPE:CV -C link-arg=/DEBUG:NONE",
+            ),
+            (
+                "nonzero_debug_leaves_unset",
+                {"CARGO_PROFILE_DEV_DEBUG": "2", "CARGO_PROFILE_TEST_DEBUG": "1"},
+                "<unset>",
+            ),
+            ("unset_debug_leaves_unset", {}, "<unset>"),
+        )
+        for name, extra_env, expected in cases:
+            with self.subTest(case=name):
+                _, rustflags = self.source_cargo_env_vars(bin_dir, extra_env=extra_env)
+                self.assertEqual(rustflags, expected)
+
+    def test_preserves_existing_case_insensitive_debug_flag(self):
+        bin_dir = self.make_stub_bin("bin_debug_preserve", with_lld_link=True)
+        for existing in (
+            "-C link-arg=/DEBUG:FULL",
+            "-C link-arg=/debug:fastlink",
+            "-C link-arg=/Debug",
+            "/DEBUG",
+        ):
+            with self.subTest(existing=existing):
+                _, rustflags = self.source_cargo_env_vars(
+                    bin_dir,
+                    extra_env={
+                        "CARGO_PROFILE_DEV_DEBUG": "0",
+                        "CARGO_PROFILE_TEST_DEBUG": "0",
+                        "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": existing,
+                    },
+                )
+                self.assertEqual(rustflags, existing)
+
+    def test_non_windows_does_not_append_msvc_debug_none(self):
+        bin_dir = self.make_stub_bin("bin_linux_debug_none", uname_s="Linux")
+        _, rustflags = self.source_cargo_env_vars(
+            bin_dir,
+            extra_env={"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0"},
+        )
+        self.assertEqual(rustflags, "<unset>")
 
     def _source_aws_lc_cc(self, bin_dir, *, extra_env=None):
         env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}

@@ -128,3 +128,34 @@ fn policy_import_refuses_undecodable_policy_bytes_before_staging_or_activation()
         "enrollment pin must remain unchanged on refusal"
     );
 }
+
+#[cfg(not(feature = "hosted-client"))]
+#[test]
+fn preview_from_https_bundle_returns_local_or_feature_guidance_in_default_builds() {
+    let dir = TempDir::new("https-bundle-offline");
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let args = PreviewArgs {
+        from_bundle: Some("https://appliance.example.invalid/enrollment-bundle.txt".to_owned()),
+        enrollment: OptionalPreviewEnrollmentArgs {
+            team: None,
+            authority_journal: None,
+            target_log: None,
+            target: None,
+            trusted_policy_publisher: None,
+            witness_roster_digest: None,
+            grants: Vec::new(),
+            transfers: Vec::new(),
+            evidence: Vec::new(),
+            retention_ms: None,
+            cancellation_export_ms: None,
+        },
+        out: None,
+    };
+    let err = preview(&repo, &args, &RunContext::current().unwrap())
+        .expect_err("default build must reject https:// --from-bundle")
+        .to_string();
+    assert!(
+        err.contains("local file path") && err.contains("--features hosted-client"),
+        "expected local file path and --features hosted-client guidance, got: {err}"
+    );
+}

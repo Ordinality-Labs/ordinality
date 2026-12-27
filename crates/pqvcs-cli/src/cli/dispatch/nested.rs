@@ -25,8 +25,6 @@ use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
     TrustPublisherArgs, UnenrollArgs,
 };
-#[cfg(feature = "hosted-client")]
-use crate::commands::hosted::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
 use crate::commands::proof_create::{ProofCreateArgs, ProofWarrantArgs};
 use crate::commands::proof_protect::ProofProtectArgs;
@@ -48,6 +46,8 @@ use pqvcs_cli_agent::commands::agent::{
     AgentArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
     AgentShowArgs,
 };
+#[cfg(feature = "hosted-client")]
+use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use pqvcs_cli_inspect::commands::key::{
     KeyCommand, KeyExportArgs, KeyExportManifestArgs, KeyImportArgs, KeyLabelArgs, KeyListArgs,
     KeyRevokeArgs, KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
@@ -90,6 +90,8 @@ pub(in crate::cli) enum NestedChild {
     HostedPolicyImport,
     HostedDisableSync,
     HostedEnableSync,
+    #[cfg(feature = "hosted-client")]
+    HostedLogin,
     #[cfg(feature = "hosted-client")]
     HostedPolicyPull,
     #[cfg(feature = "hosted-client")]
@@ -207,6 +209,8 @@ impl NestedChild {
             (TopCommand::Hosted, "policy-import") => Some(Self::HostedPolicyImport),
             (TopCommand::Hosted, "disable-sync") => Some(Self::HostedDisableSync),
             (TopCommand::Hosted, "enable-sync") => Some(Self::HostedEnableSync),
+            #[cfg(feature = "hosted-client")]
+            (TopCommand::Hosted, "login") => Some(Self::HostedLogin),
             #[cfg(feature = "hosted-client")]
             (TopCommand::Hosted, "policy-pull") => Some(Self::HostedPolicyPull),
             #[cfg(feature = "hosted-client")]
@@ -329,6 +333,8 @@ impl NestedChild {
             }
             Self::HostedDisableSync => ClapCommand::new("disable-sync"),
             Self::HostedEnableSync => ClapCommand::new("enable-sync"),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedLogin => LoginArgs::augment_args(ClapCommand::new("login")),
             #[cfg(feature = "hosted-client")]
             Self::HostedPolicyPull => PolicyPullArgs::augment_args(ClapCommand::new("policy-pull")),
             #[cfg(feature = "hosted-client")]
@@ -453,6 +459,8 @@ impl NestedChild {
             Self::HostedPolicyImport => "Verify and activate a signed policy release from a local file",
             Self::HostedDisableSync => "Disable the offline local transfer gate without contacting a host or changing policy or local proofs",
             Self::HostedEnableSync => "Re-enable the offline local transfer gate for the pinned enrollment without contacting a host",
+            #[cfg(feature = "hosted-client")]
+            Self::HostedLogin => "Authenticate via OIDC and obtain short-lived per-user mTLS credentials from the pinned appliance",
             #[cfg(feature = "hosted-client")]
             Self::HostedPolicyPull => "Fetch, verify, and activate the latest signed policy release from the pinned appliance over TLS",
             #[cfg(feature = "hosted-client")]
@@ -610,6 +618,10 @@ impl NestedChild {
             ))),
             Self::HostedDisableSync => Command::Hosted(Box::new(HostedCommand::DisableSync)),
             Self::HostedEnableSync => Command::Hosted(Box::new(HostedCommand::EnableSync)),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedLogin => Command::Hosted(Box::new(HostedCommand::Login(
+                LoginArgs::from_arg_matches(matches)?,
+            ))),
             #[cfg(feature = "hosted-client")]
             Self::HostedPolicyPull => Command::Hosted(Box::new(HostedCommand::PolicyPull(
                 PolicyPullArgs::from_arg_matches(matches)?,

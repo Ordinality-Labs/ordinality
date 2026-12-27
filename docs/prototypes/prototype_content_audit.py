@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 import re
 import shlex
@@ -525,14 +526,12 @@ def _parse_rust_structs_and_enums(
     return structs, enums
 
 
-def load_ord_cli_schema(
-    cli_rs: Path = CLI_RS,
-    commands_dir: Path | Sequence[Path] = CLI_COMMAND_DIRS,
+@lru_cache(maxsize=None)
+def _load_ord_cli_schema_cached(
+    cli_rs: Path,
+    commands_dirs: tuple[Path, ...],
 ) -> tuple[dict[str, bool], dict[str, CommandSpec]]:
-    """Build the authoritative `ord` CLI schema from the CLI crates."""
-    if not cli_rs.exists():
-        raise FileNotFoundError(f"CLI definition not found: {cli_rs}")
-    structs, enums = _parse_rust_structs_and_enums(cli_rs, commands_dir)
+    structs, enums = _parse_rust_structs_and_enums(cli_rs, commands_dirs)
 
     def resolve_struct(
         struct_name: str, seen: set[str] | None = None
@@ -603,6 +602,18 @@ def load_ord_cli_schema(
         return result
 
     return global_flags, build_enum_commands("Command")
+
+
+def load_ord_cli_schema(
+    cli_rs: Path = CLI_RS,
+    commands_dir: Path | Sequence[Path] = CLI_COMMAND_DIRS,
+) -> tuple[dict[str, bool], dict[str, CommandSpec]]:
+    """Build the authoritative `ord` CLI schema from the CLI crates."""
+    if not cli_rs.exists():
+        raise FileNotFoundError(f"CLI definition not found: {cli_rs}")
+    raw_dirs = (commands_dir,) if isinstance(commands_dir, Path) else tuple(commands_dir)
+    resolved_dirs = tuple(directory.resolve() for directory in raw_dirs)
+    return _load_ord_cli_schema_cached(cli_rs.resolve(), resolved_dirs)
 
 
 def _expand_help_brackets(cmd: str) -> list[str]:

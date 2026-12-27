@@ -15,8 +15,8 @@ use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
 use pqvcs_server_foundation::rec_codec::Reader;
-use pqvcs_server_hosted::hosted_scope::{HostedCaller, HostedOperation};
-use pqvcs_server_proofs::change_proof::{
+use pqvcs_server_hosted_runtime::hosted_scope::{HostedCaller, HostedOperation};
+use pqvcs_server_proofs_change::change_proof::{
     canonical_policy_digest, decode as proof_decode, encode as proof_encode, evaluate, sha384,
     PccValue, ProofVerdict, RecordKind,
 };
@@ -608,7 +608,7 @@ fn start_with_clock(
 }
 
 fn set_field(
-    record: &mut pqvcs_server_proofs::change_proof::ProofRecord,
+    record: &mut pqvcs_server_proofs_change::change_proof::ProofRecord,
     id: u64,
     value: PccValue,
 ) {
@@ -617,7 +617,7 @@ fn set_field(
     } else {
         record
             .fields
-            .push(pqvcs_server_proofs::change_proof::PccField { id, value });
+            .push(pqvcs_server_proofs_change::change_proof::PccField { id, value });
         record.fields.sort_by_key(|field| field.id);
     }
 }
@@ -635,7 +635,7 @@ fn signed_agent_proof_with_window(
         compute_use_key, sign_warrant, AgentChangeWarrant,
     };
     use pqvcs_kernel::record::delegation::{DelegationRecord, DelegationScope};
-    use pqvcs_server_proofs::change_proof::{
+    use pqvcs_server_proofs_change::change_proof::{
         authorization_digest, durability_digest, proposal_digest, warrant_digest, A_AGENT_RUN_ID,
         A_DELEGATION_BYTES, A_DELEGATION_ID, A_DIGEST, D_DIGEST, POLICY_DIGEST, POLICY_EPOCH,
         P_AGENT_RUN_ID, P_DELEGATION_ID, P_DIGEST, P_INPUT_OBJECTS, P_OUTPUT_OBJECTS, P_PATHS,

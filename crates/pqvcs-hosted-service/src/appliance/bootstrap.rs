@@ -7,10 +7,10 @@ use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
-use pqvcs_server_ops::hosted_terms::{
+use pqvcs_server_hosted_ops::hosted_terms::{
     ExternalApprovalV1, ExternalTermsV1, G2Disposition, RolloutAuthority, TenantConsent,
 };
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_wire::hosted_bundle::{EnrollmentBundlePayload, SignedEnrollmentBundle};
 use pqvcs_wire::hosted_enrollment::{
     EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope as CoreScope, RetentionTerms,
@@ -51,6 +51,7 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
     create_dir(&root.join("data").join("witness-1"), true)?;
     create_dir(&root.join("data").join("witness-2"), true)?;
     create_dir(&root.join("data").join("spool"), true)?;
+    create_dir(&root.join("data").join("audit"), true)?;
 
     let team_id = match opts.team_id {
         Some(v) => v,
@@ -93,6 +94,11 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
     let ca = ApplianceCa::generate("ordinality-appliance-ca")?;
     let ca_der_path = root.join("tls").join("ca.der");
     write_file(&ca_der_path, &ca.ca_der, false)?;
+    write_file(
+        &root.join("tls").join("ca.key.der"),
+        ca.ca_key_pkcs8(),
+        true,
+    )?;
 
     let (svc_cert, svc_key, svc_leaf) = ca.mint_leaf(
         &opts.service_identity,
@@ -562,7 +568,8 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
         },
         "operations": {
             "telemetrySpoolFile": "data/spool/telemetry.spool",
-            "telemetryMaxBytes": 16_777_216
+            "telemetryMaxBytes": 16_777_216,
+            "auditJsonlFile": super::iam::DEFAULT_AUDIT_JSONL_REL
         },
         "operators": operators_json,
         "recovery": {
@@ -753,6 +760,36 @@ private_key_pkcs8_der_hex = {}\n",
     let operator_credentials_path = root.join("operator-credentials.conf");
     write_file(&operator_credentials_path, operator_creds.as_bytes(), true)?;
 
+    // 9b. Persist initial IAM state (multi-repo registry, OIDC config, per-user certs, SIEM audit path)
+    let iam_state = super::iam::ApplianceIamState {
+        schema: super::iam::IAM_STATE_SCHEMA.to_owned(),
+        team_id_hex: hex::encode(team_id),
+        service_endpoint: opts.service_endpoint.clone(),
+        service_identity: opts.service_identity.clone(),
+        witness_roster_digest_hex: hex::encode(witness_roster_digest),
+        next_cert_serial: 100,
+        audit_jsonl_file: super::iam::DEFAULT_AUDIT_JSONL_REL.to_owned(),
+        repositories: vec![super::iam::RegisteredRepository {
+            repository_id_hex: hex::encode(repository_id),
+            authority_journal_id_hex: hex::encode(authority_journal_id),
+            target_log_id_hex: hex::encode(target_log_id),
+            target: opts.target.clone(),
+            repository_format: opts.repository_format,
+            repository_hash_algorithm: opts.repository_hash_algorithm.clone(),
+            repository_signature_profile: opts.repository_signature_profile.clone(),
+            enrollment_bundle_file: "enrollment-bundle.txt".to_owned(),
+            preview_file: "bootstrap-preview.bin".to_owned(),
+            preview_digest_hex: hex::encode(preview_digest),
+            scope_digest_hex: hex::encode(scope_key),
+            added_at_ms: DEFAULT_TRUSTED_TIME_LO_MS,
+        }],
+        oidc: None,
+        issued_credentials: Vec::new(),
+    };
+    super::iam::save_iam_state(root, &iam_state)?;
+    let iam_state_path = root.join(super::iam::IAM_STATE_FILE);
+    let audit_jsonl_path = root.join(super::iam::DEFAULT_AUDIT_JSONL_REL);
+
     // 10. Optional PostgreSQL schema initialization
     if !opts.skip_db
         && let Some(url) = opts.postgres_url.as_deref()
@@ -792,6 +829,8 @@ private_key_pkcs8_der_hex = {}\n",
         client_credentials: client_credentials_path,
         operator_credentials: operator_credentials_path,
         ca_cert_der: ca_der_path,
+        iam_state_path,
+        audit_jsonl_path,
         preview_digest_hex: hex::encode(preview_digest),
         scope: core_scope,
         service_leaf_digest: svc_leaf,
