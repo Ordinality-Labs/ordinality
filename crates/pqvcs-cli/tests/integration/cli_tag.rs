@@ -630,3 +630,109 @@ fn recovery_from_wedged_export_pending_via_delete_parent_tag_on_reftable_backend
         "reftable",
     );
 }
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[test]
+fn tag_presentation_styling_time_quiet_escaping_and_json_parity() {
+    let ord = OrdHarness::new("tag-presentation");
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init", "--no-git"]);
+
+    fs::write(ord.work().join("hello.txt"), b"v1\n").unwrap();
+    pqvcs_cli_test_support::git::ok_ord_in_process(
+        &ord,
+        &["save", "-m", "rel \x1b[31mhostile\nmsg"],
+    );
+    let set_colored = pqvcs_cli_test_support::git::ok_ord_in_process(
+        &ord,
+        &["--color=always", "tag", "set", "v1.0.0"],
+    );
+    let set_text = stdout(&set_colored);
+    assert!(set_text.contains("\x1b[1;32mtagged\x1b[0m"), "{set_text:?}");
+    assert!(set_text.contains("\x1b[1;36mv1.0.0\x1b[0m"), "{set_text:?}");
+    assert!(
+        strip_ansi(&set_text).starts_with("tagged v1.0.0 -> "),
+        "{set_text:?}"
+    );
+
+    let colored = pqvcs_cli_test_support::git::ok_ord_in_process(
+        &ord,
+        &["--color=always", "--time=utc", "--no-pager", "tag", "list"],
+    );
+    let plain = pqvcs_cli_test_support::git::ok_ord_in_process(
+        &ord,
+        &["--color=never", "--time=utc", "--no-pager", "tag", "list"],
+    );
+    let colored_text = stdout(&colored);
+    let plain_text = stdout(&plain);
+    assert!(
+        colored_text.contains("\x1b[1;36mv1.0.0\x1b[0m"),
+        "{colored_text:?}"
+    );
+    assert!(colored_text.contains("\x1b[1;35m"), "{colored_text:?}");
+    assert!(colored_text.contains("\x1b[1;34m"), "{colored_text:?}");
+    assert!(colored_text.contains("\x1b[36m"), "{colored_text:?}");
+    assert!(!plain_text.contains('\x1b'), "{plain_text:?}");
+    assert_eq!(strip_ansi(&colored_text), plain_text);
+    assert!(
+        plain_text.contains("rel \\x1b[31mhostile\\x0amsg"),
+        "{plain_text}"
+    );
+
+    let rel = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
+        &ord,
+        &["--color=never", "--time=relative", "tag", "list"],
+    ));
+    assert!(rel.contains("just now") || rel.contains("ago"), "{rel}");
+
+    let quiet_list =
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["--quiet", "tag", "list"]);
+    assert!(stdout(&quiet_list).is_empty(), "{}", stdout(&quiet_list));
+
+    // Snapshot warning + stdout confirmation both suppressed by `--quiet`.
+    fs::create_dir_all(ord.work().join("nested")).unwrap();
+    fs::write(ord.work().join("nested/keep.txt"), b"x\n").unwrap();
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "track nested"]);
+    fs::create_dir_all(ord.work().join("nested/.git")).unwrap();
+    let normal_set =
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "set", "v2.0.0"]);
+    assert!(
+        stderr(&normal_set).contains("ord: warning:"),
+        "{}",
+        stderr(&normal_set)
+    );
+    let quiet_del = pqvcs_cli_test_support::git::ok_ord_in_process(
+        &ord,
+        &["--quiet", "tag", "delete", "v2.0.0"],
+    );
+    assert!(stdout(&quiet_del).is_empty(), "{}", stdout(&quiet_del));
+    assert!(stderr(&quiet_del).is_empty(), "{}", stderr(&quiet_del));
+
+    // `--json` parity under `--color=always`.
+    let json_colored = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
+        &ord,
+        &["--color=always", "tag", "list", "--json"],
+    ));
+    let json_plain = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
+        &ord,
+        &["--color=never", "tag", "list", "--json"],
+    ));
+    assert!(!json_colored.contains('\x1b'), "{json_colored:?}");
+    assert_eq!(json_colored, json_plain);
+}

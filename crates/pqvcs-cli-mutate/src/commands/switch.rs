@@ -172,6 +172,7 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 fn refuse_dirty_before_prepare(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
+    super::bisect::refuse_bisect_in_progress(&repo)?;
     super::undo::refuse_git_in_progress(&repo, args.force)?;
     let idx = super::open_index_read_only(&repo)?;
     let Some(view_id) = idx.current_view() else {

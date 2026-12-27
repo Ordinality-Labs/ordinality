@@ -846,8 +846,8 @@ fn publication_head_commit(head: &HeadState, refs: &BTreeMap<Vec<u8>, GitId>) ->
     }
 }
 
-fn sync_matches_state(sync: &GitSyncRecord, state: &refs::GitState) -> bool {
-    sync.head == state.head && sync_ref_map(sync) == state.refs
+fn sync_matches_state(ws_name: &[u8], sync: &GitSyncRecord, state: &refs::GitState) -> bool {
+    sync.head_for_workspace(ws_name) == Some(&state.head) && sync_ref_map(sync) == state.refs
 }
 
 fn publication_refusal(code: RefusalCode, field: &'static str) -> ProofSnapshotError {
@@ -908,20 +908,20 @@ pub fn capture_git_publication(
     {
         return Err(ProofSnapshotError::GitFormatMismatch);
     }
+    let ws = repo.workspace_name().as_bytes();
     let state = refs::read_state(git.git_dir(), &git_config, &git)?;
     let sync_refs = sync_ref_map(&sync);
-    let state_matches = sync_matches_state(&sync, &state);
-    let mut outcome = if state_matches {
+    let mut outcome = if sync_matches_state(ws, &sync, &state) {
         PccPublicationOutcome::Published
     } else {
         PccPublicationOutcome::Race
     };
-
-    let target_ref = match &sync.head {
+    let ws_head = sync.head_for_workspace(ws).unwrap_or(&sync.head);
+    let target_ref = match ws_head {
         HeadState::Attached(name) | HeadState::Unborn(name) => name.clone(),
         HeadState::Detached(_) => Vec::new(),
     };
-    let head_commit = publication_head_commit(&sync.head, &sync_refs);
+    let head_commit = publication_head_commit(ws_head, &sync_refs);
     let mut after_git_commit = Vec::new();
     let mut git_tree = Vec::new();
     if target_ref != input.before.branch {
@@ -949,7 +949,7 @@ pub fn capture_git_publication(
                 "publication.afterGitCommit",
             ));
         };
-        if let HeadState::Attached(name) = &sync.head
+        if let HeadState::Attached(name) = ws_head
             && sync_refs.get(name) != Some(commit)
         {
             return Err(publication_refusal(

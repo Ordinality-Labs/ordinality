@@ -14,7 +14,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::integrate::after_snapshot;
-use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
+use super::log::{prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::RunContext;
 use crate::display::escape;
@@ -26,6 +26,7 @@ use crate::json::{self, Json};
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
+use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 
 /// Top-level arguments of `ord branch` (and `ord bookmark`).
 #[derive(Debug, Args)]
@@ -167,7 +168,8 @@ pub(crate) fn effective_active_branch(
         && let Some(sync_id) = idx.git_syncs().last()
     {
         let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
-        if let HeadState::Attached(ref_name) = sync.head
+        if let Some(HeadState::Attached(ref_name)) =
+            sync.head_for_workspace(repo.workspace_name().as_bytes())
             && let Some(branch) = ref_name.strip_prefix(b"refs/heads/")
             && !branch.is_empty()
             && view.branch(branch).is_some()
@@ -226,31 +228,67 @@ fn list(_args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
         return write_stdout(ctx, &body);
     }
 
-    let mut out = String::new();
+    let mut rows = Vec::new();
     if let Some(view) = &view {
         for (name, rev) in view.branches() {
             let change = load_change(repo.store(), rev)?;
-            let marker = if active.as_deref() == Some(name.as_slice()) {
-                "* "
-            } else {
-                "  "
-            };
-            let _ = write!(
-                out,
-                "{}{}  {} {}",
-                marker,
-                escape(name),
-                prefix(&change.id.render(), CHANGE_PREFIX),
-                hex_prefix(rev.digest(), HEX_PREFIX),
-            );
-            if !change.description.is_empty() {
-                out.push_str("  ");
-                out.push_str(&escape(&change.description));
-            }
-            out.push('\n');
+            let is_active = active.as_deref() == Some(name.as_slice());
+            let change_id = change.id.render();
+            let rev_hex = hex::encode(rev.digest());
+            rows.push((name, is_active, change_id, rev_hex, change));
         }
     }
-    write_stdout(ctx, &out)
+    let change_unique = shortest_unique_prefixes(
+        rows.iter().map(|(_, _, cid, _, _)| cid.as_str()),
+        MIN_UNIQUE_PREFIX,
+    );
+    let rev_unique = shortest_unique_prefixes(
+        rows.iter().map(|(_, _, _, rhex, _)| rhex.as_str()),
+        MIN_UNIQUE_PREFIX,
+    );
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
+
+    let mut out = String::new();
+    for (name, is_active, change_id, rev_hex, change) in &rows {
+        let marker = if *is_active {
+            format!("{} ", style.working_copy("*"))
+        } else {
+            "  ".to_owned()
+        };
+        let change_u = change_unique
+            .get(change_id)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let rev_u = rev_unique
+            .get(rev_hex)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let _ = write!(
+            out,
+            "{}{}  {} {}  {}",
+            marker,
+            style.branch_badge(&escape(name)),
+            style.format_unique_prefix(
+                prefix(change_id, CHANGE_PREFIX),
+                change_u,
+                Style::change_id_unique,
+            ),
+            style.format_unique_prefix(
+                prefix(rev_hex, HEX_PREFIX),
+                rev_u,
+                Style::revision_id_unique,
+            ),
+            style.timestamp(&format_timestamp(change.time, presentation.time, now_ms)),
+        );
+        if !change.description.is_empty() {
+            out.push_str("  ");
+            out.push_str(&escape(&change.description));
+        }
+        out.push('\n');
+    }
+    ctx.print_paged(&out)
 }
 
 fn set_branch(
@@ -343,17 +381,35 @@ fn set_branch(
             ]),
         )
     } else {
+        let style = ctx.presentation().style();
         let verb = if created { "created" } else { "moved" };
+        let change_id = target_change.id.render();
+        let rev_hex = hex::encode(target.digest());
         format!(
-            "{verb} branch {} -> {} {}\n",
-            escape(name_bytes),
-            prefix(&target_change.id.render(), CHANGE_PREFIX),
-            hex_prefix(target.digest(), HEX_PREFIX),
+            "{} branch {} -> {} {}\n",
+            style.ok(verb),
+            style.branch_badge(&escape(name_bytes)),
+            style.format_unique_prefix(
+                prefix(&change_id, CHANGE_PREFIX),
+                MIN_UNIQUE_PREFIX,
+                Style::change_id_unique,
+            ),
+            style.format_unique_prefix(
+                prefix(&rev_hex, HEX_PREFIX),
+                MIN_UNIQUE_PREFIX,
+                Style::revision_id_unique,
+            ),
         )
     };
 
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
-        .and_then(|()| write_stdout(ctx, &output))
+        .and_then(|()| {
+            if ctx.is_json() {
+                write_stdout(ctx, &output)
+            } else {
+                ctx.print_human(&output)
+            }
+        })
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
@@ -430,12 +486,20 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
             ]),
         )
     } else if detached_head {
+        let style = ctx.presentation().style();
         format!(
-            "deleted branch {} (HEAD is now detached)\n",
-            escape(name_bytes)
+            "{} branch {} ({})\n",
+            style.ok("deleted"),
+            style.branch_badge(&escape(name_bytes)),
+            style.warning("HEAD is now detached"),
         )
     } else {
-        format!("deleted branch {}\n", escape(name_bytes))
+        let style = ctx.presentation().style();
+        format!(
+            "{} branch {}\n",
+            style.ok("deleted"),
+            style.branch_badge(&escape(name_bytes)),
+        )
     };
 
     let post = (|| -> Result<(), CliError> {
@@ -443,7 +507,11 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
             head::write_transition(&repo, &op, before_head, &LocalHead::Detached)?;
         }
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
-        write_stdout(ctx, &output)
+        if ctx.is_json() {
+            write_stdout(ctx, &output)
+        } else {
+            ctx.print_human(&output)
+        }
     })();
     post.map_err(|source| CliError::RecordedThenFailed {
         op: id_prefix(&op),

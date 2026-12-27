@@ -3,15 +3,96 @@
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
-use pqvcs_kernel::git::{GitSyncRecord, HeadState};
+use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState};
+use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::record::op_type;
 
 use super::fast_files::{
     fast_files_state_with_mapping, resolve_fast_state, state_is_stale, FastFilesRead,
 };
-use super::{print_warning, same_state_for_sync};
+use super::{head_commit, load, print_warning, sync_refs};
 use crate::git::colocate;
 use crate::git::config::{self, FoundGitConfig};
 use crate::git::mapping::{self, Mapping};
+use crate::git::refs::GitState;
+
+pub(super) fn sync_head_commit(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: &Mapping,
+    sync: &GitSyncRecord,
+    sync_override: Option<&GitSyncRecord>,
+) -> Result<Option<GitId>, CliError> {
+    let ws_name = repo.workspace_name().as_bytes();
+    let Some(ws_head) = sync.head_for_workspace(ws_name) else {
+        return Ok(None);
+    };
+    let refs = sync_refs(sync);
+    if let Some(id) = head_commit(ws_head, &refs) {
+        return Ok(Some(id));
+    }
+    if sync_override.is_none()
+        && matches!(ws_head, HeadState::Attached(name) if !refs.contains_key(name))
+        && let Some(op) = idx
+            .ops()
+            .iter()
+            .rev()
+            .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+    {
+        let view: View = load(repo.store(), &op.output_view)?;
+        let wc_id = repo
+            .workspace_working_copy(&view)
+            .unwrap_or_else(|_| view.default_working_copy());
+        let working: Change = load(repo.store(), wc_id)?;
+        return Ok(working
+            .parents
+            .first()
+            .and_then(|rev| mapping.git_for_revision(rev))
+            .cloned());
+    }
+    Ok(None)
+}
+
+pub(super) fn same_state(repo: &Repo, state: &GitState, sync: &GitSyncRecord) -> bool {
+    sync.head_for_workspace(repo.workspace_name().as_bytes()) == Some(&state.head)
+        && state.refs.len() == sync.refs().len()
+        && state
+            .refs
+            .iter()
+            .zip(sync.refs())
+            .all(|((name, id), (sync_name, sync_id))| name == sync_name && id == sync_id)
+}
+
+pub(super) fn same_state_for_sync(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: Option<&Mapping>,
+    state: &GitState,
+    sync: &GitSyncRecord,
+    sync_override: Option<&GitSyncRecord>,
+    allow_write: bool,
+) -> Result<bool, CliError> {
+    if !same_state(repo, state, sync) {
+        return Ok(false);
+    }
+    if state.head_commit.is_some() {
+        let loaded;
+        let mapping = match mapping {
+            Some(mapping) => mapping,
+            None => {
+                loaded = if allow_write {
+                    mapping::load(repo, idx)?
+                } else {
+                    mapping::load_read_only(repo, idx)?
+                };
+                &loaded
+            }
+        };
+        let old_head = sync_head_commit(repo, idx, mapping, sync, sync_override)?;
+        return Ok(old_head == state.head_commit);
+    }
+    Ok(true)
+}
 
 /// Reports whether colocated Git refs or `HEAD` have drifted from the last
 /// recorded sync point and would be imported by `commands::prepare`.
@@ -76,7 +157,7 @@ fn has_pending_import_inner(
         effective_sync,
     ) {
         FastFilesRead::State(state) => {
-            return Ok(state_is_stale(&state, effective_sync));
+            return Ok(state_is_stale(repo, &state, effective_sync));
         }
         FastFilesRead::Fallback {
             git_dir,

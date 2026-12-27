@@ -138,7 +138,6 @@ fn merge_with_terminal(
         args.message.clone()
     };
     let repo = ctx.open_repo(LockMode::Write)?;
-    super::bisect::refuse_bisect_in_progress(&repo)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer =
@@ -281,7 +280,11 @@ fn apply_merge_locked(
 
     let mut out = summary;
     if !conflicted_revs.is_empty() {
-        out.push_str(&format_conflict_summary(&conflicted_revs, &next_wc));
+        out.push_str(&format_conflict_summary(
+            &conflicted_revs,
+            &next_wc,
+            ctx.presentation().style(),
+        ));
     }
 
     write_stdout(ctx, &out)
@@ -356,12 +359,13 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
 
         let mut out = summary;
-        out.push_str(&format_dry_run_conflicts(&conflicted_revs));
+        let style = ctx.presentation().style();
+        out.push_str(&format_dry_run_conflicts(&conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
             &old_wc_tree,
             &new_wc_tree,
-            ctx.presentation().style(),
+            style,
         )?);
         write_stdout(ctx, &out)
     })

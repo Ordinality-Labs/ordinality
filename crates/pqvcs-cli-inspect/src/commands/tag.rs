@@ -13,6 +13,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
+use super::save::print_snapshot_warnings;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -22,7 +23,7 @@ use crate::keys::LazySigner;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
-use crate::wc::scan::SnapshotReport;
+use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 
 /// Subcommands of `ord tag`.
 #[derive(Debug, Subcommand)]
@@ -137,25 +138,60 @@ fn list(_args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
         return ctx.write_stdout(&body);
     }
 
-    let mut out = String::new();
+    let mut rows = Vec::new();
     if let Some(view) = &view {
         for (name, rev) in view.tags() {
             let change = load_change(&repo, rev)?;
-            let _ = write!(
-                out,
-                "{}  {} {}",
-                escape(name),
-                prefix(&change.id.render(), CHANGE_PREFIX),
-                hex_prefix(rev.digest(), HEX_PREFIX),
-            );
-            if !change.description.is_empty() {
-                out.push_str("  ");
-                out.push_str(&escape(&change.description));
-            }
-            out.push('\n');
+            let change_id = change.id.render();
+            let rev_hex = hex::encode(rev.digest());
+            rows.push((name, change_id, rev_hex, change));
         }
     }
-    ctx.write_stdout(&out)
+    let change_unique = shortest_unique_prefixes(
+        rows.iter().map(|(_, cid, _, _)| cid.as_str()),
+        MIN_UNIQUE_PREFIX,
+    );
+    let rev_unique = shortest_unique_prefixes(
+        rows.iter().map(|(_, _, rhex, _)| rhex.as_str()),
+        MIN_UNIQUE_PREFIX,
+    );
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
+
+    let mut out = String::new();
+    for (name, change_id, rev_hex, change) in &rows {
+        let change_u = change_unique
+            .get(change_id)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let rev_u = rev_unique
+            .get(rev_hex)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let _ = write!(
+            out,
+            "{}  {} {}  {}",
+            style.branch_badge(&escape(name)),
+            style.format_unique_prefix(
+                prefix(change_id, CHANGE_PREFIX),
+                change_u,
+                Style::change_id_unique,
+            ),
+            style.format_unique_prefix(
+                prefix(rev_hex, HEX_PREFIX),
+                rev_u,
+                Style::revision_id_unique,
+            ),
+            style.timestamp(&format_timestamp(change.time, presentation.time, now_ms)),
+        );
+        if !change.description.is_empty() {
+            out.push_str("  ");
+            out.push_str(&escape(&change.description));
+        }
+        out.push('\n');
+    }
+    ctx.print_paged(&out)
 }
 
 fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -224,24 +260,38 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
 
     let target_change = load_change(&repo, &target)?;
-    let output = if ctx.is_json() {
-        format_tag_set_json(
+    let write_res = if ctx.is_json() {
+        let output = format_tag_set_json(
             name_bytes,
             &target,
             &target_change,
             previous.as_ref(),
             Some(&op),
             false,
-        )
+        );
+        ctx.write_stdout(&output)
     } else {
-        format!(
-            "tagged {} -> {} {}\n",
-            escape(name_bytes),
-            prefix(&target_change.id.render(), CHANGE_PREFIX),
-            hex_prefix(target.digest(), HEX_PREFIX),
-        )
+        let style = ctx.presentation().style();
+        let change_id = target_change.id.render();
+        let rev_hex = hex::encode(target.digest());
+        let text = format!(
+            "{} {} -> {} {}\n",
+            style.ok("tagged"),
+            style.branch_badge(&escape(name_bytes)),
+            style.format_unique_prefix(
+                prefix(&change_id, CHANGE_PREFIX),
+                MIN_UNIQUE_PREFIX,
+                Style::change_id_unique,
+            ),
+            style.format_unique_prefix(
+                prefix(&rev_hex, HEX_PREFIX),
+                MIN_UNIQUE_PREFIX,
+                Style::revision_id_unique,
+            ),
+        );
+        ctx.print_human(&text)
     };
-    ctx.write_stdout(&output)
+    write_res
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),
@@ -367,12 +417,19 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
         None,
     )?;
 
-    let output = if ctx.is_json() {
-        format_tag_delete_json(name_bytes, &previous, Some(&op), false)
+    let write_res = if ctx.is_json() {
+        let output = format_tag_delete_json(name_bytes, &previous, Some(&op), false);
+        ctx.write_stdout(&output)
     } else {
-        format!("deleted tag {}\n", escape(name_bytes))
+        let style = ctx.presentation().style();
+        let text = format!(
+            "{} tag {}\n",
+            style.ok("deleted"),
+            style.branch_badge(&escape(name_bytes)),
+        );
+        ctx.print_human(&text)
     };
-    ctx.write_stdout(&output)
+    write_res
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),
@@ -484,10 +541,4 @@ fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
 
 fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
-}
-
-fn print_snapshot_warnings(ctx: &RunContext, report: &SnapshotReport) {
-    for warning in &report.warnings {
-        ctx.write_warning(&warning.to_string());
-    }
 }
