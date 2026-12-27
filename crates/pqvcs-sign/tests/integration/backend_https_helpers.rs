@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 #[cfg(feature = "https-transport")]
 use std::net::TcpListener;
 #[cfg(feature = "https-transport")]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(feature = "https-transport")]
 use std::sync::Arc;
 #[cfg(feature = "https-transport")]
@@ -126,6 +126,7 @@ pub(crate) type RawRouteHandler =
 pub(crate) struct LocalHttpsServer {
     pub(crate) port: u16,
     pub(crate) ca_pem: String,
+    accepted_connections: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
 }
@@ -133,13 +134,28 @@ pub(crate) struct LocalHttpsServer {
 #[cfg(feature = "https-transport")]
 impl LocalHttpsServer {
     pub(crate) fn start(handler: RouteHandler) -> Self {
-        Self::start_raw(Box::new(move |method, path, _headers, body| {
-            let (status, resp) = handler(method, path, body);
-            (status, "application/json", resp.into_bytes())
-        }))
+        Self::start_with_keep_alive(handler, false)
+    }
+
+    pub(crate) fn start_keep_alive(handler: RouteHandler) -> Self {
+        Self::start_with_keep_alive(handler, true)
+    }
+
+    pub(crate) fn start_with_keep_alive(handler: RouteHandler, keep_alive: bool) -> Self {
+        Self::start_raw_with_keep_alive(
+            Box::new(move |method, path, _headers, body| {
+                let (status, resp) = handler(method, path, body);
+                (status, "application/json", resp.into_bytes())
+            }),
+            keep_alive,
+        )
     }
 
     pub(crate) fn start_raw(handler: RawRouteHandler) -> Self {
+        Self::start_raw_with_keep_alive(handler, false)
+    }
+
+    pub(crate) fn start_raw_with_keep_alive(handler: RawRouteHandler, keep_alive: bool) -> Self {
         let cert_key = AwsLcP256Key::generate();
         let params = self_signed_params(vec!["127.0.0.1".to_owned()], 1);
         let cert = params.self_signed(&cert_key).unwrap();
@@ -163,17 +179,26 @@ impl LocalHttpsServer {
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
+        let accepted_connections = Arc::new(AtomicUsize::new(0));
+        let accepted_bg = Arc::clone(&accepted_connections);
         let handler = Arc::new(handler);
 
         let handle = thread::spawn(move || {
             while !stop_bg.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((tcp, _)) => {
+                        accepted_bg.fetch_add(1, Ordering::Relaxed);
                         let _ = tcp.set_nonblocking(false);
-                        let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
+                        let _ = tcp.set_nodelay(true);
+                        let _ = tcp.set_read_timeout(Some(if keep_alive {
+                            Duration::from_millis(250)
+                        } else {
+                            Duration::from_secs(5)
+                        }));
                         let _ = tcp.set_write_timeout(Some(Duration::from_secs(5)));
                         let cfg = Arc::clone(&server_cfg);
                         let h = Arc::clone(&handler);
+                        let stop_conn = Arc::clone(&stop_bg);
                         thread::spawn(move || {
                             let Ok(conn) = ServerConnection::new(cfg) else {
                                 return;
@@ -181,62 +206,93 @@ impl LocalHttpsServer {
                             let mut tls = StreamOwned::new(conn, tcp);
                             let mut buf = Vec::new();
                             let mut chunk = [0u8; 4096];
-                            let mut header_end = None;
-                            let mut content_len = 0usize;
                             loop {
-                                match tls.read(&mut chunk) {
-                                    Ok(0) => break,
-                                    Ok(n) => {
-                                        buf.extend_from_slice(&chunk[..n]);
-                                        if header_end.is_none()
-                                            && let Some(pos) =
-                                                buf.windows(4).position(|w| w == b"\r\n\r\n")
-                                        {
-                                            header_end = Some(pos);
-                                            let hdrs = String::from_utf8_lossy(&buf[..pos]);
-                                            for line in hdrs.lines() {
-                                                if let Some((k, v)) = line.split_once(':')
-                                                    && k.trim()
-                                                        .eq_ignore_ascii_case("content-length")
-                                                {
+                                let mut header_end = None;
+                                let mut content_len = 0usize;
+                                let mut client_close = false;
+                                loop {
+                                    if header_end.is_none()
+                                        && let Some(pos) =
+                                            buf.windows(4).position(|w| w == b"\r\n\r\n")
+                                    {
+                                        header_end = Some(pos);
+                                        let hdrs = String::from_utf8_lossy(&buf[..pos]);
+                                        for line in hdrs.lines() {
+                                            if let Some((k, v)) = line.split_once(':') {
+                                                if k.trim().eq_ignore_ascii_case("content-length") {
                                                     content_len = v.trim().parse().unwrap_or(0);
+                                                } else if k
+                                                    .trim()
+                                                    .eq_ignore_ascii_case("connection")
+                                                    && v.to_ascii_lowercase().contains("close")
+                                                {
+                                                    client_close = true;
                                                 }
                                             }
                                         }
-                                        if let Some(pos) = header_end
-                                            && buf.len() >= pos + 4 + content_len
-                                        {
-                                            break;
-                                        }
                                     }
-                                    Err(_) => break,
+                                    if let Some(pos) = header_end
+                                        && buf.len() >= pos + 4 + content_len
+                                    {
+                                        break;
+                                    }
+                                    match tls.read(&mut chunk) {
+                                        Ok(0) => return,
+                                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                                        Err(e)
+                                            if matches!(
+                                                e.kind(),
+                                                std::io::ErrorKind::WouldBlock
+                                                    | std::io::ErrorKind::TimedOut
+                                            ) =>
+                                        {
+                                            if stop_conn.load(Ordering::Relaxed) {
+                                                return;
+                                            }
+                                            if !keep_alive {
+                                                return;
+                                            }
+                                        }
+                                        Err(_) => return,
+                                    }
+                                }
+                                let Some(pos) = header_end else {
+                                    return;
+                                };
+                                let hdrs = String::from_utf8_lossy(&buf[..pos]);
+                                let first_line = hdrs.lines().next().unwrap_or("");
+                                let mut parts = first_line.split_whitespace();
+                                let method = parts.next().unwrap_or("GET");
+                                let path = parts.next().unwrap_or("/");
+                                let body_end = pos + 4 + content_len;
+                                let body = &buf[pos + 4..buf.len().min(body_end)];
+
+                                let (status, content_type, resp_body) =
+                                    h(method, path, &hdrs, body);
+                                let reason = if (200..=299).contains(&status) {
+                                    "OK"
+                                } else {
+                                    "ERROR"
+                                };
+                                let close_after = !keep_alive || client_close;
+                                let conn_hdr = if close_after { "close" } else { "keep-alive" };
+                                let resp_head = format!(
+                                    "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: {conn_hdr}\r\n\r\n",
+                                    resp_body.len()
+                                );
+                                if tls.write_all(resp_head.as_bytes()).is_err()
+                                    || tls.write_all(&resp_body).is_err()
+                                    || tls.flush().is_err()
+                                {
+                                    return;
+                                }
+                                buf.drain(..buf.len().min(body_end));
+                                if close_after {
+                                    tls.conn.send_close_notify();
+                                    let _ = tls.flush();
+                                    return;
                                 }
                             }
-                            let Some(pos) = header_end else {
-                                return;
-                            };
-                            let hdrs = String::from_utf8_lossy(&buf[..pos]);
-                            let first_line = hdrs.lines().next().unwrap_or("");
-                            let mut parts = first_line.split_whitespace();
-                            let method = parts.next().unwrap_or("GET");
-                            let path = parts.next().unwrap_or("/");
-                            let body = &buf[pos + 4..buf.len().min(pos + 4 + content_len)];
-
-                            let (status, content_type, resp_body) = h(method, path, &hdrs, body);
-                            let reason = if (200..=299).contains(&status) {
-                                "OK"
-                            } else {
-                                "ERROR"
-                            };
-                            let resp_head = format!(
-                                "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                resp_body.len()
-                            );
-                            let _ = tls.write_all(resp_head.as_bytes());
-                            let _ = tls.write_all(&resp_body);
-                            let _ = tls.flush();
-                            tls.conn.send_close_notify();
-                            let _ = tls.flush();
                         });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -250,9 +306,14 @@ impl LocalHttpsServer {
         Self {
             port,
             ca_pem,
+            accepted_connections,
             stop,
             handle: Some(handle),
         }
+    }
+
+    pub(crate) fn accepted_connections(&self) -> usize {
+        self.accepted_connections.load(Ordering::Relaxed)
     }
 
     pub(crate) fn base_url(&self) -> String {

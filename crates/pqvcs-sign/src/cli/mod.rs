@@ -65,10 +65,10 @@ pub(crate) struct GlobalArgs {
 /// Signs release files and CI artifacts with post-quantum signatures, and
 /// verifies them against Key_IDs a project publishes.
 ///
-/// Early developer preview: supports local software keys, native platform
-/// credential storage (macOS Keychain, Linux Secret Service, Windows
-/// Credential Manager), native PKCS#11 module loading (`cryptoki`) and helper
-/// bridges (`PQVCS_PKCS11_HELPER`), native HTTPS KMS signers (AWS KMS SigV4,
+/// Early developer preview: supports local software keys, native OS keychain
+/// storage (macOS Keychain, Linux Secret Service, Windows Credential Manager),
+/// native PKCS#11 module loading (`cryptoki`) and helper bridges
+/// (`PQVCS_PKCS11_HELPER`), native HTTPS cloud KMS signers (AWS KMS SigV4,
 /// GCP KMS, Azure Key Vault) plus custom proxy/helper bridges
 /// (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`), online HTTPS or offline OIDC
 /// JWKS verification with interactive PKCE login, Rekor v1 and custom

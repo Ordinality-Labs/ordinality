@@ -163,6 +163,13 @@ commits = ["c56f125057a58d6d73be6785a70f859c978211aa"]
 paths = ['''^scripts/automation/test_stitch_loop_sync\.py$''']
 regexes = ['''^non-retryable-4xx-secret$''']
 
+[[rules.allowlists]]
+description = "Allowlist historical synthetic PowerShell installer test literal in commit 6ba028e6"
+condition = "AND"
+commits = ["6ba028e678955a7c7ad994a79579a18052970441"]
+paths = ['''^scripts/automation/test_install_ord\.py$''']
+regexes = ['''^secret-ps1-signing-key$''']
+
 [[rules]]
 id = "private-key"
 

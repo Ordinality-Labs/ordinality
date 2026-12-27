@@ -10,16 +10,20 @@
 //! - Enforces strict response body byte limits (`Read::take(max_bytes + 1)`).
 
 #[cfg(feature = "https-transport")]
-use std::io::{Read, Write};
+use std::collections::HashMap;
+#[cfg(feature = "https-transport")]
+use std::io::{ErrorKind, Read, Write};
 #[cfg(feature = "https-transport")]
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 #[cfg(feature = "https-transport")]
 use std::path::PathBuf;
+#[cfg(all(test, feature = "https-transport"))]
+use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(feature = "https-transport")]
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(feature = "https-transport")]
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(feature = "https-transport")]
 use rustls::crypto::aws_lc_rs::default_provider;
@@ -48,6 +52,21 @@ const MAX_CA_BUNDLE_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum HTTP response header block size (16 KiB).
 #[cfg(feature = "https-transport")]
 const MAX_HEADER_BYTES: usize = 16 * 1024;
+/// Maximum chunk size header line length (1 KiB).
+#[cfg(feature = "https-transport")]
+const MAX_CHUNK_LINE_BYTES: usize = 1024;
+/// Maximum number of cached `ClientConfig` entries per process.
+#[cfg(feature = "https-transport")]
+const MAX_TLS_CONFIG_CACHE_ENTRIES: usize = 64;
+/// Idle TTL for pooled HTTP/1.1 keep-alive connections.
+#[cfg(feature = "https-transport")]
+const POOL_IDLE_TTL: Duration = Duration::from_secs(30);
+/// Maximum number of idle pooled sockets retained per origin.
+#[cfg(feature = "https-transport")]
+const MAX_IDLE_PER_ORIGIN: usize = 8;
+/// Maximum number of distinct origins tracked in the connection pool.
+#[cfg(feature = "https-transport")]
+const MAX_POOL_ORIGINS: usize = 32;
 
 #[cfg(not(feature = "https-transport"))]
 const HTTPS_TRANSPORT_DISABLED_MSG: &str = "online HTTPS transport requires building pqvcs-sign with --features https-transport (for offline verification, pass --oidc-jwks or --offline)";
@@ -174,7 +193,44 @@ pub fn parse_pem_certificates(pem: &str) -> Result<Vec<Vec<u8>>, String> {
 }
 
 #[cfg(feature = "https-transport")]
-fn load_root_store(ca_bundle: Option<&Path>) -> Result<RootCertStore, String> {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CaFileIdentity {
+    canonical_path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+#[cfg(feature = "https-transport")]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CaCacheKey {
+    files: Vec<CaFileIdentity>,
+}
+
+#[cfg(feature = "https-transport")]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct OriginKey {
+    host: String,
+    port: u16,
+    ca_key: CaCacheKey,
+}
+
+#[cfg(feature = "https-transport")]
+struct PooledConn {
+    stream: StreamOwned<ClientConnection, TcpStream>,
+    last_used: Instant,
+}
+
+#[cfg(feature = "https-transport")]
+static TLS_CONFIG_CACHE: OnceLock<Mutex<HashMap<CaCacheKey, Arc<ClientConfig>>>> = OnceLock::new();
+
+#[cfg(feature = "https-transport")]
+static CONN_POOL: OnceLock<Mutex<HashMap<OriginKey, Vec<PooledConn>>>> = OnceLock::new();
+
+#[cfg(all(test, feature = "https-transport"))]
+static LOAD_ROOT_STORE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(feature = "https-transport")]
+fn resolve_ca_bundle_paths(ca_bundle: Option<&Path>) -> Result<Vec<PathBuf>, String> {
     let mut paths: Vec<PathBuf> = Vec::new();
     if let Some(p) = ca_bundle {
         paths.push(p.to_path_buf());
@@ -203,11 +259,34 @@ fn load_root_store(ca_bundle: Option<&Path>) -> Result<RootCertStore, String> {
             "no trusted CA certificate bundle found; pass --ca-bundle <PATH> or set {CA_BUNDLE_VAR}"
         ));
     }
+    Ok(paths)
+}
+
+#[cfg(feature = "https-transport")]
+fn ca_cache_key_for_paths(paths: &[PathBuf]) -> Result<CaCacheKey, String> {
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let canonical_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        let meta = std::fs::metadata(&canonical_path)
+            .map_err(|e| format!("failed to read CA bundle {}: {e}", path.display()))?;
+        files.push(CaFileIdentity {
+            canonical_path,
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        });
+    }
+    Ok(CaCacheKey { files })
+}
+
+#[cfg(feature = "https-transport")]
+fn load_root_store(paths: &[PathBuf]) -> Result<RootCertStore, String> {
+    #[cfg(test)]
+    LOAD_ROOT_STORE_CALLS.fetch_add(1, Ordering::Relaxed);
 
     let mut store = RootCertStore::empty();
     let mut added = 0usize;
     for path in paths {
-        let bytes = match read_regular_file_bounded(&path, MAX_CA_BUNDLE_BYTES) {
+        let bytes = match read_regular_file_bounded(path, MAX_CA_BUNDLE_BYTES) {
             Ok(Some(b)) => b,
             Ok(None) => {
                 return Err(format!("CA bundle {} exceeds 4 MiB", path.display()));
@@ -240,14 +319,161 @@ fn load_root_store(ca_bundle: Option<&Path>) -> Result<RootCertStore, String> {
 }
 
 #[cfg(feature = "https-transport")]
-fn build_tls_config(ca_bundle: Option<&Path>) -> Result<Arc<ClientConfig>, String> {
-    let roots = load_root_store(ca_bundle)?;
-    let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("TLS configuration error: {e}"))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(Arc::new(config))
+fn build_tls_config(ca_bundle: Option<&Path>) -> Result<(CaCacheKey, Arc<ClientConfig>), String> {
+    let paths = resolve_ca_bundle_paths(ca_bundle)?;
+    let key = ca_cache_key_for_paths(&paths)?;
+    let cache = TLS_CONFIG_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(existing) = guard.get(&key)
+    {
+        return Ok((key, Arc::clone(existing)));
+    }
+
+    let roots = load_root_store(&paths)?;
+    let config = Arc::new(
+        ClientConfig::builder_with_provider(Arc::new(default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("TLS configuration error: {e}"))?
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    );
+    if let Ok(mut guard) = cache.lock() {
+        if !guard.contains_key(&key) && guard.len() >= MAX_TLS_CONFIG_CACHE_ENTRIES {
+            guard.clear();
+        }
+        let cached = guard
+            .entry(key.clone())
+            .or_insert_with(|| Arc::clone(&config));
+        return Ok((key, Arc::clone(cached)));
+    }
+    Ok((key, config))
+}
+
+#[cfg(feature = "https-transport")]
+fn is_pooled_stream_alive(stream: &StreamOwned<ClientConnection, TcpStream>) -> bool {
+    let sock = &stream.sock;
+    if sock.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let mut probe = [0u8; 1];
+    let alive = matches!(
+        sock.peek(&mut probe),
+        Err(ref e) if e.kind() == ErrorKind::WouldBlock
+    );
+    if sock.set_nonblocking(false).is_err() {
+        return false;
+    }
+    alive
+}
+
+#[cfg(feature = "https-transport")]
+fn take_pooled_conn(origin: &OriginKey) -> Option<StreamOwned<ClientConnection, TcpStream>> {
+    let pool = CONN_POOL.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = pool.lock().ok()?;
+    let conns = guard.get_mut(origin)?;
+    conns.retain(|c| c.last_used.elapsed() <= POOL_IDLE_TTL);
+    while let Some(candidate) = conns.pop() {
+        if is_pooled_stream_alive(&candidate.stream) {
+            return Some(candidate.stream);
+        }
+    }
+    None
+}
+
+#[cfg(feature = "https-transport")]
+fn return_pooled_conn(origin: OriginKey, stream: StreamOwned<ClientConnection, TcpStream>) {
+    let pool = CONN_POOL.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut guard) = pool.lock() else {
+        return;
+    };
+    if !guard.contains_key(&origin) && guard.len() >= MAX_POOL_ORIGINS {
+        guard.retain(|_, conns| {
+            conns.retain(|c| c.last_used.elapsed() <= POOL_IDLE_TTL);
+            !conns.is_empty()
+        });
+        if guard.len() >= MAX_POOL_ORIGINS {
+            return;
+        }
+    }
+    let entry = guard.entry(origin).or_default();
+    entry.retain(|c| c.last_used.elapsed() <= POOL_IDLE_TTL);
+    if entry.len() < MAX_IDLE_PER_ORIGIN {
+        entry.push(PooledConn {
+            stream,
+            last_used: Instant::now(),
+        });
+    }
+}
+
+#[cfg(feature = "https-transport")]
+fn open_tls_stream(
+    parsed: &HttpsUrl,
+    tls_config: Arc<ClientConfig>,
+) -> Result<StreamOwned<ClientConnection, TcpStream>, String> {
+    let server_name = ServerName::try_from(parsed.host.clone())
+        .map_err(|_| format!("invalid TLS server name '{}'", parsed.host))?;
+
+    let addrs: Vec<_> = (parsed.host.as_str(), parsed.port)
+        .to_socket_addrs()
+        .map_err(|e| format!("DNS resolution failed for '{}': {e}", parsed.host))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("no addresses resolved for '{}'", parsed.host));
+    }
+    let mut tcp = None;
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(stream) => {
+                tcp = Some(stream);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let tcp = tcp.ok_or_else(|| {
+        format!(
+            "TCP connect to {}:{} failed: {}",
+            parsed.host,
+            parsed.port,
+            last_err
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "unknown error".to_owned())
+        )
+    })?;
+    let _ = tcp.set_nodelay(true);
+    tcp.set_read_timeout(Some(IO_TIMEOUT))
+        .map_err(|e| format!("failed to set read timeout: {e}"))?;
+    tcp.set_write_timeout(Some(IO_TIMEOUT))
+        .map_err(|e| format!("failed to set write timeout: {e}"))?;
+
+    let conn = ClientConnection::new(tls_config, server_name)
+        .map_err(|e| format!("TLS connection init failed: {e}"))?;
+    Ok(StreamOwned::new(conn, tcp))
+}
+
+#[cfg(feature = "https-transport")]
+fn write_http_request<W: Write>(
+    writer: &mut W,
+    header_bytes: &[u8],
+    body: Option<&[u8]>,
+) -> Result<(), String> {
+    if let Some(payload) = body {
+        let mut combined = Vec::with_capacity(header_bytes.len().saturating_add(payload.len()));
+        combined.extend_from_slice(header_bytes);
+        combined.extend_from_slice(payload);
+        writer
+            .write_all(&combined)
+            .map_err(|e| format!("HTTPS write failed: {e}"))?;
+    } else {
+        writer
+            .write_all(header_bytes)
+            .map_err(|e| format!("HTTPS write failed: {e}"))?;
+    }
+    writer
+        .flush()
+        .map_err(|e| format!("HTTPS flush failed: {e}"))?;
+    Ok(())
 }
 
 /// Performs a bounded HTTPS `GET` request and returns the UTF-8 response body.
@@ -390,50 +616,11 @@ fn https_request_impl(
     bearer_token: Option<&str>,
 ) -> Result<Vec<u8>, String> {
     let parsed = HttpsUrl::parse(raw_url)?;
-    let tls_config = build_tls_config(ca_bundle)?;
-    let server_name = ServerName::try_from(parsed.host.clone())
-        .map_err(|_| format!("invalid TLS server name '{}'", parsed.host))?;
-
-    let addrs: Vec<_> = (parsed.host.as_str(), parsed.port)
-        .to_socket_addrs()
-        .map_err(|e| format!("DNS resolution failed for '{}': {e}", parsed.host))?
-        .collect();
-    if addrs.is_empty() {
-        return Err(format!("no addresses resolved for '{}'", parsed.host));
-    }
-    let mut tcp = None;
-    let mut last_err = None;
-    for addr in addrs {
-        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
-            Ok(stream) => {
-                tcp = Some(stream);
-                break;
-            }
-            Err(e) => last_err = Some(e),
-        }
-    }
-    let tcp = tcp.ok_or_else(|| {
-        format!(
-            "TCP connect to {}:{} failed: {}",
-            parsed.host,
-            parsed.port,
-            last_err
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "unknown error".to_owned())
-        )
-    })?;
-    tcp.set_read_timeout(Some(IO_TIMEOUT))
-        .map_err(|e| format!("failed to set read timeout: {e}"))?;
-    tcp.set_write_timeout(Some(IO_TIMEOUT))
-        .map_err(|e| format!("failed to set write timeout: {e}"))?;
-
-    let conn = ClientConnection::new(tls_config, server_name)
-        .map_err(|e| format!("TLS connection init failed: {e}"))?;
-    let mut stream = StreamOwned::new(conn, tcp);
+    let (ca_key, tls_config) = build_tls_config(ca_bundle)?;
 
     let accept_val = accept.unwrap_or("*/*");
     let mut req = format!(
-        "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: pqvcs-sign/0.1\r\nAccept: {accept_val}\r\nConnection: close\r\n",
+        "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: pqvcs-sign/0.1\r\nAccept: {accept_val}\r\nConnection: keep-alive\r\n",
         parsed.path_and_query, parsed.host_header
     );
     if let Some(token) = bearer_token {
@@ -458,40 +645,29 @@ fn https_request_impl(
     }
     req.push_str("\r\n");
 
-    stream
-        .write_all(req.as_bytes())
-        .map_err(|e| format!("HTTPS write failed: {e}"))?;
-    if let Some(payload) = body {
-        stream
-            .write_all(payload)
-            .map_err(|e| format!("HTTPS body write failed: {e}"))?;
-    }
-    stream
-        .flush()
-        .map_err(|e| format!("HTTPS flush failed: {e}"))?;
+    let origin = OriginKey {
+        host: parsed.host.clone(),
+        port: parsed.port,
+        ca_key,
+    };
 
-    let total_cap = MAX_HEADER_BYTES
-        .saturating_add(max_body_bytes)
-        .saturating_add(1024);
-    let mut raw_resp = Vec::new();
-    let cap_u64 = u64::try_from(total_cap).unwrap_or(u64::MAX);
-    match Read::take(&mut stream, cap_u64.saturating_add(1)).read_to_end(&mut raw_resp) {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !raw_resp.is_empty() => {
-            // Some HTTP/1.1 servers close TCP after writing the response without
-            // sending a TLS close_notify alert; `parse_http_response` still
-            // strictly checks Content-Length / chunked termination below.
+    if let Some(mut pooled) = take_pooled_conn(&origin)
+        && write_http_request(&mut pooled, req.as_bytes(), body).is_ok()
+    {
+        let (resp_body, reusable) = read_http_response(&mut pooled, max_body_bytes, &parsed.host)?;
+        if reusable {
+            return_pooled_conn(origin, pooled);
         }
-        Err(e) => return Err(format!("HTTPS read failed: {e}")),
-    }
-    if raw_resp.len() > total_cap {
-        return Err(format!(
-            "HTTPS response from '{}' exceeded size limit of {max_body_bytes} bytes",
-            parsed.host
-        ));
+        return Ok(resp_body);
     }
 
-    parse_http_response(&raw_resp, max_body_bytes)
+    let mut stream = open_tls_stream(&parsed, tls_config)?;
+    write_http_request(&mut stream, req.as_bytes(), body)?;
+    let (resp_body, reusable) = read_http_response(&mut stream, max_body_bytes, &parsed.host)?;
+    if reusable {
+        return_pooled_conn(origin, stream);
+    }
+    Ok(resp_body)
 }
 
 #[cfg(feature = "https-transport")]
@@ -499,29 +675,68 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
-#[cfg(feature = "https-transport")]
+#[cfg(all(test, feature = "https-transport"))]
 fn parse_http_response(raw: &[u8], max_body_bytes: usize) -> Result<Vec<u8>, String> {
-    let Some(header_end) = find_header_end(raw) else {
-        return Err("malformed HTTP response: missing header terminator".to_owned());
+    let mut cursor = std::io::Cursor::new(raw);
+    read_http_response(&mut cursor, max_body_bytes, "test").map(|(body, _)| body)
+}
+
+#[cfg(feature = "https-transport")]
+fn read_http_response<R: Read>(
+    reader: &mut R,
+    max_body_bytes: usize,
+    host: &str,
+) -> Result<(Vec<u8>, bool), String> {
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_read_cap = MAX_HEADER_BYTES.saturating_add(4);
+    let header_end = loop {
+        if let Some(pos) = find_header_end(&raw) {
+            break pos;
+        }
+        if raw.len() > header_read_cap {
+            return Err("HTTP response headers exceeded 16 KiB".to_owned());
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => {
+                if raw.is_empty() {
+                    return Err("empty HTTP response".to_owned());
+                }
+                return Err("malformed HTTP response: missing header terminator".to_owned());
+            }
+            Ok(n) => {
+                raw.extend_from_slice(chunk.get(..n).unwrap_or_default());
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
+                if raw.is_empty() {
+                    return Err("empty HTTP response".to_owned());
+                }
+                return Err("malformed HTTP response: missing header terminator".to_owned());
+            }
+            Err(e) => return Err(format!("HTTPS read failed: {e}")),
+        }
     };
     if header_end > MAX_HEADER_BYTES {
         return Err("HTTP response headers exceeded 16 KiB".to_owned());
     }
     let header_bytes = raw.get(..header_end).unwrap_or_default();
-    let body_bytes = raw.get(header_end.saturating_add(4)..).unwrap_or_default();
+    let leftover = raw.get(header_end.saturating_add(4)..).unwrap_or_default();
     let header_text =
         std::str::from_utf8(header_bytes).map_err(|_| "HTTP headers are not UTF-8".to_owned())?;
     let mut lines = header_text.split("\r\n");
     let status_line = lines
         .next()
         .ok_or_else(|| "empty HTTP response".to_owned())?;
-    let status_code = parse_status_code(status_line)?;
+    let (is_http_10, status_code) = parse_status_line(status_line)?;
     if !(200..300).contains(&status_code) {
         return Err(format!("HTTPS server returned HTTP status {status_code}"));
     }
 
     let mut is_chunked = false;
     let mut content_length: Option<usize> = None;
+    let mut conn_close = false;
+    let mut conn_keep_alive = false;
     for line in lines {
         if let Some((name, val)) = line.split_once(':') {
             let name_lower = name.trim().to_ascii_lowercase();
@@ -531,41 +746,90 @@ fn parse_http_response(raw: &[u8], max_body_bytes: usize) -> Result<Vec<u8>, Str
             {
                 is_chunked = true;
             } else if name_lower == "content-length" {
-                content_length = Some(
-                    val_trimmed
-                        .parse::<usize>()
-                        .map_err(|_| "invalid HTTP Content-Length header".to_owned())?,
-                );
+                let parsed_len = val_trimmed
+                    .parse::<usize>()
+                    .map_err(|_| "invalid HTTP Content-Length header".to_owned())?;
+                if let Some(prev) = content_length
+                    && prev != parsed_len
+                {
+                    return Err("conflicting HTTP Content-Length headers".to_owned());
+                }
+                content_length = Some(parsed_len);
+            } else if name_lower == "connection" {
+                for token in val_trimmed.split(',') {
+                    let t = token.trim();
+                    if t.eq_ignore_ascii_case("close") {
+                        conn_close = true;
+                    } else if t.eq_ignore_ascii_case("keep-alive") {
+                        conn_keep_alive = true;
+                    }
+                }
             }
         }
     }
+    let server_close = conn_close || (is_http_10 && !conn_keep_alive);
 
-    let decoded = if is_chunked {
-        decode_chunked_body(body_bytes, max_body_bytes)?
-    } else if let Some(len) = content_length {
+    if is_chunked {
+        let (decoded, had_extra) = read_chunked_body(reader, leftover, max_body_bytes)?;
+        return Ok((decoded, !server_close && !had_extra));
+    }
+
+    if let Some(len) = content_length {
         if len > max_body_bytes {
             return Err(format!(
                 "HTTPS response Content-Length ({len}) exceeds limit of {max_body_bytes} bytes"
             ));
         }
-        let slice = body_bytes
-            .get(..len)
-            .ok_or_else(|| "truncated HTTPS response body".to_owned())?;
-        slice.to_vec()
-    } else {
-        if body_bytes.len() > max_body_bytes {
-            return Err(format!(
-                "HTTPS response body exceeds limit of {max_body_bytes} bytes"
-            ));
+        if leftover.len() > len {
+            let slice = leftover.get(..len).unwrap_or_default();
+            return Ok((slice.to_vec(), false));
         }
-        body_bytes.to_vec()
-    };
+        let mut body = Vec::with_capacity(len);
+        body.extend_from_slice(leftover);
+        let mut buf = [0u8; 8192];
+        while body.len() < len {
+            let want = len.saturating_sub(body.len()).min(buf.len());
+            let target = buf.get_mut(..want).unwrap_or_default();
+            match reader.read(target) {
+                Ok(0) => return Err("truncated HTTPS response body".to_owned()),
+                Ok(n) => body.extend_from_slice(buf.get(..n).unwrap_or_default()),
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
+                    return Err("truncated HTTPS response body".to_owned());
+                }
+                Err(e) => return Err(format!("HTTPS read failed: {e}")),
+            }
+        }
+        return Ok((body, !server_close));
+    }
 
-    Ok(decoded)
+    // Close-delimited HTTP/1.1 response: read until EOF (never reusable).
+    if leftover.len() > max_body_bytes {
+        return Err(format!(
+            "HTTPS response from '{host}' exceeded size limit of {max_body_bytes} bytes"
+        ));
+    }
+    let mut body = leftover.to_vec();
+    let remaining_cap = max_body_bytes.saturating_sub(body.len()).saturating_add(1);
+    let cap_u64 = u64::try_from(remaining_cap).unwrap_or(u64::MAX);
+    match Read::take(reader, cap_u64).read_to_end(&mut body) {
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof && !body.is_empty() => {
+            // Some HTTP/1.1 servers close TCP after writing the response without
+            // sending a TLS close_notify alert.
+        }
+        Err(e) => return Err(format!("HTTPS read failed: {e}")),
+    }
+    if body.len() > max_body_bytes {
+        return Err(format!(
+            "HTTPS response from '{host}' exceeded size limit of {max_body_bytes} bytes"
+        ));
+    }
+    Ok((body, false))
 }
 
 #[cfg(feature = "https-transport")]
-fn parse_status_code(status_line: &str) -> Result<u16, String> {
+fn parse_status_line(status_line: &str) -> Result<(bool, u16), String> {
     let mut parts = status_line.split_whitespace();
     let version = parts
         .next()
@@ -573,30 +837,127 @@ fn parse_status_code(status_line: &str) -> Result<u16, String> {
     if !version.starts_with("HTTP/1.") {
         return Err(format!("unsupported HTTP response version '{version}'"));
     }
+    let is_http_10 = version == "HTTP/1.0";
     let code_str = parts
         .next()
         .ok_or_else(|| "missing HTTP status code".to_owned())?;
-    code_str
+    let code = code_str
         .parse::<u16>()
-        .map_err(|_| format!("invalid HTTP status code '{code_str}'"))
+        .map_err(|_| format!("invalid HTTP status code '{code_str}'"))?;
+    Ok((is_http_10, code))
 }
 
 #[cfg(feature = "https-transport")]
-fn decode_chunked_body(mut data: &[u8], max_body_bytes: usize) -> Result<Vec<u8>, String> {
+struct PrefixReader<'a, R: Read> {
+    initial: &'a [u8],
+    pos: usize,
+    reader: &'a mut R,
+}
+
+#[cfg(feature = "https-transport")]
+impl<'a, R: Read> PrefixReader<'a, R> {
+    fn read_byte(&mut self) -> Result<Option<u8>, String> {
+        if let Some(&b) = self.initial.get(self.pos) {
+            self.pos = self.pos.saturating_add(1);
+            return Ok(Some(b));
+        }
+        let mut single = [0u8; 1];
+        loop {
+            match self.reader.read(&mut single) {
+                Ok(0) => return Ok(None),
+                Ok(_) => return Ok(single.first().copied()),
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(None),
+                Err(e) => return Err(format!("HTTPS read failed: {e}")),
+            }
+        }
+    }
+
+    fn read_line_crlf(&mut self, max_len: usize) -> Result<Vec<u8>, String> {
+        let mut line = Vec::new();
+        loop {
+            let Some(b) = self.read_byte()? else {
+                return Err("malformed chunked HTTP body".to_owned());
+            };
+            line.push(b);
+            if line.ends_with(b"\r\n") {
+                line.truncate(line.len().saturating_sub(2));
+                return Ok(line);
+            }
+            if line.len() > max_len {
+                return Err("malformed chunked HTTP body".to_owned());
+            }
+        }
+    }
+
+    fn read_exact_into(&mut self, out: &mut Vec<u8>, mut count: usize) -> Result<(), String> {
+        if count == 0 {
+            return Ok(());
+        }
+        let avail = self.initial.len().saturating_sub(self.pos);
+        if avail > 0 {
+            let take = avail.min(count);
+            let end = self.pos.saturating_add(take);
+            out.extend_from_slice(self.initial.get(self.pos..end).unwrap_or_default());
+            self.pos = end;
+            count = count.saturating_sub(take);
+        }
+        let mut buf = [0u8; 8192];
+        while count > 0 {
+            let want = count.min(buf.len());
+            let target = buf.get_mut(..want).unwrap_or_default();
+            match self.reader.read(target) {
+                Ok(0) => return Err("truncated HTTP chunk".to_owned()),
+                Ok(n) => {
+                    out.extend_from_slice(buf.get(..n).unwrap_or_default());
+                    count = count.saturating_sub(n);
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
+                    return Err("truncated HTTP chunk".to_owned());
+                }
+                Err(e) => return Err(format!("HTTPS read failed: {e}")),
+            }
+        }
+        Ok(())
+    }
+
+    fn has_buffered_leftover(&self) -> bool {
+        self.pos < self.initial.len()
+    }
+}
+
+#[cfg(feature = "https-transport")]
+fn read_chunked_body<R: Read>(
+    reader: &mut R,
+    initial: &[u8],
+    max_body_bytes: usize,
+) -> Result<(Vec<u8>, bool), String> {
+    let mut pr = PrefixReader {
+        initial,
+        pos: 0,
+        reader,
+    };
     let mut out = Vec::new();
     loop {
-        let Some(crlf) = data.windows(2).position(|w| w == b"\r\n") else {
-            return Err("malformed chunked HTTP body".to_owned());
-        };
-        let size_line = std::str::from_utf8(data.get(..crlf).unwrap_or_default())
-            .map_err(|_| "invalid chunk size line".to_owned())?;
+        let size_bytes = pr.read_line_crlf(MAX_CHUNK_LINE_BYTES)?;
+        let size_line =
+            std::str::from_utf8(&size_bytes).map_err(|_| "invalid chunk size line".to_owned())?;
         let size_hex = size_line.split(';').next().unwrap_or("").trim();
         let chunk_len = usize::from_str_radix(size_hex, 16)
             .map_err(|_| format!("invalid chunk size '{size_hex}'"))?;
-        data = data
-            .get(crlf.saturating_add(2)..)
-            .ok_or_else(|| "truncated chunked HTTP body".to_owned())?;
         if chunk_len == 0 {
+            let mut trailer_bytes = 0usize;
+            loop {
+                let trailer = pr.read_line_crlf(MAX_HEADER_BYTES)?;
+                if trailer.is_empty() {
+                    break;
+                }
+                trailer_bytes = trailer_bytes.saturating_add(trailer.len().saturating_add(2));
+                if trailer_bytes > MAX_HEADER_BYTES {
+                    return Err("HTTP chunked trailers exceeded 16 KiB".to_owned());
+                }
+            }
             break;
         }
         if out.len().saturating_add(chunk_len) > max_body_bytes {
@@ -604,60 +965,19 @@ fn decode_chunked_body(mut data: &[u8], max_body_bytes: usize) -> Result<Vec<u8>
                 "chunked HTTPS response exceeded limit of {max_body_bytes} bytes"
             ));
         }
-        let chunk = data
-            .get(..chunk_len)
-            .ok_or_else(|| "truncated HTTP chunk".to_owned())?;
-        out.extend_from_slice(chunk);
-        data = data
-            .get(chunk_len..)
+        pr.read_exact_into(&mut out, chunk_len)?;
+        let b0 = pr
+            .read_byte()?
             .ok_or_else(|| "truncated HTTP chunk trailer".to_owned())?;
-        if !data.starts_with(b"\r\n") {
+        let b1 = pr
+            .read_byte()?
+            .ok_or_else(|| "truncated HTTP chunk trailer".to_owned())?;
+        if b0 != b'\r' || b1 != b'\n' {
             return Err("missing CRLF after HTTP chunk".to_owned());
         }
-        data = data.get(2..).unwrap_or_default();
     }
-    Ok(out)
+    Ok((out, pr.has_buffered_leftover()))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn https_url_enforces_https_scheme_and_rejects_http() {
-        assert!(HttpsUrl::parse("http://example.com/.well-known/openid-configuration").is_err());
-        assert!(HttpsUrl::parse("https://user:pass@example.com/jwks").is_err());
-        let parsed =
-            HttpsUrl::parse("https://127.0.0.1:8443/.well-known/openid-configuration").unwrap();
-        assert_eq!(parsed.host, "127.0.0.1");
-        assert_eq!(parsed.port, 8443);
-        assert_eq!(parsed.path_and_query, "/.well-known/openid-configuration");
-        assert_eq!(parsed.host_header, "127.0.0.1:8443");
-    }
-
-    #[cfg(feature = "https-transport")]
-    #[test]
-    fn parse_chunked_http_response_enforces_size_limit() {
-        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
-        let body = parse_http_response(raw, 64).unwrap();
-        assert_eq!(body, b"hello world");
-        assert!(parse_http_response(raw, 8).is_err());
-    }
-
-    #[cfg(not(feature = "https-transport"))]
-    #[test]
-    fn disabled_https_transport_fails_closed_with_feature_guidance() {
-        let get_err = https_get_utf8("https://example.com/jwks", 1024, None, None).unwrap_err();
-        assert!(get_err.contains("--features https-transport"), "{get_err}");
-        assert!(get_err.contains("--oidc-jwks"), "{get_err}");
-        assert!(get_err.contains("--offline"), "{get_err}");
-
-        let post_err =
-            https_post_json_utf8("https://example.com/v1/entries", "{}", 1024, None, None)
-                .unwrap_err();
-        assert!(
-            post_err.contains("--features https-transport"),
-            "{post_err}"
-        );
-    }
-}
+mod tests;

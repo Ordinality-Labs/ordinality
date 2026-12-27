@@ -318,7 +318,7 @@ impl OfflineJwks {
     }
 }
 
-fn parse_jwt_compact(token: &str) -> Result<ParsedJwt, String> {
+pub(crate) fn parse_jwt_compact(token: &str) -> Result<ParsedJwt, String> {
     let mut parts = token.trim().split('.');
     let header_b64 = parts.next().ok_or_else(|| "malformed JWT".to_owned())?;
     let payload_b64 = parts.next().ok_or_else(|| "malformed JWT".to_owned())?;
