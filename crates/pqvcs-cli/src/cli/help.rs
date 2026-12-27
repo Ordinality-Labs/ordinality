@@ -312,7 +312,7 @@ pub(super) use top_level::{
     match_top_level_help_kind, TopLevelHelpKind, TOP_LEVEL_LONG_HELP_ANSI,
     TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
 };
-pub(super) use top_level::{resolve_top_level_help, TopLevelHelpStream};
+pub(super) use top_level::{resolve_top_level_help, try_write_top_level_help, TopLevelHelpStream};
 
 #[cfg(test)]
 pub(super) mod tests;

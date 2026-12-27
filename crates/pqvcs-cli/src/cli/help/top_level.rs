@@ -278,6 +278,25 @@ pub(in crate::cli) fn resolve_top_level_help(
     })
 }
 
+/// Writes pre-rendered top-level help to stdout/stderr when `raw_args` matches
+/// the fast path, returning the process exit code if handled.
+pub(in crate::cli) fn try_write_top_level_help(raw_args: &[OsString]) -> Option<u8> {
+    let top_help = resolve_top_level_help(
+        raw_args,
+        || std::io::IsTerminal::is_terminal(&std::io::stdout()),
+        || std::io::IsTerminal::is_terminal(&std::io::stderr()),
+    )?;
+    match top_help.stream {
+        TopLevelHelpStream::Stdout => {
+            let _ = std::io::Write::write_all(&mut std::io::stdout(), top_help.text.as_bytes());
+        }
+        TopLevelHelpStream::Stderr => {
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), top_help.text.as_bytes());
+        }
+    }
+    Some(top_help.exit_code)
+}
+
 pub(in crate::cli) const TOP_LEVEL_SHORT_HELP_PLAIN: &str = "\
 Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification
 
@@ -312,7 +331,7 @@ Options:
   -h, --help                     Print help (see more with '--help')
   -V, --version                  Print version
 
-Run `ord --help` or `ord help --all` for all 48 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 49 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_PLAIN: &str = "\
@@ -357,6 +376,7 @@ History editing and conflict resolution:
   rebase       Rebase revisions onto a new destination, preserving conflicts
   merge        Merge two or more revisions into a multi-parent change
   duplicate    Copy revisions with new Change_IDs, optionally onto a new destination
+  cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
   resolve      Inspect and resolve working-copy conflicts
 
 Agent control, proofs, and verification:
@@ -465,7 +485,7 @@ Options:
   \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m                     Print help (see more with '--help')
   \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version
 
-Run `ord --help` or `ord help --all` for all 48 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 49 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = "\
@@ -510,6 +530,7 @@ History editing and conflict resolution:
   rebase       Rebase revisions onto a new destination, preserving conflicts
   merge        Merge two or more revisions into a multi-parent change
   duplicate    Copy revisions with new Change_IDs, optionally onto a new destination
+  cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
   resolve      Inspect and resolve working-copy conflicts
 
 Agent control, proofs, and verification:
