@@ -30,6 +30,7 @@ import os
 import re
 import sys
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -85,6 +86,7 @@ class CrateInfo:
     lib_rs: Path | None
     bin_paths: set[Path] = field(default_factory=set)
     unpublished: bool = True
+    deps: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -129,6 +131,40 @@ def _is_unpublished(pkg_table: dict, workspace_publish: bool) -> bool:
     return False
 
 
+def _extract_manifest_deps(manifest: dict, ws_dep_pkg_map: dict[str, str]) -> set[str]:
+    """Extract dependency package names from standard and target-specific Cargo.toml tables."""
+    deps: set[str] = set()
+
+    def _collect(table: object) -> None:
+        if not isinstance(table, dict):
+            return
+        for dep_key, spec in table.items():
+            if not isinstance(dep_key, str):
+                continue
+            if isinstance(spec, dict):
+                pkg_name = spec.get("package")
+                if isinstance(pkg_name, str) and pkg_name:
+                    deps.add(pkg_name)
+                elif spec.get("workspace") is True:
+                    deps.add(ws_dep_pkg_map.get(dep_key, dep_key))
+                else:
+                    deps.add(dep_key)
+            else:
+                deps.add(dep_key)
+
+    for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+        _collect(manifest.get(section))
+
+    targets = manifest.get("target")
+    if isinstance(targets, dict):
+        for target_cfg in targets.values():
+            if isinstance(target_cfg, dict):
+                for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    _collect(target_cfg.get(section))
+
+    return deps
+
+
 def discover_workspace_crates(root: Path) -> list[CrateInfo]:
     """Discover all workspace member crates from the root Cargo.toml."""
     root_manifest = _load_toml(root / "Cargo.toml")
@@ -136,6 +172,13 @@ def discover_workspace_crates(root: Path) -> list[CrateInfo]:
     ws_pkg = workspace.get("package", {})
     ws_publish_raw = ws_pkg.get("publish", True)
     workspace_publish = bool(ws_publish_raw) if isinstance(ws_publish_raw, bool) else bool(ws_publish_raw)
+
+    ws_dep_pkg_map: dict[str, str] = {}
+    ws_deps = workspace.get("dependencies", {})
+    if isinstance(ws_deps, dict):
+        for dep_key, spec in ws_deps.items():
+            if isinstance(dep_key, str) and isinstance(spec, dict) and isinstance(spec.get("package"), str):
+                ws_dep_pkg_map[dep_key] = spec["package"]
 
     members = workspace.get("members", [])
     crates: list[CrateInfo] = []
@@ -180,8 +223,13 @@ def discover_workspace_crates(root: Path) -> list[CrateInfo]:
                 lib_rs=lib_rs,
                 bin_paths=bin_paths,
                 unpublished=_is_unpublished(pkg, workspace_publish),
+                deps=_extract_manifest_deps(manifest, ws_dep_pkg_map),
             )
         )
+
+    workspace_names = {c.name for c in crates}
+    for crate in crates:
+        crate.deps &= workspace_names
 
     crates.sort(key=lambda c: c.name)
     return crates
@@ -412,15 +460,15 @@ def _get_mp_context() -> multiprocessing.context.BaseContext | None:
 
 
 def _scan_crate(
-    args: tuple[Path, CrateInfo],
+    args: tuple[Path, CrateInfo, bool],
 ) -> tuple[str, list[set[str]], list[set[str]], list[set[str]], list[PubItem]]:
-    """Scan one crate's Rust files and collect its `pub` items in a worker process."""
-    resolved_root, crate = args
+    """Scan one crate's Rust files and optionally collect its `pub` items in a worker process."""
+    resolved_root, crate, collect_pub = args
     bin_set = crate.bin_paths
     lib_list: list[set[str]] = []
     test_list: list[set[str]] = []
     bin_list: list[set[str]] = []
-    cache_src = crate.unpublished and crate.lib_rs is not None
+    cache_src = collect_pub and crate.unpublished and crate.lib_rs is not None
     file_texts: dict[Path, str] = {}
 
     for rs_file in _collect_rs_files(crate.root_dir / "src"):
@@ -439,24 +487,92 @@ def _scan_crate(
     return crate.name, lib_list, test_list, bin_list, pub_items
 
 
-def audit_workspace(root: Path, jobs: int | None = None) -> dict[str, CrateAudit]:
-    """Audit all unpublished workspace library crates for unreferenced `pub` items."""
+def _resolve_scoped_target_crates(
+    resolved_root: Path,
+    crates: list[CrateInfo],
+    paths: Sequence[Path | str] | None,
+    baseline_path: Path | None = None,
+) -> set[str] | None:
+    """Map changed paths to owning unpublished library crates, or return None for a full workspace audit."""
+    if not paths:
+        return None
+
+    full_audit_triggers = {
+        (resolved_root / "Cargo.toml").resolve(),
+        (resolved_root / "scripts" / "visibility-ratchet-baseline.json").resolve(),
+        (resolved_root / "scripts" / "check-visibility-ratchet.py").resolve(),
+        (resolved_root / "scripts" / "check_visibility_ratchet.py").resolve(),
+        (resolved_root / "scripts" / "rust_lexer.py").resolve(),
+    }
+    if baseline_path is not None:
+        full_audit_triggers.add(baseline_path.resolve())
+
+    ordered_crates = sorted(crates, key=lambda c: len(c.root_dir.parts), reverse=True)
+    target_names: set[str] = set()
+    for raw_path in paths:
+        candidate = Path(raw_path)
+        resolved = candidate.resolve() if candidate.is_absolute() else (resolved_root / candidate).resolve()
+        if resolved in full_audit_triggers:
+            return None
+        for crate in ordered_crates:
+            if resolved == crate.root_dir or crate.root_dir in resolved.parents:
+                if crate.unpublished and crate.lib_rs is not None:
+                    target_names.add(crate.name)
+                break
+    return target_names
+
+
+def audit_workspace(
+    root: Path,
+    jobs: int | None = None,
+    paths: Sequence[Path | str] | None = None,
+    baseline_path: Path | None = None,
+) -> dict[str, CrateAudit]:
+    """Audit unpublished workspace library crates for unreferenced `pub` items.
+
+    When `paths` is provided (and does not touch root Cargo.toml, the baseline,
+    or the ratchet scripts), only the owning unpublished library crates are
+    audited, scanning those target crates, their direct reverse dependencies,
+    and root `examples/`.
+    """
     resolved_root = root.resolve()
     crates = discover_workspace_crates(resolved_root)
+    target_names = _resolve_scoped_target_crates(resolved_root, crates, paths, baseline_path=baseline_path)
+
+    if target_names is not None:
+        if not target_names:
+            return {}
+        reverse_deps: dict[str, list[CrateInfo]] = {c.name: [] for c in crates}
+        for crate in crates:
+            for dep in crate.deps:
+                if dep != crate.name and dep in reverse_deps:
+                    reverse_deps[dep].append(crate)
+
+        scan_crate_names = set(target_names)
+        for name in target_names:
+            for rdep in reverse_deps.get(name, ()):
+                scan_crate_names.add(rdep.name)
+        crates_to_scan = [c for c in crates if c.name in scan_crate_names]
+        scan_tasks = [(resolved_root, c, c.name in target_names) for c in crates_to_scan]
+    else:
+        reverse_deps = {}
+        crates_to_scan = crates
+        scan_tasks = [(resolved_root, c, True) for c in crates_to_scan]
+
     workers = _default_jobs() if jobs is None else max(1, jobs)
 
     scan_results: list[tuple[str, list[set[str]], list[set[str]], list[set[str]], list[PubItem]]] | None = None
-    mp_ctx = _get_mp_context() if (workers > 1 and len(crates) >= 4) else None
+    mp_ctx = _get_mp_context() if (workers > 1 and len(scan_tasks) >= 4) else None
     if mp_ctx is not None:
         try:
             with concurrent.futures.ProcessPoolExecutor(
-                max_workers=min(workers, len(crates)), mp_context=mp_ctx
+                max_workers=min(workers, len(scan_tasks)), mp_context=mp_ctx
             ) as executor:
-                scan_results = list(executor.map(_scan_crate, [(resolved_root, c) for c in crates]))
+                scan_results = list(executor.map(_scan_crate, scan_tasks))
         except (OSError, PermissionError):
             scan_results = None
     if scan_results is None:
-        scan_results = [_scan_crate((resolved_root, c)) for c in crates]
+        scan_results = [_scan_crate(task) for task in scan_tasks]
 
     crate_lib_idents: dict[str, list[set[str]]] = {}
     crate_own_test_idents: dict[str, list[set[str]]] = {}
@@ -477,10 +593,13 @@ def audit_workspace(root: Path, jobs: int | None = None) -> dict[str, CrateAudit
     for crate in crates:
         if not crate.unpublished or crate.lib_rs is None:
             continue
+        if target_names is not None and crate.name not in target_names:
+            continue
         pub_items = crate_pub_items[crate.name]
 
+        external_peers = reverse_deps[crate.name] if target_names is not None else crates
         ext_idents: set[str] = set()
-        for other in crates:
+        for other in external_peers:
             if other.name == crate.name:
                 continue
             for file_idents in (
@@ -587,12 +706,18 @@ def tighten_baseline(root: Path, baseline_path: Path, jobs: int | None = None) -
 
 
 def check_ratchet(
-    root: Path, baseline_path: Path, check_slack: bool = False,
-    slack_tolerance: int = 0, jobs: int | None = None,
+    root: Path,
+    baseline_path: Path,
+    check_slack: bool = False,
+    slack_tolerance: int = 0,
+    jobs: int | None = None,
+    paths: Sequence[Path | str] | None = None,
 ) -> RatchetResult:
-    """Check all unpublished workspace library crates against the visibility ratchet baseline."""
+    """Check unpublished workspace library crates against the visibility ratchet baseline."""
+    if paths and check_slack:
+        raise ValueError("--check-slack cannot be combined with scoped file paths.")
     baseline = load_baseline(baseline_path)
-    audits = audit_workspace(root, jobs=jobs)
+    audits = audit_workspace(root, jobs=jobs, paths=paths, baseline_path=baseline_path)
     result = RatchetResult(audits=audits)
 
     for name, audit in sorted(audits.items()):
@@ -665,6 +790,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--jobs", type=int, default=_default_jobs(),
         help="Number of worker processes for per-crate scanning (default: min(cpu_count, 8); 1 for serial).",
     )
+    parser.add_argument(
+        "paths", nargs="*", type=Path,
+        help="Optional changed file paths to scope the audit to owning crates.",
+    )
     return parser.parse_args(argv)
 
 
@@ -683,6 +812,13 @@ def main(argv: list[str]) -> int:
         return 2
     if args.write_baseline and args.tighten_baseline:
         print("ERROR: --write-baseline and --tighten-baseline cannot be combined.", file=sys.stderr)
+        return 2
+    if args.paths and (args.write_baseline or args.tighten_baseline or args.check_slack):
+        print(
+            "ERROR: scoped file paths cannot be combined with --write-baseline, "
+            "--tighten-baseline, or --check-slack.",
+            file=sys.stderr,
+        )
         return 2
 
     if args.write_baseline:
@@ -706,6 +842,7 @@ def main(argv: list[str]) -> int:
         result = check_ratchet(
             root, baseline_path, check_slack=args.check_slack,
             slack_tolerance=args.slack_tolerance, jobs=args.jobs,
+            paths=args.paths or None,
         )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"ERROR: failed to run visibility ratchet: {exc}", file=sys.stderr)
