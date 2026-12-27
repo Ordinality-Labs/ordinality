@@ -4,7 +4,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -534,19 +533,11 @@ fn materialize_tree_for_exec(
 }
 
 fn run_shell_command(work_root: &Path, cmd: &str) -> Result<std::process::ExitStatus, CliError> {
-    #[cfg(windows)]
-    let mut command = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", cmd]);
-        c
-    };
-    #[cfg(not(windows))]
-    let mut command = {
-        let mut c = Command::new("sh");
-        c.args(["-c", cmd]);
-        c
-    };
-    command.current_dir(work_root).status().map_err(|source| {
+    let mut command =
+        pqvcs_cli_core::executable::shell_command(cmd, Some(work_root)).map_err(|source| {
+            CliError::Integrate(format!("failed to run exec command '{cmd}': {source}"))
+        })?;
+    command.status().map_err(|source| {
         CliError::Integrate(format!("failed to run exec command '{cmd}': {source}"))
     })
 }

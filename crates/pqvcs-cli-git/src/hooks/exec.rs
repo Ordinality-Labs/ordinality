@@ -228,8 +228,8 @@ pub(super) fn run_shell_command(
 ) -> Result<(), CliError> {
     #[cfg(not(windows))]
     let mut command = {
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c").arg(shell_command);
+        let mut cmd = pqvcs_cli_core::executable::shell_command(shell_command, None)
+            .map_err(|err| hook_failed(stage, label, err.to_string()))?;
         if !extra_args.is_empty() {
             cmd.arg("_").args(extra_args);
         }
@@ -538,10 +538,8 @@ pub fn build_windows_shell_command(
     stage: &str,
     label: &str,
 ) -> Result<Command, CliError> {
-    validate_windows_shell_command(shell_command, stage, label)?;
-    let mut cmd = Command::new("cmd");
-    cmd.arg("/D").arg("/C").arg(shell_command);
-    Ok(cmd)
+    pqvcs_cli_core::executable::windows_shell_command(shell_command, None)
+        .map_err(|err| hook_failed(stage, label, err.to_string()))
 }
 
 #[cfg(unix)]
