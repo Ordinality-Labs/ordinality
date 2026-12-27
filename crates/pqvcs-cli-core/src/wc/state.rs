@@ -45,7 +45,8 @@ pub use records::{FlatEntries, WcRecords};
 #[cfg(test)]
 use journal::JOURNAL_MAX_FRAMES;
 use journal::{
-    encode_frame, encode_header, replay_journal, JournalMeta, JOURNAL_FILE_NAME, JOURNAL_HEADER_LEN,
+    encode_frame, encode_header, replay_journal, resolve_base_crc32c, JournalMeta,
+    JOURNAL_FILE_NAME, JOURNAL_HEADER_LEN,
 };
 
 /// The cache's file name in `.ord`.
@@ -479,28 +480,32 @@ impl WcState {
         })?;
         let base_len = bytes.len() as u64;
         let base_written_ms = state.written_ms;
-        let base_crc32c = pqvcs_kernel::crc32c(&bytes);
 
         let jpath = journal_path_for(file);
-        let (journal_exists, journal_len, journal_frames, needs_compaction) = match fs::read(&jpath)
-        {
-            Ok(jbytes) => {
-                match replay_journal(&mut state, base_len, base_written_ms, base_crc32c, &jbytes) {
-                    Ok(Some(replay)) => {
-                        (true, replay.valid_len, replay.frames, replay.truncated_tail)
-                    }
-                    Ok(None) => (false, 0, 0, false),
-                    Err(e) => {
-                        return Err(CliError::corrupt_local_metadata(
-                            jpath,
-                            format!("corrupt wc-state journal: {e}"),
-                        ));
+        let (base_crc32c, journal_exists, journal_len, journal_frames, needs_compaction) =
+            match fs::read(&jpath) {
+                Ok(jbytes) => {
+                    let crc = pqvcs_kernel::crc32c(&bytes);
+                    match replay_journal(&mut state, base_len, base_written_ms, crc, &jbytes) {
+                        Ok(Some(replay)) => (
+                            Some(crc),
+                            true,
+                            replay.valid_len,
+                            replay.frames,
+                            replay.truncated_tail,
+                        ),
+                        Ok(None) => (Some(crc), false, 0, 0, false),
+                        Err(e) => {
+                            return Err(CliError::corrupt_local_metadata(
+                                jpath,
+                                format!("corrupt wc-state journal: {e}"),
+                            ));
+                        }
                     }
                 }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (false, 0, 0, false),
-            Err(e) => return Err(CliError::io(jpath, e)),
-        };
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false, 0, 0, false),
+                Err(e) => return Err(CliError::io(jpath, e)),
+            };
 
         state.journal_meta = Some(JournalMeta {
             base_len,
@@ -545,7 +550,6 @@ impl WcState {
     fn save_base_to(&self, dir: &Path) -> Result<JournalMeta, CliError> {
         let bytes = self.encode()?;
         let base_len = bytes.len() as u64;
-        let base_crc32c = pqvcs_kernel::crc32c(&bytes);
         let target = dir.join(FILE_NAME);
         let (temp, mut file) =
             temp_name::create_prefixed_temp_file(dir, temp_name::WC_STATE_TEMP_PREFIX)
@@ -568,7 +572,7 @@ impl WcState {
         Ok(JournalMeta {
             base_len,
             base_written_ms: self.written_ms,
-            base_crc32c,
+            base_crc32c: None,
             journal_exists: false,
             journal_len: 0,
             journal_frames: 0,
@@ -624,10 +628,14 @@ impl WcState {
                 Err(e) => return Err(CliError::io(jpath, e)),
             }
         }
-        // Creating a new journal file: write header + first frame to a staging
-        // temp file and atomically rename. As a rebuildable cache, it relies on
-        // the oplog durability boundary instead of blocking fsyncs.
-        let header = encode_header(meta.base_len, meta.base_written_ms, meta.base_crc32c);
+        // Creating a new journal file: resolve base CRC32C lazily (falling back
+        // to base compaction if the base file vanished or changed size), then
+        // write header + first frame to a staging temp file and atomically rename.
+        let Some(base_crc32c) = resolve_base_crc32c(&dir.join(FILE_NAME), meta)? else {
+            self.journal_meta = Some(self.save_base_to(dir)?);
+            return Ok(());
+        };
+        let header = encode_header(meta.base_len, meta.base_written_ms, base_crc32c);
         let (temp, mut file) =
             temp_name::create_prefixed_temp_file(dir, temp_name::WC_STATE_JOURNAL_TEMP_PREFIX)
                 .map_err(|(path, source)| CliError::io(path, source))?;
@@ -642,6 +650,7 @@ impl WcState {
             return Err(CliError::io(jpath, e));
         }
         self.journal_meta = Some(JournalMeta {
+            base_crc32c: Some(base_crc32c),
             journal_exists: true,
             journal_len: (JOURNAL_HEADER_LEN as u64).saturating_add(frame.len() as u64),
             journal_frames: 1,
