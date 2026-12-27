@@ -28,7 +28,9 @@ use super::{abs_path, Stat};
 use super::{
     split_last, CliError, Ctx, Disk, Entry, EntryKind, PathState, Repo, WcFingerprint, WcState,
 };
-#[cfg(any(unix, windows))]
+#[cfg(unix)]
+use crate::wc::state::unix_fingerprint_settled_threshold_ns;
+#[cfg(windows)]
 use crate::wc::state::FAST_PATH_MARGIN_NS;
 
 impl<'a> Ctx<'a> {
@@ -74,7 +76,7 @@ impl<'a> Ctx<'a> {
             return Ok(None);
         }
         let old_written_ns = old.written_ms.checked_mul(1_000_000);
-        let threshold = ctime_ns.checked_add(FAST_PATH_MARGIN_NS);
+        let threshold = unix_fingerprint_settled_threshold_ns(rec.mtime_ns, ctime_ns);
         let settled = matches!(
             (threshold, old_written_ns),
             (Some(t), Some(w)) if t < w && t < observed_ns
@@ -220,8 +222,8 @@ impl<'a> Ctx<'a> {
     /// Attempts to reuse the Step 3 regular-file inspection result via
     /// `statat(SYMLINK_NOFOLLOW)` against the cached parent FD. Succeeds only
     /// when every fingerprint field matches `(dev, ino, size, mtime_ns,
-    /// ctime_ns, mode)`, `ctime` is strictly older than the racy-clean
-    /// threshold, and the stored content is already known.
+    /// ctime_ns, mode)`, both `mtime_ns` and `ctime_ns` are strictly older than
+    /// the racy-clean threshold, and the stored content is already known.
     #[cfg(unix)]
     pub(super) fn try_reuse_prepass(&mut self, path: &[u8]) -> Result<Option<Disk>, CliError> {
         let Some(cached) = self.prepass_files.get(path).cloned() else {
@@ -237,9 +239,7 @@ impl<'a> Ctx<'a> {
         if fp.ctime_ns == 0 || fp.mtime_ns == 0 {
             return Ok(None);
         }
-        if !fp
-            .ctime_ns
-            .checked_add(FAST_PATH_MARGIN_NS)
+        if !unix_fingerprint_settled_threshold_ns(fp.mtime_ns, fp.ctime_ns)
             .is_some_and(|threshold| threshold < cached.observed_ns)
         {
             return Ok(None);
