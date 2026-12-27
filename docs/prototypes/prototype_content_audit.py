@@ -32,6 +32,7 @@ try:
         audit_live_prototype_execution,
         check_proof_verify_trust_anchors,
         collect_tryit_diagnostic_only_errors,
+        collect_tryit_html_proof_findings,
         extract_tryit_installer_invocations,
         extract_tryit_quickstart_sequences,
     )
@@ -48,6 +49,7 @@ except ModuleNotFoundError:
         audit_live_prototype_execution,
         check_proof_verify_trust_anchors,
         collect_tryit_diagnostic_only_errors,
+        collect_tryit_html_proof_findings,
         extract_tryit_installer_invocations,
         extract_tryit_quickstart_sequences,
     )

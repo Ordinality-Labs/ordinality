@@ -423,3 +423,22 @@ def collect_tryit_diagnostic_only_errors(rel: str, text: str) -> list[dict[str, 
         for line_no, line in enumerate(text.splitlines(), start=1)
         if '"diagnosticOnly"' in line
     ]
+
+
+def collect_tryit_html_proof_findings(
+    path: Path,
+    text: str,
+    extracted_commands: list[tuple[int, str]],
+    unshipped_counts: dict[str, int],
+    findings: list[str],
+) -> None:
+    """Append TryIt.html diagnosticOnly and bare proof-verify findings."""
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if '"diagnosticOnly"' in line:
+            unshipped_counts["diagnostic-only-camel"] = unshipped_counts.get("diagnostic-only-camel", 0) + 1
+            findings.append(f'{path}:{line_no}: unshipped[diagnostic-only-camel]: "diagnosticOnly"')
+    for line_no, cmd in extracted_commands:
+        trust_err = check_proof_verify_trust_anchors(cmd)
+        if trust_err is not None:
+            unshipped_counts["bare-proof-verify"] = unshipped_counts.get("bare-proof-verify", 0) + 1
+            findings.append(f"{path}:{line_no}: unshipped[bare-proof-verify]: {trust_err}")
