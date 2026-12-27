@@ -34,7 +34,7 @@ pub(super) fn agent_diff(args: &AgentDiffArgs, ctx: &RunContext) -> Result<(), C
         &changed,
         &include,
         &[],
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
         &args.run,
     )?;
 
@@ -130,7 +130,7 @@ pub(crate) fn filter_changed_paths(
     changed: &BTreeSet<Vec<u8>>,
     include: &[Vec<u8>],
     exclude: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
     run_label: &str,
 ) -> Result<BTreeSet<Vec<u8>>, CliError> {
     if include.is_empty() && exclude.is_empty() {
@@ -142,7 +142,7 @@ pub(crate) fn filter_changed_paths(
     } else {
         let mut matched = BTreeSet::new();
         for filter in include {
-            let resolved = resolve_changed_filter(changed, filter, case_insensitive)?;
+            let resolved = resolve_changed_filter(changed, filter, folding)?;
             let Some(prefix) = resolved else {
                 return Err(CliError::PathNotChangedByRun {
                     path: filter.clone(),
@@ -155,7 +155,7 @@ pub(crate) fn filter_changed_paths(
     };
 
     for filter in exclude {
-        if let Some(prefix) = resolve_changed_filter(changed, filter, case_insensitive)? {
+        if let Some(prefix) = resolve_changed_filter(changed, filter, folding)? {
             let mut to_remove = BTreeSet::new();
             collect_matching_paths(&selected, &prefix, &mut to_remove);
             for path in to_remove {

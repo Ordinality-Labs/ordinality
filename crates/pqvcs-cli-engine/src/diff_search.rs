@@ -70,7 +70,7 @@ impl DiffFilter {
         selected: &HashSet<ObjectId>,
         changes: &mut HashMap<ObjectId, Change>,
         path_filters: &[Vec<Vec<u8>>],
-        case_insensitive: bool,
+        folding: crate::wc::portable::NameFolding,
     ) -> Result<HashSet<ObjectId>, CliError> {
         let mut tree_cache = TreeCache::new(store);
         let mut kept = HashSet::with_capacity(selected.len());
@@ -81,7 +81,7 @@ impl DiffFilter {
                 changes,
                 &mut tree_cache,
                 path_filters,
-                case_insensitive,
+                folding,
             )? {
                 kept.insert(id.clone());
             }
@@ -97,17 +97,10 @@ impl DiffFilter {
         changes: &mut HashMap<ObjectId, Change>,
         tree_cache: &mut TreeCache<'_>,
         path_filters: &[Vec<Vec<u8>>],
-        case_insensitive: bool,
+        folding: crate::wc::portable::NameFolding,
     ) -> Result<bool, CliError> {
         let change = load_change_cached(store, id, changes)?;
-        self.matches_revision(
-            store,
-            &change,
-            changes,
-            tree_cache,
-            path_filters,
-            case_insensitive,
-        )
+        self.matches_revision(store, &change, changes, tree_cache, path_filters, folding)
     }
 
     /// Returns `true` if `change` (compared against its first parent, or an
@@ -120,7 +113,7 @@ impl DiffFilter {
         changes: &mut HashMap<ObjectId, Change>,
         tree_cache: &mut TreeCache<'_>,
         path_filters: &[Vec<Vec<u8>>],
-        case_insensitive: bool,
+        folding: crate::wc::portable::NameFolding,
     ) -> Result<bool, CliError> {
         let mut changed_entries: Vec<TreeDiffEntry> = Vec::new();
         if let Some(parent_id) = change.parents.first() {
@@ -129,18 +122,14 @@ impl DiffFilter {
                 return Ok(false);
             }
             tree_cache.diff_entries_into(&parent_tree, &change.tree, &mut |path, entry| {
-                if path_matches_any(&path, path_filters, case_insensitive)
-                    && is_candidate_diff(&entry)
-                {
+                if path_matches_any(&path, path_filters, folding) && is_candidate_diff(&entry) {
                     changed_entries.push(entry);
                 }
             })?;
         } else {
             let diff = tree_cache.diff_from_empty_with(&change.tree, EmptyDirs::Omit)?;
             for (path, entry) in diff {
-                if path_matches_any(&path, path_filters, case_insensitive)
-                    && is_candidate_diff(&entry)
-                {
+                if path_matches_any(&path, path_filters, folding) && is_candidate_diff(&entry) {
                     changed_entries.push(entry);
                 }
             }
@@ -210,17 +199,25 @@ fn is_candidate_diff(entry: &TreeDiffEntry) -> bool {
     true
 }
 
-fn path_matches_any(path: &[u8], filters: &[Vec<Vec<u8>>], case_insensitive: bool) -> bool {
+fn path_matches_any(
+    path: &[u8],
+    filters: &[Vec<Vec<u8>>],
+    folding: crate::wc::portable::NameFolding,
+) -> bool {
     if filters.is_empty() {
         return true;
     }
     filters
         .iter()
-        .any(|filter| path_matches_filter(path, filter, case_insensitive))
+        .any(|filter| path_matches_filter(path, filter, folding))
 }
 
-fn path_matches_filter(path: &[u8], filter: &[Vec<u8>], case_insensitive: bool) -> bool {
-    tree_path::path_matches_prefix_components(path, filter, case_insensitive)
+fn path_matches_filter(
+    path: &[u8],
+    filter: &[Vec<u8>],
+    folding: crate::wc::portable::NameFolding,
+) -> bool {
+    tree_path::path_matches_prefix_components(path, filter, folding)
 }
 
 /// Reads a text blob up to [`MAX_DIFF_SEARCH_BLOB_BYTES`] using
@@ -377,15 +374,16 @@ mod tests {
         changes.insert(r0_id, r0.clone());
         changes.insert(r1_id, r1.clone());
         let mut tree_cache = TreeCache::new(&store);
+        let strict = crate::wc::portable::NameFolding::default();
 
         assert!(filter
-            .matches_revision(&store, &r0, &mut changes, &mut tree_cache, &[], false)
+            .matches_revision(&store, &r0, &mut changes, &mut tree_cache, &[], strict)
             .unwrap());
         assert!(!filter
-            .matches_revision(&store, &r1, &mut changes, &mut tree_cache, &[], false)
+            .matches_revision(&store, &r1, &mut changes, &mut tree_cache, &[], strict)
             .unwrap());
         assert!(filter
-            .matches_revision(&store, &r2, &mut changes, &mut tree_cache, &[], false)
+            .matches_revision(&store, &r2, &mut changes, &mut tree_cache, &[], strict)
             .unwrap());
     }
 
@@ -408,15 +406,16 @@ mod tests {
         changes.insert(r0_id, r0.clone());
         changes.insert(r1_id, r1.clone());
         let mut tree_cache = TreeCache::new(&store);
+        let strict = crate::wc::portable::NameFolding::default();
 
         assert!(filter
-            .matches_revision(&store, &r0, &mut changes, &mut tree_cache, &[], false)
+            .matches_revision(&store, &r0, &mut changes, &mut tree_cache, &[], strict)
             .unwrap());
         assert!(!filter
-            .matches_revision(&store, &r1, &mut changes, &mut tree_cache, &[], false)
+            .matches_revision(&store, &r1, &mut changes, &mut tree_cache, &[], strict)
             .unwrap());
         assert!(filter
-            .matches_revision(&store, &r2, &mut changes, &mut tree_cache, &[], false)
+            .matches_revision(&store, &r2, &mut changes, &mut tree_cache, &[], strict)
             .unwrap());
     }
 
@@ -440,44 +439,59 @@ mod tests {
         let mut changes = HashMap::new();
         let mut tree_cache = TreeCache::new(&store);
 
+        let strict = crate::wc::portable::NameFolding::default();
         assert!(!pickaxe
-            .matches_revision(&store, &r_bin, &mut changes, &mut tree_cache, &[], false)
+            .matches_revision(&store, &r_bin, &mut changes, &mut tree_cache, &[], strict)
             .unwrap());
         assert!(!regex
-            .matches_revision(&store, &r_bin, &mut changes, &mut tree_cache, &[], false)
+            .matches_revision(&store, &r_bin, &mut changes, &mut tree_cache, &[], strict)
             .unwrap());
         assert!(!pickaxe
-            .matches_revision(&store, &r_big, &mut changes, &mut tree_cache, &[], false)
+            .matches_revision(&store, &r_big, &mut changes, &mut tree_cache, &[], strict)
             .unwrap());
         assert!(!regex
-            .matches_revision(&store, &r_big, &mut changes, &mut tree_cache, &[], false)
+            .matches_revision(&store, &r_big, &mut changes, &mut tree_cache, &[], strict)
             .unwrap());
     }
 
     #[test]
     fn path_filter_matches_exact_file_and_directory_prefix_only() {
+        let strict = crate::wc::portable::NameFolding::default();
         let filter = vec![b"src".to_vec()];
-        assert!(path_matches_filter(b"src", &filter, false));
-        assert!(path_matches_filter(b"src/lib.rs", &filter, false));
-        assert!(path_matches_filter(b"src/a/b.rs", &filter, false));
-        assert!(!path_matches_filter(b"src_other/lib.rs", &filter, false));
-        assert!(path_matches_filter(b"any/path.rs", &[], false));
+        assert!(path_matches_filter(b"src", &filter, strict));
+        assert!(path_matches_filter(b"src/lib.rs", &filter, strict));
+        assert!(path_matches_filter(b"src/a/b.rs", &filter, strict));
+        assert!(!path_matches_filter(b"src_other/lib.rs", &filter, strict));
+        assert!(path_matches_filter(b"any/path.rs", &[], strict));
     }
 
     #[test]
     fn path_filter_respects_case_insensitive_flag() {
+        let strict = crate::wc::portable::NameFolding::default();
+        let case_only = crate::wc::portable::NameFolding {
+            case: true,
+            normalization: crate::wc::portable::Normalization::None,
+        };
         let filter = vec![b"docs".to_vec(), b"readme.md".to_vec()];
-        assert!(!path_matches_filter(b"Docs/README.md", &filter, false));
-        assert!(path_matches_filter(b"Docs/README.md", &filter, true));
-        assert!(path_matches_filter(b"DOCS/readme.md", &filter, true));
-        assert!(!path_matches_filter(b"Docs/README.md.bak", &filter, true));
+        assert!(!path_matches_filter(b"Docs/README.md", &filter, strict));
+        assert!(path_matches_filter(b"Docs/README.md", &filter, case_only));
+        assert!(path_matches_filter(b"DOCS/readme.md", &filter, case_only));
+        assert!(!path_matches_filter(
+            b"Docs/README.md.bak",
+            &filter,
+            case_only
+        ));
 
         let dir_filter = vec![b"src".to_vec()];
-        assert!(!path_matches_filter(b"SRC/Lib.rs", &dir_filter, false));
-        assert!(path_matches_filter(b"SRC/Lib.rs", &dir_filter, true));
-        assert!(!path_matches_filter(b"SRC_OTHER/Lib.rs", &dir_filter, true));
+        assert!(!path_matches_filter(b"SRC/Lib.rs", &dir_filter, strict));
+        assert!(path_matches_filter(b"SRC/Lib.rs", &dir_filter, case_only));
+        assert!(!path_matches_filter(
+            b"SRC_OTHER/Lib.rs",
+            &dir_filter,
+            case_only
+        ));
 
-        // Verify DiffFilter::matches_revision honors case_insensitive on path filters.
+        // Verify DiffFilter::matches_revision honors NameFolding on path filters.
         let store = MemoryStore::new(HashAlgorithm::Sha384);
         let t0 = store_tree(&store, &[(b"README.md", b"needle_token\n")]);
         let (_, r0) = store_change(&store, vec![], t0);
@@ -488,10 +502,17 @@ mod tests {
         let mut tree_cache = TreeCache::new(&store);
         let query = vec![vec![b"readme.md".to_vec()]];
         assert!(!pickaxe
-            .matches_revision(&store, &r0, &mut changes, &mut tree_cache, &query, false)
+            .matches_revision(&store, &r0, &mut changes, &mut tree_cache, &query, strict)
             .unwrap());
         assert!(pickaxe
-            .matches_revision(&store, &r0, &mut changes, &mut tree_cache, &query, true)
+            .matches_revision(
+                &store,
+                &r0,
+                &mut changes,
+                &mut tree_cache,
+                &query,
+                case_only
+            )
             .unwrap());
     }
 

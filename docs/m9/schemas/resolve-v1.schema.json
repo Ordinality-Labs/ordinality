@@ -49,7 +49,7 @@
       ],
       "properties": {
         "path": { "type": "string", "minLength": 1 },
-        "kind": { "type": "string", "enum": ["text", "binary", "directory", "absent"] },
+        "kind": { "type": "string", "enum": ["text", "binary", "symlink", "directory", "absent"] },
         "origin": { "type": "string", "enum": ["undo_run", "merge", "rebase"] },
         "multi_sided": { "type": "boolean" },
         "modified_on_disk": { "type": "boolean" },
@@ -76,7 +76,7 @@
       ],
       "properties": {
         "path": { "type": "string", "minLength": 1 },
-        "kind": { "type": "string", "enum": ["text", "binary", "directory", "absent"] },
+        "kind": { "type": "string", "enum": ["text", "binary", "symlink", "directory", "absent"] },
         "origin": { "type": "string", "enum": ["undo_run", "merge", "rebase"] },
         "multi_sided": { "type": "boolean" },
         "modified_on_disk": { "type": "boolean" },

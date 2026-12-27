@@ -87,6 +87,8 @@ impl DomainTag {
     pub const GIT_COMMIT: Self = Self("pqvcs/gitcommit/v1");
     /// `pqvcs/gitsync/v1`: an M3 Git_Sync_Record object.
     pub const GIT_SYNC: Self = Self("pqvcs/gitsync/v1");
+    /// `pqvcs/gitsync/v2`: a Git_Sync_Record object with per-workspace secondary `HEAD` states.
+    pub const GIT_SYNC_V2: Self = Self("pqvcs/gitsync/v2");
     /// `pqvcs/gitlink/v1`: an M3 Git_Link object.
     pub const GIT_LINK: Self = Self("pqvcs/gitlink/v1");
     /// `pqvcs/agent-change-warrant/v1`: an M5 Agent_Change_Warrant signed payload.
@@ -95,9 +97,17 @@ impl DomainTag {
     pub const HOSTED_POLICY_RELEASE: Self = Self("pqvcs/hosted-policy-release/v2");
     /// `pqvcs/hosted-policy-decision/v1`: signed portable policy decision frames for the M5 hosted-policy boundary.
     pub const HOSTED_POLICY_DECISION: Self = Self("pqvcs/hosted-policy-decision/v1");
+    /// `pqvcs/tlog-leaf/v1`: the on-ramp's transparency log leaf commitment payload.
+    pub const TLOG_LEAF: Self = Self("pqvcs/tlog-leaf/v1");
+    /// `pqvcs/tlog-checkpoint/v1`: the on-ramp's signed transparency log checkpoint payload.
+    pub const TLOG_CHECKPOINT: Self = Self("pqvcs/tlog-checkpoint/v1");
+    /// `pqvcs/oidc-attestation/v1`: the on-ramp's signed OIDC ephemeral-key binding payload.
+    pub const OIDC_ATTESTATION: Self = Self("pqvcs/oidc-attestation/v1");
+    /// `pqvcs/revocation/v1`: the on-ramp's signed key revocation/rotation entry payload.
+    pub const REVOCATION: Self = Self("pqvcs/revocation/v1");
 
     /// Every tag the kernel defines.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 37] = [
         Self::BLOB,
         Self::CHUNK,
         Self::FILE_MANIFEST,
@@ -126,10 +136,15 @@ impl DomainTag {
         Self::WC_STATE,
         Self::GIT_COMMIT,
         Self::GIT_SYNC,
+        Self::GIT_SYNC_V2,
         Self::GIT_LINK,
         Self::AGENT_CHANGE_WARRANT,
         Self::HOSTED_POLICY_RELEASE,
         Self::HOSTED_POLICY_DECISION,
+        Self::TLOG_LEAF,
+        Self::TLOG_CHECKPOINT,
+        Self::OIDC_ATTESTATION,
+        Self::REVOCATION,
     ];
 
     /// The tag text without the terminating zero byte, for example `pqvcs/blob/v1`.
