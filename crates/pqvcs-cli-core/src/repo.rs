@@ -201,9 +201,7 @@ impl Repo {
         #[cfg(unix)]
         let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
         #[cfg(windows)]
-        let checker = WindowsOwnerChecker::current_process();
-        #[cfg(windows)]
-        let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
+        let check_owner = discovered::lazy_windows_owner_checker();
         #[cfg(not(any(unix, windows)))]
         let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
         Self::open_checked_with(
