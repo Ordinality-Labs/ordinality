@@ -25,6 +25,7 @@ class CheckPs1AwsLcPrefixMixin:
             "$hadAwsLcSysSystemDir = Test-Path Env:AWS_LC_SYS_SYSTEM_DIR",
             "$hadAwsLcSysStatic = Test-Path Env:AWS_LC_SYS_STATIC",
             '$env:ORD_DISABLE_AWS_LC_PREFIX -ne "1"',
+            '(Join-Path (Join-Path (Get-Location).Path "scripts") "aws-lc-prefix.py")',
             "auto-env --shell-env pwsh",
             "function Invoke-SeedLocalAwsLcPrefix",
             "seed-local --repo-root",
@@ -32,6 +33,11 @@ class CheckPs1AwsLcPrefixMixin:
             "if ($hadAwsLcSysStatic) { $env:AWS_LC_SYS_STATIC = $originalAwsLcSysStatic }",
         ):
             self.assertIn(needle, text)
+        self.assertNotIn(
+            r"scripts\aws-lc-prefix.py",
+            text,
+            "scripts/check.ps1 must use nested Join-Path so pwsh works on Linux as well as Windows",
+        )
         seed_idx = text.find("function Invoke-SeedLocalAwsLcPrefix")
         seed_end = text.find("$featureArgs = @()", seed_idx)
         self.assertGreater(seed_idx, -1)
