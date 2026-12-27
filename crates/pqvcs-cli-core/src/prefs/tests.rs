@@ -1,5 +1,6 @@
 use super::*;
 use crate::env::EnvGuard;
+use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
