@@ -7,14 +7,22 @@ import unittest
 from pathlib import Path
 
 try:
-    from docs.prototypes.prototype_audit import audit_walkthrough_pages
+    from docs.prototypes.prototype_audit import (
+        audit_readme_anchors,
+        audit_walkthrough_pages,
+        github_heading_slugs,
+    )
     from docs.prototypes.prototype_content_audit import (
         audit_cli_commands,
         audit_distribution_honesty,
         extract_ord_commands_from_text,
     )
 except ModuleNotFoundError:
-    from prototype_audit import audit_walkthrough_pages  # type: ignore[import-not-found,no-redef]
+    from prototype_audit import (  # type: ignore[import-not-found,no-redef]
+        audit_readme_anchors,
+        audit_walkthrough_pages,
+        github_heading_slugs,
+    )
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         audit_cli_commands,
         audit_distribution_honesty,
@@ -152,6 +160,65 @@ class PrototypeAuditParityTest(unittest.TestCase):
             self.assertGreaterEqual(report["external_cdn_count"], 1)
             self.assertGreaterEqual(report["nav_error_count"], 1)
             self.assertGreaterEqual(report["disclosure_error_count"], 1)
+
+    def test_extracts_quick_cmd_placeholder_and_multiline_script_commands(self) -> None:
+        html = (
+            '<button data-quick-cmd="ord log --actor agent">Bad</button>\n'
+            '<button data-quick-cmd="ord proof verify --offline">Bad2</button>\n'
+            '<input placeholder="Run ord command (e.g. ord status, ord undo op_91f4c2)...">\n'
+            "<script>\n"
+            "var qsData = {\n"
+            "  cli: '<div class=\"ord-cmd-line\"><span>$</span>ord log --bogus</div>',\n"
+            "  raw: 'ord init\\nord proof verify --offline bundle.ocp'\n"
+            "};\n"
+            "var tmpl = `ord status\nord undo --bogus-flag`;\n"
+            "</script>\n"
+        )
+        extracted = extract_ord_commands_from_text(Path("sample.html"), html)
+        cmds = [cmd for _, cmd in extracted]
+        self.assertIn("ord log --actor agent", cmds)
+        self.assertIn("ord proof verify --offline", cmds)
+        self.assertIn("ord status", cmds)
+        self.assertIn("ord undo op_91f4c2", cmds)
+        self.assertIn("ord log --bogus", cmds)
+        self.assertIn("ord proof verify --offline bundle.ocp", cmds)
+        self.assertIn("ord undo --bogus-flag", cmds)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "bad.html").write_text(html, encoding="utf-8")
+            report = audit_cli_commands(tmp)
+            self.assertFalse(report["passed"])
+            self.assertGreaterEqual(report["error_count"], 5)
+            err_lines = {(e["file"], e["line"]) for e in report["errors"]}
+            self.assertIn(("bad.html", 1), err_lines)
+            self.assertIn(("bad.html", 3), err_lines)
+
+    def test_readme_anchor_audit_accepts_valid_and_rejects_dead_anchors(self) -> None:
+        slugs = github_heading_slugs("# Ordinality\n\n## Build from source\n\n```md\n## Ignored Heading\n```\n")
+        self.assertIn("build-from-source", slugs)
+        self.assertNotIn("ignored-heading", slugs)
+
+        shipped = audit_readme_anchors()
+        self.assertTrue(shipped["passed"], shipped)
+        self.assertGreaterEqual(shipped["checked_anchor_count"], 1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            readme = tmp / "README.md"
+            readme.write_text("# Ordinality\n\n## Build from source\n", encoding="utf-8")
+            (tmp / "TryIt.html").write_text(
+                '<a href="https://github.com/Ordinality-Labs/ordinality#build-from-source">OK</a>\n'
+                '<a href="https://github.com/Ordinality-Labs/ordinality#building-from-source">Dead</a>\n',
+                encoding="utf-8",
+            )
+            report = audit_readme_anchors(tmp, readme)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["checked_anchor_count"], 2)
+            self.assertEqual(report["error_count"], 1)
+            self.assertEqual(report["errors"][0]["file"], "TryIt.html")
+            self.assertEqual(report["errors"][0]["line"], 2)
+            self.assertEqual(report["errors"][0]["anchor"], "building-from-source")
 
 
 if __name__ == "__main__":
