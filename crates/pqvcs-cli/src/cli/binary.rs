@@ -8,9 +8,9 @@ use pqvcs_cli_core::helpers;
 use pqvcs_cli_runtime::term::UiPreferences;
 
 use super::{
-    color, complete, dispatch, execute_fast_path_binary, expand_cli_aliases_from, finish_exit_code,
-    help, help_topic_text, is_repo_independent_command, json_command, load_ui_preferences,
-    match_fast_path, run_with_sinks, Command, StartupUiContext,
+    color, complete, dispatch, execute_fast_path_binary, expand_cli_aliases_with_state,
+    finish_exit_code, help, help_topic_text, json_command, match_fast_path, run_with_sinks,
+    startup_prefs_mode, Command, StartupPrefsMode, StartupState, StartupUiContext,
 };
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::RunContext;
@@ -25,6 +25,7 @@ pub fn run_binary() -> ExitCode {
     }
     crate::ensure_dead_run_closer_registered();
     let raw_args: Vec<OsString> = std::env::args_os().collect();
+    let mut startup_state = StartupState::new(None);
     if let Some(rest) = raw_args.get(1..) {
         if let Some(topic_text) = help_topic_text(rest) {
             let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), topic_text.as_bytes());
@@ -38,12 +39,12 @@ pub fn run_binary() -> ExitCode {
             return top_help.write_and_exit_code();
         }
         if let Some(fast) = match_fast_path(rest) {
-            return execute_fast_path_binary(&fast);
+            return execute_fast_path_binary(&fast, &mut startup_state);
         }
     }
 
     let (early_color, early_json) = color::scan_color_and_json(&raw_args);
-    let expanded_args = match expand_cli_aliases_from(None, raw_args) {
+    let expanded_args = match expand_cli_aliases_with_state(&mut startup_state, raw_args) {
         Ok(args) => args,
         Err(e) => {
             let stderr_color = Presentation::resolve_stderr_color_with_prefs(
@@ -60,7 +61,7 @@ pub fn run_binary() -> ExitCode {
     if let Some(rest) = expanded_args.get(1..)
         && let Some(fast) = match_fast_path(rest)
     {
-        return execute_fast_path_binary(&fast);
+        return execute_fast_path_binary(&fast, &mut startup_state);
     }
     let cli = match dispatch::parse_cli_from(&expanded_args) {
         Ok(cli) => cli,
@@ -88,13 +89,23 @@ pub fn run_binary() -> ExitCode {
     }
     let verbosity =
         Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
-    let startup = if json_cmd.is_some() || is_repo_independent_command(&cli.command) {
-        StartupUiContext::default()
+    let prefs_mode = startup_prefs_mode(&cli.command);
+    let startup = if json_cmd.is_some() {
+        let resolved_ctx = (prefs_mode == StartupPrefsMode::Repository)
+            .then(|| {
+                startup_state
+                    .take_matching_context(&cli.global.change_dir, cli.global.repository.as_deref())
+            })
+            .flatten();
+        StartupUiContext {
+            ui_prefs: UiPreferences::default(),
+            resolved_ctx,
+        }
     } else {
-        load_ui_preferences(
-            None,
+        startup_state.load_ui_preferences(
             &cli.global.change_dir,
             cli.global.repository.as_deref(),
+            prefs_mode,
         )
     };
     let presentation = Presentation::resolve_with_prefs(
