@@ -826,19 +826,10 @@ mod tests {
     use pqvcs_wire::hosted_enrollment::HostedRepositoryIdentity;
     use serde_json::json;
 
-    use super::super::test_support::empty_runtime;
+    use super::super::test_support::{
+        assert_unknown_case_fails_closed, empty_runtime, test_case, FOUR_ENDPOINT_TOPOLOGY_REFS,
+    };
     use super::*;
-
-    fn test_case(case_id: &str) -> Value {
-        json!({
-            "caseId": case_id,
-            "suite": "policy",
-            "topologyRefs": ["SVC-HOSTED-01", "STORE-PG-01", "BACKUP-CUSTODY-01", "TELEMETRY-01"],
-            "assertions": [
-                {"id": "positive-exact-effect", "expect": "exact positive effect"}
-            ]
-        })
-    }
 
     fn test_core_scope() -> CoreScope {
         let repo = HostedRepositoryIdentity::new(
@@ -855,7 +846,7 @@ mod tests {
     fn all_policy_cases_require_runtime_prerequisites_without_unsupported() {
         for case_id in ["M8Q-POL-001", "M8Q-POL-002", "M8Q-POL-003", "M8Q-POL-004"] {
             let err = execute(
-                &test_case(case_id),
+                &test_case("policy", case_id, FOUR_ENDPOINT_TOPOLOGY_REFS),
                 &json!({"runId": "test-run"}),
                 &empty_runtime(),
             )
@@ -869,10 +860,12 @@ mod tests {
 
     #[test]
     fn unknown_policy_case_fails_closed() {
-        let err = execute(&test_case("M8Q-POL-999"), &json!({}), &empty_runtime())
-            .expect_err("unknown policy case must fail closed");
-        assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
-        assert!(err.contains("M8Q-POL-999"));
+        assert_unknown_case_fails_closed(
+            execute,
+            "policy",
+            "M8Q-POL-999",
+            FOUR_ENDPOINT_TOPOLOGY_REFS,
+        );
     }
 
     #[test]

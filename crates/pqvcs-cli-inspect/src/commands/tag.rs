@@ -50,6 +50,9 @@ pub struct TagSetArgs {
     /// Overwrite an existing tag with the same name.
     #[arg(short = 'f', long)]
     pub force: bool,
+    /// Preview the tag update without modifying `.ord/` or Git refs.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 /// Arguments of `ord tag delete`.
@@ -57,6 +60,9 @@ pub struct TagSetArgs {
 pub struct TagDeleteArgs {
     /// Name of the tag to delete.
     pub name: String,
+    /// Preview the tag deletion without modifying `.ord/` or Git refs.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 /// Dispatches an `ord tag` subcommand.
@@ -153,6 +159,9 @@ fn list(_args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.dry_run {
+        return set_dry_run(args, ctx);
+    }
     validate_tag_name(&args.name)?;
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -161,7 +170,9 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     let signer =
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
-    print_snapshot_warnings(ctx, &report);
+    if !ctx.is_json() {
+        print_snapshot_warnings(ctx, &report);
+    }
 
     let view_id = idx
         .current_view()
@@ -189,7 +200,8 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             escape(conflict),
         )));
     }
-    if view.tag(name_bytes).is_some() && !args.force {
+    let previous = view.tag(name_bytes).cloned();
+    if previous.is_some() && !args.force {
         return Err(CliError::Tag(format!(
             "tag '{}' already exists; pass --force to overwrite it",
             escape(name_bytes)
@@ -212,13 +224,24 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
 
     let target_change = load_change(&repo, &target)?;
-    let text = format!(
-        "tagged {} -> {} {}\n",
-        escape(name_bytes),
-        prefix(&target_change.id.render(), CHANGE_PREFIX),
-        hex_prefix(target.digest(), HEX_PREFIX),
-    );
-    ctx.write_stdout(&text)
+    let output = if ctx.is_json() {
+        format_tag_set_json(
+            name_bytes,
+            &target,
+            &target_change,
+            previous.as_ref(),
+            Some(&op),
+            false,
+        )
+    } else {
+        format!(
+            "tagged {} -> {} {}\n",
+            escape(name_bytes),
+            prefix(&target_change.id.render(), CHANGE_PREFIX),
+            hex_prefix(target.digest(), HEX_PREFIX),
+        )
+    };
+    ctx.write_stdout(&output)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),
@@ -226,14 +249,93 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
 }
 
+fn set_dry_run(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
+    validate_tag_name(&args.name)?;
+
+    let repo = ctx.open_repo(LockMode::Read)?;
+    let idx = super::open_index_read_only(&repo)?;
+    if !ctx.is_json() {
+        super::undo::warn_dry_run_preflight(&repo, &idx, "ord tag set", ctx)?;
+    }
+
+    let view_id = idx
+        .current_view()
+        .cloned()
+        .ok_or(KernelError::InvalidParams(
+            "tag requires the init operation first",
+        ))?;
+    let view = load_view(&repo, &view_id)?;
+
+    let rev_expr = args.revision.as_deref().unwrap_or("@-");
+    let target = revset::resolve(&repo, &idx, rev_expr)?;
+    if target == *repo.workspace_working_copy(&view)? {
+        return Err(CliError::Tag(
+            "cannot tag the working-copy change '@'; save it first or target a saved revision such as '@-'"
+                .to_owned(),
+        ));
+    }
+
+    let name_bytes = args.name.as_bytes();
+    if let Some(conflict) = find_tag_conflict(view.tags(), name_bytes) {
+        return Err(CliError::Tag(format!(
+            "cannot create tag '{}': conflicts with existing tag '{}'; delete '{}' or choose a different name",
+            escape(name_bytes),
+            escape(conflict),
+            escape(conflict),
+        )));
+    }
+    let previous = view.tag(name_bytes).cloned();
+    if previous.is_some() && !args.force {
+        return Err(CliError::Tag(format!(
+            "tag '{}' already exists; pass --force to overwrite it",
+            escape(name_bytes)
+        )));
+    }
+
+    let target_change = load_change(&repo, &target)?;
+    if ctx.is_json() {
+        let body = format_tag_set_json(
+            name_bytes,
+            &target,
+            &target_change,
+            previous.as_ref(),
+            None,
+            true,
+        );
+        return ctx.write_stdout(&body);
+    }
+
+    let text = match &previous {
+        Some(prev) => format!(
+            "would move tag {} -> {} {} (was {})\n",
+            escape(name_bytes),
+            prefix(&target_change.id.render(), CHANGE_PREFIX),
+            hex_prefix(target.digest(), HEX_PREFIX),
+            hex_prefix(prev.digest(), HEX_PREFIX),
+        ),
+        None => format!(
+            "would create tag {} -> {} {}\n",
+            escape(name_bytes),
+            prefix(&target_change.id.render(), CHANGE_PREFIX),
+            hex_prefix(target.digest(), HEX_PREFIX),
+        ),
+    };
+    ctx.write_stdout(&text)
+}
+
 fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.dry_run {
+        return delete_dry_run(args, ctx);
+    }
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
     let signer =
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     let (report, mut bridge) = super::prepare_for_recovery(&repo, &mut idx, &signer, &signer, &[])?;
-    print_snapshot_warnings(ctx, &report);
+    if !ctx.is_json() {
+        print_snapshot_warnings(ctx, &report);
+    }
 
     let view_id = idx
         .current_view()
@@ -244,12 +346,12 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     let view = load_view(&repo, &view_id)?;
 
     let name_bytes = args.name.as_bytes();
-    if view.tag(name_bytes).is_none() {
+    let Some(previous) = view.tag(name_bytes).cloned() else {
         return Err(CliError::Tag(format!(
             "tag '{}' does not exist",
             escape(name_bytes)
         )));
-    }
+    };
 
     let mut tags = view.tags().to_vec();
     tags.retain(|(existing, _)| existing.as_slice() != name_bytes);
@@ -265,13 +367,111 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
         None,
     )?;
 
-    let text = format!("deleted tag {}\n", escape(name_bytes));
-    ctx.write_stdout(&text)
+    let output = if ctx.is_json() {
+        format_tag_delete_json(name_bytes, &previous, Some(&op), false)
+    } else {
+        format!("deleted tag {}\n", escape(name_bytes))
+    };
+    ctx.write_stdout(&output)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),
             source: Box::new(source),
         })
+}
+
+fn delete_dry_run(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = ctx.open_repo(LockMode::Read)?;
+    let idx = super::open_index_read_only(&repo)?;
+    if !ctx.is_json() {
+        super::undo::warn_dry_run_preflight(&repo, &idx, "ord tag delete", ctx)?;
+    }
+
+    let view_id = idx
+        .current_view()
+        .cloned()
+        .ok_or(KernelError::InvalidParams(
+            "tag requires the init operation first",
+        ))?;
+    let view = load_view(&repo, &view_id)?;
+
+    let name_bytes = args.name.as_bytes();
+    let Some(previous) = view.tag(name_bytes).cloned() else {
+        return Err(CliError::Tag(format!(
+            "tag '{}' does not exist",
+            escape(name_bytes)
+        )));
+    };
+
+    if ctx.is_json() {
+        let body = format_tag_delete_json(name_bytes, &previous, None, true);
+        return ctx.write_stdout(&body);
+    }
+
+    let text = format!(
+        "would delete tag {} (was {})\n",
+        escape(name_bytes),
+        hex_prefix(previous.digest(), HEX_PREFIX),
+    );
+    ctx.write_stdout(&text)
+}
+
+fn format_tag_set_json(
+    name_bytes: &[u8],
+    target: &ObjectId,
+    target_change: &Change,
+    previous: Option<&ObjectId>,
+    op_id: Option<&ObjectId>,
+    dry_run: bool,
+) -> String {
+    let created = previous.is_none();
+    let action = if created { "create" } else { "move" };
+    let name_esc = crate::display::escape_cow(name_bytes);
+    let rev_str = format_object_id(target);
+    let change_id = target_change.id.render();
+    let prev_str = previous.map(format_object_id);
+    let op_str = op_id.map(format_object_id);
+    json::success_stream("tag set", 256, |w| {
+        w.object(|obj| {
+            obj.field_bool("dry_run", dry_run);
+            obj.field_str("action", action);
+            obj.field_str("name", &name_esc);
+            obj.field_str("revision", &rev_str);
+            obj.field_str("change_id", &change_id);
+            obj.field_bool("created", created);
+            match &prev_str {
+                Some(prev) => obj.field_str("previous_revision", prev),
+                None => obj.field_null("previous_revision"),
+            }
+            match &op_str {
+                Some(op) => obj.field_str("op_id", op),
+                None => obj.field_null("op_id"),
+            }
+        });
+    })
+}
+
+fn format_tag_delete_json(
+    name_bytes: &[u8],
+    previous: &ObjectId,
+    op_id: Option<&ObjectId>,
+    dry_run: bool,
+) -> String {
+    let name_esc = crate::display::escape_cow(name_bytes);
+    let prev_str = format_object_id(previous);
+    let op_str = op_id.map(format_object_id);
+    json::success_stream("tag delete", 192, |w| {
+        w.object(|obj| {
+            obj.field_bool("dry_run", dry_run);
+            obj.field_str("action", "delete");
+            obj.field_str("name", &name_esc);
+            obj.field_str("previous_revision", &prev_str);
+            match &op_str {
+                Some(op) => obj.field_str("op_id", op),
+                None => obj.field_null("op_id"),
+            }
+        });
+    })
 }
 
 fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {

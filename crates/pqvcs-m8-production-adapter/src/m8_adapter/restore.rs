@@ -819,20 +819,10 @@ mod tests {
 
     use super::super::common::unsupported_assertion;
     use super::super::test_support::{
-        digest, empty_runtime, request_with_four_pins as request_with_pins,
+        assert_unknown_case_fails_closed, digest, empty_runtime,
+        request_with_four_pins as request_with_pins, test_case, FOUR_ENDPOINT_TOPOLOGY_REFS,
     };
     use super::*;
-
-    fn test_case(case_id: &str) -> Value {
-        json!({
-            "caseId": case_id,
-            "suite": "restore",
-            "topologyRefs": ["SVC-HOSTED-01", "STORE-PG-01", "BACKUP-CUSTODY-01", "TELEMETRY-01"],
-            "assertions": [
-                {"id": "positive-exact-effect", "expect": "exact positive effect"}
-            ]
-        })
-    }
 
     #[test]
     fn rest_001_through_005_require_live_prerequisites_without_unsupported() {
@@ -844,7 +834,7 @@ mod tests {
             "M8Q-REST-005",
         ] {
             let err = execute(
-                &test_case(case_id),
+                &test_case("restore", case_id, FOUR_ENDPOINT_TOPOLOGY_REFS),
                 &json!({"runId": "r1"}),
                 &empty_runtime(),
             )
@@ -859,10 +849,12 @@ mod tests {
 
     #[test]
     fn unknown_restore_case_and_assertion_fail_closed() {
-        let err = execute(&test_case("M8Q-REST-999"), &json!({}), &empty_runtime())
-            .expect_err("unknown restore case must fail closed");
-        assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
-        assert!(err.contains("M8Q-REST-999"));
+        assert_unknown_case_fails_closed(
+            execute,
+            "restore",
+            "M8Q-REST-999",
+            FOUR_ENDPOINT_TOPOLOGY_REFS,
+        );
 
         let err = unsupported_assertion("restore", "unknown-assertion-id")
             .expect_err("unknown assertion must fail closed");
