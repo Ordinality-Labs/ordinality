@@ -111,7 +111,7 @@ def _create_mini_repo(base: Path, crates: list[str], doc_crates: list[str]) -> P
 class StitchSnapshotTest(unittest.TestCase):
     def test_live_repo_crates_and_architecture_doc_match(self) -> None:
         crates = stitch_snapshot.parse_workspace_crates(ROOT)
-        self.assertEqual(len(crates), 49)
+        self.assertEqual(len(crates), 59)
         self.assertIn("pqvcs-path-guard", crates)
         self.assertIn("pqvcs-cli-core", crates)
         self.assertIn("pqvcs-cli-bridge-api", crates)
@@ -675,7 +675,7 @@ class StitchSnapshotTest(unittest.TestCase):
             compact=True,
         )
         rendered = json.dumps(payload, separators=(",", ":")) + "\n"
-        self.assertLess(len(rendered.encode("utf-8")), 3500)
+        self.assertLess(len(rendered.encode("utf-8")), 4000)
         self.assertLessEqual(len(payload["git"]["recent_commits"]), 5)
         for index_key, _ in stitch_snapshot.SNAPSHOT_INDEX_DIRS:
             self.assertIn("count", payload[index_key])

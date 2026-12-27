@@ -7,10 +7,10 @@ use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
-use pqvcs_server_ops::hosted_terms::{
+use pqvcs_server_hosted_ops::hosted_terms::{
     ExternalApprovalV1, ExternalTermsV1, G2Disposition, RolloutAuthority, TenantConsent,
 };
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_wire::hosted_bundle::{EnrollmentBundlePayload, SignedEnrollmentBundle};
 use pqvcs_wire::hosted_enrollment::{
     EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope as CoreScope, RetentionTerms,

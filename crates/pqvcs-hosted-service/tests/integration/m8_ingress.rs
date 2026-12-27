@@ -36,14 +36,14 @@ use pqvcs_hosted_store::transaction::{
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_hosted::hosted_scope::{
-    HostOutcome, HostedOperation, HostedRequestId, HostedScopeService,
-};
-use pqvcs_server_ops::hosted_terms::{
+use pqvcs_server_hosted_ops::hosted_terms::{
     ExternalApprovalV1, ExternalTermsV1, G1Signature, G2Disposition, RolloutAuthority,
     TenantConsent,
 };
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_hosted_runtime::hosted_scope::{
+    HostOutcome, HostedOperation, HostedRequestId, HostedScopeService,
+};
+use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     RetentionTerms, TransferChoices, TransferKind,

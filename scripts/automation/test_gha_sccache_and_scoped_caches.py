@@ -368,8 +368,12 @@ cat "{caches_file.as_posix()}"
                 "pqvcs-cli-inspect", "pqvcs-cli-mutate", "pqvcs-cli", "pqvcs-keystore",
                 "pqvcs-e5-test-adapter", "pqvcs-server-admission",
                 "pqvcs-server-concealment", "pqvcs-server-foundation", "pqvcs-server-governance",
-                "pqvcs-server-hosted", "pqvcs-server-identity", "pqvcs-server-ops",
-                "pqvcs-server-proofs", "pqvcs-server-qualification", "pqvcs-unrelated",
+                "pqvcs-server-hosted", "pqvcs-server-hosted-lifecycle", "pqvcs-server-hosted-ops",
+                "pqvcs-server-hosted-runtime", "pqvcs-server-identity", "pqvcs-server-ops",
+                "pqvcs-server-ops-core", "pqvcs-server-ops-workflows", "pqvcs-server-proofs",
+                "pqvcs-server-proofs-aux", "pqvcs-server-proofs-change", "pqvcs-server-proofs-core",
+                "pqvcs-server-proofs-custody", "pqvcs-server-proofs-witness",
+                "pqvcs-server-qualification", "pqvcs-unrelated",
             ]
             members_toml = ", ".join(f'"crates/{m}"' for m in members)
             (ws / "Cargo.toml").write_text(

@@ -23,9 +23,9 @@ use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
 use pqvcs_server_foundation::storage::StoragePath;
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_proofs::publication_pair::PublicationHead;
-use pqvcs_server_proofs::witness_quorum::{WitnessQuorumInput, WitnessQuorumVerifiers};
-use pqvcs_server_proofs::witness_quorum_v2::{
+use pqvcs_server_proofs_witness::publication_pair::PublicationHead;
+use pqvcs_server_proofs_witness::witness_quorum::{WitnessQuorumInput, WitnessQuorumVerifiers};
+use pqvcs_server_proofs_witness::witness_quorum_v2::{
     WitnessCutoverReport, WitnessQuorumFloor, WitnessQuorumPublisherV2, WitnessQuorumV2Error,
     WitnessQuorumV2Outcome, WitnessQuorumV2Paths, WitnessQuorumV2Pins,
 };
@@ -222,7 +222,7 @@ impl WitnessOperatorComponentPaths {
     }
 }
 
-fn read_exact_object<S: pqvcs_server_proofs::floor_custody::FloorStorageFs>(
+fn read_exact_object<S: pqvcs_server_proofs_custody::floor_custody::FloorStorageFs>(
     storage: &mut S,
     path: &StoragePath,
     expected: &[u8],
@@ -239,7 +239,7 @@ fn read_exact_object<S: pqvcs_server_proofs::floor_custody::FloorStorageFs>(
     Ok(true)
 }
 
-fn put_immutable_component<S: pqvcs_server_proofs::floor_custody::FloorStorageFs>(
+fn put_immutable_component<S: pqvcs_server_proofs_custody::floor_custody::FloorStorageFs>(
     storage: &mut S,
     path: &StoragePath,
     bytes: &[u8],
@@ -850,7 +850,7 @@ pub struct WitnessRotationService<S> {
     component_paths: WitnessOperatorComponentPaths,
 }
 
-impl<S: pqvcs_server_proofs::floor_custody::FloorStorageFs> WitnessRotationService<S> {
+impl<S: pqvcs_server_proofs_custody::floor_custody::FloorStorageFs> WitnessRotationService<S> {
     /// Constructs a service wrapper after checking static pins and independence.
     pub fn new(
         storage: S,
