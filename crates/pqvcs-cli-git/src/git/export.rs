@@ -20,8 +20,8 @@ use super::convert::{self, AttributeScratch, Cleaned, FilterReusePolicy, FilterS
 use super::drift::{ref_for_branch, ref_for_tag};
 use super::mapping::Mapping;
 use super::objects::{
-    check_object_type, commit_body, loose_object_exists, parse_tree, read_blob_source,
-    read_loose_stored_object, CatFile, CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
+    check_object_type, commit_body, loose_object_exists, parse_tree, read_blob_source, CatFile,
+    CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
 };
 use super::refs::RefUpdate;
 use crate::bridge_context::DesiredHead;
@@ -465,15 +465,6 @@ impl Objects<'_> {
             record_export_git_tree_read();
         }
         if let Some((kind, body)) = self.writer.read_staged(id)? {
-            return if kind == expected {
-                Ok(Some(body))
-            } else {
-                Err(CliError::GitData(
-                    "unexpected Git object type during export",
-                ))
-            };
-        }
-        if let Some((kind, body)) = read_loose_stored_object(self.git, id) {
             return if kind == expected {
                 Ok(Some(body))
             } else {

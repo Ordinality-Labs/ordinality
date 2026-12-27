@@ -1,25 +1,8 @@
 //! Integration tests for caret diagnostics, styled `ord log -T` templates,
 //! and built-in DSL help (`ord log --help`, `ord help revsets`, `ord help templates`).
 
+use pqvcs_cli::term::strip_ansi;
 use pqvcs_cli_test_support::{ok_output as ok, stdout as text, OrdHarness};
-
-fn strip_ansi_escapes(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for next in chars.by_ref() {
-                if next == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
 
 #[test]
 fn caret_diagnostics_styled_templates_and_dsl_help() {
@@ -122,7 +105,7 @@ fn caret_diagnostics_styled_templates_and_dsl_help() {
         color_args.extend_from_slice(extra);
         let colored = text(&ok(ord.run(color_args)));
         assert!(colored.contains("\x1b["), "{colored}");
-        assert_eq!(strip_ansi_escapes(&colored), plain);
+        assert_eq!(strip_ansi(&colored), plain);
 
         let mut no_color_cmd = ord.command(["log", "-T", tpl]);
         no_color_cmd.args(extra).env("NO_COLOR", "1");

@@ -8,8 +8,23 @@ use std::io;
 use fastcdc::v2020;
 
 use crate::error::KernelError;
+use crate::object::{chunk_header, CHUNK_HEADER_LEN};
 
 use super::ChunkerParams;
+
+/// Soft cap on automatic 4x multi-`max_size` buffer sizing so 8–16 MiB
+/// `max_size` configurations stay at 2x `max_size` instead of 32–64 MiB.
+const MAX_AUTO_MULTI_BUFFER: usize = 16 << 20;
+
+/// Returns the cursor buffer capacity for `max_size`: 4x up to 16 MiB,
+/// and at least 2x `max_size` so compaction is amortized across cuts.
+fn cdc_buffer_len(max_size: usize) -> usize {
+    let min_buf = max_size.saturating_mul(2).max(max_size);
+    max_size
+        .saturating_mul(4)
+        .min(MAX_AUTO_MULTI_BUFFER)
+        .max(min_buf)
+}
 
 /// Computes `(value as f64).log2().round() as u32` with pure integer arithmetic
 /// for any valid FastCDC average size in `v2020::AVERAGE_MIN..=v2020::AVERAGE_MAX`.
@@ -166,11 +181,17 @@ impl Iterator for SliceCdc<'_> {
 }
 
 /// Streaming FastCDC v2020 chunker driven directly by [`v2020::cut`].
+///
+/// Tracks valid unread bytes in `buffer[pos..end]` and only compacts remaining
+/// bytes to index `0` when free tail space falls below `config.max_size`.
+/// Each yielded chunk is already canonically pre-prefixed with its 19-byte
+/// `DomainTag::CHUNK` header so downstream workers can hash it in place.
 #[doc(hidden)]
 #[allow(missing_debug_implementations)]
 pub struct ReaderCdc<R: io::Read> {
     buffer: Vec<u8>,
-    length: usize,
+    pos: usize,
+    end: usize,
     source: R,
     eof: bool,
     config: CdcConfig,
@@ -179,23 +200,92 @@ pub struct ReaderCdc<R: io::Read> {
 impl<R: io::Read> ReaderCdc<R> {
     #[doc(hidden)]
     pub fn new(source: R, config: CdcConfig) -> Self {
+        Self::with_prefix_and_min_buffer(source, config, Vec::new(), 0)
+    }
+
+    pub(super) fn with_prefix_and_min_buffer(
+        source: R,
+        config: CdcConfig,
+        mut prefix: Vec<u8>,
+        min_buffer_len: usize,
+    ) -> Self {
+        let end = prefix.len();
+        let target_len = cdc_buffer_len(config.max_size).max(min_buffer_len).max(end);
+        let buffer = if prefix.is_empty() {
+            vec![0_u8; target_len]
+        } else {
+            prefix.resize(target_len, 0);
+            prefix
+        };
         Self {
-            buffer: vec![0_u8; config.max_size],
-            length: 0,
+            buffer,
+            pos: 0,
+            end,
             source,
             eof: false,
             config,
         }
     }
 
-    fn fill_buffer(&mut self) -> io::Result<()> {
-        while !self.eof && self.length < self.buffer.len() {
-            let Some(dst) = self.buffer.get_mut(self.length..) else {
+    pub(super) fn buffered_len(&self) -> usize {
+        self.end.saturating_sub(self.pos)
+    }
+
+    pub(super) fn buffered_slice(&self) -> &[u8] {
+        self.buffer.get(self.pos..self.end).unwrap_or_default()
+    }
+
+    fn compact(&mut self) {
+        if self.pos == 0 {
+            return;
+        }
+        if self.pos >= self.end {
+            self.pos = 0;
+            self.end = 0;
+            return;
+        }
+        self.buffer.copy_within(self.pos..self.end, 0);
+        self.end = self.end.saturating_sub(self.pos);
+        self.pos = 0;
+    }
+
+    pub(super) fn fill_at_least(&mut self, min_bytes: usize) -> io::Result<()> {
+        while !self.eof && self.buffered_len() < min_bytes {
+            if self.end >= self.buffer.len() {
+                if self.pos > 0 {
+                    self.compact();
+                } else {
+                    break;
+                }
+            }
+            let Some(dst) = self.buffer.get_mut(self.end..) else {
                 break;
             };
             match self.source.read(dst) {
                 Ok(0) => self.eof = true,
-                Ok(n) => self.length = self.length.saturating_add(n),
+                Ok(n) => self.end = self.end.saturating_add(n).min(self.buffer.len()),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    fn fill_buffer(&mut self) -> io::Result<()> {
+        if self.eof || self.buffered_len() >= self.config.max_size {
+            return Ok(());
+        }
+        let free_tail = self.buffer.len().saturating_sub(self.end);
+        if self.pos > 0 && free_tail < self.config.max_size {
+            self.compact();
+        }
+        while !self.eof && self.end < self.buffer.len() {
+            let Some(dst) = self.buffer.get_mut(self.end..) else {
+                break;
+            };
+            match self.source.read(dst) {
+                Ok(0) => self.eof = true,
+                Ok(n) => self.end = self.end.saturating_add(n).min(self.buffer.len()),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e),
             }
@@ -205,23 +295,30 @@ impl<R: io::Read> ReaderCdc<R> {
 
     pub(super) fn next_chunk(&mut self) -> io::Result<Option<Vec<u8>>> {
         self.fill_buffer()?;
-        if self.length == 0 {
+        if self.buffered_len() == 0 {
             return Ok(None);
         }
-        let window = self.buffer.get(..self.length).unwrap_or_default();
+        let window = self.buffer.get(self.pos..self.end).unwrap_or_default();
         let count = self.config.cut(window);
         if count == 0 {
             return Ok(None);
         }
+        let chunk_end = self
+            .pos
+            .checked_add(count)
+            .filter(|&e| e <= self.end)
+            .ok_or_else(|| io::Error::other("fastcdc cut exceeded buffered length"))?;
         let chunk_slice = self
             .buffer
-            .get(..count)
+            .get(self.pos..chunk_end)
             .ok_or_else(|| io::Error::other("fastcdc cut exceeded buffered length"))?;
-        let mut data = Vec::with_capacity(count);
-        data.extend_from_slice(chunk_slice);
-        self.buffer.copy_within(count..self.length, 0);
-        self.length = self.length.saturating_sub(count);
-        Ok(Some(data))
+        let header = chunk_header(count)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+        let mut encoded = Vec::with_capacity(CHUNK_HEADER_LEN.saturating_add(count));
+        encoded.extend_from_slice(&header);
+        encoded.extend_from_slice(chunk_slice);
+        self.pos = chunk_end;
+        Ok(Some(encoded))
     }
 }
 
