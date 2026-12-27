@@ -607,7 +607,7 @@ map_failed_job_to_flags() {
             saw_windows_leaf_failure=true
             saw_mapped_leaf_failure=true
             ;;
-        "check (windows E5)"|windows_e5)
+        "check (windows E5)"|windows_e5|"check (windows pr E5)"|windows_pr_e5)
             force_rust=true
             force_windows_rust=true
             force_e5=true
