@@ -160,7 +160,7 @@ digest and output, not another encoding's envelope digest.
 
 **Package discrepancy (M8-Q5).** The combined candidate table caps
 `signedTransitionPackageBytes` at 262,144. The fragment and
-[standalone Rust decoder](../../crates/pqvcs-server-core/src/roster_transition.rs)
+[standalone Rust decoder](../../crates/pqvcs-wire/src/roster_transition.rs)
 allow 1,048,576. Propose the smaller common bound for new 1.0 packages,
 including wrappers, before signing or activation. Test 262,144, 262,145,
 1,048,576 and 1,048,577 at both layers; preserve historical standalone
