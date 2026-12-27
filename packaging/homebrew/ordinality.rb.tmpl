@@ -42,6 +42,20 @@ class Ordinality < Formula
     bin.install "ord"
     bin.install_symlink "ord" => "ordinality"
 
+    %w[ord ordinality].each do |cmd_name|
+      generate_completions_from_executable(
+        bin/"ord",
+        "completions",
+        "--command-name",
+        cmd_name,
+        base_name: cmd_name,
+        shells: [:bash, :zsh, :fish],
+      )
+      man_dir = buildpath/"man-#{cmd_name}"
+      system bin/"ord", "completions", "--command-name", cmd_name, "--man-dir", man_dir
+      man1.install Dir[man_dir/"*.1"]
+    end
+
     resource("pqvcs-sign").stage do
       bin.install "pqvcs-sign"
     end

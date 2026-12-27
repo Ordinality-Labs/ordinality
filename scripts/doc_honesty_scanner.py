@@ -30,9 +30,9 @@ PUBLIC_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"))
 PUBLIC_DOC_DIRS = tuple(
     Path(p)
     for p in (
-        "docs/format-spec", "docs/onramp", "docs/guides", "docs/prototypes",
+        "docs/format-spec", "docs/onramp", "docs/guides", "docs/reference", "docs/prototypes",
         "docs/m2", "docs/m3", "docs/m4", "docs/m5", "docs/m6", "docs/m7",
-        "docs/m8", "docs/m9", "actions", "deploy", "infra", "sidecars",
+        "docs/m8", "docs/m9", "actions", "deploy", "examples", "infra", "sidecars",
     )
 )
 RUST_CLI_DOC_DIRS = (Path("crates/pqvcs-sign/src"),)
@@ -48,8 +48,8 @@ INTERNAL_PLANNING_NOTE_RE = re.compile(
 )
 SPEC_PATH_CHECK_FILES = (Path("README.md"),)
 SPEC_PATH_CHECK_DIRS = tuple(Path(p) for p in (
-    "docs/format-spec", "docs/guides", "docs/m2", "docs/m3", "docs/m4",
-    "docs/m5", "docs/m6", "docs/m7", "docs/m8", "docs/m9", "deploy", "actions",
+    "docs/format-spec", "docs/guides", "docs/reference", "docs/m2", "docs/m3", "docs/m4",
+    "docs/m5", "docs/m6", "docs/m7", "docs/m8", "docs/m9", "deploy", "actions", "examples",
 ))
 BACKTICK_CRATE_PATH_RE = re.compile(r"`(crates/[^`\s]+)`")
 MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
