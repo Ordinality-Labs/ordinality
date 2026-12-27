@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 PROTOTYPES_DIR = Path(__file__).resolve().parent
 _LEGACY_TOKEN = "s" + "or"
@@ -53,6 +54,12 @@ from docs.prototypes.test_pr_workbench_and_cli_coverage import TestPrWorkbenchAn
 
 
 class PrototypeAuditTest(unittest.TestCase):
+    _shipped_audit_report: dict[str, object]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._shipped_audit_report = audit()
+
     def test_shipped_1280px_prototypes_have_zero_clutter_and_zero_legacy_naming(self) -> None:
         results, total_clutter, total_legacy_naming, total_unshipped = run_audit([PROTOTYPES_DIR])
         rel_paths = [res.path.relative_to(PROTOTYPES_DIR).as_posix() for res in results]
@@ -68,10 +75,11 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertEqual(total_clutter, 0)
         self.assertEqual(total_legacy_naming, 0)
         self.assertEqual(total_unshipped, 0)
-        self.assertEqual(main([str(PROTOTYPES_DIR)]), 0)
+        with patch("docs.prototypes.prototype_audit.audit", return_value=self._shipped_audit_report):
+            self.assertEqual(main([str(PROTOTYPES_DIR)]), 0)
 
     def test_core_workflow_prototype_suite_passes_audit(self) -> None:
-        report = audit()
+        report = self._shipped_audit_report
         self.assertTrue(report["passed"], report)
         self.assertEqual(report["core_view_prototype_coverage"]["covered"], 12)
         self.assertEqual(report["core_view_prototype_coverage"]["total"], 12)
@@ -96,7 +104,8 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertEqual(report["staging_violation_count"], 0)
         self.assertGreater(report["cli_commands"]["checked_command_count"], 0)
         self.assertIn("tokens.css", ASSET_FILES)
-        self.assertEqual(main(["--json"]), 0)
+        with patch("docs.prototypes.prototype_audit.audit", return_value=self._shipped_audit_report):
+            self.assertEqual(main(["--json"]), 0)
 
     def test_cli_command_drawer_coverage_requires_interactive_controls(self) -> None:
         passive_html = '<aside id="cli-drawer"><button id="close-cli-btn">Close</button></aside>'
@@ -236,7 +245,7 @@ class PrototypeAuditTest(unittest.TestCase):
         ):
             html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
             self.assertIn("live-announcer.js", html, f"{name} must include live-announcer.js")
-        report = audit()
+        report = self._shipped_audit_report
         self.assertTrue(report["passed"], report)
         self.assertEqual(report["a11y_error_count"], 0)
 

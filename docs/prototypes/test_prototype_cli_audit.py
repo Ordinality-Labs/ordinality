@@ -9,8 +9,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from docs.prototypes import prototype_content_audit
 from docs.prototypes.prototype_content_audit import (
+    CLI_COMMAND_DIRS,
     audit_cli_commands,
     extract_ord_commands_from_text,
     load_ord_cli_schema,
@@ -144,6 +147,42 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             )
             self.assertNotEqual(bad_proc.returncode, 0)
             self.assertIn("nonexistent-anchor-xyz", bad_proc.stderr + bad_proc.stdout)
+
+    def test_load_ord_cli_schema_caches_repeated_calls_and_rejects_missing_path(self) -> None:
+        prototype_content_audit._load_ord_cli_schema_cached.cache_clear()
+        with patch(
+            "docs.prototypes.prototype_content_audit._parse_rust_structs_and_enums",
+            wraps=prototype_content_audit._parse_rust_structs_and_enums,
+        ) as mock_parse:
+            first = load_ord_cli_schema()
+            second = load_ord_cli_schema()
+            third = load_ord_cli_schema(commands_dir=list(CLI_COMMAND_DIRS))
+            self.assertEqual(mock_parse.call_count, 1)
+            self.assertEqual(first, second)
+            self.assertEqual(first, third)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                missing_cli = tmp_path / "missing_cli.rs"
+                with self.assertRaises(FileNotFoundError):
+                    load_ord_cli_schema(cli_rs=missing_cli)
+                self.assertEqual(mock_parse.call_count, 1)
+
+                custom_cli = tmp_path / "cli.rs"
+                custom_cli.write_text(
+                    "pub struct Cli { #[arg(long)] pub json: bool }\n"
+                    "pub enum Command { Status }\n",
+                    encoding="utf-8",
+                )
+                custom_cmds_dir = tmp_path / "commands"
+                custom_cmds_dir.mkdir()
+                custom_flags, custom_commands = load_ord_cli_schema(
+                    cli_rs=custom_cli,
+                    commands_dir=custom_cmds_dir,
+                )
+                self.assertEqual(mock_parse.call_count, 2)
+                self.assertIn("--json", custom_flags)
+                self.assertIn("status", custom_commands)
 
 
 if __name__ == "__main__":
