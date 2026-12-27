@@ -519,7 +519,7 @@ fn packed_df_conflict_and_ignorecase_multi_ref_batch_behavior() {
     let git = Git::find(&scratch.work).unwrap();
     let cfg_cs = test_config(ObjectFormat::Sha1, RefStorage::Files);
 
-    // Case-sensitive ancestor D/F conflict against packed ref -> RefError::Moved without spawning git.
+    // Case-sensitive ancestor D/F conflict against packed ref -> falls back to git update-ref and fails.
     fs::write(&log_path, "").unwrap();
     let child_under_packed = [RefUpdate {
         name: b"refs/heads/foo/bar".to_vec(),
@@ -531,9 +531,13 @@ fn packed_df_conflict_and_ignorecase_multi_ref_batch_behavior() {
         matches!(err, RefError::Moved),
         "expected Moved, got {err:?}"
     );
-    assert!(fs::read_to_string(&log_path).unwrap().is_empty());
+    let logged = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        logged.contains("update-ref"),
+        "packed ancestor D/F conflict must fall back to git update-ref; got:\n{logged}"
+    );
 
-    // Case-sensitive descendant D/F conflict against packed ref -> RefError::Moved without spawning git.
+    // Case-sensitive descendant D/F conflict against packed ref -> falls back to git update-ref and fails.
     fs::write(&log_path, "").unwrap();
     let parent_of_packed = [RefUpdate {
         name: b"refs/heads/dir".to_vec(),
@@ -545,7 +549,11 @@ fn packed_df_conflict_and_ignorecase_multi_ref_batch_behavior() {
         matches!(err, RefError::Moved),
         "expected Moved, got {err:?}"
     );
-    assert!(fs::read_to_string(&log_path).unwrap().is_empty());
+    let logged = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        logged.contains("update-ref"),
+        "packed descendant D/F conflict must fall back to git update-ref; got:\n{logged}"
+    );
 
     // Non-conflicting prefix edge case `refs/heads/foobar` succeeds in process.
     fs::write(&log_path, "").unwrap();
@@ -597,4 +605,192 @@ fn packed_df_conflict_and_ignorecase_multi_ref_batch_behavior() {
         state.refs.get(b"refs/heads/foobar".as_slice()),
         Some(&first)
     );
+}
+
+#[test]
+fn nested_loose_ref_deletion_prunes_empty_dirs_and_allows_in_process_parent_create() {
+    let scratch = init_scratch("files-txn-prune-dirs");
+    let first = commit_file(&scratch, "a.txt", "first");
+    let second = commit_file(&scratch, "b.txt", "second");
+
+    // Create nested branches: a solo branch, a deeply nested branch, and two sibling branches.
+    git_ok(
+        &scratch,
+        &["branch", "foo/bar", &hex::encode(first.bytes())],
+    );
+    git_ok(&scratch, &["branch", "a/b/c", &hex::encode(first.bytes())]);
+    git_ok(
+        &scratch,
+        &["branch", "multi/one", &hex::encode(first.bytes())],
+    );
+    git_ok(
+        &scratch,
+        &["branch", "multi/two", &hex::encode(first.bytes())],
+    );
+
+    let bin_dir = TestDir::new_executable("files-txn-prune-wrap");
+    let log_path = bin_dir.path().join("git-spawns.log");
+    let wrapper = logging_git_wrapper(bin_dir.path(), &log_path);
+    let mut env = EnvGuard::new();
+    env.set("ORD_GIT", &wrapper);
+
+    let git = Git::find(&scratch.work).unwrap();
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+
+    // 1. Delete refs/heads/foo/bar -> prunes refs/heads/foo and logs/refs/heads/foo in process.
+    fs::write(&log_path, "").unwrap();
+    let del_foo_bar = [RefUpdate {
+        name: b"refs/heads/foo/bar".to_vec(),
+        new: None,
+        old: Some(first.clone()),
+    }];
+    transaction(&cfg, &git, &del_foo_bar, None, "del foo/bar").unwrap();
+    let logged = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        logged.is_empty(),
+        "nested loose ref delete must run in process; got:\n{logged}"
+    );
+    assert!(!git.common_dir().join("refs/heads/foo").exists());
+    assert!(!git.common_dir().join("logs/refs/heads/foo").exists());
+    assert!(git.common_dir().join("refs/heads").is_dir());
+    assert!(git.common_dir().join("logs/refs/heads").is_dir());
+
+    // 2. Immediately create refs/heads/foo in process and verify valid reflog entry.
+    fs::write(&log_path, "").unwrap();
+    let create_foo = [RefUpdate {
+        name: b"refs/heads/foo".to_vec(),
+        new: Some(second.clone()),
+        old: None,
+    }];
+    transaction(&cfg, &git, &create_foo, None, "create foo").unwrap();
+    let logged = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        logged.is_empty(),
+        "parent ref create after pruned nested delete must run in process; got:\n{logged}"
+    );
+    let state = read_state(git.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(state.refs.get(b"refs/heads/foo".as_slice()), Some(&second));
+    let ref_log = fs::read_to_string(git.common_dir().join("logs/refs/heads/foo")).unwrap();
+    assert!(ref_log.contains("ord: create foo"));
+
+    // 3. Delete deeply nested refs/heads/a/b/c -> prunes a/b and a, stops before refs/heads.
+    fs::write(&log_path, "").unwrap();
+    let del_deep = [RefUpdate {
+        name: b"refs/heads/a/b/c".to_vec(),
+        new: None,
+        old: Some(first.clone()),
+    }];
+    transaction(&cfg, &git, &del_deep, None, "del a/b/c").unwrap();
+    assert!(fs::read_to_string(&log_path).unwrap().is_empty());
+    assert!(!git.common_dir().join("refs/heads/a").exists());
+    assert!(!git.common_dir().join("logs/refs/heads/a").exists());
+    assert!(git.common_dir().join("refs/heads").is_dir());
+
+    // 4. Deleting one sibling preserves parent directory and remaining sibling;
+    //    deleting the second sibling prunes the now-empty parent directory.
+    fs::write(&log_path, "").unwrap();
+    let del_one = [RefUpdate {
+        name: b"refs/heads/multi/one".to_vec(),
+        new: None,
+        old: Some(first.clone()),
+    }];
+    transaction(&cfg, &git, &del_one, None, "del multi/one").unwrap();
+    assert!(fs::read_to_string(&log_path).unwrap().is_empty());
+    assert!(git.common_dir().join("refs/heads/multi").is_dir());
+    assert!(git.common_dir().join("refs/heads/multi/two").is_file());
+    assert!(git.common_dir().join("logs/refs/heads/multi").is_dir());
+
+    let del_two = [RefUpdate {
+        name: b"refs/heads/multi/two".to_vec(),
+        new: None,
+        old: Some(first),
+    }];
+    transaction(&cfg, &git, &del_two, None, "del multi/two").unwrap();
+    assert!(fs::read_to_string(&log_path).unwrap().is_empty());
+    assert!(!git.common_dir().join("refs/heads/multi").exists());
+    assert!(!git.common_dir().join("logs/refs/heads/multi").exists());
+}
+
+#[test]
+fn preexisting_empty_dirs_and_true_df_conflict_fall_back_to_git() {
+    let scratch = init_scratch("files-txn-preexisting-empty-dir");
+    let first = commit_file(&scratch, "a.txt", "first");
+    let second = commit_file(&scratch, "b.txt", "second");
+    git_ok(
+        &scratch,
+        &["branch", "live/child", &hex::encode(first.bytes())],
+    );
+
+    // Simulate stale empty directories left behind by an older release or external tool.
+    fs::create_dir_all(scratch.git_dir().join("refs/heads/stale-ref")).unwrap();
+    fs::create_dir_all(scratch.git_dir().join("logs/refs/heads/stale-log")).unwrap();
+
+    let bin_dir = TestDir::new_executable("files-txn-preexisting-wrap");
+    let log_path = bin_dir.path().join("git-spawns.log");
+    let wrapper = logging_git_wrapper(bin_dir.path(), &log_path);
+    let mut env = EnvGuard::new();
+    env.set("ORD_GIT", &wrapper);
+
+    let git = Git::find(&scratch.work).unwrap();
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+
+    // 1. Pre-existing empty .git/refs/heads/stale-ref -> falls back to git update-ref and succeeds.
+    fs::write(&log_path, "").unwrap();
+    let create_stale_ref = [RefUpdate {
+        name: b"refs/heads/stale-ref".to_vec(),
+        new: Some(second.clone()),
+        old: None,
+    }];
+    transaction(&cfg, &git, &create_stale_ref, None, "create stale-ref").unwrap();
+    let logged = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        logged.contains("update-ref"),
+        "pre-existing empty ref directory must fall back to git update-ref; got:\n{logged}"
+    );
+    let state = read_state(git.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(
+        state.refs.get(b"refs/heads/stale-ref".as_slice()),
+        Some(&second)
+    );
+
+    // 2. Pre-existing empty .git/logs/refs/heads/stale-log -> succeeds in process and writes reflog.
+    fs::write(&log_path, "").unwrap();
+    let create_stale_log = [RefUpdate {
+        name: b"refs/heads/stale-log".to_vec(),
+        new: Some(second.clone()),
+        old: None,
+    }];
+    transaction(&cfg, &git, &create_stale_log, None, "create stale-log").unwrap();
+    let logged = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        logged.is_empty(),
+        "stale empty log dir only must still succeed in process; got:\n{logged}"
+    );
+    let ref_log = fs::read_to_string(git.common_dir().join("logs/refs/heads/stale-log")).unwrap();
+    assert!(ref_log.contains("ord: create stale-log"));
+
+    // 3. True D/F conflict against non-empty child ref -> falls back to git update-ref and fails
+    //    without corrupting or overwriting refs/heads/live/child.
+    fs::write(&log_path, "").unwrap();
+    let create_live = [RefUpdate {
+        name: b"refs/heads/live".to_vec(),
+        new: Some(second),
+        old: None,
+    }];
+    let err = transaction(&cfg, &git, &create_live, None, "conflict live").unwrap_err();
+    assert!(
+        matches!(err, RefError::Moved | RefError::Cli(_)),
+        "expected failure on true D/F conflict, got {err:?}"
+    );
+    let logged = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        logged.contains("update-ref"),
+        "true D/F conflict must fall back to git update-ref; got:\n{logged}"
+    );
+    let state = read_state(git.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(
+        state.refs.get(b"refs/heads/live/child".as_slice()),
+        Some(&first)
+    );
+    assert!(!state.refs.contains_key(b"refs/heads/live".as_slice()));
 }

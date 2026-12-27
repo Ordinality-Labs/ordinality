@@ -339,8 +339,9 @@ fn standalone_stash_push_list_json_pop_dry_run_drop_undo_and_verify() {
     assert_eq!(fs::read(ord.work().join("new.txt")).unwrap(), b"new file\n");
 
     let empty_list = ok_ord_in_process(&ord, &["stash", "list"]);
-    assert!(
-        stdout(&empty_list).trim().is_empty(),
+    assert_eq!(
+        stdout(&empty_list).trim(),
+        "no stashes",
         "{}",
         stdout(&empty_list)
     );
@@ -359,8 +360,9 @@ fn standalone_stash_push_list_json_pop_dry_run_drop_undo_and_verify() {
     // Drop stash@{0}, then undo restores it again.
     ok_ord_in_process(&ord, &["stash", "drop", "0"]);
     let after_drop = ok_ord_in_process(&ord, &["stash", "list"]);
-    assert!(
-        stdout(&after_drop).trim().is_empty(),
+    assert_eq!(
+        stdout(&after_drop).trim(),
+        "no stashes",
         "{}",
         stdout(&after_drop)
     );

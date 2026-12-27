@@ -1040,8 +1040,8 @@
       "path": "docs/m5/demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 55049,
-      "sha384": "sha384:24929fe7c1d401f63273d2dbe4681012bb5dde701e248c0e71720039cb2c5a34cca6409f7de241e91e8a1355b3788969",
+      "bytes": 55043,
+      "sha384": "sha384:6fcb8182418e74598491c91c58153a6a9cb728be914aa44a3f917aaadd9ebefac3e56a400815d23c9da5159b2bfd4921",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1049,8 +1049,8 @@
       "path": "docs/m5/test_demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 41165,
-      "sha384": "sha384:522bafd3f48f2f64b8637a2bb743aee6af417a753362c428080b9857a8603eae169878ea23a36f6a1726827c4b9ce485",
+      "bytes": 43014,
+      "sha384": "sha384:efa714d4cf6d02fc11c0347f74fd53338efd3c06f4180489988a621fbe78ffb8a252d72e994a0885c7d69d62954100b4",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
