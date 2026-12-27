@@ -59,6 +59,7 @@ pub use cli::{run_binary, run_in_process, InProcessOutput};
 #[cfg(any(test, debug_assertions))]
 pub mod test_hooks {
     pub use crate::cli::alias::{expand_cli_aliases_from, scan_leading_for_alias};
+    pub use crate::cli::color::apply_clap_color;
     pub use crate::cli::complete::{
         complete_branches_in_dir, complete_config_keys, complete_revisions_in_dir,
         complete_tags_in_dir, complete_workspaces_in_dir,
@@ -68,7 +69,11 @@ pub mod test_hooks {
         parse_cli_from, scan_stage_one, NestedChild, TopCommand,
     };
     pub use crate::cli::fast_path::{match_fast_path, FastPath, FastPathCommand};
-    pub use crate::cli::help::{help_topic_text, COMMAND_CATEGORIES, CORE_COMMANDS};
+    pub use crate::cli::help::{
+        help_topic_text, match_top_level_help_kind, resolve_top_level_help, TopLevelHelpKind,
+        TopLevelHelpStream, COMMAND_CATEGORIES, CORE_COMMANDS, TOP_LEVEL_LONG_HELP_ANSI,
+        TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
+    };
     pub use crate::cli::{build_cli_command, parse_lock_timeout, run_with_sinks, Cli};
 
     use crate::commands::BridgeContext;

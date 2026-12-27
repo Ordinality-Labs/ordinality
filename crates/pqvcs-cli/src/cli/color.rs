@@ -65,7 +65,7 @@ pub(super) fn resolve_clap_color_choice(args: &[OsString]) -> clap::ColorChoice 
     clap::ColorChoice::Auto
 }
 
-pub(super) fn apply_clap_color(cmd: ClapCommand, color: clap::ColorChoice) -> ClapCommand {
+pub fn apply_clap_color(cmd: ClapCommand, color: clap::ColorChoice) -> ClapCommand {
     let cmd = cmd.color(color);
     if color == clap::ColorChoice::Never {
         cmd.styles(clap::builder::Styles::plain())
