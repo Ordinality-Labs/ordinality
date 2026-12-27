@@ -6,6 +6,8 @@ import re
 import textwrap
 from pathlib import Path
 
+from docs.prototypes.run_browser_tests import discover_playwright_suites
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CHECK_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "check.yml"
 
@@ -408,15 +410,7 @@ class CiScopeConformanceMixin:
         self.assertIn("python3 docs/prototypes/run_browser_tests.py", browser_block)
         self.assertNotIn("python3 docs/prototypes/test_home_workbench.py", browser_block)
 
-        import importlib.util
-
-        runner_path = _REPO_ROOT / "docs" / "prototypes" / "run_browser_tests.py"
-        spec = importlib.util.spec_from_file_location("ord_prototype_browser_runner", runner_path)
-        self.assertIsNotNone(spec)
-        assert spec is not None and spec.loader is not None
-        runner_mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(runner_mod)
-        discovered = [p.name for p in runner_mod.discover_playwright_suites()]
+        discovered = [p.name for p in discover_playwright_suites()]
         self.assertEqual(
             discovered,
             [
