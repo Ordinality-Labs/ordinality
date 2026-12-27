@@ -178,7 +178,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/generate_firewall_graph.py": ("test_generate_firewall_graph",),
     ".config/linux-shard-weights.json": ("test_ci_scope", "test_macos_weighted_shard"),
     ".config/windows-shard-weights.json": ("test_check_ps1", "test_windows_shard_weights"),
-    ".config/nextest.toml": ("test_macos_weighted_shard",),
+    ".config/nextest.toml": ("test_macos_weighted_shard", "test_windows_pr_core_sharding"),
     ".config/nextest-archive-bins.txt": (
         "test_check_archive_bin_allowlist",
         "test_check_debuginfo",
