@@ -48,8 +48,8 @@
         "path": "Cargo.lock",
         "role": "lockfile",
         "required": true,
-        "bytes": 56024,
-        "sha384": "sha384:afab2beeea189f00894e91c257b2d1bd9b1b81ba3b496abb3bccf038c2e79413fb315bbf3ccf14d4c81da45842b32a76",
+        "bytes": 56033,
+        "sha384": "sha384:4c4e0a654d9e1744e0801881da92e6d0abe542414932358a7bd5d9a3d1dde8f3226caf43139ece69b5988f6d285ec88a",
         "notes": "locked dependency resolution; any mutation requires integrator review"
       },
       {
@@ -314,8 +314,8 @@
         "path": "crates/pqvcs-m8-production-service/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 1907,
-        "sha384": "sha384:ea409190df784a7d03af3d4d7e17531e0f08c038b22d25e6259ebae8683a8affa37584a1aed8f772abd65063ee4c00f9",
+        "bytes": 2003,
+        "sha384": "sha384:df1da237212148a41179e41302f1036623ec9068f5fec537363461d0f2ff6ac1b6e75f833fedb31b07b60eb38ea43495",
         "notes": "integrator-owned manifest for pqvcs-m8-production-service"
       },
       {
@@ -644,8 +644,8 @@
       "registryPackageCount": 183,
       "pin": {
         "path": "Cargo.lock",
-        "bytes": 56024,
-        "sha384": "sha384:afab2beeea189f00894e91c257b2d1bd9b1b81ba3b496abb3bccf038c2e79413fb315bbf3ccf14d4c81da45842b32a76"
+        "bytes": 56033,
+        "sha384": "sha384:4c4e0a654d9e1744e0801881da92e6d0abe542414932358a7bd5d9a3d1dde8f3226caf43139ece69b5988f6d285ec88a"
       }
     },
     "workspaceManifest": {
@@ -1291,15 +1291,15 @@
       "definitionPins": [
         {
           "path": "crates/pqvcs-hosted-net/src/lib.rs",
-          "bytes": 77468,
-          "sha384": "sha384:e4e0c842faa4e8c79866e9238df18a9641b30771b0543768918a42fc559320b2563f5f10385541f837160eda3fbcde57"
+          "bytes": 77325,
+          "sha384": "sha384:60733e9179fce403978a712d720360e4fb65d44715637cf96ba81c183dc011ded460d5190fb953f940004bd8731b9846"
         }
       ],
       "implementationPins": [
         {
           "path": "crates/pqvcs-hosted-net/src/lib.rs",
-          "bytes": 77468,
-          "sha384": "sha384:e4e0c842faa4e8c79866e9238df18a9641b30771b0543768918a42fc559320b2563f5f10385541f837160eda3fbcde57"
+          "bytes": 77325,
+          "sha384": "sha384:60733e9179fce403978a712d720360e4fb65d44715637cf96ba81c183dc011ded460d5190fb953f940004bd8731b9846"
         }
       ],
       "absentSymbols": []
