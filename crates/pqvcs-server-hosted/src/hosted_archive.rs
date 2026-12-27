@@ -40,9 +40,11 @@ use pqvcs_wire::sha384;
 
 mod delta;
 mod indexes;
+mod read_state;
 pub use delta::{
     HostedArchiveDelta, LIFECYCLE_CHECKPOINT_TAG, LIFECYCLE_DELTA_TAG, MAX_AUDIT_OPERATIONS,
 };
+pub use read_state::HostedArchiveReadState;
 /// Canonical immutable hosted archive package tag.
 pub const ARCHIVE_PACKAGE_TAG: &[u8] = b"pqvcs/hosted-archive-package/v1\0";
 /// Canonical immutable hosted export package tag.
@@ -1212,16 +1214,7 @@ impl HostedArchiveService {
                 return HostOutcome::RetentionExpired;
             }
         }
-        let Ok(bytes) = store.read_export_package(scope, &record.receipt.export_digest) else {
-            return HostOutcome::Incomplete;
-        };
-        if sha384(&bytes) != record.receipt.export_digest {
-            return HostOutcome::Incomplete;
-        }
-        HostOutcome::InertRetry(ExportArtifact {
-            receipt: record.receipt.clone(),
-            bytes,
-        })
+        HostedArchiveReadState::load_verified_export_artifact(scope, record.receipt.clone(), store)
     }
 
     /// Cancels paid hosted evidence work while preserving only the disclosed

@@ -1,7 +1,6 @@
 //! Cached archive state, trusted-time high-water cache, and append-only lifecycle journal.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Mutex, RwLock};
 
 use pqvcs_hosted_store::transaction::{
     CommitInput, FencedResolution, OperationIntent, OperationRequest, TransactionDisposition,
@@ -11,17 +10,15 @@ use pqvcs_hosted_store::HostedStateStore;
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{put_u64, Reader};
 use pqvcs_server_foundation::storage::FenceToken;
-use pqvcs_server_hosted::hosted_archive::{ExportArtifact, HostedArchiveService};
-use pqvcs_server_hosted::hosted_exit::TrustedServiceTime;
-use pqvcs_server_hosted::hosted_scope::{
-    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
+use pqvcs_server_hosted::hosted_archive::{
+    HostedArchiveDelta, HostedArchiveReadState, HostedArchiveService,
 };
+use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedRequestId};
 use pqvcs_server_ops::hosted_operations::{
     commit_scoped_mutation, AuditAtomicCommitter, AuditChain, AuditEvent, AuditEventFact,
     AuditOutcome, HostedOperationsError, ScopedMutationFact,
 };
 use pqvcs_server_proofs::change_proof::sha384;
-use pqvcs_wire::hosted_enrollment::HostedScope;
 
 use crate::control_plane::FencedOperationExecutor;
 use crate::control_plane_audit::{
@@ -29,8 +26,8 @@ use crate::control_plane_audit::{
 };
 use crate::lifecycle::{
     decode_stored_outcome, encode_stored_outcome, lifecycle_audit_action, lifecycle_effect_digest,
-    logical_digest, malformed, replay_lifecycle_audit_chains, trusted_interval, LifecycleError,
-    LifecycleWork, LifecycleWorker, ARCHIVE_TIME_SUBJECT, MAX_COMMIT_ROUNDS,
+    logical_digest, malformed, replay_lifecycle_audit_chains, LifecycleError, LifecycleWork,
+    LifecycleWorker, ARCHIVE_TIME_SUBJECT, MAX_COMMIT_ROUNDS,
 };
 
 /// Canonical fixed-size lifecycle journal head tag stored in `pqvcs_hosted_store.state`.
@@ -185,89 +182,10 @@ impl AuditAtomicCommitter for LifecycleAtomicCommitter<'_> {
     }
 }
 
-pub(super) type PublishedArchiveService = Arc<RwLock<Option<(u64, Arc<HostedArchiveService>)>>>;
+pub use crate::lifecycle::read_handle::LifecycleReadHandle;
+pub(crate) use crate::lifecycle::read_handle::PublishedArchiveService;
 
-/// Shared read-only handle for concurrent [`LifecycleWorker`] export
-/// downloads and audit-chain snapshots without acquiring the mutation mutex.
-#[derive(Clone)]
-pub struct LifecycleReadHandle<S> {
-    pub(super) store: S,
-    pub(super) subject: Vec<u8>,
-    pub(super) published_service: PublishedArchiveService,
-    pub(super) published_time: Arc<RwLock<Option<CachedTimeHighWater>>>,
-    pub(super) time_commit_lock: Arc<Mutex<()>>,
-    pub(super) published_audit_chains: Arc<RwLock<BTreeMap<[u8; 48], AuditChain>>>,
-}
-
-impl<S> LifecycleReadHandle<S>
-where
-    S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore + Clone,
-{
-    /// Returns a snapshot of the latest published lifecycle audit chains.
-    pub fn audit_chains(&self) -> BTreeMap<[u8; 48], AuditChain> {
-        self.published_audit_chains
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_default()
-    }
-
-    /// Downloads a frozen export using a shared read snapshot of the archive
-    /// service and a cloned store handle (sharing `PgHostedStore`'s internal
-    /// connection pool) without blocking on in-flight lifecycle mutations.
-    pub fn download_export_checked(
-        &self,
-        caller: HostedCaller,
-        scope: &HostedScope,
-        export_request_id: &HostedRequestId,
-        time: TrustedServiceTime,
-        scope_service: &HostedScopeService,
-    ) -> Result<HostOutcome<ExportArtifact>, LifecycleError> {
-        let interval = trusted_interval(time)?;
-        let mut store = self.store.clone();
-        advance_trusted_time_shared(
-            &mut store,
-            &self.published_time,
-            &self.time_commit_lock,
-            interval,
-        )?;
-        let service = self.load_or_hydrate_service(&mut store)?;
-        Ok(service.download_export(
-            caller,
-            scope,
-            export_request_id,
-            interval.end_ms(),
-            scope_service,
-            &mut store,
-        ))
-    }
-
-    fn load_or_hydrate_service(
-        &self,
-        store: &mut S,
-    ) -> Result<Arc<HostedArchiveService>, LifecycleError> {
-        if let Ok(guard) = self.published_service.read()
-            && let Some((_, service)) = guard.as_ref()
-        {
-            return Ok(Arc::clone(service));
-        }
-        let hydrated = hydrate_service_from_store(store, &self.subject)?;
-        let revision = hydrated.revision;
-        let service = Arc::new(hydrated.service);
-        if let Ok(mut guard) = self.published_service.write() {
-            let should_install = guard
-                .as_ref()
-                .is_none_or(|(current_rev, _)| *current_rev < revision);
-            if should_install {
-                *guard = Some((revision, Arc::clone(&service)));
-            } else if let Some((_, existing)) = guard.as_ref() {
-                return Ok(Arc::clone(existing));
-            }
-        }
-        Ok(service)
-    }
-}
-
-fn hydrate_service_from_store<S>(
+pub(crate) fn hydrate_service_from_store<S>(
     store: &mut S,
     subject: &[u8],
 ) -> Result<CachedArchiveState, LifecycleError>
@@ -417,7 +335,7 @@ fn load_time_high_water_from_store<S: HostedStateStore>(
     }
 }
 
-fn advance_trusted_time_shared<S: HostedStateStore>(
+pub(crate) fn advance_trusted_time_shared<S: HostedStateStore>(
     store: &mut S,
     published_time: &RwLock<Option<CachedTimeHighWater>>,
     time_commit_lock: &Mutex<()>,
@@ -520,11 +438,51 @@ where
     S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore,
 {
     pub(super) fn publish_cached_service(&self) {
+        let next = self.cached_service.as_ref().map(|cached| {
+            (
+                cached.revision,
+                HostedArchiveReadState::from_service(&cached.service),
+            )
+        });
         if let Ok(mut guard) = self.published_service.write() {
-            *guard = self
-                .cached_service
-                .as_ref()
-                .map(|cached| (cached.revision, Arc::new(cached.service.clone())));
+            *guard = next;
+        }
+    }
+
+    pub(super) fn invalidate_published_service(&self) {
+        if let Ok(mut guard) = self.published_service.write() {
+            *guard = None;
+        }
+    }
+
+    pub(super) fn clear_cached_service(&mut self) {
+        self.cached_service = None;
+        self.invalidate_published_service();
+    }
+
+    pub(super) fn publish_deltas(
+        &self,
+        expected_revision: u64,
+        next_revision: u64,
+        deltas: &[HostedArchiveDelta],
+    ) {
+        if let Ok(mut guard) = self.published_service.write() {
+            if let Some((published_rev, read_state)) = guard.as_mut()
+                && *published_rev == expected_revision
+            {
+                let mut applied_all = true;
+                for delta in deltas {
+                    if read_state.apply_delta(delta).is_err() {
+                        applied_all = false;
+                        break;
+                    }
+                }
+                if applied_all {
+                    *published_rev = next_revision;
+                    return;
+                }
+            }
+            *guard = None;
         }
     }
 
@@ -697,8 +655,15 @@ where
                     cached.revision < success.receipt.revision
                         || cached.fence != success.receipt.fence
                 }) {
-                    self.cached_service = None;
-                    self.publish_cached_service();
+                    self.clear_cached_service();
+                } else if self
+                    .published_service
+                    .read()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().map(|(rev, _)| *rev))
+                    .is_some_and(|rev| rev < success.receipt.revision)
+                {
+                    self.invalidate_published_service();
                 }
                 let local_audit_count = self
                     .operations_audit
@@ -739,7 +704,7 @@ where
             match work(&mut cached.service, &mut self.store) {
                 Ok(outcome) => outcome,
                 Err(err) => {
-                    self.cached_service = None;
+                    self.clear_cached_service();
                     return Err(err);
                 }
             }
@@ -758,7 +723,7 @@ where
                     HostOutcome::Indeterminate | HostOutcome::Conflict | HostOutcome::Unavailable
                 )
             {
-                self.cached_service = None;
+                self.clear_cached_service();
             }
             if let Some(reservation_fence) = pending_fence
                 && let Err(failure) = self
@@ -780,6 +745,7 @@ where
             next_chain_hash,
             journal_head,
             raw_entry,
+            deltas,
         ) = {
             let cached = self
                 .cached_service
@@ -790,7 +756,7 @@ where
             let next_revision = match expected_revision.checked_add(1) {
                 Some(rev) => rev,
                 None => {
-                    self.cached_service = None;
+                    self.clear_cached_service();
                     return Err(malformed("lifecycle revision overflow"));
                 }
             };
@@ -803,7 +769,7 @@ where
                 let checkpoint = match cached.service.encode_checkpoint() {
                     Ok(bytes) => bytes,
                     Err(err) => {
-                        self.cached_service = None;
+                        self.clear_cached_service();
                         return Err(LifecycleError::from(err));
                     }
                 };
@@ -813,7 +779,7 @@ where
                 let delta_bytes = match HostedArchiveService::encode_deltas(&deltas) {
                     Ok(bytes) => bytes,
                     Err(err) => {
-                        self.cached_service = None;
+                        self.clear_cached_service();
                         return Err(LifecycleError::from(err));
                     }
                 };
@@ -830,13 +796,14 @@ where
                 next_chain_hash,
                 head,
                 raw_entry,
+                deltas,
             )
         };
 
         let encoded_result = match encode_stored_outcome(&outcome, encode) {
             Ok(bytes) => bytes,
             Err(err) => {
-                self.cached_service = None;
+                self.clear_cached_service();
                 return Err(err);
             }
         };
@@ -846,13 +813,13 @@ where
         let action = match lifecycle_audit_action(operation) {
             Ok(action) => action,
             Err(err) => {
-                self.cached_service = None;
+                self.clear_cached_service();
                 return Err(err);
             }
         };
 
         let Some(audit_state) = self.operations_audit.as_mut() else {
-            self.cached_service = None;
+            self.clear_cached_service();
             return Err(malformed("lifecycle operations audit absent"));
         };
         let mut scope_chain = match audit_state.chains.get(&scope_digest) {
@@ -860,7 +827,7 @@ where
             None => match AuditChain::new(scope_digest) {
                 Ok(chain) => chain,
                 Err(_) => {
-                    self.cached_service = None;
+                    self.clear_cached_service();
                     return Err(malformed("lifecycle audit scope"));
                 }
             },
@@ -924,7 +891,7 @@ where
 
         match commit_outcome {
             CommitOutcome::Failed(error) => {
-                self.cached_service = None;
+                self.clear_cached_service();
                 match error {
                     HostedOperationsError::AuditConflict => Ok(HostOutcome::Conflict),
                     HostedOperationsError::AuditIndeterminate => Ok(HostOutcome::Indeterminate),
@@ -938,8 +905,7 @@ where
                 }
             }
             CommitOutcome::InertRetry(success) => {
-                self.cached_service = None;
-                self.publish_cached_service();
+                self.clear_cached_service();
                 self.reload_durable_audit_chains()?;
                 decode_stored_outcome(&success.receipt.result, decode)
             }
@@ -952,7 +918,7 @@ where
                     cached.chain_hash = next_chain_hash;
                     cached.legacy_snapshot = false;
                 }
-                self.publish_cached_service();
+                self.publish_deltas(expected_revision, success.receipt.revision, &deltas);
                 self.publish_audit_chains();
                 Ok(outcome)
             }

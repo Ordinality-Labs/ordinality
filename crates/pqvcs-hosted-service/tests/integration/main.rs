@@ -4,6 +4,7 @@ mod support;
 
 mod exit_drill;
 mod lifecycle;
+mod lifecycle_read_state;
 mod m7_control_plane;
 mod m7_protected_journey;
 mod m8_admission;

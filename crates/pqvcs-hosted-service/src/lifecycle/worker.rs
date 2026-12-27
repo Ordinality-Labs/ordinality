@@ -224,7 +224,7 @@ where
                 let outcome = match work(&mut cached.service, &mut self.store) {
                     Ok(outcome) => outcome,
                     Err(err) => {
-                        self.cached_service = None;
+                        self.clear_cached_service();
                         return Err(err);
                     }
                 };
@@ -252,7 +252,7 @@ where
                     match cached.service.encode_state_snapshot() {
                         Ok(bytes) => bytes,
                         Err(err) => {
-                            self.cached_service = None;
+                            self.clear_cached_service();
                             return Err(LifecycleError::from(err));
                         }
                     }
@@ -275,17 +275,17 @@ where
                             cached.entry_count = committed.revision;
                             cached.legacy_snapshot = true;
                         }
-                        self.publish_cached_service();
+                        self.publish_deltas(revision, committed.revision, &deltas);
                     }
                     Err(
                         StorageFailure::GenerationMismatch { .. }
                         | StorageFailure::FenceMismatch { .. },
                     ) => {
-                        self.cached_service = None;
+                        self.clear_cached_service();
                         continue;
                     }
                     Err(error) => {
-                        self.cached_service = None;
+                        self.clear_cached_service();
                         return Err(LifecycleError::Store(error));
                     }
                 }
