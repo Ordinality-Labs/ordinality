@@ -7,9 +7,9 @@ use std::process::Output;
 
 use pqvcs_kernel::record::op_type;
 
+use pqvcs_cli_test_support::git::{colocated_repo, git, ord_command, run_ord_in_process};
 #[cfg(not(windows))]
-use pqvcs_cli_test_support::git::init_git;
-use pqvcs_cli_test_support::git::{colocated_repo, git, isolate_git};
+use pqvcs_cli_test_support::git::{colocated_with_bare_remote, init_git};
 use pqvcs_cli_test_support::{
     binary, init_repo_with_snapshot as init_repo, ok_output as ok, op_types, stderr, stdout,
     write_work as write, OrdHarness, TestDir,
@@ -56,16 +56,14 @@ fn git_hook_path(dir: &Path) -> std::path::PathBuf {
 }
 
 fn run_colocated(ord: &OrdHarness, args: &[&str]) -> Output {
-    let mut cmd = ord.command(args);
-    isolate_git(&mut cmd, ord);
-    cmd.output().unwrap()
+    run_ord_in_process(ord, args)
 }
 
 #[test]
 fn native_pre_save_hook_runs_before_write_lock_and_formats_before_snapshot() {
     let ord = OrdHarness::shared("hook-native-format");
     init_repo(&ord);
-    ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
+    ok(ord.run_in_process(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     write(&ord, "code.txt", b"unformatted\n");
 
     let ord_bin = binary();
@@ -83,6 +81,7 @@ fn native_pre_save_hook_runs_before_write_lock_and_formats_before_snapshot() {
     );
     write_executable_hook(&hook, &unix_script, &windows_script);
 
+    // Subprocess required so inherited hook stdout (`hook-ran-ok`) is captured.
     let out = ok(ord.run(["save", "-m", "formatted save"]));
     assert!(stdout(&out).contains("hook-ran-ok"), "{}", stdout(&out));
     assert!(stdout(&out).contains("saved "), "{}", stdout(&out));
@@ -97,7 +96,7 @@ fn native_pre_save_hook_runs_before_write_lock_and_formats_before_snapshot() {
 fn failing_pre_save_hook_aborts_save_and_leaves_oplog_unchanged() {
     let ord = OrdHarness::shared("hook-native-fail");
     init_repo(&ord);
-    ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
+    ok(ord.run_in_process(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     write(&ord, "a.txt", b"hello\n");
     let ops_before = op_types(&ord);
 
@@ -108,6 +107,7 @@ fn failing_pre_save_hook_aborts_save_and_leaves_oplog_unchanged() {
         "@echo off\r\necho lint failed on a.txt 1>&2\r\nexit /b 1\r\n",
     );
 
+    // Subprocess required so inherited hook stderr (`lint failed on a.txt`) is captured.
     let out = ord.run(["save", "-m", "should fail"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
@@ -128,9 +128,10 @@ fn configured_pre_save_hook_runs_and_can_be_unset() {
     let fail_cmd = "echo config-check-failed >&2 && exit 1";
     #[cfg(windows)]
     let fail_cmd = "echo config-check-failed 1>&2 & exit /b 1";
-    ok(ord.run(["config", "set", "pre_save_hook", fail_cmd]));
+    ok(ord.run_in_process(["config", "set", "pre_save_hook", fail_cmd]));
 
     let ops_before = op_types(&ord);
+    // Subprocess required so inherited hook stderr (`config-check-failed`) is captured.
     let out = ord.run(["save", "-m", "blocked by config"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
@@ -141,8 +142,8 @@ fn configured_pre_save_hook_runs_and_can_be_unset() {
     assert_eq!(op_types(&ord), ops_before);
 
     // Unsetting the configured hook allows save to succeed.
-    ok(ord.run(["config", "unset", "pre_save_hook"]));
-    let saved = ok(ord.run(["save", "-m", "allowed after unset"]));
+    ok(ord.run_in_process(["config", "unset", "pre_save_hook"]));
+    let saved = ok(ord.run_in_process(["save", "-m", "allowed after unset"]));
     assert!(stdout(&saved).contains("saved "));
 }
 
@@ -150,7 +151,7 @@ fn configured_pre_save_hook_runs_and_can_be_unset() {
 fn human_no_verify_skips_hooks_with_warning() {
     let ord = OrdHarness::shared("hook-human-no-verify");
     init_repo(&ord);
-    ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
+    ok(ord.run_in_process(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     write(&ord, "a.txt", b"wip\n");
 
     let hook = native_hook_path(&ord.work());
@@ -160,7 +161,7 @@ fn human_no_verify_skips_hooks_with_warning() {
         "@echo off\r\necho should-not-run> skipped-check.txt\r\nexit /b 1\r\n",
     );
 
-    let out = ok(ord.run(["save", "--no-verify", "-m", "emergency wip"]));
+    let out = ok(ord.run_in_process(["save", "--no-verify", "-m", "emergency wip"]));
     assert!(stdout(&out).contains("saved "), "{}", stdout(&out));
     assert!(
         stderr(&out).contains("--no-verify"),
@@ -174,9 +175,9 @@ fn human_no_verify_skips_hooks_with_warning() {
 fn agent_runs_hooks_with_scrubbed_key_and_refuses_no_verify() {
     let ord = OrdHarness::shared("hook-agent-enforce");
     init_repo(&ord);
-    ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
+    ok(ord.run_in_process(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     write(&ord, "a.txt", b"v1\n");
-    ok(ord.run(["save", "-m", "baseline"]));
+    ok(ord.run_in_process(["save", "-m", "baseline"]));
 
     let hook = native_hook_path(&ord.work());
     write_executable_hook(
@@ -239,7 +240,7 @@ fn hooks_run_at_repo_root_under_c_and_r_invocations() {
     let ord = OrdHarness::shared("hook-c-and-r");
     let caller = TestDir::new("hook-caller");
     init_repo(&ord);
-    ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
+    ok(ord.run_in_process(["config", "set", "allow_tracked_pre_save_hook", "true"]));
 
     let hook = native_hook_path(&ord.work());
     write_executable_hook(
@@ -252,9 +253,10 @@ fn hooks_run_at_repo_root_under_c_and_r_invocations() {
     let repo_str = repo_dir.to_str().unwrap();
     for flag in ["-C", "-R"] {
         write(&ord, "a.txt", format!("edit-{flag}\n").as_bytes());
-        let mut cmd = ord.command([flag, repo_str, "save", "-m", &format!("via {flag}")]);
-        cmd.current_dir(caller.path());
-        let out = ok(cmd.output().unwrap());
+        let out = ok(ord.run_in_process_in(
+            caller.path(),
+            [flag, repo_str, "save", "-m", &format!("via {flag}")],
+        ));
         assert!(stdout(&out).contains("saved "), "{}", stdout(&out));
         let where_text = fs::read_to_string(ord.work().join("where.txt")).unwrap();
         let expected_root = fs::canonicalize(ord.work()).unwrap();
@@ -299,7 +301,10 @@ fn colocated_git_pre_commit_bridge_is_opt_in_and_respects_core_hooks_path() {
         &["config", "set", "git_pre_commit_hook", "true"],
     ));
     write(&ord, "a.txt", b"v2\n");
-    let blocked = run_colocated(&ord, &["save", "-m", "blocked by default pre-commit"]);
+    // Subprocess required so inherited hook stderr (`default-pre-commit-failed`) is captured.
+    let blocked = ord_command(&ord, &["save", "-m", "blocked by default pre-commit"])
+        .output()
+        .unwrap();
     assert_eq!(blocked.status.code(), Some(1));
     assert!(
         stderr(&blocked).contains("default-pre-commit-failed"),
@@ -376,7 +381,7 @@ fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
 
     let ord = OrdHarness::shared("hook-non-regular-cli");
     init_repo(&ord);
-    ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
+    ok(ord.run_in_process(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     write(&ord, "a.txt", b"data\n");
 
     let hooks_dir = ord.work().join(".ord").join("hooks");
@@ -385,7 +390,7 @@ fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
 
     // Broken symlink is refused.
     symlink(ord.work().join("missing-target"), &hook).unwrap();
-    let out = ord.run(["save", "-m", "broken symlink"]);
+    let out = ord.run_in_process(["save", "-m", "broken symlink"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("pre-save hook"), "{}", stderr(&out));
     fs::remove_file(&hook).unwrap();
@@ -399,7 +404,7 @@ fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
         "",
     );
     symlink(&target_script, &hook).unwrap();
-    let out = ord.run(["save", "-m", "valid symlink"]);
+    let out = ord.run_in_process(["save", "-m", "valid symlink"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("symlink"), "{}", stderr(&out));
     assert!(!ord.work().join("symlink-executed.txt").exists());
@@ -412,7 +417,7 @@ fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
         .status()
         .expect("invoke mkfifo");
     assert!(status.success(), "mkfifo failed for {}", hook.display());
-    let out = ord.run(["save", "-m", "fifo hook"]);
+    let out = ord.run_in_process(["save", "-m", "fifo hook"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("non-regular"), "{}", stderr(&out));
     fs::remove_file(&hook).unwrap();
@@ -426,7 +431,7 @@ fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
     );
     fs::remove_dir(&hooks_dir).unwrap();
     symlink(&external_hooks, &hooks_dir).unwrap();
-    let out = ord.run(["save", "-m", "symlinked hooks dir"]);
+    let out = ord.run_in_process(["save", "-m", "symlinked hooks dir"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("symlink"), "{}", stderr(&out));
     assert!(!ord.work().join("parent-symlink-executed.txt").exists());
@@ -493,7 +498,10 @@ fn git_hooks_runs_pre_commit_prepare_commit_msg_and_commit_msg_in_order() {
     );
     write(&ord, "a.txt", b"hello v2\n");
     let ops_before = op_types(&ord);
-    let blocked = run_colocated(&ord, &["save", "-m", "bad message"]);
+    // Subprocess required so inherited hook stderr (`commit message rejected`) is captured.
+    let blocked = ord_command(&ord, &["save", "-m", "bad message"])
+        .output()
+        .unwrap();
     assert_eq!(blocked.status.code(), Some(1));
     assert!(
         stderr(&blocked).contains("commit message rejected"),
@@ -507,7 +515,8 @@ fn git_hooks_runs_pre_commit_prepare_commit_msg_and_commit_msg_in_order() {
     let patch_path = ord.dir().join("edit.patch");
     fs::write(&patch_path, patch).unwrap();
     write(&ord, "a.txt", b"hello\n");
-    let apply_blocked = run_colocated(
+    // Subprocess required so inherited hook stderr (`commit message rejected`) is captured.
+    let apply_blocked = ord_command(
         &ord,
         &[
             "apply",
@@ -516,7 +525,9 @@ fn git_hooks_runs_pre_commit_prepare_commit_msg_and_commit_msg_in_order() {
             "apply msg",
             patch_path.to_str().unwrap(),
         ],
-    );
+    )
+    .output()
+    .unwrap();
     assert_eq!(apply_blocked.status.code(), Some(1));
     assert!(
         stderr(&apply_blocked).contains("commit message rejected"),
@@ -530,21 +541,7 @@ fn git_hooks_runs_pre_commit_prepare_commit_msg_and_commit_msg_in_order() {
 fn git_push_executes_pre_push_hook_when_enabled_and_enforces_no_verify_guard() {
     use std::os::unix::fs::symlink;
 
-    let ord = colocated_repo("hook-git-pre-push");
-    let remote = ord.dir().join("remote.git");
-    fs::create_dir_all(&remote).unwrap();
-    let mut init_bare = std::process::Command::new(pqvcs_cli_test_support::git::git_executable());
-    init_bare
-        .current_dir(&remote)
-        .args(["init", "--bare", "--quiet"]);
-    isolate_git(&mut init_bare, &ord);
-    assert!(init_bare.status().unwrap().success());
-
-    assert!(
-        git(&ord, ["remote", "add", "origin", remote.to_str().unwrap()])
-            .status
-            .success()
-    );
+    let (ord, _bare, _peer) = colocated_with_bare_remote("hook-git-pre-push");
     write(&ord, "a.txt", b"v1\n");
     ok(run_colocated(&ord, &["save", "-m", "initial"]));
 
@@ -566,7 +563,10 @@ fn git_push_executes_pre_push_hook_when_enabled_and_enforces_no_verify_guard() {
     ok(run_colocated(&ord, &["config", "set", "git_hooks", "true"]));
     write(&ord, "a.txt", b"v2\n");
     ok(run_colocated(&ord, &["save", "-m", "second"]));
-    let blocked = run_colocated(&ord, &["git", "push", "origin", "main"]);
+    // Subprocess required so inherited Git pre-push hook stderr (`pre-push-blocked`) is captured.
+    let blocked = ord_command(&ord, &["git", "push", "origin", "main"])
+        .output()
+        .unwrap();
     assert_eq!(blocked.status.code(), Some(1));
     assert!(
         stderr(&blocked).contains("pre-push-blocked"),
@@ -578,7 +578,7 @@ fn git_push_executes_pre_push_hook_when_enabled_and_enforces_no_verify_guard() {
 
     // 3. Agent signer with --no-verify is refused on `ord git push`.
     let ord_bin = binary();
-    let agent_blocked = run_colocated(
+    let agent_blocked = ord_command(
         &ord,
         &[
             "agent",
@@ -592,7 +592,9 @@ fn git_push_executes_pre_push_hook_when_enabled_and_enforces_no_verify_guard() {
             "origin",
             "main",
         ],
-    );
+    )
+    .output()
+    .unwrap();
     assert_eq!(agent_blocked.status.code(), Some(1));
     assert!(
         stderr(&agent_blocked).contains("--no-verify"),
@@ -687,7 +689,7 @@ fn init_and_colocate_surface_detected_git_hooks() {
 fn save_runs_pre_save_commit_msg_and_post_save_in_order_and_warns_on_post_save_failure() {
     let ord = OrdHarness::shared("hook-save-lifecycle");
     init_repo(&ord);
-    ok(ord.run(["config", "set", "allow_tracked_hooks", "true"]));
+    ok(ord.run_in_process(["config", "set", "allow_tracked_hooks", "true"]));
 
     let ord_bin = binary();
     let hooks_dir = ord.work().join(".ord").join("hooks");
@@ -711,7 +713,7 @@ fn save_runs_pre_save_commit_msg_and_post_save_in_order_and_warns_on_post_save_f
     );
 
     write(&ord, "file.txt", b"v1\n");
-    let out = ok(ord.run(["save", "-m", "feat: lifecycle"]));
+    let out = ok(ord.run_in_process(["save", "-m", "feat: lifecycle"]));
     assert!(
         stdout(&out).contains("feat: lifecycle [OK]"),
         "{}",
@@ -723,7 +725,7 @@ fn save_runs_pre_save_commit_msg_and_post_save_in_order_and_warns_on_post_save_f
     );
 
     // Failing commit-msg hook aborts save and leaves oplog unchanged.
-    ok(ord.run([
+    ok(ord.run_in_process([
         "config",
         "set",
         "commit_msg_hook",
@@ -731,6 +733,7 @@ fn save_runs_pre_save_commit_msg_and_post_save_in_order_and_warns_on_post_save_f
     ]));
     write(&ord, "file.txt", b"v2\n");
     let ops_before = op_types(&ord);
+    // Subprocess required so inherited hook stderr (`bad-msg`) is captured.
     let failed = ord.run(["save", "-m", "rejected"]);
     assert_eq!(failed.status.code(), Some(1));
     assert!(
@@ -740,10 +743,10 @@ fn save_runs_pre_save_commit_msg_and_post_save_in_order_and_warns_on_post_save_f
     );
     assert!(stderr(&failed).contains("bad-msg"), "{}", stderr(&failed));
     assert_eq!(op_types(&ord), ops_before);
-    ok(ord.run(["config", "unset", "commit_msg_hook"]));
+    ok(ord.run_in_process(["config", "unset", "commit_msg_hook"]));
 
     // Failing post-save hook warns on stderr without failing or rolling back the save.
-    ok(ord.run([
+    ok(ord.run_in_process([
         "config",
         "set",
         "post_save_hook",
@@ -753,7 +756,7 @@ fn save_runs_pre_save_commit_msg_and_post_save_in_order_and_warns_on_post_save_f
         .into_iter()
         .filter(|&t| t == op_type::SAVE)
         .count();
-    let warned = ok(ord.run(["save", "-m", "keeps save"]));
+    let warned = ok(ord.run_in_process(["save", "-m", "keeps save"]));
     assert!(stdout(&warned).contains("saved "), "{}", stdout(&warned));
     assert!(
         stderr(&warned).contains("post-save hook"),
@@ -770,21 +773,7 @@ fn save_runs_pre_save_commit_msg_and_post_save_in_order_and_warns_on_post_save_f
 #[cfg(not(windows))]
 #[test]
 fn git_push_runs_native_and_configured_pre_push_and_warns_when_git_hook_disabled() {
-    let ord = colocated_repo("hook-native-pre-push");
-    let remote = ord.dir().join("remote.git");
-    fs::create_dir_all(&remote).unwrap();
-    let mut init_bare = std::process::Command::new(pqvcs_cli_test_support::git::git_executable());
-    init_bare
-        .current_dir(&remote)
-        .args(["init", "--bare", "--quiet"]);
-    isolate_git(&mut init_bare, &ord);
-    assert!(init_bare.status().unwrap().success());
-
-    assert!(
-        git(&ord, ["remote", "add", "origin", remote.to_str().unwrap()])
-            .status
-            .success()
-    );
+    let (ord, _bare, _peer) = colocated_with_bare_remote("hook-native-pre-push");
     write(&ord, "a.txt", b"v1\n");
     ok(run_colocated(&ord, &["save", "-m", "initial"]));
 
@@ -866,8 +855,8 @@ fn git_push_runs_native_and_configured_pre_push_and_warns_when_git_hook_disabled
 fn hook_timeout_terminates_slow_hooks_in_save_and_git_push() {
     let ord = OrdHarness::shared("hook-timeout-cli");
     init_repo(&ord);
-    ok(ord.run(["config", "set", "hook_timeout_seconds", "1"]));
-    ok(ord.run(["config", "set", "pre_save_hook", "sleep 30"]));
+    ok(ord.run_in_process(["config", "set", "hook_timeout_seconds", "1"]));
+    ok(ord.run_in_process(["config", "set", "pre_save_hook", "sleep 30"]));
     write(&ord, "a.txt", b"slow\n");
 
     let ops_before = op_types(&ord);
