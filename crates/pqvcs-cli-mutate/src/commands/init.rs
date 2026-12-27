@@ -20,7 +20,7 @@ use pqvcs_kernel::KernelError;
 
 use super::save::id_prefix;
 use super::RunContext;
-use crate::display::escape;
+use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::json;
 use crate::keys::{ensure_key_store_outside_repo, Signer};
@@ -367,16 +367,21 @@ fn relative_next_dir(root: &Path, external_dir: &Path) -> Option<PathBuf> {
     Some(root.to_path_buf())
 }
 
-fn shell_quote_escaped(escaped: &str) -> String {
-    let safe_unquoted = !escaped.is_empty()
-        && escaped.chars().all(|c| {
-            c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '@' | '+' | '=')
-        });
-    if safe_unquoted {
-        escaped.to_owned()
+fn format_cd_target(dir: &Path) -> String {
+    format_cd_target_bytes(dir.as_os_str().as_encoded_bytes(), cfg!(windows))
+}
+
+fn format_cd_target_bytes(raw: &[u8], normalize_backslash: bool) -> String {
+    let escaped = if normalize_backslash && raw.contains(&b'\\') {
+        let normalized: Vec<u8> = raw
+            .iter()
+            .map(|&b| if b == b'\\' { b'/' } else { b })
+            .collect();
+        escape(&normalized)
     } else {
-        format!("'{}'", escaped.replace('\'', "'\\''"))
-    }
+        escape(raw)
+    };
+    shell_quote(&escaped)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -399,13 +404,7 @@ fn format_init_summary(
         style.dim(git_status)
     };
     let next_steps = match next_dir {
-        Some(dir) => {
-            let escaped_dir = escape(dir.as_os_str().as_encoded_bytes());
-            format!(
-                "cd {} && {NEXT_STEPS_BASE}",
-                shell_quote_escaped(&escaped_dir)
-            )
-        }
+        Some(dir) => format!("cd {} && {NEXT_STEPS_BASE}", format_cd_target(dir)),
         None => NEXT_STEPS_BASE.to_owned(),
     };
     format!(
@@ -612,6 +611,27 @@ mod tests {
         assert_eq!(
             relative_next_dir(Path::new("/opt/other"), Path::new("/tmp/work")),
             Some(PathBuf::from("/opt/other"))
+        );
+    }
+
+    #[test]
+    fn format_cd_target_normalizes_windows_separators_without_double_escaping() {
+        assert_eq!(
+            format_cd_target_bytes(b"nested\\new-repo", true),
+            "nested/new-repo"
+        );
+        assert_eq!(
+            format_cd_target_bytes(b"C:\\Users\\alice\\repo", true),
+            "C:/Users/alice/repo"
+        );
+        assert_eq!(
+            format_cd_target_bytes(b"nested\\my repo", true),
+            "'nested/my repo'"
+        );
+        // On Unix, literal backslashes are preserved via display::escape and quoted.
+        assert_eq!(
+            format_cd_target_bytes(b"nested\\new-repo", false),
+            "'nested\\\\new-repo'"
         );
     }
 }
