@@ -5,14 +5,18 @@
 [![Reproducible build](https://github.com/Ordinality-Labs/ordinality/actions/workflows/repro.yml/badge.svg?branch=main)](https://github.com/Ordinality-Labs/ordinality/actions/workflows/repro.yml)
 [![License: Apache-2.0](.github/badges/license-apache-2.0.svg)](LICENSE)
 
-> **Early developer preview.** Ordinality is local-first preview software under
-> active development—no server, no daemon, and no production hosted service.
-> Checksummed `v0.1.0-preview.N` prerelease binaries (Linux `x86_64`/`aarch64`,
-> Windows `x86_64`/`aarch64`, and ad-hoc signed / unsigned macOS Apple Silicon
-> `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`, not Apple Developer
-> notarized) and the GHCR evaluation container are provided for inspecting and
-> evaluating the implementation; this is not a numbered stable release, a
-> production-readiness claim, or a compatibility promise.
+> **Early developer preview.** The default `ord` preview is local-first
+> software under active development with zero hosted network calls, no
+> background daemon, and no multi-tenant hosted SaaS or production service. An
+> opt-in self-hosted single-tenant governance appliance is packaged separately
+> in [`deploy/appliance/README.md`](deploy/appliance/README.md) for use with
+> `--features hosted-client` builds. Checksummed `v0.1.0-preview.N` prerelease
+> binaries (Linux `x86_64`/`aarch64`, Windows `x86_64`/`aarch64`, and ad-hoc
+> signed / unsigned macOS Apple Silicon `aarch64-apple-darwin` and Intel
+> `x86_64-apple-darwin`, not Apple Developer notarized) and the GHCR evaluation
+> container are provided for inspecting and evaluating the implementation; this
+> is not a numbered stable release, a production-readiness claim, or a
+> compatibility promise.
 
 Ordinality lets a team turn coding agents loose in parallel without giving up
 control of Git. It sits alongside an ordinary `.git` repository—without
@@ -409,14 +413,17 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord pr` | List, view, create (single or stacked with optional verified `.ocp` proof receipts), review, or merge pull or merge requests on GitHub or GitLab via `gh`/`glab` (`list`, `view`, `create`, `review`, `merge`). |
 
 > **Experimental preview commands (hidden from default `ord --help`):**
-> `ord hosted` (strictly local, offline enrollment pins, signed policies, and sync gates; never contacts a remote server) and `ord rehearse` (read-only candidate integration rehearsal; unstable command name pending product decision D5) remain available for opted-in evaluation and qualification. Run `ord hosted --help` or `ord rehearse --help` to inspect their subcommands.
+> `ord hosted` (offline-only local enrollment pins, signed policies, and sync gates in default builds; opt-in TLS sync via `--features hosted-client` against the self-hosted single-tenant governance appliance in [`deploy/appliance/README.md`](deploy/appliance/README.md)) and `ord rehearse` (read-only candidate integration rehearsal; unstable command name pending product decision D5) remain available for opted-in evaluation and qualification. Run `ord hosted --help` or `ord rehearse --help` to inspect their subcommands.
 
 ## Important limitations
 
-- The default `ord` preview has no server, daemon, network sync, multi-user
-  landing service, or numbered release. Optional hosted-service binaries in the
-  source tree remain synthetic, local-only qualification artifacts, not a
-  production service or release.
+- The default `ord` preview has no background daemon, no hosted network calls,
+  no multi-user landing service, and no numbered release. An opt-in self-hosted
+  single-tenant governance appliance is packaged in
+  [`deploy/appliance/README.md`](deploy/appliance/README.md) (for use with
+  `--features hosted-client` builds), alongside synthetic qualification
+  harnesses in the source tree; it is an early preview self-hosted deployment,
+  not a hosted multi-tenant SaaS or production-certified service.
 - The file formats are drafts and are not frozen; do not rely on forward or
   backward compatibility yet.
 - Git author and committer identities are unverified claims inside Git commit
@@ -621,14 +628,15 @@ resulting history offline against byte-exact golden vectors.
   under `actions/sign`.
 - **Kernel benchmarks (`pqvcs-bench`):** A benchmark harness used during kernel
   development.
-- **Synthetic hosted-transport qualification binaries:** The source tree also
-  contains optional `pqvcs-hosted-service` service, adapter, and daemon
-  binaries (`pqvcs-hosted-service`, including its `daemon backup-custody`,
-  `daemon telemetry-server`, and `daemon witness-operator` subcommands, plus
-  `pqvcs-m8-production-service` and `pqvcs-m8-production-adapter`) for
-  synthetic, local-only hosted-transport qualification. They are not part of the
-  default `ord` preview or a production service, and no external tenant data is
-  in scope.
+- **Self-hosted governance appliance and qualification binaries:** The source
+  tree also contains the opt-in self-hosted single-tenant governance appliance
+  stack ([`deploy/appliance/README.md`](deploy/appliance/README.md)) using
+  `pqvcs-m8-production-service`, `pqvcs-hosted-service` (invoked via its
+  `daemon backup-custody`, `daemon telemetry-server`, and
+  `daemon witness-operator` subcommands), and `pqvcs-appliance`, plus
+  `pqvcs-m8-production-adapter` for qualification. They are opt-in and not part
+  of the zero-network default `ord` preview, and are not a hosted multi-tenant
+  SaaS or production-certified service.
 
 > Ordinality uses `.ord`, `refs/ord/`, and `ord-change` for its repository
 > layout, Git bridge refs, and commit headers. The internal `pqvcs-*` crate and
@@ -645,7 +653,8 @@ directories, or jump directly to a guide below:
 - [Local CLI user guide](docs/m2/README.md)
 - [Git colocation user guide](docs/m3/README.md)
 - [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md)
-- [Local proof bundles and offline hosted controls guide](docs/guides/proofs-and-hosted.md)
+- [Proof bundles and hosted controls guide](docs/guides/proofs-and-hosted.md)
+- [Self-hosted single-tenant governance appliance](deploy/appliance/README.md)
 - [Signing CLI user guide](docs/onramp/README.md)
 - [Core file-format specification](docs/format-spec/README.md)
 - [Local history formats](docs/m2/format.md)
@@ -692,8 +701,9 @@ The Cargo workspace contains 49 crates under `crates/`:
   `crates/pqvcs-hosted-net` (mTLS 1.3 transport layer),
   `crates/pqvcs-hosted-store` (fenced PostgreSQL store and custody adapters),
   `crates/pqvcs-hosted-service`, `crates/pqvcs-m8-production-service`, and
-  `crates/pqvcs-m8-production-adapter` (synthetic, local-only qualification
-  service and adapter binaries)
+  `crates/pqvcs-m8-production-adapter` (opt-in self-hosted single-tenant
+  governance appliance and qualification binaries; see
+  [`deploy/appliance/README.md`](deploy/appliance/README.md))
 - **Sans-I/O server domain and simulation crates:**
   `crates/pqvcs-server-foundation`, `crates/pqvcs-server-error`,
   `crates/pqvcs-server-admission`, `crates/pqvcs-server-concealment`,

@@ -228,19 +228,32 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
         "Git colocation",
         "coding-agent attribution",
         "offline proof verification",
-        "no remote server",
         "daemon",
-        "local-only",
     ] {
         assert!(
             top_stdout.contains(needle),
             "expected {needle:?} in `ord --help`:\n{top_stdout}"
         );
     }
+    #[cfg(not(feature = "hosted-client"))]
+    for needle in ["no remote server", "local-only"] {
+        assert!(
+            top_stdout.contains(needle),
+            "expected {needle:?} in default `ord --help`:\n{top_stdout}"
+        );
+    }
+    #[cfg(feature = "hosted-client")]
+    {
+        assert!(
+            top_stdout.contains("hosted-client") && !top_stdout.contains("no remote server"),
+            "expected opt-in hosted-client wording in `ord --help`:\n{top_stdout}"
+        );
+    }
 
     let hosted = ord.run(["hosted", "--help"]);
     assert_eq!(hosted.status.code(), Some(0));
     let hosted_stdout = String::from_utf8_lossy(&hosted.stdout);
+    #[cfg(not(feature = "hosted-client"))]
     for needle in [
         "local-only",
         "local pins",
@@ -249,8 +262,46 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
     ] {
         assert!(
             hosted_stdout.contains(needle),
-            "expected {needle:?} in `ord hosted --help`:\n{hosted_stdout}"
+            "expected {needle:?} in default `ord hosted --help`:\n{hosted_stdout}"
         );
+    }
+    #[cfg(feature = "hosted-client")]
+    {
+        for needle in ["policy-pull", "proof-push", "sync-status"] {
+            assert!(
+                hosted_stdout.contains(needle),
+                "expected {needle:?} in hosted-client `ord hosted --help`:\n{hosted_stdout}"
+            );
+        }
+        assert!(
+            !hosted_stdout.contains("never contact a remote host")
+                && !hosted_stdout.contains("no remote server"),
+            "hosted-client `ord hosted --help` must omit blanket offline disclaimers:\n{hosted_stdout}"
+        );
+    }
+
+    for sub in ["preview", "enroll"] {
+        let sub_help = ord.run(["hosted", sub, "--help"]);
+        assert_eq!(sub_help.status.code(), Some(0));
+        let sub_stdout = String::from_utf8_lossy(&sub_help.stdout);
+        #[cfg(not(feature = "hosted-client"))]
+        {
+            assert!(
+                !sub_stdout.contains("--bundle-ca"),
+                "default `ord hosted {sub} --help` must omit `--bundle-ca`:\n{sub_stdout}"
+            );
+            assert!(
+                sub_stdout.contains("local signed enrollment bundle file"),
+                "default `ord hosted {sub} --help` must describe local bundle path:\n{sub_stdout}"
+            );
+        }
+        #[cfg(feature = "hosted-client")]
+        {
+            assert!(
+                sub_stdout.contains("--bundle-ca") && sub_stdout.contains("Path or HTTPS URL"),
+                "hosted-client `ord hosted {sub} --help` must expose `--bundle-ca` and HTTPS URLs:\n{sub_stdout}"
+            );
+        }
     }
 }
 
@@ -261,9 +312,15 @@ fn help_copy_matches_preview_scope_and_subcommands() {
     let top_help = ord.run(["--help"]);
     assert_eq!(top_help.status.code(), Some(0));
     let top_text = String::from_utf8_lossy(&top_help.stdout);
+    #[cfg(not(feature = "hosted-client"))]
     assert!(
         top_text.contains("local-only") && top_text.contains("no remote server"),
-        "ord --help must state local-only hosted scope:\n{top_text}"
+        "default ord --help must state local-only hosted scope:\n{top_text}"
+    );
+    #[cfg(feature = "hosted-client")]
+    assert!(
+        top_text.contains("opt-in TLS appliance sync"),
+        "hosted-client ord --help must state opt-in TLS appliance sync:\n{top_text}"
     );
     assert!(
         top_text.contains("Create, warrant, verify, protect, or show proof bundles"),

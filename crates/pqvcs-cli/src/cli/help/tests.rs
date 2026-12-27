@@ -69,3 +69,89 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
     assert!(rendered.contains("ord help revsets"), "{rendered}");
     assert!(rendered.contains("ord help templates"), "{rendered}");
 }
+
+fn render_help_for_args(args: &[&str]) -> String {
+    let mut cmd = build_cli_command();
+    let err = cmd
+        .try_get_matches_from_mut(args)
+        .expect_err("expected --help to return DisplayHelp error");
+    assert_eq!(err.kind(), clap::error::ErrorKind::DisplayHelp);
+    err.render().to_string()
+}
+
+#[test]
+fn hosted_and_top_level_help_match_compiled_hosted_client_feature() {
+    let top_help = render_help_for_args(&["ord", "--help"]);
+    let hosted_help = render_help_for_args(&["ord", "hosted", "--help"]);
+    let preview_help = render_help_for_args(&["ord", "hosted", "preview", "--help"]);
+    let enroll_help = render_help_for_args(&["ord", "hosted", "enroll", "--help"]);
+
+    #[cfg(not(feature = "hosted-client"))]
+    {
+        assert!(
+            top_help.contains("no remote server") && top_help.contains("local-only"),
+            "default `ord --help` should describe zero-network default:\n{top_help}"
+        );
+        assert!(
+            hosted_help.contains("offline build")
+                && hosted_help.contains("never contact a remote host")
+                && hosted_help.contains("--features hosted-client"),
+            "default `ord hosted --help` should describe offline build and opt-in feature:\n{hosted_help}"
+        );
+        for sub in ["policy-pull", "proof-push", "sync-status"] {
+            assert!(
+                !hosted_help.contains(sub),
+                "default `ord hosted --help` must not list opt-in subcommand `{sub}`:\n{hosted_help}"
+            );
+        }
+        for (label, text) in [("preview", &preview_help), ("enroll", &enroll_help)] {
+            assert!(
+                !text.contains("--bundle-ca"),
+                "default `ord hosted {label} --help` must hide `--bundle-ca`:\n{text}"
+            );
+            assert!(
+                text.contains("--from-bundle")
+                    && text.contains("local signed enrollment bundle file")
+                    && !text.contains("Path or HTTPS URL"),
+                "default `ord hosted {label} --help` must advertise local `--from-bundle` path:\n{text}"
+            );
+        }
+        assert!(
+            enroll_help.contains("--client-credentials") && enroll_help.contains("hosted-client"),
+            "default `ord hosted enroll --help` must note `hosted-client` on `--client-credentials`:\n{enroll_help}"
+        );
+    }
+
+    #[cfg(feature = "hosted-client")]
+    {
+        assert!(
+            top_help.contains("hosted-client") && !top_help.contains("no remote server"),
+            "hosted-client `ord --help` must note opt-in TLS sync without blanket no-remote-server claim:\n{top_help}"
+        );
+        assert!(
+            !hosted_help.contains("never contact a remote host")
+                && !hosted_help.contains("no remote server"),
+            "hosted-client `ord hosted --help` must omit blanket offline disclaimers:\n{hosted_help}"
+        );
+        for sub in ["policy-pull", "proof-push", "sync-status"] {
+            assert!(
+                hosted_help.contains(sub),
+                "hosted-client `ord hosted --help` must list `{sub}`:\n{hosted_help}"
+            );
+        }
+        for (label, text) in [("preview", &preview_help), ("enroll", &enroll_help)] {
+            assert!(
+                text.contains("--bundle-ca"),
+                "hosted-client `ord hosted {label} --help` must expose `--bundle-ca`:\n{text}"
+            );
+            assert!(
+                text.contains("--from-bundle") && text.contains("Path or HTTPS URL"),
+                "hosted-client `ord hosted {label} --help` must advertise HTTPS `--from-bundle` support:\n{text}"
+            );
+        }
+        assert!(
+            enroll_help.contains("--client-credentials") && enroll_help.contains("hosted-client"),
+            "hosted-client `ord hosted enroll --help` must document `--client-credentials`:\n{enroll_help}"
+        );
+    }
+}

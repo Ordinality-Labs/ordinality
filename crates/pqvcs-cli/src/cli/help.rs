@@ -129,13 +129,45 @@ pub(super) fn with_categorized_help(cmd: ClapCommand) -> ClapCommand {
     cmd.help_template(template)
 }
 
+pub(super) const CLI_ABOUT: &str = "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification";
+
+#[cfg(not(feature = "hosted-client"))]
+pub(super) const CLI_LONG_ABOUT: &str = "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification.\n\nEarly developer preview: runs locally with no remote server or daemon, contacting the network only for `ord git fetch`, `ord git push`, and `ord rehearse --github`. Every change is recorded as a signed operation, and `ord undo` takes it back.";
+
+#[cfg(feature = "hosted-client")]
+pub(super) const CLI_LONG_ABOUT: &str = "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification.\n\nEarly developer preview built with opt-in `hosted-client` TLS appliance sync: runs locally by default with no background daemon, contacting the network only for explicit Git/forge commands (`ord git fetch`, `ord git push`, `ord rehearse --github`) or opt-in `ord hosted` TLS appliance sync. Every change is recorded as a signed operation, and `ord undo` takes it back.";
+
+#[cfg(not(feature = "hosted-client"))]
+pub(super) const HOSTED_ABOUT: &str =
+    "Manage local-only enrollment pins, signed policies, and sync gates (offline build; no remote server)";
+
+#[cfg(feature = "hosted-client")]
+pub(super) const HOSTED_ABOUT: &str =
+    "Manage local enrollment pins, signed policies, sync gates, and opt-in TLS appliance sync";
+
+#[cfg(not(feature = "hosted-client"))]
+pub(super) const HOSTED_LONG_ABOUT: &str = "Manage local-only enrollment pins, signed policies, and sync gates (offline build; no remote server).\n\nIn default offline builds, these subcommands manage local pins and policy state and never contact a remote host. Build with `--features hosted-client` for opt-in TLS appliance sync.";
+
+#[cfg(feature = "hosted-client")]
+pub(super) const HOSTED_LONG_ABOUT: &str = "Manage local enrollment pins, signed policies, sync gates, and opt-in TLS appliance sync.\n\nLocal pin, policy-import, and sync-gate subcommands operate offline; opt-in TLS subcommands (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches contact the pinned governance appliance only when sync is enabled.";
+
+#[cfg(not(feature = "hosted-client"))]
 pub(super) const CLI_AFTER_HELP: &str = "\
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 17 functions
   ord help templates   Complete log template placeholders, escapes, and styling rules
 
 Experimental preview commands (hidden from the default list):
-  Run `ord hosted --help` (local-only offline pins/policies; no remote server) or `ord rehearse --help` (unstable candidate rehearsal preview) to opt in.";
+  Run `ord hosted --help` (local-only offline pins/policies in default builds; no remote server) or `ord rehearse --help` (unstable candidate rehearsal preview) to opt in.";
+
+#[cfg(feature = "hosted-client")]
+pub(super) const CLI_AFTER_HELP: &str = "\
+Additional help topics:
+  ord help revsets     Complete revset syntax, operators, and all 17 functions
+  ord help templates   Complete log template placeholders, escapes, and styling rules
+
+Experimental preview commands (hidden from the default list):
+  Run `ord hosted --help` (local pins/policies and opt-in TLS appliance sync) or `ord rehearse --help` (unstable candidate rehearsal preview) to opt in.";
 
 pub(super) const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide

@@ -1,8 +1,8 @@
-# Local proof bundles and offline hosted controls guide
+# Proof bundles and hosted controls guide
 
-This guide documents `ord proof` (creating, warranting, protecting, inspecting, and offline-verifying portable `.ocp` proof bundles) and `ord hosted` (strictly local enrollment pins, publisher trust, and policy/sync controls).
+This guide documents `ord proof` (creating, warranting, protecting, inspecting, and offline-verifying portable `.ocp` proof bundles) and `ord hosted` (offline-only local enrollment pins, publisher trust, and policy/sync controls in default builds, plus opt-in TLS governance appliance sync with `--features hosted-client`).
 
-> **Early developer preview — strictly local operation.** Ordinality is a local-first early developer preview with no server, no background daemon, and no multi-user landing service. **`ord hosted` commands operate strictly locally on repository metadata and never contact a server or remote host.** File formats are drafts and not frozen, no FIPS-validated build is shipped and no CNSA 2.0 compliance claim is offered, and Git author/committer identities remain unverified claims.
+> **Early developer preview — zero-network default, opt-in appliance sync.** Default `ord` builds are local-first early developer preview software with zero hosted network calls, no background daemon, and no multi-user landing service or hosted SaaS. In default builds, `ord hosted` operates offline on local repository metadata; opt-in `--features hosted-client` builds add TLS sync (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches against a self-hosted single-tenant governance appliance ([`deploy/appliance/README.md`](../../deploy/appliance/README.md)). File formats are drafts and not frozen, no FIPS-validated build is shipped, neither profile is represented as CNSA 2.0 compliant, and Git author/committer identities remain unverified claims.
 
 ---
 
@@ -109,32 +109,44 @@ To verify `.ocp` proof bundles automatically on pull requests, use the [`actions
 
 ---
 
-## Offline hosted controls: `ord hosted`
+## Hosted controls and opt-in appliance sync: `ord hosted`
 
-### `ord hosted <preview | enroll | unenroll | status | trust-publisher | policy-import | disable-sync | enable-sync>`
+### `ord hosted <preview | enroll | unenroll | status | trust-publisher | policy-import | disable-sync | enable-sync | policy-pull | proof-push | sync-status>`
 
-**Important:** `ord hosted` commands are **strictly local** and **never contact a server or remote host**. They manage local enrollment pins, local trusted policy-publisher public keys, local signed policy release activation, and the local client transfer gate. No hosted server or multi-user landing service is part of this preview.
+**Default vs. opt-in boundary:** Default `ord` builds exclude the `hosted-client` feature so `ord hosted` makes **zero network calls** and manages only local enrollment pins, local trusted policy-publisher public keys, local signed policy release activation, and the local client transfer gate. To synchronize policies or push `.ocp` proofs over mutual TLS 1.3 with a self-hosted single-tenant governance appliance (see [`deploy/appliance/README.md`](../../deploy/appliance/README.md)), build `ord` with `--features hosted-client`. No multi-tenant hosted SaaS or production-certified service is offered.
 
 #### Lock modes
 
-- Shared read lock (read-only): `preview`, `status`, and `policy-import --dry-run`.
-- Exclusive write lock (no working-copy snapshot): `enroll`, `unenroll`, `trust-publisher`, `policy-import` (without `--dry-run`), `disable-sync`, and `enable-sync`.
+- Shared read lock (read-only): `preview`, `status`, `policy-import --dry-run`, and (with `--features hosted-client`) `policy-pull --dry-run`, `proof-push`, and `sync-status`.
+- Exclusive write lock (no working-copy snapshot): `enroll`, `unenroll`, `trust-publisher`, `policy-import` (without `--dry-run`), `disable-sync`, `enable-sync`, and (with `--features hosted-client`) `policy-pull` (without `--dry-run`).
 
-#### Subcommands
+#### Subcommands (always available in default offline builds)
 
-- `ord hosted preview <enrollment flags> [--out <path>] [--json]`: renders the exact enrollment scope, grants, transfer choices, evidence classes, retention terms, and canonical pin digest without writing repository state. Optionally writes the canonical `EnrollmentPreview` artifact to `--out <path>`. Supports `--json` (`ordinality.cli.v1`).
-  - Required enrollment flags: `--team <hex16>`, `--authority-journal <hex16>`, `--target-log <hex16>`, `--target <name>`, `--trusted-policy-publisher <hex48>`, `--witness-roster-digest <hex48>`, `--grant <grant>` (repeatable), `--transfer <kind>` (repeatable), `--evidence <class>` (repeatable), `--retention-ms <u64>`, `--cancellation-export-ms <u64>`.
-- `ord hosted enroll (--from-preview <path> | <enrollment flags>) --approve-digest <hex48> [--replace]`: installs the canonical local enrollment pin only after `--approve-digest` matches the digest printed by `ord hosted preview`. Pass `--from-preview <path>` to load a preview file written by `ord hosted preview --out`, or provide the inline enrollment flags. Pass `--replace` to replace an existing different pin.
+- `ord hosted preview (--from-bundle <path-or-url> [--bundle-ca <path>] | <enrollment flags>) [--out <path>] [--json]`: renders the exact enrollment scope, grants, transfer choices, evidence classes, retention terms, and canonical pin digest without writing repository state. Optionally writes the canonical `EnrollmentPreview` artifact to `--out <path>`. Supports `--json` (`ordinality.cli.v1`).
+  - `--from-bundle <path>`: load and verify a signed enrollment bundle exported by an appliance. Default builds accept local file paths only (rejecting `https://` URLs with guidance to download locally or rebuild with `--features hosted-client`); `--features hosted-client` builds also accept `https://` URLs and expose `--bundle-ca <path>` to verify a custom DER root CA certificate.
+  - Inline enrollment flags (mutually exclusive with `--from-bundle`): `--team <hex16>`, `--authority-journal <hex16>`, `--target-log <hex16>`, `--target <name>`, `--trusted-policy-publisher <hex48>`, `--witness-roster-digest <hex48>`, `--grant <grant>` (repeatable), `--transfer <kind>` (repeatable), `--evidence <class>` (repeatable), `--retention-ms <u64>`, `--cancellation-export-ms <u64>`.
+- `ord hosted enroll (--from-preview <path> | --from-bundle <path-or-url> [--bundle-ca <path>] [--client-credentials <path>] | <enrollment flags>) --approve-digest <hex48> [--replace]`: installs the canonical local enrollment pin only after `--approve-digest` matches the digest printed by `ord hosted preview`. Pass `--from-preview <path>` to load a preview file written by `ord hosted preview --out`, pass `--from-bundle <path>` to verify a signed appliance enrollment bundle and save its transport profile (plus optional `--client-credentials <path>` mTLS credentials for opt-in `hosted-client` sync; `--bundle-ca <path>` is available in `--features hosted-client` builds for HTTPS bundle URLs), or provide the inline enrollment flags. Pass `--replace` to replace an existing different pin.
 - `ord hosted unenroll (--yes | --confirm-digest <hex48>)`: removes the local enrollment pin while keeping local proofs and staged policies intact. Requires either `--yes` or `--confirm-digest` matching the pinned preview digest.
 - `ord hosted status [--json]`: displays the currently installed local enrollment pin and local sync gate state. Supports `--json` (`ordinality.cli.v1`).
 - `ord hosted trust-publisher <key-file>`: validates and installs a `pqvcs/publickey/v1` policy publisher public key locally so signed policy releases from that publisher can be verified offline.
 - `ord hosted policy-import <release> [--dry-run] [--json]`: verifies and activates a `pqvcs/storedrecord/v1` signed hosted policy release from a local file. Pass `--dry-run` to verify the signature, chain, and rule delta preview under a read lock without staging or activating. Supports `--json` (`ordinality.cli.v1`).
-- `ord hosted disable-sync`: disables the local client transfer gate without deleting proofs, altering local policy, rewriting the active policy pin, or relaxing offline verification.
-- `ord hosted enable-sync`: re-enables the local transfer choices selected in the pinned enrollment.
+- `ord hosted disable-sync`: disables the local client transfer gate without contacting a host, deleting proofs, altering local policy, rewriting the active policy pin, or relaxing offline verification.
+- `ord hosted enable-sync`: re-enables the local transfer choices selected in the pinned enrollment without contacting a host.
 
-Example (strictly local preview and status check):
+#### Opt-in TLS appliance sync subcommands (`--features hosted-client`)
+
+The following subcommands are compiled only when building `ord` with `--features hosted-client` (see [`deploy/appliance/README.md`](../../deploy/appliance/README.md) for appliance bootstrap and enrollment steps). Each checks the local sync gate (`disable-sync` and pinned transfer choices) before opening any socket:
+
+- `ord hosted policy-pull [--credentials <path>] [--timeout-ms <ms>] [--dry-run] [--json]`: fetches, verifies, and activates the latest signed policy release from the pinned appliance over mutual TLS 1.3. Pass `--dry-run` (`-n`) to verify without staging or activating locally.
+- `ord hosted proof-push <proof> [--credentials <path>] [--timeout-ms <ms>] [--json]`: pushes a local `.ocp` change proof bundle to the pinned appliance over mutual TLS 1.3 for evidence retention.
+- `ord hosted sync-status [--credentials <path>] [--timeout-ms <ms>] [--json]`: queries remote policy sync status from the pinned appliance over mutual TLS 1.3.
+
+Example (offline local preview and status check):
 
 ```console
+# Inspect a local signed enrollment bundle without network I/O
+ord hosted preview --from-bundle ./enrollment-bundle.txt --json
+
 # Inspect current local enrollment and sync gate state
 ord hosted status --json
 

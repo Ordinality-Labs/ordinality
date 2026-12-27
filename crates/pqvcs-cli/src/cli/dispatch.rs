@@ -19,7 +19,10 @@ mod nested;
 pub(super) use nested::NestedChild;
 
 use super::color::{apply_clap_color, resolve_clap_color_choice};
-use super::help::{with_categorized_help, CLI_AFTER_HELP};
+use super::help::{
+    with_categorized_help, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT,
+    HOSTED_LONG_ABOUT,
+};
 use super::{Cli, Command, GlobalArgs};
 use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
@@ -420,9 +423,7 @@ impl TopCommand {
             Self::Agent => cmd
                 .about("Run a command (a coding agent) under its own key")
                 .long_about(None),
-            Self::Hosted => cmd
-                .about("Manage local-only enrollment pins, signed policies, and sync gates (no remote server)")
-                .long_about("Manage local-only enrollment pins, signed policies, and sync gates (no remote server).\n\nThese subcommands manage local pins and policy state and never contact a remote host."),
+            Self::Hosted => cmd.about(HOSTED_ABOUT).long_about(HOSTED_LONG_ABOUT),
             Self::Git => cmd
                 .about("Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository")
                 .long_about(None),
@@ -700,10 +701,8 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
 
 pub(super) fn build_shallow_top_level_command() -> ClapCommand {
     let mut root = GlobalArgs::augment_args(ClapCommand::new("ord"))
-        .about("Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification")
-        .long_about(
-            "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification.\n\nEarly developer preview: runs locally with no remote server or daemon, contacting the network only for `ord git fetch`, `ord git push`, and `ord rehearse --github`. Every change is recorded as a signed operation, and `ord undo` takes it back.",
-        )
+        .about(CLI_ABOUT)
+        .long_about(CLI_LONG_ABOUT)
         .version(version::CLAP_VERSION)
         .arg_required_else_help(true)
         .subcommand_required(true)

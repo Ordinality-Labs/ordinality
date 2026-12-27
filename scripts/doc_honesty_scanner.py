@@ -26,7 +26,11 @@ PUBLIC_DOC_FILES = tuple(
         "SUPPORT.md",
     )
 )
-PUBLIC_HTML_FILES = (Path("docs/prototypes/TryIt.html"),)
+PUBLIC_HTML_FILES = (
+    Path("docs/prototypes/TryIt.html"),
+    Path("docs/prototypes/index.html"),
+)
+APPLIANCE_README_REL_PATH = Path("deploy/appliance/README.md")
 PUBLIC_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"))
 PUBLIC_DOC_DIRS = tuple(
     Path(p)
@@ -250,6 +254,24 @@ UNSHIPPED_SERVICE_CLAIM_RE = re.compile(
     r"(?:"
     r"\b(?:ships|includes|provides|runs)\s+(?:a\s+)?(?:background\s+daemon|multi-user\s+landing\s+service|production\s+hosted\s+service)\b"
     r"|\bproduction\s+(?:hosted\s+service|multi-user\s+landing\s+service)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Blanket claims that `ord hosted` never contacts a remote server or host,
+# without qualifying default/offline builds or opt-in `--features hosted-client`.
+BLANKET_HOSTED_OFFLINE_RE = re.compile(
+    r"`?ord\s+hosted`?[^.\n]{0,200}\bnever\s+contacts?\s+(?:a\s+)?(?:remote\s+)?(?:server|host)\b",
+    re.IGNORECASE,
+)
+
+HOSTED_OFFLINE_QUALIFICATION_RE = re.compile(
+    r"(?:"
+    r"\bdefault\s+(?:offline\s+)?builds?\b"
+    r"|\bin\s+default\s+builds?\b"
+    r"|\bwithout\s+`?--features\s+hosted-client`?\b"
+    r"|\bhosted-client\b"
+    r"|\bopt-in\b"
     r")",
     re.IGNORECASE,
 )
@@ -831,6 +853,16 @@ def scan_markdown_text(
                     f"{rel_path}:{lineno}: unqualified claim of a shipped daemon or production multi-user service"
                 )
 
+        if (
+            BLANKET_HOSTED_OFFLINE_RE.search(joined)
+            and not HOSTED_OFFLINE_QUALIFICATION_RE.search(joined)
+            and not in_non_goal_section
+        ):
+            lineno = _first_matching_line(block, BLANKET_HOSTED_OFFLINE_RE)
+            violations.append(
+                f"{rel_path}:{lineno}: unqualified claim that `ord hosted` never contacts a remote server or host; qualify default offline builds vs opt-in `--features hosted-client`"
+            )
+
         # 5. Check bidirectional macOS CI / platform honesty.
         if macos_ci_manual_only and MACOS_MENTION_RE.search(joined):
             for clause in CLAUSE_SPLIT_RE.split(joined):
@@ -903,9 +935,17 @@ def scan_repository(repo_root: Path) -> list[str]:
                     release_targets=release_targets,
                 )
             )
+    appliance_readme_present = (repo_root / APPLIANCE_README_REL_PATH).is_file()
     for rel in PUBLIC_ENTRY_POINT_FILES:
-        if rel not in scanned and (repo_root / rel).is_file():
-            violations.extend(scan_hygiene_lines(rel.as_posix(), (repo_root / rel).read_text(encoding="utf-8")))
+        abs_path = repo_root / rel
+        if abs_path.is_file():
+            content = abs_path.read_text(encoding="utf-8")
+            if rel not in scanned:
+                violations.extend(scan_hygiene_lines(rel.as_posix(), content))
+            if appliance_readme_present and "deploy/appliance/README.md" not in content:
+                violations.append(
+                    f"{rel.as_posix()}:1: omits link to `deploy/appliance/README.md` while the self-hosted governance appliance is present"
+                )
     for rel in iter_rust_cli_files(repo_root):
         content = (repo_root / rel).read_text(encoding="utf-8")
         violations.extend(scan_rust_cli_doc_comments(rel.as_posix(), content))

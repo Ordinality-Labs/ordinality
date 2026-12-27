@@ -1,11 +1,15 @@
-//! `ord hosted`: explicit local enrollment pins and the client sync gate.
+//! `ord hosted`: explicit local enrollment pins, the client sync gate, and
+//! opt-in TLS appliance sync (`--features hosted-client`).
 //!
-//! These commands never contact a host. `preview` only renders the exact scope,
-//! grants, transfer choices, evidence classes and retention terms. `enroll`
-//! installs a canonical local pin only after `--approve-digest` repeats the
-//! preview digest. `disable-sync` changes only the transfer gate: it does not
-//! delete proofs, alter local policy, rewrite the active policy pin or relax
-//! offline verification.
+//! In default offline builds, these commands never contact a host. `preview`
+//! renders the exact scope, grants, transfer choices, evidence classes, and
+//! retention terms. `enroll` installs a canonical local pin only after
+//! `--approve-digest` repeats the preview digest. `disable-sync` changes only
+//! the transfer gate: it does not delete proofs, alter local policy, rewrite
+//! the active policy pin, or relax offline verification. With
+//! `--features hosted-client`, `policy-pull`, `proof-push`, `sync-status`, and
+//! HTTPS `--from-bundle` fetches contact the pinned governance appliance over
+//! TLS when sync is enabled.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -82,10 +86,31 @@ const ALL_EVIDENCE: &[EvidenceClass] = &[
     EvidenceClass::ServiceAuditMetadata,
 ];
 
-/// Local-only enrollment pin, signed policy, and sync-gate management.
-///
-/// These subcommands manage local pins and policy state and never contact a remote host.
+#[cfg(not(feature = "hosted-client"))]
+const HOSTED_COMMAND_ABOUT: &str =
+    "Local-only enrollment pin, signed policy, and sync-gate management (offline build)";
+
+#[cfg(feature = "hosted-client")]
+const HOSTED_COMMAND_ABOUT: &str =
+    "Enrollment pin, signed policy, sync-gate, and opt-in TLS appliance sync management";
+
+#[cfg(not(feature = "hosted-client"))]
+const HOSTED_COMMAND_LONG_ABOUT: &str = "Local-only enrollment pin, signed policy, and sync-gate management (offline build).\n\nIn default offline builds, these subcommands manage local pins and policy state and never contact a remote host. Build with `--features hosted-client` for opt-in TLS appliance sync.";
+
+#[cfg(feature = "hosted-client")]
+const HOSTED_COMMAND_LONG_ABOUT: &str = "Enrollment pin, signed policy, sync-gate, and opt-in TLS appliance sync management.\n\nLocal pin, policy-import, and sync-gate subcommands operate offline; opt-in TLS subcommands (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches contact the pinned governance appliance only when sync is enabled.";
+
+#[cfg(not(feature = "hosted-client"))]
+const FROM_BUNDLE_HELP: &str = "Path to a local signed enrollment bundle file exported by an appliance (HTTPS URLs require building ord with --features hosted-client)";
+
+#[cfg(feature = "hosted-client")]
+const FROM_BUNDLE_HELP: &str =
+    "Path or HTTPS URL to a signed enrollment bundle exported by an appliance";
+
+/// Subcommands for `ord hosted` (offline local pins/policies in default builds,
+/// plus opt-in TLS appliance sync when compiled with `--features hosted-client`).
 #[derive(Debug, Subcommand)]
+#[command(about = HOSTED_COMMAND_ABOUT, long_about = HOSTED_COMMAND_LONG_ABOUT)]
 pub enum HostedCommand {
     /// Preview the exact enrollment scope and pin digest without writing anything.
     Preview(PreviewArgs),
@@ -117,10 +142,11 @@ pub enum HostedCommand {
 /// Arguments for `ord hosted preview`.
 #[derive(Debug, Args)]
 pub struct PreviewArgs {
-    /// Path or HTTPS URL to a signed enrollment bundle exported by an appliance.
-    #[arg(long)]
+    /// Local file path (or HTTPS URL with `--features hosted-client`) to a signed enrollment bundle.
+    #[arg(long, help = FROM_BUNDLE_HELP)]
     pub from_bundle: Option<String>,
     /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL.
+    #[cfg(feature = "hosted-client")]
     #[arg(long)]
     pub bundle_ca: Option<PathBuf>,
     /// Exact enrollment parameters (mutually exclusive with `--from-bundle`).
@@ -142,13 +168,14 @@ pub struct EnrollArgs {
     /// Path to a canonical preview file written by `ord hosted preview --out`.
     #[arg(long, conflicts_with = "from_bundle")]
     pub from_preview: Option<PathBuf>,
-    /// Path or HTTPS URL to a signed enrollment bundle exported by an appliance.
-    #[arg(long, conflicts_with = "from_preview")]
+    /// Local file path (or HTTPS URL with `--features hosted-client`) to a signed enrollment bundle.
+    #[arg(long, conflicts_with = "from_preview", help = FROM_BUNDLE_HELP)]
     pub from_bundle: Option<String>,
     /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL.
+    #[cfg(feature = "hosted-client")]
     #[arg(long)]
     pub bundle_ca: Option<PathBuf>,
-    /// Optional path to client mTLS credentials saved alongside the appliance transport profile.
+    /// Optional path to client mTLS credentials saved alongside the appliance transport profile (used by opt-in `hosted-client` sync).
     #[arg(long)]
     pub client_credentials: Option<PathBuf>,
     /// Exact inline enrollment parameters (mutually exclusive with `--from-preview` and `--from-bundle`).
@@ -282,7 +309,11 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
 
 fn preview(repo: &Repo, args: &PreviewArgs, ctx: &RunContext) -> Result<(), CliError> {
     let preview = if let Some(bundle_source) = &args.from_bundle {
-        let (bundle, _) = load_and_verify_bundle(bundle_source, args.bundle_ca.as_ref(), ctx)?;
+        #[cfg(feature = "hosted-client")]
+        let bundle_ca = args.bundle_ca.as_ref();
+        #[cfg(not(feature = "hosted-client"))]
+        let bundle_ca: Option<&PathBuf> = None;
+        let (bundle, _) = load_and_verify_bundle(bundle_source, bundle_ca, ctx)?;
         let identity = expected_repository_identity(repo)?;
         bundle
             .payload
@@ -327,8 +358,11 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
         }
         decoded
     } else if let Some(bundle_source) = &args.from_bundle {
-        let (bundle, key_file) =
-            load_and_verify_bundle(bundle_source, args.bundle_ca.as_ref(), ctx)?;
+        #[cfg(feature = "hosted-client")]
+        let bundle_ca = args.bundle_ca.as_ref();
+        #[cfg(not(feature = "hosted-client"))]
+        let bundle_ca: Option<&PathBuf> = None;
+        let (bundle, key_file) = load_and_verify_bundle(bundle_source, bundle_ca, ctx)?;
         let expected_identity = expected_repository_identity(repo)?;
         let decoded = bundle
             .payload
