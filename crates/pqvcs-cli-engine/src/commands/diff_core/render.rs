@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use pqvcs_kernel::history::EntryKind;
 
 use super::{entry_kind_str, DiffChangeKind, FileDiff};
+use crate::commands::apply_core::parser::{Hunk, HunkLineKind};
 use crate::commands::log_helpers::format_stat_bar;
 use crate::commands::RunContext;
 use crate::display::{escape, escape_cow, escape_preserving_tabs};
@@ -353,6 +354,57 @@ pub fn render_patches_styled_with_options(
         }
         flush_diff_run(out, &mut deleted, &mut added, style);
     }
+}
+
+/// Renders a single structured [`Hunk`] with semantic [`Style`] and bounded
+/// intraline token emphasis on paired `-`/`+` runs.
+///
+/// Escapes all untrusted repository bytes with [`escape`] before applying ANSI
+/// SGR sequences, preserving `strip_ansi(colored) == plain`.
+pub(crate) fn render_hunk_styled(out: &mut String, hunk: &Hunk, style: Style) {
+    let _ = writeln!(
+        out,
+        "{}",
+        style.branch_badge(&escape(hunk.header.as_bytes()))
+    );
+    let mut deleted: Vec<BufferedDiffLine<'static>> = Vec::new();
+    let mut added: Vec<BufferedDiffLine<'static>> = Vec::new();
+
+    for line in &hunk.lines {
+        match line.kind {
+            HunkLineKind::Delete => {
+                if !added.is_empty() {
+                    flush_diff_run(out, &mut deleted, &mut added, style);
+                }
+                let mut trailing_markers = Vec::new();
+                if !line.has_newline {
+                    trailing_markers.push("\\ No newline at end of file");
+                }
+                deleted.push(BufferedDiffLine {
+                    body: escape(&line.content),
+                    trailing_markers,
+                });
+            }
+            HunkLineKind::Add => {
+                let mut trailing_markers = Vec::new();
+                if !line.has_newline {
+                    trailing_markers.push("\\ No newline at end of file");
+                }
+                added.push(BufferedDiffLine {
+                    body: escape(&line.content),
+                    trailing_markers,
+                });
+            }
+            HunkLineKind::Context => {
+                flush_diff_run(out, &mut deleted, &mut added, style);
+                let _ = writeln!(out, " {}", escape(&line.content));
+                if !line.has_newline {
+                    let _ = writeln!(out, "{}", style.dim("\\ No newline at end of file"));
+                }
+            }
+        }
+    }
+    flush_diff_run(out, &mut deleted, &mut added, style);
 }
 
 fn flush_diff_run(
