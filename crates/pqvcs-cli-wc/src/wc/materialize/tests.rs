@@ -4,7 +4,9 @@ use std::fs;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
+#[cfg(all(unix, not(target_os = "macos")))]
+use pqvcs_kernel::history::TreeEntry;
+use pqvcs_kernel::history::{EntryKind, Tree};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 
 use super::{materialize_tree_diff, materialize_tree_full, validate_path_for_platform};
@@ -272,14 +274,27 @@ fn materialize_rejects_windows_device_and_ads_names() {
     let store = MemoryStore::new(HashAlgorithm::Sha384);
     let empty = empty_tree(&store);
 
-    // Valid kernel tree entries that are unsafe on Windows (reserved device
-    // names and non-repository-alias NTFS ADS names) must be rejected by
-    // platform path validation during materialization.
+    // `.git:$DATA`-style ADS aliases of repository metadata never reach the
+    // materializer: the kernel refuses to build such trees at all.
+    for alias_path in [b".git:$DATA".as_slice(), b"sub/.git:$DATA"] {
+        let mut flat: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
+        flat.insert(alias_path.to_vec(), file_entry(&store, b"x"));
+        assert!(
+            build_tree(&store, &flat).is_err(),
+            "kernel must reject repository-alias ADS path {:?}",
+            String::from_utf8_lossy(alias_path)
+        );
+    }
+
+    // Device names and non-alias NTFS ADS names are valid kernel trees, so the
+    // materializer's Windows path check is what must reject them.
     for bad_path in [
         b"CON".as_slice(),
         b"sub/CON",
+        b"file:$DATA",
         b"file:stream",
         b"sub/file:$DATA",
+        b"sub/file:stream",
     ] {
         let bad_tree = tree_from_entries(&store, &[(bad_path, file_entry(&store, b"x"))]);
 
