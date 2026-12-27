@@ -165,7 +165,6 @@ pub fn apply_undo_operation(
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
     let repo = ctx.open_repo(LockMode::Write)?;
-    super::bisect::refuse_bisect_in_progress(&repo)?;
     refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
@@ -505,6 +504,7 @@ mod tests {
     use pqvcs_kernel::hash::HashAlgorithm;
 
     use super::*;
+    use crate::term::strip_ansi;
 
     #[test]
     fn failure_after_a_snapshot_names_it() {
@@ -655,24 +655,6 @@ mod tests {
             "expected ANSI escapes: {colored}"
         );
         assert_eq!(strip_ansi(&colored), rendered);
-    }
-
-    fn strip_ansi(s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
-        let mut chars = s.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '\x1b' && chars.peek() == Some(&'[') {
-                chars.next();
-                for ch in chars.by_ref() {
-                    if ch == 'm' {
-                        break;
-                    }
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
     }
 
     #[test]

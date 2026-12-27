@@ -627,7 +627,7 @@ fn wc_records_lookup_mutation_range_and_delta_merge() {
     )));
 }
 
-fn populated_state(count: usize, written_ms: u64) -> WcState {
+pub(super) fn populated_state(count: usize, written_ms: u64) -> WcState {
     let mut s = WcState::new(written_ms);
     for i in 0..count {
         let path = format!("src/mod_{:04}/file_{:04}.rs", i / 50, i).into_bytes();
@@ -697,6 +697,8 @@ fn journal_appends_deltas_and_timestamp_only_without_flushing_dir_on_existing_jo
             (b"src/mod_0000/file_win.rs".to_vec(), win_rec.clone()),
         ],
         deletes: vec![b"src/mod_0000/file_0001.rs".to_vec()],
+        base_tree: None,
+        summary_flags: 0,
     };
     loaded.written_ms = 11_000;
     loaded.records.apply_delta(
@@ -791,6 +793,8 @@ fn journal_compacts_on_frame_count_and_size_thresholds() {
             written_ms: 2_000 + i as u64,
             upserts: vec![(p.clone(), r.clone())],
             deletes: Vec::new(),
+            base_tree: None,
+            summary_flags: 0,
         };
         loaded2.written_ms = 2_000 + i as u64;
         loaded2.records.insert(p, r);
@@ -878,6 +882,8 @@ fn torn_journal_tail_replays_valid_prefix_and_compacts_while_header_and_base_fai
         written_ms: 2_000,
         upserts: vec![(b"conf2".to_vec(), conflict_rec.clone())],
         deletes: vec![b"src/mod_0000/file_0000.rs".to_vec()],
+        base_tree: None,
+        summary_flags: 0,
     };
     loaded.written_ms = 2_000;
     loaded.records.insert(b"conf2".to_vec(), conflict_rec);

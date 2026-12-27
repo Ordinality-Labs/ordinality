@@ -66,10 +66,23 @@ pub(super) fn format_fetch_summary(imported: &ImportSummary, style: Style) -> St
     out
 }
 
+fn format_push_targets(specs: &[String], push_tags: bool, style: Style) -> String {
+    let mut parts: Vec<String> = specs
+        .iter()
+        .map(|s| style.branch_badge(&escape(s.as_bytes())))
+        .collect();
+    if push_tags {
+        parts.push(style.branch_badge("tags"));
+    }
+    parts.join(", ")
+}
+
 pub(super) fn format_push_dry_run(
     remote: &str,
     specs: &[String],
     force_with_lease: bool,
+    push_tags: bool,
+    delete: bool,
     style: Style,
 ) -> String {
     let mut out = String::new();
@@ -78,17 +91,22 @@ pub(super) fn format_push_dry_run(
     } else {
         String::new()
     };
-    let styled_specs: Vec<String> = specs
-        .iter()
-        .map(|s| style.branch_badge(&escape(s.as_bytes())))
-        .collect();
-    let _ = writeln!(
-        out,
-        "{} {} to {}{mode}.",
-        style.header("Would push"),
-        styled_specs.join(", "),
-        style.dim(&escape(remote.as_bytes())),
-    );
+    let targets = format_push_targets(specs, push_tags, style);
+    if delete {
+        let _ = writeln!(
+            out,
+            "{} {targets} on {}{mode}.",
+            style.deleted("Would delete"),
+            style.dim(&escape(remote.as_bytes())),
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "{} {targets} to {}{mode}.",
+            style.header("Would push"),
+            style.dim(&escape(remote.as_bytes())),
+        );
+    }
     out
 }
 
@@ -96,6 +114,8 @@ pub(super) fn format_push_summary(
     remote: &str,
     specs: &[String],
     force_with_lease: bool,
+    push_tags: bool,
+    delete: bool,
     export: &ExportSummary,
     style: Style,
 ) -> String {
@@ -114,17 +134,22 @@ pub(super) fn format_push_summary(
     } else {
         String::new()
     };
-    let styled_specs: Vec<String> = specs
-        .iter()
-        .map(|s| style.branch_badge(&escape(s.as_bytes())))
-        .collect();
-    let _ = writeln!(
-        out,
-        "{} {} to {}{mode} and synced remote-tracking refs.",
-        style.ok("Pushed"),
-        styled_specs.join(", "),
-        style.dim(&escape(remote.as_bytes())),
-    );
+    let targets = format_push_targets(specs, push_tags, style);
+    if delete {
+        let _ = writeln!(
+            out,
+            "{} {targets} on {}{mode} and synced remote-tracking refs.",
+            style.deleted("Deleted"),
+            style.dim(&escape(remote.as_bytes())),
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "{} {targets} to {}{mode} and synced remote-tracking refs.",
+            style.ok("Pushed"),
+            style.dim(&escape(remote.as_bytes())),
+        );
+    }
     out
 }
 

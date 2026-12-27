@@ -2,9 +2,12 @@
 //! Requirements 8.5, 8.6 and 8.7. Real Git supplies the index and tree
 //! oracles; the signed Operation_Log identifies the rescued revision.
 
+mod oracle;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::state::{reason, PathState, WcState};
@@ -19,8 +22,13 @@ use pqvcs_cli_test_support::checked;
 #[cfg(feature = "fault-injection")]
 use pqvcs_cli_test_support::git::isolate_git;
 use pqvcs_cli_test_support::git::{git, init_git, RepoTemplate};
-use pqvcs_cli_test_support::git::{git_ok, ord_ok};
+use pqvcs_cli_test_support::git::{git_ok, ok_ord_in_process};
 use pqvcs_cli_test_support::{self as common, inspect_read_only_clean, load, OrdHarness};
+
+use self::oracle::{
+    head_and_tree_entries, head_and_tree_git, read_head_and_tree_in_process, read_index_in_process,
+    read_index_state, skip_paths_git, staged_diff_git, TreeEntries,
+};
 
 const EDIT: &str = "edit.txt";
 const REMOVE: &str = "remove.txt";
@@ -70,7 +78,7 @@ fn case_input() -> impl Strategy<Value = Case> {
 
 fn colocated(ord: &OrdHarness) {
     init_git(ord, "false");
-    ord_ok(ord, &["init", "--no-git"]);
+    ok_ord_in_process(ord, &["init", "--no-git"]);
     git_ok(
         ord,
         &["init", "--bare", "--quiet", "--template=", ".ord/.git"],
@@ -92,32 +100,14 @@ fn write(ord: &OrdHarness, path: &str, bytes: &[u8]) {
     fs::write(abs, bytes).unwrap();
 }
 
-fn staged_diff(ord: &OrdHarness) -> Vec<u8> {
-    git_ok(ord, &["diff", "--cached", "--raw", "-z", "--no-ext-diff"])
-}
-
-/// Reads the saved bits before sparse mode can hide them for files that
-/// exist on disk (e.g. a Pending path).
-fn skip_paths(ord: &OrdHarness) -> BTreeSet<String> {
-    let listing = git_ok(
-        ord,
-        &["-c", "core.sparseCheckout=false", "ls-files", "-t", "-z"],
-    );
-    listing
-        .split(|&byte| byte == 0)
-        .filter_map(|record| record.strip_prefix(b"S "))
-        .map(|path| std::str::from_utf8(path).unwrap().to_owned())
-        .collect()
-}
-
 /// The first sync really exports, but HEAD has no commit before or after it.
 /// A nonempty index makes any attempted reset observable.
 fn check_unmoved_export(ord: &OrdHarness) {
     let index = ord.work().join(".git/index");
     let before = fs::read(&index).unwrap();
-    let diff = staged_diff(ord);
+    let diff = staged_diff_git(ord);
     assert!(!diff.is_empty());
-    ord_ok(ord, &["git", "sync"]);
+    ok_ord_in_process(ord, &["git", "sync"]);
     assert_eq!(
         fs::read(index).unwrap(),
         before,
@@ -147,7 +137,9 @@ fn set_sparse_checkout(ord: &OrdHarness, cone: Option<&str>) -> BTreeSet<String>
     assert!(!ord.work().join(excluded).join("keep.txt").exists());
     fs::create_dir_all(ord.work().join(excluded).join(".git")).unwrap();
     let expected = BTreeSet::from([format!("{excluded}/keep.txt")]);
-    let marked = skip_paths(ord);
+    let marked = read_index_state(ord)
+        .expect("read sparse template index")
+        .skip_worktree;
     assert_eq!(marked, expected);
     marked
 }
@@ -262,38 +254,29 @@ fn check_rescues(
     })
 }
 
-fn head_and_tree(ord: &OrdHarness) -> (String, String) {
-    let out = git_ok(ord, &["rev-parse", "HEAD", "HEAD^{tree}"]);
-    let text = std::str::from_utf8(&out).unwrap();
-    let mut lines = text.lines();
-    let head = lines.next().expect("HEAD oid").to_owned();
-    let tree = lines.next().expect("HEAD^{tree} oid").to_owned();
-    assert!(
-        lines.next().is_none(),
-        "unexpected rev-parse output: {text:?}"
-    );
-    assert_eq!(head.len(), 40, "unexpected HEAD oid: {head:?}");
-    assert_eq!(tree.len(), 40, "unexpected HEAD^{{tree}} oid: {tree:?}");
-    (head, tree)
-}
-
 fn check_index(
     ord: &OrdHarness,
     old_head: &str,
     skip: &BTreeSet<String>,
     case: &Case,
-) -> Result<(String, String), TestCaseError> {
-    let (head, tree) = head_and_tree(ord);
+) -> Result<(String, TreeEntries), TestCaseError> {
+    let (head, _tree, head_tree_entries) = head_and_tree_entries(ord);
     prop_assert_ne!(head.as_str(), old_head, "HEAD did not move: {:?}", case);
-    let diff = staged_diff(ord);
-    prop_assert!(
-        diff.is_empty(),
-        "index differs from HEAD: {:?}: {:?}",
-        case,
-        diff
+    let index_state = read_index_state(ord)
+        .map_err(|err| TestCaseError::fail(format!("invalid index ({case:?}): {err}")))?;
+    prop_assert_eq!(
+        &index_state.entries,
+        &head_tree_entries,
+        "index differs from HEAD: {:?}",
+        case
     );
-    prop_assert_eq!(&skip_paths(ord), skip, "skip-worktree bits: {:?}", case);
-    Ok((head, tree))
+    prop_assert_eq!(
+        &index_state.skip_worktree,
+        skip,
+        "skip-worktree bits: {:?}",
+        case
+    );
+    Ok((head, head_tree_entries))
 }
 
 struct IndexTemplate {
@@ -304,44 +287,55 @@ struct IndexTemplate {
 struct ShardTemplates {
     base_files: Files,
     old_head: String,
-    old_tree: String,
+    old_tree_entries: TreeEntries,
     full: IndexTemplate,
     docs: IndexTemplate,
     src: IndexTemplate,
 }
 
+static SHARD_TEMPLATES: OnceLock<ShardTemplates> = OnceLock::new();
+
+fn base_files() -> Files {
+    [
+        EDIT,
+        REMOVE,
+        UNMATERIALIZED,
+        PENDING,
+        "docs/keep.txt",
+        "src/keep.txt",
+    ]
+    .into_iter()
+    .map(|path| (path.to_owned(), format!("base {path}\n").into_bytes()))
+    .collect()
+}
+
+fn shard_templates() -> &'static ShardTemplates {
+    SHARD_TEMPLATES.get_or_init(ShardTemplates::new)
+}
+
 impl ShardTemplates {
     fn new() -> Self {
-        let base_files: Files = [
-            EDIT,
-            REMOVE,
-            UNMATERIALIZED,
-            PENDING,
-            "docs/keep.txt",
-            "src/keep.txt",
-        ]
-        .into_iter()
-        .map(|path| (path.to_owned(), format!("base {path}\n").into_bytes()))
-        .collect();
+        let base_files = base_files();
 
         let mut head_tree = None;
-        let full_template = RepoTemplate::new("git-index-template", |ord| {
-            colocated(ord);
-            for (path, bytes) in &base_files {
-                write(ord, path, bytes);
-            }
-            git_ok(ord, &["add", "--", "."]);
-            check_unmoved_export(ord);
-            ord_ok(ord, &["save", "-m", "base"]);
-            head_tree = Some(head_and_tree(ord));
-        });
-        let (old_head, old_tree) = head_tree.expect("base template recorded HEAD and tree");
+        let full_template =
+            RepoTemplate::sharing_keys("git-index-template", common::shared_keys(), |ord| {
+                colocated(ord);
+                for (path, bytes) in &base_files {
+                    write(ord, path, bytes);
+                }
+                git_ok(ord, &["add", "--", "."]);
+                ok_ord_in_process(ord, &["save", "-m", "base"]);
+                let (head, _tree, entries) = head_and_tree_entries(ord);
+                head_tree = Some((head, entries));
+            });
+        let (old_head, old_tree_entries) = head_tree.expect("base template recorded HEAD and tree");
 
         let make_sparse = |cone: &'static str| {
             let mut sparse = None;
             let template = RepoTemplate::sharing_keys(
                 &format!("git-index-template-{cone}"),
-                full_template.ord(),
+                common::shared_keys(),
                 |ord| {
                     common::fixture::copy_dir_linking_objects(
                         &full_template.ord().work(),
@@ -366,7 +360,7 @@ impl ShardTemplates {
         Self {
             base_files,
             old_head,
-            old_tree,
+            old_tree_entries,
             full,
             docs,
             src,
@@ -388,7 +382,7 @@ fn run_case(case: &Case, templates: &ShardTemplates) -> Result<(), TestCaseError
     let ord = variant.template.instantiate("git-index-prop");
     let base = &templates.base_files;
     let old_head = templates.old_head.as_str();
-    let old_tree = templates.old_tree.as_str();
+    let old_tree_entries = &templates.old_tree_entries;
     let sparse = &variant.sparse;
     let read_only = leave_checkout_records(&ord, case);
 
@@ -420,12 +414,11 @@ fn run_case(case: &Case, templates: &ShardTemplates) -> Result<(), TestCaseError
         }
     }
 
-    let staged_tree = String::from_utf8(git_ok(&ord, &["write-tree"]))
-        .unwrap()
-        .trim_end()
-        .to_owned();
+    let staged_entries = read_index_state(&ord)
+        .map_err(|err| TestCaseError::fail(format!("invalid pre-save index ({case:?}): {err}")))?
+        .entries;
     prop_assert_eq!(
-        staged_tree == old_tree,
+        &staged_entries == old_tree_entries,
         case.staging == Staging::OldHead,
         "{:?}",
         case
@@ -435,16 +428,16 @@ fn run_case(case: &Case, templates: &ShardTemplates) -> Result<(), TestCaseError
     if rescue {
         save_checking_rescue_order(&ord);
     } else {
-        ord_ok(&ord, &SAVE_ADVANCE);
+        ok_ord_in_process(&ord, &SAVE_ADVANCE);
     }
     let mut expected_skip = sparse.clone();
     expected_skip.insert(UNMATERIALIZED.to_owned());
     if case.pending {
         expected_skip.insert(PENDING.to_owned());
     }
-    let (new_head, new_tree) = check_index(&ord, old_head, &expected_skip, case)?;
+    let (new_head, new_tree_entries) = check_index(&ord, old_head, &expected_skip, case)?;
     prop_assert_eq!(
-        staged_tree == new_tree,
+        staged_entries == new_tree_entries,
         case.staging == Staging::WorkingCopy,
         "{:?}",
         case
@@ -453,7 +446,7 @@ fn run_case(case: &Case, templates: &ShardTemplates) -> Result<(), TestCaseError
 
     drop(read_only);
     rematerialize(&ord, base);
-    ord_ok(&ord, &["save", "--allow-empty", "-m", "normal paths again"]);
+    ok_ord_in_process(&ord, &["save", "--allow-empty", "-m", "normal paths again"]);
     check_index(&ord, &new_head, sparse, case)?;
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     prop_assert!(
@@ -468,7 +461,7 @@ fn run_case(case: &Case, templates: &ShardTemplates) -> Result<(), TestCaseError
 
 #[cfg(not(feature = "fault-injection"))]
 fn save_checking_rescue_order(ord: &OrdHarness) {
-    ord_ok(ord, &SAVE_ADVANCE);
+    ok_ord_in_process(ord, &SAVE_ADVANCE);
 }
 
 #[cfg(feature = "fault-injection")]
@@ -597,11 +590,96 @@ fn index_follows_head_and_staged_work_is_rescued_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let templates = ShardTemplates::new();
+    let templates = shard_templates();
     common::run_property_shard(count, INDEX_SHARD_SEEDS[shard], case_input, |case| {
-        run_case(case, &templates)
+        run_case(case, templates)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
+}
+
+#[test]
+fn unmoved_export_preserves_staged_index_on_unborn_head() {
+    let ord = OrdHarness::shared("git-index-unmoved-export");
+    colocated(&ord);
+    for (path, bytes) in base_files() {
+        write(&ord, &path, &bytes);
+    }
+    git_ok(&ord, &["add", "--", "."]);
+    check_unmoved_export(&ord);
+}
+
+#[test]
+fn in_process_oracle_matches_real_git_on_sparse_pending_case() {
+    let templates = shard_templates();
+    let case = Case {
+        seed: 0x1234_5678_9abc_def0,
+        cone: Some("docs"),
+        staging: Staging::IndexOnly,
+        change_paths: true,
+        pending: true,
+    };
+    let variant = templates.select(case.cone);
+    let ord = variant.template.instantiate("git-index-oracle-crosscheck");
+    let read_only = leave_checkout_records(&ord, &case);
+
+    let staged_edit = format!("staged edit {:016x}\n", case.seed).into_bytes();
+    let staged_add = format!("staged addition {:016x}\n", case.seed).into_bytes();
+    write(&ord, EDIT, &staged_edit);
+    write(&ord, ADD, &staged_add);
+    fs::remove_file(ord.work().join(REMOVE)).unwrap();
+    git_ok(&ord, &["add", "--", EDIT, ADD, REMOVE]);
+    write(
+        &ord,
+        EDIT,
+        format!("working edit {:016x}\n", case.seed).as_bytes(),
+    );
+    fs::remove_file(ord.work().join(ADD)).unwrap();
+    write(&ord, REMOVE, &templates.base_files[REMOVE]);
+
+    let assert_matches_real_git = |ord: &OrdHarness, expect_clean_index: bool| {
+        let (in_head, in_tree, in_head_entries) =
+            read_head_and_tree_in_process(ord).expect("in-process HEAD/tree reader");
+        let (git_head, git_tree) = head_and_tree_git(ord);
+        assert_eq!(in_head, git_head, "HEAD mismatch vs git rev-parse");
+        assert_eq!(in_tree, git_tree, "HEAD^{{tree}} mismatch vs git rev-parse");
+
+        let in_index = read_index_in_process(ord)
+            .expect("in-process index parser error")
+            .expect("in-process index parser should handle DIRC v2/v3");
+        let git_diff = staged_diff_git(ord);
+        assert_eq!(
+            in_index.entries == in_head_entries,
+            git_diff.is_empty(),
+            "in-process staged diff mismatch vs git diff --cached"
+        );
+        assert_eq!(
+            in_index.entries == in_head_entries,
+            expect_clean_index,
+            "unexpected index cleanliness"
+        );
+        assert_eq!(
+            in_index.skip_worktree,
+            skip_paths_git(ord),
+            "in-process skip-worktree mismatch vs git ls-files -t -z"
+        );
+    };
+
+    // Dirty staged index before save.
+    assert_matches_real_git(&ord, false);
+
+    // Clean index after save with sparse + Unmaterialized + Pending skip-worktree bits.
+    ok_ord_in_process(&ord, &SAVE_ADVANCE);
+    assert_matches_real_git(&ord, true);
+    let after_save_skip = read_index_in_process(&ord).unwrap().unwrap().skip_worktree;
+    assert!(after_save_skip.contains("src/keep.txt"));
+    assert!(after_save_skip.contains(UNMATERIALIZED));
+    assert!(after_save_skip.contains(PENDING));
+
+    // Clean index after rematerialize + second save (only sparse bit remains).
+    drop(read_only);
+    rematerialize(&ord, &templates.base_files);
+    ok_ord_in_process(&ord, &["save", "--allow-empty", "-m", "normal paths again"]);
+    assert_matches_real_git(&ord, true);
 }
 
 // Feature: m3-colocated-git, Property 11: The index follows HEAD and staged work is rescued

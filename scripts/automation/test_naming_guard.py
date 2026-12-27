@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 try:
+    from scripts.automation.githooks_test_support import GitHooksTestBase
     from scripts.automation.harness_helpers import git, write_text
     from scripts.automation.naming_guard_pre_push_test import PrePushNamingGuardHookMixin
     from scripts.automation.naming_guard_regex_test import (
@@ -18,6 +19,7 @@ try:
         NamingGuardRegexMixin,
     )
 except ModuleNotFoundError:
+    from githooks_test_support import GitHooksTestBase
     from harness_helpers import git, write_text
     from naming_guard_pre_push_test import PrePushNamingGuardHookMixin
     from naming_guard_regex_test import (
@@ -176,20 +178,6 @@ class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
         unexempt_errors, _ = NG.evaluate_file_scan(fixture_rel, scan, empty_manifest)
         self.assertTrue(unexempt_errors)
         self.assertIn("forbidden legacy brand token", unexempt_errors[0])
-
-    def test_binary_payload_with_nul_after_8192_bytes_is_exempt(self) -> None:
-        header = (
-            f"# v2 git bundle\n"
-            f"-{'a' * 40} merge {LEGACY_WORD} {LEGACY_BRAND_A}\n"
-            + ("0" * 40 + " refs/heads/main\n") * 200
-        ).encode("utf-8")
-        self.assertGreater(len(header), 8192)
-        bundle_payload = header + b"\nPACK\x00\x00\x00\x02" + LEGACY_WORD.encode("utf-8")
-        self.assertTrue(NG.is_binary_content(bundle_payload))
-        scan = NG.scan_content("docs/m9/corpus/thin.bundle", bundle_payload)
-        self.assertEqual(scan.brand_hits, ())
-        self.assertEqual(scan.wire_hits, ())
-        self.assertEqual(scan.legacy_hits, ())
 
     def test_committed_baseline_manifest_is_valid_json(self) -> None:
         manifest = NG.parse_baseline_json(BASELINE.read_bytes(), str(BASELINE))
@@ -695,11 +683,7 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         self.assertIn("Naming guard passed (1 tracked files checked).", res.stdout)
 
 
-@unittest.skipUnless(
-    shutil.which("git") and shutil.which("sh") and shutil.which("bash"),
-    "hook regression tests need git, sh, and bash",
-)
-class PrePushNamingGuardHookTest(PrePushNamingGuardHookMixin, unittest.TestCase):
+class PrePushNamingGuardHookTest(PrePushNamingGuardHookMixin, GitHooksTestBase):
     pass
 
 

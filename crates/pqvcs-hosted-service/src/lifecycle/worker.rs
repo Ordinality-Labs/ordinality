@@ -7,27 +7,30 @@ use pqvcs_hosted_store::transaction::{
 use pqvcs_hosted_store::{HostedAuditReplay, HostedStateStore, PendingResolution};
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::storage::FenceToken;
-use pqvcs_server_hosted::hosted_archive::{
+use pqvcs_server_hosted_ops::hosted_operations::AuditChain;
+use pqvcs_server_hosted_runtime::hosted_archive::{
     ArchiveReceipt, CancellationReceipt, DeletionReport, ExportArtifact, ProofSetInput,
 };
-use pqvcs_server_hosted::hosted_exit::TrustedServiceTime;
-use pqvcs_server_hosted::hosted_scope::{
+use pqvcs_server_hosted_runtime::hosted_exit::TrustedServiceTime;
+use pqvcs_server_hosted_runtime::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
 };
-use pqvcs_server_ops::hosted_operations::AuditChain;
-use pqvcs_server_proofs::change_proof::{self, sha384};
+use pqvcs_server_proofs_change::change_proof::{self, sha384};
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
 use crate::control_plane::FencedOperationExecutor;
-use crate::control_plane_audit::{ControlPlaneAuditState, ControlPlaneOperationsAudit};
+use crate::control_plane_audit::{
+    replay_subject_audit_rows, AuditReplayError, ControlPlaneAuditState,
+    ControlPlaneOperationsAudit,
+};
 use crate::lifecycle::transport::{canonical_export_input, canonical_scope_input};
 use crate::lifecycle::{
     canonical_input_bytes, decode_archive_receipt, decode_cancel_receipt, decode_deletion_report,
     decode_export_receipt, decode_stored_outcome, encode_archive_receipt, encode_cancel_receipt,
     encode_deletion_report, encode_export_receipt, encode_stored_outcome, inventory_matches,
-    logical_digest, malformed, outcome_is_definitive, proof_matches_scope,
-    replay_lifecycle_audit_chains, trusted_interval, ExpectedArchiveInventory, LifecycleError,
-    LifecycleTransactionContext, LifecycleWork, ARCHIVE_STATE_SUBJECT, MAX_COMMIT_ROUNDS,
+    logical_digest, malformed, outcome_is_definitive, proof_matches_scope, trusted_interval,
+    ExpectedArchiveInventory, LifecycleError, LifecycleTransactionContext, LifecycleWork,
+    ARCHIVE_STATE_SUBJECT, MAX_COMMIT_ROUNDS,
 };
 use crate::lifecycle_journal::{
     CachedArchiveState, CachedTimeHighWater, LifecycleReadHandle, PublishedArchiveService,
@@ -52,7 +55,10 @@ pub struct LifecycleWorker<S> {
 
 impl<S> LifecycleWorker<S>
 where
-    S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore + Send + 'static,
+    S: HostedStateStore
+        + pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveStore
+        + Send
+        + 'static,
 {
     /// Creates a worker using the scoped archive reducer state subject.
     pub fn new(store: S) -> Self {
@@ -116,17 +122,19 @@ where
             .store
             .load(&self.subject)?
             .map_or(0, |snapshot| snapshot.revision);
-        let payloads = coordinator.read_audit_payloads(&self.subject)?;
-        let chains = replay_lifecycle_audit_chains(
-            &self.subject,
-            operations_audit,
-            &payloads,
-            expected_revision,
-        )?;
+        let rows = coordinator.read_audit_payloads_after(&self.subject, 0)?;
+        let replayed =
+            replay_subject_audit_rows(&self.subject, operations_audit, &rows, expected_revision)
+                .map_err(|err| match err {
+                    AuditReplayError::Store(e) => LifecycleError::Store(e),
+                    AuditReplayError::Validation(msg) => malformed(msg),
+                })?;
         self.transaction_executor = Some(Box::new(coordinator));
         self.operations_audit = Some(ControlPlaneAuditState {
             binding: operations_audit,
-            chains,
+            chains: replayed.chains,
+            last_audit_id: replayed.last_audit_id,
+            applied_revision: replayed.applied_revision,
         });
         self.publish_audit_chains();
         Ok(())
@@ -325,7 +333,7 @@ where
         if !scope_service.authorized(
             caller,
             &input.scope,
-            pqvcs_server_hosted::hosted_scope::HostedOperation::WriteEvidence,
+            pqvcs_server_hosted_runtime::hosted_scope::HostedOperation::WriteEvidence,
         ) {
             return Ok(HostOutcome::DenyScope);
         }
@@ -333,10 +341,10 @@ where
             return Err(malformed("archive inventory mismatch"));
         }
         let mut source =
-            pqvcs_server_proofs::offline_bundle::SliceBundleBytes::new(&input.proof_bytes);
-        let bundle = pqvcs_server_proofs::offline_bundle::read_change_proof_bundle(
+            pqvcs_server_proofs_change::offline_bundle::SliceBundleBytes::new(&input.proof_bytes);
+        let bundle = pqvcs_server_proofs_change::offline_bundle::read_change_proof_bundle(
             &mut source,
-            &pqvcs_server_proofs::offline_bundle::OfflineBundleBudget::default(),
+            &pqvcs_server_proofs_change::offline_bundle::OfflineBundleBudget::default(),
         )
         .map_err(|_| malformed("canonical change proof"))?;
         if !proof_matches_scope(&bundle.envelope, &input.scope)? {
@@ -441,7 +449,7 @@ where
         if !scope_service.authorized(
             caller,
             scope,
-            pqvcs_server_hosted::hosted_scope::HostedOperation::ExportEvidence,
+            pqvcs_server_hosted_runtime::hosted_scope::HostedOperation::ExportEvidence,
         ) {
             return Ok(HostOutcome::DenyScope);
         }
@@ -616,7 +624,7 @@ where
         if !scope_service.authorized(
             caller,
             scope,
-            pqvcs_server_hosted::hosted_scope::HostedOperation::ChangeRetention,
+            pqvcs_server_hosted_runtime::hosted_scope::HostedOperation::ChangeRetention,
         ) {
             return Ok(HostOutcome::DenyScope);
         }

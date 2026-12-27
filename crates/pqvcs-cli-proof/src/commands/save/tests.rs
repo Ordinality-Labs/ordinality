@@ -4,10 +4,16 @@ use super::template::draft_recovery_hint;
 use super::*;
 use crate::helpers::strip_repo_prefix;
 use crate::term::Style;
+use crate::wc::portable::{NameFolding, Normalization};
 use crate::wc::tree::EmptyDirs;
 
 #[test]
 fn strip_repo_prefix_verifies_root_identity() {
+    let strict = NameFolding::default();
+    let case_only = NameFolding {
+        case: true,
+        normalization: Normalization::None,
+    };
     let f = crate::ops::test_support::fixture();
     let base = f.repo.root();
     let repo_root = base.join("Repo");
@@ -15,7 +21,7 @@ fn strip_repo_prefix_verifies_root_identity() {
 
     let same_case = repo_root.join("a.txt");
     assert_eq!(
-        strip_repo_prefix(&same_case, &repo_root, false),
+        strip_repo_prefix(&same_case, &repo_root, strict),
         Some(Path::new("a.txt"))
     );
 
@@ -27,14 +33,23 @@ fn strip_repo_prefix_verifies_root_identity() {
         .is_some_and(|(a, b)| a == b);
     if same_dir {
         assert_eq!(
-            strip_repo_prefix(&other_case_file, &repo_root, true),
+            strip_repo_prefix(&other_case_file, &repo_root, case_only),
             Some(Path::new("a.txt"))
         );
-        assert_eq!(strip_repo_prefix(&other_case_file, &repo_root, false), None);
+        assert_eq!(
+            strip_repo_prefix(&other_case_file, &repo_root, strict),
+            None
+        );
     } else {
         std::fs::create_dir(&other_case_root).unwrap();
-        assert_eq!(strip_repo_prefix(&other_case_root, &repo_root, true), None);
-        assert_eq!(strip_repo_prefix(&other_case_file, &repo_root, true), None);
+        assert_eq!(
+            strip_repo_prefix(&other_case_root, &repo_root, case_only),
+            None
+        );
+        assert_eq!(
+            strip_repo_prefix(&other_case_file, &repo_root, case_only),
+            None
+        );
     }
 }
 

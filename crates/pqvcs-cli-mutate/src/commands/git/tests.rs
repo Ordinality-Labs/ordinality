@@ -207,7 +207,7 @@ fn format_fetch_summary_supports_plain_and_colored_parity() {
 #[test]
 fn format_push_dry_run_includes_remote_branches_and_force_mode() {
     let specs = vec!["feat-1".to_owned(), "feat-2".to_owned()];
-    let out = format_push_dry_run("origin", &specs, true, Style::plain());
+    let out = format_push_dry_run("origin", &specs, true, false, false, Style::plain());
     assert_eq!(
         out,
         "Would push feat-1, feat-2 to origin (--force-with-lease).\n"
@@ -215,15 +215,57 @@ fn format_push_dry_run_includes_remote_branches_and_force_mode() {
     assert!(!out.contains("Exported "));
     assert_styled_parity(
         &out,
-        &format_push_dry_run("origin", &specs, true, Style::colored()),
+        &format_push_dry_run("origin", &specs, true, false, false, Style::colored()),
     );
 
-    let plain = format_push_dry_run("upstream", &["feat-1".to_owned()], false, Style::plain());
+    let plain = format_push_dry_run(
+        "upstream",
+        &["feat-1".to_owned()],
+        false,
+        false,
+        false,
+        Style::plain(),
+    );
     assert_eq!(plain, "Would push feat-1 to upstream.\n");
     assert!(!plain.contains("Exported "));
     assert_styled_parity(
         &plain,
-        &format_push_dry_run("upstream", &["feat-1".to_owned()], false, Style::colored()),
+        &format_push_dry_run(
+            "upstream",
+            &["feat-1".to_owned()],
+            false,
+            false,
+            false,
+            Style::colored(),
+        ),
+    );
+
+    let tags = format_push_dry_run("origin", &[], false, true, false, Style::plain());
+    assert_eq!(tags, "Would push tags to origin.\n");
+    assert_styled_parity(
+        &tags,
+        &format_push_dry_run("origin", &[], false, true, false, Style::colored()),
+    );
+
+    let delete = format_push_dry_run(
+        "origin",
+        &["old-branch".to_owned()],
+        false,
+        false,
+        true,
+        Style::plain(),
+    );
+    assert_eq!(delete, "Would delete old-branch on origin.\n");
+    assert_styled_parity(
+        &delete,
+        &format_push_dry_run(
+            "origin",
+            &["old-branch".to_owned()],
+            false,
+            false,
+            true,
+            Style::colored(),
+        ),
     );
 }
 
@@ -234,7 +276,15 @@ fn format_push_summary_and_git_status_messages_preserve_parity() {
         ..ExportSummary::default()
     };
     let specs = vec!["main".to_owned()];
-    let plain = format_push_summary("origin", &specs, false, &export, Style::plain());
+    let plain = format_push_summary(
+        "origin",
+        &specs,
+        false,
+        false,
+        false,
+        &export,
+        Style::plain(),
+    );
     assert_eq!(
         plain,
         concat!(
@@ -244,7 +294,41 @@ fn format_push_summary_and_git_status_messages_preserve_parity() {
     );
     assert_styled_parity(
         &plain,
-        &format_push_summary("origin", &specs, false, &export, Style::colored()),
+        &format_push_summary(
+            "origin",
+            &specs,
+            false,
+            false,
+            false,
+            &export,
+            Style::colored(),
+        ),
+    );
+
+    let deleted = format_push_summary(
+        "origin",
+        &["old-branch".to_owned()],
+        false,
+        false,
+        true,
+        &ExportSummary::default(),
+        Style::plain(),
+    );
+    assert_eq!(
+        deleted,
+        "Deleted old-branch on origin and synced remote-tracking refs.\n"
+    );
+    assert_styled_parity(
+        &deleted,
+        &format_push_summary(
+            "origin",
+            &["old-branch".to_owned()],
+            false,
+            false,
+            true,
+            &ExportSummary::default(),
+            Style::colored(),
+        ),
     );
 
     assert_eq!(

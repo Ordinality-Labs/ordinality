@@ -3,14 +3,14 @@ use std::fs;
 use std::path::PathBuf;
 
 use pqvcs_server_error::error::StorageFailure;
-use pqvcs_server_foundation::id::Digest48;
 use pqvcs_server_foundation::storage::{
     CreateExclusiveOutcome, FenceToken, PublishMode, PublishReceipt, StorageFs,
     StorageObjectMetadata, StoragePath,
 };
-use pqvcs_server_ops::cas::{CasNonce, CasStore, ObjectHasher};
+use pqvcs_server_ops::cas::{CasNonce, CasStore};
 use pqvcs_server_proofs::floor_custody::FloorStorageFs;
 use pqvcs_server_sim::realfs::{RealFs, RealFsArtifactScan};
+use pqvcs_server_sim_test_support::prepare::Sha384;
 
 const MAGIC: &[u8; 8] = b"ORFobj1\0";
 const HEADER_LEN: usize = 32;
@@ -238,17 +238,6 @@ fn realfs_create_exclusive_batch_preserves_durability_and_scan_invariants() {
 
 #[test]
 fn realfs_cas_large_reread_uses_at_most_two_read_at_calls() {
-    struct TestHasher;
-    impl ObjectHasher for TestHasher {
-        fn digest(&self, bytes: &[u8]) -> Digest48 {
-            let mut out = [0u8; 48];
-            for (i, b) in bytes.iter().enumerate() {
-                out[i % 48] ^= b.wrapping_add((i % 251) as u8);
-            }
-            Digest48::from_array(out)
-        }
-    }
-
     struct CountingRealFs {
         inner: RealFs,
         read_calls: BTreeMap<StoragePath, usize>,
@@ -304,7 +293,7 @@ fn realfs_cas_large_reread_uses_at_most_two_read_at_calls() {
         inner: RealFs::new(root.path.clone()),
         read_calls: BTreeMap::new(),
     };
-    let mut store = CasStore::new(storage, TestHasher);
+    let mut store = CasStore::new(storage, Sha384);
     let payload_4m = vec![0xABu8; 4 * 1024 * 1024];
     let reference = store
         .put(&payload_4m, CasNonce::from_u64(1))
@@ -325,4 +314,75 @@ fn realfs_cas_large_reread_uses_at_most_two_read_at_calls() {
     assert_eq!(scan.corrupt_objects, 0);
     assert_eq!(scan.unexpected_entries, 0);
     assert_eq!(scan.logical_objects, 2);
+}
+
+#[test]
+fn realfs_parallel_batch_64_objects_and_sync_dirs_preserve_invariants() {
+    let root = TempRoot::new("parallel-64");
+    let mut storage = RealFs::new(root.path.clone());
+
+    let mut paths = Vec::with_capacity(64);
+    let mut payloads = Vec::with_capacity(64);
+    for i in 0..64u8 {
+        let path = StoragePath::parse(format!("objects/s{}/obj-{i:02}", i % 4).as_bytes())
+            .expect("valid path");
+        let payload = vec![i.wrapping_mul(31).wrapping_add(7); 4096];
+        paths.push(path);
+        payloads.push(payload);
+    }
+    let batch: Vec<(&StoragePath, &[u8])> = paths
+        .iter()
+        .zip(&payloads)
+        .map(|(p, b)| (p, b.as_slice()))
+        .collect();
+    let outcomes = storage
+        .create_exclusive_batch(&batch)
+        .expect("64-object parallel batch");
+    assert_eq!(outcomes.len(), 64);
+    assert!(outcomes
+        .iter()
+        .all(|o| *o == CreateExclusiveOutcome::Created));
+
+    let dirs: Vec<StoragePath> = (0..4)
+        .map(|s| StoragePath::parse(format!("objects/s{s}").as_bytes()).expect("dir path"))
+        .collect();
+    let objects_root = StoragePath::parse(b"objects").expect("objects root");
+    let sync_list: Vec<&StoragePath> = vec![
+        &dirs[0],
+        &dirs[1],
+        &dirs[2],
+        &dirs[3],
+        &dirs[0],
+        &objects_root,
+    ];
+    storage.sync_dirs(&sync_list).expect("sync_dirs succeeds");
+
+    // Verify all 64 objects read back identically.
+    let mut buf = vec![0u8; 4096];
+    for (path, expected) in paths.iter().zip(&payloads) {
+        let n = storage.read_at(path, 0, &mut buf).expect("read back");
+        assert_eq!(&buf[..n], expected.as_slice());
+    }
+
+    let scan = RealFs::scan_readonly(&root.path).expect("scan readonly");
+    assert_eq!(
+        scan,
+        RealFsArtifactScan {
+            temporary_files: 0,
+            lock_directories: 0,
+            logical_objects: 64,
+            corrupt_objects: 0,
+            unexpected_entries: 0,
+        }
+    );
+
+    // Missing directory fails closed on Unix.
+    #[cfg(unix)]
+    {
+        let missing = StoragePath::parse(b"objects/does-not-exist").expect("missing path");
+        assert_eq!(
+            storage.sync_dirs(&[&objects_root, &missing]),
+            Err(StorageFailure::NotFound)
+        );
+    }
 }

@@ -44,6 +44,7 @@ use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::state::{self as wc_state, Entry, WcState};
 use crate::wc::tree::{build_tree, EmptyDirs, TreeCache};
+use pqvcs_cli_runtime::term::ProgressReporter;
 
 const MAX_BACKUP_ATTEMPTS: u32 = 1000;
 
@@ -95,6 +96,7 @@ pub(crate) fn classify_failure(
 }
 
 fn diagnose_repo(repo: &Repo, local_trust_only: bool) -> Result<RepairDiagnosis, CliError> {
+    repo.verify_oplog_owner()?;
     let oplog_path = repo.dir().join("oplog");
     let oplog_len = match fs::symlink_metadata(&oplog_path) {
         Ok(m) if m.is_file() => m.len(),
@@ -131,6 +133,8 @@ struct LocalMetadataIssues {
     wc_state_issue: Option<WcStateIssue>,
     wc_rev_corrupt: Option<String>,
     checkout_pending_corrupt: Option<String>,
+    head_corrupt: Option<String>,
+    bisect_state_corrupt: Option<String>,
 }
 
 impl LocalMetadataIssues {
@@ -138,6 +142,8 @@ impl LocalMetadataIssues {
         self.wc_state_issue.is_none()
             && self.wc_rev_corrupt.is_none()
             && self.checkout_pending_corrupt.is_none()
+            && self.head_corrupt.is_none()
+            && self.bisect_state_corrupt.is_none()
     }
 
     fn rebuilds_wc_state_from_scratch(&self) -> bool {
@@ -151,6 +157,12 @@ impl LocalMetadataIssues {
         }
         if let Some(ref reason) = self.checkout_pending_corrupt {
             items.push(format!(".ord/checkout-pending ({reason})"));
+        }
+        if let Some(ref reason) = self.head_corrupt {
+            items.push(format!(".ord/head ({reason})"));
+        }
+        if let Some(ref reason) = self.bisect_state_corrupt {
+            items.push(format!(".ord/bisect-state.json ({reason})"));
         }
         match &self.wc_state_issue {
             Some(WcStateIssue::TruncatedJournalTail) => {
@@ -182,6 +194,12 @@ fn inspect_local_metadata(repo: &Repo) -> LocalMetadataIssues {
     if let Err(err) = checkout::validate_marker(repo) {
         issues.checkout_pending_corrupt = Some(err.to_string());
     }
+    if let Err(err) = pqvcs_cli_core::head::read(repo) {
+        issues.head_corrupt = Some(err.to_string());
+    }
+    if let Err(err) = super::bisect::state::BisectState::load(repo) {
+        issues.bisect_state_corrupt = Some(err.to_string());
+    }
     issues
 }
 
@@ -191,10 +209,13 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
         return repair_dry_run(args, ctx);
     }
     let repo = ctx.open_repo(LockMode::Write)?;
+    let mut progress = ProgressReporter::new(ctx);
+    progress.phase("diagnosing repository...");
     let diagnosis = diagnose_repo(&repo, args.local_trust_only)?;
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
             let issues = inspect_local_metadata(&repo);
+            progress.finish();
             if !issues.is_empty() {
                 return apply_local_metadata_repair(&repo, args, ctx, &issues);
             }
@@ -214,10 +235,13 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
             print_stdout("repository is already valid; nothing to repair\n", ctx)?;
             print_stdout(&render_styled(&summary, ctx.presentation().style()), ctx)
         }
-        RepairDiagnosis::Unrepairable { position, reason } => Err(CliError::Verify {
-            position,
-            reason: format!("cannot safely repair: {reason} (.ord was not modified)"),
-        }),
+        RepairDiagnosis::Unrepairable { position, reason } => {
+            progress.finish();
+            Err(CliError::Verify {
+                position,
+                reason: format!("cannot safely repair: {reason} (.ord was not modified)"),
+            })
+        }
         RepairDiagnosis::SalvageableOplog {
             corrupt_position,
             valid_ops,
@@ -226,6 +250,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
             last_valid_op,
             last_valid_view,
         } => {
+            progress.clear();
             let confirmed = confirm_repair(
                 ctx,
                 args.yes,
@@ -236,14 +261,22 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
                 &last_valid_op,
             )?;
             if !confirmed {
+                progress.finish();
                 return Ok(());
             }
 
+            progress.phase("backing up .ord...");
             let backup_dir = backup_dot_ord(&repo)?;
+            progress.phase("truncating operation log...");
             truncate_oplog(&repo, valid_prefix_bytes)?;
+            progress.phase("syncing working copy...");
             sync_working_copy_to_view(&repo, &last_valid_view, ctx)?;
 
-            let verified = verify_repo_with_progress(&repo, args.local_trust_only, &mut |_| {})?;
+            let verified =
+                verify_repo_with_progress(&repo, args.local_trust_only, &mut |step, count| {
+                    progress.set_phase(step, count.map(|n| (n, None)));
+                })?;
+            progress.finish();
             if ctx.is_json() {
                 return print_stdout(
                     &json::success(
@@ -286,7 +319,10 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
 
 fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
+    let mut progress = ProgressReporter::new(ctx);
+    progress.phase("diagnosing repository...");
     let diagnosis = diagnose_repo(&repo, args.local_trust_only)?;
+    progress.finish();
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
             let issues = inspect_local_metadata(&repo);
@@ -352,30 +388,20 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 }
 
-fn confirm_repair(
+fn run_repair_confirmation(
     ctx: &RunContext,
     yes: bool,
-    corrupt_position: u64,
-    valid_ops: u64,
-    valid_prefix_bytes: u64,
-    oplog_len: u64,
-    last_valid_op: &ObjectId,
+    is_terminal: bool,
+    prompt: &str,
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
 ) -> Result<bool, CliError> {
     if yes {
         return Ok(true);
     }
-    if ctx.is_json() || !(io::stdin().is_terminal() && ctx.stdout_is_terminal()) {
+    if ctx.is_json() || !ctx.is_interactive(is_terminal) {
         return Err(CliError::NeedsYes);
     }
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    let mut output = ctx.stdout_writer();
-    let prompt = format!(
-        "Repair will back up .ord, truncate .ord/oplog from {oplog_len} to {valid_prefix_bytes} bytes \
-         (keeping {valid_ops} operations up to {}, discarding corrupt frame {corrupt_position} and later), \
-         and re-sync the working copy.\nProceed? [y/N] ",
-        last_valid_op.render(),
-    );
     output
         .write_all(prompt.as_bytes())
         .and_then(|()| output.flush())
@@ -401,6 +427,34 @@ fn confirm_repair(
             })?;
     }
     Ok(accepted)
+}
+
+fn confirm_repair(
+    ctx: &RunContext,
+    yes: bool,
+    corrupt_position: u64,
+    valid_ops: u64,
+    valid_prefix_bytes: u64,
+    oplog_len: u64,
+    last_valid_op: &ObjectId,
+) -> Result<bool, CliError> {
+    let prompt = format!(
+        "Repair will back up .ord, truncate .ord/oplog from {oplog_len} to {valid_prefix_bytes} bytes \
+         (keeping {valid_ops} operations up to {}, discarding corrupt frame {corrupt_position} and later), \
+         and re-sync the working copy.\nProceed? [y/N] ",
+        last_valid_op.render(),
+    );
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let mut output = ctx.stdout_writer();
+    run_repair_confirmation(
+        ctx,
+        yes,
+        stdin.is_terminal() && ctx.stdout_is_terminal(),
+        &prompt,
+        &mut input,
+        &mut output,
+    )
 }
 
 /// Copies `.ord` to a timestamped sibling backup directory `<root>/.ord-backup-<unix-ms>`.
@@ -577,6 +631,16 @@ fn report_local_metadata_dry_run(
             "warning: rebuilding .ord/wc-state from scratch cannot recover unmaterialized, pending, or conflict-written cache records if any existed; .ord will be backed up before any changes\n",
         );
     }
+    if issues.head_corrupt.is_some() {
+        out.push_str(
+            "warning: rebuilding .ord/head drops unrecoverable local HEAD transition history entries; .ord will be backed up before any changes\n",
+        );
+    }
+    if issues.bisect_state_corrupt.is_some() {
+        out.push_str(
+            "warning: removing corrupt .ord/bisect-state.json cannot restore the pre-bisect tree automatically; verify working-copy files with 'ord status' after repair; .ord will be backed up before any changes\n",
+        );
+    }
     out.push_str(
         "dry-run: no changes made; run 'ord verify --repair --yes' to back up .ord and repair local working-copy metadata\n",
     );
@@ -588,49 +652,37 @@ fn confirm_local_metadata_repair(
     yes: bool,
     issues: &LocalMetadataIssues,
 ) -> Result<bool, CliError> {
-    if yes {
-        return Ok(true);
-    }
-    if ctx.is_json() || !(io::stdin().is_terminal() && ctx.stdout_is_terminal()) {
-        return Err(CliError::NeedsYes);
-    }
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    let mut output = ctx.stdout_writer();
     let items = issues.describe_items().join(", ");
-    let warning = if issues.rebuilds_wc_state_from_scratch() {
-        "\nWarning: rebuilding .ord/wc-state from scratch cannot recover unmaterialized, pending, or conflict-written cache records if any existed."
-    } else {
-        ""
-    };
+    let mut warning = String::new();
+    if issues.rebuilds_wc_state_from_scratch() {
+        warning.push_str(
+            "\nWarning: rebuilding .ord/wc-state from scratch cannot recover unmaterialized, pending, or conflict-written cache records if any existed.",
+        );
+    }
+    if issues.head_corrupt.is_some() {
+        warning.push_str(
+            "\nWarning: rebuilding .ord/head drops unrecoverable local HEAD transition history entries.",
+        );
+    }
+    if issues.bisect_state_corrupt.is_some() {
+        warning.push_str(
+            "\nWarning: removing corrupt .ord/bisect-state.json cannot restore the pre-bisect tree automatically; verify working-copy files with 'ord status' afterward.",
+        );
+    }
     let prompt = format!(
         "Repair will back up .ord and rebuild damaged local working-copy metadata ({items}).{warning}\nProceed? [y/N] "
     );
-    output
-        .write_all(prompt.as_bytes())
-        .and_then(|()| output.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })?;
-    let mut answer = String::new();
-    input
-        .read_line(&mut answer)
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard input>"),
-            source,
-        })?;
-    let accepted = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
-    if !accepted {
-        output
-            .write_all(b"repair cancelled; .ord was not modified\n")
-            .and_then(|()| output.flush())
-            .map_err(|source| CliError::Io {
-                path: PathBuf::from("<standard output>"),
-                source,
-            })?;
-    }
-    Ok(accepted)
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let mut output = ctx.stdout_writer();
+    run_repair_confirmation(
+        ctx,
+        yes,
+        stdin.is_terminal() && ctx.stdout_is_terminal(),
+        &prompt,
+        &mut input,
+        &mut output,
+    )
 }
 
 fn apply_local_metadata_repair(
@@ -642,6 +694,8 @@ fn apply_local_metadata_repair(
     if !confirm_local_metadata_repair(ctx, args.yes, issues)? {
         return Ok(());
     }
+    let mut progress = ProgressReporter::new(ctx);
+    progress.phase("backing up .ord...");
     let backup_dir = backup_dot_ord(repo)?;
     let backup_display = escape(backup_dir.as_os_str().as_encoded_bytes());
     let mut repaired_items = Vec::new();
@@ -676,6 +730,35 @@ fn apply_local_metadata_repair(
         repaired_items.push("removed corrupt .ord/checkout-pending".to_owned());
     }
 
+    if issues.head_corrupt.is_some() {
+        if !ctx.is_json() {
+            ctx.write_warning(&format!(
+                "rebuilding .ord/head from the current view (backup saved at {backup_display}); unrecoverable local HEAD transition history entries were dropped"
+            ));
+        }
+        let desired = if let Some(ref view) = current_view {
+            let ws_rev = repo.workspace_working_copy(view)?;
+            let wc_change =
+                Change::decode(&repo.store().get(ws_rev)?).map_err(KernelError::from)?;
+            pqvcs_cli_core::head::reconcile_for_view(view, wc_change.parents.first(), None, false)
+                .unwrap_or(pqvcs_cli_core::head::LocalHead::Detached)
+        } else {
+            pqvcs_cli_core::head::LocalHead::Detached
+        };
+        pqvcs_cli_core::head::replace(repo, &desired)?;
+        repaired_items.push("rebuilt .ord/head atomically from current view".to_owned());
+    }
+
+    if issues.bisect_state_corrupt.is_some() {
+        if !ctx.is_json() {
+            ctx.write_warning(&format!(
+                "removed corrupt .ord/bisect-state.json (backup saved at {backup_display}); the pre-bisect tree cannot be restored automatically — verify your working-copy files with 'ord status'"
+            ));
+        }
+        super::bisect::state::BisectState::remove_force(repo)?;
+        repaired_items.push("removed corrupt .ord/bisect-state.json".to_owned());
+    }
+
     match &issues.wc_state_issue {
         Some(WcStateIssue::TruncatedJournalTail) => {
             if let Some(state) = WcState::load_optional(repo)? {
@@ -686,11 +769,13 @@ fn apply_local_metadata_repair(
             }
         }
         Some(WcStateIssue::Corrupt(_)) => {
+            progress.clear();
             if !ctx.is_json() {
                 ctx.write_warning(&format!(
                     "rebuilding .ord/wc-state from scratch (backup saved at {backup_display}); any unmaterialized, pending, or conflict-written cache records cannot be recovered from the damaged cache"
                 ));
             }
+            progress.phase("rebuilding working-copy state...");
             rebuild_wc_state_from_view_and_disk(repo, &idx, current_view.as_ref())?;
             repaired_items.push(
                 "rebuilt .ord/wc-state atomically from current view and working copy".to_owned(),
@@ -699,7 +784,10 @@ fn apply_local_metadata_repair(
         None => {}
     }
 
-    let verified = verify_repo_with_progress(repo, args.local_trust_only, &mut |_| {})?;
+    let verified = verify_repo_with_progress(repo, args.local_trust_only, &mut |step, count| {
+        progress.set_phase(step, count.map(|n| (n, None)));
+    })?;
+    progress.finish();
     if ctx.is_json() {
         return print_stdout(
             &json::success(
@@ -761,4 +849,102 @@ fn rebuild_wc_state_from_view_and_disk(
     let mut kept_records = scan.state.records;
     kept_records.retain(|path, rec| old_entries.get(path) == rec.state.entry().as_ref());
     WcState::from_parts(scan.state.written_ms, kept_records).save(repo)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct PanicReader;
+
+    impl io::Read for PanicReader {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            panic!("verify --repair must not read stdin when non-interactive");
+        }
+    }
+
+    impl io::BufRead for PanicReader {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            panic!("verify --repair must not read stdin when non-interactive");
+        }
+
+        fn consume(&mut self, _amt: usize) {}
+    }
+
+    #[test]
+    fn repair_confirmation_blocks_prompt_when_non_interactive_env_or_agent_run() {
+        let mut env = crate::env::EnvGuard::new();
+        env.remove(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR);
+        env.remove(pqvcs_cli_core::keys::AGENT_RUN_VAR);
+        env.remove(pqvcs_cli_core::keys::AGENT_KEY_VAR);
+
+        let base_ctx = RunContext::without_directory(crate::term::Presentation::plain());
+        let mut out = Vec::new();
+
+        // 1. --non-interactive returns NeedsYes without reading stdin even on a TTY.
+        let err = run_repair_confirmation(
+            &base_ctx.clone().with_non_interactive(true),
+            false,
+            true,
+            "Proceed? [y/N] ",
+            &mut PanicReader,
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(matches!(err, CliError::NeedsYes), "{err:?}");
+        assert!(out.is_empty());
+
+        // 2. ORD_NON_INTERACTIVE=1 returns NeedsYes without reading stdin.
+        env.set(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR, "1");
+        let err = run_repair_confirmation(
+            &base_ctx,
+            false,
+            true,
+            "Proceed? [y/N] ",
+            &mut PanicReader,
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(matches!(err, CliError::NeedsYes), "{err:?}");
+
+        // 3. Empty ORD_NON_INTERACTIVE="" is treated as unset and prompts on a TTY.
+        env.set(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR, "");
+        let mut yes_input = io::Cursor::new(b"y\n".to_vec());
+        assert!(run_repair_confirmation(
+            &base_ctx,
+            false,
+            true,
+            "Proceed? [y/N] ",
+            &mut yes_input,
+            &mut out,
+        )
+        .unwrap());
+        env.remove(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR);
+
+        // 4. Active agent run returns NeedsYes without reading stdin.
+        let agent_ctx = base_ctx.clone().with_agent_credentials(
+            pqvcs_cli_core::keys::AgentCredentials::from_str_pair("00112233", "secret-key"),
+        );
+        let err = run_repair_confirmation(
+            &agent_ctx,
+            false,
+            true,
+            "Proceed? [y/N] ",
+            &mut PanicReader,
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(matches!(err, CliError::NeedsYes), "{err:?}");
+
+        // 5. --yes bypasses confirmation even when non-interactive.
+        assert!(run_repair_confirmation(
+            &base_ctx.with_non_interactive(true),
+            true,
+            true,
+            "Proceed? [y/N] ",
+            &mut PanicReader,
+            &mut out,
+        )
+        .unwrap());
+    }
 }

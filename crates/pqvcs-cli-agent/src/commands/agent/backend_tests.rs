@@ -3,6 +3,9 @@ use pqvcs_kernel::crypto::{KeyPair, Profile};
 use super::{close::close_dead_runs, scope::normalize_scope_pattern, *};
 use crate::keys::device_signer;
 use crate::ops::test_support::{fixture, init, revision, view, Fixture, TestDir};
+use crate::prefs::ScopeViolationAction;
+
+const REVERT: ScopeViolationAction = ScopeViolationAction::Revert;
 
 /// An Agent signer for `run` whose Delegation, signed by the fixture's
 /// device key, covers `not_before..expiry`.
@@ -206,7 +209,7 @@ fn a_run_ending_after_expiry_records_nothing_and_keeps_wc_state() {
     let state = WcState::load(&f.repo).unwrap();
     let before = f.idx.ops().len();
 
-    let err = end_run(&f.repo, &mut f.idx, &agent, false).unwrap_err();
+    let err = end_run(&f.repo, &mut f.idx, &agent, false, REVERT).unwrap_err();
     assert!(matches!(err, CliError::AgentWindow), "{err}");
     assert_eq!(f.idx.ops().len(), before, "nothing was recorded");
     assert_eq!(WcState::load(&f.repo).unwrap(), state, "WC_State unsaved");
@@ -225,9 +228,10 @@ fn expired_agent_run_saves_exit_metadata_and_fails_by_default_unless_opted_in() 
     let mut metadata = RunMetadata {
         description: Some("expired task".to_owned()),
         command: Some(vec!["true".to_owned()]),
-        exit_code: None,
+        ..RunMetadata::default()
     };
-    let end_result = finalize_after_child_exit(&f.repo, &run, &mut metadata, &agent, 100, 100, 0);
+    let end_result =
+        finalize_after_child_exit(&f.repo, &run, &mut metadata, &agent, 100, 100, 0, REVERT);
     assert!(matches!(end_result, Err(CliError::AgentWindow)));
     assert_eq!(
         read_run_metadata(&f.repo, &run).exit_code,
@@ -236,27 +240,27 @@ fn expired_agent_run_saves_exit_metadata_and_fails_by_default_unless_opted_in() 
     );
 
     // Default behavior returns Err(CliError::AgentWindow) even when child exited 0.
-    let default_exit = resolve_child_exit_after_end(Err(CliError::AgentWindow), 0, 0, false);
+    let default_exit = resolve_child_exit_after_end(Err(CliError::AgentWindow), 0, 0, false, None);
     assert!(matches!(default_exit, Err(CliError::AgentWindow)));
 
     // Explicit `--allow-expired-exit` preserves the child exit status.
     assert_eq!(
-        resolve_child_exit_after_end(Err(CliError::AgentWindow), 0, 0, true).unwrap(),
+        resolve_child_exit_after_end(Err(CliError::AgentWindow), 0, 0, true, None).unwrap(),
         0
     );
     assert_eq!(
-        resolve_child_exit_after_end(Err(CliError::AgentWindow), 42, 42, true).unwrap(),
+        resolve_child_exit_after_end(Err(CliError::AgentWindow), 42, 42, true, None).unwrap(),
         42
     );
 
     // Case 2: Delegation expires during `end_run` (`now < expiry` check passed, but signer window expired).
-    let mut metadata_during = RunMetadata {
+    let mut meta = RunMetadata {
         description: None,
         command: Some(vec!["true".to_owned()]),
-        exit_code: None,
+        ..RunMetadata::default()
     };
     let during_result =
-        finalize_after_child_exit(&f.repo, &run, &mut metadata_during, &agent, u64::MAX, 0, 0);
+        finalize_after_child_exit(&f.repo, &run, &mut meta, &agent, u64::MAX, 0, 0, REVERT);
     assert!(matches!(during_result, Err(CliError::AgentWindow)));
     assert_eq!(read_run_metadata(&f.repo, &run).exit_code, Some(0));
 }
@@ -332,7 +336,7 @@ fn changed_by_run_skips_untouched_sibling_directories() {
         fs::write(f.repo.root().join("touched/target.txt"), format!("v{i}\n")).unwrap();
         wc::scan::snapshot(&f.repo, &mut f.idx, &agent).unwrap();
     }
-    end_run(&f.repo, &mut f.idx, &agent, false).unwrap();
+    end_run(&f.repo, &mut f.idx, &agent, false, REVERT).unwrap();
 
     let start = f
         .idx
@@ -390,10 +394,10 @@ fn assert_run_index_parity(repo: &Repo, idx: &OpIndex) {
         let legacy_open = idx.run_is_open(&legacy_start.op_id);
         assert_eq!(indexed_open, legacy_open);
 
-        let indexed_status =
-            classify_run_status_with_open(repo, entry.start, indexed_end, indexed_open).unwrap();
-        let legacy_status = classify_run_status(repo, idx, legacy_start, legacy_end).unwrap();
-        assert_eq!(indexed_status, legacy_status);
+        assert_eq!(
+            classify_run_status_with_open(repo, entry.start, indexed_end, indexed_open).unwrap(),
+            classify_run_status_with_open(repo, legacy_start, legacy_end, legacy_open).unwrap()
+        );
 
         let indexed_ops = run_index.operation_count(entry.start, indexed_end);
         let indexed_undone = run_index.is_undone(entry.start);
@@ -1009,11 +1013,11 @@ fn changed_summary_by_run_aggregates_multi_step_binary_symlink_and_oversized() {
     .unwrap();
 
     let start = resolve_run(&f.idx, &hex::encode(run)).unwrap();
-    let end = run_end(&f.idx, start);
+    let (end, s) = (run_end(&f.idx, start), f.repo.store());
     let summary = changed_summary_by_run(&f.repo, &f.idx, start, end).unwrap();
-    let legacy_paths = changed_by_run(&f.repo, &f.idx, start, end).unwrap();
+    let legacy = changed_by_run_with_cache(s, &f.idx, start, end, &mut TreeCache::new(s)).unwrap();
     let summary_paths: BTreeSet<Vec<u8>> = summary.iter().map(|s| s.path.clone()).collect();
-    assert_eq!(summary_paths, legacy_paths);
+    assert_eq!(summary_paths, legacy);
 
     let by_path: HashMap<&[u8], &FileChangeSummary> =
         summary.iter().map(|s| (s.path.as_slice(), s)).collect();
@@ -1107,56 +1111,45 @@ fn filter_changed_paths_handles_files_dirs_excludes_and_case_sensitivity() {
     .into_iter()
     .collect();
 
+    let s = crate::wc::portable::NameFolding::default();
+    let c = crate::wc::portable::NameFolding { case: true, ..s };
     // Directory prefix + exclude.
     let filtered = filter_changed_paths(
         &changed,
         &[b"src".to_vec()],
         &[b"src/lib.rs".to_vec()],
-        false,
+        s,
         "abcd",
     )
     .unwrap();
     assert_eq!(filtered, BTreeSet::from([b"src/app.rs".to_vec()]));
-
     // Empty include (`.`) matches all, minus exclude.
     let filtered =
-        filter_changed_paths(&changed, &[Vec::new()], &[b"src".to_vec()], false, "abcd").unwrap();
+        filter_changed_paths(&changed, &[Vec::new()], &[b"src".to_vec()], s, "abcd").unwrap();
     assert_eq!(
         filtered,
         BTreeSet::from([b"Docs/Guide.md".to_vec(), b"config.toml".to_vec()])
     );
-
     // Requested path not changed by run errors clearly.
     let err =
-        filter_changed_paths(&changed, &[b"missing.rs".to_vec()], &[], false, "abcd").unwrap_err();
+        filter_changed_paths(&changed, &[b"missing.rs".to_vec()], &[], s, "abcd").unwrap_err();
     assert!(matches!(
         err,
         CliError::PathNotChangedByRun { ref path, ref run }
             if path == b"missing.rs" && run == "abcd"
     ));
-
     // Case-sensitive rejects wrong case; case-insensitive resolves unambiguously.
-    assert!(
-        filter_changed_paths(&changed, &[b"docs/guide.md".to_vec()], &[], false, "abcd",).is_err()
-    );
-    let ci =
-        filter_changed_paths(&changed, &[b"docs/guide.md".to_vec()], &[], true, "abcd").unwrap();
+    assert!(filter_changed_paths(&changed, &[b"docs/guide.md".to_vec()], &[], s, "abcd").is_err());
+    let ci = filter_changed_paths(&changed, &[b"docs/guide.md".to_vec()], &[], c, "abcd").unwrap();
     assert_eq!(ci, BTreeSet::from([b"Docs/Guide.md".to_vec()]));
-
     // Case-insensitive rejects ambiguous spellings.
     let ambiguous_changed: BTreeSet<Vec<u8>> = [b"Notes.txt".to_vec(), b"notes.txt".to_vec()]
         .into_iter()
         .collect();
-    let err = filter_changed_paths(
-        &ambiguous_changed,
-        &[b"NOTES.TXT".to_vec()],
-        &[],
-        true,
-        "abcd",
-    )
-    .unwrap_err();
+    let err = filter_changed_paths(&ambiguous_changed, &[b"NOTES.TXT".to_vec()], &[], c, "abcd")
+        .unwrap_err();
     assert!(
-        matches!(err, CliError::Kernel(KernelError::InvalidParams(msg)) if msg.contains("ambiguous")),
+        matches!(err, CliError::AmbiguousPath(_)),
         "unexpected error: {err:?}"
     );
 }
@@ -1240,7 +1233,7 @@ fn run_metadata_atomic_write_read_missing_and_malformed_handling() {
     let initial = RunMetadata {
         description: Some("Fix tests".to_owned()),
         command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
-        exit_code: None,
+        ..RunMetadata::default()
     };
     write_run_metadata(&f.repo, &run, &initial).unwrap();
     assert_eq!(read_run_metadata(&f.repo, &run), initial);
@@ -1293,11 +1286,12 @@ fn expired_delegation_retains_metadata_exit_code_in_run_summary() {
         description: Some("Long-running task".to_owned()),
         command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
         exit_code: Some(9),
+        ..RunMetadata::default()
     };
     write_run_metadata(&f.repo, &run, &meta).unwrap();
 
     // Delegation already expired, so end_run records nothing and returns AgentWindow.
-    let err = end_run(&f.repo, &mut idx, &agent, false).unwrap_err();
+    let err = end_run(&f.repo, &mut idx, &agent, false, REVERT).unwrap_err();
     assert!(matches!(err, CliError::AgentWindow), "{err}");
     assert!(idx.run_is_open(&start_id));
 
@@ -1319,27 +1313,19 @@ fn expired_delegation_retains_metadata_exit_code_in_run_summary() {
 
 #[test]
 fn check_args_validates_message_length_bounds() {
-    let base_args = |message: Option<String>| AgentArgs {
-        subcommand: None,
-        profile: None,
-        name: None,
-        hours: None,
-        scope: vec![],
-        deny_path: vec![],
+    let base = |message: Option<String>| AgentArgs {
         message,
-        no_default_deny: false,
-        allow_expired_exit: false,
-        command: vec![OsString::from("true")],
+        ..AgentArgs::for_command(vec![OsString::from("true")])
     };
-    assert!(check_args(&base_args(None)).is_ok());
-    assert!(check_args(&base_args(Some("Fix tests".to_owned()))).is_ok());
-    assert!(check_args(&base_args(Some("x".repeat(4096)))).is_ok());
+    assert!(check_args(&base(None)).is_ok());
+    assert!(check_args(&base(Some("Fix tests".to_owned()))).is_ok());
+    assert!(check_args(&base(Some("x".repeat(4096)))).is_ok());
     assert!(matches!(
-        check_args(&base_args(Some(String::new()))),
+        check_args(&base(Some(String::new()))),
         Err(CliError::BadAgentArgs(_))
     ));
     assert!(matches!(
-        check_args(&base_args(Some("x".repeat(4097)))),
+        check_args(&base(Some("x".repeat(4097)))),
         Err(CliError::BadAgentArgs(_))
     ));
 }

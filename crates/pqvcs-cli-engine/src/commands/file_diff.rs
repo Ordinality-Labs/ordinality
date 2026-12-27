@@ -6,6 +6,7 @@
 //! pairs for lines unchanged between `parent` and `child`, and building
 //! unified diff hunks and insertion/deletion counts on top of those matches.
 
+mod hunk_edit;
 pub mod hunk_select;
 mod hunks;
 
@@ -952,21 +953,7 @@ pub(crate) async fn compute(x: i32) -> i32 {
             !colored.contains("\\\\\\\\") && !colored.contains("\\\\x1b"),
             "{colored}"
         );
-        let mut stripped = String::with_capacity(colored.len());
-        let mut chars = colored.chars().peekable();
-        while let Some(ch) = chars.next() {
-            if ch == '\x1b' && chars.peek() == Some(&'[') {
-                chars.next();
-                for c in chars.by_ref() {
-                    if c == 'm' {
-                        break;
-                    }
-                }
-            } else {
-                stripped.push(ch);
-            }
-        }
-        assert_eq!(stripped, plain_sanitized);
+        assert_eq!(crate::term::strip_ansi(&colored), plain_sanitized);
     }
 
     #[test]

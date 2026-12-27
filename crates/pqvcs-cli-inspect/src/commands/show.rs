@@ -3,7 +3,7 @@
 //!
 //! Opens the repository under [`LockMode::Read`], never writes snapshots or
 //! operations, and scans unsaved working-copy edits into an ephemeral
-//! [`ScanOverlayStore`] whenever the target revision expression references `@`
+//! [`ScanOverlayStore`] whenever the target revision expression resolves to `@`
 //! (including the default `@`).
 
 use std::fmt::Write as _;
@@ -33,7 +33,7 @@ use crate::repo::LockMode;
 use crate::revset;
 use crate::term::{format_timestamp, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::scan_revision_with_store;
+use crate::wc::scan::scan_revision_with_store_scoped;
 
 /// Arguments of `ord show`.
 #[derive(Debug, Default, Args)]
@@ -86,28 +86,30 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let rev_expr = args.revision.as_deref().unwrap_or("@");
 
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let simulated_view = if rev_expr.contains('@') && idx.current_view().is_some() {
-        let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+    let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
+        "show needs the init operation first",
+    ))?;
+    let persisted_view = View::decode(&overlay.get(view_id)?).map_err(KernelError::from)?;
+    let resolved =
+        revset::resolve_with_metadata(&repo, &overlay, &idx, Some(&persisted_view), rev_expr)?;
+
+    let (effective_view, to_id) = if resolved.targets_working_copy {
+        let path_scope: &[Vec<u8>] = if args.find_renames.is_none() && args.find_copies.is_none() {
+            &include
+        } else {
+            &[]
+        };
+        let scan = scan_revision_with_store_scoped(&repo, &idx, &[], path_scope, &overlay)?;
         if !ctx.is_json() {
             print_snapshot_warnings(ctx, &scan.report);
         }
-        scan.changed.map(|(view, _)| view)
-    } else {
-        None
-    };
-
-    let effective_view = match simulated_view {
-        Some(view) => view,
-        None => {
-            let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
-                "show needs the init operation first",
-            ))?;
-            let bytes = overlay.get(view_id)?;
-            View::decode(&bytes).map_err(KernelError::from)?
+        match scan.changed {
+            Some((view, new_wc_id)) => (view, new_wc_id),
+            None => (persisted_view, resolved.id),
         }
+    } else {
+        (persisted_view, resolved.id)
     };
-
-    let to_id = revset::resolve_with(&repo, &overlay, &idx, Some(&effective_view), rev_expr)?;
     let to_change = load_change(&overlay, &to_id)?;
     let from_id = to_change.parents.first().cloned();
     let from_tree = match &from_id {
@@ -159,7 +161,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         from_tree.as_ref(),
         &to_change.tree,
         &include,
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
         options,
     )?;
 

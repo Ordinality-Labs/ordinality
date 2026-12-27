@@ -38,11 +38,6 @@ path = "src/bin/real_os_sim_helper.rs"
 test = false
 bench = false
 
-[[example]]
-name = "aws_lc_primitive_boundary"
-path = "examples/aws_lc_primitive_boundary.rs"
-test = false
-
 [dependencies]
 pqvcs-server-admission.workspace = true
 pqvcs-server-concealment.workspace = true
@@ -56,6 +51,7 @@ pqvcs-server-proofs.workspace = true
 pqvcs-wire.workspace = true
 
 [dev-dependencies]
+crc32c.workspace = true
 pqvcs-server-sim-test-support.workspace = true
 pqvcs-evidence-gate-adapter = { path = "../pqvcs-evidence-gate-adapter" }
 pqvcs-server-qualification.workspace = true

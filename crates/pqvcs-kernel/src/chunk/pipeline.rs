@@ -29,6 +29,14 @@ pub fn prepare_chunk(alg: HashAlgorithm, content: &[u8]) -> Result<PreparedObjec
     Ok(PreparedObject::new_validated(id, bytes))
 }
 
+/// Hashes an already-encoded [`Chunk`](crate::object::Chunk) buffer in place
+/// without reallocating or copying its bytes.
+#[doc(hidden)]
+pub fn prepare_encoded_chunk(alg: HashAlgorithm, encoded: Vec<u8>) -> PreparedObject {
+    let id = ObjectId::of_encoded(alg, &encoded);
+    PreparedObject::new_validated(id, encoded)
+}
+
 /// Extracts a checked slice and length for one FastCDC chunk.
 #[doc(hidden)]
 pub fn slice_chunk(data: &[u8], offset: usize, length: usize) -> Result<(&[u8], u64), KernelError> {
@@ -64,6 +72,10 @@ fn put_prepared_batch_with(
         ))
     }
 }
+
+/// Soft byte cap for [`PreparedWindowBatcher`] before flushing a batch to
+/// the backing [`ObjectStore`] so streaming large files stays memory-bounded.
+const PREPARED_WINDOW_MAX_BYTES: u64 = 8 << 20;
 
 /// Deduplicates hashed chunks against the store and current window before
 /// encoding, then flushes bounded windows on the calling thread.
@@ -107,7 +119,7 @@ impl<'a> PreparedWindowBatcher<'a> {
         if !duplicate {
             if !self.window_objects.is_empty()
                 && (self.window_objects.len() >= MAX_BATCH_CHUNKS
-                    || self.window_bytes.saturating_add(len) > MAX_BATCH_BYTES)
+                    || self.window_bytes.saturating_add(len) > PREPARED_WINDOW_MAX_BYTES)
             {
                 self.flush()?;
             }
@@ -130,7 +142,7 @@ impl<'a> PreparedWindowBatcher<'a> {
         if !duplicate {
             if !self.window_objects.is_empty()
                 && (self.window_objects.len() >= MAX_BATCH_CHUNKS
-                    || self.window_bytes.saturating_add(len) > MAX_BATCH_BYTES)
+                    || self.window_bytes.saturating_add(len) > PREPARED_WINDOW_MAX_BYTES)
             {
                 self.flush()?;
             }
@@ -167,8 +179,8 @@ pub fn store_chunks_serial<'a>(
     batcher.finish()
 }
 
-/// Hashes, deduplicates, encodes, and stores owned chunks serially without
-/// spawning any threads, dropping each raw chunk buffer immediately after pushing.
+/// Hashes, deduplicates, and stores owned pre-encoded chunks serially without
+/// spawning any threads or reallocating chunk buffers.
 #[doc(hidden)]
 pub fn store_owned_chunks_serial(
     store: &dyn ObjectStore,
@@ -177,10 +189,9 @@ pub fn store_owned_chunks_serial(
 ) -> Result<Vec<(ObjectId, u64)>, KernelError> {
     let mut batcher = PreparedWindowBatcher::new(store, alg);
     for chunk_res in chunks_iter {
-        let (content, len) = chunk_res?;
-        let id = hash_chunk(alg, &content)?;
-        batcher.push(id, &content, len)?;
-        drop(content);
+        let (encoded, len) = chunk_res?;
+        let prepared = prepare_encoded_chunk(alg, encoded);
+        batcher.push_prepared(prepared, len)?;
     }
     batcher.finish()
 }
@@ -515,8 +526,8 @@ where
 /// `store` on the calling thread.
 ///
 /// Keeping both `chunks_iter` and `PreparedWindowBatcher` on the calling thread
-/// preserves support for `!Send` readers and `!Sync` stores while dropping each
-/// raw chunk buffer immediately after encoding.
+/// preserves support for `!Send` readers and `!Sync` stores while moving each
+/// owned chunk buffer directly into `prepare_fn` without a second allocation.
 #[doc(hidden)]
 pub fn run_pipelined_owned_chunks<I, F>(
     store: &dyn ObjectStore,
@@ -527,7 +538,7 @@ pub fn run_pipelined_owned_chunks<I, F>(
 ) -> Result<Vec<(ObjectId, u64)>, KernelError>
 where
     I: Iterator<Item = Result<(Vec<u8>, u64), KernelError>>,
-    F: Fn(usize, &[u8]) -> Result<PreparedObject, KernelError> + Sync,
+    F: Fn(usize, Vec<u8>) -> Result<PreparedObject, KernelError> + Sync,
 {
     let worker_count = worker_count.max(1);
     let max_in_flight = worker_count.saturating_mul(2).max(4);
@@ -566,23 +577,22 @@ where
                         };
                         rx.recv()
                     };
-                    let Ok((idx, content, len)) = item else {
+                    let Ok((idx, encoded, len)) = item else {
                         break;
                     };
                     if worker_cancel.load(Ordering::Relaxed)
                         || idx >= worker_first_err.load(Ordering::Relaxed)
                     {
-                        drop(content);
+                        drop(encoded);
                         break;
                     }
-                    let res = match prepare_ref(idx, &content) {
+                    let res = match prepare_ref(idx, encoded) {
                         Ok(prepared) => Ok((prepared, len)),
                         Err(err) => {
                             worker_first_err.fetch_min(idx, Ordering::Relaxed);
                             Err(err)
                         }
                     };
-                    drop(content);
                     if worker_tx.send((idx, res)).is_err() {
                         break;
                     }

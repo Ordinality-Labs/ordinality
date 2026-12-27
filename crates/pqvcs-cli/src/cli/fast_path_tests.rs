@@ -1,7 +1,9 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use super::alias::expand_cli_aliases_from;
 use super::fast_path::{match_fast_path, FastPath, FastPathCommand};
+use crate::term::ColorChoice;
 
 fn os_args(items: &[&str]) -> Vec<OsString> {
     items.iter().map(OsString::from).collect()
@@ -16,6 +18,10 @@ fn fast_path(
     FastPath {
         command,
         json,
+        color: None,
+        no_pager: false,
+        quiet: false,
+        verbose: false,
         change_dir: change_dir.iter().map(PathBuf::from).collect(),
         repository: repository.map(PathBuf::from),
     }
@@ -23,6 +29,14 @@ fn fast_path(
 
 #[test]
 fn fast_path_matches_exact_commands() {
+    let config_list = FastPathCommand::ConfigList {
+        global: false,
+        local: false,
+    };
+    let config_path = FastPathCommand::ConfigPath {
+        global: false,
+        local: false,
+    };
     assert_eq!(
         match_fast_path(&os_args(&["version"])),
         Some(fast_path(FastPathCommand::Version, false, &[], None))
@@ -35,6 +49,46 @@ fn fast_path_matches_exact_commands() {
         match_fast_path(&os_args(&["-V"])),
         Some(fast_path(FastPathCommand::Version, false, &[], None))
     );
+    for (flagged_version, expected_no_pager, expected_color) in [
+        (&["--no-pager", "--version"][..], true, None),
+        (&["--no-pager", "-V"], true, None),
+        (
+            &["--color=never", "--version"],
+            false,
+            Some(ColorChoice::Never),
+        ),
+        (
+            &["--color=auto", "--version"],
+            false,
+            Some(ColorChoice::Auto),
+        ),
+        (&["--color=always", "-V"], false, Some(ColorChoice::Always)),
+        (
+            &["--color", "never", "--version"],
+            false,
+            Some(ColorChoice::Never),
+        ),
+        (
+            &["--no-pager", "--color=never", "--version"],
+            true,
+            Some(ColorChoice::Never),
+        ),
+        (
+            &["--color=never", "--no-pager", "-V"],
+            true,
+            Some(ColorChoice::Never),
+        ),
+    ] {
+        assert_eq!(
+            match_fast_path(&os_args(flagged_version)),
+            Some(FastPath {
+                no_pager: expected_no_pager,
+                color: expected_color,
+                ..fast_path(FastPathCommand::Version, false, &[], None)
+            }),
+            "args={flagged_version:?}"
+        );
+    }
     assert_eq!(
         match_fast_path(&os_args(&["version", "--json"])),
         Some(fast_path(FastPathCommand::Version, true, &[], None))
@@ -180,51 +234,246 @@ fn fast_path_matches_exact_commands() {
     );
     assert_eq!(
         match_fast_path(&os_args(&["config", "list"])),
-        Some(fast_path(FastPathCommand::ConfigList, false, &[], None))
+        Some(fast_path(config_list.clone(), false, &[], None))
     );
     assert_eq!(
         match_fast_path(&os_args(&["config", "list", "--json"])),
-        Some(fast_path(FastPathCommand::ConfigList, true, &[], None))
+        Some(fast_path(config_list.clone(), true, &[], None))
     );
     assert_eq!(
         match_fast_path(&os_args(&["config", "--json", "list"])),
-        Some(fast_path(FastPathCommand::ConfigList, true, &[], None))
+        Some(fast_path(config_list.clone(), true, &[], None))
     );
     assert_eq!(
         match_fast_path(&os_args(&["--json", "config", "list"])),
-        Some(fast_path(FastPathCommand::ConfigList, true, &[], None))
+        Some(fast_path(config_list.clone(), true, &[], None))
     );
     assert_eq!(
         match_fast_path(&os_args(&["-C", ".", "config", "list"])),
-        Some(fast_path(FastPathCommand::ConfigList, false, &["."], None))
+        Some(fast_path(config_list.clone(), false, &["."], None))
     );
     assert_eq!(
         match_fast_path(&os_args(&["-R", ".", "config", "list", "--json"])),
-        Some(fast_path(FastPathCommand::ConfigList, true, &[], Some(".")))
+        Some(fast_path(config_list, true, &[], Some(".")))
     );
     assert_eq!(
         match_fast_path(&os_args(&["config", "path"])),
-        Some(fast_path(FastPathCommand::ConfigPath, false, &[], None))
+        Some(fast_path(config_path.clone(), false, &[], None))
     );
     assert_eq!(
         match_fast_path(&os_args(&["config", "path", "--json"])),
-        Some(fast_path(FastPathCommand::ConfigPath, true, &[], None))
+        Some(fast_path(config_path.clone(), true, &[], None))
     );
     assert_eq!(
         match_fast_path(&os_args(&["config", "--json", "path"])),
-        Some(fast_path(FastPathCommand::ConfigPath, true, &[], None))
+        Some(fast_path(config_path.clone(), true, &[], None))
     );
     assert_eq!(
         match_fast_path(&os_args(&["--json", "config", "path"])),
-        Some(fast_path(FastPathCommand::ConfigPath, true, &[], None))
+        Some(fast_path(config_path.clone(), true, &[], None))
     );
     assert_eq!(
         match_fast_path(&os_args(&["-C", ".", "config", "path"])),
-        Some(fast_path(FastPathCommand::ConfigPath, false, &["."], None))
+        Some(fast_path(config_path.clone(), false, &["."], None))
     );
     assert_eq!(
         match_fast_path(&os_args(&["--repository=.", "config", "path", "--json"])),
-        Some(fast_path(FastPathCommand::ConfigPath, true, &[], Some(".")))
+        Some(fast_path(config_path, true, &[], Some(".")))
+    );
+}
+
+#[test]
+fn fast_path_matches_scripted_global_flags_and_scoped_config() {
+    assert_eq!(
+        match_fast_path(&os_args(&["-q", "version"])),
+        Some(FastPath {
+            quiet: true,
+            ..fast_path(FastPathCommand::Version, false, &[], None)
+        })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["--quiet", "version"])),
+        Some(FastPath {
+            quiet: true,
+            ..fast_path(FastPathCommand::Version, false, &[], None)
+        })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["-v", "version", "--no-pager", "--color=never"])),
+        Some(FastPath {
+            verbose: true,
+            no_pager: true,
+            color: Some(ColorChoice::Never),
+            ..fast_path(FastPathCommand::Version, false, &[], None)
+        })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["--verbose", "version", "--json"])),
+        Some(FastPath {
+            verbose: true,
+            ..fast_path(FastPathCommand::Version, true, &[], None)
+        })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&[
+            "--no-pager",
+            "--color",
+            "never",
+            "-q",
+            "status",
+            "--no-snapshot",
+        ])),
+        Some(FastPath {
+            color: Some(ColorChoice::Never),
+            no_pager: true,
+            quiet: true,
+            ..fast_path(
+                FastPathCommand::Status { no_snapshot: true },
+                false,
+                &[],
+                None
+            )
+        })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&[
+            "status",
+            "--color=always",
+            "--no-pager",
+            "-v",
+            "--json",
+        ])),
+        Some(FastPath {
+            color: Some(ColorChoice::Always),
+            no_pager: true,
+            verbose: true,
+            ..fast_path(
+                FastPathCommand::Status { no_snapshot: false },
+                true,
+                &[],
+                None
+            )
+        })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["config", "list", "--global", "--no-pager"])),
+        Some(FastPath {
+            no_pager: true,
+            ..fast_path(
+                FastPathCommand::ConfigList {
+                    global: true,
+                    local: false,
+                },
+                false,
+                &[],
+                None,
+            )
+        })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&[
+            "--color",
+            "auto",
+            "config",
+            "--no-pager",
+            "list",
+            "--local",
+            "--json",
+        ])),
+        Some(FastPath {
+            color: Some(ColorChoice::Auto),
+            no_pager: true,
+            ..fast_path(
+                FastPathCommand::ConfigList {
+                    global: false,
+                    local: true,
+                },
+                true,
+                &[],
+                None,
+            )
+        })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["config", "path", "--local", "-q"])),
+        Some(FastPath {
+            quiet: true,
+            ..fast_path(
+                FastPathCommand::ConfigPath {
+                    global: false,
+                    local: true,
+                },
+                false,
+                &[],
+                None,
+            )
+        })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["config", "path", "--global"])),
+        Some(fast_path(
+            FastPathCommand::ConfigPath {
+                global: true,
+                local: false,
+            },
+            false,
+            &[],
+            None,
+        ))
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["config", "get", "format"])),
+        Some(fast_path(
+            FastPathCommand::ConfigGet {
+                key: "format".to_owned(),
+                global: false,
+                local: false,
+            },
+            false,
+            &[],
+            None,
+        ))
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&[
+            "--no-pager",
+            "config",
+            "--color=never",
+            "get",
+            "--local",
+            "user.name",
+            "--json",
+        ])),
+        Some(FastPath {
+            color: Some(ColorChoice::Never),
+            no_pager: true,
+            ..fast_path(
+                FastPathCommand::ConfigGet {
+                    key: "user.name".to_owned(),
+                    global: false,
+                    local: true,
+                },
+                true,
+                &[],
+                None,
+            )
+        })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["config", "get", "user.email", "--global", "-v"])),
+        Some(FastPath {
+            verbose: true,
+            ..fast_path(
+                FastPathCommand::ConfigGet {
+                    key: "user.email".to_owned(),
+                    global: true,
+                    local: false,
+                },
+                false,
+                &[],
+                None,
+            )
+        })
     );
 }
 
@@ -243,6 +492,14 @@ fn fast_path_falls_through_for_flags_help_and_extra_args() {
         &["-R", ".", "--version"],
         &["--version", "--extra"],
         &["-V", "--extra"],
+        &["--no-pager", "--no-pager", "--version"],
+        &["--color=invalid", "--version"],
+        &["--color", "invalid", "--version"],
+        &["--color=never", "--color=always", "--version"],
+        &["--color", "--version"],
+        &["--no-pager", "--version", "--extra"],
+        &["--no-pager"],
+        &["--color=never"],
         &["-C"],
         &["-R"],
         &["--repository"],
@@ -259,30 +516,147 @@ fn fast_path_falls_through_for_flags_help_and_extra_args() {
         &["status", "--no-snapshot", "--no-snapshot"],
         &["status", "--json", "--json"],
         &["status", "-C", "."],
-        &["-q", "version"],
-        &["--quiet", "version"],
-        &["-v", "version"],
-        &["--verbose", "version"],
-        &["-q", "status"],
         &["-q", "status", "--json"],
-        &["-v", "status"],
-        &["--color", "never", "status"],
-        &["--no-pager", "status"],
+        &["--json", "status", "--quiet"],
+        &["-q", "-v", "status"],
+        &["--quiet", "status", "--verbose"],
+        &["-q", "status", "-q"],
+        &["-v", "status", "--verbose"],
+        &["--no-pager", "status", "--no-pager"],
+        &["--color", "never", "status", "--color=auto"],
+        &["--color", "invalid", "status"],
+        &["--color=NEVER", "status"],
+        &["--color=", "status"],
+        &["--color"],
+        &["status", "--color"],
         &["--", "status"],
         &["config"],
         &["config", "--help"],
+        &["config", "--local", "list"],
+        &["config", "--global", "path"],
         &["config", "list", "--help"],
-        &["config", "list", "--global"],
+        &["config", "list", "--global", "--local"],
+        &["config", "list", "--local", "--local"],
+        &["config", "list", "--global", "--global"],
         &["config", "list", "--json", "--extra"],
         &["config", "--json", "list", "--json"],
         &["config", "list", "path"],
         &["config", "path", "--help"],
-        &["config", "path", "--local"],
-        &["config", "get", "format"],
+        &["config", "path", "--global", "--local"],
+        &["config", "get"],
+        &["config", "get", "--local"],
+        &["config", "get", "--help"],
+        &["config", "get", "-h"],
+        &["config", "get", "-x"],
+        &["config", "get", ""],
+        &["config", "get", "format", "extra"],
+        &["config", "get", "format", "--global", "--local"],
         &["save", "-m", "hi"],
     ] {
         assert_eq!(match_fast_path(&os_args(args)), None, "args={args:?}");
     }
+}
+
+#[test]
+fn fast_path_runs_after_alias_expansion_and_preserves_verbosity() {
+    let dir = pqvcs_cli_test_support::TestDir::new("cli-fast-path-alias");
+    let repo_dir = dir.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let init_out = crate::run_in_process(&repo_dir, ["init", "--no-git"]);
+    assert_eq!(
+        init_out.exit_code,
+        0,
+        "init failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+
+    let set_st = crate::run_in_process(
+        &repo_dir,
+        [
+            "config",
+            "set",
+            "--local",
+            "alias.st",
+            "status --no-snapshot",
+        ],
+    );
+    assert_eq!(
+        set_st.exit_code,
+        0,
+        "set alias.st failed: {}",
+        String::from_utf8_lossy(&set_st.stderr)
+    );
+    let set_fmt = crate::run_in_process(
+        &repo_dir,
+        [
+            "config",
+            "set",
+            "--local",
+            "alias.fmt",
+            "config get --local format",
+        ],
+    );
+    assert_eq!(
+        set_fmt.exit_code,
+        0,
+        "set alias.fmt failed: {}",
+        String::from_utf8_lossy(&set_fmt.stderr)
+    );
+
+    // Raw alias invocation misses initial fast path, but expanded args match it.
+    let raw_st = os_args(&["ord", "--no-pager", "st", "--json", "--color=never"]);
+    assert_eq!(match_fast_path(&raw_st[1..]), None);
+    let expanded_st = expand_cli_aliases_from(Some(&repo_dir), raw_st).expect("expand st");
+    assert_eq!(
+        match_fast_path(&expanded_st[1..]),
+        Some(FastPath {
+            color: Some(ColorChoice::Never),
+            no_pager: true,
+            ..fast_path(
+                FastPathCommand::Status { no_snapshot: true },
+                true,
+                &[],
+                None
+            )
+        })
+    );
+
+    let st_out = crate::run_in_process(&repo_dir, ["--no-pager", "st", "--json", "--color=never"]);
+    assert_eq!(
+        st_out.exit_code,
+        0,
+        "st failed: {}",
+        String::from_utf8_lossy(&st_out.stderr)
+    );
+    let st_stdout = String::from_utf8(st_out.stdout).unwrap();
+    assert!(st_stdout.contains(r#""command":"status""#), "{st_stdout}");
+
+    let fmt_out = crate::run_in_process(&repo_dir, ["fmt"]);
+    assert_eq!(
+        fmt_out.exit_code,
+        0,
+        "fmt failed: {}",
+        String::from_utf8_lossy(&fmt_out.stderr)
+    );
+    let fmt_stdout = String::from_utf8(fmt_out.stdout).unwrap();
+    assert!(!fmt_stdout.trim().is_empty(), "expected format value");
+
+    // Quiet and verbose flags are honored on the fast path.
+    let quiet_ver = crate::run_in_process(&repo_dir, ["-q", "version"]);
+    assert_eq!(quiet_ver.exit_code, 0);
+    assert!(
+        quiet_ver.stdout.is_empty(),
+        "expected empty stdout for -q version, got {:?}",
+        String::from_utf8_lossy(&quiet_ver.stdout)
+    );
+
+    let verbose_ver = crate::run_in_process(&repo_dir, ["-v", "version"]);
+    assert_eq!(verbose_ver.exit_code, 0);
+    let verbose_stderr = String::from_utf8(verbose_ver.stderr).unwrap();
+    assert!(
+        verbose_stderr.contains("running command: version"),
+        "{verbose_stderr}"
+    );
 }
 
 #[cfg(unix)]

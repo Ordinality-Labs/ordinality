@@ -17,6 +17,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_cli_test_support::git::{colocated_repo, git_ok, ok, ord_command};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
+mod git_sync;
+
 fn ord_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> Command {
     let mut cmd = ord_command(ord, args);
     cmd.current_dir(dir);
@@ -469,4 +471,348 @@ fn workspace_add_and_rollback_succeed_with_ord_git_and_nonexistent_path() {
         !ord.work().join(".git/worktrees/wt-rollback").exists(),
         "rollback should have unregistered linked Git worktree metadata"
     );
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[test]
+fn workspace_presentation_styling_time_quiet_escaping_and_json_parity() {
+    let ord = OrdHarness::new("ws-presentation");
+    ok(ord_command(&ord, &["init", "--no-git"]));
+
+    fs::write(ord.work().join("a.txt"), b"v1\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "base"]));
+    ok(ord_command(
+        &ord,
+        &["describe", "-m", "wc \x1b[31mhostile\ndesc"],
+    ));
+
+    let ws2 = ord.work().parent().unwrap().join("ws-pres-2");
+    let add_colored = ok(ord_command(
+        &ord,
+        &[
+            "--color=always",
+            "workspace",
+            "add",
+            ws2.to_str().unwrap(),
+            "--name",
+            "worker",
+        ],
+    ));
+    let add_text = stdout(&add_colored);
+    assert!(add_text.contains("\x1b[1;32madded\x1b[0m"), "{add_text:?}");
+    assert!(add_text.contains("\x1b[1;36mworker\x1b[0m"), "{add_text:?}");
+    assert!(
+        strip_ansi(&add_text).contains("added workspace worker at "),
+        "{add_text:?}"
+    );
+
+    // `workspace list` styled vs plain parity, timestamps, dim `(no description)`, escaping.
+    let colored = ok(ord_command(
+        &ord,
+        &[
+            "--color=always",
+            "--time=utc",
+            "--no-pager",
+            "workspace",
+            "list",
+        ],
+    ));
+    let plain = ok(ord_command(
+        &ord,
+        &[
+            "--color=never",
+            "--time=utc",
+            "--no-pager",
+            "workspace",
+            "list",
+        ],
+    ));
+    let colored_text = stdout(&colored);
+    let plain_text = stdout(&plain);
+    assert!(
+        colored_text.contains("\x1b[1;32m*\x1b[0m"),
+        "{colored_text:?}"
+    );
+    assert!(
+        colored_text.contains("\x1b[1;36mdefault\x1b[0m"),
+        "{colored_text:?}"
+    );
+    assert!(
+        colored_text.contains("\x1b[2m(no description)\x1b[0m"),
+        "{colored_text:?}"
+    );
+    assert!(colored_text.contains("\x1b[36m"), "{colored_text:?}");
+    assert!(!plain_text.contains('\x1b'), "{plain_text:?}");
+    assert_eq!(strip_ansi(&colored_text), plain_text);
+    assert!(
+        plain_text.contains("wc \\x1b[31mhostile\\x0adesc"),
+        "{plain_text}"
+    );
+
+    let rel = stdout(&ok(ord_command(
+        &ord,
+        &["--color=never", "--time=relative", "workspace", "list"],
+    )));
+    assert!(rel.contains("just now") || rel.contains("ago"), "{rel}");
+
+    let quiet_list = ok(ord_command(&ord, &["--quiet", "workspace", "list"]));
+    assert!(stdout(&quiet_list).is_empty(), "{}", stdout(&quiet_list));
+
+    // Snapshot warnings and mutation stdout suppressed by `--quiet`.
+    fs::create_dir_all(ord.work().join("nested")).unwrap();
+    fs::write(ord.work().join("nested/keep.txt"), b"x\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "track nested"]));
+    fs::create_dir_all(ord.work().join("nested/.git")).unwrap();
+    let ws3 = ord.work().parent().unwrap().join("ws-pres-3");
+    let warn_normal = ok(ord_command(
+        &ord,
+        &[
+            "workspace",
+            "add",
+            ws3.to_str().unwrap(),
+            "--name",
+            "warnws",
+        ],
+    ));
+    assert!(
+        stderr(&warn_normal).contains("ord: warning:"),
+        "{}",
+        stderr(&warn_normal)
+    );
+    let warn_quiet = ok(ord_command(
+        &ord,
+        &["--quiet", "workspace", "forget", "warnws"],
+    ));
+    assert!(stdout(&warn_quiet).is_empty(), "{}", stdout(&warn_quiet));
+    assert!(stderr(&warn_quiet).is_empty(), "{}", stderr(&warn_quiet));
+
+    // `--json` parity under `--color=always`.
+    let json_colored = stdout(&ok(ord_command(
+        &ord,
+        &["--color=always", "workspace", "list", "--json"],
+    )));
+    let json_plain = stdout(&ok(ord_command(
+        &ord,
+        &["--color=never", "workspace", "list", "--json"],
+    )));
+    assert!(!json_colored.contains('\x1b'), "{json_colored:?}");
+    assert_eq!(json_colored, json_plain);
+}
+
+#[test]
+fn linked_worktree_init_colocate_excludes_and_bridged_hooks() {
+    let ord = OrdHarness::new("linked-wt-bridge");
+    git_ok(&ord, &["init", "--quiet", "--template=", "-b", "main"]);
+    fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
+    git_ok(&ord, &["add", "base.txt"]);
+    git_ok(&ord, &["commit", "-m", "initial"]);
+
+    // Add a shared ignore pattern in primary `.git/info/exclude`.
+    let common_exclude = ord.work().join(".git/info/exclude");
+    fs::create_dir_all(common_exclude.parent().unwrap()).unwrap();
+    let mut exclude_content = fs::read_to_string(&common_exclude).unwrap_or_default();
+    exclude_content.push_str("\n*.ignored-by-common\n");
+    fs::write(&common_exclude, exclude_content).unwrap();
+
+    // Install a shared executable `pre-commit` hook in primary `.git/hooks`.
+    let hook_marker_name = "shared-hook-ran.ignored-by-common";
+    #[cfg(windows)]
+    let shared_hook = ord.work().join(".git/hooks/pre-commit.cmd");
+    #[cfg(not(windows))]
+    let shared_hook = ord.work().join(".git/hooks/pre-commit");
+    fs::create_dir_all(shared_hook.parent().unwrap()).unwrap();
+    #[cfg(windows)]
+    {
+        fs::write(
+            &shared_hook,
+            format!("@echo off\r\necho ran> {hook_marker_name}\r\nexit /b 0\r\n"),
+        )
+        .unwrap();
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(
+            &shared_hook,
+            format!("#!/bin/sh\necho ran > {hook_marker_name}\nexit 0\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&shared_hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // 1. `ord init` inside a linked Git worktree reports shared hooks in common_dir/hooks.
+    let wt_init = ord.work().parent().unwrap().join("wt-init");
+    git_ok(
+        &ord,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-init-branch",
+            wt_init.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let init_out = ok(ord_in(&ord, &wt_init, &["init"]));
+    let init_text = stdout(&init_out);
+    assert!(
+        init_text.contains("note: detected Git hooks (pre-commit)"),
+        "expected shared hook onboarding notice in ord init output:\n{init_text}"
+    );
+
+    // 2. Snapshots in the linked worktree honor `common_dir/info/exclude` and
+    //    bridged `pre-commit` hooks run without missing-config errors.
+    ok(ord_in(
+        &ord,
+        &wt_init,
+        &["config", "set", "git_hooks", "true"],
+    ));
+    fs::write(wt_init.join("keep.txt"), b"tracked\n").unwrap();
+    fs::write(wt_init.join("skip.ignored-by-common"), b"ignored\n").unwrap();
+
+    let status_before = ok(ord_in(&ord, &wt_init, &["status"]));
+    let status_before_text = stdout(&status_before);
+    assert!(
+        status_before_text.contains("keep.txt"),
+        "expected keep.txt in status:\n{status_before_text}"
+    );
+    assert!(
+        !status_before_text.contains("skip.ignored-by-common"),
+        "common_dir/info/exclude pattern must be ignored in linked worktree:\n{status_before_text}"
+    );
+
+    ok(ord_in(&ord, &wt_init, &["save", "-m", "linked wt save"]));
+    assert!(
+        wt_init.join(hook_marker_name).is_file(),
+        "expected bridged shared pre-commit hook to run during ord save in linked worktree"
+    );
+
+    // `ord status` on the clean linked worktree succeeds (using common_dir/config fast path).
+    let status_after = ok(ord_in(&ord, &wt_init, &["status"]));
+    assert!(
+        !stdout(&status_after).contains("skip.ignored-by-common"),
+        "{}",
+        stdout(&status_after)
+    );
+
+    // 3. `ord git colocate` inside a linked Git worktree reports shared hooks in common_dir/hooks.
+    let wt_colocate = ord.work().parent().unwrap().join("wt-colocate");
+    git_ok(
+        &ord,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-colocate-branch",
+            wt_colocate.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    ok(ord_in(&ord, &wt_colocate, &["init", "--no-git"]));
+    let colocate_out = ok(ord_in(&ord, &wt_colocate, &["git", "colocate"]));
+    let colocate_text = stdout(&colocate_out);
+    assert!(
+        colocate_text.contains("note: detected Git hooks (pre-commit)"),
+        "expected shared hook onboarding notice in ord git colocate output:\n{colocate_text}"
+    );
+}
+
+#[test]
+fn secondary_workspace_switch_and_restore_isolate_wc_state_journal() {
+    let ord = OrdHarness::new("ws-secondary-journal-isolation");
+    ok(ord_command(&ord, &["init", "--no-git"]));
+    for i in 0..60usize {
+        fs::write(
+            ord.work().join(format!("f{i:03}.txt")),
+            format!("v1-{i:03}\n"),
+        )
+        .unwrap();
+    }
+    ok(ord_command(&ord, &["save", "-m", "v1"]));
+    ok(ord_command(&ord, &["switch", "-c", "v2"]));
+    fs::write(ord.work().join("f000.txt"), b"v2-000\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "v2"]));
+    ok(ord_command(&ord, &["switch", "main"]));
+
+    let ws2 = ord.work().parent().unwrap().join("ws2-journal");
+    ok(ord_command(
+        &ord,
+        &["workspace", "add", ws2.to_str().unwrap(), "--name", "ws2"],
+    ));
+
+    // Compact primary state after `workspace add` so primary `.ord/wc-state.journal`
+    // is absent before secondary workspace operations begin.
+    let primary_base_path = ord.work().join(".ord/wc-state");
+    let primary_jpath = ord.work().join(".ord/wc-state.journal");
+    if primary_jpath.exists() {
+        let primary_repo =
+            pqvcs_cli_core::repo::Repo::open(&ord.work(), pqvcs_cli_core::repo::LockMode::Write)
+                .unwrap();
+        let st = pqvcs_cli_core::wc::state::WcState::load(&primary_repo).unwrap();
+        st.save(&primary_repo).unwrap();
+    }
+    let primary_base_bytes = fs::read(&primary_base_path).unwrap();
+    assert!(!primary_jpath.exists());
+
+    let ws2_base_path = ws2.join(".ord/wc-state");
+    let ws2_jpath = ws2.join(".ord/wc-state.journal");
+    assert!(ws2_base_path.exists());
+    let ws2_base_bytes = fs::read(&ws2_base_path).unwrap();
+
+    // Run `ord switch v2` inside the secondary workspace.
+    let mut sw_cmd = ord_command(&ord, &["switch", "v2"]);
+    sw_cmd.current_dir(&ws2);
+    ok(sw_cmd);
+    assert_eq!(fs::read(ws2.join("f000.txt")).unwrap(), b"v2-000\n");
+    assert!(
+        ws2_jpath.exists(),
+        "secondary switch must write secondary journal"
+    );
+    assert_eq!(
+        fs::read(&ws2_base_path).unwrap(),
+        ws2_base_bytes,
+        "secondary switch must not rewrite secondary base wc-state"
+    );
+    assert!(
+        !primary_jpath.exists(),
+        "secondary switch must never touch primary .ord/wc-state.journal"
+    );
+    assert_eq!(fs::read(&primary_base_path).unwrap(), primary_base_bytes);
+
+    // Edit one file and run `ord restore` inside the secondary workspace.
+    let jlen_after_switch = fs::metadata(&ws2_jpath).unwrap().len();
+    fs::write(ws2.join("f000.txt"), b"ws2-dirty\n").unwrap();
+    let mut rs_cmd = ord_command(&ord, &["restore", "f000.txt"]);
+    rs_cmd.current_dir(&ws2);
+    ok(rs_cmd);
+    assert_eq!(fs::read(ws2.join("f000.txt")).unwrap(), b"v2-000\n");
+    assert!(ws2_jpath.exists());
+    assert!(
+        fs::metadata(&ws2_jpath).unwrap().len() > jlen_after_switch,
+        "secondary restore must append to secondary .ord/wc-state.journal"
+    );
+    assert_eq!(fs::read(&ws2_base_path).unwrap(), ws2_base_bytes);
+
+    // Primary workspace files and metadata must be completely untouched.
+    assert!(!primary_jpath.exists());
+    assert_eq!(fs::read(&primary_base_path).unwrap(), primary_base_bytes);
+    assert_eq!(fs::read(ord.work().join("f000.txt")).unwrap(), b"v1-000\n");
+    ok(ord_command(&ord, &["verify"]));
 }

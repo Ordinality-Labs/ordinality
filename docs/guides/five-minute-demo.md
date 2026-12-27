@@ -111,7 +111,8 @@ pwsh scripts/m5-demo-contract.ps1 --ord target\debug\ord.exe
 ```
 
 Do not treat `--mode self-test` as proof that the compiled `ord` binary works:
-`--mode self-test` is only a harness rehearsal (`production_evidence: false`).
+`--mode self-test` exercises the harness with a simulated binary without running
+the compiled `ord` binary.
 If a run reports `ERR_M5_CAPABILITY_MISSING`, rebuild `pqvcs-cli` or check that
 `--ord` points to the compiled binary.
 
@@ -218,6 +219,109 @@ your normal key store.
 - **What you see:**
   - `6. Copied-bundle verification with network unavailable: passed`
   - `Offline result identical to step 4: true`
+
+## Manual disposable-repository walkthroughs
+
+If you prefer to step through standalone `ord`, Git colocation, and
+`pqvcs-sign` commands manually inside a temporary directory and disposable
+`PQVCS_KEY_DIR` (without touching your normal key stores), use one of the
+self-contained sessions below. For an automated runnable demo covering parallel
+workspaces, reusable `agent.profile.<name>.*` guardrails, scope refusal, proof
+verification, and `ord undo --run`, see
+[`examples/parallel-agents-demo/`](../../examples/parallel-agents-demo/README.md).
+
+### Linux shell
+
+```bash
+# Build first, from the repository root.
+cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
+
+ORD="$PWD/target/release-dist/ord"
+PQSIGN="$PWD/target/release-dist/pqvcs-sign"
+DEMO="$(mktemp -d)"
+export PQVCS_KEY_DIR="$DEMO/ord-keys"
+
+mkdir "$DEMO/repo"
+cd "$DEMO/repo"
+git init -q -b main
+git config user.name "Preview Tester"
+git config user.email "preview@example.invalid"
+
+printf 'first draft\n' > notes.txt
+"$ORD" init
+"$ORD" status
+"$ORD" save -m "first signed change"
+"$ORD" verify
+
+# The saved revision is visible as an ordinary Git commit.
+git log --oneline -1
+
+# A Git-side edit is imported into the signed history on the next sync.
+printf 'edited through git\n' >> notes.txt
+git add notes.txt
+git commit -q -m "git-side edit"
+"$ORD" git sync
+"$ORD" git mapping --json
+
+# Sign and verify a release-like file with a disposable key.
+printf 'release bytes\n' > artifact.txt
+KEY_ID="$("$PQSIGN" keygen --out preview-key --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["key_id"])')"
+"$PQSIGN" sign --key-file preview-key --tag v0.0-preview artifact.txt
+"$PQSIGN" verify artifact.txt --key "$KEY_ID" --tag v0.0-preview
+
+# Dispose of the repository and every disposable key created above.
+cd /
+rm -rf "$DEMO"
+```
+
+### Native Windows PowerShell
+
+```powershell
+# Build first, from the repository root.
+cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
+
+$RepoRoot = (Get-Location).Path
+$Ord = Join-Path $RepoRoot 'target\release-dist\ord.exe'
+$PqSign = Join-Path $RepoRoot 'target\release-dist\pqvcs-sign.exe'
+$Demo = Join-Path $env:TEMP ("ord-preview-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $Demo | Out-Null
+$env:PQVCS_KEY_DIR = Join-Path $Demo 'ord-keys'
+
+# Standalone evaluation without the Git bridge.
+$Standalone = Join-Path $Demo 'standalone'
+New-Item -ItemType Directory -Path $Standalone | Out-Null
+Set-Location $Standalone
+& $Ord init --no-git
+Set-Content notes.txt "standalone draft`n"
+& $Ord status
+& $Ord save -m 'standalone signed change'
+& $Ord verify
+
+# Colocated evaluation beside a real Git repository.
+$Repo = Join-Path $Demo 'repo'
+New-Item -ItemType Directory -Path $Repo | Out-Null
+Set-Location $Repo
+git init -q -b main
+git config user.name 'Preview Tester'
+git config user.email 'preview@example.invalid'
+& $Ord init
+Set-Content notes.txt "first draft`n"
+& $Ord status
+& $Ord save -m 'first signed change'
+& $Ord verify
+git log --oneline -1
+
+# Sign and verify a release-like file with a disposable key.
+Set-Content artifact.txt "release bytes`n"
+$KeyId = (& $PqSign keygen --out preview-key --json | ConvertFrom-Json).data.key_id
+& $PqSign sign --key-file preview-key --tag v0.0-preview artifact.txt
+& $PqSign verify artifact.txt --key $KeyId --tag v0.0-preview
+
+# Dispose of the repository and every disposable key created above.
+Set-Location $env:TEMP
+Remove-Item -Recurse -Force $Demo
+Remove-Item Env:PQVCS_KEY_DIR
+```
 
 ## Preview limitations and scope
 

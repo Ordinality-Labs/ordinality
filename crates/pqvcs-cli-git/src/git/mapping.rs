@@ -279,26 +279,9 @@ pub fn load_prefix(repo: &Repo, idx: &OpIndex, count: usize) -> Result<Mapping, 
 }
 
 /// Replays every `GitSyncRecord` and `GitCommitRecord` in `idx.git_sync_entries()` in
-/// a single pass, populating [`Mapping`] while invoking `on_commit` for each
-/// commit record and `on_sync` for each sync record (with the previous sync
-/// record, if any). Strictly read-only: never writes to `.ord/git/`.
-#[cfg_attr(not(test), allow(dead_code))]
-#[doc(hidden)]
-pub fn load_single_pass<FSync, FCommit>(
-    repo: &Repo,
-    idx: &OpIndex,
-    on_sync: FSync,
-    on_commit: FCommit,
-) -> Result<Mapping, CliError>
-where
-    FSync: FnMut(usize, Option<&GitSyncRecord>, &GitSyncRecord) -> Result<(), CliError>,
-    FCommit: FnMut(&GitSyncRecord, &ObjectId, &GitCommitRecord) -> Result<(), CliError>,
-{
-    load_single_pass_with_store(repo, repo.store(), idx, on_sync, on_commit)
-}
-
-/// Store-generic variant of [`load_single_pass`] that reads all `GitSyncRecord`,
-/// `GitCommitRecord`, and `Change` objects from `store` in a single pass.
+/// a single pass from `store`, populating [`Mapping`] while invoking `on_commit`
+/// for each commit record and `on_sync` for each sync record (with the previous
+/// sync record, if any). Strictly read-only: never writes to `.ord/git/`.
 pub fn load_single_pass_with_store<S, FSync, FCommit>(
     repo: &Repo,
     store: &S,

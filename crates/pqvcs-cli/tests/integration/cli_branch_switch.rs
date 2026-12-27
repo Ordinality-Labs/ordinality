@@ -689,3 +689,171 @@ fn colocated_deleted_branch_during_non_adopting_import_reconciles_local_head() {
 
     ok(ord_command(&ord, &["verify"]));
 }
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[test]
+fn branch_presentation_styling_time_quiet_escaping_and_json_parity() {
+    let ord = OrdHarness::new("branch-presentation");
+    ok(ord_command(&ord, &["init", "--no-git"]));
+
+    fs::write(ord.work().join("app.txt"), b"v1\n").unwrap();
+    let hostile_desc = "desc \x1b[31mred\nline";
+    ok(ord_command(&ord, &["save", "-m", hostile_desc]));
+    ok(ord_command(&ord, &["branch", "set", "feat/styled"]));
+
+    // `--color=always` emits ANSI SGR and matches `--color=never` after stripping.
+    let colored = ok(ord_command(
+        &ord,
+        &[
+            "--color=always",
+            "--time=utc",
+            "--no-pager",
+            "branch",
+            "list",
+        ],
+    ));
+    let plain = ok(ord_command(
+        &ord,
+        &[
+            "--color=never",
+            "--time=utc",
+            "--no-pager",
+            "branch",
+            "list",
+        ],
+    ));
+    let colored_text = stdout(&colored);
+    let plain_text = stdout(&plain);
+    assert!(
+        colored_text.contains("\x1b[1;32m*\x1b[0m"),
+        "{colored_text:?}"
+    );
+    assert!(colored_text.contains("\x1b[1;36m"), "{colored_text:?}");
+    assert!(colored_text.contains("\x1b[1;35m"), "{colored_text:?}");
+    assert!(colored_text.contains("\x1b[1;34m"), "{colored_text:?}");
+    assert!(colored_text.contains("\x1b[36m"), "{colored_text:?}");
+    assert!(!plain_text.contains('\x1b'), "{plain_text:?}");
+    assert_eq!(strip_ansi(&colored_text), plain_text);
+    // Untrusted control bytes in descriptions are escaped before styling.
+    assert!(
+        plain_text.contains("desc \\x1b[31mred\\x0aline"),
+        "{plain_text}"
+    );
+
+    // `--time=relative` vs `--time=utc`.
+    let rel = stdout(&ok(ord_command(
+        &ord,
+        &["--color=never", "--time=relative", "branch", "list"],
+    )));
+    assert!(rel.contains("just now") || rel.contains("ago"), "{rel}");
+    assert!(
+        plain_text.contains('T') && plain_text.contains('Z'),
+        "{plain_text}"
+    );
+
+    // `--quiet` suppresses list stdout.
+    let quiet_list = ok(ord_command(&ord, &["--quiet", "branch", "list"]));
+    assert!(stdout(&quiet_list).is_empty(), "{}", stdout(&quiet_list));
+
+    // Mutation styling parity and `--quiet` suppression of stdout and snapshot warnings.
+    let set_colored = ok(ord_command(
+        &ord,
+        &["--color=always", "branch", "set", "feat/color"],
+    ));
+    let set_colored_text = stdout(&set_colored);
+    assert!(
+        set_colored_text.contains("\x1b[1;32mcreated\x1b[0m"),
+        "{set_colored_text:?}"
+    );
+    assert!(
+        strip_ansi(&set_colored_text).contains("created branch feat/color -> "),
+        "{set_colored_text:?}"
+    );
+
+    // Trigger a snapshot warning via a tracked directory turned into a nested `.git` repo.
+    fs::create_dir_all(ord.work().join("nested")).unwrap();
+    fs::write(ord.work().join("nested/keep.txt"), b"x\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "track nested"]));
+    fs::create_dir_all(ord.work().join("nested/.git")).unwrap();
+    let warn_normal = ok(ord_command(&ord, &["branch", "set", "feat/warn"]));
+    assert!(
+        stderr(&warn_normal).contains("ord: warning:"),
+        "{}",
+        stderr(&warn_normal)
+    );
+    let warn_quiet = ok(ord_command(
+        &ord,
+        &["--quiet", "branch", "delete", "feat/warn"],
+    ));
+    assert!(stdout(&warn_quiet).is_empty(), "{}", stdout(&warn_quiet));
+    assert!(stderr(&warn_quiet).is_empty(), "{}", stderr(&warn_quiet));
+
+    // `--json` output stays uncolored even with `--color=always`.
+    let json_colored = stdout(&ok(ord_command(
+        &ord,
+        &["--color=always", "branch", "list", "--json"],
+    )));
+    let json_plain = stdout(&ok(ord_command(
+        &ord,
+        &["--color=never", "branch", "list", "--json"],
+    )));
+    assert!(!json_colored.contains('\x1b'), "{json_colored:?}");
+    assert_eq!(json_colored, json_plain);
+}
+
+#[test]
+fn single_file_switch_appends_wc_state_journal_without_rewriting_base() {
+    let ord = OrdHarness::new("switch-delta-journal");
+    ok(ord_command(&ord, &["init", "--no-git"]));
+    for i in 0..60usize {
+        fs::write(
+            ord.work().join(format!("f{i:03}.txt")),
+            format!("v1-{i:03}\n"),
+        )
+        .unwrap();
+    }
+    ok(ord_command(&ord, &["save", "-m", "v1"]));
+    ok(ord_command(&ord, &["switch", "-c", "v2"]));
+    fs::write(ord.work().join("f000.txt"), b"v2-000\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "v2"]));
+
+    let base_path = ord.work().join(".ord/wc-state");
+    let jpath = ord.work().join(".ord/wc-state.journal");
+    let base_bytes = fs::read(&base_path).unwrap();
+    let jlen_before = fs::metadata(&jpath).map(|m| m.len()).unwrap_or(0);
+
+    ok(ord_command(&ord, &["switch", "main"]));
+    assert_eq!(fs::read(ord.work().join("f000.txt")).unwrap(), b"v1-000\n");
+    assert_eq!(
+        fs::read(&base_path).unwrap(),
+        base_bytes,
+        "single-file ord switch must not rewrite base .ord/wc-state"
+    );
+    assert!(
+        jpath.exists(),
+        "single-file ord switch must keep/append .ord/wc-state.journal"
+    );
+    assert!(
+        fs::metadata(&jpath).unwrap().len() > jlen_before,
+        "single-file ord switch must append a delta frame to .ord/wc-state.journal"
+    );
+    ok(ord_command(&ord, &["status"]));
+    ok(ord_command(&ord, &["verify"]));
+}

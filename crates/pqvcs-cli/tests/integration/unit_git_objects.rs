@@ -7,8 +7,8 @@ use std::process::Command;
 use pqvcs_cli::error::CliError;
 use pqvcs_cli::git::binary::Git;
 use pqvcs_cli::git::objects::{
-    commit_body, parse_tree, read_blob_source, tree_body, CatFile, CatFileCheck, GitTreeEntry,
-    LooseWriter, NewCommit,
+    commit_body, parse_tree, read_blob_source, take_cat_file_check_starts, tree_body, CatFile,
+    CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
 };
 use pqvcs_kernel::chunk::{store_file, ChunkerParams, CHUNK_THRESHOLD};
 use pqvcs_kernel::crypto::KeyId;
@@ -269,6 +269,7 @@ fn cat_file_check_detects_loose_packed_and_missing_objects() {
         ]);
 
         let git = Git::find(&scratch.0).unwrap();
+        let _ = take_cat_file_check_starts();
         let mut checker = CatFileCheck::start(&git).unwrap();
         assert_eq!(checker.check(&blob_id).unwrap(), Some(GitObjectType::Blob));
         assert_eq!(checker.check(&tree_id).unwrap(), Some(GitObjectType::Tree));
@@ -276,7 +277,17 @@ fn cat_file_check_detects_loose_packed_and_missing_objects() {
             checker.check(&commit_id).unwrap(),
             Some(GitObjectType::Commit)
         );
+        assert_eq!(
+            take_cat_file_check_starts(),
+            0,
+            "loose object checks should not spawn git cat-file --batch-check"
+        );
         assert_eq!(checker.check(&missing_id).unwrap(), None);
+        assert_eq!(
+            take_cat_file_check_starts(),
+            1,
+            "missing object should lazily start git cat-file --batch-check"
+        );
         drop(checker);
 
         let _ = scratch.git(&["gc", "--prune=now", "--quiet"]);
@@ -287,6 +298,7 @@ fn cat_file_check_detects_loose_packed_and_missing_objects() {
             "expected git gc to pack loose blob"
         );
 
+        let _ = take_cat_file_check_starts();
         let mut checker = CatFileCheck::start(&git).unwrap();
         assert_eq!(checker.check(&blob_id).unwrap(), Some(GitObjectType::Blob));
         assert_eq!(checker.check(&tree_id).unwrap(), Some(GitObjectType::Tree));
@@ -295,6 +307,11 @@ fn cat_file_check_detects_loose_packed_and_missing_objects() {
             Some(GitObjectType::Commit)
         );
         assert_eq!(checker.check(&missing_id).unwrap(), None);
+        assert_eq!(
+            take_cat_file_check_starts(),
+            1,
+            "packed and missing checks should reuse one lazy batch-check process"
+        );
     }
 }
 
@@ -533,8 +550,82 @@ fn commit_appends_provenance_trailers_with_standard_spacing_and_deduplication() 
     // Re-exporting a message that already contains the trailers does not duplicate them.
     let already = format!("Agent edit\n\nOrd-Signer: {signer_hex}\nOrd-Agent-Run: {run_hex}\n");
     assert_eq!(
-        make(already.as_bytes(), Some(signer), Some(run)),
+        make(already.as_bytes(), Some(signer), Some(run.clone())),
         already.into_bytes()
+    );
+    // CRLF message with existing trailer block appends directly without extra blank line.
+    assert_eq!(
+        make(
+            b"Add feature\r\n\r\nSigned-off-by: Alice <a@example.com>\r\n",
+            Some(signer),
+            None
+        ),
+        format!(
+            "Add feature\r\n\r\nSigned-off-by: Alice <a@example.com>\nOrd-Signer: {signer_hex}\n"
+        )
+        .into_bytes()
+    );
+    // CRLF message that already contains all provenance trailers is preserved byte-for-byte.
+    let already_crlf =
+        format!("Agent edit\r\n\r\nOrd-Signer: {signer_hex}\r\nOrd-Agent-Run: {run_hex}\r\n");
+    assert_eq!(
+        make(already_crlf.as_bytes(), Some(signer), Some(run.clone())),
+        already_crlf.into_bytes()
+    );
+    // CRLF message with one existing provenance trailer appends only the missing trailer.
+    let partial_crlf = format!("Agent edit\r\n\r\nOrd-Signer: {signer_hex}\r\n");
+    assert_eq!(
+        make(partial_crlf.as_bytes(), Some(signer), Some(run.clone())),
+        format!("Agent edit\r\n\r\nOrd-Signer: {signer_hex}\nOrd-Agent-Run: {run_hex}\n")
+            .into_bytes()
+    );
+    // Mixed LF/CRLF blank lines before a trailer block are detected as paragraph breaks.
+    assert_eq!(
+        make(
+            b"Add feature\r\n\nSigned-off-by: Alice <a@example.com>\r\n",
+            Some(signer),
+            None
+        ),
+        format!(
+            "Add feature\r\n\nSigned-off-by: Alice <a@example.com>\nOrd-Signer: {signer_hex}\n"
+        )
+        .into_bytes()
+    );
+    assert_eq!(
+        make(
+            b"Add feature\n\r\nSigned-off-by: Alice <a@example.com>\n",
+            Some(signer),
+            None
+        ),
+        format!(
+            "Add feature\n\r\nSigned-off-by: Alice <a@example.com>\nOrd-Signer: {signer_hex}\n"
+        )
+        .into_bytes()
+    );
+    // Multiple consecutive CRLF blank lines before a trailer block are handled.
+    assert_eq!(
+        make(
+            b"Add feature\r\n\r\n\r\nSigned-off-by: Alice <a@example.com>\r\n",
+            Some(signer),
+            None
+        ),
+        format!(
+            "Add feature\r\n\r\n\r\nSigned-off-by: Alice <a@example.com>\nOrd-Signer: {signer_hex}\n"
+        )
+        .into_bytes()
+    );
+    // Single-paragraph trailer-only message with CRLF endings appends without extra blank line.
+    assert_eq!(
+        make(
+            format!("Signed-off-by: Alice <a@example.com>\r\nOrd-Signer: {signer_hex}\r\n")
+                .as_bytes(),
+            Some(signer),
+            Some(run)
+        ),
+        format!(
+            "Signed-off-by: Alice <a@example.com>\r\nOrd-Signer: {signer_hex}\nOrd-Agent-Run: {run_hex}\n"
+        )
+        .into_bytes()
     );
     // Empty message gets trailers directly.
     assert_eq!(

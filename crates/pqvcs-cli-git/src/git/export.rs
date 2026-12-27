@@ -20,9 +20,8 @@ use super::convert::{self, AttributeScratch, Cleaned, FilterReusePolicy, FilterS
 use super::drift::{ref_for_branch, ref_for_tag};
 use super::mapping::Mapping;
 use super::objects::{
-    check_object_type, commit_body, loose_object_exists, parse_tree, read_blob_source,
-    read_loose_stored_object, tree_body, CatFile, CatFileCheck, GitTreeEntry, LooseWriter,
-    NewCommit,
+    check_object_type, commit_body, loose_object_exists, parse_tree, read_blob_source, tree_body,
+    CatFile, CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
 };
 use super::refs::RefUpdate;
 use crate::bridge_context::DesiredHead;
@@ -462,15 +461,6 @@ impl Objects<'_> {
             record_export_git_tree_read();
         }
         if let Some((kind, body)) = self.writer.read_staged(id)? {
-            return if kind == expected {
-                Ok(Some(body))
-            } else {
-                Err(CliError::GitData(
-                    "unexpected Git object type during export",
-                ))
-            };
-        }
-        if let Some((kind, body)) = read_loose_stored_object(self.git, id) {
             return if kind == expected {
                 Ok(Some(body))
             } else {
@@ -1219,25 +1209,24 @@ pub fn plan_refs(
             }
         }
     }
-    for name in deletions {
-        let old = report.observed.raw_ref_oid(&name).cloned();
-        updates.push(RefUpdate {
-            name,
-            old,
-            new: None,
-        });
-    }
+    updates.extend(deletions.into_iter().map(|name| RefUpdate {
+        old: report.observed.raw_ref_oid(&name).cloned(),
+        name,
+        new: None,
+    }));
     updates.sort_by(|left, right| left.name.cmp(&right.name));
     report.updates = updates;
     let local_head = pqvcs_cli_core::head::read(repo)?;
+    let ws = repo.workspace_name().as_bytes();
     let (target, head_commit) = match head_parent {
         None => (
-            Some(unborn_head(&report.observed.head, mapping.sync_point())),
+            Some(unborn_head(ws, &report.observed.head, mapping.sync_point())),
             None,
         ),
         Some(revision) => match planned(resolved, revision)? {
             Ok(git) => (
                 Some(target_head(
+                    ws,
                     &report.observed,
                     mapping,
                     &branches,

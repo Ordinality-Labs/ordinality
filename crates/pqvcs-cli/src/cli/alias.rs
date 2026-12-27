@@ -62,7 +62,7 @@ pub(super) fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan>
         }
         if matches!(
             text,
-            "--json" | "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose"
+            "--json" | "--no-pager" | "--non-interactive" | "-q" | "--quiet" | "-v" | "--verbose"
         ) {
             idx = idx.saturating_add(1);
             continue;

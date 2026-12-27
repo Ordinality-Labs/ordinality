@@ -35,7 +35,10 @@ use pqvcs_cli_core::repo::Config;
 pub use self::exec::verify_no_symlink_components;
 #[cfg(any(windows, debug_assertions))]
 #[doc(hidden)]
-pub use self::exec::{build_powershell_hook_command, windows_hook_candidates};
+pub use self::exec::{
+    build_powershell_hook_command, build_windows_batch_hook_command, build_windows_shell_command,
+    windows_hook_candidates, TempHookCmdWrapper,
+};
 use self::exec::{
     has_any_hook_candidate, hook_failed, resolve_hook_executable, run_hook_file, run_shell_command,
     TempHookMessageFile,
@@ -358,9 +361,10 @@ pub fn run_prepare_commit_msg(
 /// 3. Colocated Git `commit-msg` hook (when `config.git_commit_msg_enabled()`
 ///    and `colocated` are both `true`).
 ///
-/// Writes `message` to a private temporary file, passes its path as `$1` (and
-/// via `ORD_COMMIT_MSG_FILE`), and returns the resulting message text (or
-/// aborts if any hook exits non-zero or times out).
+/// Writes `message` to a private temporary file, passes its path as `$1` on
+/// Unix, `%1` on Windows, and via `ORD_COMMIT_MSG_FILE` on all platforms, and
+/// returns the resulting message text (or aborts if any hook exits non-zero or
+/// times out).
 pub fn run_commit_msg(
     repo_root: &Path,
     config: &Config,
@@ -536,7 +540,7 @@ enum CachedHooksDir {
 
 fn resolve_cached_hooks_dir(git: &Git, hooks_path: Option<&Path>) -> CachedHooksDir {
     match hooks_path {
-        None => CachedHooksDir::Dir(git.common_dir().join("hooks")),
+        None => CachedHooksDir::Dir(git.hooks_dir()),
         Some(path) if path.as_os_str().is_empty() => CachedHooksDir::Disabled,
         Some(path) if hooks_path_needs_git_expansion(path) => CachedHooksDir::NeedsGitExpansion,
         Some(path) if path.is_absolute() => CachedHooksDir::Dir(path.to_path_buf()),
@@ -553,7 +557,7 @@ fn detect_git_hooks_via_git(repo_root: &Path) -> Vec<&'static str> {
 
 fn detect_git_hooks_from_git(git: &Git) -> Vec<&'static str> {
     let hooks_dir = match git.read_hooks_path() {
-        Ok(GitHooksPath::Unset) => git.common_dir().join("hooks"),
+        Ok(GitHooksPath::Unset) => git.hooks_dir(),
         Ok(GitHooksPath::Disabled) | Err(_) => return Vec::new(),
         Ok(GitHooksPath::Custom(path)) => path,
     };
@@ -581,8 +585,9 @@ pub fn detect_git_hooks(repo_root: &Path) -> Vec<&'static str> {
 }
 
 /// Best-effort detection of executable regular Git hooks using an already
-/// resolved Git common directory and optional `core.hooksPath` value (avoiding
-/// extra Git subprocesses during `ord init` and `ord git colocate`).
+/// resolved shared common Git directory (`common_dir`) and optional
+/// `core.hooksPath` value (avoiding extra Git subprocesses during `ord init`
+/// and `ord git colocate`).
 pub fn detect_git_hooks_in(
     repo_root: &Path,
     common_dir: &Path,
@@ -623,7 +628,7 @@ pub fn resolve_git_hook(repo_root: &Path, hook_name: &str) -> Result<Option<Path
             CachedHooksDir::Dir(dir) => dir,
             CachedHooksDir::Disabled => return Ok(None),
             CachedHooksDir::NeedsGitExpansion => match git.read_hooks_path()? {
-                GitHooksPath::Unset => git.common_dir().join("hooks"),
+                GitHooksPath::Unset => git.hooks_dir(),
                 GitHooksPath::Disabled => return Ok(None),
                 GitHooksPath::Custom(path) => path,
             },
@@ -632,7 +637,7 @@ pub fn resolve_git_hook(repo_root: &Path, hook_name: &str) -> Result<Option<Path
             let git = Git::find(repo_root)
                 .map_err(|unavailable| hook_failed(hook_name, &label, unavailable.0.to_owned()))?;
             match git.read_hooks_path()? {
-                GitHooksPath::Unset => git.common_dir().join("hooks"),
+                GitHooksPath::Unset => git.hooks_dir(),
                 GitHooksPath::Disabled => return Ok(None),
                 GitHooksPath::Custom(path) => path,
             }

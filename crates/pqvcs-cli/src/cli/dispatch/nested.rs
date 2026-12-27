@@ -25,12 +25,7 @@ use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
     TrustPublisherArgs, UnenrollArgs,
 };
-#[cfg(feature = "hosted-client")]
-use crate::commands::hosted::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
-use crate::commands::pr::{
-    PrCheckArgs, PrCommand, PrCreateArgs, PrListArgs, PrMergeArgs, PrReviewArgs, PrViewArgs,
-};
 use crate::commands::proof_create::{ProofCreateArgs, ProofWarrantArgs};
 use crate::commands::proof_protect::ProofProtectArgs;
 use crate::commands::proof_show::{ProofCommand, ShowArgs as ProofShowArgs};
@@ -42,9 +37,6 @@ use crate::commands::shelve::{
     ShelveApplyArgs, ShelveCommand, ShelveDropArgs, ShelveListArgs, ShelvePopArgs, ShelvePushArgs,
     ShelveShowArgs,
 };
-use crate::commands::stash::{
-    StashArgs, StashCommand, StashDropArgs, StashListArgs, StashPopArgs, StashPushArgs,
-};
 use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::workspace::{
     WorkspaceAddArgs, WorkspaceCommand, WorkspaceForgetArgs, WorkspaceListArgs,
@@ -54,9 +46,24 @@ use pqvcs_cli_agent::commands::agent::{
     AgentArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
     AgentShowArgs,
 };
+#[cfg(feature = "hosted-client")]
+use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use pqvcs_cli_inspect::commands::key::{
     KeyCommand, KeyExportArgs, KeyExportManifestArgs, KeyImportArgs, KeyLabelArgs, KeyListArgs,
     KeyRevokeArgs, KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
+};
+use pqvcs_cli_mutate::commands::git::SetupSigningArgs;
+use pqvcs_cli_mutate::commands::sparse::{
+    SparseAddArgs, SparseCommand, SparseDisableArgs, SparseInitArgs, SparseListArgs, SparseSetArgs,
+};
+use pqvcs_cli_mutate::commands::stash::{
+    StashApplyArgs, StashArgs, StashClearArgs, StashCommand, StashDropArgs, StashListArgs,
+    StashPopArgs, StashPushArgs, StashShowArgs,
+};
+use pqvcs_cli_rehearse::commands::pr::{
+    PrCheckArgs, PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommand, PrCreateArgs, PrDiffArgs,
+    PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs, PrReviewArgs, PrStatusArgs,
+    PrSyncArgs, PrViewArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +91,8 @@ pub(in crate::cli) enum NestedChild {
     HostedDisableSync,
     HostedEnableSync,
     #[cfg(feature = "hosted-client")]
+    HostedLogin,
+    #[cfg(feature = "hosted-client")]
     HostedPolicyPull,
     #[cfg(feature = "hosted-client")]
     HostedProofPush,
@@ -98,10 +107,20 @@ pub(in crate::cli) enum NestedChild {
     GitLfs,
     GitSubmodule,
     GitMapping,
+    GitSetupSigning,
     PrCheck,
     PrList,
     PrView,
     PrCreate,
+    PrSync,
+    PrCheckout,
+    PrChecks,
+    PrEdit,
+    PrClose,
+    PrReopen,
+    PrReady,
+    PrDiff,
+    PrStatus,
     PrReview,
     PrMerge,
     FileAnnotate,
@@ -152,9 +171,17 @@ pub(in crate::cli) enum NestedChild {
     BranchSet,
     BranchDelete,
     StashPush,
+    StashShow,
+    StashApply,
     StashPop,
     StashList,
     StashDrop,
+    StashClear,
+    SparseInit,
+    SparseSet,
+    SparseAdd,
+    SparseList,
+    SparseDisable,
 }
 
 impl NestedChild {
@@ -183,6 +210,8 @@ impl NestedChild {
             (TopCommand::Hosted, "disable-sync") => Some(Self::HostedDisableSync),
             (TopCommand::Hosted, "enable-sync") => Some(Self::HostedEnableSync),
             #[cfg(feature = "hosted-client")]
+            (TopCommand::Hosted, "login") => Some(Self::HostedLogin),
+            #[cfg(feature = "hosted-client")]
             (TopCommand::Hosted, "policy-pull") => Some(Self::HostedPolicyPull),
             #[cfg(feature = "hosted-client")]
             (TopCommand::Hosted, "proof-push") => Some(Self::HostedProofPush),
@@ -197,10 +226,20 @@ impl NestedChild {
             (TopCommand::Git, "lfs") => Some(Self::GitLfs),
             (TopCommand::Git, "submodule") => Some(Self::GitSubmodule),
             (TopCommand::Git, "mapping") => Some(Self::GitMapping),
+            (TopCommand::Git, "setup-signing") => Some(Self::GitSetupSigning),
             (TopCommand::Pr, "check") => Some(Self::PrCheck),
             (TopCommand::Pr, "list") => Some(Self::PrList),
             (TopCommand::Pr, "view") => Some(Self::PrView),
             (TopCommand::Pr, "create") => Some(Self::PrCreate),
+            (TopCommand::Pr, "sync") => Some(Self::PrSync),
+            (TopCommand::Pr, "checkout") => Some(Self::PrCheckout),
+            (TopCommand::Pr, "checks") => Some(Self::PrChecks),
+            (TopCommand::Pr, "edit") => Some(Self::PrEdit),
+            (TopCommand::Pr, "close") => Some(Self::PrClose),
+            (TopCommand::Pr, "reopen") => Some(Self::PrReopen),
+            (TopCommand::Pr, "ready") => Some(Self::PrReady),
+            (TopCommand::Pr, "diff") => Some(Self::PrDiff),
+            (TopCommand::Pr, "status") => Some(Self::PrStatus),
             (TopCommand::Pr, "review") => Some(Self::PrReview),
             (TopCommand::Pr, "merge") => Some(Self::PrMerge),
             (TopCommand::File, "annotate") => Some(Self::FileAnnotate),
@@ -251,15 +290,23 @@ impl NestedChild {
             (TopCommand::Branch, "set") => Some(Self::BranchSet),
             (TopCommand::Branch, "delete") => Some(Self::BranchDelete),
             (TopCommand::Stash, "push") => Some(Self::StashPush),
+            (TopCommand::Stash, "show") => Some(Self::StashShow),
+            (TopCommand::Stash, "apply") => Some(Self::StashApply),
             (TopCommand::Stash, "pop") => Some(Self::StashPop),
             (TopCommand::Stash, "list") => Some(Self::StashList),
             (TopCommand::Stash, "drop") => Some(Self::StashDrop),
+            (TopCommand::Stash, "clear") => Some(Self::StashClear),
+            (TopCommand::Sparse, "init") => Some(Self::SparseInit),
+            (TopCommand::Sparse, "set") => Some(Self::SparseSet),
+            (TopCommand::Sparse, "add") => Some(Self::SparseAdd),
+            (TopCommand::Sparse, "list") => Some(Self::SparseList),
+            (TopCommand::Sparse, "disable") => Some(Self::SparseDisable),
             _ => None,
         }
     }
 
     pub(super) fn build_command(self) -> ClapCommand {
-        match self {
+        let cmd = match self {
             Self::OpLog => OpLogArgs::augment_args(ClapCommand::new("log")),
             Self::OpShow => OpShowArgs::augment_args(ClapCommand::new("show")),
             Self::OpDiff => OpDiffArgs::augment_args(ClapCommand::new("diff")),
@@ -287,6 +334,8 @@ impl NestedChild {
             Self::HostedDisableSync => ClapCommand::new("disable-sync"),
             Self::HostedEnableSync => ClapCommand::new("enable-sync"),
             #[cfg(feature = "hosted-client")]
+            Self::HostedLogin => LoginArgs::augment_args(ClapCommand::new("login")),
+            #[cfg(feature = "hosted-client")]
             Self::HostedPolicyPull => PolicyPullArgs::augment_args(ClapCommand::new("policy-pull")),
             #[cfg(feature = "hosted-client")]
             Self::HostedProofPush => ProofPushArgs::augment_args(ClapCommand::new("proof-push")),
@@ -301,10 +350,22 @@ impl NestedChild {
             Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
             Self::GitSubmodule => SubmoduleArgs::augment_args(ClapCommand::new("submodule")),
             Self::GitMapping => MappingArgs::augment_args(ClapCommand::new("mapping")),
+            Self::GitSetupSigning => {
+                SetupSigningArgs::augment_args(ClapCommand::new("setup-signing"))
+            }
             Self::PrCheck => PrCheckArgs::augment_args(ClapCommand::new("check")),
             Self::PrList => PrListArgs::augment_args(ClapCommand::new("list")),
             Self::PrView => PrViewArgs::augment_args(ClapCommand::new("view")),
             Self::PrCreate => PrCreateArgs::augment_args(ClapCommand::new("create")),
+            Self::PrSync => PrSyncArgs::augment_args(ClapCommand::new("sync")),
+            Self::PrCheckout => PrCheckoutArgs::augment_args(ClapCommand::new("checkout")),
+            Self::PrChecks => PrChecksArgs::augment_args(ClapCommand::new("checks")),
+            Self::PrEdit => PrEditArgs::augment_args(ClapCommand::new("edit")),
+            Self::PrClose => PrCloseArgs::augment_args(ClapCommand::new("close")),
+            Self::PrReopen => PrReopenArgs::augment_args(ClapCommand::new("reopen")),
+            Self::PrReady => PrReadyArgs::augment_args(ClapCommand::new("ready")),
+            Self::PrDiff => PrDiffArgs::augment_args(ClapCommand::new("diff")),
+            Self::PrStatus => PrStatusArgs::augment_args(ClapCommand::new("status")),
             Self::PrReview => PrReviewArgs::augment_args(ClapCommand::new("review")),
             Self::PrMerge => PrMergeArgs::augment_args(ClapCommand::new("merge")),
             Self::FileAnnotate => FileAnnotateArgs::augment_args(ClapCommand::new("annotate")),
@@ -359,9 +420,143 @@ impl NestedChild {
             Self::BranchSet => BranchSetArgs::augment_args(ClapCommand::new("set")),
             Self::BranchDelete => BranchDeleteArgs::augment_args(ClapCommand::new("delete")),
             Self::StashPush => StashPushArgs::augment_args(ClapCommand::new("push")),
+            Self::StashShow => StashShowArgs::augment_args(ClapCommand::new("show")),
+            Self::StashApply => StashApplyArgs::augment_args(ClapCommand::new("apply")),
             Self::StashPop => StashPopArgs::augment_args(ClapCommand::new("pop")),
             Self::StashList => StashListArgs::augment_args(ClapCommand::new("list")),
             Self::StashDrop => StashDropArgs::augment_args(ClapCommand::new("drop")),
+            Self::StashClear => StashClearArgs::augment_args(ClapCommand::new("clear")),
+            Self::SparseInit => SparseInitArgs::augment_args(ClapCommand::new("init")),
+            Self::SparseSet => SparseSetArgs::augment_args(ClapCommand::new("set")),
+            Self::SparseAdd => SparseAddArgs::augment_args(ClapCommand::new("add")),
+            Self::SparseList => SparseListArgs::augment_args(ClapCommand::new("list")),
+            Self::SparseDisable => SparseDisableArgs::augment_args(ClapCommand::new("disable")),
+        };
+        cmd.about(self.about()).long_about(None)
+    }
+
+    fn about(self) -> &'static str {
+        match self {
+            Self::OpLog => "List operations newest first",
+            Self::OpShow => "Show metadata, created revisions, working-copy change, and branch deltas for one operation",
+            Self::OpDiff => "Compare repository state between two operations",
+            Self::OpRestore => "Restore the repository and working copy to a past operation's output state",
+            Self::ConfigList => "List configuration keys and values",
+            Self::ConfigGet => "Read one configuration or preference key",
+            Self::ConfigSet => "Update a mutable configuration or preference key",
+            Self::ConfigUnset => "Reset a mutable configuration key or remove a preference key",
+            Self::ConfigPath => "Print the path to the configuration or preferences file",
+            Self::ProofCreate => "Create a proof-carrying change from the working copy",
+            Self::ProofWarrant => "Issue a device-signed agent change warrant for an active agent run",
+            Self::ProofVerify => "Verify one portable proof bundle offline (with optional local `--repo` or `--object-root` lookups)",
+            Self::ProofProtect => "Compose a protected proof from explicit local evidence",
+            Self::ProofShow => "Show IDs and producer-reported evidence without verifying acceptance",
+            Self::HostedPreview => "Preview the exact enrollment scope and pin digest without writing anything",
+            Self::HostedEnroll => "Install the previewed pin after repeating its digest",
+            Self::HostedUnenroll => "Remove the local enrollment pin while keeping local proofs and staged policies",
+            Self::HostedStatus => "Show the installed enrollment pin and sync state",
+            Self::HostedTrustPublisher => "Validate and install a trusted policy publisher public key into `.ord/signers/`",
+            Self::HostedPolicyImport => "Verify and activate a signed policy release from a local file",
+            Self::HostedDisableSync => "Disable the offline local transfer gate without contacting a host or changing policy or local proofs",
+            Self::HostedEnableSync => "Re-enable the offline local transfer gate for the pinned enrollment without contacting a host",
+            #[cfg(feature = "hosted-client")]
+            Self::HostedLogin => "Authenticate via OIDC and obtain short-lived per-user mTLS credentials from the pinned appliance",
+            #[cfg(feature = "hosted-client")]
+            Self::HostedPolicyPull => "Fetch, verify, and activate the latest signed policy release from the pinned appliance over TLS",
+            #[cfg(feature = "hosted-client")]
+            Self::HostedProofPush => "Push a local `.ocp` change proof bundle to the pinned appliance over TLS",
+            #[cfg(feature = "hosted-client")]
+            Self::HostedSyncStatus => "Query remote policy sync status from the pinned appliance over TLS",
+            Self::GitColocate => "Set up colocation with Git",
+            Self::GitSync => "Import from and export to colocated Git",
+            Self::GitClone => "Clone a Git repository and initialize Ordinality colocation in one step",
+            Self::GitFetch => "Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality",
+            Self::GitPull => {
+                "Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)"
+            }
+            Self::GitPush => "Export local changes, push to a Git remote, and sync updated remote-tracking refs",
+            Self::GitLfs => "Delegate Git LFS operations and keep Ordinality synchronized",
+            Self::GitSubmodule => "Delegate Git submodule operations and keep Ordinality synchronized",
+            Self::GitMapping => "List every Git commit the Repository records, with its Revision",
+            Self::GitSetupSigning => {
+                "Configure forge-compatible SSH (or dual SSH + .pqsig) Git commit and tag signing"
+            }
+            Self::PrCheck => "Run local read-only readiness checks (verify, provenance, rehearsal, proof)",
+            Self::PrList => "List pull requests or merge requests on the detected forge",
+            Self::PrView => "View metadata and diff for a pull request or merge request",
+            Self::PrCreate => "Create a single or stacked pull request / merge request",
+            Self::PrSync => "Sync a local PR/MR stack after upstream merges (fetch, prune, rebase, push, retarget)",
+            Self::PrCheckout => "Check out a pull request or merge request branch locally",
+            Self::PrChecks => "Show CI check or pipeline statuses for a pull request or merge request",
+            Self::PrEdit => "Edit title, body, base branch, or labels on a pull request or merge request",
+            Self::PrClose => "Close an open pull request or merge request",
+            Self::PrReopen => "Reopen a closed pull request or merge request",
+            Self::PrReady => "Mark a draft pull request or merge request ready for review (or convert back to draft)",
+            Self::PrDiff => "Print the unified diff for a pull request or merge request",
+            Self::PrStatus => "Show pull/merge request status for the current branch and authenticated user",
+            Self::PrReview => "Submit a review (approve, comment, request changes, or inline comment) on a request",
+            Self::PrMerge => "Merge a pull request or merge request",
+            Self::FileAnnotate => "Attribute each line of a file to its originating revision and signer",
+            Self::FileShow => "Print the raw contents of a file at a revision without modifying the working copy",
+            Self::FileList => "List tracked files in a revision tree in sorted order",
+            Self::FileSearch => "Search tracked text files in a revision tree for a pattern",
+            Self::TagList => "List lightweight tags in the current view",
+            Self::TagSet => "Create or move a lightweight tag pointing to a saved revision",
+            Self::TagDelete => "Delete a lightweight tag from the current view",
+            Self::KeyExport => "Export the current device public key (or a repository signer) in pqvcs/publickey/v1 format",
+            Self::KeyExportManifest => "Export or update a plain-text team signer manifest for the active device key or repository signers",
+            Self::KeyImport => "Import a team signer manifest into the local or user-global trust store",
+            Self::KeyRotate => "Archive the current device key and generate a fresh device keypair for the active profile",
+            Self::KeyRevoke => "Mark a signer Key_ID as revoked in the trust store without deleting repository signer files",
+            Self::KeyList => "List the active device key, repository signers, and local trust store entries",
+            Self::KeyLabel => "Assign a human-readable label to a signer Key_ID",
+            Self::KeyTrust => "Mark a signer key (by public key file or Key_ID) as locally trusted",
+            Self::KeyUntrust => "Clear local trust for a signer Key_ID without deleting repository signer files",
+            Self::RehearseInventory => "List integration candidates and their availability. Writes nothing",
+            Self::RehearsePairs => "Merge every candidate onto one base, then every pair, in memory. Writes nothing",
+            Self::RehearsePlan => "Run the full read-only rehearsal pipeline (pairs, bounded groups, conflict graph, and verified repair waves) in one in-memory overlay",
+            Self::RehearsePackage => "Emit a digest-bound, advice-only repair package for one conflicted candidate (`pqvcs/repair-package/v1` JSON or plain text)",
+            Self::RehearsePr => "Inspect one pull request or merge request's metadata and diff via `gh`/`glab` (read-only)",
+            Self::WorkspaceAdd => "Add a new secondary workspace (and linked Git worktree when colocated)",
+            Self::WorkspaceList => "List workspaces tracked in the repository View",
+            Self::WorkspaceForget => "Stop tracking a secondary workspace in the repository View",
+            Self::WorkspaceUpdateStale => "Update a stale workspace working copy to match its current revision in the View",
+            Self::ShelvePush => "Snapshot uncommitted edits into a named signed stash and restore the working copy to `@-`",
+            Self::ShelveList => "List active signed stashes and any legacy local shelves",
+            Self::ShelveShow => "Show the diff stored in a named stash or legacy shelf",
+            Self::ShelveApply => "Reapply a named stash or legacy shelf onto the working copy using 3-way merge (keeping it)",
+            Self::ShelvePop => "Reapply a named stash or legacy shelf using 3-way merge and drop it",
+            Self::ShelveDrop => "Drop a named stash or legacy shelf",
+            Self::BisectStart => "Start a bisect session between known good and bad revisions",
+            Self::BisectGood => "Mark the current (or specified) revision as good",
+            Self::BisectBad => "Mark the current (or specified) revision as bad",
+            Self::BisectSkip => "Skip the current (or specified) revision(s)",
+            Self::BisectRun => "Run a command automatically on candidate revisions to isolate the culprit",
+            Self::BisectStatus => "Show the current bisect session bounds, progress, and step history",
+            Self::BisectReset => "End the bisect session and restore the original working-copy tree",
+            Self::AgentList => "List recorded agent runs",
+            Self::AgentShow => "Show metadata and changed files for one agent run",
+            Self::AgentDiff => "Show unified diffs or file stats for one agent run",
+            Self::AgentPolicy => "Show the resolved effective agent guardrails and their source layers",
+            Self::AgentClose => "Explicitly close one or all dead agent runs",
+            Self::BranchList => "List local branches in the current view",
+            Self::BranchCreate => "Create a new local branch pointing to a saved revision",
+            Self::BranchSet => "Create or move a local branch pointing to a saved revision",
+            Self::BranchDelete => "Delete a local branch from the current view",
+            Self::StashPush => "Stash uncommitted working-copy edits and reset the working copy to `@-`",
+            Self::StashPop => "Apply a stashed change onto the working copy and remove it from the stash stack",
+            Self::StashApply => "Apply a stashed change onto the working copy without removing it from the stash stack",
+            Self::StashShow => "Show the diff stored in a stash entry",
+            Self::StashList => "List active stashes (and any legacy shelves), newest first",
+            Self::StashDrop => {
+                "Remove a stashed entry from the active stash stack without applying it"
+            }
+            Self::StashClear => "Drop all active signed stashes from the stash stack",
+            Self::SparseInit => "Initialize Git sparse-checkout in a colocated repository",
+            Self::SparseSet => "Replace the active sparse-checkout patterns or cone directories",
+            Self::SparseAdd => "Add patterns or cone directories to the active sparse-checkout list",
+            Self::SparseList => "List active sparse-checkout patterns and skip-worktree index entries",
+            Self::SparseDisable => "Disable sparse-checkout and materialize the full working tree",
         }
     }
 
@@ -424,6 +619,10 @@ impl NestedChild {
             Self::HostedDisableSync => Command::Hosted(Box::new(HostedCommand::DisableSync)),
             Self::HostedEnableSync => Command::Hosted(Box::new(HostedCommand::EnableSync)),
             #[cfg(feature = "hosted-client")]
+            Self::HostedLogin => Command::Hosted(Box::new(HostedCommand::Login(
+                LoginArgs::from_arg_matches(matches)?,
+            ))),
+            #[cfg(feature = "hosted-client")]
             Self::HostedPolicyPull => Command::Hosted(Box::new(HostedCommand::PolicyPull(
                 PolicyPullArgs::from_arg_matches(matches)?,
             ))),
@@ -454,11 +653,31 @@ impl NestedChild {
             Self::GitMapping => {
                 Command::Git(GitCommand::Mapping(MappingArgs::from_arg_matches(matches)?))
             }
+            Self::GitSetupSigning => Command::Git(GitCommand::SetupSigning(
+                SetupSigningArgs::from_arg_matches(matches)?,
+            )),
             Self::PrCheck => Command::Pr(PrCommand::Check(PrCheckArgs::from_arg_matches(matches)?)),
             Self::PrList => Command::Pr(PrCommand::List(PrListArgs::from_arg_matches(matches)?)),
             Self::PrView => Command::Pr(PrCommand::View(PrViewArgs::from_arg_matches(matches)?)),
             Self::PrCreate => {
                 Command::Pr(PrCommand::Create(PrCreateArgs::from_arg_matches(matches)?))
+            }
+            Self::PrSync => Command::Pr(PrCommand::Sync(PrSyncArgs::from_arg_matches(matches)?)),
+            Self::PrCheckout => Command::Pr(PrCommand::Checkout(PrCheckoutArgs::from_arg_matches(
+                matches,
+            )?)),
+            Self::PrChecks => {
+                Command::Pr(PrCommand::Checks(PrChecksArgs::from_arg_matches(matches)?))
+            }
+            Self::PrEdit => Command::Pr(PrCommand::Edit(PrEditArgs::from_arg_matches(matches)?)),
+            Self::PrClose => Command::Pr(PrCommand::Close(PrCloseArgs::from_arg_matches(matches)?)),
+            Self::PrReopen => {
+                Command::Pr(PrCommand::Reopen(PrReopenArgs::from_arg_matches(matches)?))
+            }
+            Self::PrReady => Command::Pr(PrCommand::Ready(PrReadyArgs::from_arg_matches(matches)?)),
+            Self::PrDiff => Command::Pr(PrCommand::Diff(PrDiffArgs::from_arg_matches(matches)?)),
+            Self::PrStatus => {
+                Command::Pr(PrCommand::Status(PrStatusArgs::from_arg_matches(matches)?))
             }
             Self::PrReview => {
                 Command::Pr(PrCommand::Review(PrReviewArgs::from_arg_matches(matches)?))
@@ -616,6 +835,16 @@ impl NestedChild {
                     matches,
                 )?)),
             }),
+            Self::StashShow => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Show(StashShowArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::StashApply => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Apply(StashApplyArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
             Self::StashPop => Command::Stash(StashArgs {
                 subcommand: Some(StashCommand::Pop(StashPopArgs::from_arg_matches(matches)?)),
             }),
@@ -629,6 +858,26 @@ impl NestedChild {
                     matches,
                 )?)),
             }),
+            Self::StashClear => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Clear(StashClearArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::SparseInit => Command::Sparse(SparseCommand::Init(
+                SparseInitArgs::from_arg_matches(matches)?,
+            )),
+            Self::SparseSet => Command::Sparse(SparseCommand::Set(
+                SparseSetArgs::from_arg_matches(matches)?,
+            )),
+            Self::SparseAdd => Command::Sparse(SparseCommand::Add(
+                SparseAddArgs::from_arg_matches(matches)?,
+            )),
+            Self::SparseList => Command::Sparse(SparseCommand::List(
+                SparseListArgs::from_arg_matches(matches)?,
+            )),
+            Self::SparseDisable => Command::Sparse(SparseCommand::Disable(
+                SparseDisableArgs::from_arg_matches(matches)?,
+            )),
         })
     }
 }
@@ -636,14 +885,6 @@ impl NestedChild {
 fn agent_subcommand(subcommand: AgentCommand) -> Command {
     Command::Agent(AgentArgs {
         subcommand: Some(subcommand),
-        profile: None,
-        name: None,
-        hours: None,
-        scope: Vec::new(),
-        deny_path: Vec::new(),
-        message: None,
-        no_default_deny: false,
-        allow_expired_exit: false,
-        command: Vec::new(),
+        ..AgentArgs::for_command(Vec::new())
     })
 }
