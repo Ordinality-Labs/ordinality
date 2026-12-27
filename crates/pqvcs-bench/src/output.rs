@@ -58,17 +58,17 @@ pub mod metric {
     /// Effective `store_file` throughput in MiB/s for one version of the chunking report's file.
     pub(crate) const CHUNK_THROUGHPUT: &str = "chunk_throughput";
     /// Median elapsed wall-clock time of `store_file_reader` on `MemoryStore`.
-    pub const CHUNK_READER_STORE_TIME: &str = "chunk_reader_store_time";
+    pub(crate) const CHUNK_READER_STORE_TIME: &str = "chunk_reader_store_time";
     /// Effective `store_file_reader` throughput on `MemoryStore` in MiB/s.
-    pub const CHUNK_READER_THROUGHPUT: &str = "chunk_reader_throughput";
+    pub(crate) const CHUNK_READER_THROUGHPUT: &str = "chunk_reader_throughput";
     /// Median elapsed wall-clock time of `store_file_reader` into `FsStoreBatch`.
-    pub const CHUNK_FS_BATCH_INGEST_TIME: &str = "chunk_fs_batch_ingest_time";
+    pub(crate) const CHUNK_FS_BATCH_INGEST_TIME: &str = "chunk_fs_batch_ingest_time";
     /// Median elapsed wall-clock time of `FsStoreBatch::finish`.
-    pub const CHUNK_FS_BATCH_COMMIT_TIME: &str = "chunk_fs_batch_commit_time";
+    pub(crate) const CHUNK_FS_BATCH_COMMIT_TIME: &str = "chunk_fs_batch_commit_time";
     /// Median end-to-end wall-clock time of `store_file_reader` + `FsStoreBatch::finish`.
-    pub const CHUNK_FS_BATCH_TOTAL_TIME: &str = "chunk_fs_batch_total_time";
+    pub(crate) const CHUNK_FS_BATCH_TOTAL_TIME: &str = "chunk_fs_batch_total_time";
     /// Effective end-to-end `FsStoreBatch` throughput in MiB/s.
-    pub const CHUNK_FS_BATCH_THROUGHPUT: &str = "chunk_fs_batch_throughput";
+    pub(crate) const CHUNK_FS_BATCH_THROUGHPUT: &str = "chunk_fs_batch_throughput";
 }
 
 /// The CSV header row.

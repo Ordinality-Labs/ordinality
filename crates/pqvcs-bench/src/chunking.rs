@@ -32,10 +32,10 @@ pub const DEFAULT_FILE_LEN: usize = 64 << 20;
 pub const DEFAULT_EDITS: usize = 16;
 
 /// Default number of untimed warmup trials before timed measurements.
-pub const DEFAULT_WARMUP_TRIALS: usize = 1;
+pub(crate) const DEFAULT_WARMUP_TRIALS: usize = 1;
 
 /// Default number of timed trials used to compute median durations.
-pub const DEFAULT_TRIALS: usize = 3;
+pub(crate) const DEFAULT_TRIALS: usize = 3;
 
 /// The largest single edit, in bytes.
 const MAX_EDIT_LEN: u64 = 4096;
@@ -117,15 +117,15 @@ impl ChunkingConfig {
 /// Median timings for streaming a file through `store_file_reader` into an
 /// `FsStoreBatch` and committing it with `FsStoreBatch::finish`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FsBatchTiming {
+pub(crate) struct FsBatchTiming {
     /// Median wall-clock time of `store_file_reader` into `FsStoreBatch`, in nanoseconds.
-    pub ingest_ns: u64,
+    pub(crate) ingest_ns: u64,
     /// Median wall-clock time of `FsStoreBatch::finish`, in nanoseconds.
-    pub finish_ns: u64,
+    pub(crate) finish_ns: u64,
     /// Median end-to-end wall-clock time (`ingest_ns + finish_ns`), in nanoseconds.
-    pub total_ns: u64,
+    pub(crate) total_ns: u64,
     /// Effective end-to-end throughput in MiB/s (`0.0` when `total_ns == 0`).
-    pub throughput_mib_s: f64,
+    pub(crate) throughput_mib_s: f64,
 }
 
 /// What chunking one version of the file produced.
@@ -147,7 +147,7 @@ pub struct VersionReport {
     /// (`0.0` when `reader_store_ns == 0`).
     pub reader_throughput_mib_s: f64,
     /// Median `FsStoreBatch` ingestion and commit timings, when a scratch directory is configured.
-    pub fs_batch: Option<FsBatchTiming>,
+    pub(crate) fs_batch: Option<FsBatchTiming>,
 }
 
 /// The report for one parameter set.
