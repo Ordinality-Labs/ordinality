@@ -1,8 +1,6 @@
 //! Isolated scratch Git repositories and CLI command helpers for bridge
 //! integration tests.
 
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::env;
 use std::ffi::OsStr;
