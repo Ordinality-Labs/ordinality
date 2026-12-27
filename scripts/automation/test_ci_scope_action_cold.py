@@ -331,6 +331,14 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
             "ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-",
             body,
         )
+        self.assertIn(
+            "ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
+            body,
+        )
+        self.assertIn(
+            "ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-",
+            body,
+        )
         main_awslc_save_if = (
             "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
             " && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'"
