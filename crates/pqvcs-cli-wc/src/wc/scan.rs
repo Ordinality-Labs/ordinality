@@ -26,6 +26,7 @@ use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::ops::record;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::tree::TreeAttrSummary;
 use pqvcs_cli_core::wc::GitWcRules;
 #[cfg(all(test, unix))]
 use pqvcs_kernel::record::op_type;
@@ -200,10 +201,23 @@ fn scan_revision_with_store_and_rules_inner(
                 }
             };
             let added_paths = collect_added_paths(check_portability, &entry_delta, old_tree);
+            let mut attr_summaries = Vec::new();
             let materialized = if retain_snapshot_tree || !added_paths.is_empty() {
                 let mut flat = FlatEntries::from_wc_records(&old_state.records);
+                if retain_snapshot_tree
+                    && let Ok(summary) = TreeAttrSummary::from_flat_entries(&flat)
+                {
+                    attr_summaries.push((old_rev.tree.clone(), summary));
+                }
                 if !entry_delta.is_empty() {
                     flat.apply_entry_delta(&entry_delta);
+                }
+                if retain_snapshot_tree
+                    && let Some((_, _, _, ref change)) = changed_parts
+                    && change.tree != old_rev.tree
+                    && let Ok(summary) = TreeAttrSummary::from_flat_entries(&flat)
+                {
+                    attr_summaries.push((change.tree.clone(), summary));
                 }
                 if check_portability && !added_paths.is_empty() {
                     let added_slices: Vec<&[u8]> = added_paths.iter().map(Vec::as_slice).collect();
@@ -234,6 +248,7 @@ fn scan_revision_with_store_and_rules_inner(
                             working_copy: change,
                             entries,
                             cached_trees: tree_cache.into_cached_trees(),
+                            attr_summaries,
                         }),
                 ),
                 None => (
@@ -246,6 +261,7 @@ fn scan_revision_with_store_and_rules_inner(
                             working_copy: old_rev,
                             entries,
                             cached_trees: tree_cache.into_cached_trees(),
+                            attr_summaries,
                         }),
                 ),
             };
@@ -414,6 +430,7 @@ fn scan_revision_with_store_and_rules_inner(
                 working_copy: change,
                 entries: old,
                 cached_trees: tree_cache.into_cached_trees(),
+                attr_summaries: Vec::new(),
             }),
         ),
         None => (
@@ -424,6 +441,7 @@ fn scan_revision_with_store_and_rules_inner(
                 working_copy: old_rev,
                 entries: old,
                 cached_trees: tree_cache.into_cached_trees(),
+                attr_summaries: Vec::new(),
             }),
         ),
     };
