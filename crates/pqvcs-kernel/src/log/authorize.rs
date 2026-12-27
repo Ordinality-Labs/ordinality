@@ -30,7 +30,7 @@ use crate::encoding::{Canonical, Decoder, DomainTag};
 use crate::error::{DecodeError, DelegationError, KernelError, SigError};
 pub(crate) use crate::identity::VerifiedDelegation;
 use crate::identity::{
-    check_delegation_pre_signature, Approval, KeyState, KeyStateModel, KeyStateUndo,
+    validate_decoded_delegation_pre_sig, Approval, KeyState, KeyStateModel, KeyStateUndo,
     RecoveryPolicy, MAX_DELEGATION_MS,
 };
 use crate::record::{
@@ -736,7 +736,7 @@ pub fn verify_stored_delegation(
         .map_err(|_| KernelError::from(DelegationError::Missing))?;
     let delegator = resolve(keys, &decoded.record.delegator, identity_position)?;
     let parsed = ParsedVerifyKey::from_public_key(&delegator);
-    check_delegation_pre_signature(
+    validate_decoded_delegation_pre_sig(
         &decoded.header,
         &decoded.record,
         &signed.signature,
@@ -816,7 +816,7 @@ pub fn verify_stored_delegations_batch(
         else {
             continue;
         };
-        if check_delegation_pre_signature(
+        if validate_decoded_delegation_pre_sig(
             &decoded.header,
             &decoded.record,
             &signed.signature,
