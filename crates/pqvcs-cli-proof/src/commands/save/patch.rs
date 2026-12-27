@@ -8,6 +8,7 @@ use pqvcs_kernel::store::FsStoreBatch;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::super::editor::resolve_editor_for_repo;
 use super::super::file_diff::hunk_select::{build_candidates, prompt_select_hunks, HunkSelection};
 use super::super::integrate::load_change;
 use super::super::{open_index_read_only, RunContext};
@@ -29,7 +30,7 @@ pub(super) fn prompt_save_hunk_selection<'a>(
     key_store: &'a KeyStore,
     input: &mut dyn BufRead,
 ) -> Result<(HunkSelection, PreEditorScan, ObjectId, VerifiedKeyStore<'a>), CliError> {
-    let (candidates, pre_scan, pre_tree, verified_key_store) = {
+    let (candidates, pre_scan, pre_tree, verified_key_store, editor) = {
         let repo = ctx.open_repo(LockMode::Read)?;
         super::super::bisect::refuse_bisect_in_progress(&repo)?;
         let (signer_kind, verified_key_store) = resolve_signer_kind(ctx, &repo, key_store)?;
@@ -86,7 +87,14 @@ pub(super) fn prompt_save_hunk_selection<'a>(
             wc_state_stamp,
             wc_journal_stamp,
         };
-        (candidates, pre_scan, current.tree, verified_key_store)
+        let editor = resolve_editor_for_repo(&repo);
+        (
+            candidates,
+            pre_scan,
+            current.tree,
+            verified_key_store,
+            editor,
+        )
     };
     // `repo` and its read lock are dropped before interactive hunk prompting.
     let mut out_writer = ctx.stdout_writer();
@@ -96,6 +104,7 @@ pub(super) fn prompt_save_hunk_selection<'a>(
         input,
         &mut out_writer,
         ctx.presentation().style(),
+        &editor,
     )?;
     if !selection.has_accepted() && !args.allow_empty {
         return Err(CliError::NothingToSave);
