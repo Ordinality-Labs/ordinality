@@ -4,14 +4,13 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
-use clap::CommandFactory;
 use pqvcs_cli_core::helpers;
 use pqvcs_cli_runtime::term::UiPreferences;
 
 use super::{
     color, complete, dispatch, execute_fast_path_binary, expand_cli_aliases_from, finish_exit_code,
     help, help_topic_text, is_repo_independent_command, json_command, load_ui_preferences,
-    match_fast_path, run_with_sinks, Cli, Command, StartupUiContext,
+    match_fast_path, run_with_sinks, Command, StartupUiContext,
 };
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::RunContext;
@@ -79,10 +78,8 @@ pub fn run_binary() -> ExitCode {
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli);
     if cli.global.quiet && json_cmd.is_some() {
-        let mut cmd = color::apply_clap_color(
-            Cli::command(),
-            color::resolve_clap_color_choice(&expanded_args),
-        );
+        let mut cmd =
+            dispatch::build_root_error_command(color::resolve_clap_color_choice(&expanded_args));
         let err = cmd.error(
             ErrorKind::ArgumentConflict,
             "--json can't be combined with --quiet",

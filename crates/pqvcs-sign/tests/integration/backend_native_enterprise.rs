@@ -313,7 +313,16 @@ fn rekor_v1_submission_and_offline_verification() {
 
     let rekor_key = Ed25519SigningKey::generate().unwrap();
     let rekor_pk = rekor_key.public_key_bytes();
-    let rekor_pk_hex = hex::encode(rekor_pk);
+    let mut rekor_spki = vec![
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    rekor_spki.extend_from_slice(&rekor_pk);
+    let rekor_log_id = hex::encode(sha256_digest(&rekor_spki));
+    let rekor_pem = format!(
+        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+        b64_std(&rekor_spki)
+    );
+    let origin = "rekor.sigstore.dev - 1234567890";
     let root_holder = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let root_bg = std::sync::Arc::clone(&root_holder);
 
@@ -328,7 +337,6 @@ fn rekor_v1_submission_and_offline_verification() {
             let root_hex = hex::encode(root);
             *root_bg.lock().unwrap() = root_hex.clone();
 
-            let origin = "rekor.sigstore.dev - 1234567890";
             let note_body = format!("{origin}\n1\n{}\n", b64_std(&root));
             let sig = rekor_key.sign(note_body.as_bytes());
             let mut sig_payload = vec![0x01, 0x02, 0x03, 0x04]; // 4-byte key hint
@@ -340,9 +348,11 @@ fn rekor_v1_submission_and_offline_verification() {
             let checkpoint_escaped = checkpoint.replace('\n', "\\n");
             let integrated_time = now_secs();
             let resp = format!(
-                r#"{{"uuid123":{{"body":"{body_b64}","integratedTime":{integrated_time},"logID":"{rekor_pk_hex}","logIndex":0,"verification":{{"inclusionProof":{{"checkpoint":"{checkpoint_escaped}","hashes":[],"logIndex":0,"rootHash":"{root_hex}","treeSize":1}}}}}}}}"#
+                r#"{{"uuid123":{{"body":"{body_b64}","integratedTime":{integrated_time},"logID":"{rekor_log_id}","logIndex":0,"verification":{{"inclusionProof":{{"checkpoint":"{checkpoint_escaped}","hashes":[],"logIndex":0,"rootHash":"{root_hex}","treeSize":1}}}}}}}}"#
             );
             (201, "application/json", resp.into_bytes())
+        } else if method == "GET" && path == "/api/v1/log/publicKey" {
+            (200, "application/x-pem-file", rekor_pem.as_bytes().to_vec())
         } else {
             (404, "application/json", b"{}".to_vec())
         }
@@ -379,6 +389,15 @@ fn rekor_v1_submission_and_offline_verification() {
     let root_hex = root_holder.lock().unwrap().clone();
     assert!(!root_hex.is_empty());
 
+    // Compute the key-bound Rekor --tlog-key ID from the verified checkpoint public key + origin.
+    let mut key_id_input = Vec::new();
+    key_id_input.extend_from_slice(b"rekor-checkpoint-key/v2\0");
+    key_id_input.extend_from_slice(&(rekor_pk.len() as u32).to_be_bytes());
+    key_id_input.extend_from_slice(&rekor_pk);
+    key_id_input.push(0);
+    key_id_input.extend_from_slice(origin.as_bytes());
+    let tlog_key_hex = hex::encode(pqvcs_kernel::crypto::jws::sha384_digest(&key_id_input));
+
     // Offline verification with pinned --tlog-root succeeds without network.
     let verify_out = tool.run([
         "verify",
@@ -390,8 +409,48 @@ fn rekor_v1_submission_and_offline_verification() {
     ]);
     assert!(
         verify_out.status.success(),
-        "Rekor offline verify failed: {}",
+        "Rekor offline verify (--tlog-root) failed: {}",
         String::from_utf8_lossy(&verify_out.stderr)
+    );
+
+    // Offline verification with pinned --tlog-key succeeds without network.
+    let verify_key_out = tool.run([
+        "verify",
+        "--key",
+        &key_id_hex,
+        "--tlog-key",
+        &tlog_key_hex,
+        artifact.to_str().unwrap(),
+    ]);
+    assert!(
+        verify_key_out.status.success(),
+        "Rekor offline verify (--tlog-key) failed: {}",
+        String::from_utf8_lossy(&verify_key_out.stderr)
+    );
+
+    // Stripping checkpoint_public_key from the sidecar must fail closed under --tlog-key.
+    let tlog_path = tool.dir().join("app.bin.pqsig.tlog.json");
+    let orig_proof = fs::read_to_string(&tlog_path).unwrap();
+    let stripped_proof = orig_proof.replace(
+        &format!(r#","checkpoint_public_key":"{}""#, hex::encode(rekor_pk)),
+        "",
+    );
+    assert_ne!(orig_proof, stripped_proof);
+    let forged_path = tool.dir().join("forged.tlog.json");
+    fs::write(&forged_path, stripped_proof).unwrap();
+    let forged_out = tool.run([
+        "verify",
+        "--key",
+        &key_id_hex,
+        "--tlog-proof",
+        forged_path.to_str().unwrap(),
+        "--tlog-key",
+        &tlog_key_hex,
+        artifact.to_str().unwrap(),
+    ]);
+    assert!(
+        !forged_out.status.success(),
+        "forged Rekor proof omitting checkpoint_public_key must be rejected"
     );
 }
 
