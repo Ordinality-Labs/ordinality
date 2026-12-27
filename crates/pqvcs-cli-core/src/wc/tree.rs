@@ -24,13 +24,13 @@ const MAX_PATH_BYTES: usize = 128 << 20;
 const MAX_DEPTH: usize = 256;
 /// Default maximum number of decoded trees (and object-kind probes) retained
 /// in a single [`TreeCache`] instance before least-recently-used eviction.
-const DEFAULT_TREE_CACHE_CAPACITY: usize = 4_096;
+pub(super) const DEFAULT_TREE_CACHE_CAPACITY: usize = 4_096;
 /// Default maximum number of subtree [`TreeStats`] entries retained in a single
 /// [`TreeCache`] instance before least-recently-used eviction.
-const DEFAULT_STATS_CACHE_CAPACITY: usize = 65_536;
+pub(super) const DEFAULT_STATS_CACHE_CAPACITY: usize = 65_536;
 /// Default maximum number of subtree conflict summaries retained in a single
 /// [`TreeCache`] instance before least-recently-used eviction.
-const DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY: usize = 65_536;
+pub(super) const DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY: usize = 65_536;
 
 mod budget;
 pub use budget::{validate_ord_tree_budget_cached, TreeBudget};
@@ -339,8 +339,8 @@ pub struct TreeCache<'a> {
     store: &'a dyn ObjectStore,
     pub(super) trees: BoundedLruMap<Option<Rc<Tree>>>,
     kinds: BoundedLruMap<Option<ObjectKind>>,
-    stats: BoundedLruMap<Option<TreeStats>>,
-    conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
+    pub(super) stats: BoundedLruMap<Option<TreeStats>>,
+    pub(super) conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
     blobs: HashMap<ObjectId, Rc<[u8]>>,
     blob_bytes: usize,
     blob_budget: usize,

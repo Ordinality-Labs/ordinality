@@ -248,7 +248,7 @@ classify_paths() {
         case "$path" in editors/vscode/*|crates/pqvcs-cli/*|rust-toolchain.toml|.github/workflows/check.yml) vscode_extension=true ;; esac
         case "$path" in infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;; esac
         case "$path" in
-            deploy/appliance/*|.dockerignore|rust-toolchain.toml|Cargo.lock|.github/workflows/check.yml|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;;
+            deploy/appliance/*|deploy/helm/*|.dockerignore|rust-toolchain.toml|Cargo.lock|.github/workflows/check.yml|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;;
         esac
 
         local crate_names=""

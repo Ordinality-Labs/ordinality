@@ -189,6 +189,7 @@ fn zeroed_entries_from_index(git_dir: &Path) -> Vec<DircEntry> {
             stat: StatFields::default(),
             mode: entry.mode,
             oid: entry.oid.to_vec(),
+            skip_worktree: false,
             path: entry.path.to_vec(),
         })
         .collect()
@@ -560,6 +561,7 @@ fn export_with_config_populates_verified_stats_only_for_direct_clean_head_commit
             stat: StatFields::default(),
             mode: hint.mode,
             oid: hint.oid.bytes().to_vec(),
+            skip_worktree: false,
             path: path.clone(),
         })
         .collect();

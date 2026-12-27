@@ -555,15 +555,17 @@ fn apply_local_sync(
     )?;
 
     if needs_checkout {
-        let (_, wc_state) = checkout::checkout_with_state(
+        let (_, wc_state, cached_trees) = checkout::checkout_with_state(
             &repo,
             &mut idx,
             &signer,
             &old_wc_change.tree,
             &next_wc_tree,
             bridge.take_wc_state(),
+            bridge.take_cached_trees(),
         )?;
         bridge.set_wc_state(wc_state);
+        bridge.set_cached_trees(cached_trees);
     }
 
     if active_was_pruned {

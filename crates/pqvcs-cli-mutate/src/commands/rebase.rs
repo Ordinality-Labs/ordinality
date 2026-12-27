@@ -237,6 +237,7 @@ pub(super) fn record_and_emit_rebase_plan(
             ops: std::slice::from_ref(&pending_op),
             batch: Some(batch),
             wc_state: bridge.take_wc_state(),
+            cached_trees: bridge.take_cached_trees(),
             head_transition: None,
             skip_checkout: plan.old_wc_tree == plan.new_wc_tree,
         },
@@ -247,6 +248,9 @@ pub(super) fn record_and_emit_rebase_plan(
     })?;
     if let Some(wc_state) = tx_res.wc_state {
         bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_res.cached_trees {
+        bridge.set_cached_trees(cached_trees);
     }
     let op = tx_res.op;
 

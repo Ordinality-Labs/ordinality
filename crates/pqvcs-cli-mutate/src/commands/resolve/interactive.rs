@@ -502,6 +502,7 @@ fn commit_wizard_resolution(
             }],
             batch: Some(batch),
             wc_state: bridge.take_wc_state(),
+            cached_trees: bridge.take_cached_trees(),
             head_transition: None,
             skip_checkout: false,
         },
@@ -516,6 +517,9 @@ fn commit_wizard_resolution(
     let op = tx_result.op;
     if let Some(wc_state) = tx_result.wc_state {
         bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_result.cached_trees {
+        bridge.set_cached_trees(cached_trees);
     }
     let checkout_report = tx_result.report;
     crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(

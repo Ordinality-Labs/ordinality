@@ -789,6 +789,9 @@ fn runtime_quota_enforcement_for_max_repos_max_seats_and_license_status_usage() 
             groups_claim: "groups".to_owned(),
             cert_ttl_secs: 600,
             jwks: vec![jwk],
+            jwks_uri: None,
+            jwks_refresh_secs: 300,
+            jwks_ca_cert_file: None,
             group_bindings: vec![OidcGroupBinding {
                 group: "engineering".to_owned(),
                 grants: vec!["enrolled-reader".to_owned()],
