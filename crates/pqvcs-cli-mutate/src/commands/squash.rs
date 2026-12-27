@@ -122,7 +122,7 @@ fn squash_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
-    if args.patch && !is_terminal {
+    if args.patch && !ctx.is_interactive(is_terminal) {
         return Err(CliError::Editor(
             "ord squash -p/--patch requires an interactive terminal".to_owned(),
         ));
@@ -214,7 +214,11 @@ fn squash_with_terminal_and_input(
         });
     }
 
-    let message = if args.message.is_none() && args.paths.is_empty() && !args.patch && is_terminal {
+    let message = if args.message.is_none()
+        && args.paths.is_empty()
+        && !args.patch
+        && ctx.is_interactive(is_terminal)
+    {
         let prompt = {
             let repo = ctx.open_repo(LockMode::Read)?;
             super::bisect::refuse_bisect_in_progress(&repo)?;

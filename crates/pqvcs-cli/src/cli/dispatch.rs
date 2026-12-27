@@ -504,7 +504,7 @@ fn scan_leading_global_flags(args: &[OsString], mut idx: usize) -> LeadingScan {
         }
         if matches!(
             text,
-            "--no-pager" | "--json" | "-q" | "--quiet" | "-v" | "--verbose"
+            "--no-pager" | "--json" | "--non-interactive" | "-q" | "--quiet" | "-v" | "--verbose"
         ) {
             idx = idx.saturating_add(1);
             continue;
