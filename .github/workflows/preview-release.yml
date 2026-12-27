@@ -262,8 +262,15 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add aarch64-pc-windows-msvc
-          cargo build --locked --profile release-dist --target aarch64-pc-windows-msvc -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+          cargo build --locked --profile release-dist --target aarch64-pc-windows-msvc -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client
           ./target/aarch64-pc-windows-msvc/release-dist/ord.exe --version
+          hosted_help="$(./target/aarch64-pc-windows-msvc/release-dist/ord.exe hosted --help)"
+          for sub in login policy-pull proof-push sync-status; do
+            if ! grep -Fq "$sub" <<< "$hosted_help"; then
+              echo "::error::Missing hosted subcommand '$sub' in preview Windows ARM64 ord binary" >&2
+              exit 1
+            fi
+          done
           ./target/aarch64-pc-windows-msvc/release-dist/pqvcs-sign.exe --version
       - name: Package Windows ARM64 archives
         shell: pwsh
@@ -348,10 +355,18 @@ jobs:
             -PeSummaryOut "record-${{ matrix.env }}.pe.txt" `
             -SignPeSummaryOut "record-${{ matrix.env }}.pqvcs-sign.pe.txt" `
             -Profile release-dist `
+            -Features 'pqvcs-cli/hosted-client' `
             @binArgs
           if ('${{ matrix.env }}' -eq 'a') {
             & .\dist-windows\ord.exe --version
             if ($LASTEXITCODE -ne 0) { throw 'ord.exe --version failed' }
+            $hostedHelp = (& .\dist-windows\ord.exe hosted --help) -join "`n"
+            if ($LASTEXITCODE -ne 0) { throw 'ord.exe hosted --help failed' }
+            foreach ($sub in @('login', 'policy-pull', 'proof-push', 'sync-status')) {
+              if (-not $hostedHelp.Contains($sub)) {
+                throw "Missing hosted subcommand '$sub' in preview Windows x86_64 ord binary"
+              }
+            }
             & .\dist-windows\pqvcs-sign.exe --version
             if ($LASTEXITCODE -ne 0) { throw 'pqvcs-sign.exe --version failed' }
           }

@@ -339,11 +339,43 @@ impl IdentityState {
         sig: &Signature,
         verify: bool,
     ) -> Result<IdentityChangeToApply, KernelError> {
+        self.check_inner(
+            kind,
+            index,
+            entry_id,
+            profile,
+            payload,
+            verify.then_some(sig),
+        )
+    }
+
+    /// Checks an identity-log entry during replay without verifying its
+    /// signature or requiring an owned [`Signature`].
+    pub(crate) fn check_replay(
+        &self,
+        kind: RecordType,
+        index: u64,
+        entry_id: &[u8],
+        profile: Profile,
+        payload: &[u8],
+    ) -> Result<IdentityChangeToApply, KernelError> {
+        self.check_inner(kind, index, entry_id, profile, payload, None)
+    }
+
+    fn check_inner(
+        &self,
+        kind: RecordType,
+        index: u64,
+        entry_id: &[u8],
+        profile: Profile,
+        payload: &[u8],
+        verify_sig: Option<&Signature>,
+    ) -> Result<IdentityChangeToApply, KernelError> {
         match kind {
             RecordType::Identity => {
                 let p = Payload::<IdentityRecord>::decode(payload)?;
                 let signer = self.signer(&p.header, p.record.change.public_key())?;
-                if verify {
+                if let Some(sig) = verify_sig {
                     verify_payload(DomainTag::IDENTITY, profile, &signer, payload, sig)?;
                 }
                 let signer = signer.key_id();
@@ -361,7 +393,7 @@ impl IdentityState {
             RecordType::Approval => {
                 let p = Payload::<ApprovalRecord>::decode(payload)?;
                 let signer = self.signer(&p.header, None)?;
-                if verify {
+                if let Some(sig) = verify_sig {
                     verify_payload(DomainTag::APPROVAL, profile, &signer, payload, sig)?;
                 }
                 let approver = signer.key_id();
