@@ -139,6 +139,25 @@ impl Repo {
         lock_timeout: Option<Duration>,
         command: Option<&str>,
     ) -> Result<Self, CliError> {
+        Self::open_discovered_without_oplog_check_with_mode_selector(
+            discovered,
+            |_| mode,
+            lock_timeout,
+            command,
+        )
+    }
+
+    /// Opens an already-discovered repository directly at `discovered.root`
+    /// without re-walking ancestor directories, selecting the [`LockMode`] via
+    /// `select_mode` once the shared `.ord` directory is located (before
+    /// opening or acquiring `.ord/lock`), while deferring `.ord/oplog`
+    /// ownership verification until [`Repo::verify_oplog_owner`] is called.
+    pub fn open_discovered_without_oplog_check_with_mode_selector(
+        discovered: &DiscoveredRepo,
+        select_mode: impl FnOnce(&Path) -> LockMode,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
+    ) -> Result<Self, CliError> {
         #[cfg(unix)]
         let uid = rustix::process::geteuid().as_raw();
         #[cfg(unix)]
@@ -151,14 +170,15 @@ impl Repo {
         #[cfg(not(any(unix, windows)))]
         let mut check_owner = |_: &Path, _: &fs::Metadata| Ok(());
 
-        let lock_access = match mode {
-            LockMode::Write => FileAccess::ReadWrite,
-            LockMode::Read => FileAccess::Read,
+        let mut select_mode = Some(select_mode);
+        let mut select_mode_once = |shared_dir: &Path| {
+            select_mode
+                .take()
+                .map_or(LockMode::Read, |select| select(shared_dir))
         };
         match Self::try_open_at_root(
             &discovered.root,
-            lock_access,
-            mode,
+            &mut select_mode_once,
             lock_timeout,
             command,
             OplogCheck::Defer,
@@ -176,8 +196,7 @@ impl Repo {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn try_open_at_root(
         root: &Path,
-        lock_access: FileAccess,
-        mode: LockMode,
+        select_mode: &mut impl FnMut(&Path) -> LockMode,
         lock_timeout: Option<Duration>,
         command: Option<&str>,
         oplog_check: OplogCheck,
@@ -194,8 +213,7 @@ impl Repo {
             root,
             &dir,
             &dir_subject,
-            lock_access,
-            mode,
+            select_mode,
             lock_timeout,
             command,
             oplog_check,
@@ -221,6 +239,11 @@ impl Repo {
         check_owner(&dir, &dir_subject)?;
         check_file_owner(&config_path, &config_file, &config_meta, check_owner)?;
 
+        let mode = select_mode(&dir);
+        let lock_access = match mode {
+            LockMode::Write => FileAccess::ReadWrite,
+            LockMode::Read => FileAccess::Read,
+        };
         let lock_path = dir.join("lock");
         // Self-heal a missing `.ord/lock` safely while preserving ownership and symlink checks.
         let lock_file = lock::open_or_create_lock_file(&dir, &lock_path, lock_access, check_owner)?;

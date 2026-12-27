@@ -630,6 +630,40 @@ impl RunContext {
         self.open_repo_without_oplog_check(mode)
     }
 
+    /// Opens the repository at [`Self::repo_dir`] in a single discovery pass,
+    /// selecting the [`LockMode`] via `select_mode` once the shared `.ord`
+    /// directory is located (before acquiring `.ord/lock`).
+    pub fn open_repo_with_mode_selector(
+        &self,
+        select_mode: impl FnOnce(&Path) -> LockMode,
+    ) -> Result<Repo, CliError> {
+        let cached = self.cache.lock().discovered_repo.clone();
+        match cached {
+            Some(Some(discovered)) => Repo::open_discovered_without_oplog_check_with_mode_selector(
+                &discovered,
+                select_mode,
+                self.lock_timeout,
+                self.command_label,
+            ),
+            Some(None) => Err(CliError::NoRepository),
+            None => {
+                let repo = Repo::open_without_oplog_check_with_mode_selector(
+                    self.repo_dir(),
+                    select_mode,
+                    self.lock_timeout,
+                    self.command_label,
+                )?;
+                let discovered = DiscoveredRepo {
+                    root: repo.root().to_path_buf(),
+                    workspace_dir: repo.workspace_dir().to_path_buf(),
+                    repo_dir: repo.dir().to_path_buf(),
+                };
+                self.cache.lock().discovered_repo = Some(Some(discovered));
+                Ok(repo)
+            }
+        }
+    }
+
     /// Opens the repository at [`Self::repo_dir`] using this context's lock
     /// timeout override and command label while deferring `.ord/oplog`
     /// ownership verification until [`Repo::verify_oplog_owner`] is called.

@@ -28,13 +28,16 @@ use std::sync::Arc;
 mod base_cache;
 mod delta;
 mod frame;
+mod window;
 mod writer;
 
 pub(super) use base_cache::{DeltaBaseCache, DEFAULT_DELTA_CACHE_BYTES};
 use frame::{read_and_decode_frame, read_exact_at, DecodedFrame};
+#[cfg(debug_assertions)]
+pub use window::DeltaWindowProbe;
 pub use writer::write_pack_stream;
 #[cfg(debug_assertions)]
-pub use writer::{write_pack, write_v1_pack};
+pub use writer::{write_pack, write_pack_stream_with_workers, write_v1_pack};
 
 use super::fs::MAX_OBJECT_LEN;
 use super::verified;
