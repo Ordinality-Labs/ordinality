@@ -1423,7 +1423,7 @@ impl<'a> Ctx<'a> {
             } else {
                 abs_path(root, parent)
             };
-            let mut listing: Option<Listing> = Some(HashMap::new());
+            let (mut names, mut readable) = (Listing::new(), true);
             if let Some(abs) = abs {
                 #[cfg(test)]
                 {
@@ -1431,7 +1431,6 @@ impl<'a> Ctx<'a> {
                 }
                 match fs::read_dir(&abs) {
                     Ok(rd) => {
-                        let names = listing.as_mut().expect("initialized to Some");
                         for e in rd {
                             let e = e.map_err(|e| CliError::io(abs.as_path(), e))?;
                             if let Some(n) = os_bytes(&e.file_name()) {
@@ -1440,11 +1439,12 @@ impl<'a> Ctx<'a> {
                         }
                     }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => listing = None,
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => readable = false,
                     Err(e) => return Err(CliError::io(abs.as_path(), e)),
                 }
             }
-            self.listings.insert(parent.to_vec(), listing);
+            self.listings
+                .insert(parent.to_vec(), readable.then_some(names));
         }
         Ok(self.listings.get(parent).and_then(Option::as_ref))
     }
