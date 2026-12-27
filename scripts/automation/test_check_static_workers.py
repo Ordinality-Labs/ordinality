@@ -820,13 +820,22 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
         self.assertIn("error[E0001]: simulated clippy diagnostic", proc_fail.stderr)
 
         # 5. --ci-lane NoDefaultBackend, FaultInjection, and E5 (plus decoupled --ci-doctests stdout split).
-        for lane, extra, expected_json_count in (("NoDefaultBackend", ["--evidence-dir", str(root / "ev1")], 2), ("FaultInjection", ["--evidence-dir", str(root / "ev2")], 2), ("E5", [], 3)):
+        for lane, extra, expected_json_count in (("NoDefaultBackend", ["--evidence-dir", str(root / "ev1")], 3), ("FaultInjection", ["--evidence-dir", str(root / "ev2")], 2), ("E5", [], 3)):
             with self.subTest(lane=lane):
                 units_lane = root / f"units-{lane}.jsonl"
                 proc_l, calls_l = run_sh(["--ci-lane", lane, *extra, "--active-units-file", str(units_lane)])
                 self.assertEqual(proc_l.returncode, 0, proc_l.stdout + proc_l.stderr)
                 l_json = [c for c in calls_l if "--message-format=json-render-diagnostics" in c]
                 self.assertEqual(len(l_json), expected_json_count, l_json)
+                if lane == "NoDefaultBackend":
+                    no_default_calls = [c for c in l_json if "--no-default-features" in c]
+                    self.assertEqual(len(no_default_calls), 2, no_default_calls)
+                    self.assertIn("--lib", no_default_calls[0])
+                    self.assertNotIn("--test", no_default_calls[0])
+                    self.assertNotIn("pqvcs-kernel", no_default_calls[0])
+                    self.assertNotIn("--lib", no_default_calls[1])
+                    for target in ("integration", "unit_backend", "backend_integration"):
+                        self.assertIn(target, no_default_calls[1])
                 recorded = [json.loads(l) for l in units_lane.read_text(encoding="utf-8").splitlines() if l.strip()]
                 self.assertEqual(len(recorded), expected_json_count)
         units_doc = root / "units-doctests.jsonl"
