@@ -4,4 +4,5 @@ pub mod app;
 pub mod client;
 pub mod graph;
 pub mod model;
+pub mod sanitize;
 pub mod ui;

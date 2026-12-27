@@ -563,6 +563,82 @@ class AwsLcPrefixTest(unittest.TestCase):
                 else:
                     self.assertNotIn("- name: Save AWS-LC static prefix cache", body)
 
+    def test_check_yml_retries_aws_lc_prefix_restore_with_bounded_backoff(self) -> None:
+        text = CHECK_YML.read_text(encoding="utf-8")
+        expected_jobs = (
+            "linux_build",
+            "linux_static",
+            "linux_secondary",
+            "linux_sign_action",
+            "linux_verify_proof_action",
+            "windows_build",
+            "windows_static",
+            "windows_e5",
+            "windows_secondary_fault_build",
+            "windows_secondary_no_default",
+            "windows_pr_core_build",
+            "macos_build",
+            "macos_clippy",
+            "macos_secondary",
+            "macos_extra_checks",
+        )
+        for job_name in expected_jobs:
+            with self.subTest(job=job_name):
+                match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+                assert match is not None
+                body = match.group(1)
+
+                self.assertIn("- name: Restore AWS-LC static prefix cache", body)
+                self.assertIn("- name: Restore AWS-LC static prefix cache (retry 1)", body)
+                self.assertIn("- name: Restore AWS-LC static prefix cache (retry 2)", body)
+                self.assertNotIn("retry 3", body)
+                self.assertIn("id: aws_lc_cache", body)
+                self.assertIn("id: aws_lc_cache_retry_1", body)
+                self.assertIn("id: aws_lc_cache_retry_2", body)
+
+                if job_name.startswith("windows_"):
+                    self.assertIn("Start-Sleep -Seconds 5", body)
+                    self.assertIn("Start-Sleep -Seconds 10", body)
+                else:
+                    self.assertIn("sleep 5", body)
+                    self.assertIn("sleep 10", body)
+
+                activate_match = re.search(
+                    r"^      - name: Activate AWS-LC static prefix\n(.*?)(?=^      - |\Z)",
+                    body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(activate_match, f"{job_name} missing Activate AWS-LC static prefix")
+                assert activate_match is not None
+                activate_body = activate_match.group(1)
+                self.assertIn(
+                    "(steps.aws_lc_cache.outputs.cache-hit == 'true' || "
+                    "steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || "
+                    "steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')",
+                    activate_body,
+                )
+
+                if job_name == "linux_static":
+                    for step_name in (
+                        "Wait before retrying AWS-LC static prefix cache restore (attempt 2)",
+                        "Restore AWS-LC static prefix cache (retry 1)",
+                        "Wait before retrying AWS-LC static prefix cache restore (attempt 3)",
+                        "Restore AWS-LC static prefix cache (retry 2)",
+                    ):
+                        step_match = re.search(
+                            rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)",
+                            body,
+                            flags=re.MULTILINE | re.DOTALL,
+                        )
+                        self.assertIsNotNone(step_match, f"linux_static missing {step_name}")
+                        assert step_match is not None
+                        self.assertIn("needs.scope.outputs.linux_rust == 'true'", step_match.group(1))
+
     def test_repro_yml_unsets_aws_lc_sys_system_dir(self) -> None:
         text = REPRO_YML.read_text(encoding="utf-8")
         step_idx = text.find("- name: Record build")
