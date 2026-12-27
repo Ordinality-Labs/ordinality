@@ -59,7 +59,7 @@ const PARALLEL_BATCH_THRESHOLD: usize = 2;
 const PARALLEL_HASH_SIG_THRESHOLD: u64 = 256 * 1024;
 
 /// Flags for `pqvcs-sign verify`.
-#[derive(Debug, Args)]
+#[derive(Debug, PartialEq, Eq, Args)]
 pub struct VerifyArgs {
     /// The files to verify.
     #[arg(required = true, value_name = "FILES")]
@@ -148,7 +148,7 @@ pub struct VerifyArgs {
 }
 
 /// Flags for `pqvcs-sign inspect`.
-#[derive(Debug, Args)]
+#[derive(Debug, PartialEq, Eq, Args)]
 pub struct InspectArgs {
     /// The signature file to show.
     #[arg(value_name = "FILE.pqsig")]
