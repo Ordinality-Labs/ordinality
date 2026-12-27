@@ -47,13 +47,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Cache aws_lc_primitive_boundary binary
+      - name: Restore aws_lc_primitive_boundary cache
         id: boundary_cache
         if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/debug/examples/aws_lc_primitive_boundary
-          key: aws-lc-primitive-boundary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          key: aws-lc-primitive-boundary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/pqvcs-server-sim/examples/aws_lc_primitive_boundary.rs', 'crates/pqvcs-kernel/build.rs', 'crates/pqvcs-kernel/src/**/*.rs', 'crates/pqvcs-server-identity/src/**/*.rs', 'crates/pqvcs-path-guard/src/**/*.rs', 'crates/pqvcs-server-error/src/**/*.rs', 'crates/pqvcs-server-foundation/src/**/*.rs', 'crates/pqvcs-wire/src/**/*.rs') }}
       - name: Setup pinned Rust toolchain
         if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
         uses: ./actions/setup-rust-toolchain
@@ -66,6 +66,13 @@ jobs:
           CARGO_INCREMENTAL: 0
           CARGO_PROFILE_DEV_DEBUG: 0
         run: cargo build --locked -p pqvcs-server-sim --example aws_lc_primitive_boundary
+      - name: Save aws_lc_primitive_boundary cache
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && github.ref == 'refs/heads/main' && steps.boundary_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/examples/aws_lc_primitive_boundary
+          key: ${{ steps.boundary_cache.outputs.cache-primary-key }}
       - name: Run full docs/m4..m8 Python unittest suites
         shell: bash
         run: |

@@ -21,6 +21,7 @@ PROBE_PS1 = ROOT / "scripts" / "sccache-probe.ps1"
 EXPORT_ACTION_JS = ROOT / "actions" / "export-gha-cache-env" / "index.js"
 PRUNE_SCRIPT = ROOT / "scripts" / "prune-gha-target-caches.py"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
+NIGHTLY_WORKFLOW = ROOT / ".github" / "workflows" / "nightly.yml"
 CHECK_SH = ROOT / "scripts" / "check.sh"
 GRAPH_HELPER = ROOT / "scripts" / "ci-scope-graph.py"
 
@@ -427,6 +428,7 @@ cat "{caches_file.as_posix()}"
                     "cargo-deny-",
                     "node-cache-",
                     "sentry-sidecar-",
+                    "aws-lc-primitive-boundary-",
                 ):
                     self.assertNotIn(
                         forbidden_prefix,
@@ -435,6 +437,7 @@ cat "{caches_file.as_posix()}"
                     )
 
         expected_pairs = [
+            ("linux_conformance_static", "Restore aws_lc_primitive_boundary cache", "Save aws_lc_primitive_boundary cache", "boundary_cache"),
             ("linux_prototype_browser", "Restore Playwright Chromium browser binaries cache", "Save Playwright Chromium browser binaries cache", "playwright_cache"),
             ("linux_pulumi", "Restore npm cache", "Save npm cache", "npm_cache"),
             ("linux_static", "Restore cargo-deny cache", "Save cargo-deny cache", "cargo_deny_cache"),
@@ -486,8 +489,70 @@ cat "{caches_file.as_posix()}"
                 self.assertIn("continue-on-error: true", save_body)
                 self.assertIn(f"key: ${{{{ steps.{step_id}.outputs.cache-primary-key }}}}", save_body)
 
+        # Verify nightly.yml also splits aws-lc-primitive-boundary-* into restore + refs/heads/main save
+        # and neither workflow hashes all crates/**/*.rs files in the boundary cache key.
+        nightly_text = NIGHTLY_WORKFLOW.read_text(encoding="utf-8")
+        for wf_name, wf_text, job_name, expected_guard in (
+            ("check.yml", text, "linux_conformance_static", main_guard),
+            ("nightly.yml", nightly_text, "tier4_milestone_python", "github.ref == 'refs/heads/main'"),
+        ):
+            with self.subTest(workflow=wf_name, job=job_name):
+                job_match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    wf_text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(job_match, f"{wf_name} missing job {job_name}")
+                assert job_match is not None
+                job_body = job_match.group(1)
+                self.assertNotIn(f"uses: actions/cache@{cache_sha}", job_body)
+                restore_match = re.search(
+                    r"^      - name: Restore aws_lc_primitive_boundary cache\n((?:        [^\n]*\n)+)",
+                    job_body,
+                    flags=re.MULTILINE,
+                )
+                save_match = re.search(
+                    r"^      - name: Save aws_lc_primitive_boundary cache\n((?:        [^\n]*\n)+)",
+                    job_body,
+                    flags=re.MULTILINE,
+                )
+                self.assertIsNotNone(restore_match, f"{wf_name} {job_name} missing boundary restore step")
+                self.assertIsNotNone(save_match, f"{wf_name} {job_name} missing boundary save step")
+                assert restore_match is not None and save_match is not None
+                restore_body = restore_match.group(1)
+                save_body = save_match.group(1)
+                self.assertIn(f"uses: actions/cache/restore@{cache_sha}", restore_body)
+                self.assertNotIn("'crates/**/*.rs'", restore_body)
+                self.assertIn("crates/pqvcs-server-sim/examples/aws_lc_primitive_boundary.rs", restore_body)
+                self.assertIn(f"uses: actions/cache/save@{cache_sha}", save_body)
+                self.assertIn(expected_guard, save_body)
+                self.assertIn("steps.boundary_cache.outputs.cache-hit != 'true'", save_body)
+                self.assertIn("continue-on-error: true", save_body)
+                self.assertIn("key: ${{ steps.boundary_cache.outputs.cache-primary-key }}", save_body)
+
+        # Verify prune_target_caches waits on Sentry sidecar jobs so superseded sidecar caches prune same-run.
+        prune_job_match = re.search(
+            r"^  prune_target_caches:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(prune_job_match, "missing prune_target_caches job")
+        assert prune_job_match is not None
+        needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", prune_job_match.group(1), flags=re.MULTILINE)
+        self.assertIsNotNone(needs_match, "prune_target_caches missing needs list")
+        assert needs_match is not None
+        prune_needs = {item.strip() for item in needs_match.group(1).split(",") if item.strip()}
+        self.assertIn("linux_sentry_sidecar", prune_needs)
+        self.assertIn("windows_sentry_sidecar", prune_needs)
+
         mod = _load_prune_gha_module()
-        for family in ("sentry-sidecar", "cargo-registry-packed", "aws-lc-prefix"):
+        for family in (
+            "sentry-sidecar",
+            "cargo-registry-packed",
+            "aws-lc-prefix",
+            "aws-lc-primitive-boundary",
+            "node-cache",
+        ):
             self.assertIn(family, mod.FAMILY_ORDER)
             self.assertNotIn(family, mod.AGE_ONLY_FAMILIES)
 

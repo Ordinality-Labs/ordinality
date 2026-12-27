@@ -13,8 +13,14 @@ from unittest import mock
 
 try:
     from scripts.automation.harness_helpers import write_executable
+    from scripts.automation.prune_gha_target_caches_boundary_test import (
+        PruneGhaTargetCachesBoundaryAndHeadroomMixin,
+    )
 except ModuleNotFoundError:
     from harness_helpers import write_executable
+    from prune_gha_target_caches_boundary_test import (
+        PruneGhaTargetCachesBoundaryAndHeadroomMixin,
+    )
 
 from scripts import prune_gha_target_caches as _prune_gha_target_caches
 
@@ -26,7 +32,7 @@ def _load_prune_gha_module():
     return _prune_gha_target_caches
 
 
-class PruneGhaTargetCachesTest(unittest.TestCase):
+class PruneGhaTargetCachesTest(PruneGhaTargetCachesBoundaryAndHeadroomMixin, unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

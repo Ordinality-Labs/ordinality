@@ -13,6 +13,8 @@ the target git ref (default: `refs/heads/main`) across managed cache families:
   - `sentry-sidecar`: `sentry-sidecar-target-<os>-<arch>-*` and
     `sentry-sidecar-cargo-registry-<os>-<arch>-*`
   - `aws-lc-prefix-[v<N>-]<os>-<arch>-*`
+  - `aws-lc-primitive-boundary-<os>-<arch>-*`
+  - `node-cache-<os>-<arch>-<tool>-*`
   - `sccache-gha-<os>-<arch>-*` (age-only expiration)
 
 Keeps the newest `--keep` entry/entries per lane or prefix (default: 1),
@@ -31,7 +33,7 @@ Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
 on `refs/heads/main` are never modified.
 
 Usage:
-    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 2560] [--pr-max-age-days 3] [--max-workers 4] [--dry-run]
+    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 2560] [--warn-total-mib 8192] [--pr-max-age-days 3] [--max-workers 4] [--dry-run]
 """
 
 from __future__ import annotations
@@ -67,8 +69,12 @@ AWS_LC_PREFIX_KEY_RE = re.compile(
     r"^aws-lc-prefix-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-",
     re.IGNORECASE,
 )
+AWS_LC_BOUNDARY_KEY_RE = re.compile(r"^(aws-lc-primitive-boundary-[^-]+-[^-]+)-")
+NODE_CACHE_KEY_RE = re.compile(r"^(node-cache-[^-]+-[^-]+-[^-]+)-")
 SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
+
+GHA_CACHE_CAP_MIB = 10240
 
 # Cache families that store many distinct compilation-unit entries under one prefix
 # and must be expired by inactivity age rather than `--keep N`.
@@ -83,6 +89,8 @@ FAMILY_ORDER = (
     "cargo-deny-advisory-db",
     "sentry-sidecar",
     "aws-lc-prefix",
+    "aws-lc-primitive-boundary",
+    "node-cache",
     "sccache-gha",
     "stale-pr",
 )
@@ -147,6 +155,12 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("aws-lc-prefix-"):
         match = AWS_LC_PREFIX_KEY_RE.match(cache_key)
         return ("aws-lc-prefix", f"aws-lc-prefix-{match.group(1)}") if match else None
+    if cache_key.startswith("aws-lc-primitive-boundary-"):
+        match = AWS_LC_BOUNDARY_KEY_RE.match(cache_key)
+        return ("aws-lc-primitive-boundary", match.group(1)) if match else None
+    if cache_key.startswith("node-cache-"):
+        match = NODE_CACHE_KEY_RE.match(cache_key)
+        return ("node-cache", match.group(1)) if match else None
     if cache_key.startswith("sccache/"):
         return ("sccache-gha", "sccache/")
     if cache_key.startswith("sccache-gha-"):
@@ -569,8 +583,9 @@ def main(argv: list[str]) -> int:
             "Delete superseded or stale rust-target-*, v0-rust-*, cargo-registry-packed-*, "
             "codeql-rust-target-*, ord-verify-proof-build-*, pqvcs-sign-build-*, "
             "pqvcs-build-firewall-*, cargo-deny-advisory-db-*, sentry-sidecar-target-*, "
-            "sentry-sidecar-cargo-registry-*, aws-lc-prefix-*, and sccache-gha-* GitHub Actions "
-            "caches on main, plus all caches on stale PR refs."
+            "sentry-sidecar-cargo-registry-*, aws-lc-prefix-*, aws-lc-primitive-boundary-*, "
+            "node-cache-*, and sccache-gha-* GitHub Actions caches on main, plus all caches "
+            "on stale PR refs."
         )
     )
     parser.add_argument(
@@ -600,6 +615,12 @@ def main(argv: list[str]) -> int:
         type=int,
         default=2560,
         help="Maximum retained MiB for target-ref sccache/ caches after age expiry (0 to disable; default: 2560).",
+    )
+    parser.add_argument(
+        "--warn-total-mib",
+        type=int,
+        default=8192,
+        help="Warn when projected post-prune total cache footprint exceeds this MiB threshold (0 to disable; default: 8192).",
     )
     parser.add_argument(
         "--pr-max-age-days",
@@ -644,6 +665,9 @@ def main(argv: list[str]) -> int:
         return 2
     if args.sccache_max_mib < 0:
         print("prune-gha-target-caches: error: --sccache-max-mib must be >= 0.", file=sys.stderr)
+        return 2
+    if args.warn_total_mib < 0:
+        print("prune-gha-target-caches: error: --warn-total-mib must be >= 0.", file=sys.stderr)
         return 2
     if args.pr_max_age_days < 0:
         print("prune-gha-target-caches: error: --pr-max-age-days must be >= 0.", file=sys.stderr)
@@ -693,14 +717,34 @@ def main(argv: list[str]) -> int:
     )
     kept_bytes = sum(int(c.get("size_in_bytes") or 0) for c in plan.kept)
     delete_bytes = sum(int(a.entry.get("size_in_bytes") or 0) for a in plan.to_delete)
+    total_bytes = sum(int(c.get("size_in_bytes") or 0) for c in caches)
+    projected_total_bytes = max(0, total_bytes - delete_bytes)
+    mib = 1024 * 1024
+    total_mib = total_bytes / mib
+    projected_mib = projected_total_bytes / mib
+    projected_pct = (projected_mib / GHA_CACHE_CAP_MIB) * 100.0
 
     print(
         f"prune-gha-target-caches: found {len(caches)} total caches; "
-        f"keeping {len(plan.kept)} ({kept_bytes / (1024 * 1024):.1f} MiB) and "
-        f"pruning {len(plan.to_delete)} ({delete_bytes / (1024 * 1024):.1f} MiB) "
+        f"keeping {len(plan.kept)} ({kept_bytes / mib:.1f} MiB) and "
+        f"pruning {len(plan.to_delete)} ({delete_bytes / mib:.1f} MiB) "
         f"managed entries on {args.ref}"
         + (" and stale PR refs." if prune_stale_prs else ".")
     )
+    print(
+        f"prune-gha-target-caches: total footprint {total_mib:.1f} MiB -> "
+        f"projected post-prune {projected_mib:.1f} MiB / {GHA_CACHE_CAP_MIB} MiB "
+        f"({projected_pct:.1f}% of 10 GiB cap)."
+    )
+    if args.warn_total_mib > 0 and projected_total_bytes > args.warn_total_mib * mib:
+        warn_msg = (
+            f"prune-gha-target-caches: warning: projected post-prune cache footprint "
+            f"{projected_mib:.1f} MiB ({projected_pct:.1f}% of {GHA_CACHE_CAP_MIB} MiB cap) "
+            f"exceeds --warn-total-mib threshold ({args.warn_total_mib} MiB)."
+        )
+        print(warn_msg)
+        if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
+            print(f"::warning title=GitHub Actions cache headroom low::{warn_msg}")
     for family in FAMILY_ORDER:
         stats = plan.family_stats.get(family)
         if stats is None:

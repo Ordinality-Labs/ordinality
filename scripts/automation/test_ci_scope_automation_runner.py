@@ -555,7 +555,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_workflow_concurrency",
                 ],
             ),
-            ([".github/workflows/nightly.yml"], ["test_workflow_cache_keys"]),
+            ([".github/workflows/nightly.yml"], ["test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys"]),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
             (
                 ["scripts/ci-scope.sh"],
