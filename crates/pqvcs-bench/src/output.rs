@@ -24,6 +24,10 @@ use pqvcs_kernel::crypto::default_backend;
 use crate::chunking::{ChunkingReport, DEFAULT_EDITS};
 use crate::runner::{BenchConfig, ConfigResult};
 use crate::stats::Summary;
+use crate::storage::StorageReports;
+use crate::suites::Suite;
+
+mod storage;
 
 /// Metric names, as they appear in the CSV `metric` column.
 pub mod metric {
@@ -69,6 +73,32 @@ pub mod metric {
     pub(crate) const CHUNK_FS_BATCH_TOTAL_TIME: &str = "chunk_fs_batch_total_time";
     /// Effective end-to-end `FsStoreBatch` throughput in MiB/s.
     pub(crate) const CHUNK_FS_BATCH_THROUGHPUT: &str = "chunk_fs_batch_throughput";
+    /// Object-store read latency in nanoseconds.
+    pub(crate) const READ_LATENCY: &str = "read_latency";
+    /// Object-store read throughput in MiB/s.
+    pub(crate) const READ_THROUGHPUT: &str = "read_throughput";
+    /// Packfile creation or consolidation latency in nanoseconds.
+    pub(crate) const PACK_LATENCY: &str = "pack_latency";
+    /// Total uncompressed bytes packed.
+    pub(crate) const PACK_UNCOMPRESSED_BYTES: &str = "pack_uncompressed_bytes";
+    /// Final `.pack` file size in bytes.
+    pub(crate) const PACK_BYTES: &str = "pack_bytes";
+    /// Packfile compression ratio (`pack_bytes / uncompressed_bytes`).
+    pub(crate) const PACK_COMPRESSION_RATIO: &str = "pack_compression_ratio";
+    /// Packfile throughput in MiB/s.
+    pub(crate) const PACK_THROUGHPUT: &str = "pack_throughput";
+    /// Small-object `FsStoreBatch` ingestion latency in nanoseconds.
+    pub(crate) const FS_BATCH_INGEST_TIME: &str = "fs_batch_ingest_time";
+    /// Small-object `FsStoreBatch::finish` commit latency in nanoseconds.
+    pub(crate) const FS_BATCH_COMMIT_TIME: &str = "fs_batch_commit_time";
+    /// Small-object `FsStoreBatch` end-to-end latency in nanoseconds.
+    pub(crate) const FS_BATCH_TOTAL_TIME: &str = "fs_batch_total_time";
+    /// Small-object `FsStoreBatch` end-to-end throughput in MiB/s.
+    pub(crate) const FS_BATCH_THROUGHPUT: &str = "fs_batch_throughput";
+    /// Standalone `crc32c` or `FileLogStorage::open` latency in nanoseconds.
+    pub(crate) const CRC32C_LATENCY: &str = "crc32c_latency";
+    /// Standalone `crc32c` or `FileLogStorage::open` throughput in MiB/s.
+    pub(crate) const CRC32C_THROUGHPUT: &str = "crc32c_throughput";
 }
 
 /// The CSV header row.
@@ -134,8 +164,14 @@ impl Environment {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        let suites_json = config
+            .suites
+            .iter()
+            .map(|suite| json_string(suite.label()))
+            .collect::<Vec<_>>()
+            .join(", ");
         let mut s = String::from("{\n");
-        let fields: [(&str, String); 11] = [
+        let fields: [(&str, String); 12] = [
             ("cpu_model", json_string(&self.cpu_model)),
             ("cpu_cores", self.cpu_cores.to_string()),
             ("ram_bytes", self.ram_bytes.to_string()),
@@ -147,6 +183,7 @@ impl Environment {
             ("seed", self.seed.to_string()),
             ("writers", format!("[{}]", list(&config.writers))),
             ("change_sizes", format!("[{}]", list(&config.sizes))),
+            ("suites", format!("[{suites_json}]")),
         ];
         for (i, (name, value)) in fields.iter().enumerate() {
             let comma = if i.saturating_add(1) == fields.len() {
@@ -199,7 +236,7 @@ fn json_string(s: &str) -> String {
 }
 
 /// Nanoseconds as microseconds with one decimal, for example `1234` as `1.2`.
-fn micros(ns: u64) -> String {
+pub(super) fn micros(ns: u64) -> String {
     let whole = ns.checked_div(1000).unwrap_or(0);
     let tenth = ns
         .checked_rem(1000)
@@ -209,7 +246,7 @@ fn micros(ns: u64) -> String {
 }
 
 /// Nanoseconds as milliseconds with two decimals.
-fn millis(ns: u64) -> String {
+pub(super) fn millis(ns: u64) -> String {
     let whole = ns.checked_div(1_000_000).unwrap_or(0);
     let hundredths = ns
         .checked_rem(1_000_000)
@@ -432,6 +469,15 @@ fn chunking_csv_rows(c: &ChunkingReport, out: &mut String) {
 }
 /// The text of `results.csv`.
 pub fn render_csv(results: &[ConfigResult], chunking: &[ChunkingReport]) -> String {
+    render_csv_with_storage(results, chunking, &StorageReports::default())
+}
+
+/// The text of `results.csv`, including optional storage suite rows.
+pub(crate) fn render_csv_with_storage(
+    results: &[ConfigResult],
+    chunking: &[ChunkingReport],
+    storage: &StorageReports,
+) -> String {
     let mut out = format!("{CSV_HEADER}\n");
     for r in results {
         csv_rows(r, &mut out);
@@ -439,6 +485,7 @@ pub fn render_csv(results: &[ConfigResult], chunking: &[ChunkingReport]) -> Stri
     for c in chunking {
         chunking_csv_rows(c, &mut out);
     }
+    storage::append_storage_csv_rows(storage, &mut out);
     out
 }
 
@@ -449,6 +496,17 @@ pub fn render_markdown(
     results: &[ConfigResult],
     chunking: &[ChunkingReport],
 ) -> String {
+    render_markdown_with_storage(env, config, results, chunking, &StorageReports::default())
+}
+
+/// The text of `results.md`, including optional storage suite sections.
+pub(crate) fn render_markdown_with_storage(
+    env: &Environment,
+    config: &BenchConfig,
+    results: &[ConfigResult],
+    chunking: &[ChunkingReport],
+    storage: &StorageReports,
+) -> String {
     let mut s = String::from("# Experiment 1 results\n\n");
     let _ = writeln!(
         s,
@@ -456,6 +514,17 @@ pub fn render_markdown(
 operating system and library versions.\n",
         env.seed, config.actions_per_config
     );
+    if config.suites.contains(&Suite::ActionLog) || !results.is_empty() {
+        render_action_log_markdown(&mut s, config, results);
+    }
+    if config.suites.contains(&Suite::Chunking) || !chunking.is_empty() {
+        s.push_str(&chunking_markdown(chunking));
+    }
+    s.push_str(&storage::storage_markdown(storage));
+    s
+}
+
+fn render_action_log_markdown(s: &mut String, config: &BenchConfig, results: &[ConfigResult]) {
     s.push_str("## Times per action\n\n");
     let _ = writeln!(s, "{APPEND_NOTE}\n");
     s.push_str(
@@ -547,8 +616,6 @@ Checkpoint sign p99 | Full-log verify (ms) | Throughput (actions/s) |\n",
             r.throughput
         );
     }
-    s.push_str(&chunking_markdown(chunking));
-    s
 }
 /// The chunking section of `results.md`.
 fn chunking_markdown(chunking: &[ChunkingReport]) -> String {
@@ -636,19 +703,43 @@ FsBatch edit ingest (ms) | FsBatch edit commit (ms) | FsBatch edit (MiB/s) |\n",
 
 /// Writes `results.md`, `results.csv` and `environment.json` into `dir`,
 /// creating it if needed.
-pub fn write_results(
+#[cfg(test)]
+pub(crate) fn write_results(
     dir: &Path,
     env: &Environment,
     config: &BenchConfig,
     results: &[ConfigResult],
     chunking: &[ChunkingReport],
 ) -> io::Result<()> {
+    write_results_with_storage(
+        dir,
+        env,
+        config,
+        results,
+        chunking,
+        &StorageReports::default(),
+    )
+}
+
+/// Writes `results.md`, `results.csv` and `environment.json` into `dir`
+/// including optional storage suite reports, creating `dir` if needed.
+pub fn write_results_with_storage(
+    dir: &Path,
+    env: &Environment,
+    config: &BenchConfig,
+    results: &[ConfigResult],
+    chunking: &[ChunkingReport],
+    storage: &StorageReports,
+) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     fs::write(
         dir.join("results.md"),
-        render_markdown(env, config, results, chunking),
+        render_markdown_with_storage(env, config, results, chunking, storage),
     )?;
-    fs::write(dir.join("results.csv"), render_csv(results, chunking))?;
+    fs::write(
+        dir.join("results.csv"),
+        render_csv_with_storage(results, chunking, storage),
+    )?;
     fs::write(dir.join("environment.json"), env.to_json(config))?;
     Ok(())
 }
@@ -694,10 +785,10 @@ mod tests {
             actions_per_config: 50,
             batch_size: 100,
             chunking_file_mib: 2,
+            suites: Suite::ALL.to_vec(),
             out: PathBuf::from("unused"),
         }
     }
-
     #[test]
     fn micros_formats_one_decimal() {
         assert_eq!(micros(0), "0.0");
