@@ -6,7 +6,61 @@ import os
 import shutil
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
+
+POSIX_SH_JSON_ESCAPE = textwrap.dedent(
+    """\
+    json_escape() {
+      _s="$1"
+      _out=""
+      while :; do
+        case "$_s" in
+          *\\\\*)
+            _out="${_out}${_s%%\\\\*}\\\\\\\\"
+            _s="${_s#*\\\\}"
+            ;;
+          *)
+            _out="${_out}${_s}"
+            break
+            ;;
+        esac
+      done
+      _s="$_out"
+      _out=""
+      while :; do
+        case "$_s" in
+          *\\"*)
+            _out="${_out}${_s%%\\"*}\\\\\\""
+            _s="${_s#*\\"}"
+            ;;
+          *)
+            _out="${_out}${_s}"
+            break
+            ;;
+        esac
+      done
+      _escaped="$_out"
+    }
+
+    has_arg() {
+      _needle="$1"
+      shift
+      for _a in "$@"; do
+        [ "$_a" = "$_needle" ] && return 0
+      done
+      return 1
+    }
+
+    args_json=""
+    sep=""
+    for arg in "$@"; do
+      json_escape "$arg"
+      args_json="${args_json}${sep}\\"${_escaped}\\""
+      sep=", "
+    done
+    """
+)
 
 
 def write_text(path: Path, content: str) -> None:
@@ -59,7 +113,17 @@ def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
     return result.stdout.strip()
 
 
-def write_stub_binary(bin_dir: Path, name: str, python_body: str) -> None:
+def write_stub_binary(
+    bin_dir: Path,
+    name: str,
+    python_body: str,
+    posix_sh_body: str | None = None,
+) -> None:
+    if os.name != "nt" and posix_sh_body is not None:
+        wrapper = bin_dir / name
+        wrapper.write_text(f"#!/bin/sh\n{posix_sh_body}", encoding="utf-8")
+        wrapper.chmod(0o755)
+        return
     impl_path = bin_dir / f"{name}_stub.py"
     impl_path.write_text(python_body, encoding="utf-8")
     if os.name == "nt":

@@ -18,9 +18,15 @@ from pathlib import Path
 from unittest import mock
 
 try:
-    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+    from scripts.automation.harness_helpers import (
+        POSIX_SH_JSON_ESCAPE,
+        write_stub_binary as _write_stub_binary,
+    )
 except ModuleNotFoundError:
-    from harness_helpers import write_stub_binary as _write_stub_binary
+    from harness_helpers import (
+        POSIX_SH_JSON_ESCAPE,
+        write_stub_binary as _write_stub_binary,
+    )
 
 from scripts import generate_firewall_graph as MOD
 
@@ -521,8 +527,60 @@ class CiBuildOverlapContractTest(unittest.TestCase):
             raise SystemExit(0)
             """
         )
-        _write_stub_binary(bin_dir, "cargo", cargo_stub)
-        _write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n")
+        cargo_sh_stub = POSIX_SH_JSON_ESCAPE + textwrap.dedent(
+            """\
+            mode="${STUB_MODE:-ok}"
+            record() {
+              printf '%s\\n' "$1" >> "$STUB_EVENT_LOG"
+            }
+
+            if [ "${1:-}" = "nextest" ] && [ "${2:-}" = "archive" ]; then
+              record "archive_start"
+              if [ "$mode" = "archive_fail" ]; then
+                printf 'simulated archive failure\\n' >&2
+                record "archive_fail"
+                exit 7
+              fi
+              _prev=""
+              for _arg in "$@"; do
+                if [ "$_prev" = "--archive-file" ]; then
+                  mkdir -p "$(dirname "$_arg")"
+                  printf 'stub-archive' > "$_arg"
+                  break
+                fi
+                _prev="$_arg"
+              done
+              record "archive_end"
+              exit 0
+            fi
+
+            if [ "${1:-}" = "metadata" ]; then
+              record "metadata"
+              json_escape "$(pwd)"
+              printf '{"workspace_root": "%s", "packages": [{"name": "pqvcs-kernel", "targets": [{"doctest": true}]}]}\\n' "$_escaped"
+              exit 0
+            fi
+
+            if [ "${1:-}" = "tree" ]; then
+              record "tree"
+              if [ "$mode" = "graph_fail" ]; then
+                printf 'stub tree exploded\\n' >&2
+                exit 42
+              fi
+              printf 'syn v3.0.10\\tdefault\\n'
+              printf 'rand v0.10.4\\tstd\\n'
+              printf 'pqvcs-wire v0.1.0 (/workspace/crates/pqvcs-wire)\\t\\n'
+              printf 'pqvcs-wire-proofs v0.1.0 (/workspace/crates/pqvcs-wire-proofs)\\t (*)\\n'
+              printf 'rustix v1.1.6\\talloc,fs,process,std (*)\\n'
+              printf 'libc v0.2.191\\tdefault,std\\n'
+              exit 0
+            fi
+
+            exit 0
+            """
+        )
+        _write_stub_binary(bin_dir, "cargo", cargo_stub, posix_sh_body=cargo_sh_stub)
+        _write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n", posix_sh_body="exit 0\n")
         minimal_path = f"{bin_dir}:/usr/bin:/bin"
 
         if shutil.which("zstd", path=minimal_path):

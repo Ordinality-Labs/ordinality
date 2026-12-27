@@ -12,83 +12,21 @@ from pathlib import Path
 try:
     from scripts.automation.check_static_script_only_test import CheckShCiStaticScriptOnlyMixin
     from scripts.automation.check_static_workers_contract_test import CheckStaticWorkersContractMixin
-    from scripts.automation.harness_helpers import write_stub_binary as _write_python_stub_binary
+    from scripts.automation.harness_helpers import (
+        POSIX_SH_JSON_ESCAPE as _POSIX_SH_JSON_ESCAPE,
+        write_stub_binary as _write_stub_binary,
+    )
 except ModuleNotFoundError:
     from check_static_script_only_test import CheckShCiStaticScriptOnlyMixin
     from check_static_workers_contract_test import CheckStaticWorkersContractMixin
-    from harness_helpers import write_stub_binary as _write_python_stub_binary
+    from harness_helpers import (
+        POSIX_SH_JSON_ESCAPE as _POSIX_SH_JSON_ESCAPE,
+        write_stub_binary as _write_stub_binary,
+    )
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
-
-
-def _write_stub_binary(
-    bin_dir: Path,
-    name: str,
-    python_body: str,
-    posix_sh_body: str | None = None,
-) -> None:
-    if os.name != "nt" and posix_sh_body is not None:
-        wrapper = bin_dir / name
-        wrapper.write_text(f"#!/bin/sh\n{posix_sh_body}", encoding="utf-8")
-        wrapper.chmod(0o755)
-        return
-    _write_python_stub_binary(bin_dir, name, python_body)
-
-
-_POSIX_SH_JSON_ESCAPE = textwrap.dedent(
-    """\
-    json_escape() {
-      _s="$1"
-      _out=""
-      while :; do
-        case "$_s" in
-          *\\\\*)
-            _out="${_out}${_s%%\\\\*}\\\\\\\\"
-            _s="${_s#*\\\\}"
-            ;;
-          *)
-            _out="${_out}${_s}"
-            break
-            ;;
-        esac
-      done
-      _s="$_out"
-      _out=""
-      while :; do
-        case "$_s" in
-          *\\"*)
-            _out="${_out}${_s%%\\"*}\\\\\\""
-            _s="${_s#*\\"}"
-            ;;
-          *)
-            _out="${_out}${_s}"
-            break
-            ;;
-        esac
-      done
-      _escaped="$_out"
-    }
-
-    has_arg() {
-      _needle="$1"
-      shift
-      for _a in "$@"; do
-        [ "$_a" = "$_needle" ] && return 0
-      done
-      return 1
-    }
-
-    args_json=""
-    sep=""
-    for arg in "$@"; do
-      json_escape "$arg"
-      args_json="${args_json}${sep}\\"${_escaped}\\""
-      sep=", "
-    done
-    """
-)
 
 
 class CheckStaticWorkersContractTest(CheckStaticWorkersContractMixin, unittest.TestCase):

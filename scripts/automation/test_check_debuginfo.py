@@ -13,9 +13,15 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+    from scripts.automation.harness_helpers import (
+        POSIX_SH_JSON_ESCAPE,
+        write_stub_binary as _write_stub_binary,
+    )
 except ModuleNotFoundError:
-    from harness_helpers import write_stub_binary as _write_stub_binary
+    from harness_helpers import (
+        POSIX_SH_JSON_ESCAPE,
+        write_stub_binary as _write_stub_binary,
+    )
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"
@@ -72,12 +78,45 @@ class CheckShDebugInfoTest(unittest.TestCase):
             raise SystemExit(0)
             """
         )
-        _write_stub_binary(bin_dir, "cargo", cargo_stub)
-        _write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n")
+        cargo_sh_stub = POSIX_SH_JSON_ESCAPE + textwrap.dedent(
+            """\
+            if [ "${CARGO_PROFILE_DEV_DEBUG+set}" = "set" ]; then
+              json_escape "$CARGO_PROFILE_DEV_DEBUG"
+              dev_debug_json="\\"${_escaped}\\""
+            else
+              dev_debug_json="null"
+            fi
+            if [ "${CARGO_PROFILE_TEST_DEBUG+set}" = "set" ]; then
+              json_escape "$CARGO_PROFILE_TEST_DEBUG"
+              test_debug_json="\\"${_escaped}\\""
+            else
+              test_debug_json="null"
+            fi
+            printf '{"args": [%s], "dev_debug": %s, "test_debug": %s}\\n' "$args_json" "$dev_debug_json" "$test_debug_json" >> "$STUB_CARGO_LOG"
+
+            if [ "${1:-}" = "nextest" ] && [ "${2:-}" = "archive" ]; then
+              _prev=""
+              for _arg in "$@"; do
+                if [ "$_prev" = "--archive-file" ]; then
+                  mkdir -p "$(dirname "$_arg")"
+                  printf 'archive' > "$_arg"
+                  break
+                fi
+                _prev="$_arg"
+              done
+            elif [ "${1:-}" = "metadata" ]; then
+              printf '%s\\n' '{"packages": [{"name": "pqvcs-kernel", "targets": [{"doctest": true}]}]}'
+            fi
+            exit 0
+            """
+        )
+        _write_stub_binary(bin_dir, "cargo", cargo_stub, posix_sh_body=cargo_sh_stub)
+        _write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n", posix_sh_body="exit 0\n")
         _write_stub_binary(
             bin_dir,
             "python3",
             "import sys\nif len(sys.argv) >= 2 and sys.argv[1] == '-c':\n    print('pqvcs-kernel')\nraise SystemExit(0)\n",
+            posix_sh_body='if [ "${1:-}" = "-c" ]; then\n  printf \'pqvcs-kernel\\n\'\nfi\nexit 0\n',
         )
 
         def run_sh(

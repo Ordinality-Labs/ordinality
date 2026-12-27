@@ -856,8 +856,19 @@ class RulesetSyncContractTest(unittest.TestCase):
                 ("linux", "Require Linux checks to pass", "check (linux)"),
                 ("windows", "Require Windows checks to pass", "check (windows)"),
             )
-            for job_id, step_name, check_name in gate_specs:
-                script = extract_gate_script(job_id, step_name)
+            gate_scripts = {j: extract_gate_script(j, step) for j, step, _ in gate_specs}
+            py_bodies: dict[str, str] = {}
+            for j, s in gate_scripts.items():
+                m = re.search(r"^[ \t]*python3 - <<'PY'\n(.*?)\n^[ \t]*PY$", s, re.MULTILINE | re.DOTALL)
+                self.assertIsNotNone(m, f"missing inline python3 heredoc in {j} gate script")
+                assert m is not None
+                py_bodies[j] = m.group(1)
+            self.assertEqual(py_bodies["linux"], py_bodies["windows"])
+            compiled_py = compile(py_bodies["linux"], "<check.yml gate python>", "exec")
+            bash_smoke = {("linux", "prior_success_preserved"), ("windows", "prior_failure_fails_closed")}
+
+            for job_id, _step_name, check_name in gate_specs:
+                script = gate_scripts[job_id]
                 base_env = {
                     "PATH": os.environ.get("PATH", ""),
                     "EVENT_NAME": "pull_request",
@@ -914,18 +925,19 @@ class RulesetSyncContractTest(unittest.TestCase):
                         state["status"] = status
                         state["check_runs"] = check_runs
                         state["requests"] = []
-                        proc = subprocess.run(
-                            ["bash", "-c", script],
-                            env=env,
-                            capture_output=True,
-                            text=True,
-                            check=False,
-                        )
-                        self.assertEqual(
-                            proc.returncode,
-                            expected_rc,
-                            f"{job_id}/{case_name}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
-                        )
+                        if not expect_api or (job_id, case_name) in bash_smoke:
+                            proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
+                            actual_rc, out_msg = proc.returncode, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+                        else:
+                            stdout = io.StringIO()
+                            actual_rc = 0
+                            with mock.patch.dict(os.environ, env, clear=True), redirect_stdout(stdout):
+                                try:
+                                    exec(compiled_py, {"__name__": "__main__"})
+                                except SystemExit as exc:
+                                    actual_rc = exc.code if isinstance(exc.code, int) else (1 if exc.code else 0)
+                            out_msg = f"stdout={stdout.getvalue()!r}"
+                        self.assertEqual(actual_rc, expected_rc, f"{job_id}/{case_name}: {out_msg}")
                         reqs = state["requests"]
                         assert isinstance(reqs, list)
                         if expect_api:

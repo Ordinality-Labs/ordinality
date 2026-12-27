@@ -21,7 +21,7 @@ try:
         write_executable,
         write_text,
     )
-    from scripts.automation.harness_helpers import write_stub_binary
+    from scripts.automation.harness_helpers import POSIX_SH_JSON_ESCAPE, write_stub_binary
 except ModuleNotFoundError:
     from githooks_test_support import (
         get_template_fixture,
@@ -30,7 +30,7 @@ except ModuleNotFoundError:
         write_executable,
         write_text,
     )
-    from harness_helpers import write_stub_binary
+    from harness_helpers import POSIX_SH_JSON_ESCAPE, write_stub_binary
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"
@@ -184,9 +184,84 @@ class WorkerOverlapBehaviorTests(unittest.TestCase):
             """
         )
 
-        write_stub_binary(bin_dir, "cargo", cargo_stub)
-        write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n")
-        write_stub_binary(bin_dir, "python3", python_stub)
+        cargo_sh_stub = POSIX_SH_JSON_ESCAPE + textwrap.dedent(
+            """\
+            printf '[%s]\\n' "$args_json" >> "$STUB_CARGO_LOG"
+
+            if [ "${1:-}" = "metadata" ]; then
+              printf '{}\\n'
+              exit 0
+            fi
+
+            if [ "${1:-}" = "build" ] && has_arg "pqvcs-build-firewall" "$@"; then
+              target_dir="${CARGO_TARGET_DIR:-target}/debug"
+              mkdir -p "$target_dir"
+              printf '#!/bin/sh\\nexit 0\\n' > "$target_dir/pqvcs-build-firewall"
+              chmod 755 "$target_dir/pqvcs-build-firewall"
+              exit 0
+            fi
+
+            if [ "${1:-}" = "clippy" ]; then
+              if [ -n "${STUB_CLIPPY_MARKER:-}" ]; then
+                printf 'started\\n' > "$STUB_CLIPPY_MARKER"
+              fi
+              if [ "${STUB_FAIL_CLIPPY:-}" = "1" ]; then
+                printf 'simulated clippy failure\\n' >&2
+                exit 101
+              fi
+            fi
+
+            if [ "${1:-}" = "nextest" ]; then
+              printf '1 passed\\n'
+            fi
+            exit 0
+            """
+        )
+
+        python_sh_stub = POSIX_SH_JSON_ESCAPE + textwrap.dedent(
+            """\
+            printf '{"args": [%s]}\\n' "$args_json" >> "$STUB_PYTHON_LOG"
+
+            if [ "${1:-}" = "scripts/check-visibility-ratchet.py" ] && [ "${STUB_REQUIRE_CLIPPY_OVERLAP:-}" = "1" ]; then
+              _tries=0
+              while [ ! -e "$STUB_CLIPPY_MARKER" ]; do
+                _tries=$((_tries + 1))
+                if [ "$_tries" -ge 250 ]; then
+                  printf 'ERROR: cargo clippy did not start while visibility ratchet was running\\n' >&2
+                  exit 91
+                fi
+                if ! sleep 0.02 2>/dev/null; then
+                  _tries=$((_tries + 49))
+                  sleep 1
+                fi
+              done
+              printf 'overlap verified: clippy started concurrently with visibility ratchet\\n'
+              exit 0
+            fi
+
+            IFS=' '
+            joined="$*"
+            if [ -n "${STUB_FAIL_ARG_SUBSTR:-}" ]; then
+              case "$joined" in
+                *"$STUB_FAIL_ARG_SUBSTR"*)
+                  printf 'simulated static failure for: %s\\n' "$joined" >&2
+                  exit 19
+                  ;;
+              esac
+            fi
+
+            if [ "${1:-}" = "scripts/automation/review_check.py" ]; then
+              exit 0
+            fi
+
+            printf 'stub python ok: %s\\n' "$joined"
+            exit 0
+            """
+        )
+
+        write_stub_binary(bin_dir, "cargo", cargo_stub, posix_sh_body=cargo_sh_stub)
+        write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n", posix_sh_body="exit 0\n")
+        write_stub_binary(bin_dir, "python3", python_stub, posix_sh_body=python_sh_stub)
 
         def run_worker(
             extra_env: dict[str, str] | None = None,
