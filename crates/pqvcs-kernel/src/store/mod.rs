@@ -17,9 +17,9 @@ mod pool;
 
 #[doc(hidden)]
 pub use batch_pool::StoreBatchPool;
-pub use fs::{CleanupStats, FsStore, FsStoreBatch, PackConsolidationSummary};
+pub use fs::{CleanupStats, FsStore, FsStoreBatch, LooseObjectStats, PackConsolidationSummary};
 pub use memory::MemoryStore;
-pub use pack::{PackFileInfo, PackSummary};
+pub use pack::{PackFileInfo, PackIndexIssue, PackIndexIssueKind, PackSummary};
 pub use pack_cache::PackIndexSnapshot;
 #[doc(hidden)]
 pub use pool::BatchWorkerPool;
@@ -125,6 +125,20 @@ pub trait ObjectStore {
             ids.push(self.put(obj.as_bytes())?);
         }
         Ok(ids)
+    }
+
+    /// Stores a batch of pre-validated, pre-hashed objects and optionally
+    /// returns cleared payload buffers for reuse by streaming callers.
+    ///
+    /// The default implementation forwards to [`Self::put_prepared_batch`] and
+    /// returns no reclaimed buffers so wrapper stores and in-memory backends
+    /// keep observing `put_prepared_batch` unchanged.
+    #[doc(hidden)]
+    fn put_prepared_batch_reclaim(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<(Vec<ObjectId>, Vec<Vec<u8>>), KernelError> {
+        Ok((self.put_prepared_batch(objects)?, Vec::new()))
     }
 
     /// Fetches and verifies a slice of objects, returning their bytes in input order.

@@ -24,6 +24,7 @@ use std::sync::Arc;
 mod batch;
 #[cfg(debug_assertions)]
 mod batch_hooks;
+mod loose_counter;
 mod sync_pool;
 
 pub use batch::FsStoreBatch;
@@ -39,6 +40,7 @@ pub use batch_hooks::{batch_get_hook, stage_write_hook};
 #[cfg(all(debug_assertions, target_os = "linux"))]
 #[doc(hidden)]
 pub use batch_hooks::{sync_data_hook, syncfs_hook};
+pub use loose_counter::LooseObjectStats;
 #[cfg(debug_assertions)]
 use sync_pool::MAX_SYNC_WORKERS;
 use sync_pool::{run_fs_sync_tasks, FsSyncTask};
@@ -186,6 +188,23 @@ impl FsStore {
     /// The directory that holds draft packfiles and their sorted indexes.
     pub fn packs_dir(&self) -> PathBuf {
         self.root.join("objects").join("packs")
+    }
+
+    /// Reads the advisory loose-object counter for this store's active hash
+    /// algorithm, returning `None` if missing, unreadable, corrupt, or recorded
+    /// for a different hash algorithm.
+    pub fn read_loose_counter(&self) -> Option<LooseObjectStats> {
+        loose_counter::read_loose_counter(&self.root, self.alg)
+    }
+
+    /// Atomically persists the advisory loose-object counter for this store's
+    /// active hash algorithm without issuing `fsync` barriers.
+    pub fn write_loose_counter(&self, stats: LooseObjectStats) {
+        loose_counter::write_loose_counter(&self.root, self.alg, stats);
+    }
+
+    pub(super) fn record_loose_objects_added(&self, count: u64, bytes: u64) {
+        loose_counter::record_loose_objects_added(&self.root, self.alg, count, bytes);
     }
 
     /// The file that holds loose object `id`.
@@ -427,7 +446,21 @@ impl FsStore {
 
     /// Lists metadata for all published `.pack` / `.idx` pairs under `objects/packs/`.
     pub fn list_packs(&self) -> Result<Vec<PackFileInfo>, KernelError> {
-        Ok(pack::list_pack_infos(&self.packs_dir())?)
+        pack::list_pack_infos(&self.packs_dir())
+    }
+
+    /// Inspects all `.idx` and `.pack` files under `objects/packs/` strictly
+    /// read-only, returning any corrupt `.idx` files or orphaned `.pack` files.
+    pub fn inspect_pack_indexes(&self) -> Result<Vec<pack::PackIndexIssue>, KernelError> {
+        pack::inspect_pack_indexes(&self.packs_dir())
+    }
+
+    /// Validates `pack_path` end-to-end and atomically publishes a sorted `.idx`
+    /// file beside it, then invalidates the in-process pack index cache.
+    pub fn rebuild_pack_index(&self, pack_path: &Path) -> Result<PackSummary, KernelError> {
+        let summary = pack::rebuild_pack_index(pack_path)?;
+        self.pack_cache.notify_pack_published();
+        Ok(summary)
     }
 
     /// Streams all reachable loose and packed objects into a new v2 delta
@@ -511,6 +544,8 @@ impl FsStore {
     /// been durably published in a packfile before calling this method.
     pub fn remove_loose_objects(&self, ids: &[ObjectId]) -> Result<CleanupStats, KernelError> {
         let mut stats = CleanupStats::default();
+        let mut matching_removed: u64 = 0;
+        let mut matching_bytes_removed: u64 = 0;
         let mut touched_dirs = HashSet::new();
         for id in ids {
             let path = self.object_path(id);
@@ -526,6 +561,10 @@ impl FsStore {
             fs::remove_file(&path)?;
             stats.files_removed = stats.files_removed.saturating_add(1);
             stats.bytes_removed = stats.bytes_removed.saturating_add(len);
+            if id.alg() == self.alg {
+                matching_removed = matching_removed.saturating_add(1);
+                matching_bytes_removed = matching_bytes_removed.saturating_add(len);
+            }
             if let Some(parent) = path.parent() {
                 touched_dirs.insert(parent.to_path_buf());
             }
@@ -533,6 +572,12 @@ impl FsStore {
         for dir in touched_dirs {
             let _ = fs::remove_dir(&dir);
         }
+        loose_counter::record_loose_objects_removed(
+            &self.root,
+            self.alg,
+            matching_removed,
+            matching_bytes_removed,
+        );
         Ok(stats)
     }
 
@@ -845,16 +890,34 @@ pub mod synced {
     }
 }
 
+/// Returns `Ok(true)` if `path` exists as a regular loose object file whose
+/// bytes verify against `id`. Returns `Ok(false)` if the file vanished or its
+/// bytes fail hash verification (for example, a zero-length or torn file left
+/// behind after an unclean shutdown), so the caller can atomically replace it.
+pub(super) fn existing_loose_object_is_valid(path: &Path, id: &ObjectId) -> io::Result<bool> {
+    match read_object(path) {
+        Ok(bytes) => Ok(verified(id, bytes).is_ok()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 impl ObjectStore for FsStore {
     fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        check_object_len(u64::try_from(encoded.len()).map_err(|_| object_too_large())?)?;
+        let encoded_len = u64::try_from(encoded.len()).map_err(|_| object_too_large())?;
+        check_object_len(encoded_len)?;
         check_object(encoded)?;
         let id = ObjectId::of_encoded(self.alg, encoded);
         let path = self.object_path(&id);
-        if !path.try_exists()? && !self.pack_contains(&id)? {
+        if path.try_exists()? {
+            if !existing_loose_object_is_valid(&path, &id)? {
+                write_atomically(&path, encoded)?;
+            }
+        } else if !self.pack_contains(&id)? {
             // Two writers racing on the same new object both rename identical
             // bytes into place, so the result is the same either way.
             write_atomically(&path, encoded)?;
+            self.record_loose_objects_added(1, encoded_len);
         }
         Ok(id)
     }
@@ -896,6 +959,19 @@ impl ObjectStore for FsStore {
         let ids = batch.put_prepared_batch(objects)?;
         batch.finish()?;
         Ok(ids)
+    }
+
+    fn put_prepared_batch_reclaim(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<(Vec<ObjectId>, Vec<Vec<u8>>), KernelError> {
+        if objects.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let batch = self.batch();
+        let (ids, reclaimed) = batch.put_prepared_batch_reclaim(objects)?;
+        batch.finish()?;
+        Ok((ids, reclaimed))
     }
 
     fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {

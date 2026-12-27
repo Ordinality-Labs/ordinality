@@ -1154,6 +1154,13 @@ license = "Apache-2.0"
 features = []
 
 [[package]]
+name = "pqvcs-server-sim-helper"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-server-sim-test-support"
 version = "0.1.0"
 kind = "workspace"
@@ -1296,7 +1303,7 @@ version = "1.1.6"
 kind = "registry"
 checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
-features = ["alloc", "default", "fs", "process", "std"]
+features = ["alloc", "default", "event", "fs", "pipe", "process", "std"]
 
 [[package]]
 name = "rustversion"
@@ -1688,7 +1695,7 @@ version = "0.61.2"
 kind = "registry"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 license = "MIT OR Apache-2.0"
-features = ["Wdk", "Wdk_Foundation", "Wdk_Storage", "Wdk_Storage_FileSystem", "Wdk_System", "Wdk_System_IO", "Win32", "Win32_Foundation", "Win32_Networking", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Console", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Pipes", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "default"]
+features = ["Wdk", "Wdk_Foundation", "Wdk_Storage", "Wdk_Storage_FileSystem", "Wdk_System", "Wdk_System_IO", "Win32", "Win32_Foundation", "Win32_Networking", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Console", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Pipes", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "default"]
 
 [[package]]
 name = "wit-bindgen"

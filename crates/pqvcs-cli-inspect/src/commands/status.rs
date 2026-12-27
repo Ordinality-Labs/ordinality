@@ -8,7 +8,7 @@ use std::io::Write;
 use clap::Args;
 use pqvcs_cli_core::wc::portable::portability_warnings;
 use pqvcs_cli_engine::wc::scan::{self, Warning};
-use pqvcs_cli_git::git::remotes::{observe_all_upstreams, BranchUpstream};
+use pqvcs_cli_git::git::remotes::{observe_branch_upstream, BranchUpstream};
 use pqvcs_cli_git::{git::lfs, BridgeContextGitExt};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::git::{GitId, HeadState};
@@ -26,7 +26,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
-use crate::git::refs::{self, GitState};
+use crate::git::refs::GitState;
 use crate::git::{index, submodule, MAX_EXPORT_MARKER_BYTES};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
@@ -446,7 +446,7 @@ fn collect_status_with_store_and_view(
         })
         .collect();
     let lfs_missing = if let Some(lazy) = lazy_attrs.as_mut() {
-        if let Some((attrs, config)) = lazy.get(store)? {
+        if let Some((attrs, config)) = lazy.get_for_lfs(store)? {
             if attrs.has_lfs_filter() {
                 let lfs_git_dir = crate::git::colocate::resolve_git_dirs(repo.root())
                     .map(|d| d.common_dir)
@@ -591,18 +591,11 @@ fn observe_git(
     };
     let state = match bridge.git_state() {
         Some(state) => state.clone(),
-        None => {
-            if bridge.mapping(idx).is_none() {
-                let loaded = crate::git::mapping::load(repo, idx)?;
-                bridge.set_mapping(idx, loaded);
-            }
-            let mapping = bridge.mapping(idx);
-            let state = refs::read_state_with_mapping(git.git_dir(), &config, &git, mapping)?;
-            bridge.set_git_state(state.clone());
-            state
-        }
+        None => crate::git::import::fast_files::observe_git_state(
+            repo, idx, &git, &config, bridge, &git_dirs,
+        )?,
     };
-    let upstream = observe_upstream(&git, &state).map(Box::new);
+    let upstream = observe_upstream(&git, &config, &state).map(Box::new);
     let operation = index::in_progress(git.git_dir())?;
     let sparse_file = bridge.sparse_checkout_exists(&git_dirs);
     let sparse = if !config.sparse_checkout && !sparse_file {
@@ -644,13 +637,13 @@ fn observe_git(
 }
 
 /// Computes ahead/behind commit counts for the attached local branch against
-/// its configured Git upstream ref using the shared batched helper.
-fn observe_upstream(git: &Git, state: &GitState) -> Option<BranchUpstream> {
+/// its configured Git upstream ref using cached config and refs in process.
+fn observe_upstream(git: &Git, config: &GitConfig, state: &GitState) -> Option<BranchUpstream> {
     let HeadState::Attached(local_ref) = &state.head else {
         return None;
     };
     let branch = local_ref.strip_prefix(b"refs/heads/")?;
-    observe_all_upstreams(git).remove(branch)
+    observe_branch_upstream(git, config, state, branch)
 }
 
 /// Whether `.ord/git/export-pending` records a pending Git index update.

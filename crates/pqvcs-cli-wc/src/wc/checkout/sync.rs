@@ -34,8 +34,10 @@ use pqvcs_kernel::history::EntryKind;
 
 #[cfg(any(unix, test))]
 use super::is_real_dir;
+#[cfg(windows)]
+use super::WindowsRecordMetadata;
 #[cfg(target_os = "linux")]
-use super::{ancestors, NameFolding, Staged};
+use super::{ancestors, split_last, NameFolding, Staged};
 use super::{depth, Action, BatchGuard, Ctx, PreparedWrite};
 
 /// Maximum number of same-depth write entries staged before running parallel
@@ -76,6 +78,14 @@ pub(super) const LINUX_SYNCFS_WRITE_THRESHOLD: usize = 32;
 #[cfg(target_os = "linux")]
 pub(super) const LINUX_SYNCFS_DIR_THRESHOLD: usize = 4;
 
+/// Maximum distinct parent directories staged in a single Linux `syncfs` wave,
+/// sized to three-quarters of `DirFdCache` capacity (floor 1) so wave parent
+/// FDs stay hot between staging and commit without intra-wave LRU evictions.
+#[cfg(target_os = "linux")]
+fn syncfs_wave_max_dirs(dir_cache_cap: usize) -> usize {
+    (dir_cache_cap.saturating_mul(3) / 4).max(1)
+}
+
 #[cfg(all(test, target_os = "linux"))]
 fn configured_syncfs_wave_limits() -> (usize, usize) {
     syncfs_hook::wave_limits().unwrap_or((SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES))
@@ -98,79 +108,7 @@ pub(super) fn syncfs_dir(dir: &File) -> io::Result<()> {
 /// Test-only hook for counting and injecting failures into [`syncfs_dir`],
 /// thread-local so unit tests can run in parallel.
 #[cfg(all(test, target_os = "linux"))]
-pub(super) mod syncfs_hook {
-    use std::cell::RefCell;
-    use std::io;
-
-    #[derive(Default)]
-    struct State {
-        calls: usize,
-        fail_on_call: Option<(usize, Option<i32>)>,
-        wave_limits: Option<(usize, usize)>,
-    }
-
-    thread_local! {
-        static STATE: RefCell<State> = RefCell::new(State::default());
-    }
-
-    pub(crate) fn reset() {
-        STATE.with(|s| *s.borrow_mut() = State::default());
-    }
-
-    pub(crate) fn set_wave_limits(limits: Option<(usize, usize)>) {
-        STATE.with(|s| {
-            s.borrow_mut().wave_limits = limits;
-        });
-    }
-
-    pub(super) fn wave_limits() -> Option<(usize, usize)> {
-        STATE.with(|s| s.borrow().wave_limits)
-    }
-
-    pub(crate) fn fail_on_call(call_index: usize) {
-        STATE.with(|s| {
-            let mut state = s.borrow_mut();
-            state.calls = 0;
-            state.fail_on_call = Some((call_index, None));
-        });
-    }
-
-    pub(crate) fn fail_on_call_errno(call_index: usize, errno: i32) {
-        STATE.with(|s| {
-            let mut state = s.borrow_mut();
-            state.calls = 0;
-            state.fail_on_call = Some((call_index, Some(errno)));
-        });
-    }
-
-    pub(crate) fn take_count() -> usize {
-        STATE.with(|s| {
-            let mut state = s.borrow_mut();
-            let calls = state.calls;
-            state.calls = 0;
-            state.fail_on_call = None;
-            calls
-        })
-    }
-
-    pub(super) fn before_call() -> io::Result<()> {
-        STATE.with(|s| {
-            let mut state = s.borrow_mut();
-            let current = state.calls;
-            state.calls = state.calls.saturating_add(1);
-            if let Some((target, errno)) = state.fail_on_call
-                && target == current
-            {
-                state.fail_on_call = None;
-                return match errno {
-                    Some(code) => Err(io::Error::from_raw_os_error(code)),
-                    None => Err(io::Error::other("injected syncfs failure")),
-                };
-            }
-            Ok(())
-        })
-    }
-}
+pub(super) mod syncfs_hook;
 
 #[cfg(target_os = "linux")]
 pub(super) enum SyncFsOutcome {
@@ -228,12 +166,36 @@ impl SyncTask {
     }
 }
 
-fn run_sync_task(task: SyncTask) -> Result<(), (usize, CliError)> {
+#[cfg(windows)]
+type SyncTaskOutput = (usize, Option<WindowsRecordMetadata>);
+#[cfg(not(windows))]
+type SyncTaskOutput = ();
+
+#[cfg(windows)]
+pub(super) type SyncBatchOutput = HashMap<usize, WindowsRecordMetadata>;
+#[cfg(not(windows))]
+pub(super) type SyncBatchOutput = ();
+
+fn run_sync_task(task: SyncTask) -> Result<SyncTaskOutput, (usize, CliError)> {
     match task {
         SyncTask::File { idx, abs, file } => {
             let res = file.sync_all();
+            #[cfg(windows)]
+            let metadata = if res.is_ok() {
+                pqvcs_cli_core::windows_file_info::query_record_metadata(&file).ok()
+            } else {
+                None
+            };
             drop(file);
-            res.map_err(|err| (idx, CliError::io(abs, err)))
+            #[cfg(windows)]
+            {
+                res.map(|()| (idx, metadata))
+                    .map_err(|err| (idx, CliError::io(abs, err)))
+            }
+            #[cfg(not(windows))]
+            {
+                res.map_err(|err| (idx, CliError::io(abs, err)))
+            }
         }
         #[cfg(target_os = "linux")]
         SyncTask::TempPath { idx, abs, temp } => File::open(&temp)
@@ -253,6 +215,8 @@ fn run_sync_task(task: SyncTask) -> Result<(), (usize, CliError)> {
 struct BatchState {
     remaining: usize,
     first_err: Option<(usize, CliError)>,
+    #[cfg(windows)]
+    metadata: HashMap<usize, WindowsRecordMetadata>,
 }
 
 struct SyncBatch {
@@ -268,20 +232,34 @@ impl SyncBatch {
             state: Mutex::new(BatchState {
                 remaining: total,
                 first_err: None,
+                #[cfg(windows)]
+                metadata: HashMap::with_capacity(total),
             }),
             done_cv: Condvar::new(),
         }
     }
 
-    fn finish_one(&self, result: Result<(), (usize, CliError)>) {
+    fn finish_one(&self, result: Result<SyncTaskOutput, (usize, CliError)>) {
         if let Err((idx, _)) = &result {
             self.first_err_idx.fetch_min(*idx, Ordering::AcqRel);
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err((idx, err)) = result
-            && state.first_err.as_ref().is_none_or(|(prev, _)| idx < *prev)
-        {
-            state.first_err = Some((idx, err));
+        match result {
+            #[cfg(windows)]
+            Ok((idx, meta)) => {
+                if state.first_err.is_none()
+                    && let Some(meta) = meta
+                {
+                    state.metadata.insert(idx, meta);
+                }
+            }
+            #[cfg(not(windows))]
+            Ok(()) => {}
+            Err((idx, err)) => {
+                if state.first_err.as_ref().is_none_or(|(prev, _)| idx < *prev) {
+                    state.first_err = Some((idx, err));
+                }
+            }
         }
         state.remaining = state.remaining.saturating_sub(1);
         if state.remaining == 0 {
@@ -289,14 +267,23 @@ impl SyncBatch {
         }
     }
 
-    fn wait(&self) -> Result<(), CliError> {
+    fn wait(&self) -> Result<SyncBatchOutput, CliError> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         while state.remaining > 0 {
             state = self.done_cv.wait(state).unwrap_or_else(|e| e.into_inner());
         }
         match state.first_err.take() {
             Some((_, err)) => Err(err),
-            None => Ok(()),
+            None => {
+                #[cfg(windows)]
+                {
+                    Ok(std::mem::take(&mut state.metadata))
+                }
+                #[cfg(not(windows))]
+                {
+                    Ok(())
+                }
+            }
         }
     }
 }
@@ -332,8 +319,12 @@ impl PoolCore {
                 }
             };
 
-            if queued.task.idx() > queued.batch.first_err_idx.load(Ordering::Acquire) {
+            let idx = queued.task.idx();
+            if idx > queued.batch.first_err_idx.load(Ordering::Acquire) {
                 drop(queued.task);
+                #[cfg(windows)]
+                queued.batch.finish_one(Ok((idx, None)));
+                #[cfg(not(windows))]
                 queued.batch.finish_one(Ok(()));
                 continue;
             }
@@ -480,18 +471,35 @@ impl SyncPool {
         self.dispatched_batches.load(Ordering::Acquire)
     }
 
-    fn run_inline(mut tasks: Vec<SyncTask>) -> Result<(), CliError> {
+    fn run_inline(mut tasks: Vec<SyncTask>) -> Result<SyncBatchOutput, CliError> {
         if tasks.len() > 1 {
             tasks.sort_by_key(SyncTask::idx);
         }
+        #[cfg(windows)]
+        let mut metadata = HashMap::with_capacity(tasks.len());
         for task in tasks {
+            #[cfg(windows)]
+            if let (idx, Some(meta)) = run_sync_task(task).map_err(|(_, err)| err)? {
+                metadata.insert(idx, meta);
+            }
+            #[cfg(not(windows))]
             run_sync_task(task).map_err(|(_, err)| err)?;
         }
-        Ok(())
+        #[cfg(windows)]
+        {
+            Ok(metadata)
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(())
+        }
     }
 
-    fn run_tasks(&self, tasks: Vec<SyncTask>) -> Result<(), CliError> {
+    fn run_tasks(&self, tasks: Vec<SyncTask>) -> Result<SyncBatchOutput, CliError> {
         if tasks.is_empty() {
+            #[cfg(windows)]
+            return Ok(HashMap::new());
+            #[cfg(not(windows))]
             return Ok(());
         }
         if tasks.len() <= SYNC_INLINE_THRESHOLD {
@@ -523,7 +531,10 @@ impl SyncPool {
         batch.wait()
     }
 
-    pub(super) fn sync_files(&self, pending: Vec<(usize, PathBuf, File)>) -> Result<(), CliError> {
+    pub(super) fn sync_files(
+        &self,
+        pending: Vec<(usize, PathBuf, File)>,
+    ) -> Result<SyncBatchOutput, CliError> {
         let tasks = pending
             .into_iter()
             .map(|(idx, abs, file)| SyncTask::File { idx, abs, file })
@@ -752,6 +763,7 @@ impl<'a> Ctx<'a> {
             let mut guard = BatchGuard(VecDeque::new());
             let mut wave_items: Vec<&(Vec<u8>, Entry)> = Vec::new();
             let mut wave_paths = WavePaths::new(self.folding);
+            let mut wave_parents: HashSet<&[u8]> = HashSet::new();
             let mut wave_bytes: usize = 0;
             let mut wave_files: usize = 0;
             let mut syncfs_devs: HashSet<u64> = HashSet::new();
@@ -762,8 +774,18 @@ impl<'a> Ctx<'a> {
                 if !wave_items.is_empty() && wave_paths.conflicts_with(path, self.folding) {
                     break;
                 }
+                let action = actions.get(path);
+                let (parent, _) = split_last(path);
+                if !wave_items.is_empty()
+                    && matches!(action, Some(Action::Proceed))
+                    && !parent.is_empty()
+                    && !wave_parents.contains(parent)
+                    && wave_parents.len() >= syncfs_wave_max_dirs(self.dir_cache.cap())
+                {
+                    break;
+                }
                 remaining = rest;
-                let mut prepared = match actions.get(path) {
+                let mut prepared = match action {
                     Some(Action::Proceed) => self.stage_write_with_mode(path, e, true)?,
                     Some(Action::Left) => PreparedWrite::Leave,
                     _ => PreparedWrite::Skip,
@@ -774,6 +796,9 @@ impl<'a> Ctx<'a> {
                     pending_sync,
                 } = &mut prepared
                 {
+                    if !parent.is_empty() {
+                        wave_parents.insert(parent);
+                    }
                     if matches!(staged, Staged::Temp { .. }) {
                         wave_files = wave_files.saturating_add(1);
                     }
@@ -866,11 +891,24 @@ impl<'a> Ctx<'a> {
             guard.0.push_back(prepared);
         }
 
+        #[cfg(windows)]
+        let mut synced_metadata = self.sync_pool.sync_files(pending_syncs)?;
+        #[cfg(not(windows))]
         self.sync_pool.sync_files(pending_syncs)?;
 
-        for (path, e) in batch {
+        for (idx, (path, e)) in batch.iter().enumerate() {
             if let Some(prepared) = guard.0.pop_front() {
-                self.commit_prepared_write(path, e, prepared)?;
+                #[cfg(windows)]
+                let captured_metadata = synced_metadata.remove(&idx);
+                #[cfg(not(windows))]
+                let _ = idx;
+                self.commit_prepared_write(
+                    path,
+                    e,
+                    prepared,
+                    #[cfg(windows)]
+                    captured_metadata,
+                )?;
             }
             self.path_done()?;
         }

@@ -469,3 +469,113 @@ fn linux_syncfs_error_cleans_up_uncommitted_temp_files() {
         assert_eq!(read(&f, p).unwrap(), format!("v2-{p}").as_bytes());
     }
 }
+
+#[test]
+fn linux_syncfs_splits_waves_to_avoid_dir_fd_cache_evictions() {
+    struct CapReset;
+    impl Drop for CapReset {
+        fn drop(&mut self) {
+            super::dir_cache::checkout_probe::set_dir_fd_cache_cap(None);
+        }
+    }
+    let _reset = CapReset;
+
+    // 1. Direct write_entries with DirFdCache cap=8 (max 6 distinct parent dirs
+    //    per wave) over 12 depth-1 directories x 3 files (36 files >= threshold).
+    //    Wave 1 stages & commits 6 dirs (0 evictions); Wave 2 stages & commits
+    //    the remaining 6 dirs (only 12 - 8 = 4 unavoidable inter-wave evictions,
+    //    zero intra-wave evictions during staging or commit).
+    {
+        let mut f = setup();
+        let wc_root = root(&f);
+        let dir_count = 12usize;
+        let files_per_dir = 3usize;
+        let mut writes = Vec::with_capacity(dir_count * files_per_dir);
+        for d in 0..dir_count {
+            for i in 0..files_per_dir {
+                let p = format!("w{d:02}/f{i}.txt");
+                writes.push((
+                    p.clone().into_bytes(),
+                    file(&f, format!("v1-{p}").as_bytes()),
+                ));
+            }
+        }
+        let from = current_tree(&f);
+        let parent = f.idx.ops()[0].output_view.clone();
+        let cache = TreeCache::new(f.repo.store());
+
+        super::dir_cache::checkout_probe::set_dir_fd_cache_cap(Some(8));
+        let mut ctx = Ctx::new(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            WcState::default(),
+            parent,
+            &from,
+            &from,
+            BTreeSet::new(),
+            cache,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(ctx.dir_cache.cap(), 8);
+
+        let actions: HashMap<Vec<u8>, Action> = writes
+            .iter()
+            .map(|(p, _)| (p.clone(), Action::Proceed))
+            .collect();
+
+        super::sync::syncfs_hook::reset();
+        super::dir_cache::checkout_probe::reset();
+        ctx.write_entries(&writes, &actions).unwrap();
+        let calls = super::sync::syncfs_hook::take_count();
+        let counts = super::dir_cache::checkout_probe::counts();
+        drop(ctx);
+
+        assert_eq!(
+            calls, 2,
+            "expected 12 parent dirs with cap=8 (max 6/wave) to split into 2 syncfs waves, got {calls}"
+        );
+        assert_eq!(
+            counts.dir_fd_evictions, 4,
+            "expected only 4 inter-wave evictions (12 dirs - cap 8) and zero intra-wave evictions, got {}",
+            counts.dir_fd_evictions
+        );
+        assert_no_temp_files(&wc_root);
+        for (p, _) in &writes {
+            let rel = std::str::from_utf8(p).unwrap();
+            assert_eq!(read(&f, rel).unwrap(), format!("v1-{rel}").as_bytes());
+        }
+    }
+
+    // 2. End-to-end checkout with DirFdCache cap=8 over 12 depth-1 directories x
+    //    3 files splits into 2 pre-rename waves + 1 dirty-dir barrier = 3 syncfs calls.
+    {
+        let mut f = setup();
+        let mut map = current_flat(&f);
+        let mut paths = Vec::new();
+        for d in 0..12 {
+            for i in 0..3 {
+                let p = format!("e{d:02}/f{i}.txt");
+                map = with(map, &p, Some(file(&f, format!("e2e-{p}").as_bytes())));
+                paths.push(p);
+            }
+        }
+        let to = tree_of(&f, &map);
+        let from = record_restore(&mut f, &to);
+
+        super::dir_cache::checkout_probe::set_dir_fd_cache_cap(Some(8));
+        super::sync::syncfs_hook::reset();
+        checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
+        let calls = super::sync::syncfs_hook::take_count();
+        assert_eq!(
+            calls, 3,
+            "expected 2 pre-rename waves + 1 dirty-dir barrier = 3 syncfs calls, got {calls}"
+        );
+        assert_no_temp_files(&root(&f));
+        for p in &paths {
+            assert_eq!(read(&f, p).unwrap(), format!("e2e-{p}").as_bytes());
+        }
+    }
+}
