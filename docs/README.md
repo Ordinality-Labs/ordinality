@@ -13,6 +13,12 @@ commands, and preview limitations.
 
 ## User guides
 
+- [CLI command reference](reference/cli-commands.md) — complete index of all 48
+  visible `ord` commands and their subcommands.
+- [Parallel agents sandbox demo](../examples/parallel-agents-demo/README.md) —
+  self-contained runnable sample exercising `ord workspace`,
+  `agent.profile.<name>.*`, scope refusal, offline `.ocp` verification, and
+  `ord undo --run`.
 - [Local CLI user guide](m2/README.md) — everyday `ord` commands, working-copy
   snapshots, agent runs, undo and restore, offline verification, Windows
   behavior, and device key backups.
