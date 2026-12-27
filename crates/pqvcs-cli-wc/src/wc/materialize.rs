@@ -8,7 +8,7 @@
 
 mod plan;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 #[cfg(unix)]
 use std::ffi::OsStr;
 use std::fs;
@@ -40,7 +40,9 @@ use rustix::fs::{
 #[cfg(unix)]
 use rustix::io::Errno;
 
-use self::plan::{plan_tree_diff, plan_tree_full};
+use self::plan::{
+    fold_path_components, plan_tree_diff, plan_tree_full, reject_case_colliding_symlink_ancestors,
+};
 #[cfg(not(target_os = "linux"))]
 use crate::wc::checkout::abs_path;
 #[cfg(not(unix))]
@@ -85,8 +87,10 @@ pub fn materialize_tree_diff(
     for (rel, _) in &plan.writes {
         validate_path(rel)?;
     }
+    reject_case_colliding_symlink_ancestors(&plan.writes)?;
 
     let mut mat = Materializer::new(root, folding)?;
+    mat.preflight_check_ancestors(&plan.removals, &plan.writes)?;
 
     // Remove deleted paths deepest-first so empty directories prune cleanly.
     plan.removals
@@ -120,8 +124,10 @@ pub fn materialize_tree_full(
     for (rel, _) in &entries {
         validate_path(rel)?;
     }
+    reject_case_colliding_symlink_ancestors(&entries)?;
 
     let mut mat = Materializer::new(target_dir, folding)?;
+    mat.preflight_check_ancestors(&[], &entries)?;
 
     entries.sort_by(|(a, _), (b, _)| path_depth(a).cmp(&path_depth(b)).then_with(|| a.cmp(b)));
     for (rel, entry) in &entries {
@@ -215,6 +221,58 @@ impl<'a> Materializer<'a> {
                 listings: HashMap::new(),
             })
         }
+    }
+
+    fn preflight_check_ancestors(
+        &mut self,
+        removals: &[Vec<u8>],
+        writes: &[(Vec<u8>, Entry)],
+    ) -> Result<(), CliError> {
+        let folded_removals: HashSet<Vec<Vec<u8>>> =
+            removals.iter().map(|r| fold_path_components(r)).collect();
+
+        for rel in removals {
+            self.preflight_check_path_ancestors(rel, None)?;
+        }
+        for (rel, _) in writes {
+            self.preflight_check_path_ancestors(rel, Some(&folded_removals))?;
+        }
+        Ok(())
+    }
+
+    fn preflight_check_path_ancestors(
+        &mut self,
+        rel: &[u8],
+        skip_removed: Option<&HashSet<Vec<Vec<u8>>>>,
+    ) -> Result<(), CliError> {
+        let ancs: Vec<Vec<u8>> = ancestors(rel).map(<[u8]>::to_vec).collect();
+        for a in ancs {
+            if let Some(removed) = skip_removed
+                && removed.contains(&fold_path_components(&a))
+            {
+                return Ok(());
+            }
+            #[cfg(unix)]
+            match self.dir_cache.resolve(self.root, &a)? {
+                DirLookup::Dir(_) => {}
+                #[cfg(not(target_os = "linux"))]
+                DirLookup::SearchOnly => {}
+                DirLookup::Absent => return Ok(()),
+                DirLookup::Blocked(blocker) => return Err(ancestor_blocked_error(&blocker)),
+                DirLookup::Unnameable => return Err(unnameable_error(&a)),
+            }
+            #[cfg(not(unix))]
+            {
+                let abs = abs_path(self.root, &a).ok_or_else(|| unnameable_error(&a))?;
+                match fs::symlink_metadata(&abs) {
+                    Ok(m) if is_real_dir_metadata(&m) => {}
+                    Ok(_) => return Err(ancestor_blocked_error(&a)),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                    Err(e) => return Err(CliError::io(abs.as_path(), e)),
+                }
+            }
+        }
+        Ok(())
     }
 
     fn ensure_listing(&mut self, parent: &[u8]) -> Result<Option<&BTreeSet<Vec<u8>>>, CliError> {
