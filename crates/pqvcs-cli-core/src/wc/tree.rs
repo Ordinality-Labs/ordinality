@@ -32,7 +32,6 @@ const DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY: usize = 65_536;
 mod budget;
 pub use budget::TreeBudget;
 mod prefetch;
-pub use prefetch::DEFAULT_PREFETCH_BATCH_SIZE;
 
 /// Aggregated expanded-tree counts for one tree node, used for O(unique nodes)
 /// DAG budget validation before performing per-path I/O.
@@ -445,7 +444,7 @@ pub(super) enum SubtreeConflictSummary {
 /// inspected during checkout planning for Step 4 staging handoff.
 pub struct TreeCache<'a> {
     store: &'a dyn ObjectStore,
-    trees: BoundedLruMap<Option<Rc<Tree>>>,
+    pub(super) trees: BoundedLruMap<Option<Rc<Tree>>>,
     kinds: BoundedLruMap<Option<ObjectKind>>,
     stats: BoundedLruMap<Option<TreeStats>>,
     conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,

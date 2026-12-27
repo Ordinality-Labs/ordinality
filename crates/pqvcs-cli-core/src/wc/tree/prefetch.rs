@@ -14,7 +14,7 @@ use crate::error::CliError;
 
 /// Default bounded window size used by [`TreeCache::prefetch_objects`] when
 /// batch-reading uncached objects through [`pqvcs_kernel::store::ObjectStore::get_batch`].
-pub const DEFAULT_PREFETCH_BATCH_SIZE: usize = 64;
+const DEFAULT_PREFETCH_BATCH_SIZE: usize = 64;
 
 impl<'a> TreeCache<'a> {
     /// Returns whether `id` is already cached for [`Self::inspect_object`].

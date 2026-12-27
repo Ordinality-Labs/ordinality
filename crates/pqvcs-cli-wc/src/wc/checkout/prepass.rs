@@ -4,8 +4,6 @@
 use std::ffi::OsStr;
 #[cfg(unix)]
 use std::os::fd::BorrowedFd;
-#[cfg(windows)]
-use std::path::Path;
 
 #[cfg(unix)]
 use rustix::fs::{statat, AtFlags, FileType};
@@ -27,7 +25,9 @@ use super::{abs_path, Stat};
 #[cfg(any(unix, windows))]
 use super::{split_last, EntryKind, PathState, Repo, WcFingerprint, WcState};
 use super::{Action, CliError, Ctx, Disk, EmptyDirs, Entry, Mode};
-#[cfg(any(unix, windows))]
+#[cfg(unix)]
+use crate::wc::state::unix_fingerprint_settled_threshold_ns;
+#[cfg(windows)]
 use crate::wc::state::FAST_PATH_MARGIN_NS;
 
 impl<'a> Ctx<'a> {
@@ -75,7 +75,7 @@ impl<'a> Ctx<'a> {
             return Ok(None);
         }
         let old_written_ns = old.written_ms.checked_mul(1_000_000);
-        let threshold = ctime_ns.checked_add(FAST_PATH_MARGIN_NS);
+        let threshold = unix_fingerprint_settled_threshold_ns(rec.mtime_ns, ctime_ns);
         let settled = matches!(
             (threshold, old_written_ns),
             (Some(t), Some(w)) if t < w && t < observed_ns
@@ -127,11 +127,10 @@ impl<'a> Ctx<'a> {
         Ok(Some(disk))
     }
 
-    /// Attempts to satisfy Step 3 regular-file inspection on Windows via a
-    /// single `GetFileInformationByHandle` metadata query (without reading
-    /// file bytes or following reparse points) when `.ord/wc-state` recorded a
-    /// settled strong Windows fingerprint and the recorded object exists in
-    /// the store.
+    /// Attempts to satisfy Step 3 regular-file inspection on Windows using an
+    /// already-captured [`pqvcs_cli_core::windows_file_info::WindowsFileInfo`]
+    /// (without reading file bytes) when `.ord/wc-state` recorded a settled
+    /// strong Windows fingerprint and the recorded object exists in the store.
     #[cfg(windows)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn try_settled_prepass_windows(
@@ -140,7 +139,7 @@ impl<'a> Ctx<'a> {
         old: &WcState,
         observed_ns: u64,
         prepass_files: &mut HashMap<Vec<u8>, PrepassFile>,
-        abs: &Path,
+        info: &pqvcs_cli_core::windows_file_info::WindowsFileInfo,
         path: &[u8],
     ) -> Result<Option<Disk>, CliError> {
         let Some(rec) = old.records.get(path) else {
@@ -183,10 +182,6 @@ impl<'a> Ctx<'a> {
         if !settled {
             return Ok(None);
         }
-        let Ok(Some(info)) = pqvcs_cli_core::windows_file_info::regular_file_info_for_path(abs)
-        else {
-            return Ok(None);
-        };
         if info.volume_serial != volume_serial
             || info.file_index != file_index
             || info.size != rec.size
@@ -210,7 +205,7 @@ impl<'a> Ctx<'a> {
             mtime: info.mtime_ns,
             readonly: info.is_readonly(),
         };
-        let fp = FileFingerprint::from_windows_info(&info);
+        let fp = FileFingerprint::from_windows_info(info);
         let disk = Disk::File {
             stat,
             content: Some(recorded_id),
@@ -231,8 +226,8 @@ impl<'a> Ctx<'a> {
     /// Attempts to reuse the Step 3 regular-file inspection result via
     /// `statat(SYMLINK_NOFOLLOW)` against the cached parent FD. Succeeds only
     /// when every fingerprint field matches `(dev, ino, size, mtime_ns,
-    /// ctime_ns, mode)`, `ctime` is strictly older than the racy-clean
-    /// threshold, and the stored content is already known.
+    /// ctime_ns, mode)`, both `mtime_ns` and `ctime_ns` are strictly older than
+    /// the racy-clean threshold, and the stored content is already known.
     #[cfg(unix)]
     pub(super) fn try_reuse_prepass(&mut self, path: &[u8]) -> Result<Option<Disk>, CliError> {
         let Some(cached) = self.prepass_files.get(path).cloned() else {
@@ -248,9 +243,7 @@ impl<'a> Ctx<'a> {
         if fp.ctime_ns == 0 || fp.mtime_ns == 0 {
             return Ok(None);
         }
-        if !fp
-            .ctime_ns
-            .checked_add(FAST_PATH_MARGIN_NS)
+        if !unix_fingerprint_settled_threshold_ns(fp.mtime_ns, fp.ctime_ns)
             .is_some_and(|threshold| threshold < cached.observed_ns)
         {
             return Ok(None);

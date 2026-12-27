@@ -30,6 +30,10 @@ use crate::admission::{tenant_consent_message, PinnedApprovalKeys, SignedRevisio
 use crate::daemon_backup::BACKUP_DAEMON_KIND;
 use crate::daemon_telemetry::TELEMETRY_DAEMON_KIND;
 use crate::daemon_witness::WITNESS_DAEMON_KIND;
+use crate::license::{
+    current_time_ms, load_and_verify_license, ApplianceLicensePayload, EnterpriseEntitlement,
+    LicenseTier, SignedApplianceLicense, DEFAULT_GRACE_WINDOW_MS, DEFAULT_PILOT_VALIDITY_MS,
+};
 
 /// Bootstraps a complete self-hosted single-tenant Ordinality appliance directory,
 /// optionally initializing PostgreSQL schema.
@@ -211,6 +215,63 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
         &root.join("keys").join("tenant-consent.key"),
         Profile::Strict,
     )?;
+
+    // 3b. Offline ML-DSA-87 appliance license + pinned issuer public key
+    let license_path = root.join("license.txt");
+    let license_issuer_pub_path = root.join("keys").join("license-issuer.pub");
+    match (&opts.license_file, &opts.license_issuer_public_key) {
+        (Some(src_license), Some(src_issuer_pub)) => {
+            load_and_verify_license(src_license, src_issuer_pub)
+                .map_err(|err| format!("verify supplied offline license: {err}"))?;
+            let license_bytes = std::fs::read(src_license)
+                .map_err(|err| format!("read license file {}: {err}", src_license.display()))?;
+            let issuer_bytes = std::fs::read(src_issuer_pub).map_err(|err| {
+                format!(
+                    "read license issuer key {}: {err}",
+                    src_issuer_pub.display()
+                )
+            })?;
+            write_file(&license_path, &license_bytes, false)?;
+            write_file(&license_issuer_pub_path, &issuer_bytes, false)?;
+        }
+        (None, None) => {
+            let (license_issuer_pair, license_issuer_pk) = write_pq_keypair(
+                &license_issuer_pub_path,
+                &root.join("keys").join("license-issuer.key"),
+                Profile::Strict,
+            )?;
+            let now_ms = current_time_ms();
+            let issued_at_ms = now_ms.min(DEFAULT_TRUSTED_TIME_LO_MS);
+            let expires_at_ms = now_ms
+                .max(DEFAULT_TRUSTED_TIME_HI_MS)
+                .saturating_add(DEFAULT_PILOT_VALIDITY_MS);
+            let license_payload = ApplianceLicensePayload {
+                tenant_id,
+                tier: LicenseTier::EnterprisePilot,
+                max_seats: 25,
+                max_repos: 25,
+                issued_at_ms,
+                expires_at_ms,
+                grace_window_ms: DEFAULT_GRACE_WINDOW_MS,
+                entitlements: EnterpriseEntitlement::all_set(),
+            };
+            let signed_license =
+                SignedApplianceLicense::sign(license_payload, &license_issuer_pair)
+                    .map_err(|err| format!("sign pilot offline license: {err}"))?;
+            signed_license
+                .verify(&license_issuer_pk)
+                .map_err(|err| format!("self-check pilot offline license: {err}"))?;
+            let license_text = signed_license
+                .encode_text()
+                .map_err(|err| format!("encode pilot offline license: {err}"))?;
+            write_file(&license_path, license_text.as_bytes(), false)?;
+        }
+        _ => {
+            return Err(
+                "both --license-file and --license-issuer-key must be provided together".to_owned(),
+            );
+        }
+    }
 
     // 4. Signed admission terms & approval
     let allowed_classes: BTreeSet<EvidenceClass> = [
@@ -448,6 +509,10 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
         "externalRoute": "none",
         "bind": opts.service_bind.to_string(),
         "serviceIdentity": opts.service_identity,
+        "license": {
+            "file": "license.txt",
+            "issuerPublicKeyFile": "keys/license-issuer.pub"
+        },
         "postgres": {
             "connectionEnv": opts.postgres_connection_env,
             "installSchema": true
@@ -722,6 +787,8 @@ private_key_pkcs8_der_hex = {}\n",
         enrollment_bundle: enrollment_bundle_path,
         publisher_public_key: publisher_pub_path,
         publisher_secret_key: publisher_sec_path,
+        license_file: license_path,
+        license_issuer_public_key: license_issuer_pub_path,
         client_credentials: client_credentials_path,
         operator_credentials: operator_credentials_path,
         ca_cert_der: ca_der_path,
