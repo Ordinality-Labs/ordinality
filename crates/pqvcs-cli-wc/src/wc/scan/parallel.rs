@@ -9,8 +9,9 @@
 //! thread, replayed in exact lexicographic order.
 
 use std::collections::VecDeque;
-use std::fs::Metadata;
 use std::io;
+#[cfg(unix)]
+use std::os::fd::OwnedFd;
 #[cfg(test)]
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ use crate::wc::state::{Entry, PathState, WcFingerprint};
 
 use super::batch::FileOutcome;
 use super::helpers::{DirListingEntry, Warning};
+use super::meta::{EntryMeta, LazyPath};
 use super::parallel_worker::{walk_dir_task, worker_loop};
 use super::{Scan, ScanInput};
 
@@ -61,12 +63,18 @@ pub(super) fn default_worker_budget() -> usize {
 #[cfg(test)]
 std::thread_local! {
     static LAST_SCAN_BG_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LAST_SCAN_LOOKUP_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WORKER_BUDGET_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
 pub(super) fn last_scan_bg_threads() -> usize {
     LAST_SCAN_BG_THREADS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(super) fn last_scan_lookup_searches() -> usize {
+    LAST_SCAN_LOOKUP_SEARCHES.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
@@ -82,6 +90,11 @@ pub(super) fn worker_budget_probe_count() -> usize {
 #[cfg(test)]
 fn record_bg_threads(count: usize) {
     LAST_SCAN_BG_THREADS.with(|c| c.set(count));
+}
+
+#[cfg(test)]
+fn record_lookup_searches(count: usize) {
+    LAST_SCAN_LOOKUP_SEARCHES.with(|c| c.set(count));
 }
 
 /// Ordered traversal result for one directory or flat-directory chunk.
@@ -120,13 +133,13 @@ pub(super) enum WalkEvent {
     DirtyFile {
         abs: PathBuf,
         path: Vec<u8>,
-        meta: Metadata,
+        meta: EntryMeta,
     },
     /// Dirty, untracked, or non-fresh symlink to read_link/store on coordinator.
     DirtySymlink {
         abs: PathBuf,
         path: Vec<u8>,
-        meta: Metadata,
+        meta: EntryMeta,
     },
     /// Watched path observed on disk.
     MarkSeen(Vec<u8>),
@@ -151,6 +164,8 @@ pub(super) enum WorkItem {
     },
     Chunk {
         abs: Arc<PathBuf>,
+        #[cfg(unix)]
+        dir_fd: Option<Arc<OwnedFd>>,
         rel: Arc<Vec<u8>>,
         ignored: bool,
         in_scope: bool,
@@ -338,12 +353,19 @@ impl<'a> Scan<'a> {
         min_entries: usize,
     ) -> Result<(), CliError> {
         #[cfg(test)]
-        record_bg_threads(0);
-
-        if !should_enter_parallel(&self.input, worker_override, min_entries) {
-            return self.walk(root, b"", false, initial_in_scope);
+        {
+            record_bg_threads(0);
+            record_lookup_searches(0);
         }
-        self.walk_parallel(root, initial_in_scope, worker_override, min_entries)
+
+        let res = if !should_enter_parallel(&self.input, worker_override, min_entries) {
+            self.walk(root, b"", false, initial_in_scope)
+        } else {
+            self.walk_parallel(root, initial_in_scope, worker_override, min_entries)
+        };
+        #[cfg(test)]
+        record_lookup_searches(self.input.lookup_binary_searches.load(Ordering::Relaxed));
+        res
     }
 
     fn walk_parallel(
@@ -535,13 +557,12 @@ impl<'a> Scan<'a> {
                     );
                 }
                 WalkEvent::DirtyFile { abs, path, meta } => {
-                    let old_entry = self.input.old.get_ref(&path);
-                    let old_rec = self.input.old_state.records.get(&path);
-                    self.file(&abs, path, &meta, old_entry, old_rec)?;
+                    let lookup = self.input.lookup_entry(&path);
+                    self.file(LazyPath::Full(&abs), &path, &meta, lookup)?;
                 }
                 WalkEvent::DirtySymlink { abs, path, meta } => {
-                    let old_rec = self.input.old_state.records.get(&path);
-                    self.symlink(&abs, path, &meta, old_rec)?;
+                    let lookup = self.input.lookup_entry(&path);
+                    self.symlink(LazyPath::Full(&abs), &path, &meta, lookup)?;
                 }
                 WalkEvent::MarkSeen(path) => self.mark_seen(&path),
                 WalkEvent::UnmarkSeen(path) => self.unmark_seen(&path),

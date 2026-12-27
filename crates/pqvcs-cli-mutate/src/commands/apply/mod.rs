@@ -36,7 +36,7 @@ use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::keys::{ensure_key_store_outside_repo, LazySigner};
-use crate::ops::record;
+use crate::ops::PendingOp;
 use crate::repo::LockMode;
 use crate::term::Style;
 use crate::wc::checkout;
@@ -253,7 +253,8 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let new_tree = plan.target_tree.clone();
     let needs_checkout = old_tree != new_tree;
 
-    let (op, saved_change_id) = if args.save {
+    let batch = repo.store().batch();
+    let (op_kind, next_view, created, saved_change_id) = if args.save {
         let description = resolved_message
             .as_deref()
             .unwrap_or("")
@@ -268,37 +269,20 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             description: plan.current.description.clone(),
             time: plan.current.time,
         };
-        let (described, next, next_view) = repo
-            .with_store_batch(|batch| {
-                stage_save_objects_in_batch(
-                    &repo,
-                    &idx,
-                    batch,
-                    &view,
-                    &active_wc,
-                    &updated_current,
-                    &description,
-                    save_time,
-                )
-            })
-            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-
-        if needs_checkout {
-            checkout::begin(&repo, &old_tree, &new_tree)
-                .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-        }
-        let op = record(
+        let (described, next, next_view) = stage_save_objects_in_batch(
             &repo,
-            &mut idx,
-            signer
-                .resolve()
-                .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?,
-            op_type::SAVE,
-            &next_view,
-            &[described, next],
-            None,
+            &idx,
+            &batch,
+            &view,
+            &active_wc,
+            &updated_current,
+            &description,
+            save_time,
         )
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+        batch
+            .put(&next_view.encode().map_err(CliError::from)?)
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e.into()))?;
         let short_change: String = plan
             .current
             .id
@@ -306,7 +290,12 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             .chars()
             .take(CHANGE_PREFIX_CHARS)
             .collect();
-        (op, Some(short_change))
+        (
+            op_type::SAVE,
+            next_view,
+            vec![described, next],
+            Some(short_change),
+        )
     } else {
         let active_wc = repo
             .workspace_working_copy(&view)
@@ -320,46 +309,46 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             description: plan.current.description.clone(),
             time: SystemClock.now(),
         };
-        let updated_rev = repo
-            .store()
+        let updated_rev = batch
             .put(&updated_change.encode().map_err(CliError::from)?)
             .map_err(|e| after_snapshot(snapshot_op.as_ref(), e.into()))?;
         let next_view = view
             .with_workspace_revision(repo.workspace_name().as_bytes(), updated_rev.clone())
             .map_err(|e| after_snapshot(snapshot_op.as_ref(), e.into()))?;
-
-        if needs_checkout {
-            checkout::begin(&repo, &old_tree, &new_tree)
-                .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-        }
-        let op = record(
-            &repo,
-            &mut idx,
-            signer
-                .resolve()
-                .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?,
-            op_type::RESTORE,
-            &next_view,
-            std::slice::from_ref(&updated_rev),
-            None,
-        )
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-        (op, None)
+        batch
+            .put(&next_view.encode().map_err(CliError::from)?)
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e.into()))?;
+        (op_type::RESTORE, next_view, vec![updated_rev], None)
     };
 
-    if needs_checkout {
-        let (_, wc_state) = checkout::checkout_with_state(
-            &repo,
-            &mut idx,
-            &signer,
-            &old_tree,
-            &new_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
+    let tx_result = checkout::execute_transaction(
+        &repo,
+        &mut idx,
+        &signer,
+        checkout::CheckoutTx {
+            from: &old_tree,
+            to: &new_tree,
+            ops: &[PendingOp {
+                op_type: op_kind,
+                view: &next_view,
+                created: &created,
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: bridge.take_wc_state(),
+            head_transition: None,
+            skip_checkout: !needs_checkout,
+        },
+    )
+    .map_err(|err| {
+        if matches!(err, CliError::RecordedThenFailed { .. }) {
+            err
+        } else {
+            after_snapshot(snapshot_op.as_ref(), err)
+        }
+    })?;
+    let op = tx_result.op;
+    if let Some(wc_state) = tx_result.wc_state {
         bridge.set_wc_state(wc_state);
     }
 

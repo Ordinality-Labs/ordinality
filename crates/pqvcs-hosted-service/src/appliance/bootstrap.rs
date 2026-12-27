@@ -31,8 +31,9 @@ use crate::daemon_backup::BACKUP_DAEMON_KIND;
 use crate::daemon_telemetry::TELEMETRY_DAEMON_KIND;
 use crate::daemon_witness::WITNESS_DAEMON_KIND;
 use crate::license::{
-    current_time_ms, load_and_verify_license, ApplianceLicensePayload, EnterpriseEntitlement,
-    LicenseTier, SignedApplianceLicense, DEFAULT_GRACE_WINDOW_MS, DEFAULT_PILOT_VALIDITY_MS,
+    current_time_ms, load_and_verify_license, load_and_verify_pinned_license,
+    pinned_vendor_issuer_keys, ApplianceLicensePayload, EnterpriseEntitlement, LicenseTier,
+    SignedApplianceLicense, DEFAULT_GRACE_WINDOW_MS, DEFAULT_PILOT_VALIDITY_MS,
 };
 
 /// Bootstraps a complete self-hosted single-tenant Ordinality appliance directory,
@@ -227,8 +228,14 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
     let license_issuer_pub_path = root.join("keys").join("license-issuer.pub");
     match (&opts.license_file, &opts.license_issuer_public_key) {
         (Some(src_license), Some(src_issuer_pub)) => {
-            load_and_verify_license(src_license, src_issuer_pub)
-                .map_err(|err| format!("verify supplied offline license: {err}"))?;
+            if opts.local_evaluation_pilot {
+                load_and_verify_license(src_license, src_issuer_pub)
+                    .map_err(|err| format!("verify supplied offline license: {err}"))?;
+            } else {
+                let pinned_roots = pinned_vendor_issuer_keys();
+                load_and_verify_pinned_license(src_license, Some(src_issuer_pub), &pinned_roots)
+                    .map_err(|err| format!("verify supplied offline license: {err}"))?;
+            }
             let license_bytes = std::fs::read(src_license)
                 .map_err(|err| format!("read license file {}: {err}", src_license.display()))?;
             let issuer_bytes = std::fs::read(src_issuer_pub).map_err(|err| {
@@ -240,7 +247,25 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
             write_file(&license_path, &license_bytes, false)?;
             write_file(&license_issuer_pub_path, &issuer_bytes, false)?;
         }
-        (None, None) => {
+        (Some(src_license), None) => {
+            let pinned_roots = pinned_vendor_issuer_keys();
+            let verified = load_and_verify_pinned_license(src_license, None, &pinned_roots)
+                .map_err(|err| format!("verify supplied offline license: {err}"))?;
+            let matched_root = pinned_roots
+                .into_iter()
+                .find(|pk| pk.key_id().as_bytes() == verified.issuer_key_id())
+                .ok_or_else(|| {
+                    "ERR_LICENSE_ISSUER_MISMATCH: pinned vendor root key missing".to_owned()
+                })?;
+            let license_bytes = std::fs::read(src_license)
+                .map_err(|err| format!("read license file {}: {err}", src_license.display()))?;
+            let issuer_bytes = PublicKeyFile { key: matched_root }
+                .encode()
+                .map_err(|err| format!("encode pinned vendor issuer key: {err}"))?;
+            write_file(&license_path, &license_bytes, false)?;
+            write_file(&license_issuer_pub_path, &issuer_bytes, false)?;
+        }
+        (None, None) if opts.local_evaluation_pilot => {
             let (license_issuer_pair, license_issuer_pk) = write_pq_keypair(
                 &license_issuer_pub_path,
                 &root.join("keys").join("license-issuer.key"),
@@ -272,10 +297,16 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
                 .map_err(|err| format!("encode pilot offline license: {err}"))?;
             write_file(&license_path, license_text.as_bytes(), false)?;
         }
-        _ => {
+        (None, None) => {
             return Err(
-                "both --license-file and --license-issuer-key must be provided together".to_owned(),
+                "ERR_LICENSE_MISSING: production bootstrap requires --license-file signed by a \
+                 pinned Ordinality Labs ML-DSA-87 issuer root key; pass --local-evaluation-pilot \
+                 only for non-production local evaluation"
+                    .to_owned(),
             );
+        }
+        (None, Some(_)) => {
+            return Err("--license-issuer-key requires --license-file".to_owned());
         }
     }
 

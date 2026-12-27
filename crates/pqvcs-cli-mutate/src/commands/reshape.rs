@@ -6,6 +6,7 @@
 //! `super::finish_with_context` keeps colocated Git state synchronized.
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::record::op_type;
@@ -19,10 +20,11 @@ use super::integrate::{
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
-use crate::display::escape;
+use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
+use crate::json;
 use crate::keys::LazySigner;
-use crate::ops::{record, OpIndex};
+use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::term::Style;
 use crate::wc::checkout;
@@ -212,10 +214,13 @@ where
         key_store,
         force,
         |repo, store, idx, view| compute(repo, store, idx, view).map(|plan| (Some(plan), ())),
-        |ctx, repo, plan, _op, ()| {
+        |ctx, repo, plan, op, ()| {
             let Some(plan) = plan else {
                 return Ok(());
             };
+            if ctx.is_json() {
+                return emit_reshape_json(ctx, plan, op);
+            }
             let style = ctx.presentation().style();
             let mut out = plan.summary.render(style);
             if !out.ends_with('\n') {
@@ -272,52 +277,50 @@ where
     }
     let snapshot_op = report.op.clone();
 
+    let batch = repo.store().batch();
     let (maybe_plan, extra) = (|| -> Result<(Option<ReshapePlan>, R), CliError> {
         let view = load_current_view(repo.store(), &idx)?;
-        repo.with_store_batch(|batch| compute(&repo, batch, &idx, &view))
+        compute(&repo, &batch, &idx, &view)
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
     let Some(plan) = maybe_plan else {
+        drop(batch);
         return emit(ctx, &repo, None, None, extra)
             .map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     };
 
-    let needs_checkout = plan.old_wc_tree != plan.new_wc_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &plan.old_wc_tree, &plan.new_wc_tree)
-            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    }
-
-    let resolved_signer = signer
-        .resolve()
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    let op = record(
+    let _ = batch
+        .put(&plan.next_view.encode()?)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e.into()))?;
+    let pending_op = PendingOp {
+        op_type: op_type::REBASE,
+        view: &plan.next_view,
+        created: &plan.created,
+        second_input: None,
+    };
+    let tx_res = checkout::execute_transaction(
         &repo,
         &mut idx,
-        resolved_signer,
-        op_type::REBASE,
-        &plan.next_view,
-        &plan.created,
-        None,
+        &signer,
+        checkout::CheckoutTx {
+            from: &plan.old_wc_tree,
+            to: &plan.new_wc_tree,
+            ops: std::slice::from_ref(&pending_op),
+            batch: Some(batch),
+            wc_state: bridge.take_wc_state(),
+            head_transition: None,
+            skip_checkout: plan.old_wc_tree == plan.new_wc_tree,
+        },
     )
-    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-
-    if needs_checkout {
-        let (_, wc_state) = checkout::checkout_with_state(
-            &repo,
-            &mut idx,
-            &signer,
-            &plan.old_wc_tree,
-            &plan.new_wc_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
+    .map_err(|error| match error {
+        CliError::RecordedThenFailed { .. } => error,
+        other => after_snapshot(snapshot_op.as_ref(), other),
+    })?;
+    if let Some(wc_state) = tx_res.wc_state {
         bridge.set_wc_state(wc_state);
     }
+    let op = tx_res.op;
 
     emit(ctx, &repo, Some(&plan), Some(&op), extra)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
@@ -348,6 +351,9 @@ where
             let Some(plan) = plan else {
                 return Ok(());
             };
+            if ctx.is_json() {
+                return emit_reshape_json(ctx, plan, None);
+            }
             let style = ctx.presentation().style();
             let mut out = plan.summary.render(style);
             if !out.ends_with('\n') {
@@ -392,6 +398,87 @@ where
 /// Builds a short 8-character prefix for a `ChangeId`.
 pub(crate) fn change_prefix(id: &pqvcs_kernel::history::ChangeId) -> String {
     id.render().chars().take(8).collect()
+}
+
+fn emit_reshape_json(
+    ctx: &RunContext,
+    plan: &ReshapePlan,
+    op_id: Option<&ObjectId>,
+) -> Result<(), CliError> {
+    let op_str = op_id.map(ObjectId::render);
+    match &plan.summary {
+        ReshapeSummary::Describe {
+            dry_run,
+            change_prefix,
+            rev_prefix,
+            message,
+            replayed_descendants,
+        } => json::print_success_stream(ctx, "describe", |w| {
+            w.object(|obj| {
+                obj.field_str("schema", "pqvcs/describe/v1");
+                obj.field_bool("dry_run", *dry_run);
+                match op_str.as_deref() {
+                    Some(op) => obj.field_str("op_id", op),
+                    None => obj.field_null("op_id"),
+                }
+                obj.field_str("change_prefix", change_prefix);
+                obj.field_str("revision_prefix", rev_prefix);
+                obj.field_str("description", message);
+                obj.field_u64("replayed_descendants", *replayed_descendants as u64);
+                obj.field_array("conflicts", |arr| {
+                    for (rev_id, paths) in &plan.conflicted_revs {
+                        arr.object(|item| {
+                            if *dry_run {
+                                item.field_null("revision");
+                            } else {
+                                item.field_str("revision", &rev_id.render());
+                            }
+                            item.field_array("paths", |p_arr| {
+                                for p in paths {
+                                    p_arr.str(&utf8_or_escape(p));
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+        }),
+        ReshapeSummary::Squash {
+            dry_run,
+            source_change_prefix,
+            dest_change_prefix,
+            new_dest_rev_prefix,
+        } => json::print_success_stream(ctx, "squash", |w| {
+            w.object(|obj| {
+                obj.field_str("schema", "pqvcs/squash/v1");
+                obj.field_bool("dry_run", *dry_run);
+                match op_str.as_deref() {
+                    Some(op) => obj.field_str("op_id", op),
+                    None => obj.field_null("op_id"),
+                }
+                obj.field_str("source_change_prefix", source_change_prefix);
+                obj.field_str("dest_change_prefix", dest_change_prefix);
+                obj.field_str("dest_revision_prefix", new_dest_rev_prefix);
+                obj.field_array("conflicts", |arr| {
+                    for (rev_id, paths) in &plan.conflicted_revs {
+                        arr.object(|item| {
+                            if *dry_run {
+                                item.field_null("revision");
+                            } else {
+                                item.field_str("revision", &rev_id.render());
+                            }
+                            item.field_array("paths", |p_arr| {
+                                for p in paths {
+                                    p_arr.str(&utf8_or_escape(p));
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+        }),
+        _ => Err(CliError::JsonUnsupported { command: "reshape" }),
+    }
 }
 
 #[cfg(test)]
