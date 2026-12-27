@@ -16,6 +16,11 @@ import re
 import sys
 from pathlib import Path
 
+try:
+    from scripts import doc_honesty_appliance as _appliance
+except ModuleNotFoundError:
+    import doc_honesty_appliance as _appliance  # type: ignore[import-not-found,no-redef]
+
 REPO = Path(__file__).resolve().parents[1]
 
 PUBLIC_DOC_FILES = tuple(
@@ -241,7 +246,7 @@ HONESTY_PREFILTER_KEYWORDS = (
     "cnsa", "fips", "notarized", "macos", "silicon", "apple-darwin", "prebuilt",
     "homebrew", "brew", "source-only", "preview", "binaries", "--port", "hsm",
     "yubikey", "pkcs", "hardware-backed", "kms", "keychain", "soc", "27001",
-    "fedramp", "criteria", "daemon", "landing", "hosted",
+    "fedramp", "criteria", "daemon", "landing", "hosted", "never", "local-only",
 )
 
 RUST_DOC_COMMENT_RE = re.compile(r"^\s*///(?:\s?(.*))?$")
@@ -714,6 +719,8 @@ def scan_markdown_text(
             lineno = _first_matching_line(block, UNSHIPPED_SERVICE_CLAIM_RE)
             violations.append(f"{rel_path}:{lineno}: unqualified claim of a shipped daemon or production multi-user service")
 
+        violations.extend(_appliance.check_hosted_markdown_block(rel_path, block, joined))
+
         # 5. Check bidirectional macOS CI / platform honesty.
         if macos_ci_manual_only and MACOS_MENTION_RE.search(joined):
             for clause in CLAUSE_SPLIT_RE.split(joined):
@@ -776,6 +783,7 @@ def scan_repository(repo_root: Path) -> list[str]:
             violations.extend(scan_hygiene_lines(rel.as_posix(), (repo_root / rel).read_text(encoding="utf-8")))
     for rel in iter_rust_cli_files(repo_root):
         violations.extend(scan_rust_cli_doc_comments(rel.as_posix(), (repo_root / rel).read_text(encoding="utf-8")))
+    violations.extend(_appliance.scan_appliance_and_hosted(repo_root))
     return violations
 
 
@@ -886,6 +894,8 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
     macos_ci_manual_only, release_dist, homebrew_present, release_targets = _load_repo_workflow_state(repo_root)
     violations: list[str] = []
     seen: set[Path] = set()
+    check_dockerfile_pin = False
+    check_cli_help = False
     for raw in paths:
         rel = _normalize_repo_rel_path(repo_root, raw)
         if rel is None or rel in seen:
@@ -894,6 +904,12 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
         abs_path = repo_root / rel
         if not abs_path.is_file():
             continue
+        if rel in (_appliance.APPLIANCE_DOCKERFILE_REL_PATH, _appliance.RUST_TOOLCHAIN_REL_PATH):
+            check_dockerfile_pin = True
+        if rel == _appliance.APPLIANCE_README_REL_PATH:
+            violations.extend(_appliance.check_appliance_preview_disclaimer(repo_root))
+        if rel == _appliance.PROTOTYPE_INDEX_REL_PATH or rel in _appliance.CLI_HELP_SOURCE_FILES:
+            check_cli_help = True
         rel_posix = rel.as_posix()
         suffix = rel.suffix.lower()
         is_public_md = rel in PUBLIC_DOC_FILES or (suffix == ".md" and _is_under_any(rel, PUBLIC_DOC_DIRS))
@@ -936,6 +952,10 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
             violations.extend(scan_rust_cli_doc_comments(rel_posix, content))
         if is_spec_md:
             violations.extend(scan_spec_paths_in_text(repo_root, rel, content))
+    if check_dockerfile_pin:
+        violations.extend(_appliance.check_appliance_dockerfile_rust_pin(repo_root))
+    if check_cli_help:
+        violations.extend(_appliance.scan_cli_help_and_prototype_sources(repo_root))
     return violations
 
 

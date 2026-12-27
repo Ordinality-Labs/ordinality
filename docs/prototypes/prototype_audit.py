@@ -60,6 +60,10 @@ try:
         audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y, audit_prototype_html_a11y,
         audit_target_size_rules, audit_walkthrough_chrome_css, audit_walkthrough_structural_a11y,
     )
+    from docs.prototypes.prototype_cli_coverage import (
+        CLI_FAMILY_PROTOTYPE_EXCLUSIONS,
+        audit_cli_family_prototype_coverage,
+    )
     from docs.prototypes.prototype_content_audit import (
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
         audit_cli_commands, audit_distribution_honesty, audit_forbidden_crypto,
@@ -73,6 +77,10 @@ except ModuleNotFoundError:
         audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y, audit_prototype_html_a11y,
         audit_target_size_rules, audit_walkthrough_chrome_css, audit_walkthrough_structural_a11y,
     )
+    from prototype_cli_coverage import (  # type: ignore[import-not-found,no-redef]
+        CLI_FAMILY_PROTOTYPE_EXCLUSIONS,
+        audit_cli_family_prototype_coverage,
+    )
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
         audit_cli_commands, audit_distribution_honesty, audit_forbidden_crypto,
@@ -81,26 +89,38 @@ except ModuleNotFoundError:
         load_ord_cli_schema, validate_ord_command,
     )
 
+# One app, split across files: structural checks read these as a single source.
+APP_SCRIPT_FILES = ("app.js", "view-agent-ops.js", "view-trust-hosted.js", "cli-drawer.js")
+APP_STYLE_FILES = ("styles.css", "workbench-views.css")
+
+
+def read_prototype_sources(names: tuple[str, ...]) -> str:
+    paths = [PROTOTYPE_DIR / name for name in names]
+    return "\n".join(path.read_text(encoding="utf-8") for path in paths if path.exists())
+
+
 ASSET_FILES = (
     "index.html",
     "styles.css",
+    "workbench-views.css",
     "tokens.css",
     "workbench-layout.css",
     "walkthrough-chrome.css",
     "fixtures.js",
     "app.js",
+    "view-agent-ops.js",
+    "view-trust-hosted.js",
+    "cli-drawer.js",
     "live-announcer.js",
     "README.md",
 )
-HOME_WORKBENCH_FILES = ("Home.html", "home-fixtures.js", "home-workbench.js")
+HOME_WORKBENCH_FILES = ("index.html", "home-fixtures.js", "home-workbench.js")
 LIVE_ANNOUNCER_PAGES = (
-    "Home.html",
     "HowItWorks.html",
     "TryIt.html",
     "index.html",
 )
 WALKTHROUGH_PAGES = (
-    "Home.html",
     "HowItWorks.html",
     "TryIt.html",
     "index.html",
@@ -266,6 +286,7 @@ CORE_VIEWS = (
     ("conflict-resolver", 'data-view-panel="conflict-resolver"'),
     ("offline-proofs", 'data-view-panel="offline-proofs"'),
     ("git-bridge", 'data-view-panel="git-bridge"'),
+    ("pr-workbench", 'data-view-panel="pr-workbench"'),
     ("rehearsal-matrix", 'data-view-panel="rehearsal-matrix"'),
     ("agent-guardrails", 'data-view-panel="agent-guardrails"'),
     ("op-diff-evolog", 'data-view-panel="op-diff-evolog"'),
@@ -438,12 +459,12 @@ def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
                             "match": match.group(0),
                         }
                     )
-            if rel_name == "Home.html":
+            if rel_name == "index.html":
                 for rule, pattern in SUITE_CLUTTER_PATTERNS:
                     if pattern.search(line):
                         clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
 
-    home_path = prototype_dir / "Home.html"
+    home_path = prototype_dir / "index.html"
     home_text = home_path.read_text(encoding="utf-8") if home_path.exists() else ""
     present_controls = [name for name, marker in HOME_DIRECT_CONTROLS if marker in home_text]
     missing_controls = [name for name, marker in HOME_DIRECT_CONTROLS if marker not in home_text]
@@ -606,14 +627,14 @@ def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, ob
     html_errors: list[str] = []
 
     top_level_targets = (
-        "Home.html",
+        "index.html#working-copy",
         "HowItWorks.html",
         "index.html",
         "index.html#action-log",
         "TryIt.html",
     )
     nested_targets = (
-        "../Home.html",
+        "../index.html#working-copy",
         "../HowItWorks.html",
         "../index.html",
         "../index.html#action-log",
@@ -734,8 +755,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
 
     html_path = PROTOTYPE_DIR / "index.html"
     html_text = html_path.read_text(encoding="utf-8") if html_path.exists() else ""
-    app_js_path = PROTOTYPE_DIR / "app.js"
-    app_js_text = app_js_path.read_text(encoding="utf-8") if app_js_path.exists() else ""
+    app_js_text = read_prototype_sources(APP_SCRIPT_FILES)
     layout_css_path = PROTOTYPE_DIR / "workbench-layout.css"
     layout_css_text = layout_css_path.read_text(encoding="utf-8") if layout_css_path.exists() else ""
 
@@ -759,8 +779,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     a11y_errors.extend(audit_core_suite_structure(html_text, app_js_text, layout_css_text))
     tokens_css_path = PROTOTYPE_DIR / "tokens.css"
     tokens_css_text = tokens_css_path.read_text(encoding="utf-8") if tokens_css_path.exists() else ""
-    styles_css_path = PROTOTYPE_DIR / "styles.css"
-    styles_css_text = styles_css_path.read_text(encoding="utf-8") if styles_css_path.exists() else ""
+    styles_css_text = read_prototype_sources(APP_STYLE_FILES)
     a11y_errors.extend(audit_target_size_rules(tokens_css_text, styles_css_text, app_js_text))
 
     sync_feedback_match = re.search(r'<[^>]*\bid="sync-rail-feedback"[^>]*>', html_text)
@@ -821,6 +840,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     cli_report = audit_cli_commands(
         PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=exec_ord_bin
     )
+    cli_family_report = audit_cli_family_prototype_coverage(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS)
     readme_anchor_report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
     walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
     honesty_hits.extend(audit_distribution_honesty(PROTOTYPE_DIR))
@@ -835,6 +855,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         and bool(contrast_report["passed"])
         and bool(crypto_report["passed"])
         and bool(cli_report["passed"])
+        and bool(cli_family_report["passed"])
         and bool(readme_anchor_report["passed"])
         and bool(walkthrough_report["passed"])
     )
@@ -852,6 +873,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         "token_contrast": contrast_report,
         "forbidden_crypto": crypto_report,
         "cli_commands": cli_report,
+        "cli_family_prototype_coverage": cli_family_report,
         "readme_anchors": readme_anchor_report,
         "walkthrough": walkthrough_report,
         "legacy_naming_count": len(legacy_hits),
@@ -868,6 +890,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         "crypto_violations": crypto_report["violations"],
         "cli_error_count": cli_report["error_count"],
         "cli_errors": cli_report["errors"],
+        "cli_family_uncategorized_count": cli_family_report["uncategorized_count"],
         "readme_anchor_error_count": readme_anchor_report["error_count"],
         "readme_anchor_errors": readme_anchor_report["errors"],
         "staging_violation_count": home_report["staging_violation_count"],

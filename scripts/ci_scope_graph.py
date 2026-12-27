@@ -6,6 +6,8 @@ Reads newline-delimited changed repo-relative paths from stdin and emits:
   no_default=<true|false>
   e5=<true|false>
   doctest=<true|false>
+  sign_action=<true|false>
+  verify_proof_action=<true|false>
 
 With --worker-plan, also emits worker scoping entries:
   FAIL_CLOSED=<0|1>
@@ -83,6 +85,9 @@ E5_STATIC_ROOTS = frozenset(
         "pqvcs-server-qualification",
     }
 )
+SIGN_ACTION_ROOTS = frozenset({"pqvcs-sign"})
+VERIFY_PROOF_ACTION_ROOTS = frozenset({"pqvcs-cli"})
+ACTION_LANES = frozenset({"sign_action", "verify_proof_action"})
 
 # Paths that always fail closed and enable all secondary lanes when Rust checks run.
 FAIL_CLOSED_PATTERNS = (
@@ -226,11 +231,13 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check-cli-docs-coverage.py",
     "scripts/check_cli_docs_coverage.py",
     "scripts/cli_docs_parity.py",
+    "scripts/artifact_schema_fixtures.py",
     "scripts/test_artifact_schemas.py",
     "scripts/test_artifact_schemas_batch.py",
     "scripts/validate_artifact_schemas.py",
     "scripts/test_doc_honesty.py",
     "scripts/doc_honesty_scanner.py",
+    "scripts/doc_honesty_appliance.py",
     "examples/ci/*",
     "actions/compare-repro-records/*",
     "actions/fetch-preview-binary.sh",
@@ -424,7 +431,13 @@ def load_workspace_closures(
     required_roots = (
         custom_roots
         if custom_roots is not None
-        else (FAULT_ROOTS | NO_DEFAULT_ROOTS | E5_STATIC_ROOTS)
+        else (
+            FAULT_ROOTS
+            | NO_DEFAULT_ROOTS
+            | E5_STATIC_ROOTS
+            | SIGN_ACTION_ROOTS
+            | VERIFY_PROOF_ACTION_ROOTS
+        )
     )
     missing_roots = sorted(required_roots - set(pkg_to_member_dir))
     if missing_roots:
@@ -485,6 +498,10 @@ def load_workspace_closures(
         "no_default_clippy": compute_closure(NO_DEFAULT_CLIPPY_ROOTS),
         "e5": compute_closure(E5_STATIC_ROOTS),
         "doctest": compute_closure(doctest_roots),
+        "sign_action": compute_closure(SIGN_ACTION_ROOTS, with_root_dev=False),
+        "verify_proof_action": compute_closure(
+            VERIFY_PROOF_ACTION_ROOTS, with_root_dev=False
+        ),
     }
     return member_dir_to_pkg, closures
 
@@ -536,6 +553,8 @@ def _classify_lanes_for_graph(
                 if pkg is None:
                     return {key: True for key in lane_keys}
                 for lane_name in lane_keys:
+                    if lane_name in ACTION_LANES:
+                        continue
                     roots, _non_root_deps = closures[lane_name]
                     if pkg in roots:
                         lanes[lane_name] = True
@@ -555,6 +574,8 @@ def _classify_lanes_for_graph(
             for lane_name in lane_keys:
                 roots, non_root_deps = closures[lane_name]
                 if pkg in roots:
+                    if lane_name == "verify_proof_action" and is_dep_non_lib:
+                        continue
                     lanes[lane_name] = True
                 elif pkg in non_root_deps and not is_dep_non_lib:
                     lanes[lane_name] = True
@@ -583,6 +604,24 @@ def classify_secondary_lanes(
 ) -> dict[str, bool]:
     resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
     return classify_secondary_lanes_for_graph(resolved_graph, paths)
+
+
+def classify_action_lanes_for_graph(
+    graph: WorkspaceGraph, paths: list[str]
+) -> dict[str, bool]:
+    return _classify_lanes_for_graph(
+        graph, paths, ("sign_action", "verify_proof_action")
+    )
+
+
+def classify_action_lanes(
+    repo_root: Path,
+    paths: list[str],
+    *,
+    graph: WorkspaceGraph | None = None,
+) -> dict[str, bool]:
+    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
+    return classify_action_lanes_for_graph(resolved_graph, paths)
 
 
 def classify_no_default_clippy(
@@ -770,8 +809,11 @@ def main(argv: list[str] | None = None) -> int:
     raw_paths = sys.stdin.read().splitlines()
     graph = load_workspace_graph(repo_root)
     lanes = classify_secondary_lanes_for_graph(graph, raw_paths)
+    action_lanes = classify_action_lanes_for_graph(graph, raw_paths)
     for key in ("fault", "no_default", "e5", "doctest"):
         print(f"{key}={'true' if lanes[key] else 'false'}")
+    for key in ("sign_action", "verify_proof_action"):
+        print(f"{key}={'true' if action_lanes[key] else 'false'}")
     if args.worker_plan:
         plan = compute_worker_plan(repo_root, raw_paths)
         print(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")
