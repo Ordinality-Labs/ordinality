@@ -58,7 +58,7 @@ impl BinaryPatch {
 
 /// Decodes one Git base85-encoded zlib block and verifies its declared
 /// uncompressed length.
-pub(crate) fn decode_git_binary_block(
+pub(super) fn decode_git_binary_block(
     kind: BinaryBlockKind,
     expected_len: usize,
     encoded_lines: &[&[u8]],

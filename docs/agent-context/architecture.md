@@ -8,6 +8,7 @@
 - `crates/pqvcs-sign/` - signing CLI and signature operations.
 - `crates/pqvcs-sign-test-support/` - dev-only shared test helpers and smoke assertions for `pqvcs-sign` tests.
 - `crates/pqvcs-keystore/` - key storage and key lifecycle.
+- `crates/pqvcs-platform-signers/` - isolated platform FFI adapters for dynamic token modules, Windows Credential Manager, and arbitrary `--status-fd` handles (keeps `unsafe` out of core crates).
 - `crates/pqvcs-cli-core/` - shared CLI foundation: repository layout, keys, operation index, preferences, revsets, protected composition, errors, and core working-copy tree/state/conflict/ignore data models.
 - `crates/pqvcs-cli-bridge-api/` - thin Git bridge contract, `BridgeContext`, summary/policy types, and `OnceLock` provider registration hook decoupling `pqvcs-cli-engine` from `pqvcs-cli-git`.
 - `crates/pqvcs-cli-runtime/` - zero-git/zero-wc CLI runtime utilities: JSON envelope writer, terminal/pager styling, console prompts, trust store, operation resolution, and `RunContext`.

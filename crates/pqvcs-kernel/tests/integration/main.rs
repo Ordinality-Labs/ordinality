@@ -1,6 +1,7 @@
 //! Golden, malleability, KAT, warrant, format-doc, and spec-coverage
 //! integration tests for `pqvcs-kernel`.
 
+mod backend_golden_gitsync_v2;
 mod backend_golden_history;
 mod backend_golden_keys;
 mod backend_golden_log;

@@ -237,8 +237,8 @@ fn m3_format_doc_matches_git_vectors() {
     let vectors = load_git_vectors();
 
     let total_cases: usize = vectors.values().map(Vec::len).sum();
-    assert_eq!(vectors.len(), 6, "expected 6 Git vector files");
-    assert_eq!(total_cases, 27, "expected 27 Git vector cases");
+    assert_eq!(vectors.len(), 7, "expected 7 Git vector files");
+    assert_eq!(total_cases, 29, "expected 29 Git vector cases");
 
     verify_m3_format_doc(&doc, &vectors).unwrap_or_else(|err| panic!("{err}"));
 }
