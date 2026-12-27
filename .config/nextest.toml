@@ -37,7 +37,7 @@ filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_git_(clean|ig
 priority = 85
 
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_ignore|prop_portable)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_ignore|prop_portable|prop_undo_revision)::/)'
 priority = 80
 
 # Schedule slow pqvcs-server-sim M6 offline integration and tail fault/history
@@ -114,7 +114,7 @@ filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_git_(clean|ig
 priority = 85
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_ignore|prop_portable)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_ignore|prop_portable|prop_undo_revision)::/)'
 priority = 80
 
 [[profile.ci.overrides]]
