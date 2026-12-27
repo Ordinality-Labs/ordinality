@@ -51,10 +51,10 @@ pub fn export(
     export_with_config(repo, idx, signer, mapping, git, &cfg, None)
 }
 
-mod batch;
+pub(crate) mod batch;
 #[doc(hidden)]
 pub use batch::export_with_config;
-pub(crate) use batch::*;
+pub(crate) use batch::{flush_export_batch_and_writer, stage_export_with_batch};
 
 fn load_from<T: Canonical>(store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&store.get(id)?).map_err(KernelError::from)?)

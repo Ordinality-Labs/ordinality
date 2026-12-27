@@ -147,7 +147,7 @@ impl StagedSaveExport {
         self.marker.operation_cursor = Some(operation_cursor);
         let write_marker_in_barrier = self.defer_barrier;
         let marker = &self.marker;
-        let used_syncfs = super::super::export::flush_export_batch_and_writer_with_hook(
+        let used_syncfs = super::super::export::batch::flush_export_batch_and_writer_with_hook(
             repo,
             &self.git,
             batch,
