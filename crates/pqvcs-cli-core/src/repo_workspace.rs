@@ -537,6 +537,11 @@ impl Repo {
 
     /// Atomically writes `<workspace>/.ord/wc-rev` to `rev`.
     pub fn write_wc_rev(&self, rev: &ObjectId) -> Result<(), CliError> {
+        if let Ok(Some(existing)) = self.read_wc_rev()
+            && existing == *rev
+        {
+            return Ok(());
+        }
         let target = self.workspace_dir.join(WC_REV_FILE);
         let (temp, mut file) = temp_name::create_temp_file(&self.workspace_dir, |suffix| {
             format!("{WC_REV_FILE}.tmp-{suffix}")

@@ -11,7 +11,24 @@ use std::path::PathBuf;
 use crate::error::ToolError;
 use crate::output;
 pub use pqvcs_kernel::json::Json;
-pub(crate) use pqvcs_kernel::json::{IoSink, JsonObject, JsonSink, JsonWriter};
+pub(crate) use pqvcs_kernel::json::{
+    parse_with_options, DuplicateKeyPolicy, IoSink, JsonObject, JsonSink, JsonValue, JsonWriter,
+    LeadingZeroPolicy, NumberMode, ParseOptions, SurrogatePolicy,
+};
+
+const SIGN_JSON_OPTIONS: ParseOptions = ParseOptions {
+    max_depth: 32,
+    duplicate_keys: DuplicateKeyPolicy::Overwrite,
+    surrogates: SurrogatePolicy::Reject,
+    leading_zeros: LeadingZeroPolicy::Allow,
+    numbers: NumberMode::IntU64OrI64,
+};
+
+/// Parses a single JSON value from `input`, rejecting trailing non-whitespace
+/// bytes.
+pub(crate) fn parse_json(input: &str) -> Result<JsonValue, String> {
+    parse_with_options(input, SIGN_JSON_OPTIONS).map_err(|err| err.to_string())
+}
 
 /// The JSON envelope version. Additive fields do not change it; a breaking
 /// change needs a new value.
