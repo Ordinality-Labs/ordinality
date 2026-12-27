@@ -139,6 +139,7 @@ pub(crate) fn stage_export_with_batch(
             writer: LooseWriter::new(git.common_dir().join("objects"), cfg.object_format),
             reader: None,
             checker: None,
+            verified_types: HashMap::new(),
         },
         attrs_loader,
         scratch: AttributeScratch::new(repo, cfg),

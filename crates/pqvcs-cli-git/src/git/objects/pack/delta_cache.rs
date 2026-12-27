@@ -1,9 +1,13 @@
 //! Bounded LRU cache for decoded Git packfile delta bases and intermediate
 //! objects, implemented solely with standard library collections.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use pqvcs_kernel::git::GitObjectType;
+
+/// Default maximum number of `(pack_idx, offset) -> GitObjectType` entries
+/// retained in [`TypeCache`].
+pub(super) const DEFAULT_TYPE_CACHE_MAX_ENTRIES: usize = 65_536;
 
 /// Default maximum number of decoded entries retained in [`DeltaBaseCache`].
 pub(super) const DEFAULT_DELTA_CACHE_MAX_ENTRIES: usize = 256;
@@ -208,5 +212,52 @@ impl DeltaBaseCache {
             self.clock = 1;
             1
         }
+    }
+}
+
+/// Bounded FIFO cache mapping packfile `(pack_idx, offset)` entries to their
+/// resolved [`GitObjectType`], preventing unbounded memory growth on large
+/// repositories during long export sessions.
+#[derive(Debug)]
+pub(super) struct TypeCache {
+    entries: HashMap<DeltaCacheKey, GitObjectType>,
+    order: VecDeque<DeltaCacheKey>,
+    max_entries: usize,
+}
+
+impl Default for TypeCache {
+    fn default() -> Self {
+        Self::new(DEFAULT_TYPE_CACHE_MAX_ENTRIES)
+    }
+}
+
+impl TypeCache {
+    pub(super) fn new(max_entries: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            max_entries,
+        }
+    }
+
+    pub(super) fn get(&self, key: DeltaCacheKey) -> Option<GitObjectType> {
+        self.entries.get(&key).copied()
+    }
+
+    pub(super) fn insert(&mut self, key: DeltaCacheKey, kind: GitObjectType) {
+        if self.max_entries == 0 || self.entries.contains_key(&key) {
+            return;
+        }
+        while self.entries.len() >= self.max_entries {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        if self.entries.len() >= self.max_entries {
+            return;
+        }
+        self.entries.insert(key, kind);
+        self.order.push_back(key);
     }
 }

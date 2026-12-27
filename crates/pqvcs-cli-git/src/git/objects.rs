@@ -322,11 +322,15 @@ impl CatFileCheck {
     /// lazily started `git cat-file --batch-check` child process.
     pub fn start(git: &Git) -> Result<Self, CliError> {
         let allow_in_process = !replacement_refs_may_apply_without_config(git);
-        Ok(Self {
+        Ok(Self::start_with_allow_in_process(git, allow_in_process))
+    }
+
+    pub(crate) fn start_with_allow_in_process(git: &Git, allow_in_process: bool) -> Self {
+        Self {
             git: git.clone(),
             allow_in_process,
             batch: None,
-        })
+        }
     }
 
     fn ensure_batch(&mut self) -> Result<&mut Batch, CliError> {
@@ -387,6 +391,41 @@ pub(crate) fn check_object_type(
     let checker = match checker {
         Some(checker) => checker,
         slot => slot.insert(CatFileCheck::start(git)?),
+    };
+    checker.check(id)
+}
+
+/// Checks an object's type in-process from local packfiles first, then loose
+/// object paths when replacement refs cannot apply, falling back to
+/// `git cat-file --batch-check` only when needed (or when replacement refs may
+/// apply).
+pub(crate) fn check_object_type_or_loose(
+    git: &Git,
+    cfg: &GitConfig,
+    reader: &mut Option<CatFile>,
+    checker: &mut Option<CatFileCheck>,
+    id: &GitId,
+    expected: GitObjectType,
+) -> Result<Option<GitObjectType>, CliError> {
+    let reader = match reader {
+        Some(reader) => reader,
+        slot => slot.insert(CatFile::start_with_config(git, cfg)?),
+    };
+    let allow_in_process = reader.allow_in_process();
+    if allow_in_process {
+        if let Some(kind) = reader.check_in_process(id) {
+            return Ok(Some(kind));
+        }
+        if loose_object_exists(git, id) {
+            return Ok(Some(expected));
+        }
+    }
+    let checker = match checker {
+        Some(checker) => checker,
+        slot => slot.insert(CatFileCheck::start_with_allow_in_process(
+            git,
+            allow_in_process,
+        )),
     };
     checker.check(id)
 }

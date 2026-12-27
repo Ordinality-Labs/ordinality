@@ -21,7 +21,7 @@ use super::zlib::{
     MAX_LOOSE_INFLATE_UNCOMPRESSED_BYTES,
 };
 use super::CAT_FILE_OBJECT_LIMIT;
-use delta_cache::DeltaBaseCache;
+use delta_cache::{DeltaBaseCache, TypeCache};
 
 /// Pack index v2 magic bytes (`\xfftOc`).
 const IDX_V2_MAGIC: [u8; 4] = [0xff, 0x74, 0x4f, 0x63];
@@ -326,6 +326,7 @@ pub struct PackStore {
     format: ObjectFormat,
     packs: Vec<PackEntry>,
     delta_cache: DeltaBaseCache,
+    type_cache: TypeCache,
     scratch: Vec<u8>,
 }
 
@@ -358,6 +359,7 @@ impl PackStore {
                     format,
                     packs: Vec::new(),
                     delta_cache: DeltaBaseCache::default(),
+                    type_cache: TypeCache::default(),
                     scratch: Vec::new(),
                 });
             }
@@ -396,6 +398,7 @@ impl PackStore {
             format,
             packs,
             delta_cache: DeltaBaseCache::default(),
+            type_cache: TypeCache::default(),
             scratch: Vec::new(),
         })
     }
@@ -444,28 +447,43 @@ impl PackStore {
     /// without inflating any object payloads.
     pub fn object_type(&mut self, id: &GitId) -> Option<GitObjectType> {
         let (mut pack_idx, mut offset) = self.locate(id)?;
-        for _ in 0..=MAX_PACK_DELTA_DEPTH {
-            if let Some(kind) = self.delta_cache.peek_kind((pack_idx, offset)) {
-                return Some(kind);
-            }
-            match self.read_entry_header(pack_idx, offset)? {
-                EntryHeader::Full { kind, .. } => return Some(kind),
-                EntryHeader::OfsDelta { base_offset, .. } => {
-                    offset = base_offset;
+        let mut visited: Vec<(usize, u64)> = Vec::new();
+        let resolved = 'walk: {
+            for _ in 0..=MAX_PACK_DELTA_DEPTH {
+                let key = (pack_idx, offset);
+                if let Some(kind) = self.type_cache.get(key) {
+                    break 'walk Some(kind);
                 }
-                EntryHeader::RefDelta { base_id, .. } => {
-                    if let Some((next_pack, next_offset)) = self.locate(&base_id) {
-                        pack_idx = next_pack;
-                        offset = next_offset;
-                    } else {
-                        // Base may be loose; read loose header to resolve type.
-                        let (kind, _) = read_loose_in_dir(&self.objects_dir, &base_id)?;
-                        return Some(kind);
+                if let Some(kind) = self.delta_cache.peek_kind(key) {
+                    visited.push(key);
+                    break 'walk Some(kind);
+                }
+                visited.push(key);
+                match self.read_entry_header(pack_idx, offset)? {
+                    EntryHeader::Full { kind, .. } => break 'walk Some(kind),
+                    EntryHeader::OfsDelta { base_offset, .. } => {
+                        offset = base_offset;
+                    }
+                    EntryHeader::RefDelta { base_id, .. } => {
+                        if let Some((next_pack, next_offset)) = self.locate(&base_id) {
+                            pack_idx = next_pack;
+                            offset = next_offset;
+                        } else {
+                            // Base may be loose; read loose header to resolve type.
+                            let (kind, _) = read_loose_in_dir(&self.objects_dir, &base_id)?;
+                            break 'walk Some(kind);
+                        }
                     }
                 }
             }
+            None
+        };
+        if let Some(kind) = resolved {
+            for key in visited {
+                self.type_cache.insert(key, kind);
+            }
         }
-        None
+        resolved
     }
 
     /// Reads and reconstructs `id` (including `OFS_DELTA` and `REF_DELTA`
@@ -563,7 +581,11 @@ impl PackStore {
         let mut buf = [0u8; ENTRY_HEADER_READ_LEN];
         let header_slice = buf.get_mut(..max_header)?;
         file.seek(SeekFrom::Start(offset)).ok()?;
+        #[cfg(debug_assertions)]
+        record_pack_seek();
         let read_len = read_up_to(file, header_slice).ok()?;
+        #[cfg(debug_assertions)]
+        record_pack_read();
         let header_bytes = header_slice.get(..read_len)?;
         let (header, _) = parse_entry_header(header_bytes, offset, self.format)?;
         Some(header)
