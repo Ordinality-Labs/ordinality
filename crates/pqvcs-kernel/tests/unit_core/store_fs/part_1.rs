@@ -696,6 +696,49 @@ fn run_bounded_parallel_processes_all_items_and_propagates_errors() {
 }
 
 #[test]
+fn run_sync_batch_runs_inline_and_parallel_and_reports_lowest_index_error() {
+    use pqvcs_kernel::store::fs::{run_sync_batch, SYNC_INLINE_THRESHOLD};
+    use std::sync::Arc;
+
+    run_sync_batch::<usize, usize, _>(Vec::new(), |_| Ok(())).unwrap();
+
+    // Small batch (<= SYNC_INLINE_THRESHOLD) runs inline on the calling thread.
+    let caller = std::thread::current().id();
+    let inline_sum = Arc::new(AtomicUsize::new(0));
+    let inline_sum_ref = Arc::clone(&inline_sum);
+    run_sync_batch::<usize, (), _>((1..=SYNC_INLINE_THRESHOLD).collect(), move |v| {
+        assert_eq!(std::thread::current().id(), caller);
+        inline_sum_ref.fetch_add(v, Ordering::Relaxed);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        inline_sum.load(Ordering::Relaxed),
+        SYNC_INLINE_THRESHOLD * (SYNC_INLINE_THRESHOLD + 1) / 2
+    );
+
+    // Larger batch dispatches to shared ord-fs-sync-N workers and processes all items.
+    let parallel_sum = Arc::new(AtomicUsize::new(0));
+    let parallel_sum_ref = Arc::clone(&parallel_sum);
+    run_sync_batch::<usize, (), _>((1..=32).collect(), move |v| {
+        parallel_sum_ref.fetch_add(v, Ordering::Relaxed);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(parallel_sum.load(Ordering::Relaxed), 32 * 33 / 2);
+
+    // Deterministic lowest-index error reporting when multiple items fail.
+    let err = run_sync_batch((0..16usize).collect(), |v| {
+        if v == 7 || v == 12 {
+            return Err(v);
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(err, 7);
+}
+
+#[test]
 fn batch_finish_rename_failure_cleans_the_current_and_remaining_temp_files() {
     for failing in [0, 2, 4] {
         let dir = TestDir::new(&format!("fs-batch-rename-failure-{failing}"));

@@ -13,8 +13,9 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::store::ObjectStore;
 
 use super::integrate::{
-    dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
-    parents_tree, reachable_children, resolve_revisions, topo_sort,
+    dedup_preserving_order, descendants_of, descendants_of_target_cached,
+    ensure_no_existing_conflicts, load_change, load_change_cached, parents_tree,
+    reachable_children_cached, resolve_revisions, topo_sort_cached,
 };
 use super::rebase::replay_revision;
 use super::reshape::{run_reshape, run_reshape_dry_run, ReshapePlan};
@@ -66,7 +67,8 @@ fn compute_abandon(
     dry_run: bool,
 ) -> Result<ReshapePlan, CliError> {
     let hash_alg = repo.config().hash;
-    let old_wc_change = load_change(store, &view.working_copy)?;
+    let mut changes: HashMap<ObjectId, Change> = HashMap::new();
+    let old_wc_change = load_change_cached(store, &view.working_copy, &mut changes)?.clone();
 
     let exprs: Vec<String> = if args.revisions.is_empty() {
         vec!["@".to_owned()]
@@ -80,13 +82,13 @@ fn compute_abandon(
         ));
     }
     let abandoned: HashSet<ObjectId> = targets.iter().cloned().collect();
-    let abandoned_order = topo_sort(store, &abandoned)?;
+    let abandoned_order = topo_sort_cached(store, &abandoned, &mut changes)?;
 
     // Compute transitive surviving parents for each abandoned revision in
     // topological order (parents before children).
     let mut surviving_parents: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
     for ab_id in &abandoned_order {
-        let ab_change = load_change(store, ab_id)?;
+        let ab_change = load_change_cached(store, ab_id, &mut changes)?;
         let mut parents = Vec::new();
         for p in &ab_change.parents {
             if let Some(sp) = surviving_parents.get(p) {
@@ -98,15 +100,22 @@ fn compute_abandon(
         surviving_parents.insert(ab_id.clone(), dedup_preserving_order(parents));
     }
 
-    let children = reachable_children(store, view)?;
-    let all_descendants = descendants_of(abandoned.iter().cloned(), &children);
+    let all_descendants = if abandoned.len() == 1 {
+        match abandoned.iter().next() {
+            Some(only) => descendants_of_target_cached(store, view, only, &mut changes)?,
+            None => HashSet::new(),
+        }
+    } else {
+        let children = reachable_children_cached(store, view, &mut changes)?;
+        descendants_of(abandoned.iter().cloned(), &children)
+    };
     let to_replay: HashSet<ObjectId> = all_descendants.difference(&abandoned).cloned().collect();
-    let replay_order = topo_sort(store, &to_replay)?;
+    let replay_order = topo_sort_cached(store, &to_replay, &mut changes)?;
 
     let mut cache = TreeCache::new(store);
     for rev_id in &replay_order {
-        let change = load_change(store, rev_id)?;
-        ensure_no_existing_conflicts(&mut cache, rev_id, &change, &view.working_copy, "abandon")?;
+        let change = load_change_cached(store, rev_id, &mut changes)?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, change, &view.working_copy, "abandon")?;
     }
 
     let now = SystemClock.now();
@@ -115,7 +124,7 @@ fn compute_abandon(
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
 
     for rev_id in &replay_order {
-        let change = load_change(store, rev_id)?;
+        let change = load_change_cached(store, rev_id, &mut changes)?;
         let mut new_parents = Vec::new();
         for p in &change.parents {
             if let Some(sp) = surviving_parents.get(p) {
@@ -133,7 +142,7 @@ fn compute_abandon(
         }
         let new_parents = dedup_preserving_order(new_parents);
         let (new_id, conflicts) =
-            replay_revision(&mut cache, hash_alg, rev_id, &change, new_parents, now)?;
+            replay_revision(&mut cache, hash_alg, rev_id, change, new_parents, now)?;
         rewritten.insert(rev_id.clone(), new_id.clone());
         created.push(new_id.clone());
         if !conflicts.is_empty() {

@@ -1243,19 +1243,11 @@ pub(crate) fn execute(
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{assert_frame_limit_bounds, empty_runtime, test_scope};
+    use super::super::test_support::{
+        assert_frame_limit_bounds, assert_unknown_case_fails_closed, empty_runtime, test_case,
+        test_scope,
+    };
     use super::*;
-
-    fn test_case(case_id: &str) -> Value {
-        json!({
-            "caseId": case_id,
-            "suite": "network",
-            "topologyRefs": ["SVC-HOSTED-01"],
-            "assertions": [
-                {"id": "positive-exact-effect", "expect": "exact positive effect"}
-            ]
-        })
-    }
 
     #[test]
     fn all_implemented_net_cases_require_runtime_prerequisites_without_unsupported() {
@@ -1266,8 +1258,12 @@ mod tests {
             "M8Q-NET-004",
             "M8Q-NET-005",
         ] {
-            let err = execute(&test_case(case_id), &json!({}), &empty_runtime())
-                .expect_err("live network case must require runtime prerequisites");
+            let err = execute(
+                &test_case("network", case_id, &["SVC-HOSTED-01"]),
+                &json!({}),
+                &empty_runtime(),
+            )
+            .expect_err("live network case must require runtime prerequisites");
             assert!(
                 !err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"),
                 "unexpected unsupported error for {case_id}: {err}"
@@ -1277,10 +1273,7 @@ mod tests {
 
     #[test]
     fn unknown_network_case_fails_closed() {
-        let err = execute(&test_case("M8Q-NET-999"), &json!({}), &empty_runtime())
-            .expect_err("unknown network case must fail closed");
-        assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
-        assert!(err.contains("M8Q-NET-999"));
+        assert_unknown_case_fails_closed(execute, "network", "M8Q-NET-999", &["SVC-HOSTED-01"]);
     }
 
     #[test]

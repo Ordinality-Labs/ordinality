@@ -13,7 +13,8 @@ use super::capped::CappedStore;
 use super::git_probe::{GitAccess, Resolved};
 use super::inventory::{self, render_id, Request};
 use super::pairs_types::{
-    BasePin, CandidateRow, CandidateState, Completion, ConflictInfo, PairClass, PairRow, Rehearsal,
+    BasePin, BranchRehearsalReport, CandidateRow, CandidateState, Completion, ConflictInfo,
+    PairClass, PairRow, Rehearsal, SiblingRehearsalRow,
 };
 use super::paths::{changed_paths, conflict_kind};
 use super::types::{Inventory, State};
@@ -111,6 +112,234 @@ pub(super) struct PairsSession {
     pub(super) rehearsal: Rehearsal,
     pub(super) base_tree: pqvcs_kernel::hash::ObjectId,
     pub(super) ready: Vec<Rehearsed>,
+}
+
+/// Rehearses a single target branch against `base_spec` and optional sibling
+/// candidates (`against_specs`) in a disposable in-memory overlay under the
+/// caller's read lock. Writes nothing.
+pub fn rehearse_branch_against(
+    repo: &Repo,
+    idx: &OpIndex,
+    base_spec: &str,
+    head_spec: &str,
+    against_specs: &[String],
+    cap_bytes: u64,
+) -> Result<BranchRehearsalReport, CliError> {
+    let git = GitAccess::open(repo);
+    let backing = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let store = CappedStore::new(&backing, cap_bytes);
+
+    let base_head = match resolve_base(repo, idx, &git, base_spec) {
+        Ok(head) => head,
+        Err(err) => {
+            return Ok(BranchRehearsalReport {
+                base: None,
+                head: None,
+                completion: Completion::Incomplete(err.to_string()),
+                head_state: CandidateState::Unavailable,
+                head_reason: Some(err.to_string()),
+                base_conflicts: Vec::new(),
+                siblings: Vec::new(),
+            });
+        }
+    };
+
+    let mut loader = match Loader::new(repo, &store, &git, &base_head) {
+        Ok(loader) => loader,
+        Err(err) => {
+            let reason = if store.cap_reached() {
+                cap_message(cap_bytes)
+            } else {
+                err.to_string()
+            };
+            return Ok(BranchRehearsalReport {
+                base: None,
+                head: None,
+                completion: Completion::Incomplete(reason.clone()),
+                head_state: CandidateState::Unavailable,
+                head_reason: Some(reason),
+                base_conflicts: Vec::new(),
+                siblings: Vec::new(),
+            });
+        }
+    };
+    let base_tree = loader.base_tree().clone();
+    let base_pin = BasePin {
+        head: base_head,
+        tree: render_id(&base_tree),
+    };
+
+    let mut cache = TreeCache::new(&store);
+    let mut stopped: Option<String> = None;
+    let head_probe = inventory::probe_explicit(head_spec, repo, idx, &git);
+    let head_id = head_probe.head.clone();
+    let mut head_state = CandidateState::Unavailable;
+    let mut head_reason = head_probe.reason.clone();
+    let mut base_conflicts = Vec::new();
+    let mut target_rehearsed: Option<Rehearsed> = None;
+
+    if head_probe.state == State::Available {
+        if let Some(ref head) = head_probe.head {
+            match loader.integrate(&mut cache, head) {
+                Ok(integrated) if integrated.conflicts.is_empty() => {
+                    match changed_paths(&store, &base_tree, &integrated.tree) {
+                        Ok(changed) => {
+                            head_state = CandidateState::Rehearsed;
+                            head_reason = None;
+                            target_rehearsed = Some(Rehearsed {
+                                index: 0,
+                                tree: integrated.tree,
+                                changed,
+                            });
+                        }
+                        Err(err) => {
+                            let msg = if store.cap_reached() {
+                                cap_message(cap_bytes)
+                            } else {
+                                err.to_string()
+                            };
+                            stopped = Some(msg.clone());
+                            head_reason = Some(msg);
+                        }
+                    }
+                }
+                Ok(integrated) => {
+                    head_state = CandidateState::ConflictsWithBase;
+                    head_reason = Some("integrating it onto the base conflicts".to_owned());
+                    base_conflicts = infos(&store, &integrated.tree, &integrated.conflicts)?;
+                }
+                Err(_) if store.cap_reached() => {
+                    let msg = cap_message(cap_bytes);
+                    stopped = Some(msg.clone());
+                    head_reason = Some(msg);
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    stopped = Some(msg.clone());
+                    head_reason = Some(msg);
+                }
+            }
+        }
+    } else {
+        stopped = Some(
+            head_probe
+                .reason
+                .unwrap_or_else(|| format!("target '{head_spec}' is unavailable")),
+        );
+    }
+
+    let mut siblings = Vec::with_capacity(against_specs.len());
+    for (idx_pos, spec) in against_specs.iter().enumerate() {
+        let probe = inventory::probe_explicit(spec, repo, idx, &git);
+        let mut row = SiblingRehearsalRow {
+            spec: spec.clone(),
+            head: probe.head.clone(),
+            state: CandidateState::Unavailable,
+            pair_class: None,
+            shared_paths: Vec::new(),
+            conflicts: Vec::new(),
+            reason: probe.reason.clone(),
+        };
+        if let Some(ref reason) = stopped {
+            if probe.state == State::Available {
+                row.reason = Some(reason.clone());
+            }
+            siblings.push(row);
+            continue;
+        }
+        if probe.state != State::Available {
+            let msg = probe
+                .reason
+                .unwrap_or_else(|| format!("sibling candidate '{spec}' is unavailable"));
+            stopped = Some(msg.clone());
+            row.reason = Some(msg);
+            siblings.push(row);
+            continue;
+        }
+        let Some(ref sib_head) = probe.head else {
+            let msg = format!("sibling candidate '{spec}' has no resolvable head");
+            stopped = Some(msg.clone());
+            row.reason = Some(msg);
+            siblings.push(row);
+            continue;
+        };
+        match loader.integrate(&mut cache, sib_head) {
+            Ok(integrated) if integrated.conflicts.is_empty() => {
+                match changed_paths(&store, &base_tree, &integrated.tree) {
+                    Ok(changed) => {
+                        row.state = CandidateState::Rehearsed;
+                        row.reason = None;
+                        if let Some(ref target) = target_rehearsed {
+                            let sib_rehearsed = Rehearsed {
+                                index: idx_pos.saturating_add(1),
+                                tree: integrated.tree,
+                                changed,
+                            };
+                            match rehearse_pair(
+                                &store,
+                                &mut cache,
+                                repo,
+                                &base_tree,
+                                target,
+                                &sib_rehearsed,
+                            ) {
+                                Ok(pair) => {
+                                    row.pair_class = Some(pair.class);
+                                    row.shared_paths = pair.shared_paths;
+                                    row.conflicts = pair.conflicts;
+                                    row.reason = pair.error;
+                                }
+                                Err(_) if store.cap_reached() => {
+                                    let msg = cap_message(cap_bytes);
+                                    stopped = Some(msg.clone());
+                                    row.reason = Some(msg);
+                                }
+                                Err(err) => {
+                                    row.pair_class = Some(PairClass::Error);
+                                    row.reason = Some(err.to_string());
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let msg = if store.cap_reached() {
+                            cap_message(cap_bytes)
+                        } else {
+                            err.to_string()
+                        };
+                        stopped = Some(msg.clone());
+                        row.reason = Some(msg);
+                    }
+                }
+            }
+            Ok(integrated) => {
+                row.state = CandidateState::ConflictsWithBase;
+                row.reason = Some("integrating sibling onto the base conflicts".to_owned());
+                row.conflicts = infos(&store, &integrated.tree, &integrated.conflicts)?;
+            }
+            Err(_) if store.cap_reached() => {
+                let msg = cap_message(cap_bytes);
+                stopped = Some(msg.clone());
+                row.reason = Some(msg);
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                stopped = Some(msg.clone());
+                row.reason = Some(msg);
+            }
+        }
+        siblings.push(row);
+    }
+
+    Ok(BranchRehearsalReport {
+        base: Some(base_pin),
+        head: head_id,
+        completion: stopped.map_or(Completion::Complete, Completion::Incomplete),
+        head_state,
+        head_reason,
+        base_conflicts,
+        siblings,
+    })
 }
 
 /// Rehearses every available candidate alone, then every pair. Writes nothing.
