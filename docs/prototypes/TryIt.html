@@ -138,7 +138,7 @@
         <p class="ord-body-sm">
           Prebuilt <code class="ord-code">ord-&lt;tag&gt;-&lt;target&gt;</code> archives and <code class="ord-code">SHA256SUMS</code> are published for Linux (<code class="ord-code">x86_64</code>, <code class="ord-code">aarch64</code>), macOS (Apple Silicon <code class="ord-code">aarch64-apple-darwin</code> and Intel <code class="ord-code">x86_64-apple-darwin</code>; ad-hoc signed / unsigned, not Apple Developer notarized, so Gatekeeper may require clearing quarantine or allowing execution in Privacy &amp; Security), and Windows (<code class="ord-code">x86_64</code>, <code class="ord-code">aarch64</code>). On macOS or Linux you can also install via Homebrew (<code class="ord-code">brew tap Ordinality-Labs/tap &amp;&amp; brew install ordinality</code>), or build from source with the pinned Rust toolchain in <code class="ord-code">rust-toolchain.toml</code>:
         </p>
-        <pre class="ord-pre">git clone https://github.com/Ordinality-Labs/ordinality.git
+        <pre class="ord-pre" tabindex="0" role="region" aria-label="Build from source install commands">git clone https://github.com/Ordinality-Labs/ordinality.git
 cd ordinality
 rustup toolchain install
 cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
