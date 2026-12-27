@@ -73,7 +73,7 @@ fn multi_root_check_objects_dispatches_parallel_batches_across_operations() {
     }
 
     let mut verify = Verify::new(&repo);
-    let walk = verify.check_objects(&ops).unwrap();
+    let walk = verify.check_objects_with_workers(&ops, 4).unwrap();
     assert!(verify.first.is_none(), "{:?}", verify.first);
     assert!(
         walk.max_batch_size >= 4,
@@ -212,7 +212,7 @@ fn shared_bad_object_fails_at_earliest_reaching_operation_even_when_deeper() {
 
     for _ in 0..8 {
         let mut verify = Verify::new(&repo);
-        let _walk = verify.check_objects(&ops).unwrap();
+        let _walk = verify.check_objects_with_workers(&ops, 4).unwrap();
         assert_eq!(verify.first, Some((1, expected.clone())));
     }
 }

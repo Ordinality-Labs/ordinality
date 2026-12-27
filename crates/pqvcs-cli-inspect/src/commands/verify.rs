@@ -925,36 +925,6 @@ impl<'a> Verify<'a> {
         }
     }
 
-    /// Step 6: everything reachable from each Operation's outputs, batched
-    /// across operations while preserving earliest-operation attribution so a
-    /// bad object fails at the first Operation that reaches it (Req 16.5).
-    fn check_objects(&mut self, ops: &[Op]) -> Result<Walk<'a>, CliError> {
-        let mut walk = Walk::new(self.repo);
-        let limit = self.limit(ops.len());
-        let mut roots = Vec::with_capacity(limit.saturating_mul(2));
-        for (k, op) in ops.iter().enumerate().take(limit) {
-            let secondary = if matches!(
-                op.rec.operation_type,
-                op_type::GIT_IMPORT | op_type::GIT_EXPORT
-            ) {
-                Expect::GitSync
-            } else {
-                Expect::Change
-            };
-            let mut outputs = op.rec.outputs.iter();
-            if let Some(view) = outputs.next() {
-                roots.push((view.clone(), Expect::View, k));
-            }
-            for id in outputs {
-                roots.push((id.clone(), secondary, k));
-            }
-        }
-        if let Err((position, reason)) = walk.walk_roots(roots)? {
-            self.fail(position, reason);
-        }
-        Ok(walk)
-    }
-
     /// The M3 bridge checks (Requirement 15). The mapping is replayed in
     /// Operation_Log order, with each sync record's commits parents first, so
     /// a commit is checked against exactly the mappings held when it was added.
@@ -1184,7 +1154,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
 
 mod signatures;
 mod walk;
-use walk::{Expect, Walk};
+use walk::Walk;
 
 fn to_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)

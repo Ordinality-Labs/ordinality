@@ -6,9 +6,11 @@ use pqvcs_kernel::git::{GitCommitRecord, GitLink, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Change;
 use pqvcs_kernel::object::{inspect_object, ChildExpect, InspectedObject, ObjectKind};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::{BatchWorkerPool, FsStore, ObjectStore};
 use pqvcs_kernel::{DecodeError, KernelError};
 
+use super::{Op, Verify};
 use crate::error::CliError;
 use crate::repo::Repo;
 
@@ -476,6 +478,57 @@ impl<'a> Walk<'a> {
 fn record_failure(first_failure: &mut Option<(usize, String)>, pos: usize, reason: String) {
     if first_failure.as_ref().is_none_or(|(p, _)| pos < *p) {
         *first_failure = Some((pos, reason));
+    }
+}
+
+impl<'a> Verify<'a> {
+    /// Step 6: everything reachable from each Operation's outputs, batched
+    /// across operations while preserving earliest-operation attribution so a
+    /// bad object fails at the first Operation that reaches it (Req 16.5).
+    pub(super) fn check_objects(&mut self, ops: &[Op]) -> Result<Walk<'a>, CliError> {
+        self.check_objects_with_walk(ops, Walk::new(self.repo))
+    }
+
+    /// Test helper that runs [`Self::check_objects`] with an explicit worker
+    /// count so parallel-batch tests exercise [`BatchWorkerPool`] even when
+    /// `NEXTEST=1` caps `worker_budget` to 1.
+    #[cfg(test)]
+    pub(super) fn check_objects_with_workers(
+        &mut self,
+        ops: &[Op],
+        max_workers: usize,
+    ) -> Result<Walk<'a>, CliError> {
+        self.check_objects_with_walk(ops, Walk::with_workers(self.repo, max_workers))
+    }
+
+    fn check_objects_with_walk(
+        &mut self,
+        ops: &[Op],
+        mut walk: Walk<'a>,
+    ) -> Result<Walk<'a>, CliError> {
+        let limit = self.limit(ops.len());
+        let mut roots = Vec::with_capacity(limit.saturating_mul(2));
+        for (k, op) in ops.iter().enumerate().take(limit) {
+            let secondary = if matches!(
+                op.rec.operation_type,
+                op_type::GIT_IMPORT | op_type::GIT_EXPORT
+            ) {
+                Expect::GitSync
+            } else {
+                Expect::Change
+            };
+            let mut outputs = op.rec.outputs.iter();
+            if let Some(view) = outputs.next() {
+                roots.push((view.clone(), Expect::View, k));
+            }
+            for id in outputs {
+                roots.push((id.clone(), secondary, k));
+            }
+        }
+        if let Err((position, reason)) = walk.walk_roots(roots)? {
+            self.fail(position, reason);
+        }
+        Ok(walk)
     }
 }
 
