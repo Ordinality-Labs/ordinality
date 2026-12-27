@@ -176,7 +176,10 @@ fn strip_repo_prefix_rejects_symlink_to_other_dir_and_allows_case_alias_symlink(
             strip_repo_prefix(&file_via_alias, &repo_root, CASE_ONLY),
             Some(Path::new("sub/a.txt"))
         );
-        assert_eq!(strip_repo_prefix(&file_via_alias, &repo_root, STRICT), None);
+        assert_eq!(
+            strip_repo_prefix(&file_via_alias, &repo_root, STRICT),
+            Some(Path::new("sub/a.txt"))
+        );
     }
 }
 
@@ -214,8 +217,14 @@ fn strip_repo_prefix_handles_unicode_normalization_aliases_and_rejects_outside()
                 Some(Path::new("src/lib.rs"))
             );
         }
-        assert_eq!(strip_repo_prefix(&via_nfd, &nfc_root, STRICT), None);
-        assert_eq!(strip_repo_prefix(&via_nfd, &nfc_root, CASE_ONLY), None);
+        assert_eq!(
+            strip_repo_prefix(&via_nfd, &nfc_root, STRICT),
+            Some(Path::new("src/lib.rs"))
+        );
+        assert_eq!(
+            strip_repo_prefix(&via_nfd, &nfc_root, CASE_ONLY),
+            Some(Path::new("src/lib.rs"))
+        );
     }
     if symlink(&nfc_root, &nfd_upper_alias).is_ok() {
         let via_upper = nfd_upper_alias.join("src").join("lib.rs");
@@ -228,7 +237,10 @@ fn strip_repo_prefix_handles_unicode_normalization_aliases_and_rejects_outside()
                 case: true,
                 normalization: norm,
             };
-            assert_eq!(strip_repo_prefix(&via_upper, &nfc_root, cs), None);
+            assert_eq!(
+                strip_repo_prefix(&via_upper, &nfc_root, cs),
+                Some(Path::new("src/lib.rs"))
+            );
             assert_eq!(
                 strip_repo_prefix(&via_upper, &nfc_root, ci),
                 Some(Path::new("src/lib.rs"))
@@ -247,6 +259,86 @@ fn strip_repo_prefix_handles_unicode_normalization_aliases_and_rejects_outside()
         };
         assert_eq!(strip_repo_prefix(&file_in_other, &bad_root, ci), None);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn strip_repo_prefix_resolves_symlinked_ancestors_and_preserves_trailing_paths() {
+    use std::os::unix::fs::symlink;
+
+    let f = crate::ops::test_support::fixture();
+    let base = f.repo.root();
+    let real_parent = base.join("private").join("workspace").join("nested");
+    let repo_root = real_parent.join("repo");
+    let sibling_dir = real_parent.join("sibling");
+    std::fs::create_dir_all(repo_root.join("src")).unwrap();
+    std::fs::create_dir_all(&sibling_dir).unwrap();
+    std::fs::write(repo_root.join("src").join("main.rs"), b"fn main() {}\n").unwrap();
+    std::fs::write(sibling_dir.join("secret.txt"), b"outside\n").unwrap();
+
+    // Symlinked ancestor changes both component count and component names
+    // (analogous to `/var` -> `/private/var`).
+    let link_parent = base.join("v");
+    symlink(&real_parent, &link_parent).unwrap();
+
+    // In-repository symlink pointing outside must keep its link name without dereferencing.
+    let in_repo_link = repo_root.join("ext_link");
+    symlink(&sibling_dir, &in_repo_link).unwrap();
+
+    let via_link_existing = link_parent.join("repo").join("src").join("main.rs");
+    let via_link_deleted = link_parent.join("repo").join("deleted").join("gone.rs");
+    let via_link_root = link_parent.join("repo");
+    let via_link_in_repo_symlink = link_parent.join("repo").join("ext_link");
+    let via_link_outside = link_parent.join("sibling").join("secret.txt");
+
+    // Symlinked path against canonical/real repo root, and real path against symlinked repo root.
+    for folding in [STRICT, CASE_ONLY] {
+        assert_eq!(
+            strip_repo_prefix(&via_link_existing, &repo_root, folding),
+            Some(Path::new("src/main.rs"))
+        );
+        assert_eq!(
+            strip_repo_prefix(&via_link_deleted, &repo_root, folding),
+            Some(Path::new("deleted/gone.rs"))
+        );
+        assert_eq!(
+            strip_repo_prefix(&via_link_root, &repo_root, folding),
+            Some(Path::new(""))
+        );
+        assert_eq!(
+            strip_repo_prefix(&via_link_in_repo_symlink, &repo_root, folding),
+            Some(Path::new("ext_link"))
+        );
+        assert_eq!(
+            strip_repo_prefix(&via_link_outside, &repo_root, folding),
+            None
+        );
+
+        let real_existing = repo_root.join("src").join("main.rs");
+        let real_deleted = repo_root.join("deleted").join("gone.rs");
+        assert_eq!(
+            strip_repo_prefix(&real_existing, &via_link_root, folding),
+            Some(Path::new("src/main.rs"))
+        );
+        assert_eq!(
+            strip_repo_prefix(&real_deleted, &via_link_root, folding),
+            Some(Path::new("deleted/gone.rs"))
+        );
+    }
+
+    // Symlink pointing directly to a subdirectory inside the repo must not match repo root.
+    let link_to_sub = base.join("link_to_src");
+    symlink(repo_root.join("src"), &link_to_sub).unwrap();
+    assert_eq!(
+        strip_repo_prefix(&link_to_sub.join("main.rs"), &repo_root, STRICT),
+        None
+    );
+
+    // Relative path must not match an absolute repo root.
+    assert_eq!(
+        strip_repo_prefix(Path::new("repo/src/main.rs"), &repo_root, STRICT),
+        None
+    );
 }
 
 #[cfg(windows)]

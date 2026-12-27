@@ -420,10 +420,11 @@ fn strip_windows_verbatim_wide(wide: &[u16]) -> Option<Vec<u16>> {
 /// Strips `root` from `path`, returning the repository-relative remainder.
 ///
 /// Uses [`Path::strip_prefix`] as a zero-syscall fast path. When that does not
-/// match and either `folding.any()` is true or a Windows [`Component::Prefix`]
-/// is present, compares root components with Windows verbatim-prefix
-/// normalization (and [`NameFolding::key`] folding when `folding.any()` is
-/// true), then verifies canonical root identity via [`std::fs::canonicalize`].
+/// match, canonicalizes `root` and walks ancestor prefixes of `path` top-down
+/// until a prefix canonicalizes to `canon_root` (validating non-symlink
+/// components against `folding` and Windows verbatim-prefix rules), then
+/// returns the untouched trailing slice of `path` without dereferencing any
+/// component inside the repository.
 pub fn strip_repo_prefix<'a>(
     path: &'a Path,
     root: &Path,
@@ -432,29 +433,85 @@ pub fn strip_repo_prefix<'a>(
     if let Ok(rel) = path.strip_prefix(root) {
         return Some(rel);
     }
-    if !folding.any() && !has_prefix_component(path) && !has_prefix_component(root) {
+    if path.is_absolute() != root.is_absolute() {
         return None;
     }
-    let mut root_comps = root.components();
+    let canon_root = fs::canonicalize(root).ok()?;
     let mut path_comps = path.components();
     let mut candidate_root = PathBuf::new();
-    for rc in &mut root_comps {
-        let pc = path_comps.next()?;
-        if !component_eq(rc, pc, folding) {
-            return None;
-        }
+    while let Some(pc) = path_comps.next() {
         candidate_root.push(pc.as_os_str());
+        if matches!(pc, Component::Prefix(_)) {
+            if matches!(path_comps.clone().next(), Some(Component::RootDir)) {
+                if let Some(root_dir) = path_comps.next() {
+                    candidate_root.push(root_dir.as_os_str());
+                }
+            } else {
+                continue;
+            }
+        }
+        if let Ok(canon_candidate) = fs::canonicalize(&candidate_root)
+            && canon_candidate == canon_root
+            && candidate_matches_folding(&candidate_root, &canon_root, folding)
+        {
+            return Some(path_comps.as_path());
+        }
     }
-    let canon_root = std::fs::canonicalize(root).ok()?;
-    let canon_candidate = std::fs::canonicalize(&candidate_root).ok()?;
-    if canon_candidate != canon_root {
-        return None;
-    }
-    Some(path_comps.as_path())
+    None
 }
 
-fn has_prefix_component(path: &Path) -> bool {
-    matches!(path.components().next(), Some(Component::Prefix(_)))
+/// Verifies that `candidate` (already known to canonicalize to `canon_root`)
+/// does not rely on case or Unicode folding forbidden by `folding` on any
+/// non-symlink component, while allowing symlinks, Windows reparse points, and
+/// non-folding filesystem aliases (such as Windows 8.3 short names).
+fn candidate_matches_folding(candidate: &Path, canon_root: &Path, folding: NameFolding) -> bool {
+    const ALL_FOLDING: NameFolding = NameFolding {
+        case: true,
+        normalization: crate::wc::portable::Normalization::Canonical,
+    };
+
+    let mut prefix = PathBuf::new();
+    for comp in candidate.components() {
+        match comp {
+            Component::Prefix(p) => {
+                prefix.push(p.as_os_str());
+                if let Some(Component::Prefix(root_p)) = canon_root.components().next()
+                    && !prefix_eq(p.kind(), root_p.kind(), folding)
+                {
+                    return false;
+                }
+            }
+            Component::RootDir | Component::CurDir | Component::ParentDir => {
+                prefix.push(comp.as_os_str());
+            }
+            Component::Normal(name) => {
+                prefix.push(name);
+                let Ok(meta) = fs::symlink_metadata(&prefix) else {
+                    return false;
+                };
+                if is_symlink_or_reparse(&meta) {
+                    continue;
+                }
+                let Ok(canon_prefix) = fs::canonicalize(&prefix) else {
+                    return false;
+                };
+                let Some(canon_name) = canon_prefix.file_name() else {
+                    return false;
+                };
+                if component_eq(
+                    Component::Normal(canon_name),
+                    Component::Normal(name),
+                    folding,
+                ) {
+                    continue;
+                }
+                if os_eq_ci(canon_name, name, ALL_FOLDING) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 fn component_eq(a: Component<'_>, b: Component<'_>, folding: NameFolding) -> bool {
