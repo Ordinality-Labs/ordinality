@@ -19,8 +19,9 @@ use super::file_diff::hunk_select::{
     build_candidates, materialize_selected_tree, prompt_select_hunks, HunkSelection,
 };
 use super::integrate::{
-    dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
-    load_current_view, parents_tree, reachable_children, resolve_single, rev_prefix, topo_sort,
+    dedup_preserving_order, descendants_of_target_cached, ensure_no_existing_conflicts,
+    load_change, load_change_cached, load_current_view, parents_tree, resolve_single, rev_prefix,
+    topo_sort_cached,
 };
 use super::rebase::replay_revision;
 use super::reshape::{
@@ -153,7 +154,13 @@ fn split_with_terminal_and_input(
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
         let mut out_writer = ctx.stdout_writer();
-        let selection = prompt_select_hunks(&candidates, "Include", input, &mut out_writer)?;
+        let selection = prompt_select_hunks(
+            &candidates,
+            "Include",
+            input,
+            &mut out_writer,
+            ctx.presentation().style(),
+        )?;
         if !selection.has_accepted() {
             return Err(CliError::Integrate(
                 "no hunks selected for the first revision".to_owned(),
@@ -212,10 +219,11 @@ fn compute_split(
     }
 
     let hash_alg = repo.config().hash;
-    let old_wc_change = load_change(store, &view.working_copy)?;
+    let mut changes: HashMap<ObjectId, Change> = HashMap::new();
+    let old_wc_change = load_change_cached(store, &view.working_copy, &mut changes)?.clone();
     let rev_expr = args.revision.as_deref().unwrap_or("@");
     let target_id = resolve_single(repo, store, idx, view, rev_expr)?;
-    let target_change = load_change(store, &target_id)?;
+    let target_change = load_change_cached(store, &target_id, &mut changes)?.clone();
 
     let mut cache = TreeCache::new(store);
     let mut clean_trees: HashSet<ObjectId> = HashSet::new();
@@ -228,16 +236,15 @@ fn compute_split(
         "split",
     )?;
 
-    let children = reachable_children(store, view)?;
-    let descendants = descendants_of([target_id.clone()], &children);
-    let desc_order = topo_sort(store, &descendants)?;
+    let descendants = descendants_of_target_cached(store, view, &target_id, &mut changes)?;
+    let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
     for desc_id in &desc_order {
-        let desc_change = load_change(store, desc_id)?;
+        let desc_change = load_change_cached(store, desc_id, &mut changes)?;
         ensure_no_existing_conflicts(
             &mut cache,
             &mut clean_trees,
             desc_id,
-            &desc_change,
+            desc_change,
             &view.working_copy,
             "split",
         )?;
@@ -328,7 +335,7 @@ fn compute_split(
     rewritten.insert(target_id, second_id.clone());
 
     for desc_id in &desc_order {
-        let desc_change = load_change(store, desc_id)?;
+        let desc_change = load_change_cached(store, desc_id, &mut changes)?;
         let new_parents = dedup_preserving_order(
             desc_change
                 .parents
@@ -336,14 +343,8 @@ fn compute_split(
                 .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
                 .collect(),
         );
-        let (new_id, conflicts) = replay_revision(
-            &mut cache,
-            hash_alg,
-            desc_id,
-            &desc_change,
-            new_parents,
-            now,
-        )?;
+        let (new_id, conflicts) =
+            replay_revision(&mut cache, hash_alg, desc_id, desc_change, new_parents, now)?;
         rewritten.insert(desc_id.clone(), new_id.clone());
         created.push(new_id.clone());
         if !conflicts.is_empty() {

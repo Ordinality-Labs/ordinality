@@ -10,7 +10,7 @@ use crate::error::CliError;
 
 mod nfa;
 
-use nfa::Nfa;
+pub use nfa::Nfa;
 
 /// Number of leading bytes inspected for NUL bytes when classifying binary files.
 pub const BINARY_SNIFF_LEN: usize = 8_192;
@@ -26,10 +26,7 @@ pub fn is_binary_content(bytes: &[u8]) -> bool {
 
 /// A compiled search pattern for `ord file search`.
 #[derive(Debug)]
-pub struct PatternMatcher(PatternMatcherKind);
-
-#[derive(Debug)]
-enum PatternMatcherKind {
+pub enum PatternMatcher {
     /// Fixed substring search.
     Fixed {
         /// Literal byte needle to match.
@@ -54,19 +51,19 @@ impl PatternMatcher {
             } else {
                 pattern.as_bytes().to_vec()
             };
-            return Ok(Self(PatternMatcherKind::Fixed {
+            return Ok(Self::Fixed {
                 needle,
                 ignore_case,
-            }));
+            });
         }
         let nfa = Nfa::compile(pattern, ignore_case)?;
-        Ok(Self(PatternMatcherKind::Regex(nfa)))
+        Ok(Self::Regex(nfa))
     }
 
     /// Returns `true` if `line` (without its trailing newline) matches.
     pub fn is_match(&self, line: &[u8]) -> bool {
-        match &self.0 {
-            PatternMatcherKind::Fixed {
+        match self {
+            Self::Fixed {
                 needle,
                 ignore_case,
             } => {
@@ -80,7 +77,7 @@ impl PatternMatcher {
                     contains_subslice(line, needle)
                 }
             }
-            PatternMatcherKind::Regex(nfa) => nfa.is_match(line),
+            Self::Regex(nfa) => nfa.is_match(line),
         }
     }
 
@@ -92,8 +89,8 @@ impl PatternMatcher {
     /// (`start < end`), so zero-length matches such as `^` or `a*` never loop
     /// or produce empty highlight wrappers.
     pub fn find_matches(&self, line: &[u8]) -> Vec<Range<usize>> {
-        match &self.0 {
-            PatternMatcherKind::Fixed {
+        match self {
+            Self::Fixed {
                 needle,
                 ignore_case,
             } => {
@@ -106,15 +103,15 @@ impl PatternMatcher {
                     find_non_overlapping(line, needle)
                 }
             }
-            PatternMatcherKind::Regex(nfa) => nfa.find_matches(line),
+            Self::Regex(nfa) => nfa.find_matches(line),
         }
     }
 
     /// Counts non-overlapping occurrences of a fixed-string pattern in
     /// `haystack`. Returns `0` for empty needles or regex patterns.
     pub fn count_literal_occurrences(&self, haystack: &[u8]) -> usize {
-        match &self.0 {
-            PatternMatcherKind::Fixed {
+        match self {
+            Self::Fixed {
                 needle,
                 ignore_case,
             } => {
@@ -128,7 +125,7 @@ impl PatternMatcher {
                     count_non_overlapping(haystack, needle)
                 }
             }
-            PatternMatcherKind::Regex(_) => 0,
+            Self::Regex(_) => 0,
         }
     }
 }

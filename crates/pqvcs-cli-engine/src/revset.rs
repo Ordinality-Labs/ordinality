@@ -602,7 +602,7 @@ pub fn all_reachable(repo: &Repo, idx: &OpIndex) -> Result<HashSet<ObjectId>, Cl
 }
 
 /// All Revisions reachable from `view` using `store`.
-pub(crate) fn all_reachable_with(
+pub fn all_reachable_with(
     store: &dyn ObjectStore,
     view: Option<&View>,
 ) -> Result<HashSet<ObjectId>, CliError> {
@@ -624,7 +624,7 @@ pub fn all_reachable_cached(
     all_reachable_with_remotes_cached(store, view.as_ref(), &remotes, cache)
 }
 
-fn all_reachable_with_remotes_cached(
+pub(crate) fn all_reachable_with_remotes_cached(
     store: &dyn ObjectStore,
     view: Option<&View>,
     remotes: &BTreeMap<Vec<u8>, ObjectId>,

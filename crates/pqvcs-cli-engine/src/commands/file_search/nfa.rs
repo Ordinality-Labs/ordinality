@@ -496,7 +496,7 @@ impl Parser {
 
 /// A compiled Thompson NFA.
 #[derive(Debug)]
-pub(super) struct Nfa {
+pub struct Nfa {
     insts: Vec<Inst>,
     start: usize,
 }
