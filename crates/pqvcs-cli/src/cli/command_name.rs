@@ -1,6 +1,5 @@
-//! Command naming and JSON-mode metadata helpers for top-level CLI dispatch.
+//! Canonical command names for `ord` top-level and nested subcommands.
 
-use super::{Cli, Command};
 use crate::commands::agent::AgentCommand;
 use crate::commands::bisect::BisectCommand;
 use crate::commands::branch::BranchCommand;
@@ -12,20 +11,13 @@ use crate::commands::key::KeyCommand;
 use crate::commands::op::OpCommand;
 use crate::commands::pr::PrCommand;
 use crate::commands::proof_show::ProofCommand;
-use crate::commands::provenance::ProvenanceFormat;
 use crate::commands::rehearse::RehearseCommand;
 use crate::commands::shelve::ShelveCommand;
 use crate::commands::stash::StashCommand;
 use crate::commands::tag::TagCommand;
 use crate::commands::workspace::WorkspaceCommand;
 
-pub(super) fn is_json_mode(cli: &Cli) -> bool {
-    cli.global.json
-        || matches!(
-            &cli.command,
-            Command::Provenance(args) if args.format == ProvenanceFormat::Json
-        )
-}
+use super::Command;
 
 pub(super) fn command_name(command: &Command) -> &'static str {
     match command {
@@ -121,6 +113,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             GitCommand::Lfs(_) => "git lfs",
             GitCommand::Submodule(_) => "git submodule",
             GitCommand::Mapping(_) => "git mapping",
+            GitCommand::SetupSigning(_) => "git setup-signing",
         },
         Command::Pr(cmd) => match cmd {
             PrCommand::Check(_) => "pr check",
@@ -192,40 +185,4 @@ pub(super) fn command_name(command: &Command) -> &'static str {
         Command::Completions(_) => "completions",
         Command::Bugreport(_) => "bugreport",
     }
-}
-
-pub(super) fn supports_json(command: &Command) -> bool {
-    match command {
-        Command::File(FileCommand::Show(_)) | Command::Completions(_) => false,
-        Command::Agent(args) if args.subcommand.is_none() => false,
-        Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
-        Command::Proof(ProofCommand::Protect(_)) => false,
-        Command::Hosted(cmd) => match &**cmd {
-            HostedCommand::Preview(_)
-            | HostedCommand::Status(_)
-            | HostedCommand::PolicyImport(_) => true,
-            #[cfg(feature = "hosted-client")]
-            HostedCommand::PolicyPull(_)
-            | HostedCommand::ProofPush(_)
-            | HostedCommand::SyncStatus(_) => true,
-            HostedCommand::Enroll(_)
-            | HostedCommand::Unenroll(_)
-            | HostedCommand::TrustPublisher(_)
-            | HostedCommand::DisableSync
-            | HostedCommand::EnableSync => false,
-        },
-        Command::Key(cmd) => matches!(
-            cmd,
-            KeyCommand::List(_)
-                | KeyCommand::Export(_)
-                | KeyCommand::Label(_)
-                | KeyCommand::Trust(_)
-                | KeyCommand::Untrust(_)
-        ),
-        _ => true,
-    }
-}
-
-pub(super) fn json_command(cli: &Cli) -> Option<&'static str> {
-    is_json_mode(cli).then(|| command_name(&cli.command))
 }

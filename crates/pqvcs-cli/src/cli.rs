@@ -15,7 +15,7 @@ mod alias_tests;
 mod color;
 #[cfg(test)]
 mod color_tests;
-mod command_meta;
+mod command_name;
 mod complete;
 #[cfg(test)]
 mod complete_tests;
@@ -32,12 +32,13 @@ mod tests;
 #[cfg(test)]
 mod version_tests;
 
+use in_process::finish_exit_code;
 pub use in_process::{run_in_process, InProcessOutput};
 
 use alias::expand_cli_aliases_from;
 #[cfg(test)]
 use alias::scan_leading_for_alias;
-use command_meta::{command_name, is_json_mode, json_command, supports_json};
+use command_name::command_name;
 use fast_path::{match_fast_path, run_fast_path, FastPath, FastPathCommand};
 
 use crate::commands::abandon::{self, AbandonArgs};
@@ -66,7 +67,7 @@ use crate::commands::op::{self, OpCommand};
 use crate::commands::pr::{self, PrCommand};
 use crate::commands::pr_check;
 use crate::commands::proof_show::{self, ProofCommand};
-use crate::commands::provenance::{self, ProvenanceArgs};
+use crate::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
 use crate::commands::range_diff::{self, RangeDiffArgs};
 use crate::commands::rebase::{self, RebaseArgs};
 use crate::commands::redo::{self, RedoArgs};
@@ -357,6 +358,46 @@ pub(crate) fn build_cli_command() -> ClapCommand {
     complete::attach_completers(help::with_categorized_help(Cli::command()))
 }
 
+fn is_json_mode(cli: &Cli) -> bool {
+    cli.global.json
+        || matches!(
+            &cli.command,
+            Command::Provenance(args) if args.format == ProvenanceFormat::Json
+        )
+}
+
+fn supports_json(command: &Command) -> bool {
+    match command {
+        Command::File(FileCommand::Show(_)) | Command::Completions(_) => false,
+        Command::Agent(args) if args.subcommand.is_none() => false,
+        Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
+        Command::Proof(ProofCommand::Protect(_)) => false,
+        Command::Hosted(cmd) => match &**cmd {
+            HostedCommand::Preview(_)
+            | HostedCommand::Status(_)
+            | HostedCommand::PolicyImport(_) => true,
+            #[cfg(feature = "hosted-client")]
+            HostedCommand::PolicyPull(_)
+            | HostedCommand::ProofPush(_)
+            | HostedCommand::SyncStatus(_) => true,
+            HostedCommand::Enroll(_)
+            | HostedCommand::Unenroll(_)
+            | HostedCommand::TrustPublisher(_)
+            | HostedCommand::DisableSync
+            | HostedCommand::EnableSync => false,
+        },
+        Command::Key(cmd) => matches!(
+            cmd,
+            KeyCommand::List(_)
+                | KeyCommand::Export(_)
+                | KeyCommand::Label(_)
+                | KeyCommand::Trust(_)
+                | KeyCommand::Untrust(_)
+        ),
+        _ => true,
+    }
+}
+
 fn load_ui_preferences(
     caller_cwd: Option<&Path>,
     change_dir: &[PathBuf],
@@ -570,53 +611,8 @@ fn command_label(command: &Command) -> &'static str {
     }
 }
 
-fn write_cli_error(ctx: &RunContext, e: &CliError) {
-    let rendered = e.diagnostic().render_terminal();
-    ctx.write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
-}
-
-fn finish_exit_code(
-    result: Result<(), CliError>,
-    json_cmd: Option<&'static str>,
-    is_proof_verify: bool,
-    ctx: &RunContext,
-) -> u8 {
-    match result {
-        Ok(()) => 0,
-        Err(e) => {
-            if let CliError::ProofCreate {
-                output,
-                exit_code,
-                to_stderr,
-            }
-            | CliError::ProofVerify {
-                output,
-                exit_code,
-                to_stderr,
-            } = &e
-            {
-                if *to_stderr {
-                    ctx.write_stderr(output);
-                } else {
-                    let _ = ctx.print_stdout(output);
-                }
-                return *exit_code;
-            }
-            if let CliError::RehearseExit { exit_code } | CliError::DoctorExit { exit_code } = &e {
-                return *exit_code;
-            }
-            if let Some(command) = json_cmd {
-                crate::json::eprint_error_stream(ctx, command, &e);
-                return 1;
-            }
-            if is_proof_verify && matches!(e, CliError::Io { .. }) {
-                write_cli_error(ctx, &e);
-                return 74;
-            }
-            write_cli_error(ctx, &e);
-            1
-        }
-    }
+fn json_command(cli: &Cli) -> Option<&'static str> {
+    is_json_mode(cli).then(|| command_name(&cli.command))
 }
 
 fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
@@ -686,17 +682,7 @@ pub fn run_binary() -> ExitCode {
             || std::io::IsTerminal::is_terminal(&std::io::stdout()),
             || std::io::IsTerminal::is_terminal(&std::io::stderr()),
         ) {
-            match top_help.stream {
-                help::TopLevelHelpStream::Stdout => {
-                    let _ =
-                        std::io::Write::write_all(&mut std::io::stdout(), top_help.text.as_bytes());
-                }
-                help::TopLevelHelpStream::Stderr => {
-                    let _ =
-                        std::io::Write::write_all(&mut std::io::stderr(), top_help.text.as_bytes());
-                }
-            }
-            return ExitCode::from(top_help.exit_code);
+            return top_help.write_and_exit_code();
         }
         if let Some(fast) = match_fast_path(rest) {
             return execute_fast_path_binary(&fast);

@@ -275,14 +275,20 @@ fn unsupported_commands_emit_structured_json_unsupported_error() {
 }
 
 #[test]
-fn proof_verify_missing_file_in_json_mode_emits_io_error_exit_1() {
+fn proof_verify_missing_file_in_json_mode_exits_74_without_verdict_json() {
     let ord = OrdHarness::shared("json-proof-verify-io");
     let out = ord.run(["proof", "verify", "--json", "does-not-exist.ocp"]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(74));
     assert!(out.stdout.is_empty(), "{}", stdout(&out));
     let err_text = stderr(&out);
-    assert_valid_envelope(&err_text, "proof verify", false);
-    assert!(err_text.contains("\"kind\":\"io\""), "{err_text}");
+    assert!(
+        !err_text.trim().is_empty(),
+        "expected stderr I/O diagnostic"
+    );
+    assert!(
+        !err_text.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
+        "unexpected verdict JSON on I/O error: {err_text}"
+    );
 }
 
 #[test]
