@@ -1,0 +1,217 @@
+import * as path from "node:path";
+import type * as vscode from "vscode";
+import { OrdClient } from "./ordClient";
+import { REV_SCHEME } from "./providers";
+import { StatusChange, StatusConflict } from "./types";
+
+function isWithinRepo(repoRoot: string, fsPath: string): boolean {
+  const rel = path.relative(repoRoot, fsPath);
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+function toPosixRelPath(repoRoot: string, fsPath: string): string {
+  return path.relative(repoRoot, fsPath).split(path.sep).join("/");
+}
+
+export class OrdinalityScmProvider
+  implements vscode.QuickDiffProvider, vscode.Disposable
+{
+  public readonly repoRoot: string;
+  public readonly sourceControl: vscode.SourceControl;
+  public readonly changesGroup: vscode.SourceControlResourceGroup;
+  public readonly conflictsGroup: vscode.SourceControlResourceGroup;
+
+  private readonly vscodeApi: typeof vscode;
+  private readonly getClient: () => OrdClient | undefined;
+  private readonly disposables: vscode.Disposable[] = [];
+  private refreshTimer?: NodeJS.Timeout;
+  private disposed = false;
+
+  constructor(
+    vscodeApi: typeof vscode,
+    repoRoot: string,
+    label: string,
+    getClient: () => OrdClient | undefined,
+    onDidRefresh?: () => void
+  ) {
+    this.vscodeApi = vscodeApi;
+    this.repoRoot = repoRoot;
+    this.getClient = getClient;
+
+    this.sourceControl = vscodeApi.scm.createSourceControl(
+      "ordinality",
+      `Ordinality (${label})`,
+      vscodeApi.Uri.file(repoRoot)
+    );
+    this.sourceControl.quickDiffProvider = this;
+    this.sourceControl.inputBox.placeholder =
+      "Message (Ctrl+Enter to save working copy)";
+    this.sourceControl.acceptInputCommand = {
+      command: "ordinality.save",
+      title: "Save Working Copy",
+      arguments: [this.repoRoot],
+    };
+
+    this.changesGroup = this.sourceControl.createResourceGroup(
+      "changes",
+      "Working Copy Changes"
+    );
+    this.changesGroup.hideWhenEmpty = false;
+
+    this.conflictsGroup = this.sourceControl.createResourceGroup(
+      "conflicts",
+      "Conflicts"
+    );
+    this.conflictsGroup.hideWhenEmpty = true;
+
+    this.disposables.push(
+      this.changesGroup,
+      this.conflictsGroup,
+      this.sourceControl
+    );
+
+    if (typeof vscodeApi.workspace.createFileSystemWatcher === "function") {
+      const pattern =
+        typeof vscodeApi.RelativePattern === "function"
+          ? new vscodeApi.RelativePattern(repoRoot, "**/*")
+          : "**/*";
+      const watcher = vscodeApi.workspace.createFileSystemWatcher(pattern);
+      const schedule = (uri?: vscode.Uri): void => {
+        if (uri?.fsPath) {
+          const rel = path.relative(this.repoRoot, uri.fsPath);
+          if (rel.startsWith("..") || path.isAbsolute(rel)) {
+            return;
+          }
+        }
+        if (this.refreshTimer) {
+          clearTimeout(this.refreshTimer);
+        }
+        this.refreshTimer = setTimeout(() => {
+          void this.refresh().then(() => onDidRefresh?.());
+        }, 400);
+      };
+      watcher.onDidChange(schedule);
+      watcher.onDidCreate(schedule);
+      watcher.onDidDelete(schedule);
+      this.disposables.push(watcher);
+    }
+  }
+
+  public provideOriginalResource(uri: vscode.Uri): vscode.Uri | undefined {
+    if (uri.scheme !== "file" || !isWithinRepo(this.repoRoot, uri.fsPath)) {
+      return undefined;
+    }
+    const relPath = toPosixRelPath(this.repoRoot, uri.fsPath);
+    if (
+      relPath === ".ord" ||
+      relPath.startsWith(".ord/") ||
+      relPath === ".git" ||
+      relPath.startsWith(".git/")
+    ) {
+      return undefined;
+    }
+    return this.vscodeApi.Uri.from({
+      scheme: REV_SCHEME,
+      path: `/${relPath}`,
+      query: `rev=@-&repo=${encodeURIComponent(this.repoRoot)}`,
+    });
+  }
+
+  public getInputBoxMessage(): string {
+    return this.sourceControl.inputBox.value.trim();
+  }
+
+  public clearInputBox(): void {
+    this.sourceControl.inputBox.value = "";
+  }
+
+  public async refresh(): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    const client = this.getClient();
+    if (!client) {
+      this.changesGroup.resourceStates = [];
+      this.conflictsGroup.resourceStates = [];
+      this.sourceControl.count = 0;
+      return;
+    }
+    try {
+      const status = await client.status();
+      if (this.disposed) {
+        return;
+      }
+      this.changesGroup.resourceStates = status.changes.map((c) =>
+        this.toChangeState(c)
+      );
+      this.conflictsGroup.resourceStates = status.conflicts.map((c) =>
+        this.toConflictState(c)
+      );
+      this.sourceControl.count =
+        status.changes.length + status.conflicts.length;
+
+      const changeLabel =
+        status.working_copy_prefix || status.working_copy.slice(0, 8);
+      const branchSuffix = status.git?.head?.branch
+        ? ` (${status.git.head.branch})`
+        : "";
+      this.sourceControl.statusBarCommands = [
+        {
+          command: "ordinality.switch",
+          title: `$(git-commit) @ ${changeLabel}${branchSuffix}`,
+          tooltip: `Ordinality working copy ${status.working_copy} — click to switch branch or revision`,
+          arguments: [this.repoRoot],
+        },
+      ];
+    } catch {
+      // Errors are surfaced via the Ordinality Status view and command notifications.
+    }
+  }
+
+  private toChangeState(change: StatusChange): vscode.SourceControlResourceState {
+    const absPath = path.join(this.repoRoot, change.path);
+    const resourceUri = this.vscodeApi.Uri.file(absPath);
+    return {
+      resourceUri,
+      decorations: {
+        strikeThrough: change.kind === "deleted",
+        tooltip: `${change.kind}: ${change.path}`,
+      },
+      command: {
+        command: "ordinality.openDiff",
+        title: "Open Diff",
+        arguments: [absPath, change.path, this.repoRoot],
+      },
+    };
+  }
+
+  private toConflictState(
+    conflict: StatusConflict
+  ): vscode.SourceControlResourceState {
+    const absPath = path.join(this.repoRoot, conflict.path);
+    const resourceUri = this.vscodeApi.Uri.file(absPath);
+    return {
+      resourceUri,
+      decorations: {
+        tooltip: `conflict (${conflict.kind}): ${conflict.path}`,
+      },
+      command: {
+        command: "vscode.open",
+        title: "Open Conflicted File",
+        arguments: [resourceUri],
+      },
+    };
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = undefined;
+    }
+    for (const d of this.disposables) {
+      d.dispose();
+    }
+    this.disposables.length = 0;
+  }
+}
