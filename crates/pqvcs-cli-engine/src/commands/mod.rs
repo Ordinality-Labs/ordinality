@@ -7,12 +7,18 @@ mod bridge_finish;
 /// Active-bisect guard, session state, and random-bytes helper shared by CLI command crates.
 pub mod bisect {
     pub use super::bisect_state::{BisectState, BisectStep, StepVerdict, STATE_FILE, STATE_SCHEMA};
+
     use crate::error::CliError;
     use crate::repo::Repo;
 
-    /// Refuses a mutating command while `.ord/bisect-state.json` exists.
+    /// Refuses a mutating command while `.ord/bisect-state.json` is active.
+    ///
+    /// If `.ord/bisect-state.json` exists on disk but is non-regular, oversized,
+    /// non-UTF-8, or malformed JSON, returns [`CliError::CorruptLocalMetadata`]
+    /// so users get actionable recovery guidance rather than a failing
+    /// `ord bisect reset` hint.
     pub fn refuse_bisect_in_progress(repo: &Repo) -> Result<(), CliError> {
-        if repo.dir().join("bisect-state.json").exists() {
+        if BisectState::load(repo)?.is_some() {
             return Err(CliError::BisectInProgress);
         }
         Ok(())

@@ -106,13 +106,13 @@ PORT_SOURCE_REQUIREMENTS = {
         "implementationPins": {},
         "absentSymbols": {
             "crates/pqvcs-server-foundation/src/seams.rs": ["pub trait ServiceClock"],
-            "crates/pqvcs-server-ops/src/hosted_terms.rs": ["pub trait TermsSource"],
+            "crates/pqvcs-server-hosted-ops/src/hosted_terms.rs": ["pub trait TermsSource"],
         },
     },
     "recovery-store-operations-sink": {
         "definitionPins": {
             "crates/pqvcs-hosted-store/src/recovery.rs": ["pub trait RecoveryStore"],
-            "crates/pqvcs-server-ops/src/hosted_operations.rs": ["pub trait OperationsSink"],
+            "crates/pqvcs-server-hosted-ops/src/hosted_operations.rs": ["pub trait OperationsSink"],
         },
         "implementationPins": {
             "crates/pqvcs-hosted-store/src/recovery.rs": ["impl RecoveryStore for PgHostedStore"],

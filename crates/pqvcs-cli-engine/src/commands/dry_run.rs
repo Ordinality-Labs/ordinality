@@ -22,8 +22,8 @@ use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::Style;
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::scan_revision_with_store;
-use crate::wc::tree::TreeCache;
+use crate::wc::scan::scan_revision_with_store_retaining_tree;
+use crate::wc::tree::{SnapshotTreeState, TreeCache};
 
 /// Read-only state for a single `--dry-run` invocation.
 #[derive(Debug)]
@@ -36,6 +36,8 @@ pub struct DryRunState<'a> {
     pub overlay: &'a ScanOverlayStore<'a>,
     /// Simulated working-copy [`View`] if unsaved working-copy edits exist.
     pub simulated_view: Option<View>,
+    /// Working-copy tree state retained from the dry-run scan, if any.
+    pub snapshot_tree: Option<SnapshotTreeState>,
 }
 
 impl DryRunState<'_> {
@@ -71,14 +73,15 @@ pub fn run_dry_run<T>(
     }
 
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let simulated_view = if idx.current_view().is_some() {
-        let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+    let (simulated_view, snapshot_tree) = if idx.current_view().is_some() {
+        let mut scan = scan_revision_with_store_retaining_tree(&repo, &idx, &[], &overlay)?;
         if !ctx.is_json() {
             print_snapshot_warnings(ctx, &scan.report);
         }
-        scan.changed.map(|(view, _)| view)
+        let snapshot_tree = scan.take_snapshot_tree();
+        (scan.changed.map(|(view, _)| view), snapshot_tree)
     } else {
-        None
+        (None, None)
     };
 
     let state = DryRunState {
@@ -86,6 +89,7 @@ pub fn run_dry_run<T>(
         idx: &idx,
         overlay: &overlay,
         simulated_view,
+        snapshot_tree,
     };
     f(&state)
 }

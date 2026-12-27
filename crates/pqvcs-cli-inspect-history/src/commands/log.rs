@@ -29,7 +29,6 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 
 use super::diff::PatchRenderMode;
 #[cfg(test)]
@@ -168,9 +167,9 @@ pub(crate) const LOG_JSON_SCHEMA: &str = "pqvcs/log/v1";
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() && args.format != LogFormat::Text {
-        return Err(
-            KernelError::InvalidParams("--json cannot be combined with non-text --format").into(),
-        );
+        return Err(CliError::InvalidUsage(
+            "--json cannot be combined with non-text --format".to_owned(),
+        ));
     }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = ctx.open_repo(LockMode::Read)?;

@@ -274,6 +274,14 @@ pub(crate) fn scan_repo(
         &mut items,
     )?;
 
+    // Read-only validation of local HEAD and bisect session state files.
+    if let Err(err) = pqvcs_cli_core::head::read(repo) {
+        metadata_errors.push(err.to_string());
+    }
+    if let Err(err) = super::bisect::state::BisectState::load(repo) {
+        metadata_errors.push(err.to_string());
+    }
+
     let metadata_status = if !metadata_errors.is_empty() {
         WorkingCopyMetadataStatus::Error(metadata_errors.join("; "))
     } else if journal_truncated_tail {

@@ -22,7 +22,9 @@ mod nested;
 pub(super) use nested::NestedChild;
 
 use super::color::{apply_clap_color, resolve_clap_color_choice};
-use super::help::{with_cached_categorized_help, CLI_ABOUT, CLI_LONG_ABOUT};
+use super::help::{
+    with_cached_categorized_help, CLI_ABOUT, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT,
+};
 use super::{Cli, Command, GlobalArgs};
 use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
@@ -299,7 +301,8 @@ impl TopCommand {
     }
 
     pub(super) fn is_hidden(self) -> bool {
-        matches!(self, Self::Hosted)
+        let _ = self;
+        false
     }
 
     pub(super) fn is_group(self) -> bool {
@@ -388,9 +391,7 @@ impl TopCommand {
             Self::Proof => "Create, warrant, verify, protect, or show proof bundles",
             Self::Version => "Identify this Ordinality binary",
             Self::Agent => "Run a command (a coding agent) under its own key",
-            Self::Hosted => {
-                "Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync)"
-            }
+            Self::Hosted => HOSTED_ABOUT,
             Self::Git => {
                 "Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository"
             }
@@ -432,9 +433,7 @@ impl TopCommand {
     fn apply_about(self, cmd: ClapCommand) -> ClapCommand {
         let mut cmd = cmd.about(self.about()).long_about(None);
         if self == Self::Hosted {
-            cmd = cmd.long_about(
-                "Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync).\n\nDefault builds keep all `ord hosted` subcommands strictly offline on local pins, policies, and transfer gates without contacting a remote host. Building with `--features hosted-client` opts into TLS appliance sync (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches; `disable-sync` and `enable-sync` always remain offline local transfer gate controls.",
-            );
+            cmd = cmd.long_about(HOSTED_LONG_ABOUT);
         }
         for &alias in self.visible_aliases() {
             cmd = cmd.visible_alias(alias);

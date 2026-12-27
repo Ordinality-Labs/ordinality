@@ -1,7 +1,7 @@
 //! Production crates scanned by the build firewall's source and dependency
 //! boundary checks.
 
-pub(crate) const PRODUCTION_SCAN_TARGETS: [&str; 37] = [
+pub(crate) const PRODUCTION_SCAN_TARGETS: [&str; 47] = [
     "pqvcs-path-guard",
     "pqvcs-kernel",
     "pqvcs-keystore",
@@ -29,10 +29,20 @@ pub(crate) const PRODUCTION_SCAN_TARGETS: [&str; 37] = [
     "pqvcs-server-foundation",
     "pqvcs-server-governance",
     "pqvcs-server-hosted",
+    "pqvcs-server-hosted-lifecycle",
+    "pqvcs-server-hosted-ops",
+    "pqvcs-server-hosted-runtime",
     "pqvcs-server-hosted-types",
     "pqvcs-server-identity",
     "pqvcs-server-ops",
+    "pqvcs-server-ops-core",
+    "pqvcs-server-ops-workflows",
     "pqvcs-server-proofs",
+    "pqvcs-server-proofs-aux",
+    "pqvcs-server-proofs-change",
+    "pqvcs-server-proofs-core",
+    "pqvcs-server-proofs-custody",
+    "pqvcs-server-proofs-witness",
     "pqvcs-server-qualification",
     "pqvcs-server",
     "pqvcs-client",
@@ -41,7 +51,7 @@ pub(crate) const PRODUCTION_SCAN_TARGETS: [&str; 37] = [
     "pqvcs-wire-proofs",
 ];
 
-pub(crate) const SERVER_CORE_CRATES: [&str; 14] = [
+pub(crate) const SERVER_CORE_CRATES: [&str; 24] = [
     "pqvcs-path-guard",
     "pqvcs-server-admission",
     "pqvcs-server-concealment",
@@ -49,10 +59,20 @@ pub(crate) const SERVER_CORE_CRATES: [&str; 14] = [
     "pqvcs-server-foundation",
     "pqvcs-server-governance",
     "pqvcs-server-hosted",
+    "pqvcs-server-hosted-lifecycle",
+    "pqvcs-server-hosted-ops",
+    "pqvcs-server-hosted-runtime",
     "pqvcs-server-hosted-types",
     "pqvcs-server-identity",
     "pqvcs-server-ops",
+    "pqvcs-server-ops-core",
+    "pqvcs-server-ops-workflows",
     "pqvcs-server-proofs",
+    "pqvcs-server-proofs-aux",
+    "pqvcs-server-proofs-change",
+    "pqvcs-server-proofs-core",
+    "pqvcs-server-proofs-custody",
+    "pqvcs-server-proofs-witness",
     "pqvcs-server-qualification",
     "pqvcs-wire",
     "pqvcs-wire-proofs",
