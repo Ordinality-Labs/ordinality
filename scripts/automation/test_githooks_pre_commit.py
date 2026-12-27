@@ -222,7 +222,7 @@ class PreCommitHooksTest(
         # Staged workflow edit runs only owning modules (not test_other) and passes.
         write_text(
             self.repo / ".github" / "workflows" / "privacy-guard.yml",
-            f"name: privacy-guard\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+            f"name: privacy-guard\non: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
         )
         git(self.repo, "add", ".github/workflows/privacy-guard.yml")
         targeted = self.run_hook(".githooks/pre-commit", env)

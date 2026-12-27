@@ -166,7 +166,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
         # Pinned workflow edit passes and skips cargo-env.sh and Cargo.
         write_text(
             self.repo / ".github" / "workflows" / "sample.yml",
-            f"name: sample-updated\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+            f"name: sample-updated\non: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
         )
         git(self.repo, "add", ".github/workflows/sample.yml")
         passed = self.run_hook(".githooks/pre-commit", env)

@@ -134,7 +134,7 @@ class ParallelPreCommitHooksMixin:
         # Stage changes enabling action_pins, automation, and m8_lab simultaneously.
         write_text(
             self.repo / ".github" / "workflows" / "sample.yml",
-            f"name: sample-multi\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+            f"name: sample-multi\non: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
         )
         write_text(
             self.repo / "scripts" / "automation" / "test_sample.py",

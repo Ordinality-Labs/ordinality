@@ -172,7 +172,7 @@ run_staged_linters() {
     # 1. Python lint (ruff)
     if [ "$_lint_py_all" = "true" ]; then
         if command -v ruff >/dev/null 2>&1; then
-            step "Python lint (ruff)" without_hook_git_environment ruff check .
+            step "Python lint (ruff)" without_hook_git_environment_command "$python_bin" ruff check .
         else
             printf 'WARNING [pre-commit]: ruff not found on PATH; skipping Python lint (install ruff 0.17.6 to match CI).\n' >&2
         fi
@@ -193,7 +193,7 @@ run_staged_linters() {
         IFS="$_old_ifs"
         if [ "$#" -gt 0 ]; then
             if command -v ruff >/dev/null 2>&1; then
-                step "Python lint (ruff)" without_hook_git_environment ruff check "$@"
+                step "Python lint (ruff)" without_hook_git_environment_command "$python_bin" ruff check "$@"
             else
                 printf 'WARNING [pre-commit]: ruff not found on PATH; skipping Python lint on staged .py files (install ruff 0.17.6 to match CI).\n' >&2
             fi
@@ -219,7 +219,7 @@ run_staged_linters() {
             done
             IFS="$_old_ifs"
             if [ "$#" -gt 0 ]; then
-                step "Shell lint (shellcheck)" without_hook_git_environment shellcheck "$@"
+                step "Shell lint (shellcheck)" without_hook_git_environment_command "$python_bin" shellcheck "$@"
             fi
         else
             printf 'WARNING [pre-commit]: shellcheck not found on PATH; skipping shell lint (install shellcheck 0.10.0 to match CI).\n' >&2
@@ -242,7 +242,7 @@ run_staged_linters() {
         IFS="$_old_ifs"
         if [ "$#" -gt 0 ]; then
             if command -v shellcheck >/dev/null 2>&1; then
-                step "Shell lint (shellcheck)" without_hook_git_environment shellcheck "$@"
+                step "Shell lint (shellcheck)" without_hook_git_environment_command "$python_bin" shellcheck "$@"
             else
                 printf 'WARNING [pre-commit]: shellcheck not found on PATH; skipping shell lint on staged shell files (install shellcheck 0.10.0 to match CI).\n' >&2
             fi
@@ -251,10 +251,12 @@ run_staged_linters() {
 
     # 3. GitHub Actions lint (actionlint)
     if [ "$_lint_wf_all" = "true" ]; then
-        if command -v actionlint >/dev/null 2>&1; then
-            step "GitHub Actions lint (actionlint)" without_hook_git_environment actionlint
-        else
-            printf 'WARNING [pre-commit]: actionlint not found on PATH; skipping workflow lint (install actionlint 1.7.12 to match CI).\n' >&2
+        if [ -d .github/workflows ]; then
+            if command -v actionlint >/dev/null 2>&1; then
+                step "GitHub Actions lint (actionlint)" without_hook_git_environment_command "$python_bin" actionlint
+            else
+                printf 'WARNING [pre-commit]: actionlint not found on PATH; skipping workflow lint (install actionlint 1.7.12 to match CI).\n' >&2
+            fi
         fi
     else
         set --
@@ -273,7 +275,7 @@ run_staged_linters() {
         IFS="$_old_ifs"
         if [ "$#" -gt 0 ]; then
             if command -v actionlint >/dev/null 2>&1; then
-                step "GitHub Actions lint (actionlint)" without_hook_git_environment actionlint "$@"
+                step "GitHub Actions lint (actionlint)" without_hook_git_environment_command "$python_bin" actionlint "$@"
             else
                 printf 'WARNING [pre-commit]: actionlint not found on PATH; skipping workflow lint on staged workflow files (install actionlint 1.7.12 to match CI).\n' >&2
             fi

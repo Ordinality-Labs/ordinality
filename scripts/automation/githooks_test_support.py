@@ -98,7 +98,7 @@ def get_template_fixture(
     copy_hook_support_into(hook_repo)
     write_text(
         hook_repo / ".github" / "workflows" / "sample.yml",
-        f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{pinned_sha}\n",
+        f"name: sample\non: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@{pinned_sha}\n",
     )
     write_text(
         hook_repo / "scripts" / "automation" / "test_sample.py",
@@ -190,6 +190,8 @@ def copy_hook_support_into(
     for relative in (
         ".githooks/pre-commit",
         ".githooks/pre-push",
+        ".shellcheckrc",
+        "ruff.toml",
         "scripts/ci-scope.sh",
         "scripts/cargo-env.sh",
     ):
