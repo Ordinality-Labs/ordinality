@@ -20,6 +20,7 @@ mod git_objects_zlib;
 mod git_refs;
 mod git_remotes;
 mod git_sync;
+mod git_tree_summary_cache;
 mod git_validate;
 mod hooks;
 mod hooks_cache;
