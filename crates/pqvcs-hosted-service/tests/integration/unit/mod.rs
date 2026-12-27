@@ -5,5 +5,6 @@ mod daemon_backup;
 mod daemon_config;
 mod daemon_telemetry;
 mod daemon_witness;
+mod jsonl_audit;
 mod lib_tests;
 mod lifecycle_journal;
