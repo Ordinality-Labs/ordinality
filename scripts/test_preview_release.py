@@ -614,7 +614,11 @@ class PreviewReleaseContractTests(unittest.TestCase):
             self.assertIn(runner, text)
         self.assertIn("ord-${TAG}-${TARGET}.tar.gz", text)
         self.assertIn("pqvcs-sign-${TAG}-${TARGET}.tar.gz", text)
-        self.assertIn("needs: [resolve, build_linux, build_macos, build_windows_arm64, verify_windows_repro]", text)
+        self.assertIn("ord-tui-${TAG}-${TARGET}.tar.gz", text)
+        self.assertIn("ord-tui-$($env:TAG)-aarch64-pc-windows-msvc.zip", text)
+        self.assertIn("build_vscode:", text)
+        self.assertIn("ordinality-vscode-${TAG}.vsix", text)
+        self.assertIn("needs: [resolve, build_linux, build_macos, build_windows_arm64, verify_windows_repro, build_vscode]", text)
         self.assertIn("ad-hoc signed / unsigned", text)
         self.assertNotIn("Prebuilt macOS binaries are not published", text)
         self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", text)
@@ -627,7 +631,9 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn(r"\.symtab", text)
         self.assertIn(r"\.strtab", text)
         self.assertIn("15728640", text)
-        self.assertIn("4456448", text)
+        self.assertIn("pqvcs-sign/https-transport", text)
+        self.assertIn('"https_transport":true', text)
+        self.assertIn("5505024", text)
 
         dockerfile_text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", dockerfile_text)
@@ -639,7 +645,9 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("readelf -SW", dockerfile_text)
         self.assertIn("15728640", dockerfile_text)
         self.assertIn("14680064", dockerfile_text)
+        self.assertIn("pqvcs-sign/https-transport", dockerfile_text)
         self.assertIn("4456448", dockerfile_text)
+        self.assertIn("5505024", dockerfile_text)
 
     def test_preview_release_enables_hosted_client_and_smoke_tests_on_all_targets(self) -> None:
         text = PREVIEW_WORKFLOW.read_text(encoding="utf-8")
@@ -668,7 +676,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
             self.assertIn(sub, win_arm64_body)
 
         win_x64_body = job_body("build_windows")
-        self.assertIn("-Features 'pqvcs-cli/hosted-client'", win_x64_body)
+        self.assertIn("-Features 'pqvcs-cli/hosted-client,pqvcs-sign/https-transport'", win_x64_body)
         self.assertIn("ord.exe hosted --help", win_x64_body)
         for sub in hosted_subcommands:
             self.assertIn(sub, win_x64_body)
@@ -721,7 +729,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
                 targets.get(linux_target, {}).get("rustflags", []),
             )
 
-        for bin_name, limit in (("ord", 15_728_640), ("pqvcs-sign", 4_456_448)):
+        for bin_name, limit in (("ord", 15_728_640), ("pqvcs-sign", 5_505_024)):
             bin_path = ROOT / "target" / "release-dist" / bin_name
             if sys.platform.startswith("linux") and bin_path.is_file() and shutil.which("readelf"):
                 secs = subprocess.run(
