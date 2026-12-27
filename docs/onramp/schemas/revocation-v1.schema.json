@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/docs/onramp/schemas/revocation-v1.schema.json",
+  "title": "On-ramp signed revocation and rotation manifest (ordinality.revocation.v1)",
+  "description": "Offline-verifiable post-quantum signed key revocation and rotation manifest (256 KiB cap).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "entries"],
+  "properties": {
+    "schema": {
+      "const": "ordinality.revocation.v1"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "revoked_key_id",
+          "reason",
+          "effective_at_ms",
+          "signer_key_id",
+          "signer_algorithm",
+          "signer_public_key",
+          "signature"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["revoke", "rotate"]
+          },
+          "revoked_key_id": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{96}$"
+          },
+          "replacement_key_id": {
+            "type": ["string", "null"],
+            "pattern": "^[0-9a-fA-F]{96}$"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "effective_at_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "signer_key_id": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{96}$"
+          },
+          "signer_algorithm": {
+            "type": "string",
+            "enum": [
+              "id-MLDSA87-ECDSA-P384-SHA512",
+              "pqvcs-interim-MLDSA87-ECDSA-P384-SHA512",
+              "ML-DSA-87"
+            ]
+          },
+          "signer_public_key": {
+            "type": "string",
+            "minLength": 2,
+            "pattern": "^[0-9a-fA-F]+$"
+          },
+          "signature": {
+            "type": "string",
+            "minLength": 2,
+            "pattern": "^[0-9a-fA-F]+$"
+          }
+        }
+      }
+    }
+  }
+}
