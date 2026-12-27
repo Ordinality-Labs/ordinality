@@ -507,6 +507,10 @@ fn test_git_config() -> GitConfig {
         non_deterministic_filters: std::collections::BTreeSet::new(),
         lfs_storage: None,
         hooks_path: None,
+        remote_urls: std::collections::BTreeMap::new(),
+        branch_remotes: std::collections::BTreeMap::new(),
+        branch_merges: std::collections::BTreeMap::new(),
+        has_url_instead_of: false,
     }
 }
 

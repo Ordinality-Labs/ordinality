@@ -193,6 +193,10 @@ fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
         filters: std::collections::BTreeMap::new(),
         filter_required: std::collections::BTreeSet::new(),
         non_deterministic_filters: std::collections::BTreeSet::new(),
+        remote_urls: std::collections::BTreeMap::new(),
+        branch_remotes: std::collections::BTreeMap::new(),
+        branch_merges: std::collections::BTreeMap::new(),
+        has_url_instead_of: false,
     }
 }
 

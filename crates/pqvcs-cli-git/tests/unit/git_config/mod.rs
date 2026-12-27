@@ -134,6 +134,10 @@ fn sample_cache() -> Cache {
             non_deterministic_filters: std::collections::BTreeSet::new(),
             lfs_storage: None,
             hooks_path: None,
+            remote_urls: BTreeMap::new(),
+            branch_remotes: BTreeMap::new(),
+            branch_merges: BTreeMap::new(),
+            has_url_instead_of: false,
         },
     }
 }
@@ -829,6 +833,85 @@ fn executable_selection_env_changes_invalidate_config_cache() {
     );
     env.set("MSYSTEM", "UCRT64");
     assert!(read_cache_valid(&repo).unwrap().is_some());
+}
+
+#[test]
+fn remote_branch_and_instead_of_keys_follow_git_precedence_and_invalidate_cache() {
+    let cfg = effective_from(&[
+        (b"remote.origin.url", b"https://first.example/a.git"),
+        (b"remote.origin.url", b"https://second.example/b.git"),
+        (b"remote.my.remote=1.url", b"git@github.com:acme/app.git"),
+        (b"branch.feat.v1.remote", b"first"),
+        (b"branch.feat.v1.remote", b"origin"),
+        (b"branch.cleared.remote", b"origin"),
+        (b"branch.cleared.remote", b""),
+        (b"branch.feat.v1.merge", b"refs/heads/old"),
+        (b"branch.feat.v1.merge", b"refs/heads/feat.v1"),
+        (b"branch.cleared.merge", b"refs/heads/main"),
+        (b"branch.cleared.merge", b""),
+        (
+            b"url.https://rewritten.example/.insteadOf",
+            b"https://orig.example/",
+        ),
+    ])
+    .unwrap();
+    assert_eq!(
+        cfg.remote_urls.get(b"origin".as_slice()),
+        Some(&b"https://first.example/a.git".to_vec())
+    );
+    assert_eq!(
+        cfg.remote_urls.get(b"my.remote=1".as_slice()),
+        Some(&b"git@github.com:acme/app.git".to_vec())
+    );
+    assert_eq!(
+        cfg.branch_remotes.get(b"feat.v1".as_slice()),
+        Some(&b"origin".to_vec())
+    );
+    assert!(!cfg.branch_remotes.contains_key(b"cleared".as_slice()));
+    assert_eq!(
+        cfg.branch_merges.get(b"feat.v1".as_slice()),
+        Some(&b"refs/heads/feat.v1".to_vec())
+    );
+    assert!(!cfg.branch_merges.contains_key(b"cleared".as_slice()));
+    assert!(cfg.has_url_instead_of);
+
+    // End-to-end: editing `.git/config` to change remote URL invalidates config-cache.
+    let dir = TestDir::new("config-cache-remote-invalidation");
+    let root = dir.path().join("repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("ORD_GIT");
+    let repo = init_repos(&root);
+    let out = real_git(
+        &root,
+        &["remote", "add", "origin", "https://github.com/acme/one.git"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let FoundGitConfig::Ready(_git, first_cfg) = find_and_read(&repo).unwrap() else {
+        panic!("expected Ready git config");
+    };
+    assert_eq!(
+        first_cfg.remote_urls.get(b"origin".as_slice()),
+        Some(&b"https://github.com/acme/one.git".to_vec())
+    );
+
+    let out = real_git(
+        &root,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/acme/two-longer.git",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let FoundGitConfig::Ready(_git, second_cfg) = find_and_read(&repo).unwrap() else {
+        panic!("expected Ready git config after remote update");
+    };
+    assert_eq!(
+        second_cfg.remote_urls.get(b"origin".as_slice()),
+        Some(&b"https://github.com/acme/two-longer.git".to_vec())
+    );
 }
 
 mod cache_write_tests;

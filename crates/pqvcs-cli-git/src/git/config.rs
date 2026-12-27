@@ -16,6 +16,7 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
 
 mod cache_codec;
+mod remote_keys;
 
 #[doc(hidden)]
 pub use self::cache_codec::{parse_cache, read_cache, render_cache, write_cache};
@@ -96,6 +97,14 @@ pub struct GitConfig {
     /// `-c` overrides). `None` means unset; `Some(empty)` means explicitly
     /// disabled.
     pub hooks_path: Option<PathBuf>,
+    /// First configured non-empty `remote.<name>.url` per remote name.
+    pub remote_urls: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Effective `branch.<name>.remote` setting per local branch name.
+    pub branch_remotes: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Effective `branch.<name>.merge` setting per local branch name.
+    pub branch_merges: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Whether any non-empty `url.<base>.insteadOf` rule is configured.
+    pub has_url_instead_of: bool,
 }
 
 /// Result of finding Git and reading its effective configuration in one
@@ -585,8 +594,15 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         non_deterministic_filters: BTreeSet::new(),
         lfs_storage: None,
         hooks_path: None,
+        remote_urls: BTreeMap::new(),
+        branch_remotes: BTreeMap::new(),
+        branch_merges: BTreeMap::new(),
+        has_url_instead_of: false,
     };
     for entry in entries {
+        if remote_keys::apply_remote_or_branch_entry(&mut config, entry) {
+            continue;
+        }
         if is_filter_command_key(&entry.key) {
             // The last value wins, and an empty one disables the filter.
             if entry.has_value && !entry.value.is_empty() {

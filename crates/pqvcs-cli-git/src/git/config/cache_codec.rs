@@ -37,7 +37,7 @@ pub fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 #[doc(hidden)]
 pub fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "6");
+    line(&mut out, "format", "7");
     line(
         &mut out,
         "version",
@@ -134,6 +134,20 @@ pub fn render_cache(cache: &Cache) -> String {
     for driver in &cache.config.non_deterministic_filters {
         line(&mut out, "non_deterministic_filter", &escape_ascii(driver));
     }
+    line(
+        &mut out,
+        "has_url_instead_of",
+        bool_text(cache.config.has_url_instead_of),
+    );
+    for (remote, url) in &cache.config.remote_urls {
+        line(&mut out, "remote_url", &render_kv_bytes(remote, url));
+    }
+    for (branch, remote) in &cache.config.branch_remotes {
+        line(&mut out, "branch_remote", &render_kv_bytes(branch, remote));
+    }
+    for (branch, merge) in &cache.config.branch_merges {
+        line(&mut out, "branch_merge", &render_kv_bytes(branch, merge));
+    }
     line(&mut out, "home", &render_option_bytes(&cache.home));
     line(
         &mut out,
@@ -207,6 +221,18 @@ fn render_file_key(file: &FileKey) -> String {
     )
 }
 
+/// Renders a length-prefixed escaped `key value` pair so keys containing
+/// `=` or spaces round-trip unambiguously as printable ASCII.
+fn render_kv_bytes(key: &[u8], value: &[u8]) -> String {
+    let escaped_key = escape_ascii(key);
+    format!(
+        "{} {} {}",
+        escaped_key.len(),
+        escaped_key,
+        escape_ascii(value)
+    )
+}
+
 /// Renders one candidate file as `present <size> <mtime> <path>` or
 /// `absent <path>`.
 fn render_candidate(candidate: &CandidateFile) -> String {
@@ -256,6 +282,10 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut filters = BTreeMap::new();
     let mut filter_required = BTreeSet::new();
     let mut non_deterministic_filters = BTreeSet::new();
+    let mut has_url_instead_of = None;
+    let mut remote_urls = BTreeMap::new();
+    let mut branch_remotes = BTreeMap::new();
+    let mut branch_merges = BTreeMap::new();
     let mut saw_end = false;
 
     for text_line in body.split('\n') {
@@ -264,7 +294,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
         }
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "6")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "7")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "autocrlf" => set_once(&mut autocrlf, parse_cache_autocrlf(value)?)?,
@@ -313,6 +343,19 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
                 }
                 non_deterministic_filters.insert(driver);
             }
+            "has_url_instead_of" => set_once(&mut has_url_instead_of, parse_cache_bool(value)?)?,
+            "remote_url" => {
+                let (remote, url) = parse_kv_bytes(value)?;
+                remote_urls.insert(remote, url);
+            }
+            "branch_remote" => {
+                let (branch, remote) = parse_kv_bytes(value)?;
+                branch_remotes.insert(branch, remote);
+            }
+            "branch_merge" => {
+                let (branch, merge) = parse_kv_bytes(value)?;
+                branch_merges.insert(branch, merge);
+            }
             "end" => {
                 if value != "1" {
                     return None;
@@ -358,6 +401,10 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             non_deterministic_filters,
             lfs_storage: lfs_storage?,
             hooks_path: hooks_path?,
+            remote_urls,
+            branch_remotes,
+            branch_merges,
+            has_url_instead_of: has_url_instead_of?,
         },
     })
 }
@@ -489,6 +536,24 @@ fn parse_candidate(value: &str) -> Option<CandidateFile> {
         path: path_from_bytes(&bytes).ok()?,
         key: None,
     })
+}
+
+/// Parses `<escaped_key_len> <escaped_key> <escaped_value>` with non-empty key and value.
+fn parse_kv_bytes(value: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (len_text, rest) = value.split_once(' ')?;
+    let key_len: usize = len_text.parse().ok()?;
+    let escaped_key = rest.get(..key_len)?;
+    let sep_end = key_len.checked_add(1)?;
+    if rest.get(key_len..sep_end) != Some(" ") {
+        return None;
+    }
+    let escaped_val = rest.get(sep_end..)?;
+    let key = unescape(escaped_key.as_bytes())?;
+    let val = unescape(escaped_val.as_bytes())?;
+    if key.is_empty() || val.is_empty() {
+        return None;
+    }
+    Some((key, val))
 }
 
 /// Parses `<escaped filter key>=<escaped filter command>`.

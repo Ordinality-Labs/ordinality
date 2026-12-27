@@ -368,16 +368,22 @@ struct PushPlan {
     use_force_with_lease: bool,
 }
 
-fn resolve_push_plan(repo: &Repo, idx: &OpIndex, args: &PushArgs) -> Result<PushPlan, CliError> {
-    let git = find_checked_git(repo, "push")?;
-    let current_branch = current_attached_branch(&git);
-    let remote = resolve_push_remote(&git, args.remote.as_deref(), current_branch.as_deref())?;
+fn resolve_push_plan(
+    repo: &Repo,
+    idx: &OpIndex,
+    remote_ctx: &RemoteContext,
+    args: &PushArgs,
+) -> Result<PushPlan, CliError> {
+    let git = remote_ctx.git().clone();
+    let current_branch = remote_ctx.current_attached_branch();
+    let remote =
+        remote_ctx.resolve_push_remote(args.remote.as_deref(), current_branch.as_deref())?;
 
     let mut push_specs: Vec<String> = Vec::new();
     let use_force_with_lease;
     if args.stack {
         use_force_with_lease = true;
-        push_specs = collect_stack_branches(repo, idx, &git, &remote, args.include_trunk)?;
+        push_specs = collect_stack_branches(repo, idx, remote_ctx, &remote, args.include_trunk)?;
     } else {
         use_force_with_lease = args.force;
         if !args.refspecs.is_empty() {
@@ -409,7 +415,8 @@ fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     crate::git::import::warn_if_git_stale(&repo, &idx);
 
-    let plan = resolve_push_plan(&repo, &idx, args)?;
+    let remote_ctx = RemoteContext::load(&repo, "push")?;
+    let plan = resolve_push_plan(&repo, &idx, &remote_ctx, args)?;
     if ctx.is_json() {
         let up_to_date = args.stack && plan.push_specs.is_empty();
         let out = json_output::format_push_json(
@@ -469,12 +476,16 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         GitUnavailablePolicy::Fail,
     )?;
 
+    let remote_ctx = match (bridge.take_git(), bridge.take_config()) {
+        (Some(git), Some(config)) => RemoteContext::from_git_and_config(git, config),
+        _ => RemoteContext::load(&repo, "push")?,
+    };
     let PushPlan {
         git,
         remote,
         push_specs,
         use_force_with_lease,
-    } = resolve_push_plan(&repo, &idx, args)?;
+    } = resolve_push_plan(&repo, &idx, &remote_ctx, args)?;
     if args.stack && push_specs.is_empty() {
         if ctx.is_json() {
             let out = json_output::format_push_json(
@@ -648,9 +659,7 @@ fn run_delegated_git_subcommand(
 pub(crate) use super::git_notices::format_colocation_interop_notices;
 #[cfg(test)]
 use pqvcs_cli_git::git::remotes::is_excluded_trunk;
-use pqvcs_cli_git::git::remotes::{
-    collect_stack_branches, current_attached_branch, resolve_push_remote,
-};
+use pqvcs_cli_git::git::remotes::{collect_stack_branches, RemoteContext};
 
 mod format;
 mod json_output;

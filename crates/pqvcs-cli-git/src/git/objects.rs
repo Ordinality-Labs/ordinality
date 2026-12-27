@@ -165,6 +165,37 @@ impl CatFile {
         self.ensure_packs(id.format())?.object_type(id)
     }
 
+    /// Reads an object's type and body in-process from loose objects or local
+    /// packfiles without spawning `git cat-file --batch`.
+    ///
+    /// Returns `None` if replacement refs may apply, if `id` is missing locally
+    /// (for example in a shallow clone), or if a loose object cannot be inflated
+    /// in-process.
+    pub(crate) fn read_in_process(&mut self, id: &GitId) -> Option<(GitObjectType, Vec<u8>)> {
+        if !self.allow_in_process {
+            return None;
+        }
+        let hex = hex::encode(id.bytes());
+        if let Some((shard, name)) = hex.split_at_checked(2) {
+            let path = self.git.common_dir().join("objects").join(shard).join(name);
+            match zlib::read_loose_zlib(&path) {
+                Ok((kind, body)) => {
+                    #[cfg(debug_assertions)]
+                    record_cat_file_read(kind);
+                    return Some((kind, body));
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
+        let (kind, body) = self
+            .ensure_packs(id.format())
+            .and_then(|packs| packs.read_object(id))?;
+        #[cfg(debug_assertions)]
+        record_cat_file_read(kind);
+        Some((kind, body))
+    }
+
     fn ensure_batch(&mut self) -> Result<&mut Batch, CliError> {
         if self.batch.is_none() {
             #[cfg(debug_assertions)]

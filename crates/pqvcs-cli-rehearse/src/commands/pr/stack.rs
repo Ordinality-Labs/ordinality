@@ -1,7 +1,6 @@
 //! Stack topology ordering and Git/Ordinality branch metadata helpers for `ord pr`.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -10,10 +9,9 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
-use crate::git::binary::Git;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
-use pqvcs_cli_git::git::remotes::{is_excluded_trunk, resolve_remote_trunk};
+use pqvcs_cli_git::git::remotes::{is_excluded_trunk, RemoteContext};
 
 #[derive(Debug, Clone)]
 pub(super) struct StackEntry {
@@ -30,7 +28,7 @@ pub(super) struct StackEntry {
 pub(super) fn collect_ordered_stack(
     repo: &Repo,
     idx: &OpIndex,
-    git: &Git,
+    remote_ctx: &RemoteContext,
     remote: &str,
     trunk: &str,
 ) -> Result<Vec<StackEntry>, CliError> {
@@ -42,7 +40,7 @@ pub(super) fn collect_ordered_stack(
     let mut roots = wc.parents;
     roots.push(view.working_copy.clone());
     let reachable = crate::revset::ancestors_of(repo, roots)?;
-    let remote_trunk = resolve_remote_trunk(git, remote);
+    let remote_trunk = remote_ctx.resolve_remote_trunk(remote);
 
     let mut raw_branches: Vec<(String, ObjectId)> = Vec::new();
     for (name_bytes, rev) in view.branches() {
@@ -75,11 +73,12 @@ pub(super) fn collect_ordered_stack(
     }
 
     let ordered_pairs = order_stack_topologically(&ancestors_by_branch, trunk);
+    let mapping = crate::git::mapping::load_read_only(repo, idx)?;
     let mut entries = Vec::with_capacity(ordered_pairs.len());
     for (head_ref, base_ref, revision) in ordered_pairs {
         let change = Change::decode(&repo.store().get(&revision)?).map_err(KernelError::from)?;
         let description = String::from_utf8_lossy(&change.description).into_owned();
-        let git_head = git_rev_parse_head(git, &head_ref);
+        let git_head = remote_ctx.branch_head_hex(&head_ref, Some(&mapping))?;
         entries.push(StackEntry {
             head_ref,
             base_ref,
@@ -164,25 +163,6 @@ pub(super) fn branch_revision_and_description(
     let change = Change::decode(&repo.store().get(&rev)?).map_err(KernelError::from)?;
     let desc = String::from_utf8_lossy(&change.description).into_owned();
     Ok((Some(rev), desc))
-}
-
-pub(super) fn git_rev_parse_head(git: &Git, branch: &str) -> Option<String> {
-    let local_ref = format!("refs/heads/{branch}");
-    let out = git
-        .run(
-            &[
-                OsStr::new("rev-parse"),
-                OsStr::new("--verify"),
-                OsStr::new("--quiet"),
-                OsStr::new(local_ref.as_str()),
-            ],
-            b"",
-        )
-        .ok()?;
-    std::str::from_utf8(&out)
-        .ok()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
 }
 
 pub(super) fn split_description(description: &str, fallback_title: &str) -> (String, String) {

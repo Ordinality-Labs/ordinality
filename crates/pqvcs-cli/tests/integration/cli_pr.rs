@@ -613,4 +613,95 @@ exit 0
         let status = git_text(&ord, &["status", "--porcelain"]);
         assert!(status.trim().is_empty(), "{status}");
     }
+
+    #[test]
+    fn warm_pr_commands_and_stack_create_spawn_zero_git_processes() {
+        let ord = make_colocated_with_remote("pr-zero-spawn", "git@github.com:acme/widgets.git");
+        let tools = TestDir::new_executable("pr-zero-spawn-tools");
+
+        // Create a 2-branch stack.
+        git_ok(&ord, &["checkout", "-q", "-b", "feat/one"]);
+        fs::write(ord.work().join("one.txt"), "1\n").unwrap();
+        ok_ord_in_process(&ord, &["save", "-m", "Add one"]);
+        git_ok(&ord, &["checkout", "-q", "-b", "feat/two"]);
+        fs::write(ord.work().join("two.txt"), "2\n").unwrap();
+        ok_ord_in_process(&ord, &["save", "-m", "Add two"]);
+
+        let gh = write_executable(
+            &tools,
+            "fake-gh.sh",
+            r#"#!/bin/sh
+set -eu
+if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
+  printf '42\tAdd one\tOPEN\talice\tmain\tfeat/one\tdeadbeef01\thttps://github.com/acme/widgets/pull/42\n'
+  exit 0
+fi
+if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+  printf '42\tAdd one\tOPEN\talice\tmain\tfeat/one\tdeadbeef01\thttps://github.com/acme/widgets/pull/42\tbody\tfalse\n'
+  exit 0
+fi
+exit 0
+"#,
+        );
+
+        let real_git = pqvcs_cli_git::git::binary::Git::find(&ord.work())
+            .unwrap()
+            .exe()
+            .to_path_buf();
+        let marker = tools.path().join("arm-no-git");
+        let git_wrapper = write_executable(
+            &tools,
+            "git-wrapper.sh",
+            &format!(
+                "#!/bin/sh\nif [ -e \"{}\" ]; then\n  echo \"unexpected git spawn: $*\" >&2\n  exit 42\nfi\nexec \"{}\" \"$@\"\n",
+                marker.display(),
+                real_git.display()
+            ),
+        );
+
+        // Warm config-cache with the wrapper executable.
+        let warm = ord_command(&ord, &["git", "sync"])
+            .env("ORD_GIT", &git_wrapper)
+            .output()
+            .unwrap();
+        assert!(warm.status.success(), "{warm:?}");
+
+        // Arm the kill-switch: any git subprocess spawn fails loudly.
+        fs::write(&marker, b"1").unwrap();
+
+        let list_out = ord_command(&ord, &["pr", "list"])
+            .env("ORD_GIT", &git_wrapper)
+            .env("ORD_GH", &gh)
+            .output()
+            .unwrap();
+        assert!(
+            list_out.status.success(),
+            "warm ord pr list must spawn zero git processes: {list_out:?}"
+        );
+
+        let view_out = ord_command(&ord, &["pr", "view", "42", "--no-diff"])
+            .env("ORD_GIT", &git_wrapper)
+            .env("ORD_GH", &gh)
+            .output()
+            .unwrap();
+        assert!(
+            view_out.status.success(),
+            "warm ord pr view must spawn zero git processes: {view_out:?}"
+        );
+
+        let create_out = ord_command(&ord, &["pr", "create", "--stack", "--push", "--dry-run"])
+            .env("ORD_GIT", &git_wrapper)
+            .env("ORD_GH", &gh)
+            .output()
+            .unwrap();
+        assert!(
+            create_out.status.success(),
+            "warm ord pr create --stack --push --dry-run must spawn zero git processes:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&create_out.stdout),
+            String::from_utf8_lossy(&create_out.stderr)
+        );
+        let text = stdout(&create_out);
+        assert!(text.contains("feat/one"), "{text}");
+        assert!(text.contains("feat/two"), "{text}");
+    }
 }

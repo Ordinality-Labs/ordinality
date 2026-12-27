@@ -22,9 +22,7 @@ use super::super::rebase::RebaseArgs;
 use super::super::save::id_prefix;
 use super::super::undo::refuse_git_in_progress;
 use super::super::RunContext;
-use super::{
-    current_attached_branch, find_checked_git, json_output, open_write, resolve_push_remote,
-};
+use super::{json_output, open_write, RemoteContext};
 use crate::bridge_context::DesiredHead;
 use crate::display::escape;
 use crate::git::binary::Git;
@@ -209,32 +207,6 @@ pub(super) fn clone_repo(
     Ok(())
 }
 
-fn resolve_upstream_branch(git: &Git, current_branch: &str, explicit: Option<&str>) -> String {
-    if let Some(branch) = explicit {
-        return branch.to_owned();
-    }
-    let key = format!("branch.{current_branch}.merge");
-    if let Ok(out) = git.run(
-        &[
-            OsStr::new("config"),
-            OsStr::new("--get"),
-            OsStr::new(key.as_str()),
-        ],
-        b"",
-    ) && let Ok(text) = std::str::from_utf8(&out)
-    {
-        let trimmed = text.trim();
-        if let Some(branch) = trimmed.strip_prefix("refs/heads/") {
-            if !branch.is_empty() {
-                return branch.to_owned();
-            }
-        } else if !trimmed.is_empty() {
-            return trimmed.to_owned();
-        }
-    }
-    current_branch.to_owned()
-}
-
 pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliError> {
     if let Some(remote) = &args.remote {
         validate_git_arg(
@@ -261,14 +233,18 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         return Err(CliError::NotColocated);
     }
     super::super::prepare_before_snapshot(&repo, &mut idx, &signer, &signer)?;
-    let git = find_checked_git(&repo, "pull")?;
-    let current_branch = current_attached_branch(&git).ok_or_else(|| CliError::Git {
-        command: "pull".to_owned(),
-        status: None,
-        stderr: "HEAD is detached; switch to a branch before pulling".to_owned(),
-    })?;
-    let remote = resolve_push_remote(&git, args.remote.as_deref(), Some(&current_branch))?;
-    let upstream_branch = resolve_upstream_branch(&git, &current_branch, args.branch.as_deref());
+    let remote_ctx = RemoteContext::load(&repo, "pull")?;
+    let git = remote_ctx.git().clone();
+    let current_branch = remote_ctx
+        .current_attached_branch()
+        .ok_or_else(|| CliError::Git {
+            command: "pull".to_owned(),
+            status: None,
+            stderr: "HEAD is detached; switch to a branch before pulling".to_owned(),
+        })?;
+    let remote = remote_ctx.resolve_push_remote(args.remote.as_deref(), Some(&current_branch))?;
+    let upstream_branch =
+        remote_ctx.resolve_upstream_branch(&current_branch, args.branch.as_deref());
 
     let mut fetch_args: Vec<&OsStr> = vec![OsStr::new("fetch"), OsStr::new(remote.as_str())];
     if let Some(branch) = &args.branch {
@@ -531,15 +507,18 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
         if !crate::git::colocate::is_colocated(state.repo) {
             return Err(CliError::NotColocated);
         }
-        let git = find_checked_git(state.repo, "pull")?;
-        let current_branch = current_attached_branch(&git).ok_or_else(|| CliError::Git {
-            command: "pull".to_owned(),
-            status: None,
-            stderr: "HEAD is detached; switch to a branch before pulling".to_owned(),
-        })?;
-        let remote = resolve_push_remote(&git, args.remote.as_deref(), Some(&current_branch))?;
+        let remote_ctx = RemoteContext::load(state.repo, "pull")?;
+        let current_branch = remote_ctx
+            .current_attached_branch()
+            .ok_or_else(|| CliError::Git {
+                command: "pull".to_owned(),
+                status: None,
+                stderr: "HEAD is detached; switch to a branch before pulling".to_owned(),
+            })?;
+        let remote =
+            remote_ctx.resolve_push_remote(args.remote.as_deref(), Some(&current_branch))?;
         let upstream_branch =
-            resolve_upstream_branch(&git, &current_branch, args.branch.as_deref());
+            remote_ctx.resolve_upstream_branch(&current_branch, args.branch.as_deref());
         let upstream_ref = format!("{remote}/{upstream_branch}");
 
         let view = state.effective_view()?;

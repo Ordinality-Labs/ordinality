@@ -113,6 +113,23 @@ fn write_cache_performs_no_file_sync_or_dir_flush() {
 #[test]
 fn config_cache_rejects_empty_zero_filled_legacy_and_tail_truncated_inputs() {
     let mut cache = sample_cache();
+    cache.config.has_url_instead_of = true;
+    cache.config.remote_urls.insert(
+        b"origin".to_vec(),
+        b"git@github.com:acme/widgets.git".to_vec(),
+    );
+    cache.config.remote_urls.insert(
+        b"my.remote=1".to_vec(),
+        b"https://example.com/a=b c.git".to_vec(),
+    );
+    cache
+        .config
+        .branch_remotes
+        .insert(b"feat/a=b".to_vec(), b"origin".to_vec());
+    cache
+        .config
+        .branch_merges
+        .insert(b"feat/a=b".to_vec(), b"refs/heads/feat/a=b".to_vec());
     cache.files.push(FileKey {
         path: PathBuf::from("/tmp/repo/.git/config"),
         size: 100,
@@ -123,19 +140,25 @@ fn config_cache_rejects_empty_zero_filled_legacy_and_tail_truncated_inputs() {
         key: None,
     });
     let rendered = render_cache(&cache);
-    assert!(rendered.starts_with("format = 6\n") && rendered.ends_with("end = 1\n"));
-    assert!(parse_cache(rendered.as_bytes()).is_some());
+    assert!(rendered.starts_with("format = 7\n") && rendered.ends_with("end = 1\n"));
+    let parsed = parse_cache(rendered.as_bytes()).expect("valid v7 cache");
+    assert!(parsed.config.has_url_instead_of);
+    assert_eq!(parsed.config.remote_urls, cache.config.remote_urls);
+    assert_eq!(parsed.config.branch_remotes, cache.config.branch_remotes);
+    assert_eq!(parsed.config.branch_merges, cache.config.branch_merges);
 
-    // Empty, zero-filled, and legacy format-4/format-5 inputs are rejected.
+    // Empty, zero-filled, and legacy format-4/format-5/format-6 inputs are rejected.
     assert!(parse_cache(b"").is_none());
     assert!(parse_cache(&vec![0u8; rendered.len()]).is_none());
     assert!(parse_cache(b"\0\0\0\n").is_none());
     let legacy_v4 = rendered
-        .replacen("format = 6\n", "format = 4\n", 1)
+        .replacen("format = 7\n", "format = 4\n", 1)
         .replacen("end = 1\n", "", 1);
     assert!(parse_cache(legacy_v4.as_bytes()).is_none());
-    let legacy_v5 = rendered.replacen("format = 6\n", "format = 5\n", 1);
+    let legacy_v5 = rendered.replacen("format = 7\n", "format = 5\n", 1);
     assert!(parse_cache(legacy_v5.as_bytes()).is_none());
+    let legacy_v6 = rendered.replacen("format = 7\n", "format = 6\n", 1);
+    assert!(parse_cache(legacy_v6.as_bytes()).is_none());
 
     // Tail truncation right after msystem, file, or candidate is rejected.
     for marker in ["msystem = none\n", "file = ", "candidate = "] {
