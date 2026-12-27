@@ -516,12 +516,9 @@ fn ensure_clean_working_copy(
 ) -> Result<(), CliError> {
     // 1. Refuse if the working-copy tree has unresolved conflicts.
     let mut tree_cache = TreeCache::new(repo.store());
-    let mut clean_trees = HashSet::new();
-    if let Some(conflict_path) = tree_merge::first_conflict_path_with_cache(
-        &mut tree_cache,
-        &mut clean_trees,
-        &current_change.tree,
-    )? {
+    if let Some(conflict_path) =
+        tree_merge::first_conflict_path_with_cache(&mut tree_cache, &current_change.tree)?
+    {
         return Err(CliError::Bisect(format!(
             "cannot start bisect with unresolved conflict at {}; your working copy was kept unchanged; run 'ord resolve --list' to resolve conflicts before starting bisect",
             escape(&conflict_path)
