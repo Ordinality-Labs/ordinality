@@ -256,6 +256,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "actions/sign/*",
     "actions/verify-proof/*",
     "deploy/appliance/*",
+    "deploy/helm/*",
     "packaging/homebrew/*",
     "pyproject.toml",
     "scripts/__init__.py",
