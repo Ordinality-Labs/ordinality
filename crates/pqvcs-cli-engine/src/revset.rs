@@ -481,6 +481,10 @@ impl RevsetContext for NoAuthorContext {
     }
 }
 
+mod ancestors;
+pub use ancestors::{
+    ancestors_of, ancestors_of_bounded_cached, ancestors_of_cached, ancestors_of_with,
+};
 mod date;
 pub use date::{parse_date_spec, DateBound, DateSpec};
 mod stream;
@@ -576,48 +580,6 @@ pub(crate) fn all_reachable_with_remotes_cached(
     };
     let roots = stream::collect_all_roots(view, remotes);
     ancestors_of_cached(store, roots, cache)
-}
-
-/// All Revisions reachable from `roots` (inclusive), walking every parent in
-/// `Change.parents`.
-pub fn ancestors_of(
-    repo: &Repo,
-    roots: impl IntoIterator<Item = ObjectId>,
-) -> Result<HashSet<ObjectId>, CliError> {
-    ancestors_of_with(repo.store(), roots)
-}
-
-/// All Revisions reachable from `roots` (inclusive), reading `Change` objects
-/// from `store`.
-pub fn ancestors_of_with(
-    store: &dyn ObjectStore,
-    roots: impl IntoIterator<Item = ObjectId>,
-) -> Result<HashSet<ObjectId>, CliError> {
-    let mut cache = HashMap::new();
-    ancestors_of_cached(store, roots, &mut cache)
-}
-
-/// All Revisions reachable from `roots` (inclusive), populating `cache` so
-/// each visited `Change` is decoded once and reused by callers.
-pub fn ancestors_of_cached(
-    store: &dyn ObjectStore,
-    roots: impl IntoIterator<Item = ObjectId>,
-    cache: &mut HashMap<ObjectId, Change>,
-) -> Result<HashSet<ObjectId>, CliError> {
-    let mut seen = HashSet::new();
-    let mut stack: Vec<ObjectId> = roots.into_iter().collect();
-    while let Some(id) = stack.pop() {
-        if !seen.insert(id.clone()) {
-            continue;
-        }
-        let parents = load_change_cached(store, &id, cache)?.parents.clone();
-        for parent in parents {
-            if !seen.contains(&parent) {
-                stack.push(parent);
-            }
-        }
-    }
-    Ok(seen)
 }
 
 /// Evaluates a composable revset expression to its exact set of Revisions.
@@ -1890,5 +1852,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
 
 /// Signature-dependent tests: they record signed Operations, so they run in
 /// both builds (the `backend_tests` marker of issue #20).
+#[cfg(test)]
+mod ancestors_tests;
 #[cfg(test)]
 mod backend_tests;
