@@ -12,6 +12,7 @@ mod test_dir;
 mod test_root;
 mod vector_file;
 
+mod backend_golden_gitsync_v2;
 mod backend_golden_history;
 mod backend_golden_keys;
 mod backend_golden_log;
@@ -42,6 +43,7 @@ mod format_doc_m2;
 mod golden_chunking;
 mod golden_git;
 mod golden_objects;
+mod golden_pack;
 mod prop_chunking;
 mod prop_git_malformed;
 mod prop_git_reference;
