@@ -69,18 +69,26 @@ fn linux_unshare_disk_cache_persists_some_and_none_and_recovers_from_corruption(
     let key_some = linux_unshare_cache_key_for(
         Some(Path::new("/usr/bin/unshare")),
         Some(Path::new("/usr/bin/mount")),
-        "python3",
-        "/usr/bin/python3",
+        "/bin/sh",
+        "/bin/sh",
         "bootstrap-hash-a",
     );
     let key_none = linux_unshare_cache_key_for(
         Some(Path::new("/usr/bin/unshare")),
         Some(Path::new("/usr/bin/mount")),
-        "python3",
-        "/usr/bin/python3",
+        "/bin/sh",
+        "/bin/sh",
         "bootstrap-hash-b",
     );
+    let key_other_shell = linux_unshare_cache_key_for(
+        Some(Path::new("/usr/bin/unshare")),
+        Some(Path::new("/usr/bin/mount")),
+        "/bin/sh",
+        "/usr/bin/dash",
+        "bootstrap-hash-a",
+    );
     assert_ne!(key_some, key_none);
+    assert_ne!(key_some, key_other_shell);
 
     let mut some_probes = 0usize;
     let expected = Some((

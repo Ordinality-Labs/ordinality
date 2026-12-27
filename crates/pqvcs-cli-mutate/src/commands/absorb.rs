@@ -24,7 +24,9 @@ use super::integrate::{
     parents_tree, reachable_children, resolve_revisions, resolve_single, rev_prefix, topo_sort,
 };
 use super::rebase::replay_revision;
-use super::reshape::{run_reshape_dry_run_with_output, run_reshape_with_output, ReshapePlan};
+use super::reshape::{
+    run_reshape_dry_run_with_output, run_reshape_with_output, ReshapePlan, ReshapeSummary,
+};
 use super::save::paths_for_repo;
 use super::RunContext;
 use crate::display::escape;
@@ -162,10 +164,8 @@ fn compute_absorb(
     let parent_change = load_change(store, &parent_id)?;
 
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
     ensure_no_existing_conflicts(
         &mut cache,
-        &mut clean_trees,
         &source_id,
         &source_change,
         &view.working_copy,
@@ -201,7 +201,6 @@ fn compute_absorb(
         let cand_change = load_change(store, cand_id)?;
         ensure_no_existing_conflicts(
             &mut cache,
-            &mut clean_trees,
             cand_id,
             &cand_change,
             &view.working_copy,
@@ -248,14 +247,7 @@ fn compute_absorb(
     sorted_affected.sort_by(|a, b| a.digest().cmp(b.digest()));
     for rev_id in &sorted_affected {
         let change = load_change(store, rev_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            rev_id,
-            &change,
-            &view.working_copy,
-            "absorb",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, &change, &view.working_copy, "absorb")?;
     }
 
     // Materialize the remaining source tree containing only unabsorbed changes.
@@ -321,7 +313,7 @@ fn compute_absorb(
                 hash_alg,
                 &base_tree,
                 per_file_hunks,
-                repo.config().case_insensitive,
+                repo.config().name_folding(),
             )?;
 
             let new_target = Change {
@@ -437,7 +429,7 @@ fn compute_absorb(
         new_wc_tree: new_wc_change.tree,
         next_view,
         created,
-        summary: String::new(),
+        summary: ReshapeSummary::None,
         conflicted_revs,
     };
 
@@ -472,17 +464,13 @@ fn apply_target_hunks(
     hash_alg: pqvcs_kernel::hash::HashAlgorithm,
     base_tree: &ObjectId,
     per_file_hunks: &BTreeMap<Vec<u8>, Vec<Hunk>>,
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
 ) -> Result<ObjectId, CliError> {
     let mut patches: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
     for (path, hunks) in per_file_hunks {
         let segments: Vec<Vec<u8>> = path.split(|&b| b == b'/').map(|seg| seg.to_vec()).collect();
-        let Some((kind, blob_id)) = pqvcs_cli_core::tree_path::lookup_cached(
-            cache,
-            base_tree,
-            &segments,
-            case_insensitive,
-        )?
+        let Some((kind, blob_id)) =
+            pqvcs_cli_core::tree_path::lookup_cached(cache, base_tree, &segments, folding)?
         else {
             return Err(CliError::Integrate(format!(
                 "target revision no longer contains regular file {}",
