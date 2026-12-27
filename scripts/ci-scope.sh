@@ -457,32 +457,19 @@ is_valid_oid() {
 }
 
 reset_forced_scope_flags() {
-    force_rust=false
-    force_linux_rust=false
-    force_windows_rust=false
-    force_macos_rust=false
-    force_static_scripts=false
-    force_conformance_static=false
-    force_docs_static=false
-    force_prototype_browser=false
-    force_actions=false
-    force_automation=false
-    force_m8_lab=false
-    force_cache_pruning=false
-    force_sign_action=false
+    force_rust=false; force_linux_rust=false; force_windows_rust=false; force_macos_rust=false
+    force_static_scripts=false; force_conformance_static=false; force_docs_static=false
+    force_prototype_browser=false; force_actions=false
+    force_automation=false; force_m8_lab=false
+    force_cache_pruning=false; force_sign_action=false
     force_verify_proof_action=false
     force_sentry_sidecar=false
     force_pulumi=false
-    force_fault=false
-    force_no_default=false
-    force_e5=false
-    force_doctest=false
-    saw_linux_leaf_failure=false
-    saw_linux_gate_failure=false
-    saw_windows_leaf_failure=false
-    saw_windows_gate_failure=false
-    saw_codeql_leaf_failure=false
-    saw_codeql_gate_failure=false
+    force_fault=false; force_no_default=false; force_e5=false; force_doctest=false
+    saw_linux_leaf_failure=false; saw_linux_gate_failure=false
+    saw_windows_leaf_failure=false; saw_windows_gate_failure=false
+    saw_macos_leaf_failure=false; saw_macos_gate_failure=false
+    saw_codeql_leaf_failure=false; saw_codeql_gate_failure=false
     saw_mapped_leaf_failure=false
 }
 
@@ -621,7 +608,7 @@ map_failed_job_to_flags() {
             saw_windows_leaf_failure=true
             saw_mapped_leaf_failure=true
             ;;
-        "check (windows NoDefaultTests build)"|"check (windows NoDefaultTests shard "*)
+        "check (windows NoDefaultTests)"|windows_secondary_no_default|"check (windows NoDefaultTests build)"|"check (windows NoDefaultTests shard "*)
             force_rust=true
             force_windows_rust=true
             force_no_default=true
@@ -642,10 +629,20 @@ map_failed_job_to_flags() {
         "check (windows)"|windows)
             saw_windows_gate_failure=true
             ;;
+        "check (macos FaultInjection)")
+            force_rust=true; force_macos_rust=true; force_fault=true
+            saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true
+            ;;
+        "check (macos NoDefaultBackend)")
+            force_rust=true; force_macos_rust=true; force_no_default=true
+            saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true
+            ;;
+        "check (macos build)"|macos_build|"check (macos clippy)"|macos_clippy|"check (macos shard "*|macos_shard)
+            force_rust=true; force_macos_rust=true
+            saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true
+            ;;
         "check (macos apple silicon)"|macos)
-            force_rust=true
-            force_macos_rust=true
-            saw_mapped_leaf_failure=true
+            saw_macos_gate_failure=true
             ;;
         "prune target caches"|prune_target_caches|"prune target caches (dry-run)"|prune_target_caches_dry_run)
             force_cache_pruning=true
@@ -685,6 +682,9 @@ inspect_failed_run_jobs() {
         return 1
     fi
     if [[ "$saw_windows_gate_failure" == true && "$saw_windows_leaf_failure" != true ]]; then
+        return 1
+    fi
+    if [[ "$saw_macos_gate_failure" == true && "$saw_macos_leaf_failure" != true ]]; then
         return 1
     fi
     if [[ "$saw_codeql_gate_failure" == true && "$saw_codeql_leaf_failure" != true ]]; then
