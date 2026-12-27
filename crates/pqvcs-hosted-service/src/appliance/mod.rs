@@ -5,16 +5,18 @@ mod bootstrap;
 mod iam;
 mod iam_license;
 mod iam_types;
+mod jwks_cache;
 mod oidc;
 mod oidc_server;
 mod ops;
 
 pub use bootstrap::bootstrap_appliance;
 pub use iam::{
-    configure_oidc, export_audit_jsonl, load_iam_state, register_repository,
+    configure_oidc, exchange_oidc_token, export_audit_jsonl, load_iam_state, register_repository,
     revoke_user_credential, RegisterRepoOptions,
 };
 pub(crate) use iam_license::count_active_oidc_seats;
+pub use jwks_cache::DEFAULT_JWKS_REFRESH_SECS;
 pub use oidc::{
     generate_es256_signing_key, resolve_grants_for_groups, sign_es256_jwt, verify_oidc_jwt, JwkKey,
     OidcConfig, OidcGroupBinding,

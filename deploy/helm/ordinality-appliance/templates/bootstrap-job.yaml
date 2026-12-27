@@ -46,8 +46,13 @@ spec:
                   --target "$APPLIANCE_TARGET_REF"
               fi
               {{- if .Values.oidc.enabled }}
-              if [ -s /etc/ordinality/oidc/jwks.json ]; then
+              if [ -n "${OIDC_JWKS_URI:-}" ] || [ -s /etc/ordinality/oidc/jwks.json ]; then
                 count=$#
+                if [ -n "${OIDC_JWKS_URI:-}" ]; then
+                  set -- ${1+"$@"} --jwks-uri "$OIDC_JWKS_URI" --jwks-refresh-secs "${OIDC_JWKS_REFRESH_SECS:-300}"
+                else
+                  set -- ${1+"$@"} --jwks-file /etc/ordinality/oidc/jwks.json
+                fi
                 while [ "$count" -gt 0 ]; do
                   binding=$1
                   shift
@@ -60,7 +65,6 @@ spec:
                   --audience "$OIDC_AUDIENCE" \
                   --groups-claim "$OIDC_GROUPS_CLAIM" \
                   --cert-ttl-secs "$OIDC_CERT_TTL_SECS" \
-                  --jwks-file /etc/ordinality/oidc/jwks.json \
                   ${1+"$@"} \
                   || true
               fi
