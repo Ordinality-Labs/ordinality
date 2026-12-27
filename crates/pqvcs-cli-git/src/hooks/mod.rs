@@ -46,10 +46,10 @@ pub const BRIDGED_GIT_HOOKS: &[&str] =
     &["pre-commit", "prepare-commit-msg", "commit-msg", "pre-push"];
 
 /// Directory at the repository root holding tracked native hooks.
-pub const TRACKED_HOOKS_DIR: &str = ".ordhooks";
+const TRACKED_HOOKS_DIR: &str = ".ordhooks";
 
 /// All native lifecycle hook stages in deterministic order.
-pub const NATIVE_HOOK_STAGES: [HookStage; 4] = [
+const NATIVE_HOOK_STAGES: [HookStage; 4] = [
     HookStage::PreSave,
     HookStage::CommitMsg,
     HookStage::PostSave,
