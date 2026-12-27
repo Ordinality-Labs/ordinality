@@ -280,7 +280,10 @@ fn init_assigns_the_current_user_as_metadata_owner() {
         ".ord/signers",
         ".ord/runs",
     ] {
-        assert!(owner_sid_is(dir.path().join(path), user).unwrap(), "{path}");
+        assert!(
+            owner_sid_is(&dir.path().join(path), user).unwrap(),
+            "{path}"
+        );
     }
 }
 

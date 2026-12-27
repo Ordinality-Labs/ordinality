@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::fs;
 
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};

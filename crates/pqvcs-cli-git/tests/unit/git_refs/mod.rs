@@ -33,6 +33,7 @@ use pqvcs_cli_git::git::refs::{
 
 struct Scratch {
     _dir: pqvcs_cli_core::test_tmp::TestDir,
+    #[cfg_attr(not(unix), allow(dead_code))]
     root: PathBuf,
     home: PathBuf,
     work: PathBuf,

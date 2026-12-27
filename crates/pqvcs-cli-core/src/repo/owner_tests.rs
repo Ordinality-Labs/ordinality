@@ -274,7 +274,7 @@ fn init_and_open_minimize_security_handle_opens_and_token_queries() {
 
     // Single-handle set_owner on an already-owned path.
     security_handle_log::reset();
-    set_owner(dir.path().join(".ord/config"), user).unwrap();
+    set_owner(&dir.path().join(".ord/config"), user).unwrap();
     assert_eq!(security_handle_log::count(), 1);
 
     // Zero additional OpenProcessToken or GetTokenInformation calls after warm-up.
