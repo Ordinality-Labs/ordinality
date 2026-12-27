@@ -422,6 +422,10 @@ ${changed}
         *"
 scripts/naming-guard.py
 "*|*"
+scripts/naming_guard.py
+"*|*"
+scripts/guard_git.py
+"*|*"
 scripts/naming-guard-baseline.json
 "*)
             naming_full=true
