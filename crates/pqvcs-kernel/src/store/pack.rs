@@ -158,11 +158,18 @@ impl LoadedPackIndex {
         &self.pack_path
     }
 
+    fn table_bytes(&self) -> io::Result<&[u8]> {
+        self.table
+            .get(HEADER_LEN..)
+            .ok_or_else(|| invalid_data("index table slice"))
+    }
+
     pub(super) fn lookup(&self, id: &ObjectId) -> io::Result<Option<LookupHit>> {
         if self.alg != id.alg() {
             return Ok(None);
         }
 
+        let table = self.table_bytes()?;
         let target = id.digest();
         let mut lo: usize = 0;
         let mut hi: usize = self.count;
@@ -174,8 +181,7 @@ impl LoadedPackIndex {
             let digest_end = rec_start
                 .checked_add(self.digest_len)
                 .ok_or_else(|| invalid_data("index digest offset overflow"))?;
-            let rec_digest = self
-                .table
+            let rec_digest = table
                 .get(rec_start..digest_end)
                 .ok_or_else(|| invalid_data("index record out of bounds"))?;
             match rec_digest.cmp(target) {
@@ -189,8 +195,7 @@ impl LoadedPackIndex {
                     let meta_end = digest_end
                         .checked_add(IDX_RECORD_META_LEN)
                         .ok_or_else(|| invalid_data("index meta overflow"))?;
-                    let meta = self
-                        .table
+                    let meta = table
                         .get(digest_end..meta_end)
                         .ok_or_else(|| invalid_data("index meta out of bounds"))?;
                     let offset = meta
@@ -218,6 +223,7 @@ impl LoadedPackIndex {
 
     /// Counts how many entries in this index are absent from `reachable`.
     pub(super) fn count_unreachable(&self, reachable: &HashSet<ObjectId>) -> io::Result<u64> {
+        let table = self.table_bytes()?;
         let mut unreachable: u64 = 0;
         for i in 0..self.count {
             let rec_start = i
@@ -226,8 +232,7 @@ impl LoadedPackIndex {
             let digest_end = rec_start
                 .checked_add(self.digest_len)
                 .ok_or_else(|| invalid_data("index digest offset overflow"))?;
-            let rec_digest = self
-                .table
+            let rec_digest = table
                 .get(rec_start..digest_end)
                 .ok_or_else(|| invalid_data("index record out of bounds"))?;
             let id = ObjectId::from_digest(self.alg, rec_digest)
@@ -461,10 +466,7 @@ pub(super) fn load_index(idx_path: &Path) -> io::Result<LoadedPackIndex> {
         return Err(invalid_data("pack index CRC32C mismatch"));
     }
 
-    let table = buf
-        .get(HEADER_LEN..body_end)
-        .ok_or_else(|| invalid_data("index table slice"))?
-        .to_vec();
+    buf.truncate(body_end);
 
     Ok(LoadedPackIndex {
         idx_path: idx_path.to_path_buf(),
@@ -473,7 +475,7 @@ pub(super) fn load_index(idx_path: &Path) -> io::Result<LoadedPackIndex> {
         digest_len,
         count,
         record_len,
-        table,
+        table: buf,
     })
 }
 
@@ -563,7 +565,7 @@ fn read_and_decode_frame(
     offset: u64,
     expected_hit: Option<LookupHit>,
 ) -> Result<DecodedFrame, KernelError> {
-    let (frame, stored_usize, uncompressed_usize) = if let Some(hit) = expected_hit {
+    let (mut frame, stored_usize, uncompressed_usize) = if let Some(hit) = expected_hit {
         if u64::from(hit.uncompressed_len) > MAX_OBJECT_LEN
             || u64::from(hit.stored_len) > MAX_OBJECT_LEN
         {
@@ -660,18 +662,19 @@ fn read_and_decode_frame(
         return Err(KernelError::Integrity(id.clone()));
     }
 
-    let payload = entry_body
-        .get(ENTRY_HEADER_LEN..)
-        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-
     match comp {
         COMP_RAW => {
-            if payload.len() != uncompressed_usize {
+            if stored_usize != uncompressed_usize {
                 return Err(KernelError::Integrity(id.clone()));
             }
-            Ok(DecodedFrame::Full(payload.to_vec()))
+            frame.copy_within(ENTRY_HEADER_LEN..crc_start, 0);
+            frame.truncate(uncompressed_usize);
+            Ok(DecodedFrame::Full(frame))
         }
         COMP_LZ4 => {
+            let payload = entry_body
+                .get(ENTRY_HEADER_LEN..)
+                .ok_or_else(|| KernelError::Integrity(id.clone()))?;
             let decompressed = lz4_flex::block::decompress(payload, uncompressed_usize)
                 .map_err(|_| KernelError::Integrity(id.clone()))?;
             if decompressed.len() != uncompressed_usize {
@@ -683,6 +686,9 @@ fn read_and_decode_frame(
             if pack.version != PackVersion::V2 {
                 return Err(KernelError::Integrity(id.clone()));
             }
+            let payload = entry_body
+                .get(ENTRY_HEADER_LEN..)
+                .ok_or_else(|| KernelError::Integrity(id.clone()))?;
             let rel_offset = payload
                 .get(..OFS_DELTA_HEADER_LEN)
                 .and_then(read_u64_be)
@@ -699,10 +705,15 @@ fn read_and_decode_frame(
             }
 
             let delta_bytes = if comp == COMP_OFS_DELTA_RAW {
-                payload
-                    .get(OFS_DELTA_HEADER_LEN..)
-                    .ok_or_else(|| KernelError::Integrity(id.clone()))?
-                    .to_vec()
+                let delta_start = ENTRY_HEADER_LEN
+                    .checked_add(OFS_DELTA_HEADER_LEN)
+                    .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+                let delta_len = crc_start
+                    .checked_sub(delta_start)
+                    .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+                frame.copy_within(delta_start..crc_start, 0);
+                frame.truncate(delta_len);
+                frame
             } else {
                 let raw_delta_len_u32 = payload
                     .get(OFS_DELTA_HEADER_LEN..OFS_DELTA_LZ4_HEADER_LEN)
