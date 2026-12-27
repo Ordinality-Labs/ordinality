@@ -249,29 +249,44 @@ fn read_folded_ref_via_state(
     }))
 }
 
-fn read_folded_packed_ref(
+fn read_packed_managed_ref(
     git_dir: &Path,
-    packed_path: &Path,
+    common_dir: &Path,
     cfg: &GitConfig,
     git: &Git,
     name: &[u8],
 ) -> Result<Option<(Vec<u8>, GitId)>, CliError> {
-    let refs = match read_bounded(packed_path, MAX_PACKED_REFS_BYTES) {
+    let ignorecase = files_ignorecase(cfg);
+    let packed_path = common_dir.join("packed-refs");
+    let fallback = || {
+        if ignorecase {
+            read_folded_ref_via_state(git_dir, cfg, git, name)
+        } else {
+            Ok(read_single_ref(git, cfg.object_format, name)?.map(|id| (name.to_vec(), id)))
+        }
+    };
+    let refs = match read_bounded(&packed_path, MAX_PACKED_REFS_BYTES) {
         Ok(BoundedFile::Bytes(data)) => match packed_refs(&data, cfg.object_format) {
             Ok((refs, _)) => refs,
-            Err(()) => return read_folded_ref_via_state(git_dir, cfg, git, name),
+            Err(()) => return fallback(),
         },
         Ok(BoundedFile::NotFound) => return Ok(None),
         Ok(BoundedFile::NotRegular) => {
             return Err(CliError::GitData("Git packed-refs is not a regular file"));
         }
-        Ok(BoundedFile::TooLarge) => return read_folded_ref_via_state(git_dir, cfg, git, name),
-        Err(e) => return Err(CliError::io(packed_path, e)),
+        Ok(BoundedFile::TooLarge) => return fallback(),
+        Err(e) => return Err(CliError::io(packed_path.as_path(), e)),
     };
-    Ok(find_folded_ref(&refs, name).and_then(|canonical| {
-        refs.get(canonical)
-            .map(|id| (canonical.clone(), id.clone()))
-    }))
+    if let Some(id) = refs.get(name) {
+        return Ok(Some((name.to_vec(), id.clone())));
+    }
+    if ignorecase {
+        return Ok(find_folded_ref(&refs, name).and_then(|canonical| {
+            refs.get(canonical)
+                .map(|id| (canonical.clone(), id.clone()))
+        }));
+    }
+    Ok(None)
 }
 
 fn parse_loose_ref_oid(data: &[u8], format: ObjectFormat) -> Option<GitId> {
@@ -302,11 +317,7 @@ pub(super) fn read_files_managed_ref(
                 Ok(read_single_ref(git, cfg.object_format, name)?.map(|id| (name.to_vec(), id)))
             }
             Ok(BoundedFile::NotFound) => {
-                let packed_path = common_dir.join("packed-refs");
-                if !packed_path.exists() {
-                    return Ok(None);
-                }
-                Ok(read_single_ref(git, cfg.object_format, name)?.map(|id| (name.to_vec(), id)))
+                read_packed_managed_ref(git_dir, common_dir, cfg, git, name)
             }
             Ok(BoundedFile::NotRegular) => {
                 Err(CliError::GitData("Git loose ref is not a regular file"))
@@ -342,11 +353,5 @@ pub(super) fn read_files_managed_ref(
         FoldedLooseRef::NotFound => {}
     }
 
-    let packed_path = common_dir.join("packed-refs");
-    if packed_path.exists()
-        && let Some(id) = read_single_ref(git, cfg.object_format, name)?
-    {
-        return Ok(Some((name.to_vec(), id)));
-    }
-    read_folded_packed_ref(git_dir, &packed_path, cfg, git, name)
+    read_packed_managed_ref(git_dir, common_dir, cfg, git, name)
 }

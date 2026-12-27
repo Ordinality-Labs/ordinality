@@ -42,8 +42,9 @@ def format_disabled_summary(repo: str) -> str:
             "artifact upload, and Pages deployment so pushes to `main` stay green.",
             "",
             "To enable GitHub Pages with GitHub Actions (`build_type: workflow`), run",
-            "`.github/workflows/storefront-sync.yml` (`apply: true`) or follow",
-            "`docs/github-storefront-and-branch-hygiene.md`.",
+            "`.github/workflows/storefront-sync.yml` (`apply: true`), run",
+            "`python3 scripts/automation/storefront_sync.py --apply` with maintainer",
+            "credentials, or follow `docs/github-storefront-and-branch-hygiene.md`.",
             "",
         ]
     )
@@ -58,13 +59,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--repo",
-        default=DEFAULT_REPO,
+        default=os.environ.get("GITHUB_REPOSITORY", "").strip() or DEFAULT_REPO,
         help=f"GitHub repository in owner/name format (default: {DEFAULT_REPO}).",
     )
     parser.add_argument(
         "--api-url",
         default=os.environ.get("GITHUB_API_URL", DEFAULT_API_URL),
         help=f"GitHub REST API base URL (default: {DEFAULT_API_URL}).",
+    )
+    parser.add_argument(
+        "--event-name",
+        default=os.environ.get("EVENT_NAME", ""),
+        help="GitHub Actions event name (e.g. push, workflow_dispatch).",
     )
     parser.add_argument(
         "--token-env",
@@ -107,6 +113,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
+    has_pages = repo_data.get("has_pages")
+    if not isinstance(has_pages, bool):
+        print(
+            f"ERROR: expected boolean 'has_pages' for {args.repo}, got: {has_pages!r}",
+            file=sys.stderr,
+        )
+        return 1
+
     enabled = is_pages_enabled(repo_data)
     output_value = "true" if enabled else "false"
 
@@ -117,17 +131,28 @@ def main(argv: list[str] | None = None) -> int:
 
     if enabled:
         print(f"GitHub Pages is enabled for {args.repo} (has_pages=true).")
-    else:
-        notice = format_disabled_summary(args.repo)
-        if args.step_summary is not None:
-            args.step_summary.parent.mkdir(parents=True, exist_ok=True)
-            with args.step_summary.open("a", encoding="utf-8") as fh:
-                fh.write(notice + "\n")
-        print(
-            f"GitHub Pages is disabled for {args.repo} (has_pages=false); "
-            "skipping Pages configuration and deployment cleanly."
-        )
+        return 0
 
+    notice = format_disabled_summary(args.repo)
+    if args.step_summary is not None:
+        args.step_summary.parent.mkdir(parents=True, exist_ok=True)
+        with args.step_summary.open("a", encoding="utf-8") as fh:
+            fh.write(notice + "\n")
+
+    event_name = (args.event_name or "").strip()
+    if event_name == "workflow_dispatch":
+        print(
+            f"ERROR: GitHub Pages is disabled for {args.repo} (has_pages=false). "
+            "Enable GitHub Pages via `.github/workflows/storefront-sync.yml` (`apply: true`) "
+            "or run `python3 scripts/automation/storefront_sync.py --apply` with maintainer credentials.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(
+        f"GitHub Pages is disabled for {args.repo} (has_pages=false); "
+        f"skipping Pages configuration and deployment cleanly on {event_name or 'push'}."
+    )
     return 0
 
 

@@ -8,6 +8,7 @@
 //! this module 100% safe Rust under `#![deny(unsafe_code)]`.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
 
@@ -36,6 +37,8 @@ struct WorkerState {
     job: Option<WorkerJob>,
     output: Option<WorkerOutput>,
     in_flight: bool,
+    #[cfg(test)]
+    shutdown: bool,
 }
 
 struct WorkerShared {
@@ -110,6 +113,10 @@ fn worker_loop(shared: Arc<WorkerShared>) {
                 if let Some(job) = state.job.take() {
                     break job;
                 }
+                #[cfg(test)]
+                if state.shutdown {
+                    return;
+                }
                 state = wait_unpoisoned(&shared.job_cv, state);
             }
         };
@@ -125,80 +132,144 @@ fn worker_loop(shared: Arc<WorkerShared>) {
     }
 }
 
-fn global_worker() -> Option<&'static CompositeWorker> {
-    static WORKER: OnceLock<Option<CompositeWorker>> = OnceLock::new();
-    WORKER
-        .get_or_init(|| {
-            let cpus = thread::available_parallelism()
-                .map(std::num::NonZeroUsize::get)
-                .unwrap_or(1);
-            if cpus <= 1 {
-                return None;
-            }
-            let shared = Arc::new(WorkerShared {
-                state: Mutex::new(WorkerState {
-                    job: None,
-                    output: None,
-                    in_flight: false,
-                }),
-                job_cv: Condvar::new(),
-                done_cv: Condvar::new(),
-            });
-            let worker_shared = Arc::clone(&shared);
-            let builder = thread::Builder::new().name("pqvcs-composite-key".to_owned());
-            match builder.spawn(move || worker_loop(worker_shared)) {
-                Ok(_handle) => Some(CompositeWorker {
-                    dispatch: Mutex::new(()),
-                    shared,
-                }),
-                Err(_) => None,
-            }
-        })
-        .as_ref()
+struct WorkerPool {
+    /// Warm-up gate: the first composite key operation runs inline so
+    /// single-shot CLI invocations avoid probing `available_parallelism()` and
+    /// spawning a persistent worker thread right before process exit.
+    calls: AtomicUsize,
+    worker: OnceLock<Option<CompositeWorker>>,
 }
+
+impl WorkerPool {
+    const fn new() -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            worker: OnceLock::new(),
+        }
+    }
+
+    fn should_use_worker(&self) -> bool {
+        if self.calls.load(Ordering::Relaxed) >= 1 {
+            return true;
+        }
+        self.calls.fetch_add(1, Ordering::Relaxed) >= 1
+    }
+
+    fn get_or_init_worker_with_cpus(
+        &self,
+        cpus_fn: impl FnOnce() -> usize,
+    ) -> Option<&CompositeWorker> {
+        self.worker
+            .get_or_init(|| {
+                if cpus_fn() <= 1 {
+                    return None;
+                }
+                let shared = Arc::new(WorkerShared {
+                    state: Mutex::new(WorkerState {
+                        job: None,
+                        output: None,
+                        in_flight: false,
+                        #[cfg(test)]
+                        shutdown: false,
+                    }),
+                    job_cv: Condvar::new(),
+                    done_cv: Condvar::new(),
+                });
+                let worker_shared = Arc::clone(&shared);
+                let builder = thread::Builder::new().name("pqvcs-composite-key".to_owned());
+                match builder.spawn(move || worker_loop(worker_shared)) {
+                    Ok(_handle) => Some(CompositeWorker {
+                        dispatch: Mutex::new(()),
+                        shared,
+                    }),
+                    Err(_) => None,
+                }
+            })
+            .as_ref()
+    }
+
+    fn dispatch_or_inline<C, R>(&self, job: WorkerJob, caller_fn: C) -> (WorkerOutput, R)
+    where
+        C: FnOnce() -> R,
+    {
+        self.dispatch_or_inline_with_cpus(job, caller_fn, || {
+            thread::available_parallelism()
+                .map(std::num::NonZeroUsize::get)
+                .unwrap_or(1)
+        })
+    }
+
+    fn dispatch_or_inline_with_cpus<C, R>(
+        &self,
+        job: WorkerJob,
+        caller_fn: C,
+        cpus_fn: impl FnOnce() -> usize,
+    ) -> (WorkerOutput, R)
+    where
+        C: FnOnce() -> R,
+    {
+        if !self.should_use_worker() {
+            return (execute_job(job), caller_fn());
+        }
+        let Some(worker) = self.get_or_init_worker_with_cpus(cpus_fn) else {
+            return (execute_job(job), caller_fn());
+        };
+        let Ok(_dispatch_guard) = worker.dispatch.try_lock() else {
+            return (execute_job(job), caller_fn());
+        };
+
+        let mut guard = InFlightGuard {
+            shared: &worker.shared,
+            active: false,
+        };
+        {
+            let mut state = lock_unpoisoned(&worker.shared.state);
+            if state.in_flight {
+                drop(state);
+                return (execute_job(job), caller_fn());
+            }
+            state.job = Some(job);
+            state.output = None;
+            state.in_flight = true;
+            guard.active = true;
+            worker.shared.job_cv.notify_one();
+        }
+
+        let caller_result = caller_fn();
+
+        let worker_output = {
+            let mut state = lock_unpoisoned(&worker.shared.state);
+            while state.output.is_none() {
+                state = wait_unpoisoned(&worker.shared.done_cv, state);
+            }
+            let output = state.output.take().unwrap_or(WorkerOutput::Panicked);
+            state.in_flight = false;
+            guard.active = false;
+            output
+        };
+
+        (worker_output, caller_result)
+    }
+}
+
+#[cfg(test)]
+impl Drop for WorkerPool {
+    fn drop(&mut self) {
+        if let Some(Some(worker)) = self.worker.get() {
+            let mut state = lock_unpoisoned(&worker.shared.state);
+            state.shutdown = true;
+            worker.shared.job_cv.notify_one();
+        }
+    }
+}
+
+static GLOBAL_POOL: WorkerPool = WorkerPool::new();
 
 fn dispatch_or_inline<C, R>(job: WorkerJob, caller_fn: C) -> (WorkerOutput, R)
 where
     C: FnOnce() -> R,
 {
-    let Some(worker) = global_worker() else {
-        return (execute_job(job), caller_fn());
-    };
-    let Ok(_dispatch_guard) = worker.dispatch.try_lock() else {
-        return (execute_job(job), caller_fn());
-    };
-
-    let mut guard = InFlightGuard {
-        shared: &worker.shared,
-        active: false,
-    };
-    {
-        let mut state = lock_unpoisoned(&worker.shared.state);
-        if state.in_flight {
-            drop(state);
-            return (execute_job(job), caller_fn());
-        }
-        state.job = Some(job);
-        state.output = None;
-        state.in_flight = true;
-        guard.active = true;
-        worker.shared.job_cv.notify_one();
-    }
-
-    let caller_result = caller_fn();
-
-    let worker_output = {
-        let mut state = lock_unpoisoned(&worker.shared.state);
-        while state.output.is_none() {
-            state = wait_unpoisoned(&worker.shared.done_cv, state);
-        }
-        let output = state.output.take().unwrap_or(WorkerOutput::Panicked);
-        state.in_flight = false;
-        guard.active = false;
-        output
-    };
-
-    (worker_output, caller_result)
+    GLOBAL_POOL.dispatch_or_inline(job, caller_fn)
 }
 
 /// Runs `MlDsaPrivate::from_seed` on the persistent worker while the calling
@@ -249,3 +320,6 @@ where
     };
     (ecdsa, caller_result)
 }
+
+#[cfg(test)]
+mod tests;

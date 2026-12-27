@@ -36,9 +36,11 @@ jobs:
         id: pages_check
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           python3 scripts/automation/check_pages_enabled.py \
             --repo "${GITHUB_REPOSITORY}" \
+            --event-name "${EVENT_NAME}" \
             --github-output "${GITHUB_OUTPUT}" \
             --step-summary "${GITHUB_STEP_SUMMARY}"
 
