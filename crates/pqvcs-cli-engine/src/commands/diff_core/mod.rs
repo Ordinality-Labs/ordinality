@@ -7,10 +7,13 @@ pub mod render;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use pqvcs_kernel::chunk::{read_file, read_file_prefix};
+use pqvcs_kernel::chunk::{open_file, read_file, read_file_prefix};
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
+use pqvcs_kernel::object::{decode_content_slice, has_tag, Blob, Chunk, FileManifest};
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
 
 use crate::commands::file_diff::{diff_text_lines, diff_text_words, DEFAULT_CONTEXT_LINES};
 use crate::display::escape;
@@ -24,7 +27,8 @@ pub(crate) use self::render::render_patches;
 pub use self::render::{
     collect_matching_paths, render_name_only, render_name_status_styled, render_patches_styled,
     render_patches_styled_with_options, render_stat_entries_styled, render_stat_summary_styled,
-    resolve_changed_filter, write_diff_files, write_diff_summary, PatchRenderMode,
+    resolve_changed_filter, write_diff_files, write_diff_summary, write_diff_summary_counts,
+    PatchRenderMode,
 };
 
 /// Maximum blob size considered for fuzzy rename/copy similarity scoring.
@@ -249,7 +253,48 @@ pub fn diff_path_entries(
     )
 }
 
-fn diff_planned_entry(
+/// Reads a stored file into an exact-capacity buffer, streaming chunked
+/// manifests one chunk at a time to avoid parallel batch-window spikes and
+/// vector doubling on large files.
+pub fn read_file_compact(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, CliError> {
+    let encoded = store.get(id)?;
+    if has_tag(&encoded, Blob::TAG) {
+        return Ok(Blob::decode(&encoded).map_err(KernelError::from)?.content);
+    }
+    if has_tag(&encoded, FileManifest::TAG) {
+        let reader = open_file(store, id)?;
+        let total_len = usize::try_from(reader.total_length())
+            .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;
+        drop(reader);
+        let manifest = FileManifest::decode(&encoded).map_err(KernelError::from)?;
+        let bad = || KernelError::Integrity(id.clone());
+        let mut out = Vec::new();
+        out.try_reserve_exact(total_len)
+            .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;
+        let mut total: u64 = 0;
+        for (chunk_id, expected_len) in &manifest.chunks {
+            let chunk_encoded = store.get(chunk_id)?;
+            let content =
+                decode_content_slice(&chunk_encoded, Chunk::TAG).map_err(KernelError::from)?;
+            if u64::try_from(content.len()).ok() != Some(*expected_len) {
+                return Err(bad().into());
+            }
+            total = total.checked_add(*expected_len).ok_or_else(bad)?;
+            if total > manifest.total_length {
+                return Err(bad().into());
+            }
+            out.extend_from_slice(content);
+        }
+        if total != manifest.total_length {
+            return Err(bad().into());
+        }
+        return Ok(out);
+    }
+    Ok(read_file(store, id)?)
+}
+
+/// Computes diff metadata and an optional unified patch for one [`PlannedDiffEntry`].
+pub fn diff_planned_entry(
     store: &dyn ObjectStore,
     item: &PlannedDiffEntry,
     options: DiffOptions,
@@ -316,12 +361,12 @@ fn diff_planned_entry(
             (before_prefix, after_prefix)
         {
             let before_bytes = match before {
-                Some(entry) if before_trunc => Some(read_file(store, &entry.target)?),
+                Some(entry) if before_trunc => Some(read_file_compact(store, &entry.target)?),
                 Some(_) => Some(before_pref),
                 None => None,
             };
             let after_bytes = match after {
-                Some(entry) if after_trunc => Some(read_file(store, &entry.target)?),
+                Some(entry) if after_trunc => Some(read_file_compact(store, &entry.target)?),
                 Some(_) => Some(after_pref),
                 None => None,
             };
