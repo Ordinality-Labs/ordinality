@@ -307,6 +307,7 @@ def audit_core_suite_structure(
                 errors.append(f"workbench-layout.css: missing required accessibility selector '{css_token}'")
 
     errors.extend(audit_html_prohibited_generic_aria("index.html", html_text))
+    errors.extend(audit_html_label_in_name("index.html", html_text))
     errors.extend(audit_js_prohibited_generic_aria("app.js", app_js_text))
 
     return errors
@@ -383,6 +384,90 @@ def audit_html_prohibited_generic_aria(rel_name: str, text: str) -> list[str]:
     parser.feed(text)
     parser.close()
     return parser.errors
+
+
+_LABELABLE_CONTROL_TAGS = frozenset(
+    {"button", "input", "meter", "output", "progress", "select", "textarea"}
+)
+
+
+def _normalize_label_in_name_text(value: str) -> str:
+    return " ".join(value.split()).casefold()
+
+
+class _LabelInNameParser(HTMLParser):
+    """Detect form controls whose aria-label omits their associated visible <label for> text."""
+
+    def __init__(self, rel_name: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.rel_name = rel_name
+        self._label_stack: list[tuple[str, list[str]]] = []
+        self._hidden_depth = 0
+        self._labels_by_for: dict[str, list[str]] = {}
+        self._controls: list[tuple[str, str, str, int]] = []
+
+    def _inspect_control(self, tag_lower: str, attr_map: dict[str, str], line_no: int) -> None:
+        if tag_lower not in _LABELABLE_CONTROL_TAGS:
+            return
+        control_id = attr_map.get("id", "").strip()
+        aria_label = attr_map.get("aria-label", "").strip()
+        if control_id and aria_label:
+            self._controls.append((control_id, tag_lower, aria_label, line_no))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_lower = tag.lower()
+        attr_map = {key.lower(): (value or "") for key, value in attrs}
+        self._inspect_control(tag_lower, attr_map, self.getpos()[0])
+        if tag_lower == "label":
+            for_id = attr_map.get("for", "").strip()
+            self._label_stack.append((for_id, []))
+        elif self._label_stack and tag_lower not in _VOID_HTML_TAGS:
+            classes = set(attr_map.get("class", "").split())
+            if self._hidden_depth > 0 or tag_lower == "svg" or "sr-only" in classes:
+                self._hidden_depth += 1
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_lower = tag.lower()
+        attr_map = {key.lower(): (value or "") for key, value in attrs}
+        self._inspect_control(tag_lower, attr_map, self.getpos()[0])
+
+    def handle_data(self, data: str) -> None:
+        if self._label_stack and self._hidden_depth == 0:
+            self._label_stack[-1][1].append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_lower = tag.lower()
+        if tag_lower == "label" and self._label_stack:
+            for_id, parts = self._label_stack.pop()
+            self._hidden_depth = 0
+            visible = " ".join("".join(parts).split())
+            if for_id and visible:
+                self._labels_by_for.setdefault(for_id, []).append(visible)
+        elif self._label_stack and self._hidden_depth > 0 and tag_lower not in _VOID_HTML_TAGS:
+            self._hidden_depth -= 1
+
+    def errors(self) -> list[str]:
+        findings: list[str] = []
+        for control_id, tag_lower, aria_label, line_no in self._controls:
+            norm_aria = _normalize_label_in_name_text(aria_label)
+            for visible_label in self._labels_by_for.get(control_id, ()):
+                norm_label = _normalize_label_in_name_text(visible_label)
+                if norm_label and norm_label not in norm_aria:
+                    findings.append(
+                        f'{self.rel_name}:{line_no}: <{tag_lower} id="{control_id}"> '
+                        f'aria-label="{aria_label}" does not contain visible '
+                        f'<label for="{control_id}"> text "{visible_label}" '
+                        "(WCAG 2.2 SC 2.5.3 Label in Name)"
+                    )
+        return findings
+
+
+def audit_html_label_in_name(rel_name: str, text: str) -> list[str]:
+    """Audit a single HTML document for WCAG 2.2 SC 2.5.3 label-in-name mismatches."""
+    parser = _LabelInNameParser(rel_name)
+    parser.feed(text)
+    parser.close()
+    return parser.errors()
 
 
 def audit_js_prohibited_generic_aria(rel_name: str, text: str) -> list[str]:
@@ -640,6 +725,7 @@ def audit_prototype_html_a11y(prototype_dir: Path = PROTOTYPE_DIR) -> list[str]:
         text = html_path.read_text(encoding="utf-8")
         errors.extend(audit_html_icon_and_wordmark_a11y(rel_name, text))
         errors.extend(audit_html_prohibited_generic_aria(rel_name, text))
+        errors.extend(audit_html_label_in_name(rel_name, text))
     for js_path in sorted(prototype_dir.rglob("*.js")):
         rel_name = js_path.relative_to(prototype_dir).as_posix()
         text = js_path.read_text(encoding="utf-8")
