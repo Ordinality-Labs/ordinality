@@ -34,7 +34,10 @@ from scripts.doc_honesty_scanner import (
     CNSA_NEGATION_RE,
     CNSA_RE,
     FIPS_NEGATION_RE,
+    PREVIEW_RELEASE_WORKFLOW_REL_PATH,
+    RELEASE_WORKFLOW_REL_PATH,
     REPO,
+    extract_workflow_targets,
     is_macos_ci_manual_only,
     iter_issue_template_files,
     iter_logical_blocks,
@@ -61,6 +64,7 @@ class DocHonestyRepositoryTests(unittest.TestCase):
             "deploy/appliance/README.md", "infra/pulumi/README.md", "sidecars/sentry-telemetry/README.md",
         ):
             self.assertIn(Path(rel), files)
+        self.assertTrue((REPO / "docs/prototypes/TryIt.html").is_file())
         self.assertIn(BUG_REPORT_TEMPLATE_REL_PATH, iter_issue_template_files(REPO))
         rust_files = iter_rust_cli_files(REPO)
         for rel in (
@@ -71,6 +75,34 @@ class DocHonestyRepositoryTests(unittest.TestCase):
             self.assertIn(Path(rel), rust_files)
         violations = scan_repository(REPO)
         self.assertEqual(violations, [], "Documentation honesty violations found:\n" + "\n".join(violations))
+
+    def test_release_workflows_are_unified_and_documented_in_readme(self) -> None:
+        release_text = (REPO / RELEASE_WORKFLOW_REL_PATH).read_text(encoding="utf-8")
+        preview_text = (REPO / PREVIEW_RELEASE_WORKFLOW_REL_PATH).read_text(encoding="utf-8")
+        release_targets = extract_workflow_targets(release_text)
+        preview_targets = extract_workflow_targets(preview_text)
+        expected_targets = {
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-apple-darwin",
+            "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc",
+        }
+        self.assertEqual(release_targets, expected_targets)
+        self.assertEqual(preview_targets, expected_targets)
+        self.assertIn("!v*-preview.*", release_text)
+        self.assertIn("SHA256SUMS", release_text)
+        self.assertIn("SHA256SUMS", preview_text)
+        self.assertNotIn("SHA256SUMS.txt", preview_text)
+
+        readme_text = (REPO / "README.md").read_text(encoding="utf-8")
+        for target in sorted(expected_targets):
+            self.assertIn(
+                target,
+                readme_text,
+                f"README.md must document shipped release target {target}",
+            )
 
     def test_strict_profile_row_has_no_cnsa_label(self) -> None:
         spec = (REPO / "docs/format-spec/03-keys-and-signatures.md").read_text(encoding="utf-8")
@@ -482,6 +514,110 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(scan_spec_paths(root), [])
+
+    def test_rejects_overclaiming_and_underclaiming_drift_across_docs_actions_and_tryit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in (
+                ".github/workflows",
+                "actions/verify-proof",
+                "actions/sign",
+                "docs/prototypes",
+            ):
+                (root / rel).mkdir(parents=True)
+
+            # Case 1: Over-claiming when workflows do NOT ship x86_64-apple-darwin or binaries.
+            (root / ".github/workflows/check.yml").write_text(
+                "jobs:\n  macos:\n    if: github.event_name == 'workflow_dispatch'\n    runs-on: macos-15\n",
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(
+                "Prebuilt binaries support Intel macOS (`x86_64-apple-darwin`) and CI validates macOS.\n",
+                encoding="utf-8",
+            )
+            over_violations = scan_repository(root)
+            self.assertTrue(any("platform support" in v for v in over_violations), over_violations)
+            self.assertTrue(any("workflow_dispatch" in v for v in over_violations), over_violations)
+
+            # Case 2: Under-claiming when continuous macos-15 CI + 6-target release workflows exist.
+            (root / ".github/workflows/check.yml").write_text(
+                "jobs:\n  macos:\n    if: needs.scope.outputs.skip != 'true'\n    runs-on: macos-15\n",
+                encoding="utf-8",
+            )
+            (root / ".github/workflows/release.yml").write_text(
+                "jobs:\n  build:\n    strategy:\n      matrix:\n        include:\n"
+                "          - target: x86_64-unknown-linux-gnu\n"
+                "          - target: x86_64-apple-darwin\n"
+                "          - target: aarch64-apple-darwin\n",
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(
+                "This preview is source-only with no published release binaries.\n"
+                "Intel macOS (`x86_64-apple-darwin`) is not supported natively.\n",
+                encoding="utf-8",
+            )
+            (root / "actions/verify-proof/README.md").write_text(
+                "Note: macOS is not a supported platform in this preview.\n",
+                encoding="utf-8",
+            )
+            (root / "actions/sign/README.md").write_text(
+                "Ordinality is currently a source-only developer preview.\n",
+                encoding="utf-8",
+            )
+            (root / "docs/prototypes/TryIt.html").write_text(
+                "<html><body>\n"
+                "<span>TRY ORDINALITY · SOURCE PREVIEW · APACHE 2.0</span>\n\n"
+                "<p>Ordinality is currently a source-only developer preview.</p>\n\n"
+                "<script>var qsData = { install: '<span>Source-only early preview</span>' };</script>\n"
+                "</body></html>\n",
+                encoding="utf-8",
+            )
+            under_violations = scan_repository(root)
+            self.assertTrue(
+                any(v.startswith("README.md:1:") and "source-only" in v for v in under_violations),
+                under_violations,
+            )
+            self.assertTrue(
+                any(v.startswith("README.md:2:") and "Intel macOS" in v for v in under_violations),
+                under_violations,
+            )
+            self.assertTrue(
+                any(v.startswith("actions/verify-proof/README.md:1:") and "blanket" in v for v in under_violations),
+                under_violations,
+            )
+            self.assertTrue(
+                any(v.startswith("actions/sign/README.md:1:") and "source-only" in v for v in under_violations),
+                under_violations,
+            )
+            self.assertTrue(
+                any(v.startswith("docs/prototypes/TryIt.html:2:") and "source-only" in v for v in under_violations),
+                under_violations,
+            )
+            self.assertTrue(
+                any(v.startswith("docs/prototypes/TryIt.html:6:") and "source-only" in v for v in under_violations),
+                under_violations,
+            )
+
+            # Case 3: Aligned docs pass cleanly when x86_64-apple-darwin and binaries are shipped.
+            (root / "README.md").write_text(
+                "Prebuilt binaries ship for Linux (`x86_64-unknown-linux-gnu`), Apple Silicon macOS (`aarch64-apple-darwin`), and Intel macOS (`x86_64-apple-darwin`).\n",
+                encoding="utf-8",
+            )
+            (root / "actions/verify-proof/README.md").write_text(
+                "Tested on Linux and Apple Silicon macOS (`macos-15`).\n",
+                encoding="utf-8",
+            )
+            (root / "actions/sign/README.md").write_text(
+                "Downloads prebuilt `pqvcs-sign` verified against `SHA256SUMS`.\n",
+                encoding="utf-8",
+            )
+            (root / "docs/prototypes/TryIt.html").write_text(
+                "<html><body><span>TRY ORDINALITY · EARLY DEVELOPER PREVIEW</span>"
+                "<p>Install prebuilt binaries for Intel macOS (`x86_64-apple-darwin`) and Apple Silicon macOS.</p>"
+                "</body></html>\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(scan_repository(root), [])
 
 
 ApplianceAndHostedHonestyTests = _appliance.make_appliance_honesty_test_case(scan_repository)

@@ -133,6 +133,15 @@ def scan_cli_help_and_prototype_sources(repo_root: Path) -> list[str]:
     return violations
 
 
+def scan_appliance_and_hosted(repo_root: Path) -> list[str]:
+    """Run all repository-level appliance and hosted CLI/prototype honesty checks."""
+    return [
+        *check_appliance_dockerfile_rust_pin(repo_root),
+        *check_appliance_preview_disclaimer(repo_root),
+        *scan_cli_help_and_prototype_sources(repo_root),
+    ]
+
+
 def make_appliance_honesty_test_case(scan_repository):
     """Build a unittest.TestCase covering appliance pin, preview, and CLI help honesty."""
 
