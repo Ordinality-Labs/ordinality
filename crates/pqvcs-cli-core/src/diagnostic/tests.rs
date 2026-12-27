@@ -417,6 +417,13 @@ fn dead_end_cli_errors_include_actionable_next_command_hints() {
             },
             "ord key trust 0123abcd",
         ),
+        (
+            "RevokedSigner",
+            CliError::RevokedSigner {
+                entries: vec!["0123abcd (lost laptop)".to_owned()],
+            },
+            "ord key list",
+        ),
         ("AgentWindow", CliError::AgentWindow, "ord agent"),
         (
             "UnknownAgentProfile",
@@ -729,6 +736,13 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         (
+            "RevokedSigner",
+            CliError::RevokedSigner {
+                entries: vec!["0123 (compromised)".to_owned()],
+            },
+            true,
+        ),
+        (
             "Rehearse",
             CliError::Rehearse("unknown mode".to_owned()),
             true,
@@ -865,7 +879,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ),
     ];
 
-    assert_eq!(cases.len(), 73);
+    assert_eq!(cases.len(), 74);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);
