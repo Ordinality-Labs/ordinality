@@ -21,6 +21,19 @@ import re
 import sys
 from pathlib import Path
 
+try:
+    from scripts.rust_lexer import (
+        skip_balanced,
+        skip_item,
+        tokenize_rust as _shared_tokenize_rust,
+    )
+except ModuleNotFoundError:
+    from rust_lexer import (
+        skip_balanced,
+        skip_item,
+        tokenize_rust as _shared_tokenize_rust,
+    )
+
 ROOT = Path(__file__).resolve().parents[1]
 RECEIPT_SCHEMA_VERSION = 1
 TEST_CFG_RE = re.compile(r"^cfg\s*\(\s*(?:test|all\s*\(\s*test\b)")
@@ -133,188 +146,6 @@ def iter_rust_files(targets: list[Path]) -> list[Path]:
     return files
 
 
-_FAST_TOKEN_RE = re.compile(
-    r"(?P<ws>[ \t\r\n]+)"
-    r"|(?P<lcomment>//[^\n]*)"
-    r"|(?P<bcomment>/\*[\s\S]*?\*/)"
-    r'|(?P<rawstr>[bc]?r(?P<hashes>#*)"[\s\S]*?"(?P=hashes))'
-    r'|(?P<str>[bc]?"(?:\\[\s\S]|[^"\\])*")'
-    r"|(?P<char>b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|[^\n])|[^\\\n'])')"
-    r"|(?P<inner_attr>#!\[[^\[\]]*\])"
-    r"|(?P<attr>#\[[^\[\]]*\])"
-    r"|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)"
-    r"|(?P<dcolon>::)"
-    r"|(?P<fallback>#!?\[)"
-    r"|(?P<punct>.)"
-)
-
-
-def _tokenize_rust_fallback(source: str) -> list[tuple[str, str, int]]:
-    """Exact character-by-character fallback for nested comments or bracketed attributes."""
-    tokens: list[tuple[str, str, int]] = []
-    n = len(source)
-    i = 0
-    line = 1
-
-    while i < n:
-        ch = source[i]
-
-        # Whitespace
-        if ch in " \t\r\n":
-            if ch == "\n":
-                line += 1
-            i += 1
-            continue
-
-        # Line comment
-        if ch == "/" and i + 1 < n and source[i + 1] == "/":
-            i += 2
-            while i < n and source[i] != "\n":
-                i += 1
-            continue
-
-        # Nested block comment
-        if ch == "/" and i + 1 < n and source[i + 1] == "*":
-            depth = 1
-            i += 2
-            while i < n and depth > 0:
-                if source[i] == "\n":
-                    line += 1
-                    i += 1
-                elif source[i] == "/" and i + 1 < n and source[i + 1] == "*":
-                    depth += 1
-                    i += 2
-                elif source[i] == "*" and i + 1 < n and source[i + 1] == "/":
-                    depth -= 1
-                    i += 2
-                else:
-                    i += 1
-            continue
-
-        # Raw string literal: r"...", r#"..."#, br#"..."#, cr#"..."#
-        raw_prefix = 0
-        if ch == "r":
-            raw_prefix = 1
-        elif ch in ("b", "c") and i + 1 < n and source[i + 1] == "r":
-            raw_prefix = 2
-        if raw_prefix:
-            j = i + raw_prefix
-            hashes = 0
-            while j < n and source[j] == "#":
-                hashes += 1
-                j += 1
-            if j < n and source[j] == '"':
-                i = j + 1
-                end_seq = '"' + ("#" * hashes)
-                while i < n:
-                    if source.startswith(end_seq, i):
-                        i += len(end_seq)
-                        break
-                    if source[i] == "\n":
-                        line += 1
-                    i += 1
-                continue
-
-        # Byte/C string literal or normal string literal
-        if ch == '"' or (ch in ("b", "c") and i + 1 < n and source[i + 1] == '"'):
-            i += 1 if ch == '"' else 2
-            while i < n:
-                if source[i] == "\\":
-                    if i + 1 < n and source[i + 1] == "\n":
-                        line += 1
-                    i += 2
-                    continue
-                if source[i] == '"':
-                    i += 1
-                    break
-                if source[i] == "\n":
-                    line += 1
-                i += 1
-            continue
-
-        # Byte/char literal (distinguish from lifetimes like `'a` or `'static`)
-        if ch == "'" or (ch == "b" and i + 1 < n and source[i + 1] == "'"):
-            start = i + (1 if ch == "'" else 2)
-            if start < n:
-                if source[start] == "\\":
-                    j = start + 2
-                    while j < n and source[j] not in ("'", "\n"):
-                        j += 1
-                    if j < n and source[j] == "'":
-                        i = j + 1
-                        continue
-                elif start + 1 < n and source[start] != "\n" and source[start + 1] == "'":
-                    i = start + 2
-                    continue
-
-        # Inner attribute `#![...]`
-        if ch == "#" and i + 2 < n and source[i + 1] == "!" and source[i + 2] == "[":
-            attr_line = line
-            i += 3
-            depth = 1
-            buf: list[str] = []
-            while i < n and depth > 0:
-                c = source[i]
-                if c == "\n":
-                    line += 1
-                if c == "[":
-                    depth += 1
-                    buf.append(c)
-                elif c == "]":
-                    depth -= 1
-                    if depth > 0:
-                        buf.append(c)
-                else:
-                    buf.append(c)
-                i += 1
-            tokens.append(("INNER_ATTR", "".join(buf).strip(), attr_line))
-            continue
-
-        # Outer attribute `#[...]`
-        if ch == "#" and i + 1 < n and source[i + 1] == "[":
-            attr_line = line
-            i += 2
-            depth = 1
-            buf: list[str] = []
-            while i < n and depth > 0:
-                c = source[i]
-                if c == "\n":
-                    line += 1
-                if c == "[":
-                    depth += 1
-                    buf.append(c)
-                elif c == "]":
-                    depth -= 1
-                    if depth > 0:
-                        buf.append(c)
-                else:
-                    buf.append(c)
-                i += 1
-            tokens.append(("ATTR", "".join(buf).strip(), attr_line))
-            continue
-
-        # Identifiers / keywords
-        if ch.isalpha() or ch == "_":
-            start_line = line
-            j = i + 1
-            while j < n and (source[j].isalnum() or source[j] == "_"):
-                j += 1
-            tokens.append(("IDENT", source[i:j], start_line))
-            i = j
-            continue
-
-        # Double-colon punctuation
-        if ch == ":" and i + 1 < n and source[i + 1] == ":":
-            tokens.append(("PUNCT", "::", line))
-            i += 2
-            continue
-
-        tokens.append(("PUNCT", ch, line))
-        i += 1
-
-    return tokens
-
-
 def tokenize_rust(source: str) -> list[tuple[str, str, int]]:
     """Tokenize Rust source while skipping comments and string/char literals.
 
@@ -322,82 +153,13 @@ def tokenize_rust(source: str) -> list[tuple[str, str, int]]:
     `IDENT`, `PUNCT`, `ATTR` (for outer `#[...]` attributes), or `INNER_ATTR`
     (for inner `#![...]` attributes).
     """
-    tokens: list[tuple[str, str, int]] = []
-    append = tokens.append
-    line = 1
-    for match in _FAST_TOKEN_RE.finditer(source):
-        kind = match.lastgroup
-        if kind == "ident":
-            append(("IDENT", match.group(0), line))
-        elif kind == "punct":
-            append(("PUNCT", match.group(0), line))
-        elif kind == "dcolon":
-            append(("PUNCT", "::", line))
-        elif kind == "ws":
-            text = match.group(0)
-            if "\n" in text:
-                line += text.count("\n")
-        elif kind == "inner_attr":
-            text = match.group(0)
-            append(("INNER_ATTR", text[3:-1].strip(), line))
-            if "\n" in text:
-                line += text.count("\n")
-        elif kind == "attr":
-            text = match.group(0)
-            append(("ATTR", text[2:-1].strip(), line))
-            if "\n" in text:
-                line += text.count("\n")
-        elif kind == "bcomment":
-            text = match.group(0)
-            if "/*" in text[2:]:
-                return _tokenize_rust_fallback(source)
-            if "\n" in text:
-                line += text.count("\n")
-        elif kind == "fallback":
-            return _tokenize_rust_fallback(source)
-        elif kind == "lcomment" or kind == "char":
-            continue
-        else:
-            text = match.group(0)
-            if "\n" in text:
-                line += text.count("\n")
-    return tokens
-
-
-def skip_balanced(tokens: list[tuple[str, str, int]], idx: int, open_ch: str, close_ch: str) -> int:
-    """Advance past a balanced delimiter pair starting at `idx`."""
-    depth = 1
-    idx += 1
-    while idx < len(tokens) and depth > 0:
-        if tokens[idx][0] == "PUNCT":
-            if tokens[idx][1] == open_ch:
-                depth += 1
-            elif tokens[idx][1] == close_ch:
-                depth -= 1
-        idx += 1
-    return idx
-
-
-def skip_item(tokens: list[tuple[str, str, int]], idx: int) -> int:
-    """Skip one Rust item (either `;`-terminated or `{...}`-bodied)."""
-    n = len(tokens)
-    while idx < n and tokens[idx][0] == "ATTR":
-        idx += 1
-    while idx < n:
-        kind, val, _ = tokens[idx]
-        if kind == "PUNCT":
-            if val == ";":
-                return idx + 1
-            if val == "{":
-                return skip_balanced(tokens, idx, "{", "}")
-            if val == "(":
-                idx = skip_balanced(tokens, idx, "(", ")")
-                continue
-            if val == "[":
-                idx = skip_balanced(tokens, idx, "[", "]")
-                continue
-        idx += 1
-    return idx
+    return _shared_tokenize_rust(
+        source,
+        skip_inner_attrs=False,
+        emit_attrs=True,
+        emit_strings=False,
+        coalesce_double_colon=True,
+    )
 
 
 def _scan_tokens(
