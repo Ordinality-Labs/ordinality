@@ -386,7 +386,7 @@ fn compute_absorb_avoids_full_history_walk_and_routes_120_hunks_on_550_commit_re
         &store,
         &mut tree_cache,
         &mut change_cache,
-        &view.working_copy,
+        repo.workspace_working_copy(&view).unwrap(),
         &parent_rev,
         &orig_tree,
         &edited_tree,
