@@ -27,6 +27,7 @@ use crate::error::CliError;
 use crate::temp_name;
 
 mod config;
+mod discovered;
 pub(crate) use self::config::FORMAT;
 pub use self::config::{
     bad, is_valid_tool_selector, parse_bool_setting, parse_hook_command, parse_size, Config,
@@ -34,6 +35,7 @@ pub use self::config::{
     DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
     HOOK_TIMEOUT_ENV, MERGETOOL_PRESET_NAMES,
 };
+pub use self::discovered::DiscoveredRepo;
 
 /// The repository directory's name (`Repo_Dir`).
 pub(crate) const REPO_DIR: &str = ".ord";
@@ -151,74 +153,15 @@ impl Repo {
     /// resolves and returns the shared primary `.ord` directory. Returns
     /// `Ok(None)` when not inside a repository.
     pub fn discover_dir(cwd: &Path) -> Result<Option<PathBuf>, CliError> {
-        #[cfg(unix)]
-        let uid = rustix::process::geteuid().as_raw();
-        #[cfg(unix)]
-        let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
-        #[cfg(windows)]
-        let checker = WindowsOwnerChecker::current_process();
-        #[cfg(windows)]
-        let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
-        #[cfg(not(any(unix, windows)))]
-        let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
-        Self::discover_dir_checked(cwd, check_owner)
+        Self::discover_repo(cwd).map(|opt| opt.map(|d| d.repo_dir))
     }
 
+    #[cfg(test)]
     fn discover_dir_checked(
         cwd: &Path,
-        mut check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+        check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
     ) -> Result<Option<PathBuf>, CliError> {
-        let cwd = normalize_cwd(cwd)?;
-        for root in cwd.ancestors() {
-            let dir = root.join(REPO_DIR);
-            let Some(dir_subject) = probe_repo_dir(&dir) else {
-                continue;
-            };
-            if let Some(res) = crate::repo_workspace::try_discover_secondary_workspace_dir(
-                &dir,
-                &dir_subject,
-                &mut check_owner,
-            ) {
-                return res.map(Some);
-            }
-            let config_path = dir.join("config");
-            #[cfg(windows)]
-            {
-                if let Err(e) = probe_config_regular_metadata(&config_path) {
-                    if e.kind() == io::ErrorKind::NotFound
-                        && fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none())
-                    {
-                        continue;
-                    }
-                    check_owner(&dir, &dir_subject)?;
-                    return Err(CliError::io(config_path.as_path(), e));
-                }
-                check_owner(&dir, &dir_subject)?;
-                return Ok(Some(dir));
-            }
-            #[cfg(not(windows))]
-            {
-                let config_subject = match probe_repo_file(&config_path) {
-                    Ok(subject) => subject,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                        if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
-                            continue;
-                        }
-                        check_owner(&dir, &dir_subject)?;
-                        return Err(CliError::io(config_path.as_path(), e));
-                    }
-                    Err(e) => {
-                        check_owner(&dir, &dir_subject)?;
-                        return Err(CliError::io(config_path.as_path(), e));
-                    }
-                };
-                check_owner(&dir, &dir_subject)?;
-                check_owner(&config_path, &config_subject)?;
-                check_entry_owner(&dir.join("lock"), true, &mut check_owner)?;
-                return Ok(Some(dir));
-            }
-        }
-        Ok(None)
+        Self::discover_repo_checked(cwd, check_owner).map(|opt| opt.map(|d| d.repo_dir))
     }
 
     /// Opens the repository nearest to `cwd`, walking up through its parents,
@@ -318,70 +261,17 @@ impl Repo {
             LockMode::Read => FileAccess::Read,
         };
         for root in cwd.ancestors() {
-            let dir = root.join(REPO_DIR);
-            // Only a real directory with something in it counts: a file or a link
-            // named `.ord` is not a repository, an empty `.ord` is not either,
-            // and `.ord-init-*` never matches this name.
-            let Some(dir_subject) = probe_repo_dir(&dir) else {
-                continue;
-            };
-            if let Some(res) = crate::repo_workspace::try_open_secondary_workspace(
+            if let Some(repo) = Self::try_open_at_root(
                 root,
-                &dir,
-                &dir_subject,
                 lock_access,
                 mode,
                 lock_timeout,
                 command,
                 oplog_check,
                 &mut check_owner,
-            ) {
-                return res;
+            )? {
+                return Ok(repo);
             }
-            let config_path = dir.join("config");
-            let (config_file, config_meta) =
-                match open_file_nofollow(&config_path, FileAccess::Read) {
-                    Ok(opened) => opened,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                        if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
-                            continue;
-                        }
-                        check_owner(&dir, &dir_subject)?;
-                        return Err(CliError::io(config_path.as_path(), e));
-                    }
-                    Err(e) => {
-                        check_owner(&dir, &dir_subject)?;
-                        return Err(CliError::io(config_path.as_path(), e));
-                    }
-                };
-            check_owner(&dir, &dir_subject)?;
-            check_file_owner(&config_path, &config_file, &config_meta, &mut check_owner)?;
-
-            let lock_path = dir.join("lock");
-            // Self-heal a missing `.ord/lock` safely while preserving ownership and symlink checks.
-            let lock_file =
-                lock::open_or_create_lock_file(&dir, &lock_path, lock_access, &mut check_owner)?;
-
-            if oplog_check == OplogCheck::Verify {
-                check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
-            }
-
-            return Self::finish_open(
-                root,
-                &dir,
-                &dir,
-                DEFAULT_WORKSPACE_NAME.to_owned(),
-                OpenedRepoFiles {
-                    config_path,
-                    config_file,
-                    lock_path,
-                    lock_file,
-                },
-                mode,
-                lock_timeout,
-                command,
-                oplog_check == OplogCheck::Verify,
-            );
         }
         Err(CliError::NoRepository)
     }

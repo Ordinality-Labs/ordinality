@@ -6,9 +6,11 @@ use std::path::Path;
 use clap::error::ErrorKind;
 use clap::CommandFactory;
 
+use super::fast_path::FastPathCommand;
 use super::{
-    color, dispatch, expand_cli_aliases_from, help_topic_text, json_command, load_ui_preferences,
-    match_fast_path, run_fast_path, run_with_sinks, Cli, Command, FastPath,
+    color, dispatch, expand_cli_aliases_from, help_topic_text, is_repo_independent_command,
+    json_command, load_ui_preferences, match_fast_path, run_fast_path, run_with_sinks, Cli,
+    Command, FastPath, StartupUiContext,
 };
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::{OutputBuffer, RunContext};
@@ -84,8 +86,8 @@ fn execute_fast_path_in_process(
     stderr_buf: &OutputBuffer,
 ) -> InProcessOutput {
     let is_json = fast.is_json();
-    let ui_prefs = if is_json {
-        UiPreferences::default()
+    let startup = if is_json || fast.command == FastPathCommand::Version {
+        StartupUiContext::default()
     } else {
         load_ui_preferences(
             Some(caller_cwd),
@@ -99,7 +101,7 @@ fn execute_fast_path_in_process(
         None,
         is_json,
         fast.verbosity(),
-        &ui_prefs,
+        &startup.ui_prefs,
         || base_ctx.stdout_is_terminal(),
         || base_ctx.stderr_is_terminal(),
     );
@@ -109,7 +111,8 @@ fn execute_fast_path_in_process(
         Some(caller_cwd),
         Some((stdout_buf.clone(), stderr_buf.clone())),
         presentation,
-        ui_prefs.pager,
+        startup.ui_prefs.pager,
+        startup.resolved_ctx,
     );
     let finish_ctx = base_ctx.with_presentation(presentation);
     let code = finish_exit_code(result, fast.json_command(), false, &finish_ctx);
@@ -249,8 +252,8 @@ where
     }
     let verbosity =
         Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
-    let ui_prefs = if json_cmd.is_some() {
-        UiPreferences::default()
+    let startup = if json_cmd.is_some() || is_repo_independent_command(&cli.command) {
+        StartupUiContext::default()
     } else {
         load_ui_preferences(
             Some(caller_cwd),
@@ -264,7 +267,7 @@ where
         cli.global.time,
         json_cmd.is_some(),
         verbosity,
-        &ui_prefs,
+        &startup.ui_prefs,
         || base_ctx.stdout_is_terminal(),
         || base_ctx.stderr_is_terminal(),
     );
@@ -274,7 +277,8 @@ where
         Some(caller_cwd),
         Some((stdout_buf.clone(), stderr_buf.clone())),
         presentation,
-        ui_prefs.pager,
+        startup.ui_prefs.pager,
+        startup.resolved_ctx,
     );
     let finish_ctx = base_ctx.with_presentation(presentation);
     let code = finish_exit_code(result, json_cmd, is_proof_verify, &finish_ctx);
