@@ -79,9 +79,12 @@ use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
 use crate::commands::workspace::{self, WorkspaceCommand};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
+use crate::prefs::LayeredPreferences;
+use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 use pqvcs_cli_core::helpers;
+use pqvcs_cli_runtime::term::UiPreferences;
 
 use self::help::{help_topic_text, CLI_AFTER_HELP};
 
@@ -113,12 +116,11 @@ struct GlobalArgs {
     #[arg(
         long = "color",
         value_enum,
-        default_value_t = ColorChoice::Auto,
         value_name = "WHEN",
         global = true,
         help_heading = "Global Options"
     )]
-    color: ColorChoice,
+    color: Option<ColorChoice>,
     /// Write output directly to standard output without spawning a pager.
     #[arg(long = "no-pager", global = true, help_heading = "Global Options")]
     no_pager: bool,
@@ -200,9 +202,11 @@ fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
 /// coding-agent attribution, and offline proof verification.
 ///
 /// Early developer preview: runs locally with no remote server or daemon,
-/// contacting the network only for `ord git fetch`, `ord git push`, and
-/// `ord rehearse --github`. Every change is recorded as a signed operation,
-/// and `ord undo` takes it back.
+/// contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git`
+/// remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`),
+/// `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and
+/// `--repo`), and opt-in `--features hosted-client` sync. Every change is
+/// recorded as a signed operation, and `ord undo` takes it back.
 #[derive(Debug, Parser)]
 #[command(
     name = "ord",
@@ -298,9 +302,14 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
-    /// Manage local-only enrollment pins, signed policies, and sync gates (no remote server).
+    /// Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync).
     ///
-    /// These subcommands manage local pins and policy state and never contact a remote host.
+    /// Default builds keep all `ord hosted` subcommands strictly offline on local
+    /// pins, policies, and transfer gates without contacting a remote host.
+    /// Building with `--features hosted-client` opts into TLS appliance sync
+    /// (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle`
+    /// fetches; `disable-sync` and `enable-sync` always remain offline local
+    /// transfer gate controls.
     #[command(subcommand, hide = true)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
@@ -475,6 +484,10 @@ fn command_name(command: &Command) -> &'static str {
         },
         Command::Key(cmd) => match cmd {
             KeyCommand::Export(_) => "key export",
+            KeyCommand::ExportManifest(_) => "key export-manifest",
+            KeyCommand::Import(_) => "key import",
+            KeyCommand::Rotate(_) => "key rotate",
+            KeyCommand::Revoke(_) => "key revoke",
             KeyCommand::List(_) => "key list",
             KeyCommand::Label(_) => "key label",
             KeyCommand::Trust(_) => "key trust",
@@ -538,11 +551,34 @@ fn supports_json(command: &Command) -> bool {
     }
 }
 
+fn load_ui_preferences(
+    caller_cwd: Option<&Path>,
+    change_dir: &[PathBuf],
+    repository: Option<&Path>,
+) -> UiPreferences {
+    if !change_dir.is_empty() && repository.is_some() {
+        return UiPreferences::default();
+    }
+    let resolved = match caller_cwd {
+        Some(cwd) => RunContext::resolve_from(cwd, change_dir, repository),
+        None => RunContext::resolve(change_dir, repository),
+    };
+    let repo_dir = match resolved {
+        Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
+        Err(_) => None,
+    };
+    match LayeredPreferences::load(repo_dir.as_deref()) {
+        Ok(layered) => UiPreferences::from_layered(&layered),
+        Err(_) => UiPreferences::default(),
+    }
+}
+
 fn run_with_sinks(
     cli: &Cli,
     caller_cwd: Option<&Path>,
     sinks: Option<(OutputBuffer, OutputBuffer)>,
     presentation: Presentation,
+    pager_cmd: Option<String>,
 ) -> Result<(), CliError> {
     let is_json = is_json_mode(cli);
     if is_json && !supports_json(&cli.command) {
@@ -603,6 +639,7 @@ fn run_with_sinks(
         None => resolved,
     }
     .with_presentation(presentation)
+    .with_pager_cmd(pager_cmd)
     .with_lock_timeout(cli.global.lock_timeout)
     .with_command_label(command_label(&cli.command));
     presentation.verbose(&format!(
@@ -799,10 +836,21 @@ pub fn run_binary() -> ExitCode {
                 return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
             }
             let is_json = fast.is_json();
-            let presentation =
-                Presentation::resolve(ColorChoice::Auto, false, None, is_json, Verbosity::Normal);
+            let ui_prefs = if is_json {
+                UiPreferences::default()
+            } else {
+                load_ui_preferences(None, &fast.change_dir, fast.repository.as_deref())
+            };
+            let presentation = Presentation::resolve_with_prefs(
+                None,
+                false,
+                None,
+                is_json,
+                Verbosity::Normal,
+                &ui_prefs,
+            );
             let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
-            let result = run_fast_path(&fast, None, None, presentation);
+            let result = run_fast_path(&fast, None, None, presentation, ui_prefs.pager);
             if result.is_ok() {
                 return ExitCode::SUCCESS;
             }
@@ -822,7 +870,11 @@ pub fn run_binary() -> ExitCode {
     let expanded_args = match expand_cli_aliases_from(None, raw_args) {
         Ok(args) => args,
         Err(e) => {
-            let stderr_color = Presentation::resolve_stderr_color(early_color, early_json);
+            let stderr_color = Presentation::resolve_stderr_color_with_prefs(
+                early_color,
+                early_json,
+                &UiPreferences::default(),
+            );
             let _stderr_guard = helpers::set_stderr_color_guard(stderr_color);
             let rendered = e.diagnostic().render_terminal();
             helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
@@ -856,12 +908,22 @@ pub fn run_binary() -> ExitCode {
     }
     let verbosity =
         Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
-    let presentation = Presentation::resolve(
+    let ui_prefs = if json_cmd.is_some() {
+        UiPreferences::default()
+    } else {
+        load_ui_preferences(
+            None,
+            &cli.global.change_dir,
+            cli.global.repository.as_deref(),
+        )
+    };
+    let presentation = Presentation::resolve_with_prefs(
         cli.global.color,
         cli.global.no_pager,
         cli.global.time,
         json_cmd.is_some(),
         verbosity,
+        &ui_prefs,
     );
     let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
     let ctx = RunContext::current();
@@ -869,7 +931,13 @@ pub fn run_binary() -> ExitCode {
         Ok(ctx) => {
             let ctx = ctx.with_presentation(presentation);
             ExitCode::from(finish_exit_code(
-                run_with_sinks(&cli, Some(ctx.work_dir()), None, presentation),
+                run_with_sinks(
+                    &cli,
+                    Some(ctx.work_dir()),
+                    None,
+                    presentation,
+                    ui_prefs.pager,
+                ),
                 json_cmd,
                 is_proof_verify,
                 &ctx,

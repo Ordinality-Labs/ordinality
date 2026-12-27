@@ -273,16 +273,8 @@ fn increment_files_seen(
 }
 
 fn parse_object_id_hex(name: &str) -> Option<[u8; 48]> {
-    if name.len() != 96 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
     let mut object_id = [0u8; 48];
-    let (pairs, _) = name.as_bytes().as_chunks::<2>();
-    for (slot, &[high_byte, low_byte]) in object_id.iter_mut().zip(pairs) {
-        let high = (high_byte as char).to_digit(16)?;
-        let low = (low_byte as char).to_digit(16)?;
-        *slot = ((high << 4) | low) as u8;
-    }
+    hex::decode_to_slice(name, &mut object_id).ok()?;
     Some(object_id)
 }
 

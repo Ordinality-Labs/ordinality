@@ -63,8 +63,35 @@ def sha256_file(path: Path) -> str:
 
 def make_executable(path: Path, content: str) -> Path:
     path.write_text(content, encoding="utf-8")
-    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXOTH | stat.S_IXGRP)
     return path
+
+
+def make_fake_gh(bin_dir: Path, log_path: Path) -> Path:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    return make_executable(
+        bin_dir / "gh",
+        f"""#!/bin/sh
+printf 'ARGS=%s\\n' "$*" >> "{log_path}"
+printf 'INPUT_KEY=%s\\n' "${{INPUT_KEY-UNSET}}" >> "{log_path}"
+printf 'PQVCS_SIGNING_KEY=%s\\n' "${{PQVCS_SIGNING_KEY-UNSET}}" >> "{log_path}"
+printf 'ACTIONS_ID_TOKEN_REQUEST_TOKEN=%s\\n' "${{ACTIONS_ID_TOKEN_REQUEST_TOKEN-UNSET}}" >> "{log_path}"
+if [ "${{FAIL_ATTESTATION-0}}" = "1" ]; then
+    echo "attestation verification failed" >&2
+    exit 1
+fi
+exit 0
+""",
+    )
+
+
+def make_path_without_gh(bin_dir: Path) -> str:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for cmd in ("awk", "basename", "bash", "cat", "chmod", "cmp", "curl", "dirname", "env", "gzip", "ln", "mkdir", "mktemp", "mv", "rm", "sh", "sha256sum", "shasum", "tar", "uname", "unzip"):
+        resolved = shutil.which(cmd, path="/usr/bin:/bin")
+        if resolved and not (bin_dir / cmd).exists():
+            (bin_dir / cmd).symlink_to(resolved)
+    return str(bin_dir)
 
 
 def create_tar_gz(archive_path: Path, files: dict[str, Path]) -> str:
@@ -120,12 +147,17 @@ class ReleaseDistributionTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # Construct a minimal PATH without cargo to prove prebuilt install needs no Rust toolchain.
-            clean_path = "/usr/bin:/bin"
+            # Construct a minimal PATH with stand-in gh (no cargo) to prove prebuilt install verifies attestation without Rust.
+            fake_gh_dir = tmp_path / "fake-gh"
+            gh_log = tmp_path / "gh.log"
+            make_fake_gh(fake_gh_dir, gh_log)
             env = {
-                "PATH": clean_path,
+                "PATH": f"{fake_gh_dir}:/usr/bin:/bin",
                 "HOME": str(tmp_path),
                 "ORD_RELEASE_BASE_URL": release_dir.as_uri(),
+                "INPUT_KEY": "secret-input-key",
+                "PQVCS_SIGNING_KEY": "secret-signing-key",
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "secret-oidc-token",
             }
             proc = subprocess.run(
                 [
@@ -143,6 +175,12 @@ class ReleaseDistributionTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
             self.assertTrue((prefix_dir / "ord").is_file())
             self.assertTrue((prefix_dir / "ordinality").is_file())
+            log_text = gh_log.read_text(encoding="utf-8")
+            self.assertIn(f"attestation verify", log_text)
+            self.assertIn(f"{archive.name} --repo Ordinality-Labs/ordinality", log_text)
+            self.assertIn("INPUT_KEY=UNSET", log_text)
+            self.assertIn("PQVCS_SIGNING_KEY=UNSET", log_text)
+            self.assertIn("ACTIONS_ID_TOKEN_REQUEST_TOKEN=UNSET", log_text)
 
             # Upgrade to v0.2.0 requires --upgrade.
             fake_ord_v2 = make_executable(tmp_path / "ord-v2", FAKE_ORD_V2_SCRIPT)
@@ -191,6 +229,28 @@ class ReleaseDistributionTests(unittest.TestCase):
                 check=True,
             )
             self.assertIn('"version":"0.2.0"', ver.stdout)
+
+            # Missing gh fails closed; --skip-attestation opts out while keeping SHA-256 checks.
+            no_gh_prefix = tmp_path / "prefix-no-gh"
+            no_gh_env = {"PATH": make_path_without_gh(tmp_path / "no-gh-bin"), "HOME": str(tmp_path), "ORD_RELEASE_BASE_URL": release_dir.as_uri()}
+            missing_gh = subprocess.run(
+                ["bash", str(INSTALL_SH), "--version", "v0.1.0", "--prefix", str(no_gh_prefix)],
+                env=no_gh_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(missing_gh.returncode, 1)
+            self.assertIn("--skip-attestation", missing_gh.stderr)
+            self.assertFalse((no_gh_prefix / "ord").exists())
+
+            skipped = subprocess.run(
+                ["bash", str(INSTALL_SH), "--version", "v0.1.0", "--prefix", str(no_gh_prefix), "--skip-attestation"],
+                env=no_gh_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(skipped.returncode, 0, skipped.stderr)
+            self.assertTrue((no_gh_prefix / "ord").is_file())
 
     def test_install_ord_sh_fails_closed_on_tampered_checksum(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -302,19 +362,7 @@ class ReleaseDistributionTests(unittest.TestCase):
             )
 
             # Stand-in gh records args and verifies signing keys are unset.
-            make_executable(
-                fake_bin_dir / "gh",
-                f"""#!/bin/sh
-printf 'ARGS=%s\\n' "$*" >> "{gh_log}"
-printf 'INPUT_KEY=%s\\n' "${{INPUT_KEY-UNSET}}" >> "{gh_log}"
-printf 'PQVCS_SIGNING_KEY=%s\\n' "${{PQVCS_SIGNING_KEY-UNSET}}" >> "{gh_log}"
-if [ "${{FAIL_ATTESTATION-0}}" = "1" ]; then
-    echo "attestation verification failed" >&2
-    exit 1
-fi
-exit 0
-""",
-            )
+            make_fake_gh(fake_bin_dir, gh_log)
 
             env = {
                 "PATH": f"{fake_bin_dir}:/usr/bin:/bin",
@@ -420,8 +468,11 @@ exit 0
                 encoding="utf-8",
             )
 
+            fake_gh_dir = tmp_path / "fake-gh"
+            gh_log = tmp_path / "gh-sign.log"
+            make_fake_gh(fake_gh_dir, gh_log)
             env = {
-                "PATH": "/usr/bin:/bin",
+                "PATH": f"{fake_gh_dir}:/usr/bin:/bin",
                 "HOME": str(tmp_path),
                 "ORD_RELEASE_BASE_URL": release_dir.as_uri(),
             }
@@ -444,6 +495,22 @@ exit 0
             self.assertFalse((prefix_dir / "ord").exists())
             self.assertTrue((prefix_dir / "ordinality").is_file())
             self.assertTrue((prefix_dir / "pqvcs-sign").is_file())
+            sign_log = gh_log.read_text(encoding="utf-8")
+            self.assertIn(f"{ord_archive.name} --repo Ordinality-Labs/ordinality", sign_log)
+            self.assertIn(f"{sign_archive.name} --repo Ordinality-Labs/ordinality", sign_log)
+
+            # Failed attestation fails closed without writing any files.
+            prefix_bad_att = tmp_path / "prefix-bad-att"
+            proc_bad_att = subprocess.run(
+                ["bash", str(INSTALL_SH), "--alias-only", "--with-sign", "--version", "v0.1.0", "--prefix", str(prefix_bad_att)],
+                env=dict(env, FAIL_ATTESTATION="1"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_bad_att.returncode, 1)
+            self.assertIn("attestation verification failed", proc_bad_att.stderr)
+            self.assertFalse((prefix_bad_att / "ordinality").exists())
+            self.assertFalse((prefix_bad_att / "pqvcs-sign").exists())
 
             # Tampered pqvcs-sign checksum fails closed without writing any files.
             prefix_bad = tmp_path / "prefix-bad"
@@ -493,6 +560,7 @@ exit 0
                     stub_bin / "uname",
                     f"#!/bin/sh\nif [ \"$1\" = \"-s\" ]; then echo '{uname_s}'; else echo '{uname_m}'; fi\n",
                 )
+                make_fake_gh(stub_bin, tmp_path / "gh.log")
                 fake_ord = make_executable(tmp_path / f"ord{exe_ext}", FAKE_ORD_SCRIPT)
                 archive = release_dir / f"ord-v0.1.0-{target}.{ext}"
                 if ext == "tar.gz":
@@ -839,6 +907,7 @@ exit 1
     def test_workflow_and_action_contracts(self) -> None:
         release_text = RELEASE_YML.read_text(encoding="utf-8")
         self.assertIn("v*.*.*", release_text)
+        self.assertIn("!v*-preview.*", release_text)
         self.assertIn("--locked --profile release-dist", release_text)
         for target in (
             "x86_64-unknown-linux-gnu",
@@ -891,13 +960,20 @@ exit 1
         cargo_toml = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
         self.assertIn("publish = false", cargo_toml)
 
-        # install-ord.ps1 must support all 6 targets, -FromSource, -Version, SHA256SUMS, and prebuilt pqvcs-sign.
+        # install-ord.ps1 must support all 6 targets, -FromSource, -Version, SHA256SUMS,
+        # prebuilt pqvcs-sign, and default gh attestation verification with -SkipAttestation.
         ps1_text = INSTALL_PS1.read_text(encoding="utf-8")
         self.assertIn("[switch]$FromSource", ps1_text)
+        self.assertIn("[switch]$SkipAttestation", ps1_text)
         self.assertIn('[string]$Version = "latest"', ps1_text)
         self.assertIn("SHA256SUMS", ps1_text)
         self.assertIn("Get-FileHash", ps1_text)
         self.assertIn("Get-PrebuiltReleaseBinary 'pqvcs-sign'", ps1_text)
+        self.assertIn("Test-ArchiveAttestation", ps1_text)
+        self.assertIn("attestation verify", ps1_text)
+        self.assertIn("--repo", ps1_text)
+        for secret in ("PQVCS_SIGNING_KEY", "INPUT_KEY", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
+            self.assertIn(secret, ps1_text)
         for target in (
             "x86_64-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu",

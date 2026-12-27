@@ -39,8 +39,8 @@
       "path": "docs/m8/design.md",
       "role": "m8-contract",
       "required": true,
-      "bytes": 19966,
-      "sha384": "sha384:3ec2c60a4407bedbd8e50232d9e96354aef928cd71a26d43d073abe79ff9c2a4f2efcbad707afcf89cd0ce0414b81417",
+      "bytes": 20023,
+      "sha384": "sha384:b2cf27fb76b866ecda64f1b4da694a9e1e12845eadffa39241612ce7ebf06d006bb72ecb700f917a49c10f81e416ebf8",
       "notes": "M8 design governing the compatibility inventory"
     },
     {
@@ -48,8 +48,8 @@
       "path": "docs/m8/tasks.md",
       "role": "m8-contract",
       "required": true,
-      "bytes": 29963,
-      "sha384": "sha384:1ad3768146ba3234930b453728316b86d11e014177612f06eee8fd2a2c39fccd599fd2d2dbef73244ae2df1ad0ac781f",
+      "bytes": 29959,
+      "sha384": "sha384:2a9848ffeda064ee9e1a638f7bdd2d4c8554d89fb83a10e0ea8253fd46e37c0be1c4e97a7c69c1096494f1ffb6954cc9",
       "notes": "M8 task and verification-label contract"
     },
     {
@@ -57,8 +57,8 @@
       "path": "docs/m8/wire-compatibility.md",
       "role": "m8-contract",
       "required": true,
-      "bytes": 18677,
-      "sha384": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02",
+      "bytes": 18670,
+      "sha384": "sha384:a5ee037113f977c545b1d69e2319162bf4daba6abea85116d221e6d984bd82b834858e5fe398fad7ddf474bf8a834b14",
       "notes": "M8 wire compatibility rules inventory source"
     },
     {
@@ -76,7 +76,7 @@
       "role": "dossier",
       "required": true,
       "bytes": 22725,
-      "sha384": "sha384:2f645d6a8900aaf5ca0624a1e0209b92cdbe057087be5a3c1e4d138a9385d9414f3ce9ba3370d7b0e8d8e855a64b238f",
+      "sha384": "sha384:328ca3223afb7596713dbadb717fd87e59bcc39d9cc3499c8564fda5ea11924fd9ab0b3eba7112d55ffff67b40d9fd0a",
       "notes": "machine-readable M7 dossier; primary input to this inventory"
     },
     {
@@ -85,7 +85,7 @@
       "role": "dossier",
       "required": true,
       "bytes": 14545,
-      "sha384": "sha384:1f64c759d06b8f43f1c4b0b0d7f555dd8e95e9bba3c14e998d0cb18e54b107d2c8a42301352dbd97a3d6ab9a24760994",
+      "sha384": "sha384:54ba6ba324cc13c9f6b9eba91878e77554dfc084a18088a7ca4c524f9df7fe0a956cf4ce780462489d4cab70843e6ebd",
       "notes": "human-readable dossier companion"
     },
     {
@@ -94,7 +94,7 @@
       "role": "golden-corpus",
       "required": true,
       "bytes": 1517092,
-      "sha384": "sha384:a3609c681a0e611dc753b5ce9d56fd40dfba918e34026ea852fc3d3fa23e49c7ffaad9999079c6a3131c7970208f5d98",
+      "sha384": "sha384:9cf796c41ff2a4110f7b24f5c363d084a679231c57bd7341b1157e337191ca95aec45ee349f135874d713f4919f6c3e6",
       "notes": "47-case wire-vector corpus manifest with 76 embedded objects"
     },
     {
@@ -228,8 +228,8 @@
       "path": "docs/m7/m6-postfix-audit-ledger.md",
       "role": "audit-evidence",
       "required": true,
-      "bytes": 17945,
-      "sha384": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4",
+      "bytes": 17964,
+      "sha384": "sha384:15888de5a2d2558ba81238563b539d99d100a765e6fd07e69e51e51ecd2d251dad37b4df31c888dbb974673fc2070923",
       "notes": "M6 postfix audit ledger reconciled by the dossier"
     },
     {
@@ -246,8 +246,8 @@
       "path": "docs/m7/independent-audit-m7.md",
       "role": "audit-evidence",
       "required": true,
-      "bytes": 23982,
-      "sha384": "sha384:3940fb89a4cb3e65cd653283b1e58e60b0f335efa35f6b926c538afcc7439d626ade407f8666bf72fbd6cafdb53bda6e",
+      "bytes": 24017,
+      "sha384": "sha384:1df7453992e726f61fb97baf856bab5a45b028228817b869ce0ae0ee7de9639e38d774f5c27c31469c388735c27ef040",
       "notes": "independent M7 audit report reconciled by the dossier"
     },
     {
@@ -336,8 +336,8 @@
       "path": "docs/m5/demo-contract.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 9415,
-      "sha384": "sha384:6eabf9492e197515acbda5cd794362a03be21088be3a47a3afb40b54917388b21fef72b1a3356db5473f4fb8eb15597b",
+      "bytes": 10887,
+      "sha384": "sha384:fae6187e448dcdaf1277a18fd2d6bda29b54b688d67cb70d6ea5854720783c1f26e6f5d18d34c964f7a630ae68eed947",
       "notes": "M5 proof-create/proof-verify demo oracle contract"
     },
     {
@@ -345,8 +345,8 @@
       "path": "docs/m5/verifier-contract.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 20809,
-      "sha384": "sha384:3c510d0a9ef2adc98efe90031c91d8f071f299a5a264a3c60aeb3a26c78fdd1b2ac3fd804f8fc4f02f66e0914b6d07f6",
+      "bytes": 25237,
+      "sha384": "sha384:5b11f3322f91c6831bc5275ff3295a6adcb17e48f474ccba995d106d4b3169581120e5bc842102ac8fe1a5b01362beba",
       "notes": "M5 read-only verifier oracle contract"
     },
     {
@@ -354,8 +354,8 @@
       "path": "docs/m6/hosted-fixture-contract.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 45484,
-      "sha384": "sha384:2180baa7d3a63c53828869fed0aed316f706b3d4eb8f387801fdeca15edd80c3b766a0da4a285fd3314334e3b62298f0",
+      "bytes": 45896,
+      "sha384": "sha384:d482f021b950a775387ba99953b9820c78283187b303a013de8e4b019919365726635d1549d1978d01a11a41e100625f",
       "notes": "dossier legacy pin: hosted fixture contract"
     },
     {
@@ -471,8 +471,8 @@
       "path": "docs/m3/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 53853,
-      "sha384": "sha384:ddf7cf056aa4a5ba17021e1a49fc96cba39e31e4bb81e8f1c06817986ab415dbc42f05f2fb5b1ecb8d0ebb7f515ab397",
+      "bytes": 53869,
+      "sha384": "sha384:93a1ba851bea683fc5d98a3d5831216abec971993c42b8aaa22fd4702e501820ac2d68bce15d41fffb556f8693f0fc52",
       "notes": "M3 Git bridge formats"
     },
     {
@@ -1049,8 +1049,8 @@
       "path": "docs/m5/test_demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 40142,
-      "sha384": "sha384:510ae3c82ec3948f14935bab98319e1a5e389b852743864275ecfb343cbf8d9a7e32e51080434b91593f7be5735bd79d",
+      "bytes": 41165,
+      "sha384": "sha384:522bafd3f48f2f64b8637a2bb743aee6af417a753362c428080b9857a8603eae169878ea23a36f6a1726827c4b9ce485",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1058,8 +1058,8 @@
       "path": "docs/m5/verifier_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 57094,
-      "sha384": "sha384:f4c611c7806250970bb5081e33e73d40c20adae7ed8e15760b1b16894b7a8ad18ceb84c851fd1da593b322e512e5fa4c",
+      "bytes": 57070,
+      "sha384": "sha384:46890cb1223c2f1390b0dab4ef9a0d4db3c769345b17ac9df93c7cd28fc8c7a8361fe0eaf1571203ac7c7bcfe92c3952",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1067,8 +1067,8 @@
       "path": "docs/m5/test_verifier_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 35179,
-      "sha384": "sha384:355000fdb3bb4a77100ee57095e5820fc6200da6f4692525d501cba935762df2810126cce3be69e9e8638f60b4c6178a",
+      "bytes": 35731,
+      "sha384": "sha384:4bf8d1e52e88c54b9bd1ace51e56a1e5291b3f578765e27be8a0d54169e82c04605d0f648c369f67e8a9e4eb6ab745cf",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
