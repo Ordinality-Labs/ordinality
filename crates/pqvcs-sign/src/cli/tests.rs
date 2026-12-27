@@ -206,6 +206,63 @@ fn fast_path_matches_plain_key_variants_in_valid_positions() {
 }
 
 #[test]
+fn fast_path_matches_version_and_key_with_color() {
+    for (args, expected) in [
+        (&["--version", "--color", "never"][..], OutputMode::Human),
+        (&["--color=always", "--version"], OutputMode::Human),
+        (&["-V", "--color", "auto"], OutputMode::Human),
+        (&["--color=never", "-V", "--json"], OutputMode::Json),
+        (
+            &["--json", "--version", "--color", "always"],
+            OutputMode::Json,
+        ),
+        (&["--color", "auto", "-q", "--version"], OutputMode::Quiet),
+        (&["--quiet", "--color=never", "-V"], OutputMode::Quiet),
+    ] {
+        assert_eq!(
+            match_fast_path(&os_args(args)),
+            Some(FastPath::Version(expected)),
+            "args={args:?}"
+        );
+    }
+
+    for args in [
+        &["key", "--color", "never"][..],
+        &["--color=always", "key"],
+        &["--color", "auto", "key"],
+        &["key", "--color=auto"],
+    ] {
+        assert_eq!(
+            match_fast_path(&os_args(args)),
+            Some(FastPath::Key {
+                mode: OutputMode::Human,
+                key_file: None,
+                profile: None,
+            }),
+            "args={args:?}"
+        );
+    }
+
+    assert_eq!(
+        match_fast_path(&os_args(&[
+            "--color",
+            "never",
+            "--json",
+            "key",
+            "--key-file",
+            "k.txt",
+            "--profile",
+            "strict",
+        ])),
+        Some(FastPath::Key {
+            mode: OutputMode::Json,
+            key_file: Some(PathBuf::from("k.txt")),
+            profile: Some(ProfileArg::Strict),
+        })
+    );
+}
+
+#[test]
 fn fast_path_falls_through_on_conflicts_help_duplicates_and_subcommands() {
     for args in [
         &[][..],
@@ -246,8 +303,18 @@ fn fast_path_falls_through_on_conflicts_help_duplicates_and_subcommands() {
         &["key", "--profile", "unknown"],
         &["key", "--profile=STRICT"],
         &["key", "--profile", "default", "--profile=strict"],
-        &["key", "--color", "never"],
-        &["--color=always", "key"],
+        &["--color", "never"],
+        &["--version", "--color"],
+        &["--version", "--color="],
+        &["--version", "--color", "invalid"],
+        &["--version", "--color=NEVER"],
+        &["--version", "--color", "never", "--color=auto"],
+        &["key", "--color"],
+        &["key", "--color="],
+        &["key", "--color", "invalid"],
+        &["key", "--color=ALWAYS"],
+        &["--color", "never", "key", "--color=auto"],
+        &["key", "--color=never", "--color=always"],
         &["key", "--signer-backend", "software"],
         &["key", "--key-uri", "file:///tmp/k"],
         &["key", "--ca-bundle", "/tmp/ca.pem"],
@@ -508,7 +575,8 @@ fn stage_one_falls_back_for_help_version_unknowns_and_separators() {
         &["pqvcs-sign", "help", "inspect"],
         &["pqvcs-sign", "key", "-h"],
         &["pqvcs-sign", "key", "--help"],
-        &["pqvcs-sign", "key", "rotate", "--help"],
+        &["pqvcs-sign", "key", "--json", "--help"],
+        &["pqvcs-sign", "key", "--help", "rotate"],
         &["pqvcs-sign", "key", "help"],
         &["pqvcs-sign", "key", "unknown-child"],
         &["pqvcs-sign", "key", "--unknown"],
@@ -751,6 +819,95 @@ fn differential_parity_matches_full_cli_across_commands_flags_help_and_errors() 
     ];
 
     for args in &cases {
+        assert_parse_matches_full_cli(args);
+    }
+}
+
+#[test]
+fn stage_one_matches_subcommand_help_and_renders_byte_identical_to_full_cli() {
+    let cases: &[(&[&str], StageOneMatch)] = &[
+        (
+            &["sign", "--help"],
+            StageOneMatch {
+                top: TopCommand::Sign,
+                key_dispatch: None,
+            },
+        ),
+        (
+            &["sign", "-h"],
+            StageOneMatch {
+                top: TopCommand::Sign,
+                key_dispatch: None,
+            },
+        ),
+        (
+            &["--color=never", "verify", "--help"],
+            StageOneMatch {
+                top: TopCommand::Verify,
+                key_dispatch: None,
+            },
+        ),
+        (
+            &["inspect", "--help"],
+            StageOneMatch {
+                top: TopCommand::Inspect,
+                key_dispatch: None,
+            },
+        ),
+        (
+            &["setup-ci", "--help"],
+            StageOneMatch {
+                top: TopCommand::SetupCi,
+                key_dispatch: None,
+            },
+        ),
+        (
+            &["keygen", "--help"],
+            StageOneMatch {
+                top: TopCommand::Keygen,
+                key_dispatch: None,
+            },
+        ),
+        (
+            &["git-signer", "--help"],
+            StageOneMatch {
+                top: TopCommand::GitSigner,
+                key_dispatch: None,
+            },
+        ),
+        (
+            &["key", "rotate", "--help"],
+            StageOneMatch {
+                top: TopCommand::Key,
+                key_dispatch: Some(KeyDispatch::Child(KeyChild::Rotate)),
+            },
+        ),
+        (
+            &["key", "revoke", "--help"],
+            StageOneMatch {
+                top: TopCommand::Key,
+                key_dispatch: Some(KeyDispatch::Child(KeyChild::Revoke)),
+            },
+        ),
+        (
+            &["key", "attest-oidc", "--help"],
+            StageOneMatch {
+                top: TopCommand::Key,
+                key_dispatch: Some(KeyDispatch::Child(KeyChild::AttestOidc)),
+            },
+        ),
+    ];
+
+    for (args, expected_stage_one) in cases {
+        let mut full_args = Vec::with_capacity(args.len() + 1);
+        full_args.push(OsString::from("pqvcs-sign"));
+        full_args.extend(args.iter().map(OsString::from));
+
+        assert_eq!(
+            scan_stage_one(&full_args),
+            Some(*expected_stage_one),
+            "expected scoped stage_one match for {args:?}"
+        );
         assert_parse_matches_full_cli(args);
     }
 }
