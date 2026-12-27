@@ -31,6 +31,7 @@ use crate::ops::{record_batch_coalesced, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::scan::RevisionScan;
+use crate::wc::tree::TreeCache;
 
 mod dry_run;
 mod format;
@@ -240,7 +241,17 @@ fn save_with_terminal_and_input(
             let empty_tree = empty_tree_id(&repo)?;
             let base_tree = parent_tree.as_ref().unwrap_or(&empty_tree);
             let saved_tree = if let Some(ref sel) = hunk_selection {
-                materialize_selected_tree(&overlay, repo.config().hash, base_tree, sel)?
+                let mut cache = TreeCache::new(&overlay);
+                cache.load_local_stats(&repo);
+                let tree = materialize_selected_tree(
+                    &mut cache,
+                    &overlay,
+                    repo.config().hash,
+                    base_tree,
+                    sel,
+                )?;
+                cache.persist_local_stats(&repo);
+                tree
             } else {
                 build_scoped_tree(&repo, &overlay, base_tree, &current.tree, &save_paths)?
             };
@@ -494,7 +505,17 @@ fn save_with_terminal_and_input(
             ))?;
         let prev_change = load_change(&batch, &prev_rev)?;
         let amended_tree = if let Some(ref sel) = hunk_selection {
-            materialize_selected_tree(&batch, repo.config().hash, &prev_change.tree, sel)?
+            let mut cache = TreeCache::new(&batch);
+            cache.load_local_stats(&repo);
+            let tree = materialize_selected_tree(
+                &mut cache,
+                &batch,
+                repo.config().hash,
+                &prev_change.tree,
+                sel,
+            )?;
+            cache.persist_local_stats(&repo);
+            tree
         } else {
             build_scoped_tree(&repo, &batch, &prev_change.tree, &current.tree, &save_paths)?
         };
@@ -556,7 +577,12 @@ fn save_with_terminal_and_input(
             .transpose()?;
         let base_tree = parent_tree.as_ref().unwrap_or(&empty_tree);
         let saved_tree = if let Some(ref sel) = hunk_selection {
-            materialize_selected_tree(&batch, repo.config().hash, base_tree, sel)?
+            let mut cache = TreeCache::new(&batch);
+            cache.load_local_stats(&repo);
+            let tree =
+                materialize_selected_tree(&mut cache, &batch, repo.config().hash, base_tree, sel)?;
+            cache.persist_local_stats(&repo);
+            tree
         } else {
             build_scoped_tree(&repo, &batch, base_tree, &current.tree, &save_paths)?
         };

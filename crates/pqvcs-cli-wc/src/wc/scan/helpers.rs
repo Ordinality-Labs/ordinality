@@ -432,6 +432,7 @@ pub(super) fn finalize_state_delta(
     state_existed: bool,
     started: u64,
     new_base_tree: Option<ObjectId>,
+    new_base_tree_stats: Option<pqvcs_cli_core::wc::tree::TreeStats>,
     has_empty_dirs: bool,
 ) -> (bool, Option<WcStateDelta>) {
     let deletes: Vec<Vec<u8>> = old_state
@@ -452,8 +453,10 @@ pub(super) fn finalize_state_delta(
     } else {
         0
     };
+    let new_base_tree_stats = new_base_tree.as_ref().and(new_base_tree_stats);
     let base_changed =
         old_state.base_tree != new_base_tree || old_state.summary_flags != new_summary_flags;
+    let stats_changed = old_state.base_tree_stats != new_base_tree_stats;
     let save_state = changed
         || !state_existed
         || records_changed
@@ -462,15 +465,20 @@ pub(super) fn finalize_state_delta(
         || old_state.journal_had_truncated_tail();
     let state_delta = if save_state {
         old_state.written_ms = started;
-        old_state.set_base_tree(new_base_tree.clone(), new_summary_flags);
+        old_state.set_base_tree_with_stats(
+            new_base_tree.clone(),
+            new_summary_flags,
+            new_base_tree_stats,
+        );
         if state_existed {
-            Some(if records_changed || base_changed {
+            Some(if records_changed || base_changed || stats_changed {
                 WcStateDelta::Records {
                     written_ms: started,
                     upserts: upserts_vec,
                     deletes,
                     base_tree: new_base_tree,
                     summary_flags: new_summary_flags,
+                    base_tree_stats: new_base_tree_stats,
                 }
             } else {
                 WcStateDelta::TimestampOnly {

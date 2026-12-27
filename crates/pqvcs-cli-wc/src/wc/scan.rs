@@ -26,7 +26,7 @@ use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::ops::record;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::tree::TreeAttrSummary;
+use pqvcs_cli_core::wc::tree::{tree_stats_from_sorted_leaf_paths, TreeAttrSummary};
 use pqvcs_cli_core::wc::GitWcRules;
 #[cfg(test)]
 use pqvcs_kernel::record::op_type;
@@ -51,10 +51,6 @@ use helpers::{ReusableBufReader, SYMLINK_METADATA_LOG};
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
 use old_tree::{collect_added_paths, collect_fast_opaque, store_changed_view, OldTree};
 pub use verify::verify_wc_matches_state;
-
-/// Conservative entry-count threshold below which `patch_tree_delta` skips
-/// decoding unchanged sibling directory trees (well under `MAX_ENTRIES = 1_000_000`).
-const FAST_PATCH_MAX_ENTRIES: usize = 250_000;
 
 #[allow(clippy::too_many_arguments)]
 fn scan_revision_with_store_and_rules_inner(
@@ -155,6 +151,7 @@ fn scan_revision_with_store_and_rules_configured(
     };
 
     let mut tree_cache = TreeCache::new(scan_store);
+    tree_cache.load_local_stats(repo);
     let max_workers = worker_override.unwrap_or_else(parallel::default_worker_budget);
 
     if can_use_state_fast_path {
@@ -225,13 +222,18 @@ fn scan_revision_with_store_and_rules_configured(
             let changed_parts = if entry_delta.is_empty() {
                 None
             } else {
-                let root = if old_state.records.len().saturating_add(entry_delta.len())
-                    <= FAST_PATCH_MAX_ENTRIES
-                {
-                    tree_cache.patch_tree_delta(scan_store, &old_rev.tree, &entry_delta)?
-                } else {
-                    tree_cache.patch_tree(scan_store, &old_rev.tree, &entry_delta)?
-                };
+                if let Some(stats) = old_state.base_tree_stats {
+                    tree_cache.seed_stats(old_rev.tree.clone(), stats);
+                } else if tree_cache.cached_root_stats(&old_rev.tree).is_none() {
+                    let derived = tree_stats_from_sorted_leaf_paths(
+                        old_state
+                            .records
+                            .iter()
+                            .filter_map(|(path, rec)| rec.state.entry_ref().map(|_| path)),
+                    )?;
+                    tree_cache.seed_stats(old_rev.tree.clone(), derived);
+                }
+                let root = tree_cache.patch_tree(scan_store, &old_rev.tree, &entry_delta)?;
                 if root != old_rev.tree {
                     Some(store_changed_view(
                         repo,
@@ -283,6 +285,13 @@ fn scan_revision_with_store_and_rules_configured(
             let effective_tree = changed_parts
                 .as_ref()
                 .map_or_else(|| old_rev.tree.clone(), |(_, _, _, c)| c.tree.clone());
+            let effective_tree_stats =
+                tree_cache.cached_root_stats(&effective_tree).or_else(|| {
+                    (effective_tree == old_rev.tree)
+                        .then_some(old_state.base_tree_stats)
+                        .flatten()
+                });
+            tree_cache.persist_local_stats(repo);
             let (changed, snapshot_tree) = match changed_parts {
                 Some((new_view_id, new_view, rev, change)) => (
                     Some((new_view.clone(), rev)),
@@ -320,6 +329,7 @@ fn scan_revision_with_store_and_rules_configured(
                 state_existed,
                 started,
                 Some(effective_tree),
+                effective_tree_stats,
                 false,
             );
             return Ok(RevisionScan {
@@ -460,6 +470,10 @@ fn scan_revision_with_store_and_rules_configured(
         .map_or_else(|| base_tree_id.clone(), |(_, _, _, c)| c.tree.clone());
     let new_base_tree = (!had_kept && (normalized_scope.is_empty() || old_state_was_synced))
         .then_some(effective_tree);
+    let new_base_tree_stats = new_base_tree
+        .as_ref()
+        .and_then(|id| tree_cache.cached_root_stats(id));
+    tree_cache.persist_local_stats(repo);
     // Step 6.
     let added_paths =
         collect_added_paths(check_portability, &entry_delta, OldTree::Flattened(&old));
@@ -508,6 +522,7 @@ fn scan_revision_with_store_and_rules_configured(
         state_existed,
         started,
         new_base_tree,
+        new_base_tree_stats,
         has_empty_dirs,
     );
     Ok(RevisionScan {

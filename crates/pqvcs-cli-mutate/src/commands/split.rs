@@ -227,6 +227,7 @@ fn compute_split(
     let target_change = load_change_cached(store, &target_id, &mut changes)?.clone();
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     ensure_no_existing_conflicts(&mut cache, &target_id, &target_change, active_wc, "split")?;
 
     let descendants = descendants_of_target_cached(store, view, &target_id, &mut changes)?;
@@ -251,7 +252,9 @@ fn compute_split(
                     .to_owned(),
             ));
         }
-        materialize_selected_tree(store, hash_alg, &parent_tree, selection)?
+        let tree = materialize_selected_tree(&mut cache, store, hash_alg, &parent_tree, selection)?;
+        cache.persist_local_stats(repo);
+        tree
     } else {
         let folding = repo.config().name_folding();
         let mut resolved = Vec::with_capacity(repo_paths.len());

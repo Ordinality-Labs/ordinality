@@ -17,13 +17,14 @@
 //! - Kind `2` (`Records`): `written_ms: u64`, `upsert_count: u32`, upserts,
 //!   `delete_count: u32`, deleted paths.
 
+use pqvcs_kernel::encoding::{Decoder, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::{DecodeError, KernelError};
 
-use super::{
-    check_path, decode_state, invalid, Entry, PathState, WcFingerprint, WcRecord, WcState,
-};
+use crate::wc::tree::TreeStats;
+
+use super::{check_path, invalid, Entry, PathState, WcFingerprint, WcRecord, WcState};
 
 /// The delta journal's file name in `.ord`.
 pub(super) const JOURNAL_FILE_NAME: &str = "wc-state.journal";
@@ -44,6 +45,58 @@ pub(super) const JOURNAL_HEADER_LEN: usize = 40;
 const FRAME_KIND_TIMESTAMP_ONLY: u8 = 1;
 const FRAME_KIND_RECORDS: u8 = 2;
 const FRAME_KIND_RECORDS_WITH_BASE: u8 = 3;
+const FRAME_KIND_RECORDS_WITH_BASE_STATS: u8 = 4;
+
+pub(super) fn encode_base_tree_stats(e: &mut Encoder, stats: TreeStats) {
+    e.u64(stats.entries() as u64);
+    e.u64(stats.path_bytes() as u64);
+    e.u64(stats.max_depth() as u64);
+}
+
+pub(super) fn decode_state(
+    code: u64,
+    entry: Option<Entry>,
+    disk: Option<ObjectId>,
+    reason: Vec<u8>,
+) -> Result<PathState, DecodeError> {
+    let bad = || invalid("wc-state record");
+    let has_reason = matches!(code, 2 | 3);
+    if has_reason == reason.is_empty() {
+        return Err(bad());
+    }
+    Ok(match (code, entry, disk) {
+        (1, Some(e), None)
+            if matches!(
+                e.kind,
+                EntryKind::File | EntryKind::Executable | EntryKind::Symlink | EntryKind::Submodule
+            ) =>
+        {
+            PathState::Normal(e)
+        }
+        (2, Some(entry), None) => PathState::Unmaterialized { entry, reason },
+        (3, wanted, Some(disk)) => PathState::Pending {
+            wanted,
+            disk,
+            reason,
+        },
+        (4, Some(e), None) if e.kind == EntryKind::Symlink => {
+            PathState::SymlinkAsFile { target: e.target }
+        }
+        (5, Some(e), written) if e.kind == EntryKind::Conflict => PathState::ConflictWritten {
+            conflict: e.target,
+            written,
+        },
+        _ => return Err(bad()),
+    })
+}
+
+pub(super) fn decode_base_tree_stats(d: &mut Decoder<'_>) -> Result<TreeStats, DecodeError> {
+    let entries = usize::try_from(d.u64()?).map_err(|_| invalid("wc-state base_tree_stats"))?;
+    let path_bytes = usize::try_from(d.u64()?).map_err(|_| invalid("wc-state base_tree_stats"))?;
+    let max_depth = usize::try_from(d.u64()?).map_err(|_| invalid("wc-state base_tree_stats"))?;
+    TreeStats::from_verified_parts(entries, path_bytes, max_depth)
+        .ok_or_else(|| invalid("wc-state base_tree_stats"))
+}
 
 /// Smallest encoded upsert in a delta frame (48 bytes + 1-byte fingerprint flag).
 const MIN_JOURNAL_UPSERT_LEN: usize = 49;
@@ -72,6 +125,8 @@ pub enum WcStateDelta {
         base_tree: Option<ObjectId>,
         /// Updated summary flags (ignored when `base_tree` is `None`).
         summary_flags: u64,
+        /// Verified root [`TreeStats`] for `base_tree` (ignored when `base_tree` is `None`).
+        base_tree_stats: Option<TreeStats>,
     },
 }
 
@@ -147,11 +202,12 @@ pub(super) fn encode_frame(delta: &WcStateDelta) -> Result<Vec<u8>, KernelError>
             deletes,
             base_tree,
             summary_flags,
+            base_tree_stats,
         } => {
-            payload.push(if base_tree.is_some() {
-                FRAME_KIND_RECORDS_WITH_BASE
-            } else {
-                FRAME_KIND_RECORDS
+            payload.push(match (base_tree, base_tree_stats) {
+                (Some(_), Some(_)) => FRAME_KIND_RECORDS_WITH_BASE_STATS,
+                (Some(_), None) => FRAME_KIND_RECORDS_WITH_BASE,
+                (None, _) => FRAME_KIND_RECORDS,
             });
             payload.extend_from_slice(&written_ms.to_be_bytes());
             put_u32_len(&mut payload, upserts.len())?;
@@ -211,6 +267,11 @@ pub(super) fn encode_frame(delta: &WcStateDelta) -> Result<Vec<u8>, KernelError>
                 put_opt_id(&mut payload, Some(tree))?;
                 let flags = *summary_flags & WcState::KNOWN_SUMMARY_FLAGS;
                 payload.extend_from_slice(&flags.to_be_bytes());
+                if let Some(stats) = base_tree_stats {
+                    payload.extend_from_slice(&(stats.entries() as u64).to_be_bytes());
+                    payload.extend_from_slice(&(stats.path_bytes() as u64).to_be_bytes());
+                    payload.extend_from_slice(&(stats.max_depth() as u64).to_be_bytes());
+                }
             }
         }
     }
@@ -340,7 +401,7 @@ fn apply_frame_payload(state: &mut WcState, payload: &[u8]) -> Result<(), Decode
             state.written_ms = written_ms;
             Ok(())
         }
-        FRAME_KIND_RECORDS | FRAME_KIND_RECORDS_WITH_BASE => {
+        FRAME_KIND_RECORDS | FRAME_KIND_RECORDS_WITH_BASE | FRAME_KIND_RECORDS_WITH_BASE_STATS => {
             let written_ms = r.u64()?;
             let upsert_count = r.count(MIN_JOURNAL_UPSERT_LEN)?;
             let mut upserts = Vec::with_capacity(upsert_count);
@@ -393,7 +454,10 @@ fn apply_frame_payload(state: &mut WcState, payload: &[u8]) -> Result<(), Decode
                 check_path(&path)?;
                 deletes.push(path);
             }
-            let (base_tree, summary_flags) = if kind == FRAME_KIND_RECORDS_WITH_BASE {
+            let (base_tree, summary_flags, base_tree_stats) = if kind
+                == FRAME_KIND_RECORDS_WITH_BASE
+                || kind == FRAME_KIND_RECORDS_WITH_BASE_STATS
+            {
                 let Some(tree_id) = r.opt_id()? else {
                     return Err(invalid("wc-state base_tree"));
                 };
@@ -401,14 +465,28 @@ fn apply_frame_payload(state: &mut WcState, payload: &[u8]) -> Result<(), Decode
                 if flags & !WcState::KNOWN_SUMMARY_FLAGS != 0 {
                     return Err(invalid("wc-state summary_flags"));
                 }
-                (Some(tree_id), flags)
+                let stats = if kind == FRAME_KIND_RECORDS_WITH_BASE_STATS {
+                    let entries = usize::try_from(r.u64()?)
+                        .map_err(|_| invalid("wc-state base_tree_stats"))?;
+                    let path_bytes = usize::try_from(r.u64()?)
+                        .map_err(|_| invalid("wc-state base_tree_stats"))?;
+                    let max_depth = usize::try_from(r.u64()?)
+                        .map_err(|_| invalid("wc-state base_tree_stats"))?;
+                    Some(
+                        TreeStats::from_verified_parts(entries, path_bytes, max_depth)
+                            .ok_or_else(|| invalid("wc-state base_tree_stats"))?,
+                    )
+                } else {
+                    None
+                };
+                (Some(tree_id), flags, stats)
             } else {
-                (None, 0)
+                (None, 0, None)
             };
             r.finish()?;
             state.written_ms = written_ms;
             state.records.apply_delta(&upserts, &deletes);
-            state.set_base_tree(base_tree, summary_flags);
+            state.set_base_tree_with_stats(base_tree, summary_flags, base_tree_stats);
             Ok(())
         }
         _ => Err(invalid("wc-state journal frame kind")),

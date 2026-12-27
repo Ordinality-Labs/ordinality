@@ -127,6 +127,7 @@ fn journal_preserves_and_updates_base_tree_across_frames() {
         deletes: Vec::new(),
         base_tree: Some(tree2.clone()),
         summary_flags: WcState::FLAG_HAS_CONFLICTS,
+        base_tree_stats: None,
     };
     loaded2.written_ms = 9_000;
     loaded2
@@ -182,4 +183,68 @@ fn flat_entries_from_wc_records_omits_pending_removals() {
         flat.get(b"c_conflict.txt".as_slice()),
         Some(&entry(EntryKind::Conflict, 3))
     );
+}
+
+#[test]
+fn base_tree_stats_round_trip_and_journal_replay_and_legacy_decode() {
+    let dir = TestDir::new();
+    let base_path = dir.0.join(FILE_NAME);
+    let tree1 = id(11);
+    let tree2 = id(22);
+    let stats1 = crate::wc::tree::TreeStats::from_verified_parts(120, 2_400, 3).unwrap();
+    let stats2 = crate::wc::tree::TreeStats::from_verified_parts(125, 2_550, 4).unwrap();
+
+    let mut base = WcState::new(1_000);
+    for i in 0..80usize {
+        base.records.insert(
+            format!("dir/file_{i:04}.txt").into_bytes(),
+            normal_rec((i % 250) as u8, None),
+        );
+    }
+    base.set_base_tree_with_stats(Some(tree1.clone()), 0, Some(stats1));
+    let encoded = base.encode().unwrap();
+    let decoded = WcState::decode(&encoded).unwrap();
+    assert_eq!(decoded, base);
+    assert_eq!(decoded.base_tree_stats, Some(stats1));
+
+    // Legacy base_tree without stats decodes cleanly with base_tree_stats == None.
+    let mut legacy = base.clone();
+    legacy.set_base_tree(Some(tree1.clone()), 0);
+    let legacy_decoded = WcState::decode(&legacy.encode().unwrap()).unwrap();
+    assert_eq!(legacy_decoded.base_tree, Some(tree1.clone()));
+    assert_eq!(legacy_decoded.base_tree_stats, None);
+
+    // Journal TimestampOnly preserves base_tree_stats.
+    base.save_to(&dir.0).unwrap();
+    let mut loaded = WcState::load_from(&base_path).unwrap();
+    assert_eq!(loaded.base_tree_stats, Some(stats1));
+    let ts_delta = WcStateDelta::TimestampOnly { written_ms: 4_000 };
+    loaded.written_ms = 4_000;
+    loaded.save_with_delta_to(&dir.0, Some(&ts_delta)).unwrap();
+    let after_ts = WcState::load_from(&base_path).unwrap();
+    assert_eq!(after_ts.base_tree_stats, Some(stats1));
+
+    // Journal Records frame updates base_tree_stats.
+    let mut loaded2 = after_ts;
+    let new_rec = normal_rec(77, None);
+    let rec_delta = WcStateDelta::Records {
+        written_ms: 8_000,
+        upserts: vec![(b"dir/file_0000.txt".to_vec(), new_rec.clone())],
+        deletes: Vec::new(),
+        base_tree: Some(tree2.clone()),
+        summary_flags: 0,
+        base_tree_stats: Some(stats2),
+    };
+    loaded2.written_ms = 8_000;
+    loaded2
+        .records
+        .insert(b"dir/file_0000.txt".to_vec(), new_rec);
+    loaded2.set_base_tree_with_stats(Some(tree2.clone()), 0, Some(stats2));
+    loaded2
+        .save_with_delta_to(&dir.0, Some(&rec_delta))
+        .unwrap();
+    let after_rec = WcState::load_from(&base_path).unwrap();
+    assert_eq!(after_rec, loaded2);
+    assert_eq!(after_rec.base_tree, Some(tree2));
+    assert_eq!(after_rec.base_tree_stats, Some(stats2));
 }

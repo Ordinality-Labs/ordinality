@@ -5,6 +5,66 @@ use pqvcs_kernel::{DecodeError, KernelError};
 use super::{TreeCache, TreeStats, MAX_DEPTH, MAX_ENTRIES, MAX_PATH_BYTES};
 use crate::error::CliError;
 
+impl TreeStats {
+    /// Merges one entry (and optional child subtree stats) into this node's stats.
+    pub fn add_entry(&mut self, name_len: usize, child: Option<Self>) -> Result<(), CliError> {
+        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
+        if let Some(child) = child {
+            let child_depth = child
+                .max_depth
+                .checked_add(1)
+                .filter(|&d| d < MAX_DEPTH)
+                .ok_or_else(|| exceeded("working-copy tree depth limit"))?;
+            if child_depth > self.max_depth {
+                self.max_depth = child_depth;
+            }
+        }
+        self.entries = self
+            .entries
+            .checked_add(1)
+            .filter(|&n| n <= MAX_ENTRIES)
+            .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
+        self.path_bytes = self
+            .path_bytes
+            .checked_add(name_len)
+            .filter(|&n| n <= MAX_PATH_BYTES)
+            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+        if let Some(child) = child {
+            self.entries = self
+                .entries
+                .checked_add(child.entries)
+                .filter(|&n| n <= MAX_ENTRIES)
+                .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
+            self.path_bytes = child
+                .entries
+                .checked_mul(name_len.saturating_add(1))
+                .and_then(|extra| extra.checked_add(child.path_bytes))
+                .and_then(|total| self.path_bytes.checked_add(total))
+                .filter(|&n| n <= MAX_PATH_BYTES)
+                .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+        }
+        Ok(())
+    }
+
+    /// Validates these stats when mounted at `depth` and `prefix_len`.
+    pub fn check_at(self, depth: usize, prefix_len: usize) -> Result<(), CliError> {
+        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
+        if depth.saturating_add(self.max_depth) >= MAX_DEPTH {
+            return Err(exceeded("working-copy tree depth limit").into());
+        }
+        if self.entries > MAX_ENTRIES {
+            return Err(exceeded("working-copy tree entry limit").into());
+        }
+        let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
+        self.entries
+            .checked_mul(sep_prefix_len)
+            .and_then(|extra| extra.checked_add(self.path_bytes))
+            .filter(|&n| n <= MAX_PATH_BYTES)
+            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+        Ok(())
+    }
+}
+
 /// Entry-count and path-byte budget for bounded Merkle tree traversals.
 #[derive(Debug)]
 pub struct TreeBudget {
@@ -181,7 +241,7 @@ pub fn validate_ord_tree_budget_cached(
         let Some(frame) = stack.pop() else {
             return Ok(());
         };
-        cache.stats.insert(frame.id, Some(frame.stats));
+        cache.record_computed_stats(frame.id, Some(frame.stats));
         if let Some(parent) = stack.last_mut() {
             if let Some(name_len) = frame.parent_name_len {
                 parent.stats.add_entry(name_len, Some(frame.stats))?;

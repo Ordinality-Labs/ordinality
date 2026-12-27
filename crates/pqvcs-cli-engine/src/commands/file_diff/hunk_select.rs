@@ -851,6 +851,7 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
 /// Applies the accepted hunks and file selections onto `base_tree` using
 /// [`apply_hunks_exact`] and returns the resulting tree ID.
 pub fn materialize_selected_tree(
+    cache: &mut TreeCache<'_>,
     store: &dyn ObjectStore,
     hash_alg: HashAlgorithm,
     base_tree: &ObjectId,
@@ -907,7 +908,6 @@ pub fn materialize_selected_tree(
     if changes.is_empty() {
         return Ok(base_tree.clone());
     }
-    let mut cache = TreeCache::new(store);
     cache.patch_tree(store, base_tree, &changes)
 }
 
@@ -916,6 +916,7 @@ pub fn materialize_selected_tree(
 /// applied onto `base_bytes` (or reverting accepted whole-file changes to
 /// `before`).
 pub fn materialize_remaining_tree(
+    cache: &mut TreeCache<'_>,
     store: &dyn ObjectStore,
     hash_alg: HashAlgorithm,
     target_tree: &ObjectId,
@@ -972,7 +973,6 @@ pub fn materialize_remaining_tree(
     if changes.is_empty() {
         return Ok(target_tree.clone());
     }
-    let mut cache = TreeCache::new(store);
     cache.patch_tree(store, target_tree, &changes)
 }
 

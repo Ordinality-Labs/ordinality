@@ -535,6 +535,7 @@ pub(super) fn finalize_wc_state(
             deletes,
             base_tree: old.base_tree.clone(),
             summary_flags: old.summary_flags,
+            base_tree_stats: old.base_tree_stats,
         })
     }
 }

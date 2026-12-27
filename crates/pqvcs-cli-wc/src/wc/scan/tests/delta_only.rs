@@ -603,3 +603,98 @@ fn fast_path_falls_back_to_flatten_on_unreadable_directory() {
     assert!(retained.entries.contains_key(b"keep/file.txt".as_slice()));
     assert!(retained.entries.contains_key(b"other.txt".as_slice()));
 }
+
+#[test]
+fn scan_persists_and_derives_root_stats_and_recovers_from_corrupt_stats_cache() {
+    struct TreeCountingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        tree_gets: std::cell::RefCell<Vec<ObjectId>>,
+    }
+
+    impl ObjectStore for TreeCountingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            let bytes = self.inner.get(id)?;
+            if Tree::decode(&bytes).is_ok() {
+                self.tree_gets.borrow_mut().push(id.clone());
+            }
+            Ok(bytes)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let mut f = setup();
+    for d1 in 0..4u8 {
+        for d2 in 0..4u8 {
+            write(&f, &format!("d{d1}/s{d2}/a.txt"), &[d1, d2, 1]);
+            write(&f, &format!("d{d1}/s{d2}/b.txt"), &[d1, d2, 2]);
+        }
+    }
+    snap(&mut f);
+
+    // 1. After snapshot, WcState records verified base_tree_stats and
+    // .ord/tree-stats.cache exists on disk.
+    let loaded = WcState::load(&f.repo).unwrap();
+    assert!(
+        loaded.base_tree_stats.is_some(),
+        "snapshot must persist verified base_tree_stats in WcState"
+    );
+    let stats_cache_path = pqvcs_cli_core::wc::tree::TreeStatsIndex::path(&f.repo);
+    assert!(
+        stats_cache_path.is_file(),
+        "snapshot must persist .ord/tree-stats.cache"
+    );
+
+    // 2. Clear base_tree_stats in WcState AND corrupt .ord/tree-stats.cache:
+    // fast path must derive root TreeStats in memory from old_state.records,
+    // still decode only O(depth) = 3 ancestor trees, and recover cleanly.
+    let mut stripped = loaded;
+    let base_tree = stripped.base_tree.clone();
+    let flags = stripped.summary_flags;
+    stripped.set_base_tree(base_tree, flags);
+    assert_eq!(stripped.base_tree_stats, None);
+    stripped.save(&f.repo).unwrap();
+    fs::write(&stats_cache_path, b"corrupt-non-authoritative-cache").unwrap();
+
+    write(&f, "d2/s3/a.txt", b"updated-after-corruption");
+    let counting = TreeCountingStore {
+        inner: f.repo.store(),
+        tree_gets: std::cell::RefCell::new(Vec::new()),
+    };
+    let scan = scan_revision_with_store_and_rules_inner(
+        &f.repo,
+        &f.idx,
+        &[],
+        &[],
+        &[],
+        &counting,
+        None,
+        GitWcRules::default(),
+        None,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(scan.changed.is_some());
+    assert_eq!(
+        counting.tree_gets.borrow().len(),
+        3,
+        "deriving root stats from old_state.records must still read only 3 ancestor trees"
+    );
+    assert!(
+        scan.state.base_tree_stats.is_some(),
+        "scan must repopulate verified base_tree_stats"
+    );
+    let recovered_index = pqvcs_cli_core::wc::tree::TreeStatsIndex::load(&f.repo);
+    assert!(
+        !recovered_index.is_empty(),
+        "scan must overwrite corrupt .ord/tree-stats.cache with valid stats"
+    );
+}

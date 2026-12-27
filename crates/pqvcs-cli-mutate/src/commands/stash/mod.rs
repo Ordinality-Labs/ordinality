@@ -372,18 +372,23 @@ fn push_with_terminal_and_input(
                         .to_owned(),
                 ));
             }
+            let mut cache = TreeCache::new(repo.store());
+            cache.load_local_stats(&repo);
             let stashed_tree = materialize_selected_tree(
+                &mut cache,
                 repo.store(),
                 repo.config().hash,
                 &parent_tree,
                 &selection,
             )?;
             let new_wc_tree = materialize_remaining_tree(
+                &mut cache,
                 repo.store(),
                 repo.config().hash,
                 &current.tree,
                 &selection,
             )?;
+            cache.persist_local_stats(&repo);
             (stashed_tree, new_wc_tree)
         } else {
             plan_push_trees(&repo, repo.store(), &current, &parent_tree, &paths)?
