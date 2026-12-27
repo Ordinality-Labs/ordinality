@@ -593,3 +593,141 @@ pub(crate) fn format_generalized_time(unix_secs: u64) -> String {
 // ---------------------------------------------------------------------------
 // 1. Pluggable Signer Backends: OS Keychain, PKCS#11, and Cloud KMS
 // ---------------------------------------------------------------------------
+
+#[cfg(feature = "https-transport")]
+pub(crate) struct OverlapMockServers {
+    pub(crate) kms_srv: LocalHttpsServer,
+    pub(crate) tlog_srv: LocalHttpsServer,
+    pub(crate) kms_key_id: String,
+    pub(crate) log_key_id: String,
+    pub(crate) overlap_observed: Arc<AtomicBool>,
+    pub(crate) tlog_posts: Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
+}
+
+#[cfg(feature = "https-transport")]
+pub(crate) fn start_overlap_kms_and_tlog_servers() -> OverlapMockServers {
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+    let kms_pair = Arc::new(KeyPair::generate(Profile::Default).unwrap());
+    let kms_key_id = hex::encode(kms_pair.key_id().as_bytes());
+    let kms_alg = std::str::from_utf8(kms_pair.alg().id()).unwrap().to_owned();
+    let kms_pub_hex = hex::encode(kms_pair.public().encode());
+
+    let kms_sign_seq = Arc::new(AtomicUsize::new(0));
+    let tlog_posts = Arc::new((std::sync::Mutex::new(0usize), std::sync::Condvar::new()));
+    let overlap_observed = Arc::new(AtomicBool::new(false));
+
+    let kms_pair_srv = Arc::clone(&kms_pair);
+    let kms_seq_srv = Arc::clone(&kms_sign_seq);
+    let gate_kms = Arc::clone(&tlog_posts);
+    let overlap_kms = Arc::clone(&overlap_observed);
+    let kms_srv = LocalHttpsServer::start_keep_alive(Box::new(move |method, path, body| {
+        if method == "POST"
+            && path.ends_with("/sign")
+            && kms_seq_srv.fetch_add(1, Ordering::Relaxed) >= 1
+        {
+            let (lock, cvar) = &*gate_kms;
+            let (guard, _) = cvar
+                .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(5), |p| *p == 0)
+                .unwrap();
+            if *guard > 0 {
+                overlap_kms.store(true, Ordering::Relaxed);
+            }
+        }
+        mock_kms_route(&kms_pair_srv, &kms_alg, &kms_pub_hex, method, path, body)
+    }));
+
+    let log_pair = Arc::new(KeyPair::generate(Profile::Default).unwrap());
+    let log_key_id = hex::encode(log_pair.key_id().as_bytes());
+    let log_pair_srv = Arc::clone(&log_pair);
+    let gate_tlog = Arc::clone(&tlog_posts);
+    let tlog_srv = LocalHttpsServer::start_keep_alive(Box::new(move |method, path, body| {
+        if method == "POST" && path == "/v1/entries" {
+            let (lock, cvar) = &*gate_tlog;
+            *lock.lock().unwrap() += 1;
+            cvar.notify_all();
+            (200, mock_tlog_entry_response(&log_pair_srv, body).0)
+        } else {
+            (404, r#"{"error":"not found"}"#.to_owned())
+        }
+    }));
+
+    OverlapMockServers {
+        kms_srv,
+        tlog_srv,
+        kms_key_id,
+        log_key_id,
+        overlap_observed,
+        tlog_posts,
+    }
+}
+
+#[cfg(feature = "https-transport")]
+pub(crate) fn mock_kms_route(
+    kms_pair: &pqvcs_kernel::crypto::KeyPair,
+    kms_alg: &str,
+    kms_pub_hex: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> (u16, String) {
+    if method == "GET" && path.starts_with("/v1/keys/") && !path.ends_with("/sign") {
+        (
+            200,
+            format!(r#"{{"algorithm":"{kms_alg}","public_key":"{kms_pub_hex}"}}"#),
+        )
+    } else if method == "POST" && path.starts_with("/v1/keys/") && path.ends_with("/sign") {
+        let body_str = std::str::from_utf8(body).unwrap();
+        let payload = b64_std_decode(&extract_json_str(body_str, "message_b64"));
+        let sig = kms_pair.sign(&payload).unwrap();
+        (
+            200,
+            format!(r#"{{"signature":"{}"}}"#, hex::encode(sig.bytes())),
+        )
+    } else {
+        (404, r#"{"error":"not found"}"#.to_owned())
+    }
+}
+
+#[cfg(feature = "https-transport")]
+pub(crate) fn mock_tlog_entry_response(
+    log_pair: &pqvcs_kernel::crypto::KeyPair,
+    body: &[u8],
+) -> (String, String) {
+    let body_str = std::str::from_utf8(body).unwrap();
+    let statement_id = extract_json_str(body_str, "statement_id");
+    let statement_b64 = extract_json_str(body_str, "statement_b64");
+    let statement_bytes = b64_std_decode(&statement_b64);
+
+    let integrated_time_ms = now_secs() * 1000;
+    let leaf0 = pqvcs_kernel::merkle::leaf_hash(HashAlgorithm::Sha384, b"earlier-log-entry");
+    let leaf1_payload = pqvcs_sign::tlog::tlog_leaf_payload(&statement_bytes, integrated_time_ms);
+    let leaf1 = pqvcs_kernel::merkle::leaf_hash(HashAlgorithm::Sha384, &leaf1_payload);
+    let root = node_hash(HashAlgorithm::Sha384, &leaf0, &leaf1);
+    let root_hex = hex::encode(&root);
+
+    let origin = "ordinality.example/tlog/v1";
+    let tree_size = 2u64;
+    let checkpoint_time_ms = integrated_time_ms + 50;
+    let cp_payload = pqvcs_sign::tlog::tlog_checkpoint_payload(
+        origin,
+        tree_size,
+        HashAlgorithm::Sha384,
+        &root,
+        checkpoint_time_ms,
+    );
+    let cp_sig = log_pair.sign(&cp_payload).unwrap();
+    let proof_json = pqvcs_sign::tlog::render_tlog_proof_json(
+        &statement_id,
+        1,
+        integrated_time_ms,
+        &[leaf0.to_vec()],
+        origin,
+        tree_size,
+        HashAlgorithm::Sha384,
+        &root,
+        checkpoint_time_ms,
+        log_pair.public(),
+        &cp_sig,
+    );
+    (proof_json, root_hex)
+}

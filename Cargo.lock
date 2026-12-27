@@ -871,7 +871,6 @@ dependencies = [
  "aws-lc-rs",
  "clap",
  "pqvcs-kernel",
- "pqvcs-server-identity",
 ]
 
 [[package]]
@@ -1181,6 +1180,7 @@ dependencies = [
  "rcgen",
  "rustix",
  "rustls",
+ "serde",
  "serde_json",
 ]
 
@@ -1288,6 +1288,15 @@ dependencies = [
  "thiserror",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "pqvcs-primitive-boundary"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-kernel",
+ "pqvcs-server-identity",
 ]
 
 [[package]]
@@ -1616,6 +1625,7 @@ dependencies = [
  "proptest",
  "rcgen",
  "rustls",
+ "rustls-pki-types",
  "thiserror",
  "zeroize",
 ]
