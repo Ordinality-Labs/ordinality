@@ -60,9 +60,9 @@ ord pull --dry-run --json
 
 By default `ord pull` uses fast-forward-only integration (`--ff-only`) and suggests `ord pull --rebase` or `ord pull --merge` if the local branch has diverged. Pass `--rebase` to replay local changes on top of the fetched tip, `--merge` to create a native Ordinality merge revision, `--force` to allow pulling during an active Git operation or with unsaved working-copy edits, `-n` / `--dry-run` to preview without modifying history, or `--json` to emit the `ordinality.cli.v1` JSON envelope (`pqvcs/pull/v1`).
 
-### `ord git <colocate | sync | clone | fetch | pull | push | lfs | submodule | mapping>`
+### `ord git <colocate | sync | clone | fetch | pull | push | lfs | submodule | mapping | setup-signing>`
 
-The `ord git` subcommands manage and inspect the colocated Git bridge. Global `--json` emits the `ordinality.cli.v1` JSON envelope on `colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, and `mapping` (`lfs` and `submodule` are pass-through Git commands and do not support `--json`):
+The `ord git` subcommands manage and inspect the colocated Git bridge. Global `--json` emits the `ordinality.cli.v1` JSON envelope on `colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `mapping`, and `setup-signing` (`lfs` and `submodule` are pass-through Git commands and do not support `--json`):
 
 - `ord git colocate [--json]`: adds Git colocation to an existing `ord` repository at its root (exclusive write lock; requires Git 2.34+):
 
@@ -105,6 +105,13 @@ The `ord git` subcommands manage and inspect the colocated Git bridge. Global `-
   ```console
   ord git mapping
   ord git mapping --json
+  ```
+
+- `ord git setup-signing [--global] [-n | --dry-run] [--ssh-key <PATH>] [--allowed-signers <PATH>] [--principal <IDENTITY>] [--program <PATH>] [--format <ssh|dual>] [--json]`: configures Git SSH commit/tag signing (`gpg.format=ssh` and `gpg.ssh.program` pointing at `pqvcs-sign`) along with an OpenSSH Ed25519 signing key and `allowed_signers` entry. Pass `--global` to write to `~/.gitconfig` instead of the current repository, `-n` / `--dry-run` to preview planned paths and `git config` values without writing changes, or `--format dual` to emit companion `.pqsig` files alongside OpenSSH `SSHSIG` signatures:
+
+  ```console
+  ord git setup-signing --dry-run
+  ord git setup-signing --format dual
   ```
 
 Colocation writes the `/.ord/` line in `.git/info/exclude`, writes `.ord/git/config`, and creates an empty bare repository at `.ord/.git`. That marker protects `.ord` from a normal `git clean -fdx`. Except for that exclude line and the files Git itself writes during `git init`, the bridge does not change Git configuration or hooks. The bridge's own plumbing does not run hooks; a user's `git commit` still runs its normal Git hooks.
