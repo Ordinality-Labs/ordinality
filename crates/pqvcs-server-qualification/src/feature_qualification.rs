@@ -36,11 +36,11 @@ pub const FAULT_INJECTION_SELECTOR: &str =
 const INTERIM_PACKAGES: &[&str] = &[
     "pqvcs-kernel",
     "pqvcs-sign",
-    "pqvcs-cli-core",
-    "pqvcs-cli-wc",
-    "pqvcs-cli-git",
-    "pqvcs-cli",
     "pqvcs-keystore",
+    "pqvcs-cli-core",
+    "pqvcs-cli-agent",
+    "pqvcs-cli-engine",
+    "pqvcs-cli",
 ];
 const CLI_PACKAGE: &[&str] = &["pqvcs-cli"];
 

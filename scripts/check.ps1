@@ -1727,8 +1727,10 @@ try {
         Restore-SparseRegistryConfig
     }
 
-    # Check all interim-backend packages in one invocation to unify dependencies.
-    $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-bridge-api", "-p", "pqvcs-cli-runtime", "-p", "pqvcs-cli-hosted", "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli-engine", "-p", "pqvcs-cli-proof", "-p", "pqvcs-cli-rehearse", "-p", "pqvcs-cli-agent", "-p", "pqvcs-cli-inspect", "-p", "pqvcs-cli-mutate", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
+    # Active interim-backend crates (7 total: 5 --lib, 4 integration); $interim kept for single-archive builds.
+    $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-agent", "-p", "pqvcs-cli-engine", "-p", "pqvcs-cli", "--no-default-features")
+    $interimLib = @("-p", "pqvcs-sign", "-p", "pqvcs-keystore", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-agent", "-p", "pqvcs-cli-engine", "--no-default-features")
+    $interimTests = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "-p", "pqvcs-cli", "--no-default-features")
     # Pass 3 Clippy only lints the three crates with mldsa-context cfg gates; CLI crates
     # are guarded by scripts/check-cli-mldsa-cfg.py and still built/tested via $interim.
     $interimClippy = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "--no-default-features")
@@ -2605,9 +2607,7 @@ try {
             }
         } elseif ($CiLane -eq "NoDefaultTests") {
             Step "cargo nextest archive (no default features)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @interim --lib --test integration --test unit_backend --test backend_integration }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test unit_backend --test backend_integration }
-            }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test unit_backend --test backend_integration } }
         } elseif ($CiPrCore) {
             Step "cargo nextest archive (Windows PR core crates)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @prCorePackages @featureArgs }
             if ($TestListJson -ne "") {
@@ -2695,16 +2695,13 @@ try {
                 $noDefaultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
             }
             if ($ArchiveFile -ne "") {
-                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
-                    throw "Nextest archive not found: $ArchiveFile"
-                }
+                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
                 $workspaceRoot = (Get-Location).Path
                 Step-TestRun "cargo nextest run (archive, no default features, backend_ tests)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)' }
             } else {
-                Step-TestRun "cargo nextest run (no default features, backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interim --lib --test integration --test unit_backend --test backend_integration -E 'test(backend_)' }
-                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                    Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test unit_backend --test backend_integration }
-                }
+                Step-TestRun "cargo nextest run (no default features, lib backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimLib --lib -E 'test(backend_)' }
+                Step-TestRun "cargo nextest run (no default features, integration backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimTests --test integration --test unit_backend --test backend_integration -E 'test(backend_)' }
+                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (no default features, lib)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interimLib --lib }; Record-CargoJsonUnits "record active Cargo units (no default features, integration)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interimTests --test integration --test unit_backend --test backend_integration } }
             }
         }
         if (Test-StepEnabled "FaultTests") {
@@ -2905,7 +2902,8 @@ try {
         if ($Quick) {
             Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
         } else {
-            Step-TestRun "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs --locked @interim --lib --test integration --test unit_backend --test backend_integration backend_ }
+            Step-TestRun "cargo test (no default features, lib backend_ tests)" { cargo test @cargoWrapperArgs --locked @interimLib --lib backend_ }
+            Step-TestRun "cargo test (no default features, integration backend_ tests)" { cargo test @cargoWrapperArgs --locked @interimTests --test integration --test unit_backend --test backend_integration backend_ }
             Step-TestRun "cargo test (checkout, bridge and export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env }
             Step-TestRun "cargo test (pqvcs-sign https-transport)" { cargo test @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --test integration }
             Step-TestRun "cargo test (pqvcs-build-firewall provenance)" { cargo test @cargoWrapperArgs --locked -p pqvcs-build-firewall --features provenance --test integration -- at_c20_provenance provenance_bounded_reads }
