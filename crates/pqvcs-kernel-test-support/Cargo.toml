@@ -16,7 +16,9 @@ doctest = false
 # re-enable mldsa-context through this dev-only support crate.
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 aws-lc-rs.workspace = true
+crc32c.workspace = true
 hex.workspace = true
+lz4_flex.workspace = true
 proptest.workspace = true
 
 [lints]

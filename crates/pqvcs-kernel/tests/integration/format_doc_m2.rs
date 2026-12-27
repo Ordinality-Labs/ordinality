@@ -1,6 +1,7 @@
-//! Checks every worked example, history vector file coverage, M2 domain tag,
+//! Checks every worked example, history and pack vector file coverage, M2 domain tag,
 //! and `ConflictOrigin` code in `docs/m2/format.md` against the kernel and its
-//! golden vectors (`crates/pqvcs-kernel/vectors/history/`).
+//! golden vectors (`crates/pqvcs-kernel/vectors/history/` and
+//! `crates/pqvcs-kernel/vectors/pack/`).
 //!
 //! A block opened with ```` ```hex <vector file> <tcId> <field> ```` lists hex
 //! bytes or `{key}` / `{key[n]}` references to that case, optionally followed
@@ -22,9 +23,15 @@ fn repo_root() -> PathBuf {
 }
 
 fn load_cases(file: &str) -> Vec<Case> {
-    let path = repo_root()
-        .join("crates/pqvcs-kernel/vectors/history")
-        .join(file);
+    let path = if let Some(pack_file) = file.strip_prefix("pack/") {
+        repo_root()
+            .join("crates/pqvcs-kernel/vectors/pack")
+            .join(pack_file)
+    } else {
+        repo_root()
+            .join("crates/pqvcs-kernel/vectors/history")
+            .join(file)
+    };
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     parse(&text)
 }
@@ -147,18 +154,24 @@ fn every_m2_worked_example_matches_its_vector() {
         blocks += 1;
     }
 
-    assert!(blocks >= 25, "only {blocks} checked M2 worked examples");
+    assert!(blocks >= 30, "only {blocks} checked M2 worked examples");
 
-    // Every file in crates/pqvcs-kernel/vectors/history/ must appear in at least one worked example.
-    let all_files: BTreeSet<String> =
+    // Every file in crates/pqvcs-kernel/vectors/history/ and vectors/pack/ must appear in at least one worked example.
+    let mut all_files: BTreeSet<String> =
         std::fs::read_dir(repo_root().join("crates/pqvcs-kernel/vectors/history"))
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.ends_with(".txt"))
             .collect();
+    for entry in std::fs::read_dir(repo_root().join("crates/pqvcs-kernel/vectors/pack")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name.ends_with(".txt") {
+            all_files.insert(format!("pack/{name}"));
+        }
+    }
     assert_eq!(
         seen_files, all_files,
-        "docs/m2/format.md must cover every .txt file in crates/pqvcs-kernel/vectors/history/"
+        "docs/m2/format.md must cover every .txt file in crates/pqvcs-kernel/vectors/history/ and crates/pqvcs-kernel/vectors/pack/"
     );
 }
 
