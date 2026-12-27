@@ -272,6 +272,27 @@ pub(super) fn replay_journal(
     base_crc32c: u32,
     bytes: &[u8],
 ) -> Result<Option<JournalReplay>, DecodeError> {
+    replay_journal_filtered(
+        state,
+        base_len,
+        base_written_ms,
+        base_crc32c,
+        bytes,
+        |_, _| true,
+    )
+}
+
+/// Validates and replays `bytes` onto `state`, retaining only upserts for
+/// which `include_record(path, state_code)` returns `true` and deletes for
+/// paths present in `state.records` (or matching `include_record(path, 2)`).
+pub(super) fn replay_journal_filtered(
+    state: &mut WcState,
+    base_len: u64,
+    base_written_ms: u64,
+    base_crc32c: u32,
+    bytes: &[u8],
+    include_record: impl Fn(&[u8], u64) -> bool,
+) -> Result<Option<JournalReplay>, DecodeError> {
     let Some((hdr, mut rest)) = bytes.split_at_checked(JOURNAL_HEADER_LEN) else {
         return Err(DecodeError::Truncated);
     };
@@ -347,7 +368,7 @@ pub(super) fn replay_journal(
             }
             return Err(invalid("wc-state journal frame checksum"));
         }
-        apply_frame_payload(state, payload)?;
+        apply_frame_payload(state, payload, &include_record)?;
         rest = next_rest;
         valid_len = bytes.len().saturating_sub(rest.len()) as u64;
         frames = frames.saturating_add(1);
@@ -359,7 +380,11 @@ pub(super) fn replay_journal(
     }))
 }
 
-fn apply_frame_payload(state: &mut WcState, payload: &[u8]) -> Result<(), DecodeError> {
+fn apply_frame_payload(
+    state: &mut WcState,
+    payload: &[u8],
+    include_record: &impl Fn(&[u8], u64) -> bool,
+) -> Result<(), DecodeError> {
     let mut r = Reader { rest: payload };
     let kind = r.u8()?;
     match kind {
@@ -372,23 +397,31 @@ fn apply_frame_payload(state: &mut WcState, payload: &[u8]) -> Result<(), Decode
         FRAME_KIND_RECORDS | FRAME_KIND_RECORDS_WITH_BASE => {
             let written_ms = r.u64()?;
             let upsert_count = r.count(MIN_JOURNAL_UPSERT_LEN)?;
-            let mut upserts = Vec::with_capacity(upsert_count);
+            let mut upserts = Vec::new();
             for _ in 0..upsert_count {
-                let path = r.bytes()?.to_vec();
-                check_path(&path)?;
+                let path = r.bytes()?;
+                check_path(path)?;
                 let code = r.u64()?;
                 let kind_code = r.u64()?;
                 let target = r.opt_id()?;
                 let disk = r.opt_id()?;
                 let size = r.u64()?;
                 let mtime_ns = r.u64()?;
-                let reason = r.bytes()?.to_vec();
+                let reason = r.bytes()?;
                 let entry = match (EntryKind::from_code(kind_code), target) {
                     (Some(kind), Some(target)) => Some(Entry { kind, target }),
                     (None, None) if kind_code == 0 => None,
                     _ => return Err(invalid("wc-state entry")),
                 };
-                let path_state = decode_state(code, entry, disk, reason)?;
+                let keep = include_record(path, code);
+                let path_state = if keep {
+                    Some(decode_state(code, entry, disk, reason.to_vec())?)
+                } else {
+                    if matches!(code, 2 | 3) == reason.is_empty() {
+                        return Err(invalid("wc-state record"));
+                    }
+                    None
+                };
                 let fingerprint = match r.u8()? {
                     0 => None,
                     1 => Some(WcFingerprint::Unix {
@@ -405,22 +438,26 @@ fn apply_frame_payload(state: &mut WcState, payload: &[u8]) -> Result<(), Decode
                     }),
                     _ => return Err(invalid("wc-state fingerprint")),
                 };
-                upserts.push((
-                    path,
-                    WcRecord {
-                        state: path_state,
-                        size,
-                        mtime_ns,
-                        fingerprint,
-                    },
-                ));
+                if let Some(path_state) = path_state {
+                    upserts.push((
+                        path.to_vec(),
+                        WcRecord {
+                            state: path_state,
+                            size,
+                            mtime_ns,
+                            fingerprint,
+                        },
+                    ));
+                }
             }
             let delete_count = r.count(MIN_JOURNAL_DELETE_LEN)?;
-            let mut deletes = Vec::with_capacity(delete_count);
+            let mut deletes = Vec::new();
             for _ in 0..delete_count {
-                let path = r.bytes()?.to_vec();
-                check_path(&path)?;
-                deletes.push(path);
+                let path = r.bytes()?;
+                check_path(path)?;
+                if include_record(path, 2) || state.records.contains_key(path) {
+                    deletes.push(path.to_vec());
+                }
             }
             let (base_tree, summary_flags) = if kind == FRAME_KIND_RECORDS_WITH_BASE {
                 let Some(tree_id) = r.opt_id()? else {
@@ -436,7 +473,9 @@ fn apply_frame_payload(state: &mut WcState, payload: &[u8]) -> Result<(), Decode
             };
             r.finish()?;
             state.written_ms = written_ms;
-            state.records.apply_delta(&upserts, &deletes);
+            if !upserts.is_empty() || !deletes.is_empty() {
+                state.records.apply_delta(&upserts, &deletes);
+            }
             state.set_base_tree(base_tree, summary_flags);
             Ok(())
         }
