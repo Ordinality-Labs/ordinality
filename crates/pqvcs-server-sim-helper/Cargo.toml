@@ -25,5 +25,8 @@ pqvcs-server-governance.workspace = true
 pqvcs-server-hosted-types.workspace = true
 pqvcs-server-ops-core.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+
 [lints]
 workspace = true

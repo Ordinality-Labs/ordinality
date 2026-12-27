@@ -45,6 +45,9 @@ pqvcs-server-proofs.workspace = true
 pqvcs-server-sim-helper.workspace = true
 pqvcs-wire.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 crc32c.workspace = true
 pqvcs-server-sim-test-support.workspace = true

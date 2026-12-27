@@ -26,13 +26,15 @@ pub use search::search;
 #[cfg(test)]
 use search::{highlight_search_line, search_file_streaming, stream_text_lines};
 
+#[cfg(test)]
+use pqvcs_cli_engine::commands::file_blame::{blame_dag, split_blame_lines as split_lines};
 use pqvcs_cli_engine::commands::file_blame::{
-    blame_dag, split_blame_lines as split_lines, BlamePath, BlobCache,
+    blame_dag_runs, count_blame_lines, iter_blame_lines, BlamePath, BlameRun, BlameRuns, BlobCache,
     BLAME_BLOB_CACHE_BUDGET_BYTES,
 };
 
 use clap::{Args, Subcommand};
-use pqvcs_kernel::chunk::{open_file, read_file};
+use pqvcs_kernel::chunk::open_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -184,31 +186,75 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         |r| warn_unreadable_key(r, ctx),
         ctx.presentation(),
     )?;
-    let out = annotate_with_listing(
+    let prepared = prepare_annotate(
         &repo,
         &idx,
         &mut listing,
         &names,
         args.revision.as_deref(),
         range,
-        ctx.is_json(),
     )?;
     if ctx.is_json() {
-        print(&out, ctx)
-    } else {
-        print_paged(&out, ctx)
+        let rev_hex = hex::encode(prepared.rev_id.digest());
+        let path_bytes = join_names(&names);
+        let path_str = bytes_to_json_str(&path_bytes);
+        return json::print_success_stream(ctx, "file annotate", |w| {
+            w.object(|data| {
+                data.field_str("revision", &rev_hex);
+                data.field_str("path", &path_str);
+                data.field_array("lines", |arr| {
+                    let mut lines_iter =
+                        iter_blame_lines(&prepared.target_bytes).skip(prepared.start_idx);
+                    for run in prepared.attributed.runs() {
+                        let Some(meta) = prepared.rev_meta.get(run.rev_idx) else {
+                            continue;
+                        };
+                        for offset in 0..run.len {
+                            let line_no = prepared
+                                .start_idx
+                                .saturating_add(run.start)
+                                .saturating_add(offset)
+                                .saturating_add(1);
+                            let line_bytes = lines_iter.next().unwrap_or(&[]);
+                            let content = bytes_to_json_str(line_bytes);
+                            arr.object(|line| {
+                                line.field_u64("line_number", u64::try_from(line_no).unwrap_or(0));
+                                line.field_str("change_id", &meta.change_id);
+                                line.field_str("revision", &meta.revision_hex);
+                                line.field_u64("time", meta.time);
+                                line.field_str("timestamp", &meta.timestamp);
+                                line.field_str("signer", &meta.signer);
+                                line.field_str("content", &content);
+                            });
+                        }
+                    }
+                });
+            });
+        });
     }
+
+    let mut writer = ctx.paged_writer();
+    stream_annotate_human(&prepared, listing.presentation(), &mut writer)?;
+    writer.finish()
 }
 
-pub(crate) fn annotate_with_listing<S: ObjectStore>(
+struct PreparedAnnotate {
+    rev_id: ObjectId,
+    target_bytes: Rc<Vec<u8>>,
+    start_idx: usize,
+    end_exclusive: usize,
+    attributed: BlameRuns,
+    rev_meta: Vec<RevisionMeta>,
+}
+
+fn prepare_annotate<S: ObjectStore>(
     repo: &Repo,
     idx: &crate::ops::OpIndex,
     listing: &mut Listing<'_, S>,
     names: &[Vec<u8>],
     revision: Option<&str>,
     range: Option<(usize, usize)>,
-    as_json: bool,
-) -> Result<String, CliError> {
+) -> Result<PreparedAnnotate, CliError> {
     let rev_id = resolve_revision(repo, idx, revision)?;
     let mut change_cache: HashMap<ObjectId, Rc<Change>> = HashMap::new();
     let mut tree_cache = TreeCache::new(repo.store());
@@ -229,12 +275,14 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
         return Err(CliError::NotAFile(join_names(names)));
     }
 
-    let target_bytes = Rc::new(read_file(repo.store(), &target_blob_id)?);
+    let target_bytes = Rc::new(pqvcs_cli_engine::commands::diff_core::read_file_compact(
+        repo.store(),
+        &target_blob_id,
+    )?);
     if is_binary_content(&target_bytes) {
         return Err(CliError::BinaryFile(join_names(names)));
     }
-    let target_lines = split_lines(&target_bytes);
-    let total_lines = target_lines.len();
+    let total_lines = count_blame_lines(&target_bytes);
 
     // Determine inclusive 0-based index slice from optional 1-based `-L START,END`.
     let (start_idx, end_exclusive) = match range {
@@ -250,11 +298,19 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
     };
 
     let attributed = if start_idx >= end_exclusive {
-        Vec::new()
+        blame_dag_runs(
+            repo.store(),
+            &mut change_cache,
+            &mut tree_cache,
+            &mut BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES),
+            &rev_id,
+            BlamePath { names, folding },
+            0..0,
+        )?
     } else {
         let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
         blob_cache.insert(target_blob_id, Rc::clone(&target_bytes));
-        blame_dag(
+        blame_dag_runs(
             repo.store(),
             &mut change_cache,
             &mut tree_cache,
@@ -265,71 +321,181 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
         )?
     };
 
-    // Cache revision metadata (Change_ID, time, signer) per originating revision.
-    let mut rev_meta: HashMap<ObjectId, RevisionMeta> = HashMap::new();
-    let mut rows = Vec::with_capacity(end_exclusive.saturating_sub(start_idx));
-    for idx_0 in start_idx..end_exclusive {
-        let attr_idx = idx_0.saturating_sub(start_idx);
-        let origin_id = attributed
-            .get(attr_idx)
-            .and_then(|opt| opt.as_ref())
-            .unwrap_or(&rev_id);
-        if !rev_meta.contains_key(origin_id) {
-            let change = match change_cache.get(origin_id) {
-                Some(cached) => Rc::clone(cached),
-                None => {
-                    let loaded = Rc::new(listing.change(origin_id)?);
-                    change_cache.insert(origin_id.clone(), Rc::clone(&loaded));
-                    loaded
-                }
-            };
-            let (time, signer, _tag) = listing.revision_origin(origin_id, &change);
-            rev_meta.insert(
-                origin_id.clone(),
-                RevisionMeta {
-                    change_id: change.id.render(),
-                    revision_hex: hex::encode(origin_id.digest()),
-                    revision_prefix: hex_prefix(origin_id.digest(), HEX_PREFIX),
-                    time,
-                    timestamp: format_time(time),
-                    signer,
-                },
-            );
-        }
-        let line_bytes = target_lines.get(idx_0).copied().unwrap_or(&[]);
-        rows.push((idx_0.saturating_add(1), origin_id, line_bytes));
+    // Build revision metadata once per unique originating revision.
+    let mut rev_meta = Vec::with_capacity(attributed.revs().len());
+    for origin_id in attributed.revs() {
+        let change = match change_cache.get(origin_id) {
+            Some(cached) => Rc::clone(cached),
+            None => {
+                let loaded = Rc::new(listing.change(origin_id)?);
+                change_cache.insert(origin_id.clone(), Rc::clone(&loaded));
+                loaded
+            }
+        };
+        let (time, signer, _tag) = listing.revision_origin(origin_id, &change);
+        rev_meta.push(RevisionMeta {
+            change_id: change.id.render(),
+            revision_hex: hex::encode(origin_id.digest()),
+            revision_prefix: hex_prefix(origin_id.digest(), HEX_PREFIX),
+            time,
+            timestamp: format_time(time),
+            signer,
+        });
     }
 
+    Ok(PreparedAnnotate {
+        rev_id,
+        target_bytes,
+        start_idx,
+        end_exclusive,
+        attributed,
+        rev_meta,
+    })
+}
+
+fn stream_annotate_human(
+    prepared: &PreparedAnnotate,
+    presentation: crate::term::Presentation,
+    writer: &mut crate::term::PagedWriter,
+) -> Result<(), CliError> {
+    if prepared.start_idx >= prepared.end_exclusive || writer.is_closed() {
+        return Ok(());
+    }
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
+    let change_unique = shortest_unique_prefixes(
+        prepared.rev_meta.iter().map(|m| m.change_id.as_str()),
+        MIN_UNIQUE_PREFIX,
+    );
+    let rev_unique = shortest_unique_prefixes(
+        prepared.rev_meta.iter().map(|m| m.revision_hex.as_str()),
+        MIN_UNIQUE_PREFIX,
+    );
+    let formatted_times: Vec<String> = prepared
+        .rev_meta
+        .iter()
+        .map(|meta| format_timestamp(meta.time, presentation.time, now_ms))
+        .collect();
+    let max_time_width = formatted_times.iter().map(String::len).max().unwrap_or(0);
+    let max_signer_width = prepared
+        .rev_meta
+        .iter()
+        .map(|m| display_width(&m.signer))
+        .max()
+        .unwrap_or(0);
+    let line_no_width = prepared.end_exclusive.max(1).to_string().len();
+
+    // Precompute styled prefix per unique revision so the per-line loop does minimal work.
+    let styled_prefixes: Vec<String> = prepared
+        .rev_meta
+        .iter()
+        .zip(formatted_times.iter())
+        .map(|(meta, time_plain)| {
+            let change_u = change_unique
+                .get(&meta.change_id)
+                .copied()
+                .unwrap_or(MIN_UNIQUE_PREFIX);
+            let rev_u = rev_unique
+                .get(&meta.revision_hex)
+                .copied()
+                .unwrap_or(MIN_UNIQUE_PREFIX);
+            let change_styled = style.format_unique_prefix(
+                prefix(&meta.change_id, CHANGE_PREFIX),
+                change_u,
+                Style::change_id_unique,
+            );
+            let rev_styled =
+                style.format_unique_prefix(&meta.revision_prefix, rev_u, Style::revision_id_unique);
+            let time_padded = format!("{time_plain:<max_time_width$}");
+            let time_styled = style.timestamp(&time_padded);
+            let signer_padded = pad_right_display_width(&meta.signer, max_signer_width);
+            let signer_styled = style.signer(&signer_padded);
+            format!("{change_styled} {rev_styled} {time_styled} {signer_styled}")
+        })
+        .collect();
+
+    let mut line_buf = String::with_capacity(256);
+    let mut lines_iter = iter_blame_lines(&prepared.target_bytes).skip(prepared.start_idx);
+    for &BlameRun {
+        start,
+        len,
+        rev_idx,
+    } in prepared.attributed.runs()
+    {
+        if writer.is_closed() {
+            break;
+        }
+        let Some(rev_prefix) = styled_prefixes.get(rev_idx) else {
+            continue;
+        };
+        for offset in 0..len {
+            if writer.is_closed() {
+                break;
+            }
+            let line_no = prepared
+                .start_idx
+                .saturating_add(start)
+                .saturating_add(offset)
+                .saturating_add(1);
+            let line_bytes = lines_iter.next().unwrap_or(&[]);
+            line_buf.clear();
+            let line_no_padded = format!("{line_no:>line_no_width$}");
+            let line_no_styled = style.line_number(&line_no_padded);
+            let _ = writeln!(
+                line_buf,
+                "{rev_prefix} {line_no_styled}: {}",
+                escape(line_bytes),
+            );
+            writer.write_str(&line_buf)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn annotate_with_listing<S: ObjectStore>(
+    repo: &Repo,
+    idx: &crate::ops::OpIndex,
+    listing: &mut Listing<'_, S>,
+    names: &[Vec<u8>],
+    revision: Option<&str>,
+    range: Option<(usize, usize)>,
+    as_json: bool,
+) -> Result<String, CliError> {
+    let prepared = prepare_annotate(repo, idx, listing, names, revision, range)?;
     let path_bytes = join_names(names);
     if as_json {
-        let rev_hex = hex::encode(rev_id.digest());
+        let rev_hex = hex::encode(prepared.rev_id.digest());
         let path_str = bytes_to_json_str(&path_bytes);
-        let content_bytes: usize = rows
-            .iter()
-            .fold(0usize, |acc, (_, _, line)| acc.saturating_add(line.len()));
-        let capacity = 256usize
-            .saturating_add(path_str.len())
-            .saturating_add(rows.len().saturating_mul(280))
-            .saturating_add(content_bytes);
-        let out = json::success_stream("file annotate", capacity, |w| {
+        let out = json::success_stream("file annotate", 256, |w| {
             w.object(|data| {
                 data.field_str("revision", &rev_hex);
                 data.field_str("path", &path_str);
                 data.field_array("lines", |arr| {
-                    for &(line_no, origin_id, line_bytes) in &rows {
-                        let Some(meta) = rev_meta.get(origin_id) else {
+                    let mut lines_iter =
+                        iter_blame_lines(&prepared.target_bytes).skip(prepared.start_idx);
+                    for run in prepared.attributed.runs() {
+                        let Some(meta) = prepared.rev_meta.get(run.rev_idx) else {
                             continue;
                         };
-                        let content = bytes_to_json_str(line_bytes);
-                        arr.object(|line| {
-                            line.field_u64("line_number", u64::try_from(line_no).unwrap_or(0));
-                            line.field_str("change_id", &meta.change_id);
-                            line.field_str("revision", &meta.revision_hex);
-                            line.field_u64("time", meta.time);
-                            line.field_str("timestamp", &meta.timestamp);
-                            line.field_str("signer", &meta.signer);
-                            line.field_str("content", &content);
-                        });
+                        for offset in 0..run.len {
+                            let line_no = prepared
+                                .start_idx
+                                .saturating_add(run.start)
+                                .saturating_add(offset)
+                                .saturating_add(1);
+                            let line_bytes = lines_iter.next().unwrap_or(&[]);
+                            let content = bytes_to_json_str(line_bytes);
+                            arr.object(|line| {
+                                line.field_u64("line_number", u64::try_from(line_no).unwrap_or(0));
+                                line.field_str("change_id", &meta.change_id);
+                                line.field_str("revision", &meta.revision_hex);
+                                line.field_u64("time", meta.time);
+                                line.field_str("timestamp", &meta.timestamp);
+                                line.field_str("signer", &meta.signer);
+                                line.field_str("content", &content);
+                            });
+                        }
                     }
                 });
             });
@@ -337,69 +503,15 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
         return Ok(out);
     }
 
-    let presentation = listing.presentation();
-    let style = presentation.style();
-    let now_ms = SystemClock.now();
-    let change_unique = shortest_unique_prefixes(
-        rev_meta.values().map(|m| m.change_id.as_str()),
-        MIN_UNIQUE_PREFIX,
+    let buf = pqvcs_cli_runtime::run_context::OutputBuffer::new();
+    let ctx = RunContext::without_directory(listing.presentation()).with_output_buffers(
+        buf.clone(),
+        pqvcs_cli_runtime::run_context::OutputBuffer::new(),
     );
-    let rev_unique = shortest_unique_prefixes(
-        rev_meta.values().map(|m| m.revision_hex.as_str()),
-        MIN_UNIQUE_PREFIX,
-    );
-    let formatted_times: HashMap<&ObjectId, String> = rev_meta
-        .iter()
-        .map(|(id, meta)| (id, format_timestamp(meta.time, presentation.time, now_ms)))
-        .collect();
-    let max_time_width = rows
-        .iter()
-        .filter_map(|(_, origin_id, _)| formatted_times.get(origin_id).map(String::len))
-        .max()
-        .unwrap_or(0);
-    let max_signer_width = rows
-        .iter()
-        .filter_map(|(_, origin_id, _)| rev_meta.get(origin_id).map(|m| display_width(&m.signer)))
-        .max()
-        .unwrap_or(0);
-    let line_no_width = rows.last().map_or(1, |(n, _, _)| n.to_string().len());
-
-    let mut out = String::new();
-    for (line_no, origin_id, line_bytes) in &rows {
-        let Some(meta) = rev_meta.get(origin_id) else {
-            continue;
-        };
-        let change_u = change_unique
-            .get(&meta.change_id)
-            .copied()
-            .unwrap_or(MIN_UNIQUE_PREFIX);
-        let rev_u = rev_unique
-            .get(&meta.revision_hex)
-            .copied()
-            .unwrap_or(MIN_UNIQUE_PREFIX);
-        let change_styled = style.format_unique_prefix(
-            prefix(&meta.change_id, CHANGE_PREFIX),
-            change_u,
-            Style::change_id_unique,
-        );
-        let rev_styled =
-            style.format_unique_prefix(&meta.revision_prefix, rev_u, Style::revision_id_unique);
-        let time_plain = formatted_times
-            .get(origin_id)
-            .map_or(meta.timestamp.as_str(), String::as_str);
-        let time_padded = format!("{time_plain:<max_time_width$}");
-        let time_styled = style.timestamp(&time_padded);
-        let signer_padded = pad_right_display_width(&meta.signer, max_signer_width);
-        let signer_styled = style.signer(&signer_padded);
-        let line_no_padded = format!("{line_no:>line_no_width$}");
-        let line_no_styled = style.line_number(&line_no_padded);
-        let _ = writeln!(
-            out,
-            "{change_styled} {rev_styled} {time_styled} {signer_styled} {line_no_styled}: {}",
-            escape(line_bytes),
-        );
-    }
-    Ok(out)
+    let mut writer = ctx.paged_writer();
+    stream_annotate_human(&prepared, listing.presentation(), &mut writer)?;
+    writer.finish()?;
+    Ok(String::from_utf8_lossy(&buf.take_bytes()).into_owned())
 }
 
 /// Prints the verified raw bytes of a file at a revision to stdout.

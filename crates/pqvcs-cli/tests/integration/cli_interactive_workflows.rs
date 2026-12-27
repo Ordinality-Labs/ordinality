@@ -490,6 +490,31 @@ LB=$(grep "commit B$" "$FILE" | head -n 1)
 }
 
 #[test]
+fn interactive_rebase_exec_preserves_double_quoted_paths_with_spaces() {
+    let ord = OrdHarness::new("interactive-rebase-exec-quoted");
+    init_repo(&ord);
+
+    write(&ord, "base.txt", b"base\n");
+    ok(ord.run(["save", "-m", "base"]));
+
+    write(&ord, "step1.txt", b"one\n");
+    ok(ord.run(["save", "-m", "step 1"]));
+
+    let spaced_dir = ord.work().join("dir with spaces");
+    fs::create_dir_all(&spaced_dir).unwrap();
+    let marker = spaced_dir.join("exec marker.txt");
+    let exec_cmd = format!(r#"echo "quoted value" > "{}""#, marker.display());
+
+    ok(ord.run(["rebase", "-s", "@-", "-d", "@--", "--exec", &exec_cmd]));
+    let contents = fs::read_to_string(&marker).unwrap();
+    assert!(
+        contents.contains("quoted value"),
+        "expected quoted output in spaced path, got: {contents:?}"
+    );
+    ok(ord.run(["verify"]));
+}
+
+#[test]
 fn restore_patch_and_stash_patch_with_back_navigation() {
     let ord = OrdHarness::new("restore-and-stash-patch");
     init_repo(&ord);
