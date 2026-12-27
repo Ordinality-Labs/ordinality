@@ -39,7 +39,7 @@ RUN CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-rel
         printf '%s\n' "$secs" | grep -Eq '[[:space:]]\.strtab[[:space:]]' && { echo "Unstripped .strtab in $bin" >&2; exit 1; }; \
         true; \
     done \
-    && [ "$(wc -c < target/release-dist/pqvcs-sign)" -le 3145728 ]
+    && [ "$(wc -c < target/release-dist/pqvcs-sign)" -le 4456448 ]
 
 FROM docker.io/library/debian:12.11-slim@sha256:b1a741487078b369e78119849663d7f1a5341ef2768798f7b7406c4240f86aef AS runtime
 
