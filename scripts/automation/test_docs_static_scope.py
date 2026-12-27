@@ -74,6 +74,9 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
                     self.assertEqual(out["automation"], "true")
                     self.assertEqual(out["appliance_container"], "true")
                     self.assertEqual(out["tier"], "automation")
+                elif docs_path == "CONTRIBUTING.md":
+                    self.assertEqual(out["automation"], "true")
+                    self.assertEqual(out["tier"], "automation")
                 else:
                     self.assertEqual(out["tier"], "docs")
 
