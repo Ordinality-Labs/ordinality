@@ -173,7 +173,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("python3 docs/m7/gen_wire_table.py --check", conformance_static_block)
         self.assertIn("! -name 'test_qualification_cases.py'", conformance_static_block)
 
-        for job_name in ("linux_build", "linux_secondary", "linux_shard", "linux_refusals", "linux_e5"):
+        for job_name in ("linux_build", "linux_secondary", "linux_shard", "linux_refusals", "linux_e5", "linux_cli_smoke"):
             with self.subTest(linux_job=job_name):
                 self.assertIn(
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
@@ -452,6 +452,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 "LINUX_SHARD_RESULT": "skipped",
                 "LINUX_REFUSALS_RESULT": "skipped",
                 "LINUX_E5_RESULT": "skipped",
+                "LINUX_CLI_SMOKE_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
@@ -473,6 +474,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 LINUX_SHARD_RESULT="success",
                 LINUX_REFUSALS_RESULT="success",
                 LINUX_E5_RESULT="success",
+                LINUX_CLI_SMOKE_RESULT="success",
             )
             base_env.update(overrides)
             return base_env
@@ -505,9 +507,45 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             ("rust_and_sign_action_pr_passes_when_all_succeed", rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"), 0, "verify=true"),
             ("rust_and_sign_action_pr_fails_when_sign_action_fails", rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="failure"), 1, None),
             ("rust_ready_pr_fails_when_automation_fails", rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
+            ("rust_ready_pr_fails_when_cli_smoke_fails", rust_env(LINUX_CLI_SMOKE_RESULT="failure"), 1, None),
+            ("rust_ready_pr_fails_when_cli_smoke_skipped", rust_env(LINUX_CLI_SMOKE_RESULT="skipped"), 1, None),
+            ("non_rust_ready_pr_fails_when_cli_smoke_fails", non_rust_env(LINUX_CLI_SMOKE_RESULT="failure"), 1, None),
         ]
 
         self.run_gate_script_cases(gate_script, cases, base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV, "SCOPE_DOCTEST": "false"}, use_github_output=True, subtest_key="case")
+
+    def test_check_workflow_linux_cli_smoke_parallel_job_contract(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        linux_build_body = self._extract_check_workflow_job_body(workflow_text, "linux_build")
+        self.assertNotIn("cargo build --locked --release -p pqvcs-cli --bin ord", linux_build_body)
+        self.assertNotIn("scripts/agent-workflows-doc-smoke.sh", linux_build_body)
+        self.assertNotIn("docs/prototypes/prototype_audit.py", linux_build_body)
+
+        cli_smoke_body = self._extract_check_workflow_job_body(workflow_text, "linux_cli_smoke")
+        cli_smoke_lines = {line.strip() for line in cli_smoke_body.splitlines()}
+        self.assertIn("name: check (linux cli smoke)", cli_smoke_lines)
+        self.assertIn("needs: [scope, linux_build]", cli_smoke_lines)
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
+            cli_smoke_lines,
+        )
+        self.assertNotIn("uses: ./actions/setup-rust-toolchain", cli_smoke_body)
+        self.assertNotIn("cargo build", cli_smoke_body)
+        self.assertNotIn("cargo-nextest", cli_smoke_body)
+        self.assertIn("name: linux-nextest-archive", cli_smoke_body)
+        self.assertIn("target/debug/ord", cli_smoke_body)
+        self.assertIn('bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
+        self.assertIn('python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"', cli_smoke_body)
+
+        linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
+        needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
+        self.assertIsNotNone(needs_match, "missing needs list in linux job")
+        assert needs_match is not None
+        needs_jobs = [item.strip() for item in needs_match.group(1).split(",")]
+        self.assertIn("linux_cli_smoke", needs_jobs)
+        self.assertIn("LINUX_CLI_SMOKE_RESULT: ${{ needs.linux_cli_smoke.result }}", linux_body)
+        self.assertIn('"linux_cli_smoke:$LINUX_CLI_SMOKE_RESULT"', linux_body)
 
     def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")

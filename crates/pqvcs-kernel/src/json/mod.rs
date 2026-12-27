@@ -1,10 +1,18 @@
-//! Minimal zero-dependency JSON serializer and envelope helpers.
+//! Minimal zero-dependency JSON serializer, parser, and envelope helpers.
 //!
 //! Shared by machine-readable CLI surfaces (`ord` and `pqvcs-sign`) so both
-//! binaries emit byte-for-byte consistent minified JSON without introducing a
-//! third-party serialization dependency into the trust crates.
+//! binaries emit byte-for-byte consistent minified JSON and parse untrusted
+//! JSON inputs without introducing a third-party serialization dependency into
+//! the trust crates.
+
+mod parse;
 
 use std::io::{self, Write as _};
+
+pub use self::parse::{
+    parse_with_options, DuplicateKeyPolicy, JsonParseError, JsonValue, LeadingZeroPolicy,
+    NumberMode, ParseOptions, SurrogatePolicy,
+};
 
 /// A small JSON value. Object members keep their insertion order so output is
 /// byte-for-byte reproducible.
