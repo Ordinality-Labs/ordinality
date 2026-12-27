@@ -1,14 +1,15 @@
 #!/usr/bin/env sh
 # Pre-push hook (T1 by default): runs privacy and hygiene checks on every
 # non-delete push over its pushed commit range, classifies pushed ref ranges
-# with scripts/ci-scope.sh, runs workflow action-pin checks and path-targeted
-# automation unit tests when relevant paths change, and runs targeted worker
-# checks (scripts/check.sh --worker / pwsh scripts/check.ps1 -Worker with
+# with scripts/ci-scope.sh, runs workflow action-pin checks, path-targeted
+# automation unit tests, Pulumi TypeScript checks, and Sentry telemetry
+# sidecar checks when relevant paths change, and runs targeted worker checks
+# (scripts/check.sh --worker / pwsh scripts/check.ps1 -Worker with
 # PROPTEST_CASES=16) when Rust paths change. Set ORD_FULL_PREPUSH=1 to run
-# the full automation and workspace validation suite matching CI. Fast-paths
-# verified zero-commit/zero-diff tag and branch pushes, and fails open on
-# ref-resolution or diff errors, empty stdin, or branch creations with no
-# resolvable upstream base.
+# the full automation, standalone package, and workspace validation suite
+# matching CI. Fast-paths verified zero-commit/zero-diff tag and branch
+# pushes, and fails open on ref-resolution or diff errors, empty stdin, or
+# branch creations with no resolvable upstream base.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -171,6 +172,55 @@ without_hook_git_environment_command() {
     esac
 }
 
+run_npm_in_dir() {
+    _npm_dir="$1"
+    shift
+    (
+        cd "$_npm_dir"
+        without_hook_git_environment_command "$python_bin" npm "$@"
+    )
+}
+
+run_pulumi_package_checks() {
+    _pkg_dir="$1"
+    if [ ! -f "$_pkg_dir/package.json" ]; then
+        return 0
+    fi
+    if ! command -v npm >/dev/null 2>&1; then
+        printf 'FAILED [pre-push]: npm is required for Pulumi TypeScript checks in %s but was not found on PATH.\n' "$_pkg_dir" >&2
+        printf 'Install Node.js/npm and install dependencies with:\n' >&2
+        printf '  (cd %s && npm ci)\n' "$_pkg_dir" >&2
+        exit 1
+    fi
+    if [ ! -d "$_pkg_dir/node_modules" ]; then
+        printf 'FAILED [pre-push]: %s/node_modules is missing for Pulumi TypeScript checks.\n' "$_pkg_dir" >&2
+        printf 'Install dependencies with:\n' >&2
+        printf '  (cd %s && npm ci)\n' "$_pkg_dir" >&2
+        exit 1
+    fi
+    step "Pulumi typecheck ($_pkg_dir)" run_npm_in_dir "$_pkg_dir" run typecheck
+    step "Pulumi build ($_pkg_dir)" run_npm_in_dir "$_pkg_dir" run build
+}
+
+run_sentry_sidecar_checks() {
+    if [ ! -f "sidecars/sentry-telemetry/Cargo.toml" ]; then
+        return 0
+    fi
+    if [ "$cargo_env_sourced" = "false" ]; then
+        # shellcheck source=scripts/cargo-env.sh
+        . "$repo_root/scripts/cargo-env.sh"
+        cargo_env_sourced=true
+    fi
+    step "Sentry sidecar cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
+    step "Sentry sidecar cargo check" without_hook_git_environment_command "$python_bin" cargo check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+    step "Sentry sidecar cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
+    if command -v cargo-nextest >/dev/null 2>&1; then
+        step "Sentry sidecar cargo nextest run" without_hook_git_environment_command "$python_bin" cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+    else
+        step "Sentry sidecar cargo test" without_hook_git_environment_command "$python_bin" cargo test --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+    fi
+}
+
 is_zero_oid() {
     case "$1" in
         ""|*[!0]*) return 1 ;;
@@ -186,6 +236,8 @@ fail_open_all() {
     needs_m8_lab=true
     needs_docs_static=true
     needs_binary_replay=true
+    needs_sentry_sidecar=true
+    needs_pulumi=true
     affected_crates=""
     rust_fail_open=true
 }
@@ -212,6 +264,8 @@ classify_diff() {
     parsed_m8_lab=""
     parsed_docs_static=""
     parsed_binary_replay=""
+    parsed_sentry_sidecar=""
+    parsed_pulumi=""
     parsed_affected_crates=""
     for line in $scope_out; do
         case "$line" in
@@ -224,6 +278,8 @@ classify_diff() {
             m8_lab=true|m8_lab=false) parsed_m8_lab="${line#m8_lab=}" ;;
             docs_static=true|docs_static=false) parsed_docs_static="${line#docs_static=}" ;;
             binary_replay=true|binary_replay=false) parsed_binary_replay="${line#binary_replay=}" ;;
+            sentry_sidecar=true|sentry_sidecar=false) parsed_sentry_sidecar="${line#sentry_sidecar=}" ;;
+            pulumi=true|pulumi=false) parsed_pulumi="${line#pulumi=}" ;;
             affected_crates=*) parsed_affected_crates="${line#affected_crates=}" ;;
         esac
     done
@@ -255,6 +311,12 @@ classify_diff() {
     fi
     if [ "$parsed_binary_replay" = "true" ]; then
         needs_binary_replay=true
+    fi
+    if [ "${parsed_sentry_sidecar:-true}" = "true" ]; then
+        needs_sentry_sidecar=true
+    fi
+    if [ "${parsed_pulumi:-true}" = "true" ]; then
+        needs_pulumi=true
     fi
     if [ -n "$parsed_affected_crates" ]; then
         affected_crates="${affected_crates:+${affected_crates},}${parsed_affected_crates}"
@@ -320,6 +382,9 @@ needs_automation=false
 needs_m8_lab=false
 needs_docs_static=false
 needs_binary_replay=false
+needs_sentry_sidecar=false
+needs_pulumi=false
+cargo_env_sourced=false
 
 while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
     if [ -z "${local_ref:-}" ] && [ -z "${local_sha:-}" ]; then
@@ -595,8 +660,8 @@ elif [ "$has_non_delete_push" = "true" ]; then
     exit 0
 fi
 
-if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ]; then
-    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, docs, or binary replay files changed; skipping remaining checks\n'
+if [ "${ORD_FULL_PREPUSH:-0}" != "1" ] && [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ] && [ "$needs_sentry_sidecar" = "false" ] && [ "$needs_pulumi" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, docs, binary replay, Sentry sidecar, or Pulumi files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -768,6 +833,15 @@ if [ "$needs_docs_static" = "true" ] || [ "$needs_action_pins" = "true" ] || [ "
     fi
 fi
 
+if [ "$needs_pulumi" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
+    run_pulumi_package_checks "infra/pulumi"
+    run_pulumi_package_checks "infra/pulumi/policy"
+fi
+
+if [ "$needs_sentry_sidecar" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
+    run_sentry_sidecar_checks
+fi
+
 if [ "$needs_rust" = "false" ]; then
     if [ "$needs_binary_replay" = "true" ]; then
         if [ -f docs/m8/test_qualification_cases.py ] && replay_ord_bin="$(resolve_replay_ord_bin)"; then
@@ -777,8 +851,11 @@ if [ "$needs_rust" = "false" ]; then
         fi
     fi
     if [ "$needs_deps" = "true" ]; then
-        # shellcheck source=scripts/cargo-env.sh
-        . "$repo_root/scripts/cargo-env.sh"
+        if [ "$cargo_env_sourced" = "false" ]; then
+            # shellcheck source=scripts/cargo-env.sh
+            . "$repo_root/scripts/cargo-env.sh"
+            cargo_env_sourced=true
+        fi
 
         generate_deps_cargo_metadata() {
             _out_path="$1"
