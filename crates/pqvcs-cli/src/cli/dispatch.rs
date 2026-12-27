@@ -132,7 +132,6 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    #[cfg(test)]
     pub(super) const ALL: [Self; 51] = [
         Self::Init,
         Self::Clone,
@@ -456,6 +455,20 @@ pub(super) struct StageOneMatch {
     help_level: HelpLevel,
 }
 
+impl StageOneMatch {
+    pub(super) const fn new(
+        top: TopCommand,
+        child: Option<NestedChild>,
+        help_level: HelpLevel,
+    ) -> Self {
+        Self {
+            top,
+            child,
+            help_level,
+        }
+    }
+}
+
 #[cfg(test)]
 impl StageOneMatch {
     pub(super) fn top(self) -> TopCommand {
@@ -476,7 +489,7 @@ fn is_hyphen_prefixed(arg: &OsStr) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LeadingScan {
+pub(super) enum LeadingScan {
     Token(usize),
     HelpFlag,
     VersionFlag(usize),
@@ -487,7 +500,7 @@ enum LeadingScan {
 /// Scan leading global flags starting at `idx`, classifying what immediately
 /// follows them so stage-one dispatch, shallow top-level help, and flagged
 /// version validation share the exact same global-flag rules.
-fn scan_leading_global_flags(args: &[OsString], mut idx: usize) -> LeadingScan {
+pub(super) fn scan_leading_global_flags(args: &[OsString], mut idx: usize) -> LeadingScan {
     while let Some(arg) = args.get(idx) {
         let Some(text) = arg.to_str() else {
             return LeadingScan::Fallback;
