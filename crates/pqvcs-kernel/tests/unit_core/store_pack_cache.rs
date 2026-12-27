@@ -320,18 +320,116 @@ fn single_hits_perform_only_dir_stats_and_zero_index_stats() {
     let total_before = cache.metadata_stat_count();
 
     for (id, expected) in &all_objects {
+        assert!(cache.contains(id).unwrap());
         assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
     }
 
-    assert_eq!(
-        cache.dir_stat_count().saturating_sub(dir_before),
-        total_objects
-    );
+    // Steady-state warm hits skip `read_dir_stamp()` and perform zero stat(2) calls.
+    assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 0);
     assert_eq!(cache.index_stat_count().saturating_sub(idx_before), 0);
+    assert_eq!(cache.metadata_stat_count().saturating_sub(total_before), 0);
+}
+
+#[test]
+fn external_pack_removal_triggers_refresh_and_retry() {
+    let dir = TestDir::new("pack-cache-external-removal");
+    let packs = dir.path().join("packs");
+    let (id1, b1) = make_blob(b"replaced-pack-blob-1");
+    let (id2, b2) = make_blob(b"removed-pack-blob-2");
+
+    let summary1 = pack::write_pack(
+        &packs,
+        HashAlgorithm::Sha384,
+        vec![(id1.clone(), b1.clone()), (id2.clone(), b2.clone())],
+    )
+    .unwrap();
+
+    // Warm the index via snapshot without opening `.pack` handles.
+    let cache = PackCache::new(packs.clone());
+    assert!(cache.snapshot().unwrap().contains(&id1).unwrap());
+    assert_eq!(cache.open_handle_count(), 0);
+
+    // Simulate external consolidation: publish a replacement pack containing `id1`
+    // only, then unlink the old `.idx` and `.pack`.
+    let _summary2 = pack::write_pack(
+        &packs,
+        HashAlgorithm::Sha384,
+        vec![(id1.clone(), b1.clone())],
+    )
+    .unwrap();
+    fs::remove_file(&summary1.idx_path).unwrap();
+    fs::remove_file(&summary1.pack_path).unwrap();
+
+    // `id1` hits the stale merged index pointing to the unlinked `.pack`, gets
+    // NotFound, refreshes once, and succeeds from the replacement pack.
+    assert_eq!(cache.get(&id1).unwrap(), Some(b1));
+    // `id2` was removed along with the old pack and now resolves to None.
+    assert_eq!(cache.get(&id2).unwrap(), None);
+}
+
+#[test]
+fn merged_index_supports_multiple_algorithms_duplicates_and_many_packs() {
+    let dir = TestDir::new("pack-cache-merged-multi");
+    let packs = dir.path().join("packs");
+
+    let make_sha512 = |content: &[u8]| {
+        let encoded = Blob {
+            content: content.to_vec(),
+        }
+        .encode()
+        .unwrap();
+        let id = ObjectId::of_encoded(HashAlgorithm::Sha512, &encoded);
+        (id, encoded)
+    };
+
+    let (dup_id, dup_bytes) = make_blob(b"duplicate-across-packs");
+    let mut sha384_items = Vec::new();
+    let pack_count: usize = 64;
+    for p in 0..pack_count {
+        let mut batch = Vec::new();
+        if p == 0 || p == 31 {
+            batch.push((dup_id.clone(), dup_bytes.clone()));
+        }
+        for j in 0..4 {
+            let item = make_blob(format!("merged-pack-{p}-obj-{j}").as_bytes());
+            batch.push(item.clone());
+            sha384_items.push(item);
+        }
+        pack::write_pack(&packs, HashAlgorithm::Sha384, batch).unwrap();
+    }
+
+    let (sha512_id, sha512_bytes) = make_sha512(b"sha512-packed-blob");
+    pack::write_pack(
+        &packs,
+        HashAlgorithm::Sha512,
+        vec![(sha512_id.clone(), sha512_bytes.clone())],
+    )
+    .unwrap();
+
+    let cache = PackCache::new(packs);
+    let snap = cache.snapshot().unwrap();
+    assert_eq!(snap.pack_count(), pack_count + 1);
+    assert!(snap.contains(&dup_id).unwrap());
     assert_eq!(
-        cache.metadata_stat_count().saturating_sub(total_before),
-        total_objects
+        snap.lookup_uncompressed_len(&dup_id).unwrap(),
+        Some(u32::try_from(dup_bytes.len()).unwrap())
     );
+    assert!(snap.contains(&sha512_id).unwrap());
+
+    let dir_before = cache.dir_stat_count();
+    let idx_before = cache.index_stat_count();
+    for (id, expected) in &sha384_items {
+        assert!(cache.contains(id).unwrap());
+        assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
+    }
+    assert_eq!(cache.get(&dup_id).unwrap(), Some(dup_bytes));
+    assert_eq!(cache.get(&sha512_id).unwrap(), Some(sha512_bytes));
+
+    // All warm hits across 65 packfiles perform zero filesystem metadata stats.
+    assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 0);
+    assert_eq!(cache.index_stat_count().saturating_sub(idx_before), 0);
+    // Bounded handle pool stays at or below default limit (32) despite 65 packs.
+    assert!(cache.open_handle_count() <= 32);
 }
 
 #[test]

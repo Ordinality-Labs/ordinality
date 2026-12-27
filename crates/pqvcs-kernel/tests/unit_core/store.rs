@@ -5,7 +5,10 @@ use pqvcs_kernel::store::{FsStore, MemoryStore, ObjectStore};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::object::{Blob, Chunk};
-use pqvcs_kernel::store::{try_map_parallel, BatchWorkerPool, PreparedObject};
+use pqvcs_kernel::store::{
+    try_map_parallel, try_map_parallel_with_workers, worker_budget_from, BatchWorkerPool,
+    PreparedObject,
+};
 use pqvcs_kernel_test_support::unit_test_dir::TestDir;
 
 fn random_id(alg: HashAlgorithm) -> ObjectId {
@@ -190,17 +193,97 @@ fn batch_get_returns_first_missing_id_deterministically() {
 }
 
 #[test]
+fn worker_budget_from_honors_override_nextest_and_cap() {
+    use std::ffi::OsStr;
+    use std::num::NonZeroUsize;
+
+    let one = NonZeroUsize::new(1);
+    let four = NonZeroUsize::new(4);
+    let sixteen = NonZeroUsize::new(16);
+
+    // Under NEXTEST with no valid override, drop to 1 worker.
+    assert_eq!(worker_budget_from(8, None, Some(OsStr::new("1")), four), 1);
+    assert_eq!(
+        worker_budget_from(16, None, Some(OsStr::new("1")), sixteen),
+        1
+    );
+    assert_eq!(worker_budget_from(8, None, Some(OsStr::new("1")), None), 1);
+    assert_eq!(
+        worker_budget_from(8, Some(OsStr::new("")), Some(OsStr::new("1")), four),
+        1
+    );
+    assert_eq!(
+        worker_budget_from(8, Some(OsStr::new("0")), Some(OsStr::new("1")), four),
+        1
+    );
+    assert_eq!(
+        worker_budget_from(8, Some(OsStr::new("invalid")), Some(OsStr::new("1")), four),
+        1
+    );
+
+    // Positive override takes precedence over both NEXTEST and available_parallelism,
+    // clamped to the caller's max_workers cap.
+    assert_eq!(
+        worker_budget_from(8, Some(OsStr::new("1")), Some(OsStr::new("1")), four),
+        1
+    );
+    assert_eq!(
+        worker_budget_from(8, Some(OsStr::new("2")), Some(OsStr::new("1")), four),
+        2
+    );
+    assert_eq!(
+        worker_budget_from(8, Some(OsStr::new("2")), Some(OsStr::new("1")), one),
+        2
+    );
+    assert_eq!(
+        worker_budget_from(8, Some(OsStr::new(" 4 ")), Some(OsStr::new("1")), None),
+        4
+    );
+    assert_eq!(
+        worker_budget_from(8, Some(OsStr::new("12")), Some(OsStr::new("1")), sixteen),
+        8
+    );
+    assert_eq!(
+        worker_budget_from(16, Some(OsStr::new("12")), None, four),
+        12
+    );
+
+    // Outside NEXTEST (unset or empty NEXTEST), clamp available_parallelism to 1..=cap.
+    assert_eq!(worker_budget_from(8, None, None, four), 4);
+    assert_eq!(worker_budget_from(8, None, Some(OsStr::new("")), four), 4);
+    assert_eq!(worker_budget_from(8, None, None, sixteen), 8);
+    assert_eq!(worker_budget_from(16, None, None, sixteen), 16);
+    assert_eq!(worker_budget_from(8, None, None, one), 1);
+    assert_eq!(worker_budget_from(8, None, None, None), 1);
+
+    // Degenerate max_workers == 0 still returns at least 1.
+    assert_eq!(worker_budget_from(0, None, None, four), 1);
+    assert_eq!(
+        worker_budget_from(0, Some(OsStr::new("4")), Some(OsStr::new("1")), four),
+        1
+    );
+}
+
+#[test]
 fn try_map_parallel_returns_lowest_index_error() {
     let items: Vec<usize> = (0..32).collect();
-    let err = try_map_parallel(&items, |&i| {
+    let expected = ObjectId::of_encoded(HashAlgorithm::Sha384, &7usize.to_be_bytes());
+    let mapper = |&i: &usize| {
         if i == 7 || i == 19 || i == 25 {
             let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &i.to_be_bytes());
             return Err(KernelError::NotFound(id));
         }
         Ok(i * 2)
-    })
-    .unwrap_err();
-    let expected = ObjectId::of_encoded(HashAlgorithm::Sha384, &7usize.to_be_bytes());
+    };
+
+    // Exercise explicit multi-worker path deterministically even under NEXTEST=1.
+    for _ in 0..8 {
+        let err = try_map_parallel_with_workers(&items, 4, mapper).unwrap_err();
+        assert!(matches!(err, KernelError::NotFound(ref id) if *id == expected));
+    }
+
+    // Also verify the default budget entry point produces the identical error.
+    let err = try_map_parallel(&items, mapper).unwrap_err();
     assert!(matches!(err, KernelError::NotFound(ref id) if *id == expected));
 }
 
@@ -356,7 +439,7 @@ fn batch_worker_pool_preserves_order_and_reuses_workers() {
     use std::sync::{Arc, Mutex};
     use std::thread::ThreadId;
 
-    let pool = BatchWorkerPool::new(4);
+    let pool = BatchWorkerPool::with_exact_workers(4);
     assert_eq!(pool.active_workers(), 0, "pool must initialize lazily");
 
     let seen_threads = Arc::new(Mutex::new(HashSet::<ThreadId>::new()));
@@ -397,7 +480,7 @@ fn batch_worker_pool_preserves_order_and_reuses_workers() {
 
 #[test]
 fn batch_worker_pool_reports_lowest_index_error_deterministically() {
-    let pool = BatchWorkerPool::new(4);
+    let pool = BatchWorkerPool::with_exact_workers(4);
     for _ in 0..8 {
         let items: Vec<usize> = (0..64).collect();
         let err = pool
@@ -416,7 +499,7 @@ fn batch_worker_pool_reports_lowest_index_error_deterministically() {
 
 #[test]
 fn batch_worker_pool_handles_worker_panic_without_hanging() {
-    let pool = BatchWorkerPool::new(4);
+    let pool = BatchWorkerPool::with_exact_workers(4);
 
     let items: Vec<usize> = (0..32).collect();
     let err = pool

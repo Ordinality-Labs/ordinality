@@ -84,6 +84,10 @@ pub struct BootstrapOptions {
     pub repository_hash_algorithm: String,
     /// Repository signature profile identifier (default `"default"`).
     pub repository_signature_profile: String,
+    /// Optional pre-issued offline ML-DSA-87 signed license file to copy into the appliance state.
+    pub license_file: Option<PathBuf>,
+    /// Optional pinned ML-DSA-87 license issuer public key file corresponding to `license_file`.
+    pub license_issuer_public_key: Option<PathBuf>,
 }
 
 impl Default for BootstrapOptions {
@@ -110,6 +114,8 @@ impl Default for BootstrapOptions {
             repository_format: 1,
             repository_hash_algorithm: "sha384".to_owned(),
             repository_signature_profile: "pqvcs-profile-default-v1".to_owned(),
+            license_file: None,
+            license_issuer_public_key: None,
         }
     }
 }
@@ -135,6 +141,10 @@ pub struct BootstrapOutput {
     pub publisher_public_key: PathBuf,
     /// Path to the publisher secret key (`keys/publisher.key`).
     pub publisher_secret_key: PathBuf,
+    /// Path to the offline ML-DSA-87 signed appliance license (`license.txt`).
+    pub license_file: PathBuf,
+    /// Path to the pinned ML-DSA-87 license issuer public key (`keys/license-issuer.pub`).
+    pub license_issuer_public_key: PathBuf,
     /// Path to client mTLS credentials (`client-credentials.conf`).
     pub client_credentials: PathBuf,
     /// Path to operator mTLS credentials (`operator-credentials.conf`).
@@ -382,6 +392,8 @@ pub(super) fn build_daemon_common(
         "schema = {DAEMON_CONFIG_SCHEMA}\n\
 daemon = {daemon_kind}\n\
 deployment_mode = self-hosted-single-tenant\n\
+license.file = ../license.txt\n\
+license.issuer_public_key_file = ../keys/license-issuer.pub\n\
 bind = {bind}\n\
 tls_identity = {tls_identity}\n\
 logical_id = {logical_id}\n\
