@@ -92,8 +92,8 @@ class SetupRustBuildEnvAndSourceHashTest(unittest.TestCase):
         self.assertIn('enable-mold: "false"', release_text)
 
         preview_text = (ROOT / ".github" / "workflows" / "preview-release.yml").read_text(encoding="utf-8")
-        self.assertEqual(preview_text.count("uses: ./actions/setup-rust-build-env"), 3)
-        self.assertEqual(preview_text.count('enable-mold: "false"'), 3)
+        self.assertEqual(preview_text.count("uses: ./actions/setup-rust-build-env"), 4)
+        self.assertEqual(preview_text.count('enable-mold: "false"'), 4)
 
 
 if __name__ == "__main__":

@@ -1,16 +1,17 @@
 # Verify Ordinality .ocp proof bundles offline with `ord proof verify`.
 # By default, downloads and verifies a prebuilt `ord` binary (supporting
-# `v0.1.0-preview.N` preview archives verified against `SHA256SUMS.txt` or
-# standard GitHub Release archives verified against `SHA256SUMS` and GitHub
-# build provenance attestation), and verifies every matching `.ocp` file
-# offline. Set `build-from-source: "true"` to compile `pqvcs-cli` (`ord`)
-# from this repository's own source (with optional Cargo caching).
+# `v0.1.0-preview.N` preview archives verified against `SHA256SUMS` — with
+# fallback to `SHA256SUMS.txt` for earlier preview tags — or standard GitHub
+# Release archives verified against `SHA256SUMS` and GitHub build provenance
+# attestation), and verifies every matching `.ocp` file offline. Set
+# `build-from-source: "true"` to compile `pqvcs-cli` (`ord`) from this
+# repository's own source (with optional Cargo caching).
 #
 # Security rules kept by this file:
 # - every input reaches shell scripts through env:, never inline interpolation;
 # - downloaded preview archives are strictly SHA-256 verified against
-#   `SHA256SUMS.txt` before extraction and execution; checksum mismatches fail
-#   closed immediately without falling back;
+#   `SHA256SUMS` (or legacy `SHA256SUMS.txt`) before extraction and execution;
+#   checksum mismatches fail closed immediately without falling back;
 # - every external action is pinned to a full 40-character commit SHA;
 # - proof verification runs strictly offline without network access or
 #   repository write locks.
@@ -106,6 +107,7 @@ runs:
       shell: bash
       env:
         INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+        INPUT_VERSION: ${{ inputs.version }}
         GITHUB_TOKEN: ${{ inputs.token }}
       run: '"$GITHUB_ACTION_PATH/../fetch-preview-binary.sh" --binary ord --dest "$RUNNER_TEMP/ord-verify-proof-prebuilt"'
 

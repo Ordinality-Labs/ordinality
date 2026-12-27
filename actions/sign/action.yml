@@ -1,9 +1,9 @@
 # Sign release files and CI artifacts with pqvcs-sign (signing on-ramp,
 # Requirement 12). By default, downloads and verifies a prebuilt `pqvcs-sign`
 # binary (supporting pinned SHA-384 binaries, `v0.1.0-preview.N` preview
-# archives verified against `SHA256SUMS.txt`, or standard GitHub Release
-# archives verified against `SHA256SUMS` and GitHub build provenance
-# attestation), signs every matching file, verifies every signature against
+# archives verified against `SHA256SUMS` — with fallback to `SHA256SUMS.txt`
+# for earlier preview tags — or standard GitHub Release archives verified
+# against `SHA256SUMS` and GitHub build provenance attestation), signs every matching file, verifies every signature against
 # the key's own Key_ID, and attaches the .pqsig files to the release when
 # asked to. Set `build-from-source: "true"` to compile from this repository's
 # source (for forks or unreleased commits).
@@ -141,6 +141,7 @@ runs:
       shell: bash
       env:
         INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+        INPUT_VERSION: ${{ inputs.version }}
         GITHUB_TOKEN: ${{ inputs.token }}
       run: 'env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN "$GITHUB_ACTION_PATH/../fetch-preview-binary.sh" --binary pqvcs-sign --dest "$RUNNER_TEMP/pqvcs-sign-prebuilt"'
 

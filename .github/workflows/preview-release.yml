@@ -1,18 +1,21 @@
 name: preview-release
 
 # Build and publish early developer preview binaries (`ord` and `pqvcs-sign`)
-# for Linux (x86_64-unknown-linux-gnu), macOS Apple Silicon (aarch64-apple-darwin),
-# and Windows (x86_64-pc-windows-msvc), attest SHA256SUMS.txt build provenance,
+# for all 6 release targets: Linux (`x86_64-unknown-linux-gnu`,
+# `aarch64-unknown-linux-gnu`), macOS (`x86_64-apple-darwin`,
+# `aarch64-apple-darwin`), and Windows (`x86_64-pc-windows-msvc`,
+# `aarch64-pc-windows-msvc`), attest SHA256SUMS build provenance,
 # publish a GitHub Prerelease (`prerelease: true`), and push the evaluation
 # container to GHCR.
 #
 # Early-preview guardrails:
 # - Only `v0.1.0-preview.*` tags are published; every GitHub Release is marked
 #   strictly as a prerelease.
-# - Windows binaries reuse the two-environment deterministic build verification
-#   from `.github/workflows/repro.yml` and `scripts/repro-record.ps1`.
-# - macOS Apple Silicon preview binaries are ad-hoc signed / unsigned (not Apple
-#   Developer signed or notarized) until signing secrets are configured.
+# - Windows x86_64 binaries reuse the two-environment deterministic build
+#   verification from `.github/workflows/repro.yml` and `scripts/repro-record.ps1`.
+# - macOS preview binaries (Apple Silicon and Intel) are ad-hoc signed /
+#   unsigned (not Apple Developer signed or notarized) until signing secrets
+#   are configured.
 # - Every external action is pinned to a full 40-character commit SHA.
 
 on:
@@ -83,10 +86,18 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   build_linux:
-    name: build preview binaries (linux x86_64)
+    name: build preview binaries (${{ matrix.target }})
     needs: [resolve]
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
     env:
       CARGO_INCREMENTAL: 0
       LC_ALL: C
@@ -101,17 +112,29 @@ jobs:
           enable-mold: "false"
       - name: Build ord and pqvcs-sign (release-dist)
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS} }-C link-arg=-Wl,-z,pack-relative-relocs"
-          cargo build --locked --profile release-dist -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
-          ./target/release-dist/ord --version
-          ./target/release-dist/pqvcs-sign --version
+          rustup target add "$TARGET"
+          case "$TARGET" in
+            x86_64-unknown-linux-gnu)
+              export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS} }-C link-arg=-Wl,-z,pack-relative-relocs"
+              ;;
+            aarch64-unknown-linux-gnu)
+              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS} }-C link-arg=-Wl,-z,pack-relative-relocs"
+              ;;
+          esac
+          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+          "./target/${TARGET}/release-dist/ord" --version
+          "./target/${TARGET}/release-dist/pqvcs-sign" --version
       - name: Verify Linux ELF RELR packing
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          for bin in target/release-dist/ord target/release-dist/pqvcs-sign; do
+          for bin in "target/${TARGET}/release-dist/ord" "target/${TARGET}/release-dist/pqvcs-sign"; do
             dyn="$(readelf -d "$bin")"
             if ! grep -Fq '(RELR)' <<< "$dyn" || ! grep -Fq '(RELRSZ)' <<< "$dyn"; then
               echo "::error::Missing DT_RELR (RELR/RELRSZ) dynamic entries in ${bin}" >&2
@@ -119,25 +142,29 @@ jobs:
               exit 1
             fi
           done
-      - name: Package Linux archive
+      - name: Package Linux archives
         shell: bash
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          pkg_name="ordinality-${TAG}-x86_64-unknown-linux-gnu"
-          stage="$RUNNER_TEMP/$pkg_name"
-          rm -rf "$stage" dist-linux
-          mkdir -p "$stage" dist-linux
-          install -m 0755 target/release-dist/ord "$stage/ord"
-          install -m 0755 target/release-dist/pqvcs-sign "$stage/pqvcs-sign"
-          install -m 0644 LICENSE "$stage/LICENSE"
-          install -m 0644 NOTICE "$stage/NOTICE"
-          tar -C "$RUNNER_TEMP" -czf "dist-linux/${pkg_name}.tar.gz" "$pkg_name"
-          sha256sum "dist-linux/${pkg_name}.tar.gz"
+          rm -rf dist-linux stage
+          mkdir -p dist-linux stage/ord stage/pqvcs-sign
+          install -m 0755 "target/${TARGET}/release-dist/ord" stage/ord/ord
+          install -m 0644 LICENSE stage/ord/LICENSE
+          install -m 0644 NOTICE stage/ord/NOTICE
+          tar -C stage/ord -czf "dist-linux/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE
+
+          install -m 0755 "target/${TARGET}/release-dist/pqvcs-sign" stage/pqvcs-sign/pqvcs-sign
+          install -m 0644 LICENSE stage/pqvcs-sign/LICENSE
+          install -m 0644 NOTICE stage/pqvcs-sign/NOTICE
+          tar -C stage/pqvcs-sign -czf "dist-linux/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE
+
+          sha256sum "dist-linux/ord-${TAG}-${TARGET}.tar.gz" "dist-linux/pqvcs-sign-${TAG}-${TARGET}.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: preview-linux-archive
+          name: preview-archive-${{ matrix.target }}
           path: dist-linux/*.tar.gz
           retention-days: 1
           if-no-files-found: error
@@ -147,10 +174,18 @@ jobs:
         run: sccache --show-stats
 
   build_macos:
-    name: build preview binaries (macos aarch64)
+    name: build preview binaries (${{ matrix.target }})
     needs: [resolve]
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+          - target: aarch64-apple-darwin
+            os: macos-15
     env:
       CARGO_INCREMENTAL: 0
       LC_ALL: C
@@ -165,30 +200,37 @@ jobs:
           enable-mold: "false"
       - name: Build ord and pqvcs-sign (release-dist)
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          cargo build --locked --profile release-dist -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
-          ./target/release-dist/ord --version
-          ./target/release-dist/pqvcs-sign --version
-      - name: Package macOS archive
+          rustup target add "$TARGET"
+          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+          "./target/${TARGET}/release-dist/ord" --version
+          "./target/${TARGET}/release-dist/pqvcs-sign" --version
+      - name: Package macOS archives
         shell: bash
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          pkg_name="ordinality-${TAG}-aarch64-apple-darwin"
-          stage="$RUNNER_TEMP/$pkg_name"
-          rm -rf "$stage" dist-macos
-          mkdir -p "$stage" dist-macos
-          install -m 0755 target/release-dist/ord "$stage/ord"
-          install -m 0755 target/release-dist/pqvcs-sign "$stage/pqvcs-sign"
-          install -m 0644 LICENSE "$stage/LICENSE"
-          install -m 0644 NOTICE "$stage/NOTICE"
-          tar -C "$RUNNER_TEMP" -czf "dist-macos/${pkg_name}.tar.gz" "$pkg_name"
-          shasum -a 256 "dist-macos/${pkg_name}.tar.gz"
+          rm -rf dist-macos stage
+          mkdir -p dist-macos stage/ord stage/pqvcs-sign
+          install -m 0755 "target/${TARGET}/release-dist/ord" stage/ord/ord
+          install -m 0644 LICENSE stage/ord/LICENSE
+          install -m 0644 NOTICE stage/ord/NOTICE
+          tar -C stage/ord -czf "dist-macos/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE
+
+          install -m 0755 "target/${TARGET}/release-dist/pqvcs-sign" stage/pqvcs-sign/pqvcs-sign
+          install -m 0644 LICENSE stage/pqvcs-sign/LICENSE
+          install -m 0644 NOTICE stage/pqvcs-sign/NOTICE
+          tar -C stage/pqvcs-sign -czf "dist-macos/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE
+
+          shasum -a 256 "dist-macos/ord-${TAG}-${TARGET}.tar.gz" "dist-macos/pqvcs-sign-${TAG}-${TARGET}.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: preview-macos-archive
+          name: preview-archive-${{ matrix.target }}
           path: dist-macos/*.tar.gz
           retention-days: 1
           if-no-files-found: error
@@ -196,6 +238,51 @@ jobs:
         if: always() && steps.build_env.outputs.sccache-enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
+
+  build_windows_arm64:
+    name: build preview binaries (aarch64-pc-windows-msvc)
+    needs: [resolve]
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup Rust build environment
+        id: build_env
+        uses: ./actions/setup-rust-build-env
+        with:
+          enable-mold: "false"
+          enable-sccache: "false"
+          enable-aws-lc-prefix: "false"
+      - name: Build ord and pqvcs-sign (release-dist)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-pc-windows-msvc
+          cargo build --locked --profile release-dist --target aarch64-pc-windows-msvc -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+          ./target/aarch64-pc-windows-msvc/release-dist/ord.exe --version
+          ./target/aarch64-pc-windows-msvc/release-dist/pqvcs-sign.exe --version
+      - name: Package Windows ARM64 archives
+        shell: pwsh
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist-windows-arm64, stage/ord, stage/pqvcs-sign | Out-Null
+          Copy-Item target/aarch64-pc-windows-msvc/release-dist/ord.exe, LICENSE, NOTICE -Destination stage/ord/
+          Compress-Archive -Path stage/ord/ord.exe, stage/ord/LICENSE, stage/ord/NOTICE -DestinationPath "dist-windows-arm64/ord-$($env:TAG)-aarch64-pc-windows-msvc.zip" -Force
+
+          Copy-Item target/aarch64-pc-windows-msvc/release-dist/pqvcs-sign.exe, LICENSE, NOTICE -Destination stage/pqvcs-sign/
+          Compress-Archive -Path stage/pqvcs-sign/pqvcs-sign.exe, stage/pqvcs-sign/LICENSE, stage/pqvcs-sign/NOTICE -DestinationPath "dist-windows-arm64/pqvcs-sign-$($env:TAG)-aarch64-pc-windows-msvc.zip" -Force
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-archive-aarch64-pc-windows-msvc
+          path: dist-windows-arm64/*.zip
+          retention-days: 1
+          if-no-files-found: error
 
   build_windows:
     name: build reproducible preview binaries (windows x86_64, env ${{ matrix.env }})
@@ -307,7 +394,7 @@ jobs:
 
   publish_release:
     name: package, attest, and publish preview prerelease
-    needs: [resolve, build_linux, build_macos, verify_windows_repro]
+    needs: [resolve, build_linux, build_macos, build_windows_arm64, verify_windows_repro]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -318,16 +405,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Download Linux archive
+      - name: Download platform archives
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: preview-linux-archive
+          pattern: preview-archive-*
           path: release-assets
-      - name: Download macOS archive
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: preview-macos-archive
-          path: release-assets
+          merge-multiple: true
       - name: Download Windows binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -349,43 +432,44 @@ jobs:
             sha256sum -c ../repro-checksums/repro-sha256sums.txt
           )
 
-          win_pkg="ordinality-${TAG}-x86_64-pc-windows-msvc"
-          win_stage="$RUNNER_TEMP/$win_pkg"
-          rm -rf "$win_stage"
-          mkdir -p "$win_stage"
-          cp windows-binaries/ord.exe "$win_stage/ord.exe"
-          cp windows-binaries/pqvcs-sign.exe "$win_stage/pqvcs-sign.exe"
-          cp LICENSE "$win_stage/LICENSE"
-          cp NOTICE "$win_stage/NOTICE"
-          python3 - "$RUNNER_TEMP" "$win_pkg" "release-assets/${win_pkg}.zip" <<'PY'
-          import os
+          python3 - "$TAG" "windows-binaries" "release-assets" <<'PY'
           import sys
           import zipfile
           from pathlib import Path
 
-          base_dir = Path(sys.argv[1])
-          pkg_name = sys.argv[2]
-          out_zip = Path(sys.argv[3])
-          pkg_dir = base_dir / pkg_name
-          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-              for path in sorted(pkg_dir.rglob("*")):
-                  if path.is_file():
-                      rel = path.relative_to(base_dir).as_posix()
-                      info = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+          tag = sys.argv[1]
+          bin_dir = Path(sys.argv[2])
+          out_dir = Path(sys.argv[3])
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          for tool in ("ord", "pqvcs-sign"):
+              exe_name = f"{tool}.exe"
+              out_zip = out_dir / f"{tool}-{tag}-x86_64-pc-windows-msvc.zip"
+              entries = [
+                  (exe_name, bin_dir / exe_name, 0o755 << 16),
+                  ("LICENSE", Path("LICENSE"), 0o644 << 16),
+                  ("NOTICE", Path("NOTICE"), 0o644 << 16),
+              ]
+              with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  for arcname, src_path, mode in entries:
+                      info = zipfile.ZipInfo(arcname, date_time=(2026, 1, 1, 0, 0, 0))
                       info.compress_type = zipfile.ZIP_DEFLATED
-                      info.external_attr = 0o755 << 16 if path.suffix == ".exe" else 0o644 << 16
-                      zf.writestr(info, path.read_bytes())
+                      info.external_attr = mode
+                      zf.writestr(info, src_path.read_bytes())
           PY
 
           (
             cd release-assets
-            LC_ALL=C sha256sum \
-              "ordinality-${TAG}-aarch64-apple-darwin.tar.gz" \
-              "ordinality-${TAG}-x86_64-unknown-linux-gnu.tar.gz" \
-              "ordinality-${TAG}-x86_64-pc-windows-msvc.zip" \
-              > SHA256SUMS.txt
-            cat SHA256SUMS.txt
-            sha256sum -c SHA256SUMS.txt
+            LC_ALL=C shopt -s nullglob
+            archives=(ord-* pqvcs-sign-*)
+            if [[ "${#archives[@]}" -eq 0 ]]; then
+              echo "::error::No preview release archives found in release-assets/" >&2
+              exit 1
+            fi
+            mapfile -t sorted < <(printf '%s\n' "${archives[@]}" | LC_ALL=C sort)
+            sha256sum "${sorted[@]}" > SHA256SUMS
+            cat SHA256SUMS
+            sha256sum -c SHA256SUMS
           )
       - name: Generate preview release notes
         shell: bash
@@ -402,14 +486,16 @@ jobs:
 
           ## Preview binaries
 
-          - **Linux (\`x86_64-unknown-linux-gnu\`):** \`ordinality-${TAG}-x86_64-unknown-linux-gnu.tar.gz\` (\`ord\`, \`pqvcs-sign\`)
-          - **macOS (Apple Silicon, \`aarch64-apple-darwin\`):** \`ordinality-${TAG}-aarch64-apple-darwin.tar.gz\` (\`ord\`, \`pqvcs-sign\`; ad-hoc signed / unsigned—not Apple Developer signed or notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security; Intel macOS evaluators should use the Linux evaluation container below)
-          - **Windows (\`x86_64-pc-windows-msvc\`):** \`ordinality-${TAG}-x86_64-pc-windows-msvc.zip\` (\`ord.exe\`, \`pqvcs-sign.exe\`, verified bit-identical across two isolated Windows build environments)
+          Each target publishes separate \`ord-${TAG}-<target>\` and \`pqvcs-sign-${TAG}-<target>\` archives verified by \`SHA256SUMS\`:
+
+          - **Linux (\`x86_64-unknown-linux-gnu\`, \`aarch64-unknown-linux-gnu\`):** \`ord-${TAG}-<target>.tar.gz\`, \`pqvcs-sign-${TAG}-<target>.tar.gz\`
+          - **macOS (Apple Silicon \`aarch64-apple-darwin\` and Intel \`x86_64-apple-darwin\`):** \`ord-${TAG}-<target>.tar.gz\`, \`pqvcs-sign-${TAG}-<target>.tar.gz\` (ad-hoc signed / unsigned—not Apple Developer signed or notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
+          - **Windows (\`x86_64-pc-windows-msvc\`, \`aarch64-pc-windows-msvc\`):** \`ord-${TAG}-<target>.zip\`, \`pqvcs-sign-${TAG}-<target>.zip\` (\`x86_64-pc-windows-msvc\` binaries are verified bit-identical across two isolated Windows build environments)
 
           ### Verify checksums
 
           \`\`\`bash
-          sha256sum -c SHA256SUMS.txt --ignore-missing
+          sha256sum -c SHA256SUMS --ignore-missing
           \`\`\`
 
           ## Evaluation container (GHCR)
@@ -422,14 +508,14 @@ jobs:
 
           ## GitHub Actions pinning
 
-          Pin \`actions/sign\` and \`actions/verify-proof\` to commit \`${COMMIT_SHA}\` (\`# ${TAG}\`). On \`ubuntu-latest\`, both actions download and SHA-256 verify the matching \`${TAG}\` Linux binary before execution, or fall back to building from source with \`build-from-source: "true"\`.
+          Pin \`actions/sign\` and \`actions/verify-proof\` to commit \`${COMMIT_SHA}\` (\`# ${TAG}\`). Both actions download and SHA-256 verify the matching \`${TAG}\` binary against \`SHA256SUMS\` before execution, or fall back to building from source with \`build-from-source: "true"\`.
           EOF
           cat "$notes_file"
-      - name: Attest build provenance for SHA256SUMS.txt
+      - name: Attest build provenance for SHA256SUMS
         if: needs.resolve.outputs.publish == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-checksums: release-assets/SHA256SUMS.txt
+          subject-checksums: release-assets/SHA256SUMS
       - name: Publish GitHub Prerelease
         if: needs.resolve.outputs.publish == 'true'
         shell: bash
@@ -443,11 +529,7 @@ jobs:
           notes_file="$RUNNER_TEMP/release-notes.md"
 
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" --repo "$REPO" --clobber \
-              "release-assets/ordinality-${TAG}-aarch64-apple-darwin.tar.gz" \
-              "release-assets/ordinality-${TAG}-x86_64-unknown-linux-gnu.tar.gz" \
-              "release-assets/ordinality-${TAG}-x86_64-pc-windows-msvc.zip" \
-              "release-assets/SHA256SUMS.txt"
+            gh release upload "$TAG" --repo "$REPO" --clobber release-assets/*
             gh release edit "$TAG" --repo "$REPO" \
               --prerelease \
               --title "Ordinality ${TAG} (Early Developer Preview)" \
@@ -458,10 +540,7 @@ jobs:
               --target "$COMMIT_SHA" \
               --title "Ordinality ${TAG} (Early Developer Preview)" \
               --notes-file "$notes_file" \
-              "release-assets/ordinality-${TAG}-aarch64-apple-darwin.tar.gz" \
-              "release-assets/ordinality-${TAG}-x86_64-unknown-linux-gnu.tar.gz" \
-              "release-assets/ordinality-${TAG}-x86_64-pc-windows-msvc.zip" \
-              "release-assets/SHA256SUMS.txt"
+              release-assets/*
           fi
 
   publish_container:

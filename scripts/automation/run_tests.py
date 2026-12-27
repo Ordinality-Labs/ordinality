@@ -211,6 +211,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/check-wildcard-reexports.py": ("test_check_rust_static_guards",),
     "scripts/check_wildcard_reexports.py": ("test_check_rust_static_guards",),
+    "scripts/rust_lexer.py": (
+        "test_check_cli_mldsa_cfg",
+        "test_check_rust_static_guards",
+        "test_rust_lexer",
+        "test_visibility_ratchet",
+    ),
     "scripts/guard_git.py": ("test_naming_guard", "test_privacy_guard", "test_githooks_guards"),
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks_guards"),
     "scripts/privacy_guard.py": ("test_privacy_guard", "test_githooks_guards"),
