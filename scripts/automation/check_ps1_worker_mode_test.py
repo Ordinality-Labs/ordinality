@@ -98,6 +98,7 @@ class CheckPs1WorkerModeMixin:
         self.assertIn("scripts/check-cli-mldsa-cfg.py", text)
         self.assertIn("scripts/check-file-size-ratchet.py", text)
         self.assertIn("scripts/check-wildcard-reexports.py", text)
+        self.assertIn('Args = (@("scripts/check-visibility-ratchet.py") + $existingArgs)', text)
         self.assertIn("static checks (skipped; no existing changed files)", text)
         self.assertIn("skipped; outside fault closure", text)
         self.assertIn("skipped; outside no_default closure", text)
