@@ -71,9 +71,9 @@ pub const REVSET_FUNCTIONS: &[&str] = &[
 ];
 
 /// Shortest Change_ID prefix accepted.
-pub const MIN_CHANGE_PREFIX: usize = 4;
+pub(crate) const MIN_CHANGE_PREFIX: usize = 4;
 /// Shortest Revision prefix accepted, in hex digits.
-pub const MIN_REVISION_PREFIX: usize = 6;
+pub(crate) const MIN_REVISION_PREFIX: usize = 6;
 /// Most candidates listed for an ambiguous prefix.
 const MAX_CANDIDATES: usize = 5;
 
@@ -714,20 +714,20 @@ pub fn resolve_set(
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let view = current_view_from(repo.store(), idx)?;
-    resolve_set_with(repo, repo.store(), idx, view.as_ref(), expr, ctx)
+    let mut c = HashMap::new();
+    resolve_set_with_cached(repo, repo.store(), idx, view.as_ref(), expr, ctx, &mut c)
 }
 
-/// Evaluates a composable revset expression using `store` and an explicit
-/// effective [`View`].
-pub fn resolve_set_with(
+/// Evaluates a revset using `store`, `view`, and a reusable `Change` cache.
+pub fn resolve_set_with_cached(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
     view: Option<&View>,
     expr: &str,
     ctx: &mut impl RevsetContext,
+    cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashSet<ObjectId>, CliError> {
-    let mut cache = HashMap::new();
     let remotes = current_remote_branches(repo, store, idx)?;
     let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
     let mut seen = BTreeSet::new();
@@ -743,7 +743,7 @@ pub fn resolve_set_with(
         ctx,
         aliases: &aliases,
         all_cache: None,
-        changes: &mut cache,
+        changes: cache,
         children_cache: None,
         now_ms: SystemClock.now(),
     };
