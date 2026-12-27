@@ -23,6 +23,7 @@ use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::jws::{verify_jws_es256, verify_jws_es384, verify_jws_rs256};
 use pqvcs_kernel::crypto::{verify_signature, KeyId, Profile, PublicKey, SigAlgorithm, Signature};
+use pqvcs_kernel::encoding::DomainTag;
 use zeroize::Zeroizing;
 
 use crate::base64::{decode_standard_whitespace, decode_url, encode_standard};
@@ -57,8 +58,6 @@ pub const OIDC_ATTESTATION_SUFFIX: &str = ".oidc.json";
 pub const OIDC_SHARED_ATTESTATION_NAME: &str = "oidc-attestation.json";
 /// Subdirectory under the key store holding cached per-issuer JWKS files.
 pub(crate) const OIDC_CACHE_DIR: &str = "oidc-cache";
-/// Domain separation prefix for the ephemeral key's binding signature.
-const OIDC_BINDING_DOMAIN_TAG: &[u8] = b"pqvcs/oidc-attestation/v1\0";
 /// Maximum size of an attestation or JWKS file in bytes (128 KiB).
 pub(crate) const MAX_OIDC_FILE_LEN: usize = 128 * 1024;
 pub(crate) const OIDC_FILE_READ_CAP: u64 = 131_073;
@@ -396,14 +395,17 @@ fn push_len_bytes(out: &mut Vec<u8>, data: &[u8]) {
     out.extend_from_slice(data);
 }
 
-fn binding_payload(
+/// Computes the canonical payload signed by an ephemeral key to bind it to an
+/// OIDC JWT and optional RFC 3161 timestamp token.
+pub fn binding_payload(
     ephemeral_key_id: &KeyId,
     oidc_token: &str,
     rfc3161_b64: Option<&str>,
     created_at_ms: u64,
 ) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(OIDC_BINDING_DOMAIN_TAG);
+    out.extend_from_slice(DomainTag::OIDC_ATTESTATION.name().as_bytes());
+    out.push(0);
     push_len_bytes(&mut out, ephemeral_key_id.as_bytes());
     push_len_bytes(&mut out, oidc_token.as_bytes());
     push_len_bytes(&mut out, rfc3161_b64.unwrap_or("").as_bytes());

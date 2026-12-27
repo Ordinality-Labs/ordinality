@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 12657,
-      "sha384": "sha384:e966939b314d7f66ff9770df47e5a7d854812b2a8f15777ac8d37af97803a2a97667bce5055726e0cfedfe38ea9201f4",
+      "bytes": 13836,
+      "sha384": "sha384:7050c9098671995184df025791c5577d3f39358f780e2a96a44efddd43fca93eff87c9ec92c16283ce3439118157d5fc",
       "notes": "canonical encoding and domain-tag rules"
     },
     {
@@ -462,8 +462,8 @@
       "path": "docs/onramp/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 19986,
-      "sha384": "sha384:69cd9135546d402e49624d976722f6aab7da87f010ef36b6650837bb792a96982e3de62f5fd3625eb4d3f85a25c8e128",
+      "bytes": 41424,
+      "sha384": "sha384:57b44ecb8b57f878633eb482977f7bc6df2ec8ab41109791ba8a1ab9eb31d4e89a158e1fc9b02c18b7ab68b24c8c377b",
       "notes": "signing on-ramp formats"
     },
     {
@@ -2091,7 +2091,7 @@
       "enabled-contract-schema": 9,
       "enabled-core": 24,
       "enabled-legacy-replay": 15,
-      "enabled-local": 13,
+      "enabled-local": 17,
       "proposed-candidate-not-frozen": 8
     },
     "encodingRule": "NUL-terminated canonical wire records use the exact ASCII tag bytes followed by one 0x00 byte. JSON schema identifiers are marked nulTerminated=false and are not wire record tags.",
@@ -2792,6 +2792,54 @@
         "newAuthorityAdmission": "not-applicable-local-format",
         "source": "docs/onramp/format.md",
         "notes": "secret-key container"
+      },
+      {
+        "id": "onramp-tlog-leaf/v1",
+        "wireTag": "pqvcs/tlog-leaf/v1",
+        "nulTerminated": true,
+        "family": "signing-onramp-format",
+        "status": "enabled-local",
+        "activation": "signing on-ramp",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/onramp/format.md",
+        "notes": "transparency log leaf commitment payload (RFC 9162 Merkle leaf input)"
+      },
+      {
+        "id": "onramp-tlog-checkpoint/v1",
+        "wireTag": "pqvcs/tlog-checkpoint/v1",
+        "nulTerminated": true,
+        "family": "signing-onramp-format",
+        "status": "enabled-local",
+        "activation": "signing on-ramp",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/onramp/format.md",
+        "notes": "signed transparency log checkpoint payload (raw tagged bytes signed directly without SignedHeader)"
+      },
+      {
+        "id": "onramp-oidc-attestation/v1",
+        "wireTag": "pqvcs/oidc-attestation/v1",
+        "nulTerminated": true,
+        "family": "signing-onramp-format",
+        "status": "enabled-local",
+        "activation": "signing on-ramp",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/onramp/format.md",
+        "notes": "signed OIDC ephemeral-key binding payload (raw tagged bytes signed directly without SignedHeader)"
+      },
+      {
+        "id": "onramp-revocation/v1",
+        "wireTag": "pqvcs/revocation/v1",
+        "nulTerminated": true,
+        "family": "signing-onramp-format",
+        "status": "enabled-local",
+        "activation": "signing on-ramp",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/onramp/format.md",
+        "notes": "signed key revocation/rotation entry payload (raw tagged bytes signed directly without SignedHeader)"
       },
       {
         "id": "m3-gitcommit/v1",

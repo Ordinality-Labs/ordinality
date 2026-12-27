@@ -16,6 +16,7 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{
     verify_signature, KeyId, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
 };
+use pqvcs_kernel::encoding::DomainTag;
 use pqvcs_keystore::SignerBackend;
 
 use crate::display::escape;
@@ -32,8 +33,6 @@ use crate::verify::parse_key_id;
 
 /// Schema identifier for signed revocation and rotation manifests.
 pub const REVOCATION_SCHEMA: &str = "ordinality.revocation.v1";
-/// Domain separation prefix for revocation/rotation entry signatures.
-const REVOCATION_DOMAIN_TAG: &[u8] = b"pqvcs/revocation/v1\0";
 /// Maximum revocation manifest size in bytes (256 KiB).
 const MAX_MANIFEST_LEN: usize = 256 * 1024;
 /// Read cap for revocation manifests: one byte over [`MAX_MANIFEST_LEN`].
@@ -233,7 +232,8 @@ fn push_len_bytes(out: &mut Vec<u8>, data: &[u8]) {
     out.extend_from_slice(data);
 }
 
-fn signing_payload(
+/// Computes the canonical payload signed for a key revocation or rotation entry.
+pub fn signing_payload(
     kind: EntryKind,
     revoked_key_id: &KeyId,
     replacement_key_id: Option<&KeyId>,
@@ -241,7 +241,8 @@ fn signing_payload(
     effective_at_ms: u64,
 ) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(REVOCATION_DOMAIN_TAG);
+    out.extend_from_slice(DomainTag::REVOCATION.name().as_bytes());
+    out.push(0);
     push_len_bytes(&mut out, kind.as_str().as_bytes());
     push_len_bytes(&mut out, revoked_key_id.as_bytes());
     match replacement_key_id {

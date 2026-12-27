@@ -82,7 +82,7 @@ Every hashed or signed record starts with a tag of the form
 Tags are ASCII, contain no `0x00` before the terminator, and are permanent:
 a new layout gets a new version number, never a reused tag.
 
-The kernel defines 32 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encoding.rs`):
+The kernel defines 36 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encoding.rs`):
 
 | Tag (then `0x00`) | Hex of tag bytes, terminator included | Used for |
 | --- | --- | --- |
@@ -118,13 +118,21 @@ The kernel defines 32 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encodin
 | `pqvcs/agent-change-warrant/v1` | `70717663732f6167656e742d6368616e67652d77617272616e742f763100` | [Agent change warrant](04-signed-records.md#410-agent-change-warrant) (M5) |
 | `pqvcs/hosted-policy-release/v2` | `70717663732f686f737465642d706f6c6963792d72656c656173652f763200` | [Hosted policy release](04-signed-records.md#411-hosted-policy-release) (M5) |
 | `pqvcs/hosted-policy-decision/v1` | `70717663732f686f737465642d706f6c6963792d6465636973696f6e2f763100` | [Hosted policy decision](04-signed-records.md#412-hosted-policy-decision) (M5) |
+| `pqvcs/tlog-leaf/v1` | `70717663732f746c6f672d6c6561662f763100` | [Transparency log leaf](../onramp/format.md#71-transparency-log-leaf-payload-pqvcstlog-leafv1) (on-ramp) |
+| `pqvcs/tlog-checkpoint/v1` | `70717663732f746c6f672d636865636b706f696e742f763100` | [Transparency log checkpoint](../onramp/format.md#72-transparency-log-checkpoint-payload-pqvcstlog-checkpointv1) (on-ramp signed payload, raw without `SignedHeader`) |
+| `pqvcs/oidc-attestation/v1` | `70717663732f6f6964632d6174746573746174696f6e2f763100` | [OIDC ephemeral-key binding](../onramp/format.md#81-oidc-binding-payload-pqvcsoidc-attestationv1) (on-ramp signed payload, raw without `SignedHeader`) |
+| `pqvcs/revocation/v1` | `70717663732f7265766f636174696f6e2f763100` | [Revocation/rotation entry](../onramp/format.md#91-revocation-signing-payload-pqvcsrevocationv1) (on-ramp signed payload, raw without `SignedHeader`) |
 
 Because every hash input starts with a distinct tag, an encoding of one record
 type can never be read as, or collide by construction with, another record
-type. Signed payloads (action, approval, delegation, identity, local operation,
-checkpoint, artifact statement, agent change warrant, hosted policy release,
-and hosted policy decision) put the [signed header](04-signed-records.md#41-signed-header)
-right after the tag.
+type. Core signed payloads (action, approval, delegation, identity, local
+operation, checkpoint, artifact statement, agent change warrant, hosted policy
+release, and hosted policy decision) put the
+[signed header](04-signed-records.md#41-signed-header) right after the tag.
+The three on-ramp sidecar signed payloads (`pqvcs/tlog-checkpoint/v1`,
+`pqvcs/oidc-attestation/v1`, and `pqvcs/revocation/v1`) sign their raw tagged
+bytes directly without a `SignedHeader`; see
+[docs/onramp/format.md](../onramp/format.md).
 
 Companion format specifications for on-ramp, M2, and M3 records live in
 [docs/onramp/format.md](../onramp/format.md), [docs/m2/format.md](../m2/format.md),
@@ -186,7 +194,7 @@ The vector files under `crates/pqvcs-kernel/vectors/` share one text format:
 | `log/stored-entry.txt` | Stored entry encodings and log file frames |
 | `log/checkpoint.txt` | Checkpoint payloads, including a two-leaf Merkle root |
 | `root/log-key-cert.txt` | Log_Key_Certificates and the root digest |
-| `onramp/*.txt` | Artifact_Statements, Signature_Files and Secret_Key containers |
+| `onramp/*.txt` | Artifact_Statements, Signature_Files, Secret_Key containers, and on-ramp tlog/OIDC/revocation payloads |
 | `history/tree.txt`, `history/change.txt`, `history/conflict.txt` | M2 Tree, Change and Conflict encodings |
 | `history/conflict-v2.txt` | MultiConflict v2 encodings (`pqvcs/conflict/v2`) |
 | `history/view.txt`, `history/view-v2.txt` | View v1 and tagged View v2 encodings |
