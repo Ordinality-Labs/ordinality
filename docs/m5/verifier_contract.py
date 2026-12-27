@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Executable M5 read-only verifier contract for the wave-0 fixture corpus.
 
-This harness executes the contract semantics that can be checked from the
-M5-0.2 diagnostic JSON projections.  The projections are not canonical proof
-bytes and this script is not the future ``ord proof verify`` command.  It is
-stdlib-only, deterministic, performs no writes, and installs a socket guard so
-accidental network use fails closed.
+Checks contract semantics from M5-0.2 diagnostic JSON projections (not canonical
+proof bytes and not the production ``ord proof verify`` binary). Stdlib-only,
+deterministic, zero-write, and guarded against accidental network use.
 """
 
 from __future__ import annotations
@@ -27,6 +25,8 @@ try:
 except ModuleNotFoundError:
     import proof_fixture_reader as fixture_reader
 
+CLI_ENVELOPE_SCHEMA = "ordinality.cli.v1"
+LEGACY_PROOF_JSON_ENV = "ORD_LEGACY_PROOF_JSON"
 VERIFY_SCHEMA = "pqvcs/proof-verify-result/v1"
 REFUSAL_SCHEMA = "pqvcs/proof-refusal/v1"
 INCOMPLETE_SCHEMA = "pqvcs/proof-incomplete/v1"
@@ -36,7 +36,7 @@ STRICT_PROFILE = "pqvcs-profile-strict-v1"
 
 EXIT_ACCEPTED = 0
 EXIT_REFUSED = 1
-EXIT_INCOMPLETE = 2
+EXIT_INCOMPLETE = 3
 EXIT_USAGE = 64
 EXIT_INPUT = 74
 
