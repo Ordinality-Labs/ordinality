@@ -7,14 +7,18 @@ use std::io;
 
 use clap::Args;
 use pqvcs_cli_core::keys::{existing_device_signer_verified, KeyStoreProvider};
+use pqvcs_cli_engine::commands::restore_paths::apply_restore_paths;
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::record::{op_type, ActionType};
+use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 #[cfg(test)]
 use pqvcs_keystore::KeyStore;
 
 use super::metadata::{write_run_metadata, RunMetadata};
-use super::scope::{enforce_view_diff_scope, take_reported_scope_violation};
+use super::scope::{enforce_view_diff_scope, take_reported_scope_violation, uncovered_paths};
 use super::{current_view, resolve_run};
 use crate::commands::{self, BridgeContext, RunContext};
 use crate::error::CliError;
@@ -24,8 +28,11 @@ use crate::json;
 use crate::keys::existing_device_signer;
 use crate::keys::{device_signer, Signer, SignerProvider};
 use crate::ops::{record, OpIndex};
+use crate::prefs::ScopeViolationAction;
 use crate::repo::{LockMode, Repo};
 use crate::wc;
+use crate::wc::state::WcState;
+use crate::wc::tree::TreeCache;
 
 /// Arguments of `ord agent close`.
 #[derive(Debug, Args)]
@@ -370,6 +377,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
     crate::commands::log::print(&out, ctx)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_after_child_exit(
     repo: &Repo,
     run: &[u8; 16],
@@ -378,12 +386,19 @@ pub(super) fn finalize_after_child_exit(
     expiry: u64,
     now: u64,
     child_exit_code: i32,
+    on_scope_violation: ScopeViolationAction,
 ) -> Result<(), CliError> {
     run_metadata.exit_code = Some(child_exit_code);
     write_run_metadata(repo, run, run_metadata)?;
     let mut idx = crate::commands::open_index_write(repo)?;
     if now < expiry {
-        end_run(repo, &mut idx, agent, child_exit_code != 0)
+        end_run(
+            repo,
+            &mut idx,
+            agent,
+            child_exit_code != 0,
+            on_scope_violation,
+        )
     } else {
         Err(CliError::AgentWindow)
     }
@@ -394,9 +409,13 @@ pub(super) fn resolve_child_exit_after_end(
     child_exit_code: i32,
     exit_status: i32,
     allow_expired_exit: bool,
+    timeout_error: Option<CliError>,
 ) -> Result<i32, CliError> {
     match end_result {
-        Ok(()) => Ok(exit_status),
+        Ok(()) => match timeout_error {
+            Some(err) => Err(err),
+            None => Ok(exit_status),
+        },
         Err(CliError::AgentWindow) => {
             delegation_expired(Some(child_exit_code));
             if allow_expired_exit {
@@ -421,20 +440,80 @@ fn import_git_before_end_snapshot(
     Ok(())
 }
 
+/// Reverts only the out-of-scope paths in `new_view` back to the pre-run tree
+/// on disk using `apply_restore_paths` and `wc::checkout::checkout_with_state`.
+/// Returns `Ok(true)` when every rejected path was cleanly reverted on disk.
+fn revert_rejected_scope_paths(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    agent: &Signer,
+    new_view: &View,
+    scan_state: WcState,
+    bridge: &mut BridgeContext,
+) -> Result<bool, CliError> {
+    let Signer::Agent { delegation, .. } = agent else {
+        return Ok(false);
+    };
+    let Some(before_view_id) = idx.current_view() else {
+        return Ok(false);
+    };
+    let before_view =
+        View::decode(&repo.store().get(before_view_id)?).map_err(KernelError::from)?;
+    let before_wc = repo.workspace_working_copy(&before_view)?;
+    let after_wc = repo.workspace_working_copy(new_view)?;
+    let before_change = Change::decode(&repo.store().get(before_wc)?).map_err(KernelError::from)?;
+    let after_change = Change::decode(&repo.store().get(after_wc)?).map_err(KernelError::from)?;
+
+    let mut changed_paths = BTreeSet::new();
+    let mut tree_cache = TreeCache::new(repo.store());
+    tree_cache.diff_paths_into(&before_change.tree, &after_change.tree, &mut changed_paths)?;
+    let all_changed: Vec<Vec<u8>> = changed_paths.into_iter().collect();
+    let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
+    let rejected_raw = uncovered_paths(
+        &delegation_record,
+        &repo.config().repository,
+        ActionType::Land,
+        &all_changed,
+    );
+    if rejected_raw.is_empty() {
+        return Ok(false);
+    }
+
+    let reverted_tree = apply_restore_paths(
+        &mut tree_cache,
+        &after_change.tree,
+        &before_change.tree,
+        &rejected_raw,
+    )?;
+    let (report, wc_state) = wc::checkout::checkout_with_state(
+        repo,
+        idx,
+        agent,
+        &after_change.tree,
+        &reverted_tree,
+        Some(scan_state),
+    )?;
+    bridge.set_wc_state(wc_state);
+    Ok(report.pending.is_empty() && report.unmaterialized.is_empty() && report.left.is_empty())
+}
+
 /// Step 6's end Snapshot and run end Operation, both as the Agent_Key.
 /// [`record`] refuses any agent-signed Operation whose time is outside the
 /// Delegation; then nothing more is recorded, WC_State is left unsaved if the
 /// Snapshot was refused, and the next writing command closes the run as dead.
 ///
 /// When the working-copy diff violates the delegation's path scope, the
-/// rejected snapshot is not recorded, `RUN_END` is still recorded at the last
-/// valid view so the run is not left dead, and the [`CliError::AgentScopeViolation`]
-/// error (with its `ord restore <path>` hint) is returned.
+/// rejected snapshot is not recorded, rejected paths are automatically reverted
+/// on disk to the pre-run tree unless `on_scope_violation` is
+/// [`ScopeViolationAction::Keep`], `RUN_END` is still recorded at the last
+/// valid view so the run is not left dead, and [`CliError::AgentScopeViolation`]
+/// is returned.
 pub(super) fn end_run(
     repo: &Repo,
     idx: &mut OpIndex,
     agent: &Signer,
     child_failed: bool,
+    on_scope_violation: ScopeViolationAction,
 ) -> Result<(), CliError> {
     let mut bridge = BridgeContext::default();
     let reported_scope_paths = take_reported_scope_violation(repo, agent);
@@ -464,7 +543,40 @@ pub(super) fn end_run(
                     Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
                     Err(error) => return Err(error),
                 },
-                Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
+                Err(mut scope_err @ CliError::AgentScopeViolation { .. }) => {
+                    if on_scope_violation == ScopeViolationAction::Revert
+                        && let Some((ref new_view, _)) = scan.changed
+                    {
+                        match revert_rejected_scope_paths(
+                            repo,
+                            idx,
+                            agent,
+                            new_view,
+                            scan.state,
+                            &mut bridge,
+                        ) {
+                            Ok(true) => {
+                                if let CliError::AgentScopeViolation {
+                                    ref mut reverted, ..
+                                } = scope_err
+                                {
+                                    *reverted = true;
+                                }
+                            }
+                            Ok(false) => {
+                                crate::helpers::write_warning(
+                                    "could not automatically revert all out-of-scope paths; run 'ord restore' to clean remaining files",
+                                );
+                            }
+                            Err(err) => {
+                                crate::helpers::write_warning(&format!(
+                                    "could not automatically revert out-of-scope paths: {err}"
+                                ));
+                            }
+                        }
+                    }
+                    Some(scope_err)
+                }
                 Err(error) => return Err(error),
             }
         }

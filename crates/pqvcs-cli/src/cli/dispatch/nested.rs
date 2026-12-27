@@ -605,14 +605,6 @@ impl NestedChild {
 fn agent_subcommand(subcommand: AgentCommand) -> Command {
     Command::Agent(AgentArgs {
         subcommand: Some(subcommand),
-        profile: None,
-        name: None,
-        hours: None,
-        scope: Vec::new(),
-        deny_path: Vec::new(),
-        message: None,
-        no_default_deny: false,
-        allow_expired_exit: false,
-        command: Vec::new(),
+        ..AgentArgs::for_command(Vec::new())
     })
 }

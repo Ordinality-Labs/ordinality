@@ -1,6 +1,8 @@
 //! Agent guardrail preference validation, parsing, and additive deny-path
 //! merging helpers for [`crate::prefs`].
 
+use std::time::Duration;
+
 use crate::error::CliError;
 use crate::repo::bad;
 
@@ -17,9 +19,101 @@ pub const DEFAULT_AGENT_HOURS: u64 = 8;
 /// String form of [`DEFAULT_AGENT_HOURS`].
 pub const DEFAULT_AGENT_HOURS_STR: &str = "8";
 
+/// String form of [`AgentDuration::DEFAULT_TTL`].
+pub(super) const DEFAULT_AGENT_TTL_STR: &str = "8h";
+
 /// Built-in default agent allowed path glob when neither `--scope` nor
 /// preferences configure one.
 pub const DEFAULT_AGENT_SCOPE: &str = "**";
+
+/// Action taken by `ord agent` when the run ends with out-of-scope edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeViolationAction {
+    /// Automatically revert rejected out-of-scope paths on disk to the pre-run tree.
+    Revert,
+    /// Preserve rejected out-of-scope paths on disk and print the `ord restore` hint.
+    Keep,
+}
+
+impl ScopeViolationAction {
+    /// Built-in default action when an agent run violates its path scope.
+    pub const DEFAULT: Self = Self::Revert;
+
+    /// Parses `"revert"` or `"keep"`.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "revert" => Some(Self::Revert),
+            "keep" => Some(Self::Keep),
+            _ => None,
+        }
+    }
+
+    /// Parses and validates a preference value (`revert` or `keep`).
+    pub fn parse_pref(key: &str, raw: &str) -> Result<Self, CliError> {
+        Self::parse(raw).ok_or_else(|| bad(key, "on_scope_violation must be 'revert' or 'keep'"))
+    }
+
+    /// Canonical lowercase string form.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Revert => "revert",
+            Self::Keep => "keep",
+        }
+    }
+}
+
+/// String form of [`ScopeViolationAction::DEFAULT`].
+pub(super) const DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR: &str = "revert";
+
+/// Parsing and formatting helpers for sub-hour agent delegation TTLs and timeouts.
+#[derive(Debug, Clone, Copy)]
+pub struct AgentDuration;
+
+impl AgentDuration {
+    /// Built-in default agent delegation TTL (`8h`).
+    pub const DEFAULT_TTL: Duration = Duration::from_secs(8 * 3_600);
+
+    /// Minimum allowed agent delegation TTL / timeout (`1s`).
+    pub const MIN: Duration = Duration::from_secs(1);
+
+    /// Maximum allowed agent delegation TTL / timeout (`168h`, 7 days).
+    pub const MAX: Duration = Duration::from_secs(168 * 3_600);
+
+    /// Parses a CLI `--ttl` argument (`1s..=168h`).
+    pub fn parse_ttl_arg(raw: &str) -> Result<Duration, String> {
+        parse_agent_duration_str(raw, Self::MIN, Self::MAX, "ttl")
+    }
+
+    /// Parses a CLI `--timeout` argument (`1s..=168h`).
+    pub fn parse_timeout_arg(raw: &str) -> Result<Duration, String> {
+        parse_agent_duration_str(raw, Self::MIN, Self::MAX, "timeout")
+    }
+
+    /// Parses and validates an agent delegation TTL preference (`1s..=168h`).
+    pub fn parse_ttl(key: &str, raw: &str) -> Result<Duration, CliError> {
+        Self::parse_ttl_arg(raw).map_err(|msg| bad(key, &msg))
+    }
+
+    /// Parses and validates an agent wall-clock timeout preference (`1s..=168h`).
+    pub fn parse_timeout(key: &str, raw: &str) -> Result<Duration, CliError> {
+        Self::parse_timeout_arg(raw).map_err(|msg| bad(key, &msg))
+    }
+
+    /// Formats an agent duration concisely with the largest exact unit (`h`, `m`, `s`, or `ms`).
+    pub fn format(duration: Duration) -> String {
+        if duration.subsec_nanos() == 0 {
+            let secs = duration.as_secs();
+            if secs > 0 && secs.checked_rem(3_600) == Some(0) {
+                return format!("{}h", secs.checked_div(3_600).unwrap_or(0));
+            }
+            if secs > 0 && secs.checked_rem(60) == Some(0) {
+                return format!("{}m", secs.checked_div(60).unwrap_or(0));
+            }
+            return format!("{secs}s");
+        }
+        format!("{}ms", duration.as_millis())
+    }
+}
 
 /// Validates an agent profile name: 1..=64 ASCII letters, digits, `-`, or `_`
 /// starting with a letter or digit.
@@ -58,6 +152,61 @@ pub fn parse_agent_hours(key: &str, raw: &str) -> Result<u64, CliError> {
         return Err(bad(key, "hours must be an integer from 1 to 168"));
     }
     Ok(hours)
+}
+
+/// Parses a positive duration string supporting `s`, `m`, and `h` units
+/// (plus `ms` for sub-second values when allowed by `min`).
+fn parse_agent_duration_str(
+    raw: &str,
+    min: Duration,
+    max: Duration,
+    label: &str,
+) -> Result<Duration, String> {
+    if raw.is_empty() {
+        return Err(format!("{label} cannot be empty"));
+    }
+    let duration = if let Some(ms_str) = raw.strip_suffix("ms") {
+        let ms = parse_duration_digits(ms_str, raw, label)?;
+        Duration::from_millis(ms)
+    } else if let Some(sec_str) = raw.strip_suffix('s') {
+        let secs = parse_duration_digits(sec_str, raw, label)?;
+        Duration::from_secs(secs)
+    } else if let Some(min_str) = raw.strip_suffix('m') {
+        let mins = parse_duration_digits(min_str, raw, label)?;
+        let secs = mins
+            .checked_mul(60)
+            .ok_or_else(|| format!("{label} '{raw}' is too large"))?;
+        Duration::from_secs(secs)
+    } else if let Some(hour_str) = raw.strip_suffix('h') {
+        let hours = parse_duration_digits(hour_str, raw, label)?;
+        let secs = hours
+            .checked_mul(3_600)
+            .ok_or_else(|| format!("{label} '{raw}' is too large"))?;
+        Duration::from_secs(secs)
+    } else {
+        return Err(format!(
+            "invalid {label} '{raw}': expected a duration with unit s, m, or h (for example 30s, 15m, or 2h)"
+        ));
+    };
+    if duration < min || duration > max {
+        return Err(format!(
+            "{label} '{raw}' must be between {} and {}",
+            AgentDuration::format(min),
+            AgentDuration::format(max),
+        ));
+    }
+    Ok(duration)
+}
+
+fn parse_duration_digits(digits: &str, raw: &str, label: &str) -> Result<u64, String> {
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "invalid {label} '{raw}': expected a duration with unit s, m, or h (for example 30s, 15m, or 2h)"
+        ));
+    }
+    digits
+        .parse::<u64>()
+        .map_err(|_| format!("{label} '{raw}' is too large"))
 }
 
 /// Validates and normalizes a repository-relative path glob passed to `--scope`
@@ -158,6 +307,30 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
             ..
         } => {
             let _ = parse_agent_hours(&key_str, value)?;
+            Ok(())
+        }
+        PrefKey::AgentDefaultTtl
+        | PrefKey::AgentProfile {
+            field: AgentProfileField::Ttl,
+            ..
+        } => {
+            let _ = AgentDuration::parse_ttl(&key_str, value)?;
+            Ok(())
+        }
+        PrefKey::AgentDefaultTimeout
+        | PrefKey::AgentProfile {
+            field: AgentProfileField::Timeout,
+            ..
+        } => {
+            let _ = AgentDuration::parse_timeout(&key_str, value)?;
+            Ok(())
+        }
+        PrefKey::AgentOnScopeViolation
+        | PrefKey::AgentProfile {
+            field: AgentProfileField::OnScopeViolation,
+            ..
+        } => {
+            let _ = ScopeViolationAction::parse_pref(&key_str, value)?;
             Ok(())
         }
         PrefKey::AgentDefaultScope

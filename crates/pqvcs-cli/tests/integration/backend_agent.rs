@@ -1464,7 +1464,7 @@ fn agent_deny_path_refuses_save_and_end_run_snapshot() {
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("crates/Cargo.lock"), "{stderr}");
-    assert!(stderr.contains("ord restore crates/Cargo.lock"), "{stderr}");
+    assert!(stderr.contains("automatically reverted"), "{stderr}");
 
     let ops = indexed_ops(&ord.work());
     let types: Vec<u64> = ops.iter().map(|op| op.op_type).collect();
@@ -1478,15 +1478,8 @@ fn agent_deny_path_refuses_save_and_end_run_snapshot() {
     assert!(list_stdout.contains("ended"), "{list_stdout}");
     assert!(!list_stdout.contains("dead"), "{list_stdout}");
 
-    // Following the restore hint reverts the rejected file without recording
+    // Rejected paths are automatically reverted on disk without recording
     // a RUN_CLOSED snapshot.
-    let restore = ord.run(["restore", "crates/Cargo.lock"]);
-    assert_eq!(
-        restore.status.code(),
-        Some(0),
-        "restore failed: {}",
-        String::from_utf8_lossy(&restore.stderr)
-    );
     assert!(!ord.work().join("crates/Cargo.lock").exists());
     let types_after: Vec<u64> = indexed_ops(&ord.work())
         .iter()

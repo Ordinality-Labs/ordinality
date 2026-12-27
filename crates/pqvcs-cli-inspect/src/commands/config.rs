@@ -615,6 +615,9 @@ fn validate_pref_value(
         }
         PrefKey::AgentDefaultName
         | PrefKey::AgentDefaultHours
+        | PrefKey::AgentDefaultTtl
+        | PrefKey::AgentDefaultTimeout
+        | PrefKey::AgentOnScopeViolation
         | PrefKey::AgentDefaultScope
         | PrefKey::AgentDenyPaths
         | PrefKey::AgentProfile { .. } => validate_agent_pref_value(key, value),
