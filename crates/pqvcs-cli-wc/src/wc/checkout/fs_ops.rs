@@ -101,6 +101,7 @@ impl<'a> Ctx<'a> {
             }
             if let Some(disk) = Self::try_settled_prepass_windows(
                 self.repo,
+                self.prepass_pack_snapshot.as_ref(),
                 &self.old,
                 self.observed_ns,
                 &mut self.prepass_files,
@@ -323,6 +324,7 @@ impl<'a> Ctx<'a> {
             if allow_settled
                 && let Some(disk) = Self::try_settled_prepass(
                     repo,
+                    self.prepass_pack_snapshot.as_ref(),
                     &self.old,
                     self.observed_ns,
                     &mut self.prepass_files,

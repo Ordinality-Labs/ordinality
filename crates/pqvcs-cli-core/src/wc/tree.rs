@@ -1,7 +1,7 @@
 //! Hierarchical tree building, flattening, diffing, and patching.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use pqvcs_kernel::encoding::Canonical;
@@ -425,6 +425,10 @@ pub const DEFAULT_BLOB_CACHE_BUDGET: usize = 32 * 1024 * 1024;
 /// (1 MiB, matching the small-file chunking threshold).
 pub const DEFAULT_MAX_CACHED_BLOB_BYTES: usize = 1024 * 1024;
 
+/// Default bounded window size used by [`TreeCache::prefetch_objects`] when
+/// batch-reading uncached objects through [`ObjectStore::get_batch`].
+pub const DEFAULT_PREFETCH_BATCH_SIZE: usize = 64;
+
 /// Cached conflict summary for a decoded directory subtree.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum SubtreeConflictSummary {
@@ -641,6 +645,12 @@ impl<'a> TreeCache<'a> {
         }
     }
 
+    /// Returns whether `id` is already cached for [`Self::inspect_object`].
+    pub fn is_inspected(&self, id: &ObjectId) -> bool {
+        matches!(self.trees.entries.get(id), Some((Some(_), _)))
+            || self.kinds.entries.contains_key(id)
+    }
+
     /// Reads and validates an object once, returning either a cached [`Tree`]
     /// or its [`ObjectKind`] (`None` for an unknown record tag).
     pub fn inspect_object(&mut self, id: &ObjectId) -> Result<CachedObject, CliError> {
@@ -651,6 +661,54 @@ impl<'a> TreeCache<'a> {
             return Ok(CachedObject::Other(kind));
         }
         let bytes = self.store.get(id)?;
+        self.cache_inspected_bytes(id, bytes)
+    }
+
+    /// Prefetches uncached object IDs in bounded windows through
+    /// [`ObjectStore::get_batch`] and populates `trees`, `kinds`, and the
+    /// budgeted `blobs` cache with the same decoding and budget rules as
+    /// [`Self::inspect_object`].
+    ///
+    /// Prefetching is best-effort: if a batch read or individual object decode
+    /// fails, the failing object is left uncached so subsequent per-entry
+    /// [`Self::inspect_object`] calls report errors in deterministic traversal
+    /// order.
+    pub fn prefetch_objects(&mut self, ids: &[&ObjectId]) {
+        let cap = self.trees.max_entries.min(self.kinds.max_entries);
+        if cap == 0 || ids.is_empty() {
+            return;
+        }
+        let mut uncached: Vec<&ObjectId> = Vec::with_capacity(ids.len().min(cap));
+        let mut seen: HashSet<&ObjectId> = HashSet::with_capacity(ids.len().min(cap));
+        for &id in ids {
+            if uncached.len() >= cap {
+                break;
+            }
+            if !self.is_inspected(id) && seen.insert(id) {
+                uncached.push(id);
+            }
+        }
+        if uncached.is_empty() {
+            return;
+        }
+        for window in uncached.chunks(DEFAULT_PREFETCH_BATCH_SIZE) {
+            let Ok(payloads) = self.store.get_batch(window) else {
+                break;
+            };
+            if payloads.len() != window.len() {
+                break;
+            }
+            for (&id, bytes) in window.iter().zip(payloads) {
+                let _ = self.cache_inspected_bytes(id, bytes);
+            }
+        }
+    }
+
+    fn cache_inspected_bytes(
+        &mut self,
+        id: &ObjectId,
+        bytes: Vec<u8>,
+    ) -> Result<CachedObject, CliError> {
         let is_tree_tag = bytes
             .strip_prefix(Tree::TAG.name().as_bytes())
             .is_some_and(|rest| rest.first() == Some(&0));

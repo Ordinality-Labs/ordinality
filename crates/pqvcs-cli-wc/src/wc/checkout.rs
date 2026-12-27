@@ -45,6 +45,8 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, MultiConflict, View};
 use pqvcs_kernel::record::op_type;
+#[cfg(any(unix, windows))]
+use pqvcs_kernel::store::PackIndexSnapshot;
 use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
 use pqvcs_kernel::KernelError;
 #[cfg(unix)]
@@ -1234,6 +1236,10 @@ struct Ctx<'a> {
     /// Step 3 file fingerprints for regular files read during this checkout.
     #[cfg(any(unix, windows))]
     prepass_files: HashMap<Vec<u8>, dir_cache::PrepassFile>,
+    /// Shared pack-index snapshot captured once before Step 3 prepass so
+    /// settled packed files avoid per-file loose `statx` and packs-dir probes.
+    #[cfg(any(unix, windows))]
+    prepass_pack_snapshot: Option<PackIndexSnapshot>,
     /// Wall-clock timestamp captured before Step 3 begins, used as the
     /// conservative racy-clean reference for single-read Step 4 rechecks.
     #[cfg(any(unix, windows))]
@@ -1304,6 +1310,8 @@ impl<'a> Ctx<'a> {
             dir_cache,
             #[cfg(any(unix, windows))]
             prepass_files: HashMap::new(),
+            #[cfg(any(unix, windows))]
+            prepass_pack_snapshot: None,
             #[cfg(any(unix, windows))]
             observed_ns: dir_cache::now_ns(),
             remaining_blob_uses: HashMap::new(),
@@ -3172,6 +3180,10 @@ fn run(
     let mut rescue = Vec::new();
     let mut looked: HashSet<Vec<u8>> = HashSet::new();
     let rescue_batch = repo.store().batch();
+    #[cfg(any(unix, windows))]
+    {
+        ctx.prepass_pack_snapshot = Some(repo.store().pack_index_snapshot()?);
+    }
     let changes = removals
         .iter()
         .map(|p| (p, None))

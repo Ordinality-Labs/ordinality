@@ -14,7 +14,7 @@ use rustix::fs::{statat, AtFlags, FileType};
 use std::collections::HashMap;
 
 #[cfg(any(unix, windows))]
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::store::{ObjectStore, PackIndexSnapshot};
 
 #[cfg(any(unix, windows))]
 use super::dir_cache::{note_recheck_hit, note_settled_prepass_hit, FileFingerprint, PrepassFile};
@@ -37,8 +37,10 @@ impl<'a> Ctx<'a> {
     /// strong Unix fingerprint `(dev, ino, size, mtime_ns, ctime_ns, mode)` and
     /// the recorded content object exists in the store.
     #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn try_settled_prepass(
         repo: &Repo,
+        pack_snapshot: Option<&PackIndexSnapshot>,
         old: &WcState,
         observed_ns: u64,
         prepass_files: &mut HashMap<Vec<u8>, PrepassFile>,
@@ -100,7 +102,11 @@ impl<'a> Ctx<'a> {
             return Ok(None);
         }
         let recorded_id = recorded_id.clone();
-        if !repo.store().contains(&recorded_id)? {
+        let in_pack_snapshot = match pack_snapshot {
+            Some(snapshot) => snapshot.contains(&recorded_id)?,
+            None => false,
+        };
+        if !in_pack_snapshot && !repo.store().contains(&recorded_id)? {
             return Ok(None);
         }
         let stat = stat_of_unix(&st);
@@ -128,8 +134,10 @@ impl<'a> Ctx<'a> {
     /// settled strong Windows fingerprint and the recorded object exists in
     /// the store.
     #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn try_settled_prepass_windows(
         repo: &Repo,
+        pack_snapshot: Option<&PackIndexSnapshot>,
         old: &WcState,
         observed_ns: u64,
         prepass_files: &mut HashMap<Vec<u8>, PrepassFile>,
@@ -190,7 +198,11 @@ impl<'a> Ctx<'a> {
             return Ok(None);
         }
         let recorded_id = recorded_id.clone();
-        if !repo.store().contains(&recorded_id)? {
+        let in_pack_snapshot = match pack_snapshot {
+            Some(snapshot) => snapshot.contains(&recorded_id)?,
+            None => false,
+        };
+        if !in_pack_snapshot && !repo.store().contains(&recorded_id)? {
             return Ok(None);
         }
         let stat = Stat {

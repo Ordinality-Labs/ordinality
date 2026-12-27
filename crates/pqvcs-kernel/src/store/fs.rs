@@ -220,14 +220,10 @@ impl FsStore {
         id: &ObjectId,
         snapshot: &PackReadSnapshot<'_>,
     ) -> Result<Vec<u8>, KernelError> {
-        match read_object(&self.object_path(id)) {
-            Ok(bytes) => verified(id, bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => match snapshot.get(id)? {
-                Some(bytes) => Ok(bytes),
-                None => self.get(id),
-            },
-            Err(e) => Err(e.into()),
+        if let Some(bytes) = snapshot.get(id)? {
+            return Ok(bytes);
         }
+        self.get(id)
     }
 
     pub(super) fn get_with_index_snapshot(
@@ -235,16 +231,10 @@ impl FsStore {
         id: &ObjectId,
         snapshot: &PackIndexSnapshot,
     ) -> Result<Vec<u8>, KernelError> {
-        match read_object(&self.object_path(id)) {
-            Ok(bytes) => verified(id, bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                match self.pack_cache.get_with_index_snapshot(id, snapshot)? {
-                    Some(bytes) => Ok(bytes),
-                    None => self.get(id),
-                }
-            }
-            Err(e) => Err(e.into()),
+        if let Some(bytes) = self.pack_cache.get_with_index_snapshot(id, snapshot)? {
+            return Ok(bytes);
         }
+        self.get(id)
     }
 
     #[cfg(debug_assertions)]
