@@ -1,7 +1,7 @@
 //! Unit tests for incremental exact hunk validation.
 
-use super::{apply_hunks_exact, ExactHunkValidator};
-use crate::commands::apply_core::parser::{Hunk, HunkLine, HunkLineKind};
+use super::hunk::{apply_hunks_exact, ExactHunkValidator};
+use super::parser::{Hunk, HunkLine, HunkLineKind};
 
 fn ctx(s: &str) -> HunkLine {
     HunkLine {

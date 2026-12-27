@@ -586,7 +586,3 @@ fn join_lines(lines: &[Vec<u8>]) -> Vec<u8> {
     }
     out
 }
-
-#[cfg(test)]
-#[path = "hunk_tests.rs"]
-mod tests;
