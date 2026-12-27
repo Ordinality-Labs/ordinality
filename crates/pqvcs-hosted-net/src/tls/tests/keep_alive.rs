@@ -87,7 +87,8 @@ fn m8_tls_keep_alive_reuses_single_connection_for_50_sequential_rpcs() {
         trust,
         SERVICE,
     )
-    .unwrap();
+    .unwrap()
+    .with_observation_capacity(DEFAULT_OBSERVATION_CAPACITY);
     let operator = TlsOperatorClient::new(op_base).unwrap();
     let op_client_log = operator.observations();
     for idx in 0..50usize {
@@ -145,6 +146,7 @@ fn m8_tls_stale_keep_alive_connection_retries_once_and_succeeds() {
     let listener = Arc::new(
         TlsServiceListener::bind(config, handler)
             .unwrap()
+            .with_observation_capacity(DEFAULT_OBSERVATION_CAPACITY)
             .with_keep_alive(KeepAliveConfig {
                 idle_timeout: Duration::from_millis(80),
                 max_requests: 16,
@@ -482,6 +484,7 @@ fn m8_tls_worker_pool_releases_idle_keep_alive_workers_on_timeout_and_cancel() {
             echo_handler(),
         )
         .unwrap()
+        .with_observation_capacity(DEFAULT_OBSERVATION_CAPACITY)
         .with_keep_alive(KeepAliveConfig {
             idle_timeout: Duration::from_millis(120),
             max_requests: 16,
