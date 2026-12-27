@@ -27,6 +27,8 @@ mod metadata;
 #[cfg(test)]
 mod shallow_help_tests;
 #[cfg(test)]
+mod startup_cache_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod version_tests;
@@ -339,25 +341,51 @@ fn is_json_mode(cli: &Cli) -> bool {
         )
 }
 
+#[derive(Default)]
+struct StartupUiContext {
+    ui_prefs: UiPreferences,
+    resolved_ctx: Option<RunContext>,
+}
+
+fn is_repo_independent_command(command: &Command) -> bool {
+    matches!(command, Command::Version(_) | Command::Completions(_))
+}
+
 fn load_ui_preferences(
     caller_cwd: Option<&Path>,
     change_dir: &[PathBuf],
     repository: Option<&Path>,
-) -> UiPreferences {
+) -> StartupUiContext {
     if !change_dir.is_empty() && repository.is_some() {
-        return UiPreferences::default();
+        return StartupUiContext::default();
     }
     let resolved = match caller_cwd {
         Some(cwd) => RunContext::resolve_from(cwd, change_dir, repository),
         None => RunContext::resolve(change_dir, repository),
     };
-    let repo_dir = match resolved {
-        Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
-        Err(_) => None,
+    let Ok(ctx) = resolved else {
+        return StartupUiContext::default();
+    };
+    let (ctx, repo_dir) = match Repo::discover_repo(ctx.repo_dir()) {
+        Ok(discovered) => {
+            let repo_dir = discovered.as_ref().map(|d| d.repo_dir.clone());
+            (ctx.with_discovered_repo(discovered), repo_dir)
+        }
+        Err(_) => (ctx, None),
     };
     match LayeredPreferences::load(repo_dir.as_deref()) {
-        Ok(layered) => UiPreferences::from_layered(&layered),
-        Err(_) => UiPreferences::default(),
+        Ok(layered) => {
+            let ui_prefs = UiPreferences::from_layered(&layered);
+            let ctx = ctx.with_layered_preferences(repo_dir, layered);
+            StartupUiContext {
+                ui_prefs,
+                resolved_ctx: Some(ctx),
+            }
+        }
+        Err(_) => StartupUiContext {
+            ui_prefs: UiPreferences::default(),
+            resolved_ctx: Some(ctx),
+        },
     }
 }
 
@@ -367,6 +395,7 @@ fn run_with_sinks(
     sinks: Option<(OutputBuffer, OutputBuffer)>,
     presentation: Presentation,
     pager_cmd: Option<String>,
+    preloaded_ctx: Option<RunContext>,
 ) -> Result<(), CliError> {
     let is_json = is_json_mode(cli);
     if is_json && !supports_json(&cli.command) {
@@ -385,15 +414,19 @@ fn run_with_sinks(
             }
         };
         let base = if !cli.global.change_dir.is_empty() || cli.global.repository.is_some() {
-            let resolved = match caller_cwd {
-                Some(cwd) => RunContext::resolve_from(
-                    cwd,
-                    &cli.global.change_dir,
-                    cli.global.repository.as_deref(),
-                )?,
-                None => {
-                    RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
-                }
+            let resolved = match preloaded_ctx {
+                Some(ctx) => ctx,
+                None => match caller_cwd {
+                    Some(cwd) => RunContext::resolve_from(
+                        cwd,
+                        &cli.global.change_dir,
+                        cli.global.repository.as_deref(),
+                    )?,
+                    None => RunContext::resolve(
+                        &cli.global.change_dir,
+                        cli.global.repository.as_deref(),
+                    )?,
+                },
             };
             presentation.verbose(&format!(
                 "working directory: {}",
@@ -402,9 +435,12 @@ fn run_with_sinks(
             resolved
         } else {
             presentation.verbose("running command: version");
-            match caller_cwd {
-                Some(cwd) => RunContext::resolve_from(cwd, &[], None)?,
-                None => RunContext::current()?,
+            match preloaded_ctx {
+                Some(ctx) => ctx,
+                None => match caller_cwd {
+                    Some(cwd) => RunContext::resolve_from(cwd, &[], None)?,
+                    None => RunContext::without_directory(presentation),
+                },
             }
         };
         let ctx = match sinks {
@@ -415,13 +451,33 @@ fn run_with_sinks(
         .with_non_interactive(cli.global.non_interactive);
         return version::version(a, &ctx);
     }
-    let resolved = match caller_cwd {
-        Some(cwd) => RunContext::resolve_from(
-            cwd,
-            &cli.global.change_dir,
-            cli.global.repository.as_deref(),
-        )?,
-        None => RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?,
+    if let Command::Completions(a) = &cli.command
+        && a.man_dir.is_none()
+        && cli.global.change_dir.is_empty()
+        && cli.global.repository.is_none()
+        && preloaded_ctx.is_none()
+        && caller_cwd.is_none()
+    {
+        let base = RunContext::without_directory(presentation);
+        let ctx = match sinks {
+            Some((stdout, stderr)) => base.with_output_buffers(stdout, stderr),
+            None => base,
+        }
+        .with_presentation(presentation)
+        .with_non_interactive(cli.global.non_interactive)
+        .with_command_label(command_label(&cli.command));
+        return completions::completions(a, &ctx);
+    }
+    let resolved = match preloaded_ctx {
+        Some(ctx) => ctx,
+        None => match caller_cwd {
+            Some(cwd) => RunContext::resolve_from(
+                cwd,
+                &cli.global.change_dir,
+                cli.global.repository.as_deref(),
+            )?,
+            None => RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?,
+        },
     };
     let ctx = match sinks {
         Some((stdout, stderr)) => resolved.with_output_buffers(stdout, stderr),
