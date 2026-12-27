@@ -704,10 +704,56 @@ The Cargo workspace contains 49 crates under `crates/`:
   `.ocp` proof bundle verification with `ord proof verify`
 - `scripts`: build, validation, installation, and notice-maintenance scripts
 
+## Community vs. Enterprise tiers
+
+Ordinality uses an **open-core** model designed for frictionless local developer
+adoption and air-gapped enterprise security deployments:
+
+| Capability | Community (Apache-2.0) | Enterprise Self-Hosted Appliance (Commercial) |
+| --- | --- | --- |
+| Local `ord` CLI, Git colocation bridge, and working-copy workflows | Included (free, zero-network) | Included |
+| `pqvcs-sign` artifact signing and `pqvcs-kernel` trust primitives | Included (free, zero-network) | Included |
+| Offline `.ocp` proof creation and `ord proof verify` | Included forever (no license or network required) | Included forever |
+| Read-only audit inspection and `pqvcs-appliance export` | Permanently unlocked | Permanently unlocked (even after license expiration) |
+| Self-hosted single-tenant governance appliance (`pqvcs-m8-production-service`) | Not included | Included (offline ML-DSA-87 signed license) |
+| Multi-witness orchestration (`witness-operator` daemons) | Not included | Included |
+| Backup custody daemons (`backup-custody`) and durable recovery | Not included | Included |
+| Compliance audit bundles and telemetry/audit daemon (`telemetry-server`) | Not included | Included |
+| Enterprise policy publishing and governance write admission | Not included | Included |
+| Support & SLA | Public GitHub channels ([SUPPORT.md](SUPPORT.md)) | Contractual enterprise SLA & private pilot channel |
+
+### Commercial licensing and pricing overview
+
+- **Self-hosted single-tenant only:** Commercial licenses target self-hosted
+  single-tenant appliance deployments (see [deploy/appliance/README.md](deploy/appliance/README.md)).
+  Hosted multi-tenant SaaS, self-serve billing, and public witness networks
+  remain out of scope while M8 external rollout gates (`g1` and `g3`) remain
+  closed.
+- **100% offline ML-DSA-87 license verification:** Enterprise appliances verify
+  canonical ML-DSA-87 signed license files locally using `pqvcs-kernel` and
+  `aws-lc-rs` with zero phone-home telemetry and zero outbound network calls.
+  Licenses encode tenant ID, tier, seat and repository limits, issue/expiry
+  timestamps, and a post-expiry grace window.
+- **Pricing model overview:** Annual subscription per self-hosted appliance
+  tiered by licensed seats and repositories, with custom enterprise pilot
+  agreements for security and compliance teams.
+- **No evidence lock-in:** If a commercial license expires past its grace window
+  or is not renewed, new enterprise write operations fail closed with an
+  actionable diagnostic, while read-only audit inspection,
+  `pqvcs-appliance export`, and offline `ord proof verify` remain permanently
+  unlocked.
+- **Request an enterprise pilot or license:** See the private enterprise pilot
+  contact path in [SUPPORT.md](SUPPORT.md).
+
 ## License and security reports
 
-Ordinality is licensed under the Apache License, Version 2.0; see
-[LICENSE](LICENSE). Third-party package notices are in [NOTICE](NOTICE).
+Community crates (`ord`, `pqvcs-sign`, `pqvcs-kernel`, `pqvcs-proof-verifier`,
+and offline `.ocp` verification) are licensed under the Apache License,
+Version 2.0; see [LICENSE](LICENSE) and the workspace licensing boundary in
+`[workspace.metadata.ordinality.licensing]` in [Cargo.toml](Cargo.toml).
+Self-hosted enterprise appliance capabilities in `pqvcs-hosted-service` and
+`pqvcs-m8-production-service` require an offline ML-DSA-87 signed commercial
+license. Third-party package notices are in [NOTICE](NOTICE).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local build prerequisites,
 validation checks, and pull request guidelines.
