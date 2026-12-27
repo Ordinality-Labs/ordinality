@@ -19,17 +19,19 @@
 //! [`ActionLog`]: super::ActionLog
 //! [`Verifier`]: crate::verify::Verifier
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::KeyResolver;
 use crate::crypto::sign::{ParsedVerifyKey, VerifyScratch};
+use crate::crypto::verify_pool::{VerifyTask, VerifyWorkerPool};
 use crate::crypto::{verify_signature, KeyId, Profile, PublicKey, Signature};
 use crate::encoding::{Canonical, Decoder, DomainTag};
 use crate::error::{DecodeError, DelegationError, KernelError, SigError};
 pub(crate) use crate::identity::VerifiedDelegation;
 use crate::identity::{
-    verify_decoded_delegation, Approval, KeyState, KeyStateModel, KeyStateUndo, RecoveryPolicy,
-    MAX_DELEGATION_MS,
+    check_delegation_pre_signature, Approval, KeyState, KeyStateModel, KeyStateUndo,
+    RecoveryPolicy, MAX_DELEGATION_MS,
 };
 use crate::record::{
     verify_payload, ActionRecord, ApprovalRecord, ApproverRole, DelegationRecord, IdentityRecord,
@@ -39,15 +41,32 @@ use crate::record::{
 /// Default maximum number of verified delegations cached in memory per log.
 pub(crate) const DEFAULT_DELEGATION_CACHE_CAPACITY: usize = 1024;
 
-/// Bounded, deterministic FIFO cache of verified delegations keyed by Entry_ID.
+#[derive(Debug)]
+struct CacheEntry {
+    delegation: Arc<VerifiedDelegation>,
+    referenced: AtomicBool,
+}
+
+impl Clone for CacheEntry {
+    fn clone(&self) -> Self {
+        Self {
+            delegation: Arc::clone(&self.delegation),
+            referenced: AtomicBool::new(self.referenced.load(Ordering::Relaxed)),
+        }
+    }
+}
+
+/// Bounded, deterministic second-chance clock cache of verified delegations
+/// keyed by Entry_ID.
 ///
-/// Lookups take `&self` so concurrent readers can share a read lock without
-/// mutation. Evicted entries fall back to storage lookup and re-verification.
+/// Lookups take `&self` and mark the entry's reference bit via an atomic store
+/// so concurrent readers can share a read lock without acquiring a write lock.
+/// Evicted entries fall back to storage lookup and re-verification.
 #[derive(Debug, Clone)]
 #[doc(hidden)]
 pub struct DelegationCache {
     capacity: usize,
-    entries: HashMap<Vec<u8>, Arc<VerifiedDelegation>>,
+    entries: HashMap<Vec<u8>, CacheEntry>,
     order: VecDeque<Vec<u8>>,
 }
 
@@ -66,7 +85,9 @@ impl DelegationCache {
     }
 
     pub(crate) fn get(&self, entry_id: &[u8]) -> Option<Arc<VerifiedDelegation>> {
-        self.entries.get(entry_id).cloned()
+        let entry = self.entries.get(entry_id)?;
+        entry.referenced.store(true, Ordering::Relaxed);
+        Some(Arc::clone(&entry.delegation))
     }
 
     pub(crate) fn insert(&mut self, entry_id: Vec<u8>, delegation: Arc<VerifiedDelegation>) {
@@ -74,14 +95,27 @@ impl DelegationCache {
             return;
         }
         while self.entries.len() >= self.capacity {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
-            } else {
+            let Some(candidate) = self.order.pop_front() else {
                 break;
+            };
+            if self
+                .entries
+                .get(&candidate)
+                .is_some_and(|entry| entry.referenced.swap(false, Ordering::Relaxed))
+            {
+                self.order.push_back(candidate);
+            } else {
+                self.entries.remove(&candidate);
             }
         }
         self.order.push_back(entry_id.clone());
-        self.entries.insert(entry_id, delegation);
+        self.entries.insert(
+            entry_id,
+            CacheEntry {
+                delegation,
+                referenced: AtomicBool::new(false),
+            },
+        );
     }
 
     #[doc(hidden)]
@@ -702,21 +736,149 @@ pub fn verify_stored_delegation(
         .map_err(|_| KernelError::from(DelegationError::Missing))?;
     let delegator = resolve(keys, &decoded.record.delegator, identity_position)?;
     let parsed = ParsedVerifyKey::from_public_key(&delegator);
-    let mut scratch = VerifyScratch::new().map_err(|_| DelegationError::BadSignature)?;
-    verify_decoded_delegation(
+    check_delegation_pre_signature(
         &decoded.header,
         &decoded.record,
-        &signed.payload,
         &signed.signature,
         profile,
         &parsed,
-        &mut scratch,
     )?;
+    VerifyWorkerPool::verify_one(
+        &parsed,
+        &signed.payload,
+        signed.signature.alg(),
+        signed.signature.bytes(),
+    )
+    .map_err(|_| DelegationError::BadSignature)?;
+    if decoded
+        .record
+        .expiry
+        .saturating_sub(decoded.record.not_before)
+        > MAX_DELEGATION_MS
+    {
+        return Err(DelegationError::TooLong.into());
+    }
     Ok(Arc::new(VerifiedDelegation::from_verified(
         decoded.record,
         profile,
         &signed.payload,
     )))
+}
+
+/// Decodes and batch-verifies stored delegation records using
+/// [`VerifyWorkerPool::global()`], deduplicating delegator [`ParsedVerifyKey`]
+/// instances across the batch.
+///
+/// Returns `(index, verified)` for every record in `records` that passes all
+/// decode, key resolution, metadata, duration, and signature checks; records
+/// that fail any check are skipped without aborting the batch.
+#[doc(hidden)]
+pub fn verify_stored_delegations_batch(
+    records: &[SignedRecord<DelegationRecord>],
+    profile: Profile,
+    keys: &dyn KeyResolver,
+    identity_position: u64,
+) -> Vec<(usize, Arc<VerifiedDelegation>)> {
+    if records.is_empty() {
+        return Vec::new();
+    }
+
+    struct Candidate {
+        index: usize,
+        delegator_id: KeyId,
+        record: DelegationRecord,
+    }
+
+    let mut parsed_keys: HashMap<KeyId, Option<ParsedVerifyKey>> = HashMap::new();
+    let mut candidates = Vec::with_capacity(records.len());
+
+    for (index, signed) in records.iter().enumerate() {
+        let Ok(decoded) = signed.decode_payload() else {
+            continue;
+        };
+        if decoded
+            .record
+            .expiry
+            .saturating_sub(decoded.record.not_before)
+            > MAX_DELEGATION_MS
+        {
+            continue;
+        }
+        let delegator_id = decoded.record.delegator;
+        let Some(parsed) = parsed_keys
+            .entry(delegator_id)
+            .or_insert_with(|| {
+                resolve(keys, &delegator_id, identity_position)
+                    .ok()
+                    .map(|pk| ParsedVerifyKey::from_public_key(&pk))
+            })
+            .as_ref()
+        else {
+            continue;
+        };
+        if check_delegation_pre_signature(
+            &decoded.header,
+            &decoded.record,
+            &signed.signature,
+            profile,
+            parsed,
+        )
+        .is_err()
+        {
+            continue;
+        }
+        candidates.push(Candidate {
+            index,
+            delegator_id,
+            record: decoded.record,
+        });
+    }
+
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let mut tasks = Vec::with_capacity(candidates.len());
+    for cand in &candidates {
+        let Some(Some(key)) = parsed_keys.get(&cand.delegator_id) else {
+            continue;
+        };
+        let Some(signed) = records.get(cand.index) else {
+            continue;
+        };
+        tasks.push(VerifyTask::new(
+            key,
+            &signed.payload,
+            signed.signature.alg(),
+            signed.signature.bytes(),
+        ));
+    }
+
+    let results = VerifyWorkerPool::global().verify_batch(&tasks);
+    let mut agent_keys: HashMap<KeyId, Arc<ParsedVerifyKey>> = HashMap::new();
+    let mut verified = Vec::with_capacity(candidates.len());
+    for (cand, res) in candidates.into_iter().zip(results) {
+        if res.is_ok()
+            && let Some(signed) = records.get(cand.index)
+        {
+            let agent_id = cand.record.agent_public_key.key_id();
+            let agent_key = Arc::clone(agent_keys.entry(agent_id).or_insert_with(|| {
+                Arc::new(ParsedVerifyKey::from_public_key(
+                    &cand.record.agent_public_key,
+                ))
+            }));
+            verified.push((
+                cand.index,
+                Arc::new(VerifiedDelegation::from_verified_with_agent_key(
+                    cand.record,
+                    profile,
+                    &signed.payload,
+                    agent_key,
+                )),
+            ));
+        }
+    }
+    verified
 }
 
 /// Runs all server-time-independent checks for a delegated action against a

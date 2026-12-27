@@ -277,6 +277,7 @@ impl LogStorage for CountingStorage {
 
 mod backend_group_commit_tests;
 mod concurrency_tests;
+mod delegation_warmup_clock_tests;
 mod part_1;
 mod part_2;
 mod part_3;

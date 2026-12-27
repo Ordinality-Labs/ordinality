@@ -750,10 +750,21 @@ impl VerifiedDelegation {
         profile: Profile,
         payload: &[u8],
     ) -> Self {
+        let agent_key = Arc::new(ParsedVerifyKey::from_public_key(&record.agent_public_key));
+        Self::from_verified_with_agent_key(record, profile, payload, agent_key)
+    }
+
+    /// Builds a cached entry from a verified delegation record using a
+    /// pre-parsed agent verification key.
+    pub(crate) fn from_verified_with_agent_key(
+        record: DelegationRecord,
+        profile: Profile,
+        payload: &[u8],
+        agent_key: Arc<ParsedVerifyKey>,
+    ) -> Self {
         let delegator = record.delegator;
         let entry_id_sha384 = HashAlgorithm::Sha384.digest(payload);
         let entry_id_sha512 = HashAlgorithm::Sha512.digest(payload);
-        let agent_key = Arc::new(ParsedVerifyKey::from_public_key(&record.agent_public_key));
         Self {
             record,
             delegator,
@@ -798,6 +809,35 @@ impl VerifiedDelegation {
     }
 }
 
+/// Runs the pre-signature metadata checks for an already-decoded delegation:
+/// 1. `record.delegator == delegator.key_id()` ([`DelegationError::BadSignature`]);
+/// 2. `header.profile == profile` ([`KernelError::ProfileMismatch`]);
+/// 3. algorithm and component Key_IDs ([`DelegationError::BadSignature`]).
+pub(crate) fn check_delegation_pre_signature(
+    header: &SignedHeader,
+    record: &DelegationRecord,
+    signature: &Signature,
+    profile: Profile,
+    delegator: &ParsedVerifyKey,
+) -> Result<(), KernelError> {
+    if record.delegator != delegator.key_id() {
+        return Err(DelegationError::BadSignature.into());
+    }
+    if header.profile != profile {
+        return Err(KernelError::ProfileMismatch {
+            expected: profile,
+            found: header.profile.id().to_vec(),
+        });
+    }
+    if header.alg != signature.alg() || signature.alg().profile() != profile {
+        return Err(DelegationError::BadSignature.into());
+    }
+    if !delegator.matches_component_key_ids(&header.component_key_ids) {
+        return Err(DelegationError::BadSignature.into());
+    }
+    Ok(())
+}
+
 /// Verifies an already-decoded delegation payload using a pre-parsed delegator
 /// key and reusable verification scratch state.
 ///
@@ -815,21 +855,7 @@ pub(crate) fn verify_decoded_delegation(
     delegator: &ParsedVerifyKey,
     scratch: &mut VerifyScratch,
 ) -> Result<(), KernelError> {
-    if record.delegator != delegator.key_id() {
-        return Err(DelegationError::BadSignature.into());
-    }
-    if header.profile != profile {
-        return Err(KernelError::ProfileMismatch {
-            expected: profile,
-            found: header.profile.id().to_vec(),
-        });
-    }
-    if header.alg != signature.alg() || signature.alg().profile() != profile {
-        return Err(DelegationError::BadSignature.into());
-    }
-    if !delegator.matches_component_key_ids(&header.component_key_ids) {
-        return Err(DelegationError::BadSignature.into());
-    }
+    check_delegation_pre_signature(header, record, signature, profile, delegator)?;
     if delegator
         .verify_signature(scratch, payload, signature)
         .is_err()

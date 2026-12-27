@@ -11,8 +11,9 @@ use crate::error::{DelegationError, KernelError};
 use crate::log::authorize::{
     authorize_decoded_delegation, authorize_decoded_direct_action, decode_identity_entry,
     decode_repo_entry, preverify_cached_delegated_action, verify_decoded_identity_with_key,
-    verify_decoded_payload, verify_stored_delegation, DecodedIdentityEntry, DecodedRepoEntry,
-    PreverifiedIdentityEntry, VerifiedDelegation, DEFAULT_DELEGATION_CACHE_CAPACITY,
+    verify_decoded_payload, verify_stored_delegation, verify_stored_delegations_batch,
+    DecodedIdentityEntry, DecodedRepoEntry, PreverifiedIdentityEntry, VerifiedDelegation,
+    DEFAULT_DELEGATION_CACHE_CAPACITY,
 };
 use crate::log::{KeyResolver, LogStorage, ServerEnvelope};
 use crate::record::{SignedHeader, SignedRecord};
@@ -112,23 +113,24 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             return Ok(0);
         }
 
-        let to_verify = {
+        let (entry_ids, records) = {
             let storage = self.lock_storage()?;
-            let mut entries = Vec::with_capacity(uncached.len());
+            let mut entry_ids = Vec::with_capacity(uncached.len());
+            let mut records = Vec::with_capacity(uncached.len());
             for (entry_id, index) in uncached {
                 let stored = storage.get(index)?;
-                entries.push((entry_id, stored));
+                entry_ids.push(entry_id);
+                records.push(SignedRecord::from_parts(stored.payload, stored.signature));
             }
-            entries
+            (entry_ids, records)
         };
 
-        let mut verified = Vec::with_capacity(to_verify.len());
-        for (entry_id, stored) in to_verify {
-            let signed = SignedRecord::from_parts(stored.payload, stored.signature);
-            if let Ok(del) =
-                verify_stored_delegation(&signed, self.profile, keys, identity_position)
-            {
-                verified.push((entry_id, del));
+        let verified_batch =
+            verify_stored_delegations_batch(&records, self.profile, keys, identity_position);
+        let mut verified = Vec::with_capacity(verified_batch.len());
+        for (idx, del) in verified_batch {
+            if let Some(entry_id) = entry_ids.get(idx) {
+                verified.push((entry_id.clone(), del));
             }
         }
 
