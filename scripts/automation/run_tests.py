@@ -144,14 +144,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_cache_keys",
     ),
     ".github/workflows/release.yml": (
+        "test_ci_scope_visual_tools",
         "test_ci_scope_workflow_contracts",
         "test_preview_release",
         "test_release_distribution",
-        "test_workflow_cache_keys",
-    ),
-    ".github/workflows/release.yml": (
-        "test_ci_scope_visual_tools",
-        "test_ci_scope_workflow_contracts",
         "test_workflow_cache_keys",
     ),
     "scripts/automation/required_checks_support.py": ("test_required_checks",),
