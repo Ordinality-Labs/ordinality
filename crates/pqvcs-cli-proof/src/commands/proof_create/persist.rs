@@ -13,7 +13,7 @@ use crate::keys::Signer;
 use crate::ops::{record_batch_coalesced, OpIndex, PendingOp};
 use crate::proof::ScanOverlayStore;
 use crate::repo::Repo;
-use crate::wc::state::WcState;
+use crate::wc::scan::RevisionScan;
 use crate::CliError;
 
 pub(super) struct PersistedProofSave {
@@ -34,7 +34,7 @@ pub(super) fn stage_and_record_proof_save(
     signed_warrant: Option<&SignedRecord<AgentChangeWarrant>>,
     scan_revision: &ObjectId,
     scan_change: &Change,
-    wc_state: &WcState,
+    scan: &mut RevisionScan,
     bridge: &mut BridgeContext,
 ) -> Result<PersistedProofSave, CliError> {
     let view_id = idx
@@ -51,7 +51,7 @@ pub(super) fn stage_and_record_proof_save(
     let (next, next_view) =
         stage_saved_revision_in_batch(repo, idx, &batch, &view, scan_revision, scan_change, now)?;
     let (mut staged_export, git_unavailable) =
-        match try_stage_save_export(repo, idx, signer, &batch, &next_view, wc_state, bridge)? {
+        match try_stage_save_export(repo, idx, signer, &batch, &next_view, &scan.state, bridge)? {
             StagedSaveExportOutcome::Staged(staged) => (Some(staged), false),
             StagedSaveExportOutcome::Fallback => (None, false),
             StagedSaveExportOutcome::Unavailable => (None, true),
@@ -72,7 +72,9 @@ pub(super) fn stage_and_record_proof_save(
     let mut wc_state_persisted = false;
     let operation_cursor = idx.ops().len().saturating_add(pending_ops.len());
     let mut pre_sync = || -> Result<(), CliError> {
-        wc_state.save(repo)?;
+        if scan.changed.is_some() || scan.save_state() {
+            scan.persist_state(repo)?;
+        }
         wc_state_persisted = true;
         if let Some(staged) = &mut staged_export {
             staged.write_marker_for_oplog(repo, operation_cursor)?;
@@ -105,14 +107,14 @@ pub(super) fn finish_persisted_proof_export(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
-    wc_state: WcState,
+    mut scan: RevisionScan,
     persisted: PersistedProofSave,
     bridge: &mut BridgeContext,
 ) -> Result<(), CliError> {
-    if !persisted.wc_state_persisted {
-        wc_state.save(repo)?;
+    if !persisted.wc_state_persisted && (scan.changed.is_some() || scan.save_state()) {
+        scan.persist_state(repo)?;
     }
-    bridge.set_wc_state(wc_state);
+    bridge.set_wc_state(scan.state);
     if !persisted.git_unavailable {
         if let Some(staged) = persisted.staged_export {
             staged.finish(repo, idx, signer, bridge)?;

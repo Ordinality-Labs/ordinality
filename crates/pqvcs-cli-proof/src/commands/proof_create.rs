@@ -542,7 +542,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         .as_ref()
         .map(|(_, warrant, _)| warrant.fields.not_before);
     let mut bridge = super::BridgeContext::default();
-    let (captured, overlay) = capture_working_copy_for_proof(
+    let (mut captured, overlay) = capture_working_copy_for_proof(
         &repo,
         &idx,
         args.message.as_deref(),
@@ -717,7 +717,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         signed_warrant.as_ref(),
         &scan_revision,
         &scan_change,
-        &captured.scan.state,
+        &mut captured.scan,
         &mut bridge,
     )?;
     let save_op = persisted.save_op.clone();
@@ -729,7 +729,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             &repo,
             &mut idx,
             &signer,
-            captured.scan.state,
+            captured.scan,
             persisted,
             &mut bridge,
         )?;
