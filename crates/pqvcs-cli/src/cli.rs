@@ -31,6 +31,7 @@ mod tests;
 #[cfg(test)]
 mod version_tests;
 
+use in_process::finish_exit_code;
 pub use in_process::{run_in_process, InProcessOutput};
 
 use alias::expand_cli_aliases_from;
@@ -654,7 +655,7 @@ fn run_with_sinks(
     .with_presentation(presentation)
     .with_pager_cmd(pager_cmd)
     .with_lock_timeout(cli.global.lock_timeout)
-    .with_command_label(dispatch::command_label(&cli.command));
+    .with_command_label(command_label(&cli.command));
     presentation.verbose(&format!(
         "working directory: {}",
         crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
@@ -722,57 +723,63 @@ fn run_with_sinks(
     }
 }
 
+fn command_label(command: &Command) -> &'static str {
+    match command {
+        Command::Init(_) => "init",
+        Command::Clone(_) => "clone",
+        Command::Pull(_) => "pull",
+        Command::Status(_) => "status",
+        Command::Diff(_) => "diff",
+        Command::Show(_) => "show",
+        Command::RangeDiff(_) => "range-diff",
+        Command::Save(_) => "save",
+        Command::Describe(_) => "describe",
+        Command::Squash(_) => "squash",
+        Command::Absorb(_) => "absorb",
+        Command::Split(_) => "split",
+        Command::Abandon(_) => "abandon",
+        Command::Rebase(_) => "rebase",
+        Command::Merge(_) => "merge",
+        Command::Duplicate(_) => "duplicate",
+        Command::CherryPick(_) => "cherry-pick",
+        Command::Resolve(_) => "resolve",
+        Command::Restore(_) => "restore",
+        Command::Apply(_) => "apply",
+        Command::Undo(_) => "undo",
+        Command::Redo(_) => "redo",
+        Command::Log(_) => "log",
+        Command::Evolog(_) => "evolog",
+        Command::Op(_) => "op",
+        Command::Who(_) => "who",
+        Command::Verify(_) => "verify",
+        Command::Provenance(_) => "provenance",
+        Command::Gc(_) => "gc",
+        Command::Config(_) => "config",
+        Command::Proof(_) => "proof",
+        Command::Version(_) => "version",
+        Command::Agent(_) => "agent",
+        Command::Hosted(_) => "hosted",
+        Command::Git(_) => "git",
+        Command::Pr(_) => "pr",
+        Command::File(_) => "file",
+        Command::Blame(_) => "blame",
+        Command::Branch(_) => "branch",
+        Command::Switch(_) => "switch",
+        Command::Stash(_) => "stash",
+        Command::Tag(_) => "tag",
+        Command::Key(_) => "key",
+        Command::Rehearse(_) => "rehearse",
+        Command::Bisect(_) => "bisect",
+        Command::Workspace(_) => "workspace",
+        Command::Shelve(_) => "shelve",
+        Command::Doctor(_) => "doctor",
+        Command::Completions(_) => "completions",
+        Command::Bugreport(_) => "bugreport",
+    }
+}
+
 fn json_command(cli: &Cli) -> Option<&'static str> {
     is_json_mode(cli).then(|| command_name(&cli.command))
-}
-
-fn write_cli_error(ctx: &RunContext, e: &CliError) {
-    let rendered = e.diagnostic().render_terminal();
-    ctx.write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
-}
-
-fn finish_exit_code(
-    result: Result<(), CliError>,
-    json_cmd: Option<&'static str>,
-    is_proof_verify: bool,
-    ctx: &RunContext,
-) -> u8 {
-    match result {
-        Ok(()) => 0,
-        Err(e) => {
-            if let CliError::ProofCreate {
-                output,
-                exit_code,
-                to_stderr,
-            }
-            | CliError::ProofVerify {
-                output,
-                exit_code,
-                to_stderr,
-            } = &e
-            {
-                if *to_stderr {
-                    ctx.write_stderr(output);
-                } else {
-                    let _ = ctx.print_stdout(output);
-                }
-                return *exit_code;
-            }
-            if let CliError::RehearseExit { exit_code } | CliError::DoctorExit { exit_code } = &e {
-                return *exit_code;
-            }
-            if let Some(command) = json_cmd {
-                crate::json::eprint_error_stream(ctx, command, &e);
-                return 1;
-            }
-            if is_proof_verify && matches!(e, CliError::Io { .. }) {
-                write_cli_error(ctx, &e);
-                return 74;
-            }
-            write_cli_error(ctx, &e);
-            1
-        }
-    }
 }
 
 fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
@@ -842,17 +849,7 @@ pub fn run_binary() -> ExitCode {
             || std::io::IsTerminal::is_terminal(&std::io::stdout()),
             || std::io::IsTerminal::is_terminal(&std::io::stderr()),
         ) {
-            match top_help.stream {
-                help::TopLevelHelpStream::Stdout => {
-                    let _ =
-                        std::io::Write::write_all(&mut std::io::stdout(), top_help.text.as_bytes());
-                }
-                help::TopLevelHelpStream::Stderr => {
-                    let _ =
-                        std::io::Write::write_all(&mut std::io::stderr(), top_help.text.as_bytes());
-                }
-            }
-            return ExitCode::from(top_help.exit_code);
+            return top_help.write_and_exit_code();
         }
         if let Some(fast) = match_fast_path(rest) {
             return execute_fast_path_binary(&fast);

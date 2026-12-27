@@ -2,13 +2,16 @@
 //!
 //! Stage one scans `expanded_args` past leading global flags to identify the
 //! top-level subcommand (including visible aliases `bookmark` and `checkout`,
-//! and optional nested child subcommand for subcommand groups). Stage two
-//! builds a scoped `clap::Command` containing only [`GlobalArgs`] and the
-//! selected subcommand. Top-level help requests (`ord`, `-h`, `--help`, bare
-//! `help`, and valid leading global flags followed by `-h`/`--help`/`help`)
-//! render from a shallow top-level command without nested subcommands or
-//! subcommand-specific arguments, falling back to full [`Cli::try_parse_from`]
-//! for unknown flags, unknown subcommands, version flags, or `help <cmd>`.
+//! `help <cmd>`, `help <group> <child>`, `<group> help <child>`, and optional
+//! nested child subcommand for subcommand groups). Stage two builds a scoped
+//! `clap::Command` containing only [`GlobalArgs`] and the selected subcommand.
+//! Top-level help requests (`ord`, `-h`, `--help`, bare `help`, and valid
+//! leading global flags followed by `-h`/`--help`/`help`) render from a shallow
+//! top-level command without nested subcommands or subcommand-specific
+//! arguments, and flagged `-V`/`--version` requests validate leading global
+//! flags against a zero-subcommand root command, falling back to full
+//! [`Cli::try_parse_from`] only for unknown flags, unknown subcommands, or
+//! post-separator tokens.
 
 use std::ffi::{OsStr, OsString};
 
@@ -478,9 +481,17 @@ impl TopCommand {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HelpLevel {
+    None,
+    Root,
+    Group,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct StageOneMatch {
     top: TopCommand,
     child: Option<NestedChild>,
+    help_level: HelpLevel,
 }
 
 #[cfg(test)]
@@ -492,6 +503,10 @@ impl StageOneMatch {
     pub(super) fn child(self) -> Option<NestedChild> {
         self.child
     }
+
+    pub(super) fn help_level(self) -> HelpLevel {
+        self.help_level
+    }
 }
 
 fn is_hyphen_prefixed(arg: &OsStr) -> bool {
@@ -502,13 +517,14 @@ fn is_hyphen_prefixed(arg: &OsStr) -> bool {
 enum LeadingScan {
     Token(usize),
     HelpFlag,
+    VersionFlag(usize),
     EndOfArgs,
     Fallback,
 }
 
 /// Scan leading global flags starting at `idx`, classifying what immediately
-/// follows them so both stage-one dispatch and shallow top-level help share
-/// the exact same global-flag rules.
+/// follows them so stage-one dispatch, shallow top-level help, and flagged
+/// version validation share the exact same global-flag rules.
 fn scan_leading_global_flags(args: &[OsString], mut idx: usize) -> LeadingScan {
     while let Some(arg) = args.get(idx) {
         let Some(text) = arg.to_str() else {
@@ -517,7 +533,10 @@ fn scan_leading_global_flags(args: &[OsString], mut idx: usize) -> LeadingScan {
         if text == "-h" || text == "--help" {
             return LeadingScan::HelpFlag;
         }
-        if text == "--" || text == "-V" || text == "--version" {
+        if text == "-V" || text == "--version" {
+            return LeadingScan::VersionFlag(idx);
+        }
+        if text == "--" {
             return LeadingScan::Fallback;
         }
         if matches!(
@@ -570,8 +589,21 @@ fn scan_leading_global_flags(args: &[OsString], mut idx: usize) -> LeadingScan {
 fn skip_global_flags(args: &[OsString], idx: usize) -> Option<usize> {
     match scan_leading_global_flags(args, idx) {
         LeadingScan::Token(token_idx) => Some(token_idx),
-        LeadingScan::HelpFlag | LeadingScan::EndOfArgs | LeadingScan::Fallback => None,
+        LeadingScan::HelpFlag
+        | LeadingScan::VersionFlag(_)
+        | LeadingScan::EndOfArgs
+        | LeadingScan::Fallback => None,
     }
+}
+
+pub(super) fn is_version_request(args: &[OsString]) -> bool {
+    let LeadingScan::VersionFlag(version_idx) = scan_leading_global_flags(args, 1) else {
+        return false;
+    };
+    matches!(
+        scan_leading_global_flags(args, version_idx.saturating_add(1)),
+        LeadingScan::EndOfArgs
+    )
 }
 
 fn is_help_all_at(args: &[OsString], idx: usize) -> bool {
@@ -597,34 +629,41 @@ pub(super) fn is_top_level_help_request(args: &[OsString]) -> bool {
             args.get(idx).and_then(|arg| arg.to_str()) == Some("help")
                 && (idx.saturating_add(1) == args.len() || is_help_all_at(args, idx))
         }
-        LeadingScan::EndOfArgs | LeadingScan::Fallback => false,
+        LeadingScan::VersionFlag(_) | LeadingScan::EndOfArgs | LeadingScan::Fallback => false,
     }
-}
-
-fn has_help_flag_before_separator(args: &[OsString]) -> bool {
-    for arg in args {
-        if arg == OsStr::new("--") {
-            return false;
-        }
-        if arg == OsStr::new("-h") || arg == OsStr::new("--help") {
-            return true;
-        }
-    }
-    false
 }
 
 pub(super) fn scan_stage_one(args: &[OsString]) -> Option<StageOneMatch> {
     let top_idx = skip_global_flags(args, 1)?;
     let top_name = args.get(top_idx)?.to_str()?;
+
+    if top_name == "help" {
+        let target_idx = skip_global_flags(args, top_idx.saturating_add(1))?;
+        let target_name = args.get(target_idx)?.to_str()?;
+        let top = TopCommand::from_name(target_name)?;
+        let child = if top.has_subcommands() {
+            skip_global_flags(args, target_idx.saturating_add(1))
+                .and_then(|idx| args.get(idx))
+                .and_then(|arg| arg.to_str())
+                .and_then(|child_name| NestedChild::from_group_and_name(top, child_name))
+        } else {
+            None
+        };
+        return Some(StageOneMatch {
+            top,
+            child,
+            help_level: HelpLevel::Root,
+        });
+    }
+
     let top = TopCommand::from_name(top_name)?;
 
     if !top.has_subcommands() {
-        return Some(StageOneMatch { top, child: None });
-    }
-
-    let after_top = args.get(top_idx.saturating_add(1)..).unwrap_or_default();
-    if has_help_flag_before_separator(after_top) {
-        return Some(StageOneMatch { top, child: None });
+        return Some(StageOneMatch {
+            top,
+            child: None,
+            help_level: HelpLevel::None,
+        });
     }
 
     let child_idx = if top == TopCommand::Agent {
@@ -632,21 +671,63 @@ pub(super) fn scan_stage_one(args: &[OsString]) -> Option<StageOneMatch> {
     } else {
         skip_global_flags(args, top_idx.saturating_add(1))
     };
-    let child = child_idx
-        .and_then(|idx| args.get(idx))
-        .and_then(|arg| arg.to_str())
-        .and_then(|child_name| NestedChild::from_group_and_name(top, child_name));
+    let Some(child_idx) = child_idx else {
+        return Some(StageOneMatch {
+            top,
+            child: None,
+            help_level: HelpLevel::None,
+        });
+    };
+    let Some(child_name) = args.get(child_idx).and_then(|arg| arg.to_str()) else {
+        return Some(StageOneMatch {
+            top,
+            child: None,
+            help_level: HelpLevel::None,
+        });
+    };
 
-    Some(StageOneMatch { top, child })
+    if child_name == "help" {
+        let child = skip_global_flags(args, child_idx.saturating_add(1))
+            .and_then(|idx| args.get(idx))
+            .and_then(|arg| arg.to_str())
+            .and_then(|name| NestedChild::from_group_and_name(top, name));
+        let help_level = if child.is_some() {
+            HelpLevel::Group
+        } else {
+            HelpLevel::None
+        };
+        return Some(StageOneMatch {
+            top,
+            child,
+            help_level,
+        });
+    }
+
+    let child = NestedChild::from_group_and_name(top, child_name);
+    Some(StageOneMatch {
+        top,
+        child,
+        help_level: HelpLevel::None,
+    })
 }
 
-fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapCommand {
+fn build_top_subcommand(
+    top: TopCommand,
+    child: Option<NestedChild>,
+    help_level: HelpLevel,
+) -> ClapCommand {
     let base = ClapCommand::new(top.cli_name());
     let cmd = if let Some(nested) = child {
-        base.subcommand_required(true)
+        let nested_cmd = nested.build_command();
+        let nested_has_subcommands = nested_cmd.has_subcommands();
+        let mut group = base
+            .subcommand_required(true)
             .arg_required_else_help(true)
-            .disable_help_subcommand(true)
-            .subcommand(nested.build_command())
+            .subcommand(nested_cmd);
+        if help_level != HelpLevel::Group && !nested_has_subcommands {
+            group = group.disable_help_subcommand(true);
+        }
+        group
     } else {
         match top {
             TopCommand::Init => InitArgs::augment_args(base),
@@ -748,17 +829,31 @@ pub(super) fn build_shallow_top_level_command() -> ClapCommand {
     with_categorized_help(root)
 }
 
+pub(super) fn build_version_command() -> ClapCommand {
+    GlobalArgs::augment_args(ClapCommand::new("ord"))
+        .version(version::CLAP_VERSION)
+        .disable_help_subcommand(true)
+        .subcommand_required(true)
+        .override_usage("ord [OPTIONS] <COMMAND>")
+}
+
 pub(super) fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
+    let top_cmd = build_top_subcommand(stage_one.top, stage_one.child, stage_one.help_level);
+    let child_has_subcommands = stage_one
+        .child
+        .is_some_and(|_| top_cmd.get_subcommands().any(|sub| sub.has_subcommands()));
     let mut root = ClapCommand::new("ord")
         .version(version::CLAP_VERSION)
         .arg_required_else_help(true)
         .subcommand_required(true);
-    let can_disable_help_subcommand = stage_one.child.is_some() || !stage_one.top.has_subcommands();
+    let can_disable_help_subcommand = stage_one.help_level == HelpLevel::None
+        && !child_has_subcommands
+        && (stage_one.child.is_some() || !stage_one.top.has_subcommands());
     if can_disable_help_subcommand {
         root = root.disable_help_subcommand(true);
     }
     let root = GlobalArgs::augment_args(root);
-    root.subcommand(build_top_subcommand(stage_one.top, stage_one.child))
+    root.subcommand(top_cmd)
 }
 
 fn extract_top_command(
@@ -842,6 +937,7 @@ pub(super) fn targets_proof_verify(args: &[OsString]) -> bool {
         Some(StageOneMatch {
             top: TopCommand::Proof,
             child: Some(NestedChild::ProofVerify),
+            help_level: HelpLevel::None,
         })
     )
 }
@@ -858,6 +954,10 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
             return Ok(Cli { global, command });
         }
     }
+    if is_version_request(args) {
+        let cmd = apply_clap_color(build_version_command(), clap_color);
+        let _matches = cmd.try_get_matches_from(args)?;
+    }
     if is_top_level_help_request(args) {
         let cmd = apply_clap_color(build_shallow_top_level_command(), clap_color);
         let effective_args = if is_top_level_help_all_request(args) {
@@ -870,59 +970,4 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
     let matches =
         apply_clap_color(super::build_cli_command(), clap_color).try_get_matches_from(args)?;
     Cli::from_arg_matches(&matches)
-}
-
-pub(super) fn command_label(command: &Command) -> &'static str {
-    match command {
-        Command::Init(_) => "init",
-        Command::Clone(_) => "clone",
-        Command::Pull(_) => "pull",
-        Command::Status(_) => "status",
-        Command::Diff(_) => "diff",
-        Command::Show(_) => "show",
-        Command::RangeDiff(_) => "range-diff",
-        Command::Save(_) => "save",
-        Command::Describe(_) => "describe",
-        Command::Squash(_) => "squash",
-        Command::Absorb(_) => "absorb",
-        Command::Split(_) => "split",
-        Command::Abandon(_) => "abandon",
-        Command::Rebase(_) => "rebase",
-        Command::Merge(_) => "merge",
-        Command::Duplicate(_) => "duplicate",
-        Command::CherryPick(_) => "cherry-pick",
-        Command::Resolve(_) => "resolve",
-        Command::Restore(_) => "restore",
-        Command::Apply(_) => "apply",
-        Command::Undo(_) => "undo",
-        Command::Redo(_) => "redo",
-        Command::Log(_) => "log",
-        Command::Evolog(_) => "evolog",
-        Command::Op(_) => "op",
-        Command::Who(_) => "who",
-        Command::Verify(_) => "verify",
-        Command::Provenance(_) => "provenance",
-        Command::Gc(_) => "gc",
-        Command::Config(_) => "config",
-        Command::Proof(_) => "proof",
-        Command::Version(_) => "version",
-        Command::Agent(_) => "agent",
-        Command::Hosted(_) => "hosted",
-        Command::Git(_) => "git",
-        Command::Pr(_) => "pr",
-        Command::File(_) => "file",
-        Command::Blame(_) => "blame",
-        Command::Branch(_) => "branch",
-        Command::Switch(_) => "switch",
-        Command::Stash(_) => "stash",
-        Command::Tag(_) => "tag",
-        Command::Key(_) => "key",
-        Command::Rehearse(_) => "rehearse",
-        Command::Bisect(_) => "bisect",
-        Command::Workspace(_) => "workspace",
-        Command::Shelve(_) => "shelve",
-        Command::Doctor(_) => "doctor",
-        Command::Completions(_) => "completions",
-        Command::Bugreport(_) => "bugreport",
-    }
 }
