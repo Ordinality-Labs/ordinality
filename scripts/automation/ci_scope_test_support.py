@@ -101,7 +101,7 @@ def expected_check_outputs(
 ) -> dict[str, str]:
     linux_rust = rust if linux_rust is None else linux_rust
     windows_rust = rust if windows_rust is None else windows_rust
-    sign_action = actions if sign_action is None else sign_action
+    sign_action = (True if rust else actions) if sign_action is None else sign_action
     if not rust:
         fault = False if fault is None else fault
         no_default = False if no_default is None else no_default
@@ -219,6 +219,11 @@ class CiScopeTestBase(unittest.TestCase):
             ("static_only", {"scripts/file-size-ratchet-baseline.json": "{}\n"}),
             ("static_plus_crate", {"scripts/file-size-ratchet-baseline.json": "{}\n", "crates/pqvcs-bench/src/lib.rs": "// bench\n"}),
             ("sidecar_cargo", {"sidecars/sentry-telemetry/Cargo.toml": '[package]\nname = "sentry-telemetry"\n'}),
+            ("kernel_src", {"crates/pqvcs-kernel/src/lib.rs": "// kernel\n"}),
+            ("proof_verifier_src", {"crates/pqvcs-proof-verifier/src/lib.rs": "// verifier\n"}),
+            ("kernel_tests_only", {"crates/pqvcs-kernel/tests/example.rs": "// kernel test\n"}),
+            ("cli_tests_only", {"crates/pqvcs-cli/tests/smoke.rs": "// cli test\n"}),
+            ("bench_plus_fetch_release", {"crates/pqvcs-bench/src/lib.rs": "// bench\n", "scripts/fetch-release-binary.sh": "#!/bin/sh\n"}),
         )
         for label, files in pr_fixtures:
             git(ws_repo, "checkout", "-B", f"pr-{label}", cls._workspace_base_sha)
@@ -256,16 +261,22 @@ class CiScopeTestBase(unittest.TestCase):
         lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(self._workspace_graph, paths)
         return {k: ("true" if lanes[k] else "false") for k in ("fault", "no_default", "e5", "doctest")}
 
+    def classify_action_graph_in_process(self, paths: list[str]) -> dict[str, str]:
+        lanes = self._ci_scope_graph.classify_action_lanes_for_graph(self._workspace_graph, paths)
+        return {k: ("true" if lanes[k] else "false") for k in ("sign_action", "verify_proof_action")}
+
     def evaluate_check_pr_in_process(self, rel_paths: list[str]) -> dict[str, str]:
         s = self.run_classify_stdin("\n".join(rel_paths) + "\n", mode="check", include_metadata=True)
         deps_on = s["deps"] == "true"
         gha_rust = s["rust"] == "true" or deps_on
         lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(self._workspace_graph, rel_paths) if gha_rust else {"fault": False, "no_default": False, "e5": False, "doctest": False}
+        action_lanes = self._ci_scope_graph.classify_action_lanes_for_graph(self._workspace_graph, rel_paths) if gha_rust else {"sign_action": False, "verify_proof_action": False}
         return expected_check_outputs(
             gha_rust, s["actions"] == "true",
             linux_rust=True if deps_on else s["linux_rust"] == "true",
             windows_rust=True if deps_on else s["windows_rust"] == "true",
-            cache_pruning=s["cache_pruning"] == "true", sign_action=s["sign_action"] == "true",
+            cache_pruning=s["cache_pruning"] == "true",
+            sign_action=(s["sign_action"] == "true") or action_lanes["sign_action"],
             fault=lanes["fault"], no_default=lanes["no_default"], e5=lanes["e5"], doctest=lanes["doctest"],
         )
 
