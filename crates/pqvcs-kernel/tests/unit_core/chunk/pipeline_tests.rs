@@ -640,16 +640,13 @@ fn store_file_reader_skips_pre_flush_contains_calls_on_prepared_chunks() {
             self.put_calls.set(self.put_calls.get() + 1);
             self.inner.put(encoded)
         }
-
         fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
             self.inner.get(id)
         }
-
         fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
             self.contains_calls.set(self.contains_calls.get() + 1);
             self.inner.contains(id)
         }
-
         fn put_prepared_batch(
             &self,
             objects: Vec<pqvcs_kernel::store::PreparedObject>,
@@ -670,8 +667,10 @@ fn store_file_reader_skips_pre_flush_contains_calls_on_prepared_chunks() {
         max: 256 << 10,
         normalization: 1,
     };
+    let parallel_reader = pqvcs_kernel::store::available_parallel_workers() >= 2;
 
-    // Initial streaming store must not invoke store.contains() on already-encoded chunks.
+    // Parallel store_file_reader uses push_prepared (0 contains calls); single-worker runs
+    // (e.g. NEXTEST=1) take store_owned_chunks_serial and check store.contains() pre-encode.
     let (first_id, first_len) = store_file_reader(
         &store,
         HashAlgorithm::Sha384,
@@ -680,13 +679,11 @@ fn store_file_reader_skips_pre_flush_contains_calls_on_prepared_chunks() {
     )
     .unwrap();
     assert_eq!(first_len, data.len() as u64);
-    assert_eq!(store.contains_calls.get(), 0);
+    assert_eq!(store.contains_calls.get() == 0, parallel_reader);
     assert!(store.put_prepared_batches.get() >= 1);
     assert_eq!(store.put_calls.get(), 1, "only manifest uses put");
     assert_eq!(read_file(&store, &first_id).unwrap(), data);
 
-    // Re-storing via store_file_reader also skips pre-flush contains calls and lets
-    // put_prepared_batch handle store-level existence checks.
     store.reset();
     let (second_id, second_len) = store_file_reader(
         &store,
@@ -695,14 +692,14 @@ fn store_file_reader_skips_pre_flush_contains_calls_on_prepared_chunks() {
         &params,
     )
     .unwrap();
-    assert_eq!(second_id, first_id);
-    assert_eq!(second_len, first_len);
-    assert_eq!(store.contains_calls.get(), 0);
-    assert!(store.put_prepared_batches.get() >= 1);
+    assert_eq!((&second_id, second_len), (&first_id, first_len));
+    assert_eq!(store.contains_calls.get() == 0, parallel_reader);
+    assert_eq!(store.put_prepared_batches.get() >= 1, parallel_reader);
     assert_eq!(store.put_calls.get(), 1, "only manifest uses put");
     assert_eq!(read_file(&store, &second_id).unwrap(), data);
 
-    // Intra-window duplicate chunks are still deduplicated via window_seen with 0 contains calls.
+    // Deterministically exercise multi-worker push_prepared even under NEXTEST=1: initial
+    // store and re-store skip store.contains() while preserving window_seen deduplication.
     let intra_store = CountingStore::new(HashAlgorithm::Sha384);
     let repeated_chunk = filler(32 << 10);
     let unique_chunk = vec![0x5Au8; 32 << 10];
@@ -715,7 +712,7 @@ fn store_file_reader_skips_pre_flush_contains_calls_on_prepared_chunks() {
     let chunks = run_pipelined_owned_chunks(
         &intra_store,
         HashAlgorithm::Sha384,
-        items.into_iter().map(Ok),
+        items.clone().into_iter().map(Ok),
         2,
         |_, content| prepare_chunk(HashAlgorithm::Sha384, content),
     )
@@ -725,11 +722,20 @@ fn store_file_reader_skips_pre_flush_contains_calls_on_prepared_chunks() {
     assert_eq!(chunks[0].0, chunks[3].0);
     assert_ne!(chunks[0].0, chunks[1].0);
     assert_eq!(intra_store.contains_calls.get(), 0);
-    assert_eq!(
-        intra_store.put_prepared_objects.get(),
+    assert_eq!(intra_store.put_prepared_objects.get(), 2);
+
+    intra_store.reset();
+    let re_stored = run_pipelined_owned_chunks(
+        &intra_store,
+        HashAlgorithm::Sha384,
+        items.into_iter().map(Ok),
         2,
-        "only the 2 distinct chunks in the window should be sent to put_prepared_batch"
-    );
+        |_, content| prepare_chunk(HashAlgorithm::Sha384, content),
+    )
+    .unwrap();
+    assert_eq!(re_stored, chunks);
+    assert_eq!(intra_store.contains_calls.get(), 0);
+    assert_eq!(intra_store.put_prepared_objects.get(), 2);
 }
 
 #[test]
