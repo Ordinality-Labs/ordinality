@@ -6,6 +6,7 @@ use std::io;
 use std::path::Path;
 
 use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::helpers::{classify_metadata, classify_metadata_at, FsEntryKind};
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::history::{check_entry_name, EntryKind};
@@ -89,7 +90,7 @@ impl Verifier<'_> {
         {
             let file = abs.join(".gitignore");
             match fs::symlink_metadata(&file).and_then(|m| {
-                if m.is_file() {
+                if classify_metadata(&m) == FsEntryKind::RealFile {
                     fs::read(&file).map(Some)
                 } else {
                     Ok(None)
@@ -125,7 +126,14 @@ impl Verifier<'_> {
             }
             let path = join(rel, &name);
             let basename_start = path.len().saturating_sub(name.len());
-            if !self.entry(&abs.join(&dir_entry.os), &path, basename_start, ignored) {
+            let cached_meta = dir_entry.take_metadata();
+            if !self.entry(
+                &abs.join(&dir_entry.os),
+                &path,
+                basename_start,
+                ignored,
+                cached_meta,
+            ) {
                 ok = false;
                 break;
             }
@@ -136,13 +144,26 @@ impl Verifier<'_> {
         ok
     }
 
-    fn entry(&mut self, abs: &Path, path: &[u8], basename_start: usize, ignored: bool) -> bool {
-        let Ok(meta) = fs::symlink_metadata(abs) else {
-            return false;
+    fn entry(
+        &mut self,
+        abs: &Path,
+        path: &[u8],
+        basename_start: usize,
+        ignored: bool,
+        cached_meta: Option<fs::Metadata>,
+    ) -> bool {
+        let meta = match cached_meta {
+            Some(m) => m,
+            None => {
+                let Ok(m) = fs::symlink_metadata(abs) else {
+                    return false;
+                };
+                m
+            }
         };
-        let ft = meta.file_type();
+        let kind = classify_metadata_at(abs, &meta);
         let basename = path.get(basename_start..).unwrap_or(path);
-        if ft.is_dir() {
+        if kind == FsEntryKind::RealDir {
             let dir_ignored = ignored
                 || self
                     .rules
@@ -174,17 +195,21 @@ impl Verifier<'_> {
         let PathState::Normal(entry) = &rec.state else {
             return false;
         };
-        if ft.is_symlink() {
-            if entry.kind != EntryKind::Symlink {
+        match kind {
+            FsEntryKind::Symlink => {
+                if entry.kind != EntryKind::Symlink {
+                    return false;
+                }
+            }
+            FsEntryKind::RealFile => {
+                let file_kind = file_kind::classify_regular_file(&meta, Some(entry.kind));
+                if file_kind != entry.kind {
+                    return false;
+                }
+            }
+            FsEntryKind::RealDir | FsEntryKind::ReparsePoint | FsEntryKind::Other => {
                 return false;
             }
-        } else if ft.is_file() {
-            let kind = file_kind::classify_regular_file(&meta, Some(entry.kind));
-            if kind != entry.kind {
-                return false;
-            }
-        } else {
-            return false;
         }
         let mtime = mtime_ns(&meta);
         let fp = fingerprint_of_metadata(&meta);
