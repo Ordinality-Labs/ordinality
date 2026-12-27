@@ -11,7 +11,8 @@ use std::io::{self, BufRead, Write};
 
 use aws_lc_rs::digest;
 use pqvcs_kernel::crypto::{
-    default_backend, verify_signature, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
+    default_backend, verify_signature, KeyPair, MlDsaPrivate, Profile, PublicKey, SigAlgorithm,
+    Signature,
 };
 use pqvcs_server_identity::strict_cert_fixtures::{
     PRIMARY_CERTIFICATE_PAYLOAD_HEX, PRIMARY_DIGEST48_HEX, Q0_SIGNATURE_HEX,
@@ -194,6 +195,40 @@ fn generate_command(parts: &[&str], keys: &mut HashMap<String, KeyPair>) -> Stri
     out
 }
 
+fn generate_seed_command(parts: &[&str], keys: &mut HashMap<String, KeyPair>) -> String {
+    if parts.len() != 3 {
+        return "err input usage: generate-seed strict <seed-hex>".to_string();
+    }
+    if parts[1] != "strict" {
+        return "err input unknown key kind".to_string();
+    }
+    let seed_bytes = match hex_decode(parts[2]) {
+        Ok(v) => v,
+        Err(e) => return format!("err input seed {e}"),
+    };
+    let seed: [u8; 32] = match seed_bytes.try_into() {
+        Ok(arr) => arr,
+        Err(_) => return "err input seed must be 32 bytes".to_string(),
+    };
+    let mldsa = match MlDsaPrivate::from_seed(&seed) {
+        Ok(k) => k,
+        Err(e) => return format!("ok generate-seed unavailable {:?}", e),
+    };
+    let pair = match KeyPair::from_parts(SigAlgorithm::MlDsa87, mldsa, None) {
+        Ok(p) => p,
+        Err(e) => return format!("ok generate-seed unavailable {:?}", e),
+    };
+    let key_id = hex_encode(pair.key_id().as_bytes());
+    let out = format!(
+        "ok generate-seed keyid={} alg={} typedkey={}",
+        key_id,
+        hex_encode(pair.alg().id()),
+        hex_encode(&encode_typed_key(pair.public()))
+    );
+    keys.insert(key_id, pair);
+    out
+}
+
 fn sign_command(parts: &[&str], keys: &HashMap<String, KeyPair>) -> String {
     if parts.len() != 3 {
         return "err input usage: sign <keyid-hex> <payload-hex>".to_string();
@@ -274,6 +309,7 @@ fn handle(line: &str, keys: &mut HashMap<String, KeyPair>) -> String {
         }
         Some("verify") => verify_command(&parts),
         Some("generate") => generate_command(&parts, keys),
+        Some("generate-seed") => generate_seed_command(&parts, keys),
         Some("sign") => sign_command(&parts, keys),
         Some("selftest") => selftest(&parts),
         Some("hssfixture") if parts.len() == 1 => hss_fixture(),

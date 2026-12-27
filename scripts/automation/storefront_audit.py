@@ -17,6 +17,7 @@ deleting remote branches (strictly GET/HEAD requests only):
   and repro.yml
 - Remote branch count against a configurable threshold, with an optional
   read-only dry-run branch candidate report for manual maintainer sign-off
+- Open automation bot pull request backlog count against a configurable threshold
 """
 
 from __future__ import annotations
@@ -37,6 +38,8 @@ from typing import Any, Callable
 DEFAULT_REPO = "Ordinality-Labs/ordinality"
 DEFAULT_API_URL = "https://api.github.com"
 DEFAULT_MAX_BRANCHES = 50
+DEFAULT_MAX_OPEN_BOT_PRS = 25
+DEFAULT_BOT_PR_AUTHOR = "google-labs-stitch[bot]"
 MAX_PAGINATION_PAGES = 50
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_README_PATH = REPO_ROOT / "README.md"
@@ -461,6 +464,40 @@ def find_branch_count_drift(
     return []
 
 
+def count_open_bot_prs(
+    open_prs: list[dict[str, Any]],
+    *,
+    bot_author: str = DEFAULT_BOT_PR_AUTHOR,
+) -> int:
+    """Count open pull requests authored by the configured automation bot."""
+    target = bot_author.strip().lower()
+    if not target:
+        return 0
+    count = 0
+    for pr in open_prs:
+        if not isinstance(pr, dict):
+            continue
+        login = ((pr.get("user") or {}).get("login") or "").strip().lower()
+        if login == target:
+            count += 1
+    return count
+
+
+def find_bot_pr_backlog_drift(
+    open_prs: list[dict[str, Any]],
+    *,
+    max_open_bot_prs: int = DEFAULT_MAX_OPEN_BOT_PRS,
+    bot_author: str = DEFAULT_BOT_PR_AUTHOR,
+) -> list[str]:
+    """Check open bot pull request backlog count against the configured threshold."""
+    count = count_open_bot_prs(open_prs, bot_author=bot_author)
+    if count > max_open_bot_prs:
+        return [
+            f"bot_prs: {count} open {bot_author} pull requests exceeds threshold of {max_open_bot_prs}"
+        ]
+    return []
+
+
 def classify_remote_branches(
     branches: list[dict[str, Any]],
     *,
@@ -566,12 +603,17 @@ def format_audit_report(
     repo: str,
     branch_count: int,
     max_branches: int,
+    open_bot_pr_count: int | None = None,
+    max_open_bot_prs: int | None = None,
 ) -> str:
     """Format a human-readable storefront drift report."""
     if not drift:
+        extra = ""
+        if open_bot_pr_count is not None and max_open_bot_prs is not None:
+            extra = f", open bot PRs: {open_bot_pr_count}/{max_open_bot_prs}"
         return (
             f"Storefront audit passed for {repo}: 0 drift findings "
-            f"(remote branches: {branch_count}/{max_branches})."
+            f"(remote branches: {branch_count}/{max_branches}{extra})."
         )
     lines = [
         f"Storefront drift detected in {repo} ({len(drift)} finding(s)):",
@@ -590,12 +632,14 @@ def _fetch_pr_ref_sets(
     repo: str,
     *,
     token: str | None,
+    open_prs: list[dict[str, Any]] | None = None,
 ) -> tuple[set[str], set[str], set[str]]:
     base = api_url.rstrip("/")
-    open_prs = github_api_get_paginated(
-        f"{base}/repos/{repo}/pulls?state=open&per_page=100",
-        token=token,
-    )
+    if open_prs is None:
+        open_prs = github_api_get_paginated(
+            f"{base}/repos/{repo}/pulls?state=open&per_page=100",
+            token=token,
+        )
     closed_prs = github_api_get_paginated(
         f"{base}/repos/{repo}/pulls?state=closed&per_page=100",
         token=token,
@@ -662,6 +706,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=f"Maximum allowed remote branches before flagging drift (default: {DEFAULT_MAX_BRANCHES}).",
     )
     parser.add_argument(
+        "--max-open-bot-prs",
+        type=int,
+        default=DEFAULT_MAX_OPEN_BOT_PRS,
+        help=(
+            "Maximum allowed open bot pull requests before flagging drift "
+            f"(default: {DEFAULT_MAX_OPEN_BOT_PRS})."
+        ),
+    )
+    parser.add_argument(
+        "--bot-pr-author",
+        default=DEFAULT_BOT_PR_AUTHOR,
+        help=f"Bot author login to audit for open PR backlog (default: {DEFAULT_BOT_PR_AUTHOR}).",
+    )
+    parser.add_argument(
         "--branch-report-dir",
         type=Path,
         default=None,
@@ -708,15 +766,28 @@ def main(argv: list[str] | None = None) -> int:
             f"{base}/repos/{args.repo}/branches?per_page=100",
             token=token,
         )
+        open_prs = github_api_get_paginated(
+            f"{base}/repos/{args.repo}/pulls?state=open&per_page=100",
+            token=token,
+        )
     except StorefrontAuditError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
+
+    open_bot_pr_count = count_open_bot_prs(open_prs, bot_author=args.bot_pr_author)
 
     drift: list[str] = []
     drift.extend(find_repo_settings_drift(repo_data))
     drift.extend(find_community_health_drift(profile_data))
     drift.extend(find_workflow_badge_drift(workflow_runs))
     drift.extend(find_branch_count_drift(branches, max_branches=args.max_branches))
+    drift.extend(
+        find_bot_pr_backlog_drift(
+            open_prs,
+            max_open_bot_prs=args.max_open_bot_prs,
+            bot_author=args.bot_pr_author,
+        )
+    )
 
     branch_summary_path: Path | None = None
     if args.branch_report_dir is not None and (
@@ -724,7 +795,7 @@ def main(argv: list[str] | None = None) -> int:
     ):
         try:
             open_refs, merged_refs, closed_refs = _fetch_pr_ref_sets(
-                base, args.repo, token=token
+                base, args.repo, token=token, open_prs=open_prs
             )
             classification = classify_remote_branches(
                 branches,
@@ -748,6 +819,8 @@ def main(argv: list[str] | None = None) -> int:
         repo=args.repo,
         branch_count=len(branches),
         max_branches=args.max_branches,
+        open_bot_pr_count=open_bot_pr_count,
+        max_open_bot_prs=args.max_open_bot_prs,
     )
 
     if args.step_summary is not None:
@@ -759,7 +832,9 @@ def main(argv: list[str] | None = None) -> int:
                 summary_md.append(f"- {item}")
         else:
             summary_md.append(
-                f"Passed with **0** drift findings (remote branches: {len(branches)}/{args.max_branches})."
+                f"Passed with **0** drift findings "
+                f"(remote branches: {len(branches)}/{args.max_branches}, "
+                f"open bot PRs: {open_bot_pr_count}/{args.max_open_bot_prs})."
             )
         summary_md.append("")
         if branch_summary_path is not None:
