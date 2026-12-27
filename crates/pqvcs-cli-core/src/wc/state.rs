@@ -49,7 +49,7 @@ use journal::{
 };
 
 /// The cache's file name in `.ord`.
-pub const FILE_NAME: &str = "wc-state";
+pub(crate) const FILE_NAME: &str = "wc-state";
 
 /// Reasons recorded for Unmaterialized_Paths and Pending_Paths that don't
 /// come from [`crate::wc::portable::Problem::reason`].
