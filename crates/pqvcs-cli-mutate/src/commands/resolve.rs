@@ -1224,7 +1224,7 @@ fn rewrite_and_replay_in(
 ) -> Result<RewritePlan, CliError> {
     let now = SystemClock.now();
     let mut changes = HashMap::from([(target_rev.clone(), target_change.clone())]);
-    let old_wc = load_change_cached(store, &view.working_copy, &mut changes)?;
+    let old_wc = load_change_cached(store, repo.workspace_working_copy(view)?, &mut changes)?;
     let old_wc_tree = old_wc.tree.clone();
     let descendants = descendants_of_target_cached(store, view, target_rev, &mut changes)?;
     let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
@@ -1270,19 +1270,8 @@ fn rewrite_and_replay_in(
         }
     }
 
-    let remap = |id: &ObjectId| rewritten.get(id).cloned().unwrap_or_else(|| id.clone());
-    let remap_entries = |entries: &[(Vec<u8>, ObjectId)]| {
-        entries
-            .iter()
-            .map(|(n, id)| (n.clone(), remap(id)))
-            .collect()
-    };
-    let next_view = View::new_with_workspaces(
-        remap(&view.working_copy),
-        remap_entries(view.branches()),
-        view.tags().to_vec(),
-        remap_entries(view.workspaces()),
-    )?;
+    let next_view =
+        view.remap_revisions(|id| rewritten.get(id).cloned().unwrap_or_else(|| id.clone()));
     store.put(&next_view.encode()?)?;
     let new_wc_tree =
         super::integrate::load_change(store, repo.workspace_working_copy(&next_view)?)?.tree;
@@ -1320,10 +1309,10 @@ fn load_target_revision_in(
     rev_expr: Option<&str>,
 ) -> Result<TargetRevision, CliError> {
     let rev_id = match rev_expr {
-        None => view.working_copy.clone(),
+        None => repo.workspace_working_copy(view)?.clone(),
         Some(expr) => resolve_single(repo, store, idx, view, expr)?,
     };
-    load_revision_by_id_in(store, view.clone(), &rev_id)
+    load_revision_by_id_in(repo, store, view.clone(), &rev_id)
 }
 
 fn load_revision_by_id(
@@ -1338,15 +1327,16 @@ fn load_revision_by_id(
             "resolve needs the init operation first",
         ))?;
     let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
-    load_revision_by_id_in(repo.store(), view, rev_id)
+    load_revision_by_id_in(repo, repo.store(), view, rev_id)
 }
 
 fn load_revision_by_id_in(
+    repo: &Repo,
     store: &dyn ObjectStore,
     view: View,
     rev_id: &ObjectId,
 ) -> Result<TargetRevision, CliError> {
-    let is_wc = rev_id == &view.working_copy;
+    let is_wc = rev_id == repo.workspace_working_copy(&view)?;
     let change = Change::decode(&store.get(rev_id)?).map_err(KernelError::from)?;
     let root = Tree::decode(&store.get(&change.tree)?).map_err(KernelError::from)?;
     let mut flat = BTreeMap::new();

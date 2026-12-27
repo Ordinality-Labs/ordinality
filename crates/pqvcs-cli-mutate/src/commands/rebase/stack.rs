@@ -27,7 +27,7 @@ use crate::wc::tree::TreeCache;
 pub(crate) struct StackRebaseOutcome {
     pub(crate) rebased_count: usize,
     pub(crate) conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
-    pub(crate) working_copy: ObjectId,
+    pub(crate) active_working_copy: ObjectId,
     pub(crate) op_id: Option<ObjectId>,
     pub(crate) trunk_fast_forwarded: bool,
 }
@@ -57,7 +57,7 @@ fn compute_stack_rebase(
         &mut cache,
         destination,
         &dest_change,
-        &view.working_copy,
+        active_wc,
         "rebase onto",
     )?;
 
@@ -96,13 +96,7 @@ fn compute_stack_rebase(
             let order = topo_sort(store, &to_rebase)?;
             for rev_id in &order {
                 let change = load_change(store, rev_id)?;
-                ensure_no_existing_conflicts(
-                    &mut cache,
-                    rev_id,
-                    &change,
-                    &view.working_copy,
-                    "rebase",
-                )?;
+                ensure_no_existing_conflicts(&mut cache, rev_id, &change, active_wc, "rebase")?;
             }
 
             let mut changes: HashMap<ObjectId, Change> = HashMap::new();
@@ -160,35 +154,18 @@ fn compute_stack_rebase(
         return Ok(None);
     }
 
-    let next_default_wc = if let Some(new_wc) = &advanced_wc_id
-        && active_wc == &view.working_copy
-    {
-        new_wc.clone()
-    } else {
-        rewritten
-            .get(&view.working_copy)
-            .cloned()
-            .unwrap_or_else(|| view.working_copy.clone())
-    };
-    let next_workspaces: Vec<(Vec<u8>, ObjectId)> = view
-        .workspaces()
-        .iter()
-        .map(|(name, rev)| {
+    let active_ws_name = repo.workspace_name().as_bytes();
+    let next_view = view
+        .with_branches(next_branches)?
+        .remap_workspaces(|name, rev| {
             if let Some(new_wc) = &advanced_wc_id
-                && name.as_slice() == repo.workspace_name().as_bytes()
+                && name == active_ws_name
             {
-                return (name.clone(), new_wc.clone());
+                new_wc.clone()
+            } else {
+                rewritten.get(rev).cloned().unwrap_or_else(|| rev.clone())
             }
-            let updated = rewritten.get(rev).cloned().unwrap_or_else(|| rev.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    let next_view = View::new_with_workspaces(
-        next_default_wc,
-        next_branches,
-        view.tags().to_vec(),
-        next_workspaces,
-    )?;
+        });
     let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
 
     Ok(Some((
@@ -233,7 +210,7 @@ pub(crate) fn execute_stack_rebase(
         return Ok(StackRebaseOutcome {
             rebased_count: 0,
             conflicted_revs: Vec::new(),
-            working_copy: view.working_copy.clone(),
+            active_working_copy: repo.workspace_working_copy(view)?.clone(),
             op_id: None,
             trunk_fast_forwarded: false,
         });
@@ -273,7 +250,7 @@ pub(crate) fn execute_stack_rebase(
     Ok(StackRebaseOutcome {
         rebased_count: plan.rebased_count,
         conflicted_revs: plan.conflicted_revs,
-        working_copy: plan.next_view.working_copy,
+        active_working_copy: repo.workspace_working_copy(&plan.next_view)?.clone(),
         op_id: Some(op),
         trunk_fast_forwarded,
     })

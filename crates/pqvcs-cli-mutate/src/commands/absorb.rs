@@ -127,7 +127,7 @@ pub fn absorb(args: &AbsorbArgs, ctx: &RunContext) -> Result<(), CliError> {
             let repo_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
             compute_absorb(repo, store, idx, view, args, &repo_paths, false)
         },
-        |ctx, _plan, op, report| emit_absorb_output(ctx, op, &report),
+        |ctx, _repo, _plan, op, report| emit_absorb_output(ctx, op, &report),
     )
 }
 
@@ -141,7 +141,8 @@ fn compute_absorb(
     dry_run: bool,
 ) -> Result<(Option<ReshapePlan>, AbsorbReport), CliError> {
     let hash_alg = repo.config().hash;
-    let old_wc_change = load_change(store, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let old_wc_change = load_change(store, active_wc)?;
     let source_expr = args.from.as_deref().unwrap_or("@");
     let source_id = resolve_single(repo, store, idx, view, source_expr)?;
     let source_change = load_change(store, &source_id)?;
@@ -164,13 +165,7 @@ fn compute_absorb(
     let parent_change = load_change(store, &parent_id)?;
 
     let mut cache = TreeCache::new(store);
-    ensure_no_existing_conflicts(
-        &mut cache,
-        &source_id,
-        &source_change,
-        &view.working_copy,
-        "absorb",
-    )?;
+    ensure_no_existing_conflicts(&mut cache, &source_id, &source_change, active_wc, "absorb")?;
 
     // Collect all strict ancestors of `source_id`.
     let ancestors_of_source = collect_ancestors(store, std::slice::from_ref(&parent_id))?;
@@ -199,13 +194,7 @@ fn compute_absorb(
     sorted_candidates.sort_by(|a, b| a.digest().cmp(b.digest()));
     for cand_id in &sorted_candidates {
         let cand_change = load_change(store, cand_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            cand_id,
-            &cand_change,
-            &view.working_copy,
-            "absorb into",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, cand_id, &cand_change, active_wc, "absorb into")?;
     }
 
     // Route discrete hunks per modified file.
@@ -247,7 +236,7 @@ fn compute_absorb(
     sorted_affected.sort_by(|a, b| a.digest().cmp(b.digest()));
     for rev_id in &sorted_affected {
         let change = load_change(store, rev_id)?;
-        ensure_no_existing_conflicts(&mut cache, rev_id, &change, &view.working_copy, "absorb")?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, &change, active_wc, "absorb")?;
     }
 
     // Materialize the remaining source tree containing only unabsorbed changes.
@@ -394,20 +383,9 @@ fn compute_absorb(
         }
     }
 
-    let next_wc = rewritten
-        .get(&view.working_copy)
-        .cloned()
-        .unwrap_or_else(|| view.working_copy.clone());
-    let next_branches: Vec<(Vec<u8>, ObjectId)> = view
-        .branches()
-        .iter()
-        .map(|(name, tip)| {
-            let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
-    let new_wc_change = load_change(store, &next_wc)?;
+    let next_view =
+        view.remap_revisions(|id| rewritten.get(id).cloned().unwrap_or_else(|| id.clone()));
+    let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
 
     let mut absorbed_hunks = routing.absorbed_hunks;
     for hunk in &mut absorbed_hunks {

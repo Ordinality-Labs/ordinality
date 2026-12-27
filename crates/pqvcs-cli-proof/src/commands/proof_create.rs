@@ -10,7 +10,7 @@ use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, View};
+use pqvcs_kernel::history::{Change, ChangeId};
 use pqvcs_kernel::identity::verify_delegation;
 use pqvcs_kernel::record::{
     sign_warrant, warrant_object_id, ActionRecord, ActionScope, ActionType, AgentChangeWarrant,
@@ -451,10 +451,9 @@ fn capture_working_copy_for_proof<'a>(
             Change::decode(&overlay.get(&scan_revision)?).map_err(KernelError::from)?;
         change.description = message.as_bytes().to_vec();
         let described_revision = overlay.put(&change.encode()?)?;
-        let described_view = View::new_with_tags(
+        let described_view = scan_view.with_workspace_revision(
+            repo.workspace_name().as_bytes(),
             described_revision.clone(),
-            scan_view.branches().to_vec(),
-            scan_view.tags().to_vec(),
         )?;
         overlay.put(&described_view.encode()?)?;
         scan.changed = Some((described_view, described_revision));

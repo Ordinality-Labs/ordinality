@@ -156,12 +156,7 @@ fn apply_branch_prunes(
     let prune_set: HashSet<&[u8]> = prunable.iter().map(|b| b.as_bytes()).collect();
     let mut branches = view.branches().to_vec();
     branches.retain(|(name, _)| !prune_set.contains(name.as_slice()));
-    let next_view = View::new_with_workspaces(
-        view.working_copy.clone(),
-        branches,
-        view.tags().to_vec(),
-        view.workspaces().to_vec(),
-    )?;
+    let next_view = view.with_branches(branches)?;
     let before_head = head::read(repo)?;
     let op = record(
         repo,
@@ -388,7 +383,7 @@ pub(super) fn pull_stack(
         if !outcome.conflicted_revs.is_empty() {
             out.push_str(&format_conflict_summary(
                 &outcome.conflicted_revs,
-                &outcome.working_copy,
+                &outcome.active_working_copy,
                 ctx.presentation().style(),
             ));
         }
@@ -495,12 +490,13 @@ pub(super) fn pull_detached(
     }
 
     if can_ff {
+        let active_wc = repo.workspace_working_copy(view)?;
         let upstream_change = load_change(repo.store(), upstream_rev)?;
         let now = SystemClock.now();
         let new_wc_change = Change {
             id: ChangeId::random()?,
             parents: vec![upstream_rev.clone()],
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![active_wc.clone()],
             tree: upstream_change.tree.clone(),
             description: Vec::new(),
             time: now,
@@ -508,13 +504,7 @@ pub(super) fn pull_detached(
         let before_head = head::read(repo)?;
         let (new_wc_rev, next_view) = repo.with_store_batch(|batch| {
             let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
-            let next_view = View::new_with_workspaces(
-                view.working_copy.clone(),
-                view.branches().to_vec(),
-                view.tags().to_vec(),
-                view.workspaces().to_vec(),
-            )?
-            .with_workspace_revision(repo.workspace_name().as_bytes(), new_wc_rev.clone())?;
+            let next_view = repo.with_workspace_revision(view, new_wc_rev.clone())?;
             Ok((new_wc_rev, next_view))
         })?;
 
