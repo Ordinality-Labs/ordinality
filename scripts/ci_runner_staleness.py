@@ -68,7 +68,7 @@ def release_state(pinned, releases, schedule, now):
 
 
 def gh_json(path):
-    proc = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=15)
+    proc = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=15, check=False)
     if proc.returncode:
         raise RuntimeError(proc.stderr.strip() or f"gh api {path} failed")
     return json.loads(proc.stdout)

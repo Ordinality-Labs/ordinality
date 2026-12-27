@@ -11,14 +11,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import sys
 from pathlib import Path
 from typing import Any, Mapping
+from docs.m8 import independent_reader as reader
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
-from docs.m8 import independent_reader as reader
 
 OUT = HERE / "compatibility-vectors" / "manifest.json"
 WIRE_MANIFEST = ROOT / "docs/m7/wire-vectors/manifest.json"

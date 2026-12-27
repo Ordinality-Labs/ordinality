@@ -15,6 +15,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from email.message import Message
 from pathlib import Path
 from unittest import mock
+from scripts import stitch_loop_sync as SYNC
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = ROOT / "scripts" / "stitch_loop_sync.py"
@@ -26,7 +27,6 @@ except ModuleNotFoundError:
     import test_workflow_concurrency as wf_concurrency
 
 
-from scripts import stitch_loop_sync as SYNC
 
 
 def _load_sync_module():

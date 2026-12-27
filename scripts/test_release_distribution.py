@@ -6,7 +6,6 @@ from __future__ import annotations
 import functools
 import hashlib
 import http.server
-import os
 import shutil
 import socketserver
 import stat
@@ -170,13 +169,13 @@ class ReleaseDistributionTests(unittest.TestCase):
                 ],
                 env=env,
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
             self.assertTrue((prefix_dir / "ord").is_file())
             self.assertTrue((prefix_dir / "ordinality").is_file())
             log_text = gh_log.read_text(encoding="utf-8")
-            self.assertIn(f"attestation verify", log_text)
+            self.assertIn("attestation verify", log_text)
             self.assertIn(f"{archive.name} --repo Ordinality-Labs/ordinality", log_text)
             self.assertIn("INPUT_KEY=UNSET", log_text)
             self.assertIn("PQVCS_SIGNING_KEY=UNSET", log_text)
@@ -202,7 +201,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                 ],
                 env=env,
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(no_upgrade.returncode, 1)
             self.assertIn("--upgrade", no_upgrade.stderr)
@@ -219,7 +218,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                 ],
                 env=env,
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(upgraded.returncode, 0, upgraded.stderr)
             ver = subprocess.run(
@@ -237,7 +236,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                 ["bash", str(INSTALL_SH), "--version", "v0.1.0", "--prefix", str(no_gh_prefix)],
                 env=no_gh_env,
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(missing_gh.returncode, 1)
             self.assertIn("--skip-attestation", missing_gh.stderr)
@@ -247,7 +246,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                 ["bash", str(INSTALL_SH), "--version", "v0.1.0", "--prefix", str(no_gh_prefix), "--skip-attestation"],
                 env=no_gh_env,
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(skipped.returncode, 0, skipped.stderr)
             self.assertTrue((no_gh_prefix / "ord").is_file())
@@ -283,7 +282,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                 ],
                 env=env,
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(proc.returncode, 1)
             self.assertIn("SHA-256 checksum mismatch", proc.stderr)
@@ -308,7 +307,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                 ["bash", str(INSTALL_SH), "--bin", str(fake_ord), "--prefix", str(prefix_dir)],
                 env=env,
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(collision.returncode, 1)
             self.assertIn("unrelated ord on PATH", collision.stderr)
@@ -328,7 +327,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                 ],
                 env=env,
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(alias_only.returncode, 0, alias_only.stderr)
             self.assertFalse((prefix_dir / "ord").exists())
@@ -339,7 +338,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                 ["bash", str(INSTALL_SH), "--bin", str(fake_ord), "--from-source"],
                 env=env,
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(both.returncode, 2)
 
@@ -385,7 +384,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                 ],
                 env=env,
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             out_bin = Path(proc.stdout.strip())
@@ -417,7 +416,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                 ],
                 env=env_fail,
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(proc_fail.returncode, 1)
             self.assertIn("attestation verification failed", proc_fail.stderr)
@@ -444,7 +443,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                 ],
                 env=env,
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(proc_bad_sha.returncode, 1)
             self.assertIn("SHA-256 checksum mismatch", proc_bad_sha.stderr)
@@ -489,7 +488,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                 ],
                 env=env,
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
             self.assertFalse((prefix_dir / "ord").exists())
@@ -505,7 +504,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                 ["bash", str(INSTALL_SH), "--alias-only", "--with-sign", "--version", "v0.1.0", "--prefix", str(prefix_bad_att)],
                 env=dict(env, FAIL_ATTESTATION="1"),
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(proc_bad_att.returncode, 1)
             self.assertIn("attestation verification failed", proc_bad_att.stderr)
@@ -531,7 +530,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                 ],
                 env=env,
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(proc_bad.returncode, 1)
             self.assertIn("SHA-256 checksum mismatch", proc_bad.stderr)
@@ -589,7 +588,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                     ],
                     env=env,
                     capture_output=True,
-                    text=True,
+                    text=True, check=False,
                 )
                 self.assertEqual(proc.returncode, 0, f"target={target}\nstderr={proc.stderr}")
                 self.assertTrue((prefix_dir / f"ordinality{exe_ext}").is_file())
@@ -649,7 +648,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                         ],
                         env=env,
                         capture_output=True,
-                        text=True,
+                        text=True, check=False,
                     )
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     outputs = parse_github_output(gh_out)
@@ -681,7 +680,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                     "GITHUB_OUTPUT": str(gh_arch),
                 },
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(proc_arch.returncode, 0, proc_arch.stderr)
             self.assertEqual(parse_github_output(gh_arch)["used-binary"], "false")
@@ -715,7 +714,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                         "ORD_RELEASE_BASE_URL": base_url,
                     },
                     capture_output=True,
-                    text=True,
+                    text=True, check=False,
                 )
                 self.assertEqual(proc_404.returncode, 0, proc_404.stderr)
                 self.assertEqual(parse_github_output(gh_404)["used-binary"], "false")
@@ -752,7 +751,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                         "ORD_RELEASE_BASE_URL": base_url,
                     },
                     capture_output=True,
-                    text=True,
+                    text=True, check=False,
                 )
                 self.assertEqual(proc_bad_sha.returncode, 1)
                 self.assertIn("SHA-256 checksum mismatch", proc_bad_sha.stderr)
@@ -804,7 +803,7 @@ exit 1
                         "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "oidc-secret-3",
                     },
                     capture_output=True,
-                    text=True,
+                    text=True, check=False,
                 )
                 self.assertEqual(proc_bad_att.returncode, 1)
                 self.assertIn("attestation verification failed", proc_bad_att.stderr)
@@ -854,7 +853,7 @@ exit 1
                     str(out),
                 ],
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             formula = out.read_text(encoding="utf-8")
@@ -876,7 +875,7 @@ exit 1
                 ruby_check = subprocess.run(
                     ["ruby", "-c", str(out)],
                     capture_output=True,
-                    text=True,
+                    text=True, check=False,
                 )
                 self.assertEqual(ruby_check.returncode, 0, ruby_check.stderr)
 
@@ -899,7 +898,7 @@ exit 1
                     str(tmp_path / "missing.rb"),
                 ],
                 capture_output=True,
-                text=True,
+                text=True, check=False,
             )
             self.assertEqual(proc_missing.returncode, 1)
             self.assertIn("missing or invalid SHA-256 digest", proc_missing.stderr)

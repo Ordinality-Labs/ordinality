@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import textwrap
 import unittest
@@ -101,6 +100,7 @@ class CheckShDebugInfoTest(unittest.TestCase):
                 env=env,
                 capture_output=True,
                 text=True,
+                check=False,
             )
             calls = (
                 [json.loads(line) for line in cargo_log.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -280,6 +280,7 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
                 env=env,
                 capture_output=True,
                 text=True,
+                check=False,
             )
             calls = (
                 [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]

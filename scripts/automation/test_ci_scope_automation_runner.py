@@ -831,6 +831,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             [sys.executable, str(temp_suite / "run_tests.py"), "-j", "2"],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
         self.assertRegex(ok_proc.stderr, r"Ran 2 tests in [\d.]+s \(\d+ workers?\)")
@@ -842,6 +843,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             input="scripts/automation/test_alpha.py\n",
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(targeted_proc.returncode, 0, targeted_proc.stdout + targeted_proc.stderr)
         self.assertRegex(targeted_proc.stderr, r"Ran 1 test in [\d.]+s \(1 worker\)")
@@ -856,6 +858,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             [sys.executable, str(temp_suite / "run_tests.py"), "-j", "2"],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertNotEqual(fail_proc.returncode, 0)
         self.assertIn("FAIL: test_boom", fail_proc.stderr)
@@ -871,6 +874,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             [sys.executable, str(temp_suite / "run_tests.py"), "-j", "2"],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertNotEqual(import_err_proc.returncode, 0)
         self.assertIn("ERROR:", import_err_proc.stderr)

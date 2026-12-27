@@ -25,6 +25,7 @@ except ModuleNotFoundError:
         LEGACY_PASCAL_CHANGE,
         NamingGuardRegexMixin,
     )
+from scripts import naming_guard as NG
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "naming-guard.py"
@@ -48,7 +49,6 @@ LEGACY_BRAND_SPACED = "Successor " + "Ordinal"
 LEGACY_BRAND_B = "ordinality" + "labs"
 
 
-from scripts import naming_guard as NG
 
 
 def load_module():
@@ -690,6 +690,7 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("Naming guard passed (1 tracked files checked).", res.stdout)

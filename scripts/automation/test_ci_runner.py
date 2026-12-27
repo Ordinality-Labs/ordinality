@@ -21,6 +21,7 @@ try:
 except ModuleNotFoundError:
     from ci_runner_container_contract_test import ContainerImagePinContractMixin
     from harness_helpers import write_executable
+from scripts import ci_runner_staleness as RS
 
 ROOT = Path(__file__).resolve().parents[2]
 SCCACHE_PROBE = ROOT / "scripts" / "sccache-probe.sh"
@@ -120,7 +121,7 @@ exit 0
         if extra_env:
             env.update(extra_env)
 
-        result = subprocess.run([shutil.which("bash"), str(SCCACHE_PROBE)], env=env, capture_output=True, text=True)
+        result = subprocess.run([shutil.which("bash"), str(SCCACHE_PROBE)], env=env, capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return (
             parse_kv(github_env.read_text(encoding="utf-8")),
@@ -264,7 +265,7 @@ class WarmCacheScriptTest(unittest.TestCase):
             env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
             env["SCCACHE_DIR"] = str(tmp_root / "sccache")
             with open(tar_path, "rb") as stdin_handle:
-                result = subprocess.run([shutil.which("bash"), patched.as_posix(), "ordinality"], stdin=stdin_handle, env=env, capture_output=True)
+                result = subprocess.run([shutil.which("bash"), patched.as_posix(), "ordinality"], stdin=stdin_handle, env=env, capture_output=True, check=False)
             self.assertEqual(result.returncode, 0, result.stdout.decode(errors="replace") + result.stderr.decode(errors="replace"))
 
             commands = log_file.read_text(encoding="utf-8").splitlines()
@@ -479,6 +480,7 @@ exit 0
             env=self.base_env(),
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         log = self.podman_log.read_text(encoding="utf-8")
@@ -500,6 +502,7 @@ exit 0
                 env=self.base_env(),
                 capture_output=True,
                 text=True,
+                check=False,
             )
         finally:
             holder.wait()
@@ -521,6 +524,7 @@ exit 0
                 env=self.base_env(),
                 capture_output=True,
                 text=True,
+                check=False,
             )
         finally:
             holder.terminate()
@@ -539,6 +543,7 @@ exit 0
             env=self.base_env(),
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("already warm", res.stdout)
@@ -556,6 +561,7 @@ exit 0
                 env=self.base_env(),
                 capture_output=True,
                 text=True,
+                check=False,
             )
         finally:
             holder.wait()
@@ -640,6 +646,7 @@ exit 0
             env=self.base_env(),
             capture_output=True,
             text=True,
+            check=False,
         )
         stdout, stderr = runner.communicate(timeout=10)
 
@@ -654,7 +661,6 @@ exit 0
         )
 
 
-from scripts import ci_runner_staleness as RS
 
 
 def _utc(year: int, month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0) -> datetime.datetime:
@@ -868,6 +874,7 @@ class CiRunnerShellSyntaxTest(unittest.TestCase):
                     [shutil.which("bash"), "-n", script.as_posix()],
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(
                     proc.returncode,

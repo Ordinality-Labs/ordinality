@@ -66,6 +66,7 @@ class RestoreSparseRegistryConfigBashTest(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
 
     def test_restores_missing_config_and_preserves_existing_and_non_cache_dirs(self):

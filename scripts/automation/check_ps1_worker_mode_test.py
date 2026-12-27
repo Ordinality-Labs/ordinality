@@ -196,6 +196,7 @@ class CheckPs1WorkerModeMixin:
                 env=env,
                 capture_output=True,
                 text=True,
+                check=False,
             )
             invocations = (
                 [

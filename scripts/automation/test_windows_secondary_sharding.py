@@ -87,6 +87,7 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
 
     def test_check_ps1_declares_secondary_lane_archive_build_and_sharding_contracts(self) -> None:
@@ -314,6 +315,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
                     env=env,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 out = _parse_kv(output_file.read_text(encoding="utf-8"))

@@ -11,11 +11,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from docs.m7 import m7_wire as wire, protected_journey_evidence as evidence_helper
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 
-from docs.m7 import m7_wire as wire, protected_journey_evidence as evidence_helper
 
 HELPER = HERE / "protected_journey_evidence.py"
 V1_PROOF = ROOT / "crates/pqvcs-cli/tests/fixtures/positive-agent-change.ocp"

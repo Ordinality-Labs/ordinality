@@ -1,4 +1,3 @@
-import ast
 import json
 import os
 import re
@@ -12,25 +11,37 @@ from pathlib import Path
 from typing import Any
 
 try:
+    from scripts import ci_scope_graph as _ci_scope_graph
     from scripts.automation.ci_scope_conformance_test import (
-        BASE_LINUX_GATE_ENV,
-        CiScopeConformanceMixin,
-        assert_docs_static_workflow_contract,
-        docs_static_linux_gate_cases,
+        BASE_LINUX_GATE_ENV as BASE_LINUX_GATE_ENV,
+        CiScopeConformanceMixin as CiScopeConformanceMixin,
+        assert_docs_static_workflow_contract as assert_docs_static_workflow_contract,
+        docs_static_linux_gate_cases as docs_static_linux_gate_cases,
     )
-    from scripts.automation.ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin
-    from scripts.automation.ci_scope_worker_plan_test import CiScopeWorkerPlanMixin
+    from scripts.automation.ci_scope_pulumi_test import (
+        LINUX_GATE_BASE_ENV as LINUX_GATE_BASE_ENV,
+        PulumiCiScopeMixin as PulumiCiScopeMixin,
+    )
+    from scripts.automation.ci_scope_worker_plan_test import (
+        CiScopeWorkerPlanMixin as CiScopeWorkerPlanMixin,
+    )
     from scripts.automation.harness_helpers import git as _harness_git, write_executable
 except ModuleNotFoundError:
     from ci_scope_conformance_test import (
-        BASE_LINUX_GATE_ENV,
-        CiScopeConformanceMixin,
-        assert_docs_static_workflow_contract,
-        docs_static_linux_gate_cases,
+        BASE_LINUX_GATE_ENV as BASE_LINUX_GATE_ENV,
+        CiScopeConformanceMixin as CiScopeConformanceMixin,
+        assert_docs_static_workflow_contract as assert_docs_static_workflow_contract,
+        docs_static_linux_gate_cases as docs_static_linux_gate_cases,
     )
-    from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin
-    from ci_scope_worker_plan_test import CiScopeWorkerPlanMixin
+    from ci_scope_pulumi_test import (
+        LINUX_GATE_BASE_ENV as LINUX_GATE_BASE_ENV,
+        PulumiCiScopeMixin as PulumiCiScopeMixin,
+    )
+    from ci_scope_worker_plan_test import (
+        CiScopeWorkerPlanMixin as CiScopeWorkerPlanMixin,
+    )
     from harness_helpers import git as _harness_git, write_executable
+    from scripts import ci_scope_graph as _ci_scope_graph
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
 # Resolve bash through PATH: on Windows a bare "bash" resolves to System32 (WSL), which cannot read C:/ paths.
@@ -40,9 +51,6 @@ CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 CODEQL_WORKFLOW = ROOT / ".github" / "workflows" / "codeql.yml"
 CODEQL_CONFIG = ROOT / ".github" / "codeql" / "codeql-config.yml"
 ZERO_OID = "0" * 40
-
-
-from scripts import ci_scope_graph as _ci_scope_graph
 
 
 def _load_ci_scope_graph_module() -> Any:
@@ -353,6 +361,7 @@ class CiScopeTestBase(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         parsed = parse_kv(output_file.read_text(encoding="utf-8"))

@@ -27,13 +27,7 @@ from urllib.parse import urlparse
 
 try:
     from scripts.qualify_common import (
-        SECRET_VALUE_PATTERNS,
-        SENSITIVE_KEY_NAMES,
-        SENSITIVE_KEY_SUFFIXES,
         HarnessFailure,
-        _compact_key,
-        _json_object_no_duplicates,
-        _key_is_sensitive,
         bind_validators,
         fail,
         load_cached_m8_bundle,
@@ -44,13 +38,7 @@ try:
     )
 except ModuleNotFoundError:
     from qualify_common import (
-        SECRET_VALUE_PATTERNS,
-        SENSITIVE_KEY_NAMES,
-        SENSITIVE_KEY_SUFFIXES,
         HarnessFailure,
-        _compact_key,
-        _json_object_no_duplicates,
-        _key_is_sensitive,
         bind_validators,
         fail,
         load_cached_m8_bundle,
@@ -2120,7 +2108,7 @@ def run_native_cases(
     if actual_ids != expected_ids:
         fail(ERR_EVIDENCE, "native rehearsal cases do not exactly match the immutable host-lane manifest selection", "$.cases")
     assertion_count = 0
-    for expected, actual in zip(cases, payload_cases):
+    for expected, actual in zip(cases, payload_cases, strict=False):
         case_id = expected["caseId"]
         if actual.get("status") != "passed":
             fail(ERR_EVIDENCE, "native rehearsal contains a non-passing case", f"$.cases.{case_id}")

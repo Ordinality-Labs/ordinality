@@ -135,7 +135,7 @@ def discover_workspace_crates(root: Path) -> list[CrateInfo]:
     workspace = root_manifest.get("workspace", {})
     ws_pkg = workspace.get("package", {})
     ws_publish_raw = ws_pkg.get("publish", True)
-    workspace_publish = bool(ws_publish_raw) if isinstance(ws_publish_raw, bool) else bool(ws_publish_raw)
+    workspace_publish = bool(ws_publish_raw)
 
     members = workspace.get("members", [])
     crates: list[CrateInfo] = []

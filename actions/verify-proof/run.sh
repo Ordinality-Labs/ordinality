@@ -230,7 +230,6 @@ verified_count=0
 first_failure_rc=0
 has_refused=false
 has_incomplete=false
-has_error=false
 
 summary_rows=()
 
@@ -256,7 +255,6 @@ for f in "${files[@]}"; do
             has_refused=true
         else
             file_status="error"
-            has_error=true
         fi
         ;;
     3)
@@ -265,12 +263,10 @@ for f in "${files[@]}"; do
             has_incomplete=true
         else
             file_status="error"
-            has_error=true
         fi
         ;;
     *)
         file_status="error"
-        has_error=true
         ;;
     esac
 

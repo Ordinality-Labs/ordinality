@@ -13,6 +13,7 @@ try:
     from scripts.automation.harness_helpers import git, write_text
 except ModuleNotFoundError:
     from harness_helpers import git, write_text
+from scripts import privacy_guard as PG
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "privacy-guard.py"
@@ -30,7 +31,6 @@ BAD_GMAIL_UPPER = "Person.Name@" + "GMAIL.COM"
 BAD_GMAIL_MIXED = "Person.Name@" + "GmAiL.CoM"
 
 
-from scripts import privacy_guard as PG
 
 
 def load_module():
@@ -219,6 +219,7 @@ class PrivacyGuardRepoIntegrationTest(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertIn("Privacy guard passed (1 tracked files checked).", ok.stdout)
@@ -229,6 +230,7 @@ class PrivacyGuardRepoIntegrationTest(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
 

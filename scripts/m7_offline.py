@@ -925,7 +925,7 @@ def linux_unshare_prefix() -> tuple[list[str], str]:
             [*prefix, sys.executable, "-c", "pass"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=10,
+            timeout=10, check=False,
         )
         if probe.returncode == 0:
             return prefix, label
@@ -941,7 +941,7 @@ def linux_run(command: list[str]) -> int:
     if (legacy_proof := os.environ.get("ORD_LEGACY_PROOF_JSON")) is not None and (env_bin := executable_on_path("env")):
         command = [env_bin, f"ORD_LEGACY_PROOF_JSON={legacy_proof}", *command]
     try:
-        return subprocess.run([*prefix, *command]).returncode
+        return subprocess.run([*prefix, *command], check=False).returncode
     except OSError as error:
         raise RunnerFailure(ERR_BACKEND, "run.executable", str(error)) from error
 
@@ -965,7 +965,7 @@ def linux_probe(timeout: int) -> dict[str, Any]:
                     endpoint.token, *PROBE_ARGS,
                 ]
                 try:
-                    proc = subprocess.run([*prefix, *command], cwd=temp, capture_output=True, timeout=timeout)
+                    proc = subprocess.run([*prefix, *command], cwd=temp, capture_output=True, timeout=timeout, check=False)
                 except subprocess.TimeoutExpired as error:
                     raise RunnerFailure(ERR_TIMEOUT, "probe.timeout", f"Linux isolation probe exceeded {timeout}s") from error
                 inside_connected = endpoint.child_connected()
@@ -2383,7 +2383,7 @@ def start_windows_sandbox(config_text: str, config_path: Path, wsb: str | None, 
         errors = []
         for argv in attempts:
             try:
-                proc = subprocess.run(argv, capture_output=True, timeout=30)
+                proc = subprocess.run(argv, capture_output=True, timeout=30, check=False)
             except (OSError, subprocess.TimeoutExpired) as error:
                 errors.append(str(error))
                 continue
@@ -2408,14 +2408,14 @@ def start_windows_sandbox(config_text: str, config_path: Path, wsb: str | None, 
 
 def stop_windows_sandbox(wsb: str | None, sandbox_id: str | None, process: subprocess.Popen[bytes] | None) -> None:
     if wsb and sandbox_id:
-        subprocess.run([wsb, "stop", "--id", sandbox_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        subprocess.run([wsb, "stop", "--id", sandbox_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=False)
         return
     if process is not None and process.poll() is None:
         subprocess.run(
             ["taskkill", "/PID", str(process.pid), "/T", "/F"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=10,
+            timeout=10, check=False,
         )
         try:
             process.wait(timeout=10)

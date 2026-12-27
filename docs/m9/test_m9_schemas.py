@@ -9,18 +9,17 @@ from __future__ import annotations
 
 import copy
 import re
-import sys
 import unittest
 from pathlib import Path
-
-HERE = Path(__file__).resolve().parent
-REPO_ROOT = HERE.parent.parent
-
 from scripts.validate_artifact_schemas import (
     load_json_strict,
     validate_instance,
     validate_metaschema,
 )
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parent.parent
+
 
 INVENTORY_SCHEMA = HERE / "schemas" / "rehearsal-inventory-v1.schema.json"
 TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "rehearse" / "types.rs"

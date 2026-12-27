@@ -1,0 +1,6 @@
+# Repository ShellCheck defaults.
+# Enforce all error and warning diagnostics while disabling noisy info/style
+# notes (single-quoted jq/python snippets, trap handlers, subshell env overrides,
+# and guarded && / || patterns).
+external-sources=true
+disable=SC2015,SC2016,SC2030,SC2031,SC2317

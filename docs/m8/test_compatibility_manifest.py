@@ -4,14 +4,13 @@
 from __future__ import annotations
 
 import copy
-import sys
 import unittest
 from pathlib import Path
+from docs.m8 import compatibility_manifest as cm
 
 REPO = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 
-from docs.m8 import compatibility_manifest as cm
 
 
 def load_manifest() -> dict:

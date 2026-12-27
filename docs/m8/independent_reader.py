@@ -10,8 +10,6 @@ from authority or evidence replay.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from docs.wire_cursor_common import ByteCursor, OffsetError, sha384_digest as sha384
@@ -1353,7 +1351,7 @@ def _validate_key_rotation(prior: Mapping[str, Any], new: Mapping[str, Any], ret
     new_ids = [operator["id"] for operator in new["operators"]]
     if len(old_ids) != len(new_ids):
         raise transition_error("ScopeMismatch", "nextRosterBytes.roster.operators", int(new["positions"]["operatorCountPrefix"]))
-    for old_id, operator in zip(old_ids, new["operators"]):
+    for old_id, operator in zip(old_ids, new["operators"], strict=False):
         if old_id != operator["id"]:
             raise transition_error("ScopeMismatch", "nextRosterBytes.roster.operator.id", int(operator["idAt"]))
     for key in sorted(new["keys"]):

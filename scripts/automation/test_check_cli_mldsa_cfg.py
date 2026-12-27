@@ -45,6 +45,7 @@ class CheckCliMldsaCfgTest(unittest.TestCase):
             cwd=ROOT,
             capture_output=True,
             text=True,
+            check=False,
         )
 
     def _run_guard_in_process(
@@ -78,6 +79,7 @@ class CheckCliMldsaCfgTest(unittest.TestCase):
             cwd=ROOT,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("CLI mldsa-context cfg guard passed", proc.stdout)

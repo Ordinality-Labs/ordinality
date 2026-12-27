@@ -165,17 +165,17 @@ def _ml_inv_ntt(poly: list[int]) -> list[int]:
 
 def _ml_poly_mul_ntt(a: list[int], b: list[int]) -> list[int]:
     q = _ML_Q
-    return [(x * y) % q for x, y in zip(a, b)]
+    return [(x * y) % q for x, y in zip(a, b, strict=False)]
 
 
 def _ml_poly_add(a: list[int], b: list[int]) -> list[int]:
     q = _ML_Q
-    return [(x + y) % q for x, y in zip(a, b)]
+    return [(x + y) % q for x, y in zip(a, b, strict=False)]
 
 
 def _ml_poly_sub(a: list[int], b: list[int]) -> list[int]:
     q = _ML_Q
-    return [(x - y) % q for x, y in zip(a, b)]
+    return [(x - y) % q for x, y in zip(a, b, strict=False)]
 
 
 def _ml_mat_vec_mul_ntt(mat: list[list[list[int]]], vec: list[list[int]]) -> list[list[int]]:
@@ -183,7 +183,7 @@ def _ml_mat_vec_mul_ntt(mat: list[list[list[int]]], vec: list[list[int]]) -> lis
     out: list[list[int]] = []
     for row in mat:
         acc = [0] * _ML_N
-        for a_ij, v_j in zip(row, vec):
+        for a_ij, v_j in zip(row, vec, strict=False):
             for idx in range(_ML_N):
                 acc[idx] = (acc[idx] + a_ij[idx] * v_j[idx]) % q
         out.append(acc)
@@ -371,7 +371,7 @@ class MLDSA87PrivateKey:
         self._s1_hat = [_ml_ntt(p) for p in s1]
         self._s2_hat = [_ml_ntt(p) for p in s2]
         as1_hat = _ml_mat_vec_mul_ntt(self._a_hat, self._s1_hat)
-        t = [_ml_poly_add(_ml_inv_ntt(p), s2_i) for p, s2_i in zip(as1_hat, s2)]
+        t = [_ml_poly_add(_ml_inv_ntt(p), s2_i) for p, s2_i in zip(as1_hat, s2, strict=False)]
         t1_vec: list[list[int]] = []
         t0_vec: list[list[int]] = []
         for poly in t:
@@ -411,11 +411,11 @@ class MLDSA87PrivateKey:
             c_tilde = hashlib.shake_256(mu + _ml_w1_encode(w1)).digest(64)
             c_hat = _ml_ntt(_ml_sample_in_ball(c_tilde))
             cs1 = [_ml_inv_ntt(_ml_poly_mul_ntt(c_hat, p)) for p in self._s1_hat]
-            z = [_ml_poly_add(y_i, cs1_i) for y_i, cs1_i in zip(y, cs1)]
+            z = [_ml_poly_add(y_i, cs1_i) for y_i, cs1_i in zip(y, cs1, strict=False)]
             if _ml_max_inf(z) >= _ML_GAMMA1 - _ML_BETA:
                 continue
             cs2 = [_ml_inv_ntt(_ml_poly_mul_ntt(c_hat, p)) for p in self._s2_hat]
-            w_minus_cs2 = [_ml_poly_sub(w_i, cs2_i) for w_i, cs2_i in zip(w, cs2)]
+            w_minus_cs2 = [_ml_poly_sub(w_i, cs2_i) for w_i, cs2_i in zip(w, cs2, strict=False)]
             r0_max = max(abs(_ml_decompose(c)[1]) for poly in w_minus_cs2 for c in poly)
             if r0_max >= _ML_GAMMA2 - _ML_BETA:
                 continue
@@ -424,9 +424,9 @@ class MLDSA87PrivateKey:
                 continue
             h_vec: list[list[int]] = []
             hint_weight = 0
-            for wm_i, ct0_i in zip(w_minus_cs2, ct0):
+            for wm_i, ct0_i in zip(w_minus_cs2, ct0, strict=False):
                 h_poly: list[int] = []
-                for r_val, ct0_val in zip(wm_i, ct0_i):
+                for r_val, ct0_val in zip(wm_i, ct0_i, strict=False):
                     r1, _ = _ml_decompose((r_val + ct0_val) % _ML_Q)
                     v1, _ = _ml_decompose(r_val)
                     bit = 1 if r1 != v1 else 0

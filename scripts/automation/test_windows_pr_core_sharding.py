@@ -70,6 +70,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
 
     def test_workflow_splits_windows_pr_core_into_build_and_lightweight_shards(self) -> None:

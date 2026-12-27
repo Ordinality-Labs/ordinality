@@ -108,6 +108,7 @@ class CheckPs1ActiveUnitsTest(
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
 
     def test_check_ps1_declares_named_active_units_parameter_and_recorder(self) -> None:
@@ -306,6 +307,7 @@ class CheckPs1ActiveUnitsTest(
             ],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
         self.assertIn("mode=cargo-units, active_units=2", prune_proc.stdout)
@@ -620,6 +622,7 @@ class CheckPs1WindowsShardBinPackingTest(CheckPs1PartitionerModelingMixin, unitt
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
 
     def test_check_ps1_declares_bin_packing_functions(self) -> None:
@@ -833,7 +836,7 @@ class CheckPs1WindowsShardBinPackingTest(CheckPs1PartitionerModelingMixin, unitt
             )
 
         union_all: set[tuple[str, str]] = set()
-        for shard, assigned in first_run.items():
+        for _shard, assigned in first_run.items():
             self.assertEqual(union_all & assigned, set())
             union_all |= assigned
         self.assertEqual(union_all, expected)

@@ -147,6 +147,140 @@ run_automation_tests_for_staged_paths() {
     printf '%s\n' "$staged_files" | without_hook_git_environment "$python_bin" scripts/automation/run_tests.py --paths-stdin
 }
 
+run_staged_linters() {
+    _lint_py_all=false
+    _lint_sh_all=false
+    _lint_wf_all=false
+    if [ "$fail_open" = "true" ]; then
+        _lint_py_all=true
+        _lint_sh_all=true
+        _lint_wf_all=true
+    else
+        _old_ifs="$IFS"
+        IFS='
+'
+        for _path in $staged_files; do
+            case "$_path" in
+                ruff.toml|pyproject.toml) _lint_py_all=true ;;
+                .shellcheckrc) _lint_sh_all=true ;;
+                .github/actions/*|actions/*/action.yml|actions/*/action.yaml) _lint_wf_all=true ;;
+            esac
+        done
+        IFS="$_old_ifs"
+    fi
+
+    # 1. Python lint (ruff)
+    if [ "$_lint_py_all" = "true" ]; then
+        if command -v ruff >/dev/null 2>&1; then
+            step "Python lint (ruff)" without_hook_git_environment ruff check .
+        else
+            printf 'WARNING [pre-commit]: ruff not found on PATH; skipping Python lint (install ruff 0.17.6 to match CI).\n' >&2
+        fi
+    else
+        set --
+        _old_ifs="$IFS"
+        IFS='
+'
+        for _path in $staged_files; do
+            case "$_path" in
+                *.py)
+                    if [ -f "$_path" ]; then
+                        set -- "$@" "$_path"
+                    fi
+                    ;;
+            esac
+        done
+        IFS="$_old_ifs"
+        if [ "$#" -gt 0 ]; then
+            if command -v ruff >/dev/null 2>&1; then
+                step "Python lint (ruff)" without_hook_git_environment ruff check "$@"
+            else
+                printf 'WARNING [pre-commit]: ruff not found on PATH; skipping Python lint on staged .py files (install ruff 0.17.6 to match CI).\n' >&2
+            fi
+        fi
+    fi
+
+    # 2. Shell lint (shellcheck)
+    if [ "$_lint_sh_all" = "true" ]; then
+        if command -v shellcheck >/dev/null 2>&1; then
+            set --
+            _old_ifs="$IFS"
+            IFS='
+'
+            for _path in $(git ls-files '*.sh' '.githooks/*' 2>/dev/null); do
+                case "$_path" in
+                    *.ps1) ;;
+                    *)
+                        if [ -f "$_path" ]; then
+                            set -- "$@" "$_path"
+                        fi
+                        ;;
+                esac
+            done
+            IFS="$_old_ifs"
+            if [ "$#" -gt 0 ]; then
+                step "Shell lint (shellcheck)" without_hook_git_environment shellcheck "$@"
+            fi
+        else
+            printf 'WARNING [pre-commit]: shellcheck not found on PATH; skipping shell lint (install shellcheck 0.10.0 to match CI).\n' >&2
+        fi
+    else
+        set --
+        _old_ifs="$IFS"
+        IFS='
+'
+        for _path in $staged_files; do
+            case "$_path" in
+                *.ps1) ;;
+                *.sh|.githooks/*)
+                    if [ -f "$_path" ]; then
+                        set -- "$@" "$_path"
+                    fi
+                    ;;
+            esac
+        done
+        IFS="$_old_ifs"
+        if [ "$#" -gt 0 ]; then
+            if command -v shellcheck >/dev/null 2>&1; then
+                step "Shell lint (shellcheck)" without_hook_git_environment shellcheck "$@"
+            else
+                printf 'WARNING [pre-commit]: shellcheck not found on PATH; skipping shell lint on staged shell files (install shellcheck 0.10.0 to match CI).\n' >&2
+            fi
+        fi
+    fi
+
+    # 3. GitHub Actions lint (actionlint)
+    if [ "$_lint_wf_all" = "true" ]; then
+        if command -v actionlint >/dev/null 2>&1; then
+            step "GitHub Actions lint (actionlint)" without_hook_git_environment actionlint
+        else
+            printf 'WARNING [pre-commit]: actionlint not found on PATH; skipping workflow lint (install actionlint 1.7.12 to match CI).\n' >&2
+        fi
+    else
+        set --
+        _old_ifs="$IFS"
+        IFS='
+'
+        for _path in $staged_files; do
+            case "$_path" in
+                .github/workflows/*.yml|.github/workflows/*.yaml)
+                    if [ -f "$_path" ]; then
+                        set -- "$@" "$_path"
+                    fi
+                    ;;
+            esac
+        done
+        IFS="$_old_ifs"
+        if [ "$#" -gt 0 ]; then
+            if command -v actionlint >/dev/null 2>&1; then
+                step "GitHub Actions lint (actionlint)" without_hook_git_environment actionlint "$@"
+            else
+                printf 'WARNING [pre-commit]: actionlint not found on PATH; skipping workflow lint on staged workflow files (install actionlint 1.7.12 to match CI).\n' >&2
+            fi
+        fi
+    fi
+}
+
 has_existing_binary_replay_files() {
     for _candidate in \
         docs/m8/test_qualification_cases.py \
@@ -207,6 +341,7 @@ deps=true
 action_pins=true
 automation=true
 m8_lab=true
+lint=true
 binary_replay=true
 sentry_sidecar=true
 pulumi=true
@@ -222,6 +357,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             action_pins=false
             automation=false
             m8_lab=false
+            lint=false
             binary_replay=false
             sentry_sidecar=false
             pulumi=false
@@ -234,6 +370,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             parsed_action_pins=""
             parsed_automation=""
             parsed_m8_lab=""
+            parsed_lint=""
             parsed_binary_replay=""
             parsed_sentry_sidecar=""
             parsed_pulumi=""
@@ -247,6 +384,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                     action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
                     automation=true|automation=false) parsed_automation="${line#automation=}" ;;
                     m8_lab=true|m8_lab=false) parsed_m8_lab="${line#m8_lab=}" ;;
+                    lint=true|lint=false) parsed_lint="${line#lint=}" ;;
                     binary_replay=true|binary_replay=false) parsed_binary_replay="${line#binary_replay=}" ;;
                     sentry_sidecar=true|sentry_sidecar=false) parsed_sentry_sidecar="${line#sentry_sidecar=}" ;;
                     pulumi=true|pulumi=false) parsed_pulumi="${line#pulumi=}" ;;
@@ -263,6 +401,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                 action_pins="$parsed_action_pins"
                 automation="$parsed_automation"
                 m8_lab="$parsed_m8_lab"
+                lint="${parsed_lint:-true}"
                 binary_replay="$parsed_binary_replay"
                 sentry_sidecar="${parsed_sentry_sidecar:-true}"
                 pulumi="${parsed_pulumi:-true}"
@@ -385,8 +524,8 @@ if [ "$hygiene_rc" -ne 0 ]; then
     exit "$hygiene_rc"
 fi
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$pulumi" = "false" ]; then
-    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, Sentry sidecar, or Pulumi files changed; skipping remaining checks\n'
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$lint" = "false" ] && [ "$binary_replay" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$pulumi" = "false" ]; then
+    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, lint, binary replay, Sentry sidecar, or Pulumi files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -486,6 +625,10 @@ if [ "$action_pins" = "true" ] || [ "$automation" = "true" ] || [ "$m8_lab" = "t
     if [ "$binary_replay" = "true" ] && has_existing_binary_replay_files; then
         step "binary replay syntax check" run_staged_binary_replay_syntax_check
     fi
+fi
+
+if [ "$lint" = "true" ]; then
+    run_staged_linters
 fi
 
 if [ "$pulumi" = "true" ]; then

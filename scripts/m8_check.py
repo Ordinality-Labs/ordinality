@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import hashlib
 import io
 import json
 import os
@@ -22,27 +21,19 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
-
-REPO = Path(__file__).resolve().parents[1]
-
 from docs.m7 import protected_journey_evidence
 from docs.m8 import independent_reader as independent
 from scripts.qualify_common import (
-    SECRET_VALUE_PATTERNS,
-    SENSITIVE_KEY_NAMES,
-    SENSITIVE_KEY_SUFFIXES,
     HarnessFailure,
-    _compact_key,
-    _json_object_no_duplicates,
-    _key_is_sensitive,
     bind_validators,
     extract_m7_case_ids,
     fail,
     load_json_file,
-    sha384_bytes,
     sha384_file,
-    sha384_json,
 )
+
+REPO = Path(__file__).resolve().parents[1]
+
 
 REGISTRY_PATH = REPO / "docs" / "m8" / "qualification-case-registry.json"
 EVIDENCE_SCHEMA_PATH = REPO / "docs" / "m8" / "qualification-evidence-schema.json"
@@ -508,7 +499,8 @@ def validate_case_registry(registry: Any, *, _m7_case_ids_out: set[str] | None =
     if baseline.get("manifestDigest") != sha384_file(M7_MANIFEST_PATH):
         fail(ERR_REGISTRY, "immutable M7 manifest digest changed", "$.m7Baseline.manifestDigest")
     m7_manifest = load_json_file(M7_MANIFEST_PATH, ERR_REGISTRY)
-    if _m7_case_ids_out is not None: _m7_case_ids_out.update(extract_m7_case_ids(m7_manifest, ERR_FRAGMENT))
+    if _m7_case_ids_out is not None:
+        _m7_case_ids_out.update(extract_m7_case_ids(m7_manifest, ERR_FRAGMENT))
     m7_suites = require_object(m7_manifest.get("suites"), "$.m7Baseline.suites", ERR_REGISTRY)
     if baseline.get("suiteIds") != REAL_SUITE_ORDER:
         fail(ERR_REGISTRY, "M8 overlay does not preserve the required M7 suite IDs", "$.m7Baseline.suiteIds")

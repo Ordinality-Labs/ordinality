@@ -12,6 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+from scripts import check_python_imports as CHECKER
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = ROOT / "scripts" / "check-python-imports.py"
@@ -42,7 +43,6 @@ def _wait_for_receipt(
         time.sleep(RECEIPT_POLL_INTERVAL_SECS)
 
 
-from scripts import check_python_imports as CHECKER
 
 
 class CheckPythonImportsTests(unittest.TestCase):

@@ -78,9 +78,11 @@ jobs:
           done
 
           xml_count="$(find "$junit_dir" -type f -name '*.xml' | wc -l | tr -d ' ')"
-          echo "junit_dir=${junit_dir}" >> "$GITHUB_OUTPUT"
-          echo "downloaded_runs=${downloaded_runs}" >> "$GITHUB_OUTPUT"
-          echo "xml_count=${xml_count}" >> "$GITHUB_OUTPUT"
+          {
+            echo "junit_dir=${junit_dir}"
+            echo "downloaded_runs=${downloaded_runs}"
+            echo "xml_count=${xml_count}"
+          } >> "$GITHUB_OUTPUT"
           if [[ "$xml_count" -gt 0 ]]; then
             echo "has_junits=true" >> "$GITHUB_OUTPUT"
           else

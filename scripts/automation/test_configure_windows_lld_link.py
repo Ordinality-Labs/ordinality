@@ -178,6 +178,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 env=env,
                 capture_output=True,
                 text=True,
+                check=False,
             )
             parsed_env = _parse_kv(github_env.read_text(encoding="utf-8"))
             return proc, parsed_env, sysroot_bin

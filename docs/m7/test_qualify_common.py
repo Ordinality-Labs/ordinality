@@ -5,14 +5,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
+from scripts import qualify_common as qc
 
 REPO = Path(__file__).resolve().parents[2]
 
-from scripts import qualify_common as qc
 
 
 class QualifyCommonTests(unittest.TestCase):

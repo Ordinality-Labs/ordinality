@@ -1,9 +1,5 @@
-import os
 import re
-import subprocess
-import tempfile
 import unittest
-from pathlib import Path
 
 try:
     from scripts.automation.ci_scope_secondary_windows_test import WINDOWS_GATE_CASES
@@ -12,11 +8,9 @@ except ModuleNotFoundError:
 
 from ci_scope_test_support import (
     BASE_LINUX_GATE_ENV,
-    BASH,
     CHECK_WORKFLOW,
     CiScopeTestBase,
     LINUX_GATE_BASE_ENV,
-    assert_docs_static_workflow_contract,
     docs_static_linux_gate_cases,
     static_scripts_windows_gate_cases,
 )

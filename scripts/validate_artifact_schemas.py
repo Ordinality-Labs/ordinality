@@ -139,7 +139,7 @@ def _json_equal(left: Any, right: Any) -> bool:
         return False
     if isinstance(left, list):
         return len(left) == len(right) and all(
-            _json_equal(a, b) for a, b in zip(left, right)
+            _json_equal(a, b) for a, b in zip(left, right, strict=False)
         )
     if isinstance(left, dict):
         return left.keys() == right.keys() and all(

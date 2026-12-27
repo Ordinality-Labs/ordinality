@@ -12,7 +12,10 @@
 # also be sent here with `gh workflow run check.yml --ref <branch> -f runner=ord-local`.
 # Needs: podman, gh logged in with admin on the repository (for the registration token).
 set -euo pipefail
-once= build_only= warm_cache= if_stale=
+once=""
+build_only=""
+warm_cache=""
+if_stale=""
 wait_timeout_arg=
 usage() {
   echo "usage: $0 [--once] [--build-only | --warm-cache [--if-stale]] [--wait-timeout SECS]" >&2
@@ -95,14 +98,14 @@ if [[ -z "$build_only" && "${ORD_CACHE:-1}" != 0 ]]; then
     # - Cache warmers take exclusive refresh_lock (gating new containers) then bounded exclusive
     #   cache_lock (waiting for active containers to finish) before mounting rw_volumes.
     volumes=(
-      --userns=keep-id:uid=1001,gid=1001
+      "--userns=keep-id:uid=1001,gid=1001"
       -v "$CACHE_DIR/cargo-registry:/home/runner/.cargo/registry:O"
       -v "$CACHE_DIR/cargo-git:/home/runner/.cargo/git:O"
       -v "$CACHE_DIR/advisory-dbs:/home/runner/.cargo/advisory-dbs:O"
       -v "$CACHE_DIR/sccache:/home/runner/.cache/sccache:O"
     )
     rw_volumes=(
-      --userns=keep-id:uid=1001,gid=1001
+      "--userns=keep-id:uid=1001,gid=1001"
       -v "$CACHE_DIR/cargo-registry:/home/runner/.cargo/registry:rw"
       -v "$CACHE_DIR/cargo-git:/home/runner/.cargo/git:rw"
       -v "$CACHE_DIR/advisory-dbs:/home/runner/.cargo/advisory-dbs:rw"

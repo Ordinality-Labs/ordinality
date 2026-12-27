@@ -7,16 +7,15 @@ import copy
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from docs.m8 import integration_port_registration as ipr
 
 REPO = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 
-from docs.m8 import integration_port_registration as ipr
 
 
 def load_manifest() -> dict:

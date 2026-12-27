@@ -1,5 +1,4 @@
 import subprocess
-import sys
 import unittest
 
 from ci_scope_test_support import (
@@ -7,12 +6,9 @@ from ci_scope_test_support import (
     CiScopeConformanceMixin,
     CiScopeTestBase,
     CiScopeWorkerPlanMixin,
-    GRAPH_HELPER,
     PulumiCiScopeMixin,
-    ROOT,
     SCRIPT,
     git,
-    parse_kv,
 )
 
 
@@ -978,6 +974,17 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
         (repo / "Cargo.toml").write_text("[workspace\nbroken\n", encoding="utf-8")
         fc = self.run_gha_mode(repo, {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": self._workspace_pr_shas["sim_tests_only"]}, mode="check", include_metadata=True)
         self.assertEqual((fc["sign_action"], fc["verify_proof_action"]), ("true", "true"))
+
+    def test_lint_scope_classification(self) -> None:
+        for path in ("scripts/m8_matrix.py", "scripts/ci-scope.sh", ".githooks/pre-commit", ".github/workflows/check.yml", "actions/sign/action.yml", "pyproject.toml"):
+            out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True, use_subprocess=True)
+            self.assertEqual(out["lint"], "true", path)
+        for cfg in ("ruff.toml", ".shellcheckrc"):
+            out = self.run_classify_stdin(f"{cfg}\n", mode="check", include_metadata=True, use_subprocess=True)
+            self.assertEqual((out["lint"], out["automation"], out["linux_rust"]), ("true", "true", "false"), cfg)
+        for non_lint in ("README.md", "crates/pqvcs-core/src/lib.rs"):
+            out = self.run_classify_stdin(f"{non_lint}\n", mode="check", include_metadata=True, use_subprocess=True)
+            self.assertEqual(out["lint"], "false", non_lint)
 
 
 if __name__ == "__main__":

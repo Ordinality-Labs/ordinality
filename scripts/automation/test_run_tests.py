@@ -208,6 +208,7 @@ class WeightedLptBatchingTest(unittest.TestCase):
                 input="scripts/automation/test_one.py\n",
                 capture_output=True,
                 text=True,
+                check=False,
             )
             self.assertEqual(targeted.returncode, 0, targeted.stdout + targeted.stderr)
             self.assertIn("OK", targeted.stderr)
@@ -217,6 +218,7 @@ class WeightedLptBatchingTest(unittest.TestCase):
                 [sys.executable, str(suite_dir / "run_tests.py"), "--start-method", "spawn", "-j", "2"],
                 capture_output=True,
                 text=True,
+                check=False,
             )
             self.assertNotEqual(failing.returncode, 0)
             self.assertIn("FAIL: test_fail", failing.stderr)

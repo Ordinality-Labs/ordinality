@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
@@ -109,6 +108,7 @@ class PrePushNamingGuardHookMixin:
             input=stdin_text,
             capture_output=True,
             text=True,
+            check=False,
         )
 
     def test_pre_push_scopes_naming_guard_to_rev_range_and_falls_back_when_required(self) -> None:
@@ -287,6 +287,7 @@ class PrePushNamingGuardHookMixin:
         staged_res = subprocess.run(
             [sys.executable, "scripts/naming-guard.py", "--staged"],
             cwd=self.repo, env=env, capture_output=True, text=True,
+                                                         check=False,
         )
         self.assertEqual(staged_res.returncode, 0, staged_res.stdout + staged_res.stderr)
         self.assertIn("stale baseline entry: docs/legacy-baselined.md", staged_res.stdout)

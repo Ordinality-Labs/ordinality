@@ -48,16 +48,16 @@ class ContainerImagePinContractMixin:
             self.assertTrue(tokens, f"malformed FROM line: {line}")
             raw_ref = tokens[0]
 
-            def _replace_arg(match: re.Match[str]) -> str:
+            def _replace_arg(match: re.Match[str], _line: str = line) -> str:
                 var_name = match.group(1) or match.group(2)
                 self.assertIn(
                     var_name,
                     global_args,
-                    f"FROM instruction references undefined global ARG {var_name!r} in {path}: {line}",
+                    f"FROM instruction references undefined global ARG {var_name!r} in {path}: {_line}",
                 )
                 self.assertTrue(
                     global_args[var_name],
-                    f"global ARG {var_name!r} must have a non-empty default in {path}: {line}",
+                    f"global ARG {var_name!r} must have a non-empty default in {path}: {_line}",
                 )
                 return global_args[var_name]
 

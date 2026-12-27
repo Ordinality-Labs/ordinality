@@ -1,0 +1,48 @@
+target-version = "py311"
+extend-exclude = [
+    "target",
+    "sidecars/sentry-telemetry/target",
+    # Frozen historical conformance oracles SHA-384- and byte-length-pinned by
+    # docs/m8/compatibility-manifest.json (oraclePins); their bytes cannot be
+    # edited without breaking the M8 compatibility contract.
+    "docs/m4/df09_vector_generator.py",
+    "docs/m4/full_verifier.py",
+    "docs/m4/python_replay.py",
+    "docs/m4/python_trust.py",
+    "docs/m4/standalone_format.py",
+    "docs/m4/test_full_verifier.py",
+    "docs/m4/test_python_reader.py",
+    "docs/m4/test_python_replay.py",
+    "docs/m4/test_python_trust.py",
+    "docs/m4/test_standalone_format.py",
+    "docs/m5/demo_contract.py",
+    "docs/m5/proof_fixture_reader.py",
+    "docs/m5/test_demo_contract.py",
+    "docs/m5/test_proof_fixtures.py",
+    "docs/m5/test_verifier_contract.py",
+    "docs/m6/local_baseline.py",
+    "docs/m6/test_local_baseline.py",
+    "docs/m7/m7_wire.py",
+    "docs/m7/roster_transition_reader.py",
+    "docs/m7/test_roster_transition_vectors.py",
+    "docs/m7/test_wire_independent_reader.py",
+    "docs/m7/test_wire_table.py",
+    "docs/m7/test_wire_vectors.py",
+    "docs/m7/wire_vector_generator.py",
+]
+
+[lint]
+# Curated high-signal bug-catching rule set.
+# Additional rule families (e.g. UP, TRY, FURB) can be enabled incrementally
+# once legacy style debt for that group is resolved.
+select = [
+    "E",
+    "F",
+    "B",
+    "PLW1510",
+    "SIM114",
+    "RUF034",
+]
+ignore = [
+    "E501",
+]

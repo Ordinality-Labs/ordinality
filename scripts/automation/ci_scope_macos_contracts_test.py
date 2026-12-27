@@ -299,6 +299,7 @@ class CiScopeMacosContractsMixin:
                     env={**os.environ, **base_macos_env, **overrides},
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(res.returncode, expected_rc, res.stdout + res.stderr)
 

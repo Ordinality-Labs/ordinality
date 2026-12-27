@@ -15,11 +15,11 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+from scripts import check_fmt
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
 
-from scripts import check_fmt
 
 ENV_CARGO_METADATA_PATH = "ORD_CARGO_METADATA_PATH"
 ENV_FMT_PARITY_RECEIPT = "ORD_FMT_PARITY_RECEIPT"
@@ -897,6 +897,9 @@ class CheckFmtUnitTests(unittest.TestCase):
                 ("cargo-deny", "#!/bin/sh\nexit 0\n"),
                 ("rustfmt", "#!/bin/sh\nprintf 'shim-used\\n' >&2\nexit 99\n"),
                 ("rustup", f"#!/bin/sh\nprintf '%s\\n' '{direct_bin.as_posix()}'\n"),
+                ("ruff", "#!/bin/sh\nexit 0\n"),
+                ("shellcheck", "#!/bin/sh\nexit 0\n"),
+                ("actionlint", "#!/bin/sh\nexit 0\n"),
             ):
                 p = bin_dir / name
                 p.write_text(body, encoding="utf-8")
@@ -909,7 +912,7 @@ class CheckFmtUnitTests(unittest.TestCase):
             env["TEST_DIRECT_RUSTFMT_LOG"] = str(direct_log)
             env["TEST_CARGO_LOG"] = str(cargo_log)
 
-            res_fail_open = subprocess.run([sh, ".githooks/pre-commit"], cwd=repo, env=env, capture_output=True, text=True)
+            res_fail_open = subprocess.run([sh, ".githooks/pre-commit"], cwd=repo, env=env, capture_output=True, text=True, check=False)
             self.assertEqual(res_fail_open.returncode, 0, res_fail_open.stdout + res_fail_open.stderr)
             self.assertTrue(check_fmt_log.is_file())
             self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
@@ -917,7 +920,7 @@ class CheckFmtUnitTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
             (repo / "crates" / "a" / "src" / "lib.rs").write_text("pub fn ok2() {}\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repo), "add", "crates/a/src/lib.rs"], check=True, capture_output=True)
-            res_direct = subprocess.run([sh, ".githooks/pre-commit"], cwd=repo, env=env, capture_output=True, text=True)
+            res_direct = subprocess.run([sh, ".githooks/pre-commit"], cwd=repo, env=env, capture_output=True, text=True, check=False)
             self.assertEqual(res_direct.returncode, 0, res_direct.stdout + res_direct.stderr)
             self.assertIn("crates/a/src/lib.rs", direct_log.read_text(encoding="utf-8"))
 

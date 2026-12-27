@@ -412,7 +412,7 @@ exit 0
             self.assertTrue(Path(outputs["bin"]).is_file())
 
             log_text = gh_log.read_text(encoding="utf-8")
-            self.assertIn(f"attestation verify ", log_text)
+            self.assertIn("attestation verify ", log_text)
             self.assertIn(archive_name, log_text)
             self.assertIn("--repo Ordinality-Labs/ordinality", log_text)
             self.assertIn("INPUT_KEY=UNSET", log_text)

@@ -11,7 +11,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import re
-import sys
 from pathlib import Path
 
 from docs.m8.manifest_common import bind_manifest_helpers, sha384_bytes

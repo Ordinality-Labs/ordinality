@@ -54,7 +54,7 @@ def fetch(numbers, *, context=False):
             sys.exit("More than 20 open PRs; select a batch by number")
         return repo["pullRequests"]["nodes"]
     prs = [repo[f"pr{n}"] for n in numbers]
-    if not all(pr and pr["number"] == n for n, pr in zip(numbers, prs)):
+    if not all(pr and pr["number"] == n for n, pr in zip(numbers, prs, strict=False)):
         raise ValueError("missing pull request")
     return prs
 
@@ -111,7 +111,7 @@ def clean_pairs(pairs):
     records = result.stdout.split(b"\0\0")
     if len(records) != len(pairs) + 1 or records[-1]:
         return set()
-    return {(a["number"], b["number"]) for (a, b), record in zip(pairs, records)
+    return {(a["number"], b["number"]) for (a, b), record in zip(pairs, records, strict=False)
             if re.fullmatch(rb"1\0[0-9a-f]{40}", record)}
 
 
@@ -180,6 +180,7 @@ def conflict_paths(base, head):
     result = subprocess.run(
         [installed_tool("git"), "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base, head],
         capture_output=True, timeout=20,
+                             check=False,
     )
     # A stale checkout may lack either commit. Never report that as conflict-free.
     if result.returncode != 1:

@@ -14,11 +14,8 @@ try:
     from scripts.automation.githooks_test_support import (
         GitHooksTestBase,
         ROOT,
-        ZERO_OID,
-        assert_shared_deps_metadata,
         cargo_stub_script,
         git,
-        link_tool,
         resolve_preinstalled_rustup_toolchain,
         shell_path,
         write_executable,
@@ -28,11 +25,8 @@ except ModuleNotFoundError:
     from githooks_test_support import (
         GitHooksTestBase,
         ROOT,
-        ZERO_OID,
-        assert_shared_deps_metadata,
         cargo_stub_script,
         git,
-        link_tool,
         resolve_preinstalled_rustup_toolchain,
         shell_path,
         write_executable,
@@ -262,6 +256,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
                 env=env,
                 capture_output=True,
                 text=True,
+                check=False,
             )
             cargo_calls = cargo_log.read_text(encoding="utf-8").splitlines() if cargo_log.exists() else []
             static_calls = []

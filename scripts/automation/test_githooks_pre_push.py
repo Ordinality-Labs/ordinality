@@ -15,9 +15,7 @@ try:
         BAD_EMAIL,
         BAD_LINUX_HOME,
         GitHooksTestBase,
-        NOREPLY_EMAIL,
         PINNED_SHA,
-        ROOT,
         ZERO_OID,
         git,
         make_standalone_minimal_path,
@@ -36,9 +34,7 @@ except ModuleNotFoundError:
         BAD_EMAIL,
         BAD_LINUX_HOME,
         GitHooksTestBase,
-        NOREPLY_EMAIL,
         PINNED_SHA,
-        ROOT,
         ZERO_OID,
         git,
         make_standalone_minimal_path,
@@ -369,7 +365,7 @@ class PrePushHooksTest(
         assert_targeted(wf_ref, 2, check_no_m8=True)
 
     def test_pre_push_advances_base_for_rebased_and_merged_docs_branch(self):
-        base_sha = self.init_hook_repo(cargo_env_fails=True, real_action_pins=True, real_automation_runner=True)
+        self.init_hook_repo(cargo_env_fails=True, real_action_pins=True, real_automation_runner=True)
         bin_dir = self.make_cargo_stubs()
         write_executable(
             bin_dir / "pwsh",
@@ -553,6 +549,7 @@ class PrePushHooksTest(
             ["git", "-C", str(self.repo), "merge", "origin/main"],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertNotEqual(merge_proc.returncode, 0, "expected merge conflict in crate-a")
         write_text(self.repo / "crates" / "crate-a" / "src" / "lib.rs", "pub fn val() -> u32 { 23 }\n")

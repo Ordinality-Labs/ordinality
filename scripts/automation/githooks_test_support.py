@@ -434,6 +434,7 @@ class GitHooksTestBase(unittest.TestCase):
             input=input_text,
             capture_output=True,
             text=True,
+            check=False,
         )
 
     def assert_rename_probe(self, *args):

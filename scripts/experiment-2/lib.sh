@@ -2,7 +2,6 @@
 # Resolve this file while it is being sourced; scenario timeout children source
 # helpers.sh even when a unit test did not export E2E_ROOT.
 E2E_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-E2E_LIB_PATH="$E2E_LIB_DIR/$(basename "${BASH_SOURCE[0]}")"
 E2E_HELPERS_PATH="$E2E_LIB_DIR/helpers.sh"
 # shellcheck source=scripts/experiment-2/helpers.sh
 source "$E2E_HELPERS_PATH"
@@ -1953,7 +1952,7 @@ e2e_file_state_ledger() {
         git ls-files -s -z | while IFS= read -r -d '' entry; do
             meta="${entry%%$'\t'*}"
             path="${entry#*$'\t'}"
-            read -r mode blob _ <<< "$meta"
+            read -r _ blob _ <<< "$meta"
             printf 'I %s %s\n' "$blob" "$path"
         done || exit 1
 

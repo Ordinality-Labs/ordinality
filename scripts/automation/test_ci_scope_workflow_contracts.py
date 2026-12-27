@@ -762,7 +762,7 @@ class CiScopeWorkflowContractsTest(
                     self.fail(f"unsupported matrix definition for {job_id}.{key}: {raw_val}")
             for combo in itertools.product(*(vals for _, vals in axes)):
                 job_name = template
-                for (key, _), val in zip(axes, combo):
+                for (key, _), val in zip(axes, combo, strict=False):
                     job_name = job_name.replace(f"${{{{ matrix.{key} }}}}", val)
                 self.assertNotIn("${{", job_name, f"unexpanded expression in job {job_id}: {job_name}")
                 expanded.append(job_name)

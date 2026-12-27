@@ -14,6 +14,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from scripts import ci_scope_graph as _ci_scope_graph
+from scripts import prune_gha_target_caches as _prune_gha_target_caches
 
 ROOT = Path(__file__).resolve().parents[2]
 PROBE_SCRIPT = ROOT / "scripts" / "sccache-probe.sh"
@@ -34,8 +36,6 @@ def _parse_kv(text: str) -> dict[str, str]:
     return out
 
 
-from scripts import ci_scope_graph as _ci_scope_graph
-from scripts import prune_gha_target_caches as _prune_gha_target_caches
 
 
 def _load_prune_gha_module():

@@ -4,7 +4,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import threading
 import unittest
 import urllib.parse
@@ -879,9 +878,10 @@ class RulesetSyncContractTest(unittest.TestCase):
                     run_id: int = 8888,
                     status: str = "completed",
                     app_id: int = 15368,
+                    name: str = check_name,
                 ) -> dict[str, object]:
                     return {
-                        "id": cid, "name": check_name, "status": status, "conclusion": conclusion,
+                        "id": cid, "name": name, "status": status, "conclusion": conclusion,
                         "completed_at": completed_at,
                         "details_url": f"https://github.com/Ordinality-Labs/ordinality/actions/runs/{run_id}/job/{cid}",
                         "app": {"id": app_id},

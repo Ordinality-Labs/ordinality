@@ -14,14 +14,14 @@ import sys
 import unittest
 from pathlib import Path
 from unittest import mock
-
-HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[1]
-
 from docs.m8 import (
     generate_compatibility_vectors as generator,
     independent_reader as reader,
 )
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+
 
 CORPUS_PATH = HERE / "compatibility-vectors" / "manifest.json"
 WIRE_PATH = REPO / "docs/m7/wire-vectors/manifest.json"
@@ -410,7 +410,7 @@ class IndependentReaderNegativeTests(unittest.TestCase):
                 base = CorpusData.obj(case["baseObject"])
                 mutated = CorpusData.obj(case["object"])
                 self.assertEqual(len(base), len(mutated))
-                differing = [index for index, pair in enumerate(zip(base, mutated)) if pair[0] != pair[1]]
+                differing = [index for index, pair in enumerate(zip(base, mutated, strict=False)) if pair[0] != pair[1]]
                 self.assertEqual([case["expect"]["offset"]], differing)
                 parsed = reader.parse_transition_payload(mutated)
                 reader.validate_transition_payload_internals(parsed)

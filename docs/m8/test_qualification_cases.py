@@ -282,7 +282,7 @@ class EvidenceTests(M8CaseTest):
     def minimal_native_evidence(self) -> dict:
         selected = [case for case in self.bundle["cases"] if case.get("nativeSet") == "linux"]
         fragment_ref = next(item for item in self.registry["caseFragments"] if item.get("nativeSet") == "linux")
-        registry_digest = m8.sha384_file(REGISTRY_PATH)
+        m8.sha384_file(REGISTRY_PATH)
         evidence = self.minimal_evidence()
         evidence.update({"suite": "native", "nativeSet": "linux", "task": "M8-4.3", "profile": None})
         evidence["fixture"]["fragmentDigests"] = {fragment_ref["path"]: fragment_ref["digest"]}

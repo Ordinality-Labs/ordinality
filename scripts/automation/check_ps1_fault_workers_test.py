@@ -77,6 +77,7 @@ class CheckPs1FaultWorkersMixin:
                 env=env,
                 capture_output=True,
                 text=True,
+                check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             return [

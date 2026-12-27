@@ -18,7 +18,6 @@ try:
         GitHooksTestBase,
         NOREPLY_EMAIL,
         PINNED_SHA,
-        ROOT,
         assert_shared_deps_metadata,
         cargo_stub_script,
         git,
@@ -40,7 +39,6 @@ except ModuleNotFoundError:
         GitHooksTestBase,
         NOREPLY_EMAIL,
         PINNED_SHA,
-        ROOT,
         assert_shared_deps_metadata,
         cargo_stub_script,
         git,
@@ -916,6 +914,39 @@ class PreCommitHooksTest(
         self.assertEqual(len(npm_lines), 4, npm_lines)
         self.assertTrue(any(line.replace("\\", "/").endswith("/infra/pulumi|run typecheck") for line in npm_lines))
         self.assertTrue(any(line.replace("\\", "/").endswith("/infra/pulumi/policy|run build") for line in npm_lines))
+
+    def test_pre_commit_runs_path_scoped_linters_and_fails_fast(self):
+        self.init_hook_repo()
+        bin_dir = self.make_cargo_stubs()
+        lint_log = self.tmp_root / "lint_invocations.log"
+        for tool in ("ruff", "shellcheck", "actionlint"):
+            write_executable(
+                bin_dir / tool,
+                f"#!/bin/sh\nprintf '{tool}|%s\\n' \"$*\" >> \"$HOOK_TEST_LINT_LOG\"\n"
+                f"if [ \"${{HOOK_TEST_LINT_FAIL:-}}\" = '{tool}' ]; then exit 1; fi\nexit 0\n",
+            )
+
+        cases = (
+            ("scripts/sample_lint.py", "x = 1\n", "ruff", "ruff|check scripts/sample_lint.py"),
+            ("scripts/sample_lint.sh", "#!/usr/bin/env bash\necho ok\n", "shellcheck", "shellcheck|scripts/sample_lint.sh"),
+            (".github/workflows/sample_lint.yml", "name: sample\n", "actionlint", "actionlint|.github/workflows/sample_lint.yml"),
+        )
+        for rel_path, content, tool, expected_line in cases:
+            with self.subTest(path=rel_path):
+                if lint_log.exists():
+                    lint_log.unlink()
+                write_text(self.repo / rel_path, content)
+                git(self.repo, "add", rel_path)
+                env_ok = self.hook_env(bin_dir, HOOK_TEST_LINT_LOG=lint_log)
+                res_ok = self.run_hook(".githooks/pre-commit", env_ok)
+                self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+                lines = lint_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(lines, [expected_line])
+
+                env_fail = self.hook_env(bin_dir, HOOK_TEST_LINT_LOG=lint_log, HOOK_TEST_LINT_FAIL=tool)
+                res_fail = self.run_hook(".githooks/pre-commit", env_fail)
+                self.assertNotEqual(res_fail.returncode, 0, res_fail.stdout + res_fail.stderr)
+                git(self.repo, "reset", "HEAD", "--", rel_path)
 
 
 if __name__ == "__main__":

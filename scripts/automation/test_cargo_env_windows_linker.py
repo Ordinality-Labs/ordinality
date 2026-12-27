@@ -90,6 +90,7 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         header, _, vars_dump = result.stdout.partition("===VARS===\n")
@@ -188,6 +189,7 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         header, _, vars_dump = result.stdout.partition("===VARS===\n")

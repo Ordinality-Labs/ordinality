@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import textwrap
 import unittest
@@ -211,6 +210,7 @@ class WorkerOverlapBehaviorTests(unittest.TestCase):
                 env=env,
                 capture_output=True,
                 text=True,
+                check=False,
             )
             py_calls = (
                 [json.loads(line)["args"] for line in py_log.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -304,6 +304,7 @@ class WorkerOverlapBehaviorTests(unittest.TestCase):
             input=f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n",
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(env_log.read_text(encoding="utf-8").strip(), "SKIP_NAMING_GUARD=1")

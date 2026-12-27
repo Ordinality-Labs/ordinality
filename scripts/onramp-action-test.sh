@@ -464,7 +464,8 @@ group_validate_only() {
     if run_validate_only INPUT_KEY="pqvcs-secret-key-v1:" > "$log" 2>&1; then echo "FAILED: validate-only empty hex key fails" >&2; exit 1; fi
     check "validate-only rejects empty hex after prefix" grep -q 'lowercase hexadecimal' "$log"
 
-    local bad_key_long="pqvcs-secret-key-v1:$(printf 'a%.0s' {1..430})"
+    local bad_key_long
+    bad_key_long="pqvcs-secret-key-v1:$(printf 'a%.0s' {1..430})"
     use_readonly_workspace "$ro_ws" validate-only-bad-key-long
     if run_validate_only INPUT_KEY="$bad_key_long" > "$log" 2>&1; then echo "FAILED: validate-only oversized hex key fails" >&2; exit 1; fi
     check "validate-only rejects hex key longer than 428 chars" grep -q 'up to 428 digits' "$log"

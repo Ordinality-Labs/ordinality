@@ -103,7 +103,8 @@ def main():
         return subprocess.run([
             installed_tool("jj"), "resolve", "--config", "merge-tools.registry={" + config + "}",
             "--tool", "registry", REGISTRY,
-        ]).returncode
+        ],
+                              check=False).returncode
     if len(sys.argv) != 5:
         sys.exit("Run without arguments from the workspace root")
     # Only write jj's temporary output after all three complete inputs validate.

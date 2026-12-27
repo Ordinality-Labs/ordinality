@@ -14,14 +14,14 @@ import time
 import unittest
 import unittest.mock
 from pathlib import Path
+from docs.m5 import demo_contract
+from docs.m6 import local_baseline
+from scripts import m7_offline
 
 REPO = Path(__file__).resolve().parents[2]
 RUNNER_PATH = REPO / "scripts" / "m7-offline.py"
 DOC_PATH = REPO / "docs" / "m7" / "offline-isolation.md"
 
-from docs.m5 import demo_contract
-from docs.m6 import local_baseline
-from scripts import m7_offline
 
 
 def powershell_quote(value: str) -> str:
@@ -521,6 +521,7 @@ class WindowsStagingTests(unittest.TestCase):
                 [powershell, "-NoProfile", "-NonInteractive", "-File", str(harness_path)],
                 capture_output=True,
                 timeout=30,
+                check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
             self.assertIn("EXIT=17", proc.stdout.decode("utf-8", "replace"))
@@ -544,6 +545,7 @@ class WindowsStagingTests(unittest.TestCase):
             env=env,
             capture_output=True,
             timeout=15,
+            check=False,
         )
         self.assertEqual(proc.returncode, 2)
         payload = json.loads(proc.stdout.decode("utf-8"))
@@ -586,6 +588,7 @@ class WindowsStagingTests(unittest.TestCase):
                 [powershell, "-NoProfile", "-NonInteractive", "-File", str(parse_script)],
                 capture_output=True,
                 timeout=30,
+                check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
 
@@ -928,6 +931,7 @@ class AppContainerLiveTests(unittest.TestCase):
             env=self.live_env(),
             capture_output=True,
             timeout=60,
+            check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout.decode("utf-8", "replace") + proc.stderr.decode("utf-8", "replace"))
         payload = json.loads(proc.stdout.decode("utf-8"))
@@ -952,6 +956,7 @@ class AppContainerLiveTests(unittest.TestCase):
                 env=self.live_env(),
                 capture_output=True,
                 timeout=60,
+                check=False,
             )
         self.assertEqual(proc.returncode, 0, proc.stdout.decode("utf-8", "replace") + proc.stderr.decode("utf-8", "replace"))
         self.assertIn("m7-live-run", proc.stdout.decode("utf-8", "replace"))

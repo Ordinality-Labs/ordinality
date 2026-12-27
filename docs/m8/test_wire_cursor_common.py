@@ -4,9 +4,7 @@
 from __future__ import annotations
 
 import hashlib
-import sys
 import unittest
-from pathlib import Path
 
 from docs import wire_cursor_common as wcc
 

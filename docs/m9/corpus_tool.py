@@ -68,7 +68,8 @@ def run(args, cwd=None, env=None, check=True, input_bytes=None):
     full.update(env or {})
     full["LC_ALL"] = "C"
     p = subprocess.run(
-        args, cwd=cwd, env=full, input=input_bytes, capture_output=True
+        args, cwd=cwd, env=full, input=input_bytes, capture_output=True,
+                                                    check=False
     )
     if check and p.returncode != 0:
         raise RuntimeError(f"{args} failed: {p.stderr.decode(errors='replace')}")
@@ -210,7 +211,7 @@ def fetch_heads(scratch: Path, main_repo: Path, recs: list) -> None:
     for r in recs:
         if not r["recovered"]:
             continue
-        p = git(scratch, "fetch", "--no-tags", "-q", url, r["head"], check=False)
+        git(scratch, "fetch", "--no-tags", "-q", url, r["head"], check=False)
         have = git(scratch, "cat-file", "-e", r["head"] + "^{commit}", check=False)
         if have.returncode != 0:
             r["recovered"] = False
@@ -233,7 +234,7 @@ def cmd_snapshot(a):
     p = run(["gh", "pr", "list", "-R", REPO, "--state", "open", "--limit", "1000",
              "--json", "number,headRefOid,baseRefName"])
     prs = sorted(json.loads(p.stdout), key=lambda x: x["number"])
-    base = git(a.repo, "rev-parse", f"origin/main").stdout.decode().strip()
+    base = git(a.repo, "rev-parse", "origin/main").stdout.decode().strip()
     out = {"base": base, "prs": [{"pr": x["number"], "head": x["headRefOid"],
                                    "base_ref": x["baseRefName"]} for x in prs]}
     Path(a.out).write_bytes(canonical(out))
@@ -452,7 +453,8 @@ def order_group(b: Builder, text: bytes, edit) -> dict:
     shared = "".join(f"line {i} of the shared file\n" for i in range(10)).encode()
     small = b"one\ntwo\nthree\n"
     base = b.commit(b.tree({"a.txt": (F, shared), "b.txt": (F, small)}), msg="order base")
-    mk = lambda files, m: b.commit(b.tree(files), [base], msg=m)
+    def mk(files, m):
+        return b.commit(b.tree(files), [base], msg=m)
     h1 = mk({"a.txt": (F, shared), "b.txt": (F, small), "b.txt.copy": (F, small)}, "order h1")
     h2 = mk({"a.txt": (F, shared), "b.txt": (F, b"one\ntwo\nX\n")}, "order h2")
     h3 = mk({"a.txt": (F, shared), "b.txt.moved": (F, small)}, "order h3")
@@ -476,7 +478,7 @@ def classify(repo, case) -> dict:
     s = case["sides"]
     obs = {}
     if case["intended"] == "unavailable":
-        ok = git(repo, "fsck", "--no-dangling", check=False)
+        git(repo, "fsck", "--no-dangling", check=False)
         obs["pair"] = "unavailable"
     elif case["intended"] == "group":
         labels = sorted(s)
@@ -894,27 +896,37 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("recover")
-    s.add_argument("--scratch", required=True); s.add_argument("--repo", default=".")
-    s.add_argument("--out", required=True); s.set_defaults(fn=cmd_recover)
+    s.add_argument("--scratch", required=True)
+    s.add_argument("--repo", default=".")
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=cmd_recover)
     s = sub.add_parser("snapshot")
-    s.add_argument("--scratch", required=True); s.add_argument("--repo", default=".")
-    s.add_argument("--out", required=True); s.set_defaults(fn=cmd_snapshot)
-    s = sub.add_parser("synthetic"); s.add_argument("--out", required=True)
+    s.add_argument("--scratch", required=True)
+    s.add_argument("--repo", default=".")
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=cmd_snapshot)
+    s = sub.add_parser("synthetic")
+    s.add_argument("--out", required=True)
     s.set_defaults(fn=cmd_synthetic)
     s = sub.add_parser("build")
-    s.add_argument("--scratch", required=True); s.add_argument("--recovered", required=True)
-    s.add_argument("--current", required=True); s.add_argument("--taken-at", dest="taken_at", required=True)
+    s.add_argument("--scratch", required=True)
+    s.add_argument("--recovered", required=True)
+    s.add_argument("--current", required=True)
+    s.add_argument("--taken-at", dest="taken_at", required=True)
     s.add_argument("--scans", required=True)
-    s.add_argument("--bundle", default=str(CORPUS_DIR / "thin.bundle")); s.set_defaults(fn=cmd_build)
+    s.add_argument("--bundle", default=str(CORPUS_DIR / "thin.bundle"))
+    s.set_defaults(fn=cmd_build)
     s = sub.add_parser("check")
-    s.add_argument("--manifest", default=str(MANIFEST)); s.add_argument("--repo", default=None)
+    s.add_argument("--manifest", default=str(MANIFEST))
+    s.add_argument("--repo", default=None)
     s.set_defaults(fn=cmd_check)
     s = sub.add_parser("replay")
     s.add_argument("--manifest", default=str(MANIFEST))
     s.add_argument("--adapter", choices=sorted(ADAPTERS), default="git-merge-tree")
     s.add_argument("--corpus", choices=["synthetic", "trail"], default="synthetic")
     s.add_argument("--repo", default=str(HERE.parent.parent))
-    s.add_argument("--allow-mismatch", action="store_true"); s.set_defaults(fn=cmd_replay)
+    s.add_argument("--allow-mismatch", action="store_true")
+    s.set_defaults(fn=cmd_replay)
     a = ap.parse_args(argv)
     return a.fn(a) or 0
 

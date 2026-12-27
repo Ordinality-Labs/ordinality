@@ -8,7 +8,6 @@ import re
 import shutil
 import subprocess
 import unittest
-from pathlib import Path
 
 
 class CheckShCiStaticScriptOnlyMixin:
@@ -45,6 +44,7 @@ class CheckShCiStaticScriptOnlyMixin:
                 env=env,
                 capture_output=True,
                 text=True,
+                check=False,
             )
 
         # 1. --scope-linux-rust false succeeds with no cargo/rustc on PATH and runs non-Rust checks.
@@ -137,6 +137,7 @@ class CheckShCiStaticScriptOnlyMixin:
             cwd=repo,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(bad_mode.returncode, 2, bad_mode.stdout + bad_mode.stderr)
         self.assertIn("--scope-linux-rust", bad_mode.stderr)

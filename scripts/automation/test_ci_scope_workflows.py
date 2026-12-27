@@ -1,13 +1,8 @@
-import os
 import re
-import subprocess
-import tempfile
 import unittest
-from pathlib import Path
 
 from ci_scope_test_support import (
     BASE_LINUX_GATE_ENV,
-    BASH,
     CHECK_WORKFLOW,
     CODEQL_CONFIG,
     CODEQL_WORKFLOW,
@@ -343,6 +338,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             self.assertNotIn(omitted_step, scope_body, f"scope must not run {omitted_step!r}")
         self.assertIn("automation: ${{ steps.scope.outputs.automation }}", scope_body)
         self.assertIn("m8_lab: ${{ steps.scope.outputs.m8_lab }}", scope_body)
+        self.assertIn("lint: ${{ steps.scope.outputs.lint }}", scope_body)
         self.assertIn("fetch-depth: 0", scope_body)
         self.assertIn("filter: blob:none", scope_body)
         self.assertNotIn("fetch-depth: 1", scope_body)
@@ -358,7 +354,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("runs-on: ubuntu-latest", auto_lines)
         self.assertIn("timeout-minutes: 5", auto_lines)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.automation == 'true' || needs.scope.outputs.m8_lab == 'true' || (github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'))",
+            "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.automation == 'true' || needs.scope.outputs.m8_lab == 'true' || needs.scope.outputs.lint == 'true' || (github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'))",
             auto_lines,
         )
         self.assertIn(
@@ -393,6 +389,15 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             m8_lab_lines,
         )
 
+        for step_name, expected_cmd in (
+            ("Lint Python with ruff", "ruff check ."),
+            ("Lint shell scripts with shellcheck", 'shellcheck "${sh_files[@]}"'),
+            ("Lint GitHub Actions workflows with actionlint", "actionlint"),
+        ):
+            lint_lines = auto_step_lines(step_name)
+            self.assertIn("if: needs.scope.outputs.lint == 'true'", lint_lines)
+            self.assertIn(expected_cmd, lint_lines)
+
         review_lines = auto_step_lines("Check M4 review risks")
         self.assertIn(
             "if: github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'",
@@ -413,6 +418,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         linux_lines = {line.strip() for line in linux_body.splitlines()}
         self.assertIn("SCOPE_AUTOMATION: ${{ needs.scope.outputs.automation }}", linux_lines)
         self.assertIn("SCOPE_M8_LAB: ${{ needs.scope.outputs.m8_lab }}", linux_lines)
+        self.assertIn("SCOPE_LINT: ${{ needs.scope.outputs.lint }}", linux_lines)
         self.assertIn("LINUX_AUTOMATION_RESULT: ${{ needs.linux_automation.result }}", linux_lines)
 
         windows_body = self._extract_check_workflow_job_body(workflow_text, "windows")
@@ -442,6 +448,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 "SCOPE_ACTIONS": "false",
                 "SCOPE_AUTOMATION": "false",
                 "SCOPE_M8_LAB": "false",
+                "SCOPE_LINT": "false",
                 "SCOPE_SIGN_ACTION": "false",
                 "SCOPE_VERIFY_PROOF_ACTION": "false",
                 "SCOPE_SENTRY_SIDECAR": "false",
@@ -481,12 +488,14 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         cases = [
             # (label, env_overrides, expected_rc, expected_verify)
-            ("draft_pr_skips_automation_and_rust", non_rust_env(SCOPE_SKIP="true", SCOPE_LINUX_RUST="", SCOPE_ACTIONS="", SCOPE_AUTOMATION="", SCOPE_M8_LAB="", SCOPE_SIGN_ACTION="", SCOPE_VERIFY_PROOF_ACTION="", SCOPE_SENTRY_SIDECAR=""), 0, "verify=false"),
+            ("draft_pr_skips_automation_and_rust", non_rust_env(SCOPE_SKIP="true", SCOPE_LINUX_RUST="", SCOPE_ACTIONS="", SCOPE_AUTOMATION="", SCOPE_M8_LAB="", SCOPE_LINT="", SCOPE_SIGN_ACTION="", SCOPE_VERIFY_PROOF_ACTION="", SCOPE_SENTRY_SIDECAR=""), 0, "verify=false"),
             ("docs_only_pr_passes_when_automation_skipped", non_rust_env(), 0, "verify=false"),
             ("non_rust_automation_pr_passes_when_automation_succeeds", non_rust_env(SCOPE_AUTOMATION="true", LINUX_AUTOMATION_RESULT="success"), 0, "verify=false"),
             ("non_rust_automation_pr_fails_when_automation_skipped", non_rust_env(SCOPE_AUTOMATION="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
             ("non_rust_m8_lab_pr_passes_when_automation_succeeds", non_rust_env(SCOPE_M8_LAB="true", LINUX_AUTOMATION_RESULT="success"), 0, "verify=false"),
             ("non_rust_m8_lab_pr_fails_when_automation_skipped", non_rust_env(SCOPE_M8_LAB="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
+            ("non_rust_lint_pr_passes_when_automation_succeeds", non_rust_env(SCOPE_LINT="true", LINUX_AUTOMATION_RESULT="success"), 0, "verify=false"),
+            ("non_rust_lint_pr_fails_when_automation_skipped", non_rust_env(SCOPE_LINT="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
             ("non_rust_actions_only_pr_passes_when_smoke_jobs_skipped", non_rust_env(SCOPE_ACTIONS="true"), 0, "verify=false"),
             ("non_rust_sign_action_pr_passes_when_sign_action_succeeds", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"), 0, "verify=false"),
             ("non_rust_sign_action_pr_fails_when_sign_action_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true"), 1, None),

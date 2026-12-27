@@ -144,6 +144,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return parse_kv(output_file.read_text(encoding="utf-8"))

@@ -7,17 +7,16 @@ Run: python docs/m9/test_bench_result_schema.py
 from __future__ import annotations
 
 import copy
-import sys
 import unittest
 from pathlib import Path
-
-HERE = Path(__file__).resolve().parent
-
 from scripts.validate_artifact_schemas import (
     load_json_strict,
     validate_instance,
     validate_metaschema,
 )
+
+HERE = Path(__file__).resolve().parent
+
 
 SCHEMA = HERE / "schemas" / "m9-bench-result-v1.schema.json"
 EVIDENCE = HERE / "evidence"

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 
 try:
     from scripts.automation.githooks_test_support import (
@@ -530,6 +531,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
                 text=True,
                 capture_output=True,
                 env=env,
+                check=False,
             )
             out = res.stdout + res.stderr
             self.assertEqual(res.returncode, 0, out)
@@ -658,10 +660,10 @@ class GitHooksGuardsTest(GitHooksTestBase):
         )
 
         prev_sha = base_sha
-        for rel_path, content, expects_automation in (
-            ("scripts/m8_matrix.py", "# m8 matrix update\n", False),
-            (".gitleaks.toml", "# gitleaks config\n", False),
-            (".githooks/pre-commit", (ROOT / ".githooks" / "pre-commit").read_text(encoding="utf-8") + "# note\n", True),
+        for rel_path, content, expects_automation, expects_lint in (
+            ("scripts/m8_matrix.py", "# m8 matrix update\n", False, True),
+            (".gitleaks.toml", "# gitleaks config\n", False, False),
+            (".githooks/pre-commit", (ROOT / ".githooks" / "pre-commit").read_text(encoding="utf-8") + "# note\n", True, True),
         ):
             with self.subTest(path=rel_path):
                 write_text(self.repo / rel_path, content)
@@ -671,6 +673,8 @@ class GitHooksGuardsTest(GitHooksTestBase):
                 self.assertFalse(cargo_log.exists())
                 if expects_automation:
                     self.assertIn("automation unit tests", pc_res.stdout)
+                elif expects_lint:
+                    self.assertIn("Python lint (ruff)", pc_res.stdout)
                 else:
                     self.assertIn("skipping remaining checks", pc_res.stdout)
 

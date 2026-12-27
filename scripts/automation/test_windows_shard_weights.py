@@ -158,6 +158,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
@@ -211,6 +212,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertFalse(out_path.exists())
@@ -269,6 +271,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         manifest = json.loads(out_path.read_text(encoding="utf-8"))
@@ -296,6 +299,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
         manifest2 = json.loads(out_path.read_text(encoding="utf-8"))

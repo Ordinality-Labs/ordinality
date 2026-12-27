@@ -76,7 +76,7 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
     def test_cli_subprocess_smoke(self) -> None:
         missing = self.tmp_root / "missing-cli-target"
         ok = subprocess.run(
-            [sys.executable, str(SCRIPT), "--target", str(missing)], capture_output=True, text=True
+            [sys.executable, str(SCRIPT), "--target", str(missing)], capture_output=True, text=True, check=False
         )
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertIn("does not exist", ok.stdout)
@@ -84,7 +84,7 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
         bad = subprocess.run(
             [sys.executable, str(SCRIPT), "--prepare", "--restore-mtimes"],
             capture_output=True,
-            text=True,
+            text=True, check=False,
         )
         self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
         self.assertIn("cannot be combined", bad.stderr)

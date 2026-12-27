@@ -68,6 +68,7 @@ class CargoEnvConfigTest(GitHooksTestBase):
             env=base_env,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(default_res.returncode, 0, default_res.stdout + default_res.stderr)
         self.assertEqual(default_res.stdout, "DEV=<unset>\nTEST=<unset>\nRUSTFLAGS=<unset>\n")
@@ -80,6 +81,7 @@ class CargoEnvConfigTest(GitHooksTestBase):
             env=override_env,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(override_res.returncode, 0, override_res.stdout + override_res.stderr)
         self.assertEqual(override_res.stdout, "DEV=off\nTEST=packed\nRUSTFLAGS=<unset>\n")
@@ -108,6 +110,7 @@ class PrePushLauncherTest(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
 
     def _write_child_script(self, temp_dir):
@@ -264,6 +267,7 @@ class PrePushLauncherTest(unittest.TestCase):
                         env=env,
                         capture_output=True,
                         text=True,
+                        check=False,
                     )
                     self.assertTrue(
                         marker.exists(),

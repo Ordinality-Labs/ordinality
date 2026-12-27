@@ -3,7 +3,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import textwrap
 import unittest
@@ -281,6 +280,7 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
                 env=env,
                 capture_output=True,
                 text=True,
+                check=False,
             )
 
         ok_proc = run_ci_static()
@@ -347,7 +347,7 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
             env["CARGO_TARGET_DIR"] = str(target_dir)
             env["STUB_PYTHON_LOG"] = str(py_log)
             env.pop("CI", None)
-            return subprocess.run(["bash", str(repo / "scripts" / "check.sh"), "--ci-static", *extra_args], cwd=repo, env=env, capture_output=True, text=True)
+            return subprocess.run(["bash", str(repo / "scripts" / "check.sh"), "--ci-static", *extra_args], cwd=repo, env=env, capture_output=True, text=True, check=False)
 
         cases = (
             ("omitted_runs_both", [], True, True),
@@ -378,6 +378,7 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
             cwd=repo,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(bad_mode.returncode, 2, bad_mode.stdout + bad_mode.stderr)
 
@@ -405,6 +406,7 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
                 env=env,
                 capture_output=True,
                 text=True,
+                check=False,
             )
 
         for label, extra_args, expect_fault, expect_no_default in (
@@ -601,10 +603,11 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
                 env=env,
                 capture_output=True,
                 text=True,
+                check=False,
             )
-            cargo_calls = [json.loads(l) for l in cargo_log.read_text(encoding="utf-8").splitlines() if l.strip()] if cargo_log.exists() else []
-            fw_calls = [l.split() for l in fw_log.read_text(encoding="utf-8").splitlines() if l.strip()] if fw_log.exists() else []
-            py_calls = [json.loads(l)["args"] for l in py_log.read_text(encoding="utf-8").splitlines() if l.strip()] if py_log.exists() else []
+            cargo_calls = [json.loads(line) for line in cargo_log.read_text(encoding="utf-8").splitlines() if line.strip()] if cargo_log.exists() else []
+            fw_calls = [line.split() for line in fw_log.read_text(encoding="utf-8").splitlines() if line.strip()] if fw_log.exists() else []
+            py_calls = [json.loads(line)["args"] for line in py_log.read_text(encoding="utf-8").splitlines() if line.strip()] if py_log.exists() else []
             return proc, cargo_calls, fw_calls, py_calls
 
         # 1. Full local mode: single shared metadata (--all-features) shared across fmt, firewall, and deny.
@@ -773,8 +776,8 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
             env.pop("CI", None)
             if extra_env:
                 env.update(extra_env)
-            proc = subprocess.run(["bash", str(repo / "scripts" / "check.sh"), *sh_args], cwd=repo, env=env, capture_output=True, text=True)
-            calls = [json.loads(l) for l in cargo_log.read_text(encoding="utf-8").splitlines() if l.strip()] if cargo_log.exists() else []
+            proc = subprocess.run(["bash", str(repo / "scripts" / "check.sh"), *sh_args], cwd=repo, env=env, capture_output=True, text=True, check=False)
+            calls = [json.loads(line) for line in cargo_log.read_text(encoding="utf-8").splitlines() if line.strip()] if cargo_log.exists() else []
             return proc, calls
 
         # 1. --ci-build with --active-units-file records workspace and adapter units (doctests moved to --ci-doctests) and excludes adapters from archive/list/workspace units.
@@ -827,7 +830,7 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
                 self.assertEqual(proc_l.returncode, 0, proc_l.stdout + proc_l.stderr)
                 l_json = [c for c in calls_l if "--message-format=json-render-diagnostics" in c]
                 self.assertEqual(len(l_json), expected_json_count, l_json)
-                recorded = [json.loads(l) for l in units_lane.read_text(encoding="utf-8").splitlines() if l.strip()]
+                recorded = [json.loads(line) for line in units_lane.read_text(encoding="utf-8").splitlines() if line.strip()]
                 self.assertEqual(len(recorded), expected_json_count)
         units_doc = root / "units-doctests.jsonl"
         proc_d, calls_d = run_sh(["--ci-doctests", "--active-units-file", str(units_doc)])
@@ -901,6 +904,7 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
             cwd=repo, env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("Linux CI lane E5 checks passed.", proc.stdout)

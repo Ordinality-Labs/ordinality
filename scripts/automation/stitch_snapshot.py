@@ -458,7 +458,7 @@ def _cleanup_procs(*procs: subprocess.Popen[str] | None) -> None:
         if proc is None:
             continue
         if proc.poll() is None:
-            for action in (proc.kill, lambda: proc.wait(timeout=5)):
+            for action in (proc.kill, lambda p=proc: p.wait(timeout=5)):
                 try:
                     action()
                 except (OSError, subprocess.SubprocessError):

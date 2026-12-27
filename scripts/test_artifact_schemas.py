@@ -21,11 +21,6 @@ import unittest
 from pathlib import Path
 from typing import Any
 from unittest import mock
-
-SCRIPTS_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SCRIPTS_DIR.parent
-ARTIFACTS_DIR = REPO_ROOT / "artifacts"
-
 from scripts.artifact_schema_fixtures import (
     COMMIT,
     SCHEMA_BUILDERS,
@@ -44,6 +39,11 @@ from scripts.validate_artifact_schemas import (
     validate_instance,
     validate_metaschema,
 )
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPTS_DIR.parent
+ARTIFACTS_DIR = REPO_ROOT / "artifacts"
+
 
 EXPECTED_SCHEMAS = (
     "artifacts/contract-vector-checkpoint/contract-vector-checkpoint.schema.json",

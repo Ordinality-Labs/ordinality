@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import copy
-import hashlib
 import io
 import json
 import os
@@ -27,15 +26,15 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
-
-REPO = Path(__file__).resolve().parents[1]
-
 from docs.m8 import (
     compatibility_manifest as compatibility,
     generate_compatibility_vectors as vector_generator,
     independent_reader as independent,
 )
 from scripts.qualify_common import CodedPathError, sha384_bytes, sha384_file
+
+REPO = Path(__file__).resolve().parents[1]
+
 
 RESULT_SCHEMA = "pqvcs/m8-matrix-result/v1"
 ERROR_SCHEMA = "pqvcs/m8-matrix-error/v1"
@@ -286,7 +285,7 @@ def run_independent_reader_rows() -> list[dict[str, Any]]:
                     independent.evaluate_pcc_v2_protection(parsed, expected_strict=(profile == "strict"), resolver=closure_resolver(objects))
                 except independent.WireError as exc:
                     if exc.code != "ERR_WITNESS_RECONCILIATION_REQUIRED" or exc.field != "publication.witnessIntakeReconciliation":
-                        raise AssertionError(f"{profile} epoch {epoch} empty field 15 produced the wrong semantic refusal")
+                        raise AssertionError(f"{profile} epoch {epoch} empty field 15 produced the wrong semantic refusal") from exc
                 else:
                     raise AssertionError(f"{profile} epoch {epoch} empty field 15 was falsely claimed authoritative")
                 seen.append(f"{profile}/epoch{epoch}")
@@ -322,7 +321,7 @@ def run_independent_reader_rows() -> list[dict[str, Any]]:
                     raise AssertionError(f"unknown negative operation {operation}")
             except independent.WireError as exc:
                 if exc.code != expect["code"]:
-                    raise AssertionError(f"{case['id']}: {exc.code} != {expect['code']}")
+                    raise AssertionError(f"{case['id']}: {exc.code} != {expect['code']}") from exc
                 total += 1
                 continue
             raise AssertionError(f"{case['id']} was not refused")
@@ -346,7 +345,7 @@ def run_independent_reader_rows() -> list[dict[str, Any]]:
                 result = independent.verify_transition_authority(package, state, pins, copy.deepcopy(case["facts"]))
             except independent.TransitionVectorError as exc:
                 if case["expect"]["status"] == "accept":
-                    raise AssertionError(f"{case['id']} was refused as {exc.kind}/{exc.field}")
+                    raise AssertionError(f"{case['id']} was refused as {exc.kind}/{exc.field}") from exc
                 continue
             if case["expect"]["status"] != "accept":
                 raise AssertionError(f"{case['id']} was falsely accepted")
@@ -371,7 +370,7 @@ def run_independent_reader_rows() -> list[dict[str, Any]]:
                     independent.check_transition_path_bound(case["chain"])
                 except independent.WireError as exc:
                     if exc.code != "ERR_TRANSITION_CHAIN_BOUND" or exc.offset != 64:
-                        raise AssertionError("65th transition was not refused at index 64")
+                        raise AssertionError("65th transition was not refused at index 64") from exc
                 else:
                     raise AssertionError("65th transition was accepted")
         return "64 accepted inclusive; index 64 (65th) refused with ERR_TRANSITION_CHAIN_BOUND"

@@ -162,6 +162,8 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".ignore",
     ".spannercgignore",
     ".mergify.yml",
+    ".shellcheckrc",
+    "ruff.toml",
     ".githooks/*",
     "scripts/guard_git.py",
     "scripts/privacy-guard.py",

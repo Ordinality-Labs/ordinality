@@ -343,7 +343,7 @@ def init_lab(
 
     # Generate ephemeral certs and SHA-384 pins for all 8 logical identities.
     cert_pins: dict[str, str] = {}
-    for idx, logical_id in enumerate(ALL_LOGICAL_IDS):
+    for _idx, logical_id in enumerate(ALL_LOGICAL_IDS):
         cert_path = certs_dir / f"{logical_id.lower()}.crt.pem"
         key_path = secrets_dir / f"{logical_id.lower()}.key.pem"
         cert_pins[logical_id] = generate_ephemeral_leaf_cert(
