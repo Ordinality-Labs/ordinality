@@ -10,24 +10,23 @@ use std::ffi::OsString;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use clap::Args;
 use pqvcs_kernel::artifact::{
     verify_artifact, verify_artifact_concurrent, ArtifactDigest, ArtifactVerifier,
-    ArtifactVerifyScratch, SignatureFile, VerifiedArtifact, VerifyOptions,
+    ArtifactVerifyScratch, VerifiedArtifact, VerifyOptions,
 };
 use pqvcs_kernel::crypto::{KeyId, Profile};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::{ArtifactError, SigError};
 
-use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
-use crate::keys::{profile_name, ProfileArg};
+use crate::keys::ProfileArg;
 use crate::oidc::{
-    check_signing_time_within_oidc_window, check_witnessed_time_within_oidc_window, load_tsa_cert,
-    resolve_attestation_path, verify_oidc_attestation_with_resolver, JwksResolver,
-    VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
+    check_signing_time_within_oidc_window, check_witnessed_time_within_oidc_window,
+    load_trusted_tsa_keys, resolve_attestation_path, verify_oidc_attestation_with_tsa_keys,
+    JwksResolver, VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
 };
 use crate::output::{BatchOut, OutputMode};
 use crate::regular_file::{
@@ -35,11 +34,10 @@ use crate::regular_file::{
     read_signature_regular_file,
 };
 use crate::revocation::{load_revocation_manifest, RevocationManifest};
+use crate::rfc3161::TrustedTsaKeys;
 use crate::sign::{name_bytes, SIGNATURE_SUFFIX};
 use crate::tlog::{resolve_tlog_proof_path, verify_tlog_proof_file, VerifiedTlogProof};
-use crate::verify_output::{
-    print_claims, write_claims_fields, write_verified_fields, write_verified_human,
-};
+use crate::verify_output::{write_verified_fields, write_verified_human};
 
 /// Maximum size of a `--key-file`, in bytes (64 KiB).
 const MAX_KEY_FILE_LEN: usize = 64 * 1024;
@@ -60,14 +58,14 @@ pub struct VerifyArgs {
         long = "key",
         value_name = "KEY_ID",
         value_parser = parse_key_id,
-        required_unless_present_any = ["key_files", "oidc_repo", "oidc_issuer"]
+        required_unless_present_any = ["key_files", "oidc_repo", "oidc_issuer", "oidc_subject"]
     )]
     pub keys: Vec<KeyId>,
     /// Read pinned Key_IDs from this file (one 96-hex Key_ID per line; blank lines and `#` comments ignored). Repeat for several.
     #[arg(
         long = "key-file",
         value_name = "PATH",
-        required_unless_present_any = ["keys", "oidc_repo", "oidc_issuer"]
+        required_unless_present_any = ["keys", "oidc_repo", "oidc_issuer", "oidc_subject"]
     )]
     pub key_files: Vec<PathBuf>,
     /// Verify an OIDC-attested ephemeral key issued by this issuer URL (default: GitHub Actions; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
@@ -76,6 +74,9 @@ pub struct VerifyArgs {
     /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
     #[arg(long = "oidc-repo", value_name = "OWNER/NAME")]
     pub oidc_repo: Option<String>,
+    /// Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or `email` claim).
+    #[arg(long = "oidc-subject", value_name = "SUBJECT")]
+    pub oidc_subject: Option<String>,
     /// Path to an offline OIDC JWKS JSON snapshot (or set PQVCS_OIDC_JWKS_FILE).
     #[arg(long = "oidc-jwks", value_name = "PATH")]
     pub oidc_jwks: Option<PathBuf>,
@@ -304,7 +305,7 @@ struct VerifyContext {
     revocations: Option<RevocationManifest>,
     oidc_jwks: Option<JwksResolver>,
     oidc_mode: bool,
-    tsa_cert: Option<Vec<u8>>,
+    tsa_keys: Option<Arc<TrustedTsaKeys>>,
     tlog_key: Option<KeyId>,
     tlog_root: Option<String>,
     require_tlog: bool,
@@ -314,6 +315,7 @@ fn verify_oidc_for_sig(
     sig_path: &Path,
     ctx: &VerifyContext,
     args: &VerifyArgs,
+    allow_parallel: bool,
 ) -> Result<Option<VerifiedOidcAttestation>, ToolError> {
     if !ctx.oidc_mode {
         return Ok(None);
@@ -327,13 +329,28 @@ fn verify_oidc_for_sig(
         .as_deref()
         .unwrap_or(DEFAULT_GITHUB_OIDC_ISSUER);
     let att_path = resolve_attestation_path(sig_path, args.oidc_attestation.as_deref());
-    let att = verify_oidc_attestation_with_resolver(
+    let att = verify_oidc_attestation_with_tsa_keys(
         &att_path,
         resolver,
         issuer,
         args.oidc_repo.as_deref(),
-        ctx.tsa_cert.as_deref(),
+        ctx.tsa_keys.as_ref(),
+        allow_parallel,
     )?;
+    if let Some(want_sub) = args.oidc_subject.as_deref() {
+        let matches_sub = att.subject.as_deref() == Some(want_sub);
+        let matches_email = att.email.as_deref() == Some(want_sub);
+        if !matches_sub && !matches_email {
+            let actual = att
+                .subject
+                .as_deref()
+                .or(att.email.as_deref())
+                .unwrap_or("(missing)");
+            return Err(ToolError::OidcVerification(format!(
+                "OIDC subject mismatch: expected '{want_sub}', got '{actual}'"
+            )));
+        }
+    }
     if !ctx.pins.is_empty() && !ctx.pins.contains(&att.key_id) {
         return Err(ToolError::Verify(ArtifactError::KeyNotPinned {
             signer: att.key_id,
@@ -474,7 +491,7 @@ fn verify_one_with_parallelism(
     } else if ctx.oidc_mode && has_tlog_anchor && can_overlap {
         let (oidc_res, tlog_res) = std::thread::scope(|scope| {
             let tlog_handle = scope.spawn(|| verify_tlog_for_sig(&sig_path, &sig, ctx, args));
-            let oidc_res = verify_oidc_for_sig(&sig_path, ctx, args);
+            let oidc_res = verify_oidc_for_sig(&sig_path, ctx, args, can_overlap);
             let tlog_res = match tlog_handle.join() {
                 Ok(res) => res,
                 Err(payload) => std::panic::resume_unwind(payload),
@@ -491,7 +508,7 @@ fn verify_one_with_parallelism(
         let v = verify_artifact_file(input, &sig, effective_pins, args, true)?;
         (attested, tlog, v)
     } else {
-        let attested = verify_oidc_for_sig(&sig_path, ctx, args)?;
+        let attested = verify_oidc_for_sig(&sig_path, ctx, args, can_overlap)?;
         let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
         let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
         let effective_pins: &[KeyId] = match &oidc_pin {
@@ -522,10 +539,11 @@ fn verify_one_with(
     args: &VerifyArgs,
     verifier: &ArtifactVerifier,
     scratch: &mut ArtifactVerifyScratch,
+    allow_oidc_parallel: bool,
 ) -> FileVerifyOutcome {
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
-    let attested = verify_oidc_for_sig(&sig_path, ctx, args)?;
+    let attested = verify_oidc_for_sig(&sig_path, ctx, args, allow_oidc_parallel)?;
     let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
 
     let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
@@ -590,7 +608,14 @@ fn verify_batch_chunk(
         }
     };
     for (input, slot) in files.iter().zip(out.iter_mut()) {
-        *slot = Some(verify_one_with(input, ctx, args, verifier, &mut scratch));
+        *slot = Some(verify_one_with(
+            input,
+            ctx,
+            args,
+            verifier,
+            &mut scratch,
+            true,
+        ));
     }
 }
 
@@ -649,7 +674,7 @@ fn verify_batch_worker(
         };
         results.push((
             orig_idx,
-            verify_one_with(input, ctx, args, verifier, &mut scratch),
+            verify_one_with(input, ctx, args, verifier, &mut scratch, false),
         ));
     }
     results
@@ -753,7 +778,8 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
         }
     }
 
-    let oidc_mode = args.oidc_repo.is_some() || args.oidc_issuer.is_some();
+    let oidc_mode =
+        args.oidc_repo.is_some() || args.oidc_issuer.is_some() || args.oidc_subject.is_some();
     let pins = load_pins(args, oidc_mode)?;
     if let Some(dir) = &args.sig_dir {
         validate_sig_dir(dir)?;
@@ -779,7 +805,7 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
     } else {
         None
     };
-    let tsa_cert = load_tsa_cert(args.tsa_cert.as_deref())?;
+    let tsa_keys = load_trusted_tsa_keys(args.tsa_cert.as_deref())?;
     let tlog_root = match args.tlog_root.as_deref() {
         Some(raw) => {
             let trimmed = raw.trim();
@@ -804,7 +830,7 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
         revocations,
         oidc_jwks,
         oidc_mode,
-        tsa_cert,
+        tsa_keys,
         tlog_key: args.tlog_key,
         tlog_root,
         require_tlog,
@@ -921,68 +947,8 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
     }
 }
 
-/// `pqvcs-sign inspect`: shows a Signature_File without trusting it
-/// (Requirement 10), formatting output according to `mode`.
-pub fn inspect_with_mode(args: &InspectArgs, mode: OutputMode) -> Result<(), ToolError> {
-    let bytes = read_sig(&args.signature)?;
-    let malformed = |e| ToolError::Verify(ArtifactError::Malformed(e));
-    let file = SignatureFile::decode(&bytes).map_err(malformed)?;
-    let statement = file.statement().map_err(malformed)?;
-    let s = &statement.record;
-    let statement_id = file.statement_id()?;
-
-    match mode {
-        OutputMode::Human => {
-            let mut out = BatchOut::default();
-            out.line(format_args!(
-                "not verified: this only shows what the file says"
-            ));
-            out.line(format_args!("  file       {}", args.signature.display()));
-            out.line(format_args!(
-                "  profile    {} ({})",
-                profile_name(statement.header.profile),
-                escape(statement.header.alg.id())
-            ));
-            out.line(format_args!(
-                "  key        {}",
-                hex::encode(s.signer.key_id().as_bytes())
-            ));
-            out.line(format_args!("  digest     {}", s.digest));
-            out.line(format_args!("  length     {}", s.length));
-            out.line(format_args!("  statement  {statement_id}"));
-            out.line(format_args!(
-                "claims made by the signer (not checked by anyone):"
-            ));
-            print_claims(&mut out, &s.claims);
-            out.line(format_args!(
-                "To trust this file, check it with `pqvcs-sign verify <file> --key <Key_ID>`, using a \
-                 Key_ID the project publishes, not the one above."
-            ));
-            out.finish()
-        }
-        OutputMode::Quiet => Ok(()),
-        OutputMode::Json => {
-            let file_str = args.signature.display().to_string();
-            let alg = escape(statement.header.alg.id());
-            let key_id = hex::encode(s.signer.key_id().as_bytes());
-            let digest = s.digest.render();
-            let stmt_id = statement_id.to_string();
-            json::write_success_stream("inspect", |w| {
-                w.object(|obj| {
-                    obj.field_bool("verified", false);
-                    obj.field_str("file", &file_str);
-                    obj.field_str("profile", profile_name(statement.header.profile));
-                    obj.field_str("algorithm", &alg);
-                    obj.field_str("key_id", &key_id);
-                    obj.field_str("digest", &digest);
-                    obj.field_u64("length", s.length);
-                    obj.field_str("statement_id", &stmt_id);
-                    obj.field_object("claims", |claims| write_claims_fields(claims, &s.claims));
-                });
-            })
-        }
-    }
-}
+mod inspect;
+pub use inspect::inspect_with_mode;
 
 #[cfg(test)]
 mod tests;
