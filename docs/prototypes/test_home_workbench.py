@@ -356,6 +356,48 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert abs(widths["right"] - 940) <= 4, f"Expected ~940px Diff panel, got {widths['right']}"
             assert abs(widths["graph"] - widths["shell"]) <= 1, f"Expected full-width Action Graph, got {widths}"
 
+            # 1a. Verify Home.html walkthrough nav stays on one horizontal row at 1280x800
+            walkthrough_metrics = page.evaluate(
+                """() => {
+                    const nav = document.querySelector('.ord-walkthrough-nav');
+                    const links = Array.from(nav.querySelectorAll('.ord-walkthrough-link'));
+                    const repo = nav.querySelector('.ord-walkthrough-repo');
+                    const allItems = [...links, repo].filter(Boolean);
+                    const rects = allItems.map((el) => {
+                        const r = el.getBoundingClientRect();
+                        return {
+                            text: (el.textContent || '').trim(),
+                            top: r.top,
+                            bottom: r.bottom,
+                            left: r.left,
+                            right: r.right,
+                        };
+                    });
+                    const navRect = nav.getBoundingClientRect();
+                    return {
+                        linkCount: links.length,
+                        repoText: repo ? (repo.textContent || '').trim() : null,
+                        repoAriaLabel: repo ? repo.getAttribute('aria-label') : null,
+                        navRight: navRect.right,
+                        navOverflow: nav.scrollWidth > nav.clientWidth,
+                        rects,
+                    };
+                }"""
+            )
+            assert walkthrough_metrics["linkCount"] == 8, f"Expected 8 walkthrough links, got {walkthrough_metrics}"
+            assert walkthrough_metrics["repoText"] == "GitHub", f"Expected compact GitHub label, got {walkthrough_metrics}"
+            assert walkthrough_metrics["repoAriaLabel"] == "GitHub repository: Ordinality-Labs/ordinality", (
+                f"Expected descriptive GitHub aria-label, got {walkthrough_metrics}"
+            )
+            assert not walkthrough_metrics["navOverflow"], f"Walkthrough nav overflowed horizontally: {walkthrough_metrics}"
+            tops = [item["top"] for item in walkthrough_metrics["rects"]]
+            assert len(tops) == 9 and (max(tops) - min(tops)) <= 2.0, (
+                f"Expected all 9 .ord-walkthrough-nav links on one row at 1280x800, got {walkthrough_metrics['rects']}"
+            )
+            assert walkthrough_metrics["rects"][-1]["left"] >= walkthrough_metrics["rects"][-2]["right"], (
+                f"Expected GitHub repo pill to sit to the right of the last walkthrough link: {walkthrough_metrics['rects'][-2:]}"
+            )
+
             # Initial state checks (#4091 selected, auto-snapshot working copy with 2 modified files, no staging UI)
             assert page.locator(".stage-checkbox").count() == 0, "Git staging checkboxes must not exist in Home.html"
             assert page.locator("#btn-stage-hunk").count() == 0, "Stage Hunk button must not exist in Home.html"
