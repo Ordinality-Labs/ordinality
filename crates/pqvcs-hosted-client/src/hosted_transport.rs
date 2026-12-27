@@ -326,6 +326,69 @@ pub fn fetch_https_bundle(
     timeout: Duration,
     max_bytes: usize,
 ) -> Result<Vec<u8>, TransportError> {
+    https_request("GET", url, None, &[], ca_cert_der, None, timeout, max_bytes)
+}
+
+/// Sends an HTTPS `POST` request with `application/json` body over TLS 1.3 only
+/// (no redirects, bounded response size).
+///
+/// Used by `ord hosted login` to exchange an OIDC ID token for short-lived
+/// per-user mTLS credentials on the self-hosted appliance.
+pub fn post_https_json(
+    url: &str,
+    body: &[u8],
+    ca_cert_der: Option<&[u8]>,
+    server_name_override: Option<&str>,
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<Vec<u8>, TransportError> {
+    https_request(
+        "POST",
+        url,
+        Some("application/json"),
+        body,
+        ca_cert_der,
+        server_name_override,
+        timeout,
+        max_bytes,
+    )
+}
+
+/// Sends an HTTPS `POST` request with `application/x-www-form-urlencoded` body
+/// over TLS 1.3 only (no redirects, bounded response size).
+///
+/// Used by `ord hosted login` for RFC 8628 OIDC device-code authorization.
+pub fn post_https_form(
+    url: &str,
+    body: &[u8],
+    ca_cert_der: Option<&[u8]>,
+    server_name_override: Option<&str>,
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<Vec<u8>, TransportError> {
+    https_request(
+        "POST",
+        url,
+        Some("application/x-www-form-urlencoded"),
+        body,
+        ca_cert_der,
+        server_name_override,
+        timeout,
+        max_bytes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn https_request(
+    method: &str,
+    url: &str,
+    content_type: Option<&str>,
+    req_body: &[u8],
+    ca_cert_der: Option<&[u8]>,
+    server_name_override: Option<&str>,
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<Vec<u8>, TransportError> {
     let rest = url
         .strip_prefix("https://")
         .ok_or(TransportError::MalformedFrame("expected https:// URL"))?;
@@ -375,8 +438,9 @@ pub fn fetch_https_bundle(
         .with_root_certificates(roots)
         .with_no_client_auth();
 
-    let server_name =
-        ServerName::try_from(host.to_owned()).map_err(|_| TransportError::AuthenticationFailed)?;
+    let sni_host = server_name_override.unwrap_or(host);
+    let server_name = ServerName::try_from(sni_host.to_owned())
+        .map_err(|_| TransportError::AuthenticationFailed)?;
     let start = Instant::now();
     let stream = TcpStream::connect_timeout(&addr, timeout)
         .map_err(|err| TransportError::Io(err.to_string()))?;
@@ -395,10 +459,24 @@ pub fn fetch_https_bundle(
         .map_err(|_| TransportError::AuthenticationFailed)?;
     let mut tls = StreamOwned::new(conn, stream);
 
-    let req_head = format!(
-        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nUser-Agent: ordinality-ord/1\r\n\r\n"
+    let mut req_head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nUser-Agent: ordinality-ord/1\r\n"
     );
+    if let Some(ct) = content_type {
+        req_head.push_str(&format!(
+            "Content-Type: {ct}\r\nContent-Length: {}\r\n",
+            req_body.len()
+        ));
+    }
+    req_head.push_str("\r\n");
     tls.write_all(req_head.as_bytes())
+        .and_then(|()| {
+            if !req_body.is_empty() {
+                tls.write_all(req_body)
+            } else {
+                Ok(())
+            }
+        })
         .and_then(|()| tls.flush())
         .map_err(|err| TransportError::Io(err.to_string()))?;
 
@@ -463,8 +541,14 @@ pub fn fetch_https_bundle(
         return Err(TransportError::RedirectDenied);
     }
     if status_code != 200 {
+        let detail = std::str::from_utf8(body).unwrap_or("").trim();
+        if detail.is_empty() {
+            return Err(TransportError::Rejected(format!(
+                "HTTPS {method} returned HTTP {status_code}"
+            )));
+        }
         return Err(TransportError::Rejected(format!(
-            "HTTPS bundle fetch returned HTTP {status_code}"
+            "HTTPS {method} returned HTTP {status_code}: {detail}"
         )));
     }
     Ok(body.to_vec())

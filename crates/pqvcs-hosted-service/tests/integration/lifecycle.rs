@@ -16,9 +16,9 @@ use pqvcs_hosted_store::recovery::{
 use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateSnapshot};
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::storage::FenceToken;
-use pqvcs_server_hosted::hosted_archive::{ArchiveObjectKind, ProofSetInput};
-use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller, HostedScopeService};
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_hosted_runtime::hosted_archive::{ArchiveObjectKind, ProofSetInput};
+use pqvcs_server_hosted_runtime::hosted_scope::{HostOutcome, HostedCaller, HostedScopeService};
+use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_server_sim::{SimArchiveOperation, SimArchiveStore};
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, RetentionTerms, TransferChoices,
@@ -117,7 +117,7 @@ fn retain(
     fixture: &Fixture,
     id: &str,
     input: &ProofSetInput,
-) -> HostOutcome<pqvcs_server_hosted::hosted_archive::ArchiveReceipt> {
+) -> HostOutcome<pqvcs_server_hosted_runtime::hosted_archive::ArchiveReceipt> {
     worker
         .retain_proof_set(
             fixture.client,
