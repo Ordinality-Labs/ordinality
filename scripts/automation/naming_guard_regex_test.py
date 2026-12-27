@@ -18,6 +18,8 @@ LEGACY_BRAND_SNAKE = "successor_" + "ordinal"
 LEGACY_BRAND_DOTTED = "successor." + "ordinal"
 LEGACY_BRAND_PASCAL = "Successor" + "Ordinal"
 LEGACY_BRAND_CAMEL = "successor" + "Ordinal"
+LEGACY_BRAND_A = "successor-" + "ordinal"
+LEGACY_REFS = "refs/" + LEGACY_WORD + "/"
 
 
 class NamingGuardRegexMixin:

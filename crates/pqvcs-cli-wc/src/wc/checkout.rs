@@ -1084,12 +1084,12 @@ fn remove_entry(abs: &Path, dir_link: bool) -> io::Result<()> {
 
 /// What a path's directory entry looked like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stat {
+pub struct Stat {
     /// 0 nothing, 1 file, 2 link, 3 directory, 4 other.
-    kind: u8,
-    len: u64,
-    mtime: u64,
-    readonly: bool,
+    pub kind: u8,
+    pub len: u64,
+    pub mtime: u64,
+    pub readonly: bool,
 }
 
 impl Stat {
@@ -1116,7 +1116,7 @@ impl Stat {
 
 /// What the disk holds at a path.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Disk {
+pub enum Disk {
     /// Nothing, or a path this platform can't name.
     Absent,
     /// This ancestor is not a real directory, so nothing of ours is below it.
@@ -1178,7 +1178,7 @@ pub struct Ctx<'a> {
     /// `Some(record)` inserts/replaces a record; `None` removes it.
     next_delta: BTreeMap<Vec<u8>, Option<WcRecord>>,
     /// For each path, the stored content of what the disk holds now.
-    known: HashMap<Vec<u8>, ObjectId>,
+    pub known: HashMap<Vec<u8>, ObjectId>,
     /// The Rescue_Revisions' parent.
     parent: ObjectId,
     /// The source Tree root: the base of every Rescue_Revision.
@@ -1238,7 +1238,7 @@ pub struct Ctx<'a> {
     pub dir_cache: dir_cache::DirCache,
     /// Step 3 file fingerprints for regular files read during this checkout.
     #[cfg(any(unix, windows))]
-    prepass_files: HashMap<Vec<u8>, dir_cache::PrepassFile>,
+    pub prepass_files: HashMap<Vec<u8>, dir_cache::PrepassFile>,
     /// Wall-clock timestamp captured before Step 3 begins, used as the
     /// conservative racy-clean reference for single-read Step 4 rechecks.
     #[cfg(any(unix, windows))]

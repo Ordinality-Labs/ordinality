@@ -64,7 +64,7 @@ pub(super) fn with(
 }
 
 /// The content of `path` in the Revision `rev`'s Tree.
-fn content_in(f: &Fixture, rev: &ObjectId, path: &str) -> Option<Vec<u8>> {
+pub(super) fn content_in(f: &Fixture, rev: &ObjectId, path: &str) -> Option<Vec<u8>> {
     let store = f.repo.store();
     let change = Change::decode(&store.get(rev).unwrap()).unwrap();
     let flat = load_flat(store, &change.tree).unwrap().1;
@@ -784,5 +784,6 @@ fn same_entry_tells_one_entry_from_two() {
 mod part2;
 mod part3;
 mod part4;
+mod prepass_tests;
 mod sync_pool_tests;
 mod windows_fast_path_tests;

@@ -25,7 +25,7 @@ CLI_HELP_SOURCE_FILES = tuple(
 EARLY_PREVIEW_DISCLAIMER_RE = re.compile(r"\bearly\s+(?:developer\s+)?preview\b", re.IGNORECASE)
 RUST_TOOLCHAIN_CHANNEL_RE = re.compile(r'^\s*channel\s*=\s*"([^"]+)"', re.MULTILINE)
 DOCKERFILE_RUST_IMAGE_RE = re.compile(
-    r"^\s*ARG\s+RUST_IMAGE\s*=\s*rust:(\d+\.\d+(?:\.\d+)?)(?:-[^\s]+)?\s*$",
+    r"^\s*ARG\s+RUST_IMAGE\s*=\s*(?:[^\s/]+/)*rust:(\d+\.\d+(?:\.\d+)?)(?:-[^\s]+)?\s*$",
     re.MULTILINE,
 )
 UNQUALIFIED_HOSTED_NEVER_CONTACTS_RE = re.compile(
@@ -158,6 +158,11 @@ def make_appliance_honesty_test_case(scan_repository):
                 self.assertIn("1.86", violations[0])
                 self.assertIn("1.100.1", violations[0])
                 (root / "deploy/appliance/Dockerfile").write_text("ARG RUST_IMAGE=rust:1.100.1-bookworm\n", encoding="utf-8")
+                self.assertEqual(check_appliance_dockerfile_rust_pin(root), [])
+                (root / "deploy/appliance/Dockerfile").write_text(
+                    "ARG RUST_IMAGE=docker.io/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d\n",
+                    encoding="utf-8",
+                )
                 self.assertEqual(check_appliance_dockerfile_rust_pin(root), [])
 
         def test_requires_deploy_appliance_preview_disclaimer(self) -> None:

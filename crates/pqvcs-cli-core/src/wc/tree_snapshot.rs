@@ -198,4 +198,13 @@ impl<'a> TreeCache<'a> {
             trees: self.into_trees_map(),
         }
     }
+
+    /// Returns a cached [`Tree`] without reading from the underlying store,
+    /// updating its LRU recency on hit.
+    pub fn get_cached(&mut self, id: &ObjectId) -> Option<Rc<Tree>> {
+        match self.trees.get(id) {
+            Some(Some(tree)) => Some(Rc::clone(tree)),
+            _ => None,
+        }
+    }
 }

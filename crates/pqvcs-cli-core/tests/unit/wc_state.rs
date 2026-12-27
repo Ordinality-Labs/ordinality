@@ -7,8 +7,9 @@ use std::fs::{self};
 
 use pqvcs_cli_core::ops::test_support::TestDir;
 use pqvcs_cli_core::wc::state::{
-    encode_opt_id, reason, Entry, PathState, WcFingerprint, WcRecord, WcRecords, WcState,
-    WcStateDelta, FILE_NAME, JOURNAL_FILE_NAME, JOURNAL_HEADER_LEN, JOURNAL_MAX_FRAMES,
+    encode_opt_id, reason, unix_fingerprint_settled_threshold_ns, Entry, PathState, WcFingerprint,
+    WcRecord, WcRecords, WcState, WcStateDelta, FAST_PATH_MARGIN_NS, FILE_NAME,
+    FINGERPRINT_FAST_PATH_MARGIN_NS, JOURNAL_FILE_NAME, JOURNAL_HEADER_LEN, JOURNAL_MAX_FRAMES,
 };
 
 fn id(n: u8) -> ObjectId {
@@ -450,6 +451,48 @@ fn fast_path_uses_unix_fingerprint_with_subsecond_timestamps_and_falls_back_when
     };
     assert!(!at(11_999).is_fresh(&coarse, 4, coarse.mtime_ns, Some(coarse_fp)));
     assert!(at(12_000).is_fresh(&coarse, 4, coarse.mtime_ns, Some(coarse_fp)));
+}
+
+#[test]
+fn unix_fingerprint_settled_threshold_selects_margin_and_uses_max_timestamp() {
+    // Sub-second ctime_ns with whole-second mtime_ns uses 1 ms margin from max(mtime, ctime).
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_000_000, 10_000_500_000),
+        Some(10_000_500_000 + FINGERPRINT_FAST_PATH_MARGIN_NS)
+    );
+    // Sub-second mtime_ns with whole-second nonzero ctime_ns uses 1 ms margin from max(mtime, ctime).
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(12_000_250_000, 10_000_000_000),
+        Some(12_000_250_000 + FINGERPRINT_FAST_PATH_MARGIN_NS)
+    );
+    // When mtime_ns > ctime_ns and both are sub-second, threshold is anchored to mtime_ns.
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(15_000_750_000, 14_000_250_000),
+        Some(15_000_750_000 + FINGERPRINT_FAST_PATH_MARGIN_NS)
+    );
+    // Coarse whole-second timestamps fall back to FAST_PATH_MARGIN_NS (2 s) from max(mtime, ctime).
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_000_000, 11_000_000_000),
+        Some(11_000_000_000 + FAST_PATH_MARGIN_NS)
+    );
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(12_000_000_000, 10_000_000_000),
+        Some(12_000_000_000 + FAST_PATH_MARGIN_NS)
+    );
+    // Zero ctime_ns falls back to FAST_PATH_MARGIN_NS (2 s) even if mtime_ns is sub-second.
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_123_456, 0),
+        Some(10_000_123_456 + FAST_PATH_MARGIN_NS)
+    );
+    // Overflow returns None.
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(u64::MAX, 10_000_000_001),
+        None
+    );
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_000_000, u64::MAX),
+        None
+    );
 }
 
 #[test]
