@@ -63,7 +63,7 @@ inputs:
     required: false
     default: ${{ github.token }}
   cache:
-    description: "true caches the Cargo registry, `ord` release-dist target directory (with restore-keys fallback), and—if not already installed—the pinned Rust toolchain via SHA-pinned `actions/cache` when `build-from-source: true`."
+    description: "true caches the Cargo registry, `ord` release-dist target directory (with restore-keys fallback), and—if not already installed—the pinned Rust toolchain via SHA-pinned `actions/cache` whenever a source build runs (either `build-from-source: true` or after a prebuilt download fallback via `--allow-fallback`)."
     required: false
     default: "true"
 
