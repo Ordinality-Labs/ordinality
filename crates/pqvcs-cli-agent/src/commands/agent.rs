@@ -364,15 +364,67 @@ fn run_agent(
     // status or error exits the process.
     drop(agent);
     drop(active);
+
+    let delegation_expired = matches!(end_result, Err(CliError::AgentWindow));
+    let result_write = args
+        .result_json
+        .as_deref()
+        .map(|path| {
+            let dest = ctx.resolve_external(path);
+            write_agent_result_json(&repo, &run, &dest, delegation_expired)
+        })
+        .transpose();
+
     drop(repo);
     drop(signal_guard);
 
-    resolve_child_exit_after_end(
+    let exit = resolve_child_exit_after_end(
         end_result,
         child_exit_code,
         exit_status,
         args.allow_expired_exit,
-    )
+    )?;
+    result_write?;
+    Ok(exit)
+}
+
+/// Writes an atomic `ordinality.cli.v1` JSON run summary file for a finished
+/// `ord agent --result-json <PATH>` run without touching child stdout/stderr.
+fn write_agent_result_json(
+    repo: &Repo,
+    run: &[u8; 16],
+    dest: &Path,
+    delegation_expired: bool,
+) -> Result<(), CliError> {
+    let idx = super::open_index_read_only(repo)?;
+    let run_id_hex = hex::encode(run);
+    let start = resolve_run(&idx, &run_id_hex)?;
+    let end = run_end(&idx, start);
+    let summary = summarize_run(repo, &idx, start, end)?;
+    let changes = changed_summary_by_run(repo, &idx, start, end)?;
+    let start_record = decode_record(&idx, start.position)?;
+    let scope_patterns = start
+        .run
+        .as_deref()
+        .zip(start_record.delegation.as_deref())
+        .and_then(|(run_bytes, named)| super::log::read_delegation_record(repo, run_bytes, named))
+        .map(|record| delegation_scope_patterns(&record, &repo.config().repository));
+
+    let body = json::success_stream("agent", 1024, |w| {
+        w.object(|obj| {
+            write_run_summary_fields(obj, &summary);
+            obj.field_bool("delegation_expired", delegation_expired);
+            write_scope_json(obj, scope_patterns.as_ref());
+            obj.field_array("changed_paths", |arr| {
+                for change in &changes {
+                    let path = crate::display::escape_cow(&change.path);
+                    arr.str(&path);
+                }
+            });
+        });
+    });
+
+    pqvcs_cli_runtime::trust::write_atomic(dest, body.as_bytes(), false)
 }
 
 /// The writing-command preparation needed at `ord agent` start. Pending and

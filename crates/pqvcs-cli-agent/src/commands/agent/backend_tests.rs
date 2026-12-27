@@ -1329,6 +1329,7 @@ fn check_args_validates_message_length_bounds() {
         message,
         no_default_deny: false,
         allow_expired_exit: false,
+        result_json: None,
         command: vec![OsString::from("true")],
     };
     assert!(check_args(&base_args(None)).is_ok());
@@ -1340,6 +1341,12 @@ fn check_args_validates_message_length_bounds() {
     ));
     assert!(matches!(
         check_args(&base_args(Some("x".repeat(4097)))),
+        Err(CliError::BadAgentArgs(_))
+    ));
+    let mut empty_result_json = base_args(None);
+    empty_result_json.result_json = Some(std::path::PathBuf::new());
+    assert!(matches!(
+        check_args(&empty_result_json),
         Err(CliError::BadAgentArgs(_))
     ));
 }

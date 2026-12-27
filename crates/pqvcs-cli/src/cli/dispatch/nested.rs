@@ -613,6 +613,7 @@ fn agent_subcommand(subcommand: AgentCommand) -> Command {
         message: None,
         no_default_deny: false,
         allow_expired_exit: false,
+        result_json: None,
         command: Vec::new(),
     })
 }

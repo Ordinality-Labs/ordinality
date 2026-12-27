@@ -51,6 +51,13 @@ pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
             "--message must be 1 to 4096 UTF-8 bytes",
         ));
     }
+    if let Some(path) = args.result_json.as_deref()
+        && path.as_os_str().is_empty()
+    {
+        return Err(CliError::BadAgentArgs(
+            "--result-json path must not be empty",
+        ));
+    }
     if args.command.is_empty() {
         return Err(CliError::BadAgentArgs("the command is empty"));
     }

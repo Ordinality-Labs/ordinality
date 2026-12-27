@@ -189,7 +189,8 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             escape(conflict),
         )));
     }
-    if view.tag(name_bytes).is_some() && !args.force {
+    let previous = view.tag(name_bytes).cloned();
+    if previous.is_some() && !args.force {
         return Err(CliError::Tag(format!(
             "tag '{}' already exists; pass --force to overwrite it",
             escape(name_bytes)
@@ -217,6 +218,30 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
 
     let target_change = load_change(&repo, &target)?;
+    if ctx.is_json() {
+        let name_esc = escape(name_bytes);
+        let rev_str = format_object_id(&target);
+        let change_id = target_change.id.render();
+        let prev_str = previous.as_ref().map(format_object_id);
+        let op_str = format_object_id(&op);
+        let body = json::success_stream("tag set", 384, |w| {
+            w.object(|obj| {
+                obj.field_str("name", &name_esc);
+                obj.field_str("revision", &rev_str);
+                obj.field_str("change_id", &change_id);
+                obj.field_bool("created", previous.is_none());
+                obj.field_opt_str("previous_revision", prev_str.as_deref());
+                obj.field_str("op_id", &op_str);
+            });
+        });
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| ctx.write_stdout(&body))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: hex_prefix(op.digest(), HEX_PREFIX),
+                source: Box::new(source),
+            });
+    }
+
     let text = format!(
         "tagged {} -> {} {}\n",
         escape(name_bytes),
@@ -249,12 +274,12 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     let view = load_view(&repo, &view_id)?;
 
     let name_bytes = args.name.as_bytes();
-    if view.tag(name_bytes).is_none() {
+    let Some(previous) = view.tag(name_bytes).cloned() else {
         return Err(CliError::Tag(format!(
             "tag '{}' does not exist",
             escape(name_bytes)
         )));
-    }
+    };
 
     let mut tags = view.tags().to_vec();
     tags.retain(|(existing, _)| existing.as_slice() != name_bytes);
@@ -274,6 +299,25 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
         &[],
         None,
     )?;
+
+    if ctx.is_json() {
+        let name_esc = escape(name_bytes);
+        let prev_str = format_object_id(&previous);
+        let op_str = format_object_id(&op);
+        let body = json::success_stream("tag delete", 256, |w| {
+            w.object(|obj| {
+                obj.field_str("name", &name_esc);
+                obj.field_str("previous_revision", &prev_str);
+                obj.field_str("op_id", &op_str);
+            });
+        });
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| ctx.write_stdout(&body))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: hex_prefix(op.digest(), HEX_PREFIX),
+                source: Box::new(source),
+            });
+    }
 
     let text = format!("deleted tag {}\n", escape(name_bytes));
     ctx.write_stdout(&text)

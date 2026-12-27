@@ -509,14 +509,9 @@ fn command_name(command: &Command) -> &'static str {
 
 fn supports_json(command: &Command) -> bool {
     match command {
-        Command::Describe(_) | Command::Squash(_) | Command::Split(_) | Command::Abandon(_) => {
-            false
-        }
         Command::File(FileCommand::Show(_)) | Command::Completions(_) => false,
         Command::Agent(args) if args.subcommand.is_none() => false,
-        Command::Op(OpCommand::Restore(_)) => false,
         Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
-        Command::Stash(args) => matches!(args.subcommand, None | Some(StashCommand::List(_))),
         Command::Proof(ProofCommand::Protect(_)) => false,
         Command::Hosted(cmd) => match &**cmd {
             HostedCommand::Preview(_)
@@ -532,8 +527,6 @@ fn supports_json(command: &Command) -> bool {
             | HostedCommand::DisableSync
             | HostedCommand::EnableSync => false,
         },
-        Command::Tag(cmd) => matches!(cmd, TagCommand::List(_)),
-        Command::Key(cmd) => matches!(cmd, KeyCommand::List(_)),
         _ => true,
     }
 }

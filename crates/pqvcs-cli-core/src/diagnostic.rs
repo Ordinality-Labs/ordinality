@@ -439,7 +439,11 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::ProofVerify { .. } => CliDiagnostic::summary_only("proof verification failed"),
         CliError::JsonUnsupported { command } => CliDiagnostic::with_hint(
             format!("command '{command}' does not support --json output"),
-            "re-run without '--json' for human-readable or raw output",
+            if *command == "agent" {
+                "re-run without '--json' and pass '--result-json <PATH>' to write a structured run summary file without interrupting child output"
+            } else {
+                "re-run without '--json' for human-readable or raw output"
+            },
         ),
         CliError::RehearseExit { exit_code } => {
             CliDiagnostic::summary_only(format!("rehearsal exited with status {exit_code}"))

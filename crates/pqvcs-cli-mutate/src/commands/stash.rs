@@ -13,7 +13,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::dry_run::{render_dry_run_preview, run_dry_run};
+use super::dry_run::{compute_wc_diff, render_dry_run_preview, run_dry_run, write_wc_diff_fields};
 use super::integrate::{after_snapshot, load_change};
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
@@ -263,7 +263,7 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
         resolved_signer,
         op_type::STASH_PUSH,
         &next_view,
-        &[stashed_rev.clone(), new_wc_rev],
+        &[stashed_rev.clone(), new_wc_rev.clone()],
         None,
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
@@ -274,6 +274,25 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
             source: Box::new(source),
         },
     )?;
+
+    if ctx.is_json() {
+        let out = json::success_stream("stash push", 384, |w| {
+            w.object(|obj| {
+                obj.field_str("op_id", &op.render());
+                obj.field_str("revision", &stashed_rev.render());
+                obj.field_str("change_id", &stashed_change.id.render());
+                obj.field_str("working_copy", &new_wc_rev.render());
+                obj.field_str("message", &escape(&description));
+                obj.field_u64("time", stashed_change.time);
+            });
+        });
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| write_stdout(ctx, &out))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            });
+    }
 
     let mut out = format!(
         "stashed {} {}",
@@ -431,6 +450,34 @@ fn pop(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
         })?;
     }
 
+    if ctx.is_json() {
+        let stash_name = format!("stash@{{{}}}", plan.index);
+        let out = json::success_stream("stash pop", 384, |w| {
+            w.object(|obj| {
+                obj.field_bool("dry_run", false);
+                obj.field_str("op_id", &op.render());
+                obj.field_u64("index", plan.index as u64);
+                obj.field_str("name", &stash_name);
+                obj.field_str("stash_op_id", &plan.entry.op_id.render());
+                obj.field_str("revision", &plan.entry.revision.render());
+                obj.field_str("change_id", &plan.stashed_change.id.render());
+                obj.field_str("working_copy", &new_wc_rev.render());
+                obj.field_str("message", &escape(&plan.stashed_change.description));
+                obj.field_array("conflicts", |arr| {
+                    for p in &plan.conflicts {
+                        arr.str(&String::from_utf8_lossy(p));
+                    }
+                });
+            });
+        });
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| write_stdout(ctx, &out))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            });
+    }
+
     let mut out = format!(
         "popped stash@{{{}}} ({} {})",
         plan.index,
@@ -473,6 +520,31 @@ fn pop_dry_run(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
             &view,
             args.stash.as_deref(),
         )?;
+        if ctx.is_json() {
+            let stash_name = format!("stash@{{{}}}", plan.index);
+            let wc_diff = compute_wc_diff(state.overlay, &plan.current_wc.tree, &plan.merged_tree)?;
+            let out = json::success_stream("stash pop", 384, |w| {
+                w.object(|obj| {
+                    obj.field_bool("dry_run", true);
+                    obj.field_opt_str("op_id", None);
+                    obj.field_u64("index", plan.index as u64);
+                    obj.field_str("name", &stash_name);
+                    obj.field_str("stash_op_id", &plan.entry.op_id.render());
+                    obj.field_str("revision", &plan.entry.revision.render());
+                    obj.field_str("change_id", &plan.stashed_change.id.render());
+                    obj.field_str("working_copy", &view.working_copy.render());
+                    obj.field_str("message", &escape(&plan.stashed_change.description));
+                    obj.field_array("conflicts", |arr| {
+                        for p in &plan.conflicts {
+                            arr.str(&String::from_utf8_lossy(p));
+                        }
+                    });
+                    write_wc_diff_fields(obj, &wc_diff);
+                });
+            });
+            return write_stdout(ctx, &out);
+        }
+
         let mut header = format!(
             "would pop stash@{{{}}} ({} {})",
             plan.index,
@@ -588,6 +660,25 @@ fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), CliError> {
         Some(&entry.op_id),
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+
+    if ctx.is_json() {
+        let stash_name = format!("stash@{{{index}}}");
+        let out = json::success_stream("stash drop", 256, |w| {
+            w.object(|obj| {
+                obj.field_str("op_id", &op.render());
+                obj.field_u64("index", index as u64);
+                obj.field_str("name", &stash_name);
+                obj.field_str("stash_op_id", &entry.op_id.render());
+                obj.field_str("revision", &entry.revision.render());
+            });
+        });
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| write_stdout(ctx, &out))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            });
+    }
 
     let text = format!(
         "dropped stash@{{{index}}} ({})\n",
