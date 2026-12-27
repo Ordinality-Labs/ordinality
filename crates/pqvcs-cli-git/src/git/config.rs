@@ -328,6 +328,19 @@ pub fn read_cache_valid(repo: &Repo) -> Result<Option<(Git, GitConfig)>, CliErro
     read_cache_valid_after_dot_git_check(repo)
 }
 
+/// Like [`read_cache_valid`], but validates `.ord/git/config-cache` directly
+/// from `repo_root` without requiring an open [`Repo`] handle. Strictly
+/// read-only: never writes or mutates `.ord/git/config-cache`.
+#[doc(hidden)]
+pub fn read_cache_valid_at(repo_root: &Path) -> Result<Option<(Git, GitConfig)>, CliError> {
+    super::colocate::validate_dot_git(repo_root)?;
+    let Ok(root) = std::path::absolute(repo_root) else {
+        return Ok(None);
+    };
+    let cache_path = root.join(".ord").join("git").join("config-cache");
+    validate_warm_cache(&root, &cache_path, false)
+}
+
 /// Like [`read_cache_valid`], for callers that already validated `.git` via
 /// [`crate::BridgeContext`].
 pub(crate) fn read_cache_valid_after_dot_git_check(

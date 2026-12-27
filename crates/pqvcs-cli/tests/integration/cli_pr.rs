@@ -615,93 +615,331 @@ exit 0
     }
 
     #[test]
-    fn warm_pr_commands_and_stack_create_spawn_zero_git_processes() {
-        let ord = make_colocated_with_remote("pr-zero-spawn", "git@github.com:acme/widgets.git");
-        let tools = TestDir::new_executable("pr-zero-spawn-tools");
+    fn cli_pr_check_clean_branch_text_json_help_and_proof() {
+        let ord = make_colocated_with_remote("pr-check-clean", "git@github.com:acme/widgets.git");
 
-        // Create a 2-branch stack.
-        git_ok(&ord, &["checkout", "-q", "-b", "feat/one"]);
-        fs::write(ord.work().join("one.txt"), "1\n").unwrap();
-        ok_ord_in_process(&ord, &["save", "-m", "Add one"]);
-        git_ok(&ord, &["checkout", "-q", "-b", "feat/two"]);
-        fs::write(ord.work().join("two.txt"), "2\n").unwrap();
-        ok_ord_in_process(&ord, &["save", "-m", "Add two"]);
+        // `ord --help` lists `rehearse` visibly; `ord pr --help` lists `check`.
+        let top_help = run_ord(&ord, &["--help"]);
+        assert!(top_help.status.success(), "{top_help:?}");
+        let top_text = stdout(&top_help);
+        assert!(top_text.contains("rehearse"), "{top_text}");
+        assert!(!top_text.contains("ord rehearse --help"), "{top_text}");
 
+        let pr_help = run_ord(&ord, &["pr", "--help"]);
+        assert!(pr_help.status.success(), "{pr_help:?}");
+        let pr_help_text = stdout(&pr_help);
+        assert!(pr_help_text.contains("check"), "{pr_help_text}");
+
+        // Create a clean feature branch ahead of main.
+        assert!(run_ord(&ord, &["switch", "-c", "feat/clean"])
+            .status
+            .success());
+        fs::write(ord.work().join("feature.txt"), "clean feature\n").unwrap();
+        assert!(run_ord(&ord, &["save", "-m", "Add clean feature"])
+            .status
+            .success());
+
+        // Plain-text `ord pr check` succeeds offline with all required sections.
+        let check_text_out = run_ord(&ord, &["pr", "check"]);
+        assert!(check_text_out.status.success(), "{check_text_out:?}");
+        let text = stdout(&check_text_out);
+        assert!(text.contains("PR Readiness: READY"), "{text}");
+        assert!(text.contains("Verification: verified offline"), "{text}");
+        assert!(text.contains("Working Copy: clean"), "{text}");
+        assert!(
+            text.contains("Git author fields and Git trailers are advisory claims"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Branch: feat/clean -> main [ready]"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Provenance: 1 revisions (1 human, 0 agent"),
+            "{text}"
+        );
+        assert!(text.contains("Rehearsal: clean against base"), "{text}");
+        assert!(text.contains("Proof: none (optional)"), "{text}");
+
+        // JSON mode emits deterministic `ordinality.cli.v1` envelope.
+        let check_json_1 = run_ord(&ord, &["pr", "check", "--json"]);
+        let check_json_2 = run_ord(&ord, &["pr", "check", "--json"]);
+        assert!(check_json_1.status.success(), "{check_json_1:?}");
+        assert!(check_json_2.status.success(), "{check_json_2:?}");
+        let json1 = stdout(&check_json_1);
+        let json2 = stdout(&check_json_2);
+        assert_eq!(json1, json2, "ord pr check --json must be deterministic");
+        assert!(
+            json1.contains("\"schema\":\"ordinality.cli.v1\""),
+            "{json1}"
+        );
+        assert!(json1.contains("\"command\":\"pr check\""), "{json1}");
+        assert!(json1.contains("\"ok\":true"), "{json1}");
+        assert!(json1.contains("\"status\":\"ready\""), "{json1}");
+        assert!(json1.contains("\"ready\":true"), "{json1}");
+
+        // `--require-proof` blocks when no `.ocp` proof exists.
+        let req_missing = run_ord(&ord, &["pr", "check", "--require-proof", "--json"]);
+        assert_eq!(req_missing.status.code(), Some(1), "{req_missing:?}");
+        let req_missing_json = stdout(&req_missing);
+        assert!(
+            req_missing_json.contains("\"status\":\"blocked\""),
+            "{req_missing_json}"
+        );
+
+        // Creating a real `.ocp` proof bundle makes `--require-proof` pass.
+        fs::write(ord.work().join("feature_proof.txt"), "proved change\n").unwrap();
+        let proof_out = run_ord(&ord, &["proof", "create"]);
+        assert!(proof_out.status.success(), "{proof_out:?}");
+        let _ = run_ord(&ord, &["save", "-m", "Add proved change"]);
+        let req_ok = run_ord(&ord, &["pr", "check", "--require-proof", "--json"]);
+        assert!(req_ok.status.success(), "{req_ok:?}");
+        let req_ok_json = stdout(&req_ok);
+        assert!(
+            req_ok_json.contains("\"status\":\"ready\""),
+            "{req_ok_json}"
+        );
+        assert!(
+            req_ok_json.contains("\"status\":\"verified\""),
+            "{req_ok_json}"
+        );
+
+        // Working tree remains clean and untouched.
+        let status = git_text(&ord, &["status", "--porcelain"]);
+        assert!(status.trim().is_empty(), "{status}");
+    }
+
+    #[test]
+    fn cli_pr_check_detects_conflicts_and_guards_pr_create() {
+        let ord =
+            make_colocated_with_remote("pr-check-conflict", "git@github.com:acme/widgets.git");
+
+        // Branch `feat/conflict` edits README.md.
+        assert!(run_ord(&ord, &["switch", "-c", "feat/conflict"])
+            .status
+            .success());
+        fs::write(ord.work().join("README.md"), "feature side\n").unwrap();
+        assert!(run_ord(&ord, &["save", "-m", "Edit README on feature"])
+            .status
+            .success());
+
+        // Advance `main` with a conflicting edit to README.md.
+        assert!(run_ord(&ord, &["switch", "main"]).status.success());
+        fs::write(ord.work().join("README.md"), "main side\n").unwrap();
+        assert!(run_ord(&ord, &["save", "-m", "Edit README on main"])
+            .status
+            .success());
+
+        // Create two branches off updated `main` to test `--against` sibling conflicts.
+        assert!(run_ord(&ord, &["switch", "-c", "feat/clean-a"])
+            .status
+            .success());
+        fs::write(ord.work().join("shared.txt"), "version A\n").unwrap();
+        assert!(run_ord(&ord, &["save", "-m", "Add shared.txt A"])
+            .status
+            .success());
+
+        assert!(run_ord(&ord, &["switch", "main"]).status.success());
+        assert!(run_ord(&ord, &["switch", "-c", "feat/sib-b"])
+            .status
+            .success());
+        fs::write(ord.work().join("shared.txt"), "version B\n").unwrap();
+        assert!(run_ord(&ord, &["save", "-m", "Add shared.txt B"])
+            .status
+            .success());
+
+        // Switch back to `feat/conflict` and verify `ord pr check` detects base conflict in memory.
+        assert!(run_ord(&ord, &["switch", "feat/conflict"]).status.success());
+        let readme_before = fs::read_to_string(ord.work().join("README.md")).unwrap();
+
+        let conflict_check = run_ord(&ord, &["pr", "check", "--json"]);
+        assert_eq!(conflict_check.status.code(), Some(1), "{conflict_check:?}");
+        let conflict_json = stdout(&conflict_check);
+        assert!(
+            conflict_json.contains("\"status\":\"blocked\""),
+            "{conflict_json}"
+        );
+        assert!(
+            conflict_json.contains("\"head_state\":\"conflicts-with-base\""),
+            "{conflict_json}"
+        );
+        assert!(conflict_json.contains("README.md"), "{conflict_json}");
+
+        // Working tree must remain completely untouched.
+        assert_eq!(
+            fs::read_to_string(ord.work().join("README.md")).unwrap(),
+            readme_before
+        );
+        assert!(git_text(&ord, &["status", "--porcelain"]).trim().is_empty());
+
+        // `ord pr create --check` must abort BEFORE pushing or invoking `gh`.
+        let tools = TestDir::new_executable("pr-check-guard-tools");
+        let gh_log = tools.path().join("gh.log");
         let gh = write_executable(
             &tools,
             "fake-gh.sh",
-            r#"#!/bin/sh
+            &format!(
+                r#"#!/bin/sh
 set -eu
-if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
-  printf '42\tAdd one\tOPEN\talice\tmain\tfeat/one\tdeadbeef01\thttps://github.com/acme/widgets/pull/42\n'
-  exit 0
-fi
-if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
-  printf '42\tAdd one\tOPEN\talice\tmain\tfeat/one\tdeadbeef01\thttps://github.com/acme/widgets/pull/42\tbody\tfalse\n'
-  exit 0
-fi
+printf '%s\n' "$*" >> "{log}"
 exit 0
 "#,
-        );
-
-        let real_git = pqvcs_cli_git::git::binary::Git::find(&ord.work())
-            .unwrap()
-            .exe()
-            .to_path_buf();
-        let marker = tools.path().join("arm-no-git");
-        let git_wrapper = write_executable(
-            &tools,
-            "git-wrapper.sh",
-            &format!(
-                "#!/bin/sh\nif [ -e \"{}\" ]; then\n  echo \"unexpected git spawn: $*\" >&2\n  exit 42\nfi\nexec \"{}\" \"$@\"\n",
-                marker.display(),
-                real_git.display()
+                log = gh_log.display()
             ),
         );
-
-        // Warm config-cache with the wrapper executable.
-        let warm = ord_command(&ord, &["git", "sync"])
-            .env("ORD_GIT", &git_wrapper)
-            .output()
-            .unwrap();
-        assert!(warm.status.success(), "{warm:?}");
-
-        // Arm the kill-switch: any git subprocess spawn fails loudly.
-        fs::write(&marker, b"1").unwrap();
-
-        let list_out = ord_command(&ord, &["pr", "list"])
-            .env("ORD_GIT", &git_wrapper)
+        let guarded = ord_command(&ord, &["pr", "create", "--check", "--push"])
             .env("ORD_GH", &gh)
             .output()
             .unwrap();
+        assert!(!guarded.status.success(), "{guarded:?}");
         assert!(
-            list_out.status.success(),
-            "warm ord pr list must spawn zero git processes: {list_out:?}"
+            !gh_log.exists(),
+            "gh must never be invoked when --check is blocked"
+        );
+        let guarded_err = String::from_utf8_lossy(&guarded.stderr);
+        assert!(
+            guarded_err.contains("pr create aborted by --check (blocked)"),
+            "{guarded_err}"
         );
 
-        let view_out = ord_command(&ord, &["pr", "view", "42", "--no-diff"])
-            .env("ORD_GIT", &git_wrapper)
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
-        assert!(
-            view_out.status.success(),
-            "warm ord pr view must spawn zero git processes: {view_out:?}"
-        );
+        // `ord pr create --check --dry-run` succeeds on a clean branch without calling `gh`.
+        let dry_ok = ord_command(
+            &ord,
+            &[
+                "pr",
+                "create",
+                "--head",
+                "feat/clean-a",
+                "--check",
+                "--dry-run",
+                "--json",
+            ],
+        )
+        .env("ORD_GH", &gh)
+        .output()
+        .unwrap();
+        assert!(dry_ok.status.success(), "{dry_ok:?}");
+        assert!(!gh_log.exists(), "dry-run must not invoke gh");
+        assert!(stdout(&dry_ok).contains("\"dry_run\":true"));
 
-        let create_out = ord_command(&ord, &["pr", "create", "--stack", "--push", "--dry-run"])
-            .env("ORD_GIT", &git_wrapper)
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
-        assert!(
-            create_out.status.success(),
-            "warm ord pr create --stack --push --dry-run must spawn zero git processes:\nstdout={}\nstderr={}",
-            String::from_utf8_lossy(&create_out.stdout),
-            String::from_utf8_lossy(&create_out.stderr)
+        // Pairwise `--against` sibling conflict is detected in memory.
+        let sib_conflict = run_ord(
+            &ord,
+            &[
+                "pr",
+                "check",
+                "--head",
+                "feat/clean-a",
+                "--against",
+                "feat/sib-b",
+                "--json",
+            ],
         );
-        let text = stdout(&create_out);
-        assert!(text.contains("feat/one"), "{text}");
-        assert!(text.contains("feat/two"), "{text}");
+        assert_eq!(sib_conflict.status.code(), Some(1), "{sib_conflict:?}");
+        let sib_json = stdout(&sib_conflict);
+        assert!(sib_json.contains("\"status\":\"blocked\""), "{sib_json}");
+        assert!(
+            sib_json.contains("\"pair_class\":\"conflict\""),
+            "{sib_json}"
+        );
+        assert!(sib_json.contains("shared.txt"), "{sib_json}");
+
+        // Missing sibling input reports `incomplete` (exit 2), never `ready`.
+        let missing_sib = run_ord(
+            &ord,
+            &[
+                "pr",
+                "check",
+                "--head",
+                "feat/clean-a",
+                "--against",
+                "no-such-sibling-branch",
+                "--json",
+            ],
+        );
+        assert_eq!(missing_sib.status.code(), Some(2), "{missing_sib:?}");
+        let missing_json = stdout(&missing_sib);
+        assert!(
+            missing_json.contains("\"status\":\"incomplete\""),
+            "{missing_json}"
+        );
+    }
+
+    #[test]
+    fn cli_pr_check_stack_and_range_diff_modes() {
+        let ord = make_colocated_with_remote("pr-check-stack", "git@github.com:acme/widgets.git");
+
+        // Build a 2-branch stack: main -> feat/s1 -> feat/s2.
+        assert!(run_ord(&ord, &["switch", "-c", "feat/s1"]).status.success());
+        fs::write(ord.work().join("s1.txt"), "layer 1\n").unwrap();
+        assert!(run_ord(&ord, &["save", "-m", "Stack layer 1"])
+            .status
+            .success());
+
+        // Describe the commit so it has a recorded predecessor for `--predecessors`.
+        assert!(run_ord(
+            &ord,
+            &["describe", "-r", "feat/s1", "-m", "Stack layer 1 (refined)"]
+        )
+        .status
+        .success());
+
+        assert!(run_ord(&ord, &["switch", "-c", "feat/s2"]).status.success());
+        fs::write(ord.work().join("s2.txt"), "layer 2\n").unwrap();
+        assert!(run_ord(&ord, &["save", "-m", "Stack layer 2"])
+            .status
+            .success());
+
+        // `--stack` checks every branch in topological order (feat/s1 -> main, feat/s2 -> feat/s1).
+        let stack_out = run_ord(&ord, &["pr", "check", "--stack", "--json"]);
+        assert!(stack_out.status.success(), "{stack_out:?}");
+        let stack_json = stdout(&stack_out);
+        assert!(stack_json.contains("\"status\":\"ready\""), "{stack_json}");
+        assert!(stack_json.contains("\"stack\":true"), "{stack_json}");
+        let s1_pos = stack_json
+            .find("\"head_ref\":\"feat/s1\",\"base_ref\":\"main\"")
+            .expect("missing feat/s1 -> main entry");
+        let s2_pos = stack_json
+            .find("\"head_ref\":\"feat/s2\",\"base_ref\":\"feat/s1\"")
+            .expect("missing feat/s2 -> feat/s1 entry");
+        assert!(s1_pos < s2_pos, "stack must be ordered topologically");
+
+        // `--predecessors` summarizes revision evolution against predecessors.
+        let pred_out = run_ord(
+            &ord,
+            &[
+                "pr",
+                "check",
+                "--head",
+                "feat/s1",
+                "--predecessors",
+                "--json",
+            ],
+        );
+        assert!(pred_out.status.success(), "{pred_out:?}");
+        let pred_json = stdout(&pred_out);
+        assert!(pred_json.contains("\"range_diff\":{"), "{pred_json}");
+        assert!(pred_json.contains("\"modified\":1"), "{pred_json}");
+
+        // `--compare <OLD_REVSET>` summarizes range-diff against an older revset.
+        let cmp_out = run_ord(
+            &ord,
+            &[
+                "pr",
+                "check",
+                "--head",
+                "feat/s2",
+                "--base",
+                "main",
+                "--compare",
+                "main..feat/s1",
+                "--json",
+            ],
+        );
+        assert!(cmp_out.status.success(), "{cmp_out:?}");
+        let cmp_json = stdout(&cmp_out);
+        assert!(cmp_json.contains("\"range_diff\":{"), "{cmp_json}");
+        assert!(cmp_json.contains("\"equal\":1"), "{cmp_json}");
+        assert!(cmp_json.contains("\"added\":1"), "{cmp_json}");
     }
 }

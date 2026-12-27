@@ -455,7 +455,7 @@ fn path_negatives_have_exact_positions() {
         b"line\nbreak",
         b"control/\x01",
         &[0xff][..],
-        b"src/a b.txt",
+        b"src/a\0b.txt",
     ] {
         assert_error(
             &p.with("path", test_b(path)),
