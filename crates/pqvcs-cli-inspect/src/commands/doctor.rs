@@ -89,9 +89,14 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = match ctx.key_store() {
         Ok(store) => {
             let dir_display = escape(store.dir().as_os_str().as_encoded_bytes());
-            let message = match fs::metadata(store.dir()) {
+            match fs::metadata(store.dir()) {
                 Ok(meta) if meta.is_dir() => {
-                    format!("device key store directory ready at {dir_display}")
+                    checks.push(DoctorCheck {
+                        name: "keystore",
+                        status: CheckStatus::Ok,
+                        message: format!("device key store directory ready at {dir_display}"),
+                    });
+                    Some(store)
                 }
                 Ok(_) => {
                     checks.push(DoctorCheck {
@@ -99,18 +104,19 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
                         status: CheckStatus::Error,
                         message: format!("device key store path is not a directory: {dir_display}"),
                     });
-                    return emit_report(ctx, false, &checks, None, args.strict);
+                    None
                 }
                 Err(_) => {
-                    format!("device key store path {dir_display} (will be created on first init)")
+                    checks.push(DoctorCheck {
+                        name: "keystore",
+                        status: CheckStatus::Ok,
+                        message: format!(
+                            "device key store path {dir_display} (will be created on first init)"
+                        ),
+                    });
+                    Some(store)
                 }
-            };
-            checks.push(DoctorCheck {
-                name: "keystore",
-                status: CheckStatus::Ok,
-                message,
-            });
-            Some(store)
+            }
         }
         Err(err) => {
             checks.push(DoctorCheck {
