@@ -10,13 +10,6 @@ use clap::Command as ClapCommand;
 
 use super::dispatch::{skip_global_flags, TopCommand};
 
-pub(super) const CLI_ABOUT: &str = "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync";
-
-pub(super) const CLI_LONG_ABOUT: &str = "\
-Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync.
-
-Early developer preview: offline-first by default with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`), and explicit self-hosted appliance sync (`ord hosted`, included by default via `--features hosted-client` or omitted with `--no-default-features --features mldsa-context`). Every change is recorded as a signed operation, and `ord undo` takes it back.";
-
 pub(super) const CLI_SHORT_AFTER_HELP: &str =
     "Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.";
 
@@ -270,6 +263,44 @@ pub(super) fn with_categorized_help(cmd: ClapCommand) -> ClapCommand {
         .after_long_help(CLI_AFTER_HELP)
         .help_template(CATEGORIZED_HELP_TEMPLATE)
 }
+
+pub(super) const CLI_ABOUT: &str = "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync";
+
+// Shared with the pre-rendered text in `help/top_level.rs`, so the
+// `hosted-client` wording cannot drift between the two.
+#[cfg(not(feature = "hosted-client"))]
+macro_rules! cli_long_about {
+    () => {
+        "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync.\n\nEarly developer preview: runs locally with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), and `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`). `ord hosted` manages local-only pins and policies offline in default builds (build with `--features hosted-client` for opt-in TLS appliance sync). Every change is recorded as a signed operation, and `ord undo` takes it back."
+    };
+}
+#[cfg(feature = "hosted-client")]
+macro_rules! cli_long_about {
+    () => {
+        "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync.\n\nEarly developer preview built with opt-in `hosted-client` TLS appliance sync (`--features hosted-client`): runs locally by default with no background daemon, contacting the network only for explicit Git/forge commands (`ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), and `ord rehearse` subcommands with `--github` or `--forge`, plus `--remote` and `--repo`) or opt-in `ord hosted` TLS appliance sync. Every change is recorded as a signed operation, and `ord undo` takes it back."
+    };
+}
+#[cfg(not(feature = "hosted-client"))]
+macro_rules! hosted_about {
+    () => {
+        "Manage local-only enrollment pins, signed policies, and sync gates (offline build by default; no remote server)"
+    };
+}
+#[cfg(feature = "hosted-client")]
+macro_rules! hosted_about {
+    () => {
+        "Manage local enrollment pins, signed policies, sync gates, and opt-in TLS appliance sync"
+    };
+}
+
+pub(super) const CLI_LONG_ABOUT: &str = cli_long_about!();
+pub(super) const HOSTED_ABOUT: &str = hosted_about!();
+
+#[cfg(not(feature = "hosted-client"))]
+pub(super) const HOSTED_LONG_ABOUT: &str = "Manage local-only enrollment pins, signed policies, and sync gates (offline build by default; no remote server).\n\nIn default builds, these subcommands manage local pins and policy state offline and never contact a remote host. Build with `--features hosted-client` for opt-in TLS appliance sync.";
+
+#[cfg(feature = "hosted-client")]
+pub(super) const HOSTED_LONG_ABOUT: &str = "Manage local enrollment pins, signed policies, sync gates, and opt-in TLS appliance sync.\n\nLocal pin, policy-import, and sync-gate subcommands operate offline; opt-in TLS subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches contact the pinned governance appliance only when sync is enabled.";
 
 pub(super) const CLI_AFTER_HELP: &str = "\
 Additional help topics:
