@@ -60,7 +60,7 @@ use pqvcs_cli_inspect::commands::key::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::cli) enum NestedChild {
+pub enum NestedChild {
     OpLog,
     OpShow,
     OpDiff,
@@ -158,7 +158,7 @@ pub(in crate::cli) enum NestedChild {
 }
 
 impl NestedChild {
-    pub(in crate::cli) fn from_group_and_name(top: TopCommand, name: &str) -> Option<Self> {
+    pub fn from_group_and_name(top: TopCommand, name: &str) -> Option<Self> {
         match (top, name) {
             (TopCommand::Op, "log") => Some(Self::OpLog),
             (TopCommand::Op, "show") => Some(Self::OpShow),

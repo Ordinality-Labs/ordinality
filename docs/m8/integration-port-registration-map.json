@@ -102,8 +102,8 @@
         "path": "crates/pqvcs-cli/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 5510,
-        "sha384": "sha384:38de8aef05f1d129518a60843c695871d4571bad3a9e240ca77b4777748afb4a6096ff5facdded86bed065e9f84d45e8",
+        "bytes": 5523,
+        "sha384": "sha384:77cdf799d7d4cb8705696c62333a45afea9689249f7f233dfc7b9964ad4d6ca6cc18894986ac05f4ed5348406478ff6e",
         "notes": "integrator-owned manifest for pqvcs-cli"
       },
       {

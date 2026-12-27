@@ -6,12 +6,11 @@ use clap_complete::engine::ArgValueCompleter;
 use pqvcs_cli_test_support::lib_fixture::EnvGuard;
 use pqvcs_cli_test_support::TestDir as TempDir;
 
-use super::build_cli_command;
-use super::complete::{
-    complete_branches_in_dir, complete_config_keys, complete_revisions_in_dir,
+use pqvcs_cli::run_in_process;
+use pqvcs_cli::test_hooks::{
+    build_cli_command, complete_branches_in_dir, complete_config_keys, complete_revisions_in_dir,
     complete_tags_in_dir, complete_workspaces_in_dir,
 };
-use crate::run_in_process;
 
 fn assert_has_completer(path: &[&str], arg_id: &str) {
     let cmd = build_cli_command();

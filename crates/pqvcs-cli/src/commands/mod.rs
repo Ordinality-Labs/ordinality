@@ -95,7 +95,7 @@ pub fn prepare(
     pqvcs_cli_engine::commands::prepare(repo, idx, signer, key_store, include)
 }
 
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 pub(crate) fn prepare_for_status(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -105,23 +105,3 @@ pub(crate) fn prepare_for_status(
     crate::ensure_dead_run_closer_registered();
     pqvcs_cli_engine::commands::prepare_for_status(repo, idx, signer, key_store)
 }
-
-#[cfg(test)]
-use pqvcs_kernel::encoding::Canonical;
-#[cfg(test)]
-use pqvcs_kernel::hash::ObjectId;
-#[cfg(test)]
-use pqvcs_kernel::store::ObjectStore;
-#[cfg(test)]
-use pqvcs_kernel::KernelError;
-#[cfg(test)]
-use std::fs;
-#[cfg(test)]
-use std::path::{Path, PathBuf};
-#[cfg(test)]
-fn load_object<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
-    Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
-}
-
-#[cfg(test)]
-mod tests;

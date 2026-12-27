@@ -16,7 +16,7 @@ use clap::{Args, Command as ClapCommand, FromArgMatches, Subcommand};
 
 mod nested;
 
-pub(super) use nested::NestedChild;
+pub use nested::NestedChild;
 
 use super::color::{apply_clap_color, resolve_clap_color_choice};
 use super::help::{with_categorized_help, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT};
@@ -69,7 +69,7 @@ use crate::commands::workspace::WorkspaceCommand;
 use pqvcs_cli_mutate::commands::absorb::AbsorbArgs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TopCommand {
+pub enum TopCommand {
     Init,
     Clone,
     Pull,
@@ -123,7 +123,7 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 49] = [
+    pub const ALL: [Self; 49] = [
         Self::Init,
         Self::Clone,
         Self::Pull,
@@ -175,7 +175,7 @@ impl TopCommand {
         Self::Bugreport,
     ];
 
-    pub(super) fn from_name(name: &str) -> Option<Self> {
+    pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "init" => Some(Self::Init),
             "clone" => Some(Self::Clone),
@@ -230,7 +230,7 @@ impl TopCommand {
         }
     }
 
-    pub(super) fn cli_name(self) -> &'static str {
+    pub fn cli_name(self) -> &'static str {
         match self {
             Self::Init => "init",
             Self::Clone => "clone",
@@ -311,7 +311,7 @@ impl TopCommand {
         matches!(self, Self::Agent | Self::Branch | Self::Stash)
     }
 
-    pub(super) fn has_subcommands(self) -> bool {
+    pub fn has_subcommands(self) -> bool {
         self.is_group() || self.is_hybrid_group()
     }
 
@@ -469,18 +469,18 @@ impl TopCommand {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct StageOneMatch {
+pub struct StageOneMatch {
     top: TopCommand,
     child: Option<NestedChild>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 impl StageOneMatch {
-    pub(super) fn top(self) -> TopCommand {
+    pub fn top(self) -> TopCommand {
         self.top
     }
 
-    pub(super) fn child(self) -> Option<NestedChild> {
+    pub fn child(self) -> Option<NestedChild> {
         self.child
     }
 }
@@ -578,7 +578,7 @@ fn is_top_level_help_all_request(args: &[OsString]) -> bool {
     )
 }
 
-pub(super) fn is_top_level_help_request(args: &[OsString]) -> bool {
+pub fn is_top_level_help_request(args: &[OsString]) -> bool {
     if args.len() <= 1 {
         return true;
     }
@@ -604,7 +604,7 @@ fn has_help_flag_before_separator(args: &[OsString]) -> bool {
     false
 }
 
-pub(super) fn scan_stage_one(args: &[OsString]) -> Option<StageOneMatch> {
+pub fn scan_stage_one(args: &[OsString]) -> Option<StageOneMatch> {
     let top_idx = skip_global_flags(args, 1)?;
     let top_name = args.get(top_idx)?.to_str()?;
     let top = TopCommand::from_name(top_name)?;
@@ -720,7 +720,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
     top.apply_about(cmd)
 }
 
-pub(super) fn build_shallow_top_level_command() -> ClapCommand {
+pub fn build_shallow_top_level_command() -> ClapCommand {
     let mut root = GlobalArgs::augment_args(ClapCommand::new("ord"))
         .about(CLI_ABOUT)
         .long_about(CLI_LONG_ABOUT)
@@ -738,7 +738,7 @@ pub(super) fn build_shallow_top_level_command() -> ClapCommand {
     with_categorized_help(root)
 }
 
-pub(super) fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
+pub fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
     let mut root = ClapCommand::new("ord")
         .version(version::CLAP_VERSION)
         .arg_required_else_help(true)
@@ -833,7 +833,7 @@ pub(super) fn targets_proof_verify(args: &[OsString]) -> bool {
     )
 }
 
-pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
+pub fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
     let clap_color = resolve_clap_color_choice(args);
     if let Some(stage_one) = scan_stage_one(args) {
         let cmd = apply_clap_color(build_scoped_command(stage_one), clap_color);

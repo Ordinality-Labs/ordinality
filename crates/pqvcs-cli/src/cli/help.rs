@@ -17,19 +17,20 @@ Early developer preview: runs locally with no remote server or daemon, contactin
 pub(super) const CLI_SHORT_AFTER_HELP: &str =
     "Run `ord --help` or `ord help --all` for all 48 commands and additional help topics.";
 
-pub(super) struct HelpCategory {
-    pub(super) heading: &'static str,
-    pub(super) commands: &'static [&'static str],
+#[derive(Debug)]
+pub struct HelpCategory {
+    pub heading: &'static str,
+    pub commands: &'static [&'static str],
 }
 
 /// Core everyday commands shown in compact short help (`ord -h` and bare `ord`).
-pub(super) const CORE_COMMANDS: &[&str] = &[
+pub const CORE_COMMANDS: &[&str] = &[
     "init", "clone", "pull", "status", "diff", "save", "branch", "switch", "log", "undo", "redo",
     "agent", "git", "pr",
 ];
 
 /// Top-level command categories matching `README.md`'s command reference.
-pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
+pub const COMMAND_CATEGORIES: &[HelpCategory] = &[
     HelpCategory {
         heading: "Repository and everyday workflow",
         commands: &[
@@ -290,7 +291,7 @@ EXAMPLES
 
 /// Returns the built-in topic text when `args` (excluding argv[0]) invoke
 /// `ord help revsets` or `ord help templates`.
-pub(super) fn help_topic_text(args: &[OsString]) -> Option<&'static str> {
+pub fn help_topic_text(args: &[OsString]) -> Option<&'static str> {
     let [cmd, topic] = args else {
         return None;
     };
@@ -303,6 +304,3 @@ pub(super) fn help_topic_text(args: &[OsString]) -> Option<&'static str> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests;

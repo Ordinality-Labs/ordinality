@@ -12,7 +12,7 @@ use crate::term::Presentation;
 use crate::CliError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FastPathCommand {
+pub enum FastPathCommand {
     Version,
     Status { no_snapshot: bool },
     ConfigList,
@@ -20,11 +20,11 @@ pub(super) enum FastPathCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct FastPath {
-    pub(super) command: FastPathCommand,
-    pub(super) json: bool,
-    pub(super) change_dir: Vec<PathBuf>,
-    pub(super) repository: Option<PathBuf>,
+pub struct FastPath {
+    pub command: FastPathCommand,
+    pub json: bool,
+    pub change_dir: Vec<PathBuf>,
+    pub repository: Option<PathBuf>,
 }
 
 impl FastPath {
@@ -42,7 +42,7 @@ impl FastPath {
     }
 }
 
-pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
+pub fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
     if let [single] = args {
         let s = single.as_os_str();
         if s == OsStr::new("--version") || s == OsStr::new("-V") {

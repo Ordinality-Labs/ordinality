@@ -2,12 +2,10 @@ use std::ffi::OsString;
 
 use clap::{Command as ClapCommand, CommandFactory, FromArgMatches};
 
-use super::dispatch::{
-    build_scoped_command, parse_cli_from, scan_stage_one, NestedChild, TopCommand,
-};
-use super::{
-    build_cli_command, expand_cli_aliases_from, help_topic_text, parse_lock_timeout,
-    scan_leading_for_alias, Cli,
+use pqvcs_cli::test_hooks::{
+    build_cli_command, build_scoped_command, expand_cli_aliases_from, help_topic_text,
+    parse_cli_from, parse_lock_timeout, scan_leading_for_alias, scan_stage_one, Cli, NestedChild,
+    TopCommand,
 };
 
 fn os_args(items: &[&str]) -> Vec<OsString> {
@@ -17,7 +15,7 @@ fn os_args(items: &[&str]) -> Vec<OsString> {
 #[test]
 fn help_topics_cover_all_revset_functions_and_template_placeholders() {
     let revsets = help_topic_text(&os_args(&["help", "revsets"])).unwrap();
-    for func in crate::revset::REVSET_FUNCTIONS {
+    for func in pqvcs_cli::revset::REVSET_FUNCTIONS {
         assert!(
             revsets.contains(&format!("{func}(")),
             "ord help revsets missing {func}(...)"
@@ -28,7 +26,7 @@ fn help_topics_cover_all_revset_functions_and_template_placeholders() {
     }
 
     let templates = help_topic_text(&os_args(&["help", "templates"])).unwrap();
-    for name in crate::prefs::ALL_LOG_PLACEHOLDER_NAMES {
+    for name in pqvcs_cli::prefs::ALL_LOG_PLACEHOLDER_NAMES {
         assert!(
             templates.contains(&format!("{{{name}}}")),
             "ord help templates missing {{{name}}}"
@@ -463,16 +461,16 @@ fn run_in_process_captures_plain_json_and_error_output() {
     std::fs::create_dir_all(&dir).unwrap();
 
     // Plain fast-path command.
-    let plain = super::run_in_process(&dir, ["version"]);
+    let plain = pqvcs_cli::run_in_process(&dir, ["version"]);
     assert_eq!(plain.exit_code, 0);
     assert_eq!(
         String::from_utf8_lossy(&plain.stdout),
-        format!("{}\n", crate::commands::version::VERSION_BANNER)
+        format!("{}\n", pqvcs_cli::commands::version::VERSION_BANNER)
     );
     assert!(plain.stderr.is_empty());
 
     // JSON fast-path command.
-    let json_out = super::run_in_process(&dir, ["version", "--json"]);
+    let json_out = pqvcs_cli::run_in_process(&dir, ["version", "--json"]);
     assert_eq!(json_out.exit_code, 0);
     let json_text = String::from_utf8_lossy(&json_out.stdout);
     assert!(json_text.contains("\"command\":\"version\""));
@@ -480,7 +478,7 @@ fn run_in_process_captures_plain_json_and_error_output() {
     assert!(json_out.stderr.is_empty());
 
     // Error in JSON mode goes to stderr with JSON error envelope and exit code 1.
-    let err_json = super::run_in_process(&dir, ["status", "--json"]);
+    let err_json = pqvcs_cli::run_in_process(&dir, ["status", "--json"]);
     assert_eq!(err_json.exit_code, 1);
     assert!(err_json.stdout.is_empty());
     let err_text = String::from_utf8_lossy(&err_json.stderr);
@@ -488,7 +486,7 @@ fn run_in_process_captures_plain_json_and_error_output() {
     assert!(err_text.contains("\"ok\":false"));
 
     // Usage error returns exit code 2 on stderr.
-    let usage = super::run_in_process(&dir, ["--not-a-real-flag"]);
+    let usage = pqvcs_cli::run_in_process(&dir, ["--not-a-real-flag"]);
     assert_eq!(usage.exit_code, 2);
     assert!(usage.stdout.is_empty());
     assert!(!usage.stderr.is_empty());
@@ -496,7 +494,7 @@ fn run_in_process_captures_plain_json_and_error_output() {
     // Fast-path with -C / -R and --no-snapshot against an initialized repo.
     let repo_dir = dir.join("repo");
     std::fs::create_dir_all(&repo_dir).unwrap();
-    let init = super::run_in_process(&repo_dir, ["init"]);
+    let init = pqvcs_cli::run_in_process(&repo_dir, ["init"]);
     assert_eq!(
         init.exit_code,
         0,
@@ -506,7 +504,7 @@ fn run_in_process_captures_plain_json_and_error_output() {
     let repo_str = repo_dir.to_str().unwrap();
 
     let status_c =
-        super::run_in_process(&dir, ["-C", repo_str, "status", "--no-snapshot", "--json"]);
+        pqvcs_cli::run_in_process(&dir, ["-C", repo_str, "status", "--no-snapshot", "--json"]);
     assert_eq!(
         status_c.exit_code,
         0,
@@ -516,12 +514,12 @@ fn run_in_process_captures_plain_json_and_error_output() {
     assert!(String::from_utf8_lossy(&status_c.stdout).contains("\"command\":\"status\""));
     assert!(status_c.stderr.is_empty());
 
-    let cfg_path_r = super::run_in_process(&dir, ["-R", repo_str, "config", "path", "--json"]);
+    let cfg_path_r = pqvcs_cli::run_in_process(&dir, ["-R", repo_str, "config", "path", "--json"]);
     assert_eq!(cfg_path_r.exit_code, 0);
     assert!(String::from_utf8_lossy(&cfg_path_r.stdout).contains("\"command\":\"config path\""));
     assert!(cfg_path_r.stderr.is_empty());
 
-    let ver_c = super::run_in_process(&dir, ["-C", repo_str, "version", "--json"]);
+    let ver_c = pqvcs_cli::run_in_process(&dir, ["-C", repo_str, "version", "--json"]);
     assert_eq!(ver_c.exit_code, 0);
     assert!(String::from_utf8_lossy(&ver_c.stdout).contains("\"command\":\"version\""));
     assert!(ver_c.stderr.is_empty());
@@ -529,14 +527,14 @@ fn run_in_process_captures_plain_json_and_error_output() {
     // Invalid -C on JSON fast path still emits JSON error envelope on stderr.
     let missing_dir = dir.join("does-not-exist");
     let missing_str = missing_dir.to_str().unwrap();
-    let bad_c_status = super::run_in_process(&dir, ["-C", missing_str, "status", "--json"]);
+    let bad_c_status = pqvcs_cli::run_in_process(&dir, ["-C", missing_str, "status", "--json"]);
     assert_eq!(bad_c_status.exit_code, 1);
     assert!(bad_c_status.stdout.is_empty());
     let bad_c_stderr = String::from_utf8_lossy(&bad_c_status.stderr);
     assert!(bad_c_stderr.contains("\"command\":\"status\""));
     assert!(bad_c_stderr.contains("\"ok\":false"));
 
-    let bad_c_ver = super::run_in_process(&dir, ["-C", missing_str, "version", "--json"]);
+    let bad_c_ver = pqvcs_cli::run_in_process(&dir, ["-C", missing_str, "version", "--json"]);
     assert_eq!(bad_c_ver.exit_code, 1);
     assert!(bad_c_ver.stdout.is_empty());
     let bad_c_ver_stderr = String::from_utf8_lossy(&bad_c_ver.stderr);
@@ -544,7 +542,7 @@ fn run_in_process_captures_plain_json_and_error_output() {
     assert!(bad_c_ver_stderr.contains("\"ok\":false"));
 
     // Conflicting -C and -R falls through to clap usage error (exit code 2).
-    let conflict = super::run_in_process(&dir, ["-C", repo_str, "-R", repo_str, "status"]);
+    let conflict = pqvcs_cli::run_in_process(&dir, ["-C", repo_str, "-R", repo_str, "status"]);
     assert_eq!(conflict.exit_code, 2);
     assert!(conflict.stdout.is_empty());
     assert!(!conflict.stderr.is_empty());
@@ -598,9 +596,9 @@ fn expand_cli_aliases_skips_lock_timeout_flag() {
     ));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
-    let repo = crate::repo::Repo::init(&tmp, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let repo = pqvcs_cli::repo::Repo::init(&tmp, HashAlgorithm::Sha384, Profile::Default).unwrap();
     fs::write(
-        crate::prefs::local_preferences_path(repo.dir()),
+        pqvcs_cli::prefs::local_preferences_path(repo.dir()),
         "alias.st = status --json\n",
     )
     .unwrap();
@@ -806,10 +804,11 @@ fn builtin_commands_matches_clap_subcommands_without_duplicates() {
         }
     }
 
-    let builtin_commands: BTreeSet<&str> = crate::prefs::BUILTIN_COMMANDS.iter().copied().collect();
+    let builtin_commands: BTreeSet<&str> =
+        pqvcs_cli::prefs::BUILTIN_COMMANDS.iter().copied().collect();
     assert_eq!(
         builtin_commands.len(),
-        crate::prefs::BUILTIN_COMMANDS.len(),
+        pqvcs_cli::prefs::BUILTIN_COMMANDS.len(),
         "prefs::BUILTIN_COMMANDS contains duplicate entries"
     );
     assert_eq!(

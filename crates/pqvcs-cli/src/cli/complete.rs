@@ -181,7 +181,7 @@ fn complete_branches(current: &OsStr) -> Vec<CompletionCandidate> {
     complete_branches_in_dir(&cwd, current)
 }
 
-pub(crate) fn complete_branches_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
+pub fn complete_branches_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
     let Some(prefix) = current.to_str() else {
         return Vec::new();
     };
@@ -210,7 +210,7 @@ fn complete_tags(current: &OsStr) -> Vec<CompletionCandidate> {
     complete_tags_in_dir(&cwd, current)
 }
 
-pub(crate) fn complete_tags_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
+pub fn complete_tags_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
     let Some(prefix) = current.to_str() else {
         return Vec::new();
     };
@@ -240,7 +240,7 @@ fn complete_revisions(current: &OsStr) -> Vec<CompletionCandidate> {
     complete_revisions_in_dir(&cwd, current)
 }
 
-pub(crate) fn complete_revisions_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
+pub fn complete_revisions_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
     let Some(prefix) = current.to_str() else {
         return Vec::new();
     };
@@ -333,7 +333,7 @@ pub(crate) fn complete_revisions_in_dir(cwd: &Path, current: &OsStr) -> Vec<Comp
 /// Completes known repository configuration keys and layered preference keys.
 ///
 /// Works even outside a repository (for example, `ord config get --global`).
-pub(crate) fn complete_config_keys(current: &OsStr) -> Vec<CompletionCandidate> {
+pub fn complete_config_keys(current: &OsStr) -> Vec<CompletionCandidate> {
     let Some(prefix) = current.to_str() else {
         return Vec::new();
     };
@@ -364,7 +364,7 @@ fn complete_workspaces(current: &OsStr) -> Vec<CompletionCandidate> {
     complete_workspaces_in_dir(&cwd, current)
 }
 
-pub(crate) fn complete_workspaces_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
+pub fn complete_workspaces_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
     let Some(prefix) = current.to_str() else {
         return Vec::new();
     };

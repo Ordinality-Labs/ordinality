@@ -9,13 +9,13 @@ use crate::repo::Repo;
 use crate::CliError;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct AliasScan {
-    pub(super) candidate_idx: usize,
-    pub(super) change_dir: Vec<PathBuf>,
-    pub(super) repository: Option<PathBuf>,
+pub struct AliasScan {
+    pub candidate_idx: usize,
+    pub change_dir: Vec<PathBuf>,
+    pub repository: Option<PathBuf>,
 }
 
-pub(super) fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan> {
+pub fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan> {
     let mut change_dir: Vec<PathBuf> = Vec::new();
     let mut repository: Option<PathBuf> = None;
     let mut idx: usize = 1;
@@ -96,7 +96,7 @@ pub(super) fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan>
     None
 }
 
-pub(super) fn expand_cli_aliases_from(
+pub fn expand_cli_aliases_from(
     caller_cwd: Option<&Path>,
     raw_args: Vec<OsString>,
 ) -> Result<Vec<OsString>, CliError> {

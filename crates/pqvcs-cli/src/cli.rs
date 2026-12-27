@@ -9,31 +9,17 @@ use std::time::Duration;
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Command as ClapCommand, CommandFactory, Parser, Subcommand};
 
-mod alias;
+pub(crate) mod alias;
 mod color;
-#[cfg(test)]
-mod color_tests;
-mod complete;
-#[cfg(test)]
-mod complete_tests;
-mod dispatch;
-mod fast_path;
-#[cfg(test)]
-mod fast_path_tests;
-mod help;
+pub(crate) mod complete;
+pub(crate) mod dispatch;
+pub(crate) mod fast_path;
+pub(crate) mod help;
 mod in_process;
-#[cfg(test)]
-mod shallow_help_tests;
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod version_tests;
 
 pub use in_process::{run_in_process, InProcessOutput};
 
 use alias::expand_cli_aliases_from;
-#[cfg(test)]
-use alias::scan_leading_for_alias;
 use fast_path::{match_fast_path, run_fast_path, FastPathCommand};
 
 use crate::commands::abandon::{self, AbandonArgs};
@@ -169,7 +155,7 @@ struct GlobalArgs {
     verbose: bool,
 }
 
-fn parse_lock_timeout(raw: &str) -> Result<Duration, String> {
+pub fn parse_lock_timeout(raw: &str) -> Result<Duration, String> {
     if raw.is_empty() {
         return Err("lock timeout cannot be empty".to_owned());
     }
@@ -212,7 +198,7 @@ fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
     arg_required_else_help = true,
     after_help = CLI_AFTER_HELP
 )]
-struct Cli {
+pub struct Cli {
     #[command(flatten)]
     global: GlobalArgs,
     #[command(subcommand)]
@@ -345,7 +331,7 @@ enum Command {
 }
 
 /// Builds the full top-level `clap::Command` definition for `ord`.
-pub(crate) fn build_cli_command() -> ClapCommand {
+pub fn build_cli_command() -> ClapCommand {
     complete::attach_completers(help::with_categorized_help(Cli::command()))
 }
 
@@ -575,7 +561,7 @@ fn load_ui_preferences(
     }
 }
 
-fn run_with_sinks(
+pub fn run_with_sinks(
     cli: &Cli,
     caller_cwd: Option<&Path>,
     sinks: Option<(OutputBuffer, OutputBuffer)>,

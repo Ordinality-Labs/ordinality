@@ -4,7 +4,7 @@ use std::ffi::OsString;
 
 use clap::Command as ClapCommand;
 
-use super::dispatch::{
+use pqvcs_cli::test_hooks::{
     build_shallow_top_level_command, is_top_level_help_request, parse_cli_from, TopCommand,
 };
 

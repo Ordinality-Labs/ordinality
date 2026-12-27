@@ -22,6 +22,7 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+#[allow(missing_docs)]
 mod cli;
 pub mod commands;
 
@@ -51,6 +52,42 @@ pub use pqvcs_cli_engine::wc;
 pub use pqvcs_cli_proof::proof;
 
 pub use cli::{run_binary, run_in_process, InProcessOutput};
+
+/// Internal test hooks exposed only in debug/test builds for relocated unit
+/// tests under `tests/integration/`. Compiled out completely in release builds.
+#[doc(hidden)]
+#[cfg(any(test, debug_assertions))]
+pub mod test_hooks {
+    pub use crate::cli::alias::{expand_cli_aliases_from, scan_leading_for_alias};
+    pub use crate::cli::complete::{
+        complete_branches_in_dir, complete_config_keys, complete_revisions_in_dir,
+        complete_tags_in_dir, complete_workspaces_in_dir,
+    };
+    pub use crate::cli::dispatch::{
+        build_scoped_command, build_shallow_top_level_command, is_top_level_help_request,
+        parse_cli_from, scan_stage_one, NestedChild, TopCommand,
+    };
+    pub use crate::cli::fast_path::{match_fast_path, FastPath, FastPathCommand};
+    pub use crate::cli::help::{help_topic_text, COMMAND_CATEGORIES, CORE_COMMANDS};
+    pub use crate::cli::{build_cli_command, parse_lock_timeout, run_with_sinks, Cli};
+
+    use crate::commands::BridgeContext;
+    use crate::error::CliError;
+    use crate::keys::{KeyStoreProvider, SignerProvider};
+    use crate::ops::OpIndex;
+    use crate::repo::Repo;
+    use crate::wc::scan::SnapshotReport;
+
+    /// Pre-command preparation for `ord status` (test hook).
+    pub fn prepare_for_status(
+        repo: &Repo,
+        idx: &mut OpIndex,
+        signer: &(impl SignerProvider + ?Sized),
+        key_store: &(impl KeyStoreProvider + ?Sized),
+    ) -> Result<(SnapshotReport, BridgeContext), CliError> {
+        crate::commands::prepare_for_status(repo, idx, signer, key_store)
+    }
+}
 
 /// Registers the `pqvcs-cli-git` bridge provider and the `pqvcs-cli-agent`
 /// dead-run cleanup callback.

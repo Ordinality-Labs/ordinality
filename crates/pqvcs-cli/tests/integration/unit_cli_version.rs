@@ -1,15 +1,17 @@
 //! Unit tests for the `ord version` fast path and directory-free `RunContext`.
 
-use crate::commands::version::{self, VersionArgs, VERSION_BANNER};
-use crate::commands::{OutputBuffer, RunContext};
-use crate::term::Presentation;
+use pqvcs_cli::commands::version::{self, VersionArgs, VERSION_BANNER};
+use pqvcs_cli::commands::RunContext;
+use pqvcs_cli::run_in_process;
+use pqvcs_cli::term::Presentation;
+use pqvcs_cli_runtime::OutputBuffer;
 
 #[test]
 fn version_fast_path_outputs_banner_and_json_with_zero_exit() {
     let cwd = std::env::temp_dir();
     let expected_banner = format!("{VERSION_BANNER}\n");
     for args in [&["version"][..], &["--version"], &["-V"]] {
-        let out = super::run_in_process(&cwd, args);
+        let out = run_in_process(&cwd, args);
         assert_eq!(out.exit_code, 0, "args={args:?}");
         assert_eq!(
             String::from_utf8(out.stdout).unwrap(),
@@ -20,7 +22,7 @@ fn version_fast_path_outputs_banner_and_json_with_zero_exit() {
     }
 
     for args in [&["version", "--json"][..], &["--json", "version"]] {
-        let out = super::run_in_process(&cwd, args);
+        let out = run_in_process(&cwd, args);
         assert_eq!(out.exit_code, 0, "args={args:?}");
         assert!(out.stderr.is_empty(), "args={args:?}");
         let stdout = String::from_utf8(out.stdout).unwrap();

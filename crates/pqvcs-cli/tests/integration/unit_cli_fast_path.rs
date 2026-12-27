@@ -1,7 +1,10 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::fast_path::{match_fast_path, FastPath, FastPathCommand};
+use pqvcs_cli::test_hooks::{
+    match_fast_path, parse_cli_from, run_with_sinks, FastPath, FastPathCommand,
+};
+use pqvcs_cli_runtime::OutputBuffer;
 
 fn os_args(items: &[&str]) -> Vec<OsString> {
     items.iter().map(OsString::from).collect()
@@ -318,7 +321,7 @@ fn run_with_sinks_reuses_caller_cwd_for_c_and_r_and_rejects_conflict() {
     let dir = pqvcs_cli_test_support::TestDir::new("cli-caller-cwd");
     let repo_dir = dir.path().join("repo");
     std::fs::create_dir_all(&repo_dir).unwrap();
-    let init_out = crate::run_in_process(&repo_dir, ["init", "--no-git"]);
+    let init_out = pqvcs_cli::run_in_process(&repo_dir, ["init", "--no-git"]);
     assert_eq!(
         init_out.exit_code,
         0,
@@ -327,17 +330,15 @@ fn run_with_sinks_reuses_caller_cwd_for_c_and_r_and_rejects_conflict() {
     );
 
     // -C with relative path resolved against caller_cwd
-    let cli_c = super::dispatch::parse_cli_from(&os_args(&[
-        "ord", "-C", "repo", "log", "-n", "1", "--json",
-    ]))
-    .expect("parse -C");
-    let stdout_c = crate::commands::OutputBuffer::new();
-    let stderr_c = crate::commands::OutputBuffer::new();
-    super::run_with_sinks(
+    let cli_c = parse_cli_from(&os_args(&["ord", "-C", "repo", "log", "-n", "1", "--json"]))
+        .expect("parse -C");
+    let stdout_c = OutputBuffer::new();
+    let stderr_c = OutputBuffer::new();
+    run_with_sinks(
         &cli_c,
         Some(dir.path()),
         Some((stdout_c.clone(), stderr_c)),
-        crate::term::Presentation::json(),
+        pqvcs_cli::term::Presentation::json(),
         None,
     )
     .expect("-C should resolve relative to caller_cwd");
@@ -345,17 +346,15 @@ fn run_with_sinks_reuses_caller_cwd_for_c_and_r_and_rejects_conflict() {
     assert!(out_c.contains(r#""command":"log""#), "{out_c}");
 
     // -R with relative path resolved against caller_cwd
-    let cli_r = super::dispatch::parse_cli_from(&os_args(&[
-        "ord", "-R", "repo", "log", "-n", "1", "--json",
-    ]))
-    .expect("parse -R");
-    let stdout_r = crate::commands::OutputBuffer::new();
-    let stderr_r = crate::commands::OutputBuffer::new();
-    super::run_with_sinks(
+    let cli_r = parse_cli_from(&os_args(&["ord", "-R", "repo", "log", "-n", "1", "--json"]))
+        .expect("parse -R");
+    let stdout_r = OutputBuffer::new();
+    let stderr_r = OutputBuffer::new();
+    run_with_sinks(
         &cli_r,
         Some(dir.path()),
         Some((stdout_r.clone(), stderr_r)),
-        crate::term::Presentation::json(),
+        pqvcs_cli::term::Presentation::json(),
         None,
     )
     .expect("-R should resolve relative to caller_cwd");
@@ -363,7 +362,7 @@ fn run_with_sinks_reuses_caller_cwd_for_c_and_r_and_rejects_conflict() {
     assert!(out_r.contains(r#""command":"log""#), "{out_r}");
 
     // -C combined with -R must still be rejected
-    let cli_both = super::dispatch::parse_cli_from(&os_args(&[
+    let cli_both = parse_cli_from(&os_args(&[
         "ord", "-C", "repo", "-R", "repo", "log", "-n", "1", "--json",
     ]));
     match cli_both {
@@ -371,14 +370,11 @@ fn run_with_sinks_reuses_caller_cwd_for_c_and_r_and_rejects_conflict() {
             assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
         }
         Ok(cli) => {
-            let err = super::run_with_sinks(
+            let err = run_with_sinks(
                 &cli,
                 Some(dir.path()),
-                Some((
-                    crate::commands::OutputBuffer::new(),
-                    crate::commands::OutputBuffer::new(),
-                )),
-                crate::term::Presentation::json(),
+                Some((OutputBuffer::new(), OutputBuffer::new())),
+                pqvcs_cli::term::Presentation::json(),
                 None,
             )
             .expect_err("-C combined with -R must be rejected");

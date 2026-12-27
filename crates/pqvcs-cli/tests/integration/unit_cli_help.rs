@@ -2,8 +2,7 @@ use std::collections::BTreeMap;
 
 use clap::Command as ClapCommand;
 
-use super::{COMMAND_CATEGORIES, CORE_COMMANDS};
-use crate::cli::build_cli_command;
+use pqvcs_cli::test_hooks::{build_cli_command, COMMAND_CATEGORIES, CORE_COMMANDS};
 
 #[test]
 fn every_visible_top_level_command_appears_in_exactly_one_help_category() {

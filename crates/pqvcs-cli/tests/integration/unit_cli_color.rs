@@ -1,9 +1,6 @@
-#![cfg(test)]
-
 use std::ffi::OsString;
 
-use super::dispatch::parse_cli_from;
-use super::expand_cli_aliases_from;
+use pqvcs_cli::test_hooks::{expand_cli_aliases_from, parse_cli_from};
 
 fn os_args(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
