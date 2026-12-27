@@ -48,7 +48,7 @@ pending row before declared loss; the actual recorded gap is zero.
 ## Incident rehearsal
 
 `m7inc_m7_3_3_disclosure_operator_compromise_and_fork_rehearsal` in
-`crates/pqvcs-server-ops/tests/unit/hosted_incident/part_1.rs` exercises the incident
+`crates/pqvcs-server-hosted-ops/tests/unit/hosted_incident/part_1.rs` exercises the incident
 reducer as one drill chain:
 
 - disclosure alarm: SEV1 routing, scoped mutation/unsafe-read freeze,

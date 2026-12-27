@@ -7,11 +7,11 @@ use pqvcs_hosted_store::transaction::{
 };
 use pqvcs_server_foundation::rec_codec::put_u64;
 use pqvcs_server_foundation::storage::FenceToken;
-use pqvcs_server_ops::hosted_operations::{
+use pqvcs_server_hosted_ops::hosted_operations::{
     AuditAction, AuditAtomicCommitter, AuditChain, AuditEvent, AuditOutcome, HostedOperationsError,
     ScopedMutationFact,
 };
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 
 use crate::control_plane::{
@@ -92,7 +92,7 @@ impl AuditAtomicCommitter for ControlPlaneAtomicCommitter<'_> {
         &mut self,
         mutation: &ScopedMutationFact,
         audit_event: &AuditEvent,
-    ) -> Result<pqvcs_server_ops::hosted_operations::AuditCommitReceipt, HostedOperationsError>
+    ) -> Result<pqvcs_server_hosted_ops::hosted_operations::AuditCommitReceipt, HostedOperationsError>
     {
         if self.success.is_some() || self.inert_retry_success.is_some() {
             return Err(HostedOperationsError::InvalidInput(
@@ -143,7 +143,7 @@ impl AuditAtomicCommitter for ControlPlaneAtomicCommitter<'_> {
         {
             return Err(HostedOperationsError::AuditChainMismatchAfterCommit);
         }
-        let receipt = pqvcs_server_ops::hosted_operations::AuditCommitReceipt {
+        let receipt = pqvcs_server_hosted_ops::hosted_operations::AuditCommitReceipt {
             commit_sequence: success.receipt.revision,
         };
         self.success = Some(success);
