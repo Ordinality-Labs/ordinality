@@ -58,7 +58,7 @@
     "crates/pqvcs-server-hosted-types/src/stop_priority.rs": 1114,
     "crates/pqvcs-server-hosted/src/client_land_sync.rs": 1267,
     "crates/pqvcs-server-hosted/src/closure_backup.rs": 1418,
-    "crates/pqvcs-server-hosted/src/hosted_archive.rs": 2732,
+    "crates/pqvcs-server-hosted/src/hosted_archive.rs": 2725,
     "crates/pqvcs-server-hosted/src/hosted_review.rs": 2011,
     "crates/pqvcs-server-hosted/src/hosted_scope.rs": 1474,
     "crates/pqvcs-server-hosted/src/monitor_f3.rs": 1620,
