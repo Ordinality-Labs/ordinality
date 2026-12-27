@@ -36,9 +36,14 @@ REQUIRED_CLAUDE_LIFECYCLE_HOOKS = (
     "PostToolUse",
 )
 CLAUDE_EDIT_MATCHER_TOKENS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+ASYNC_TOOL_MATCHER_TOKENS = CLAUDE_EDIT_MATCHER_TOKENS | frozenset(
+    {"Agent", "Skill", "Task", "Bash"}
+)
+CLAUDE_POST_TOOL_EXTENDED_MATCHERS = frozenset({"Agent", "Skill"})
+CLAUDE_STOP_HOOK_EVENTS = frozenset({"Stop", "StopFailure", "SubagentStop"})
 MAX_CLAUDE_EDIT_HOOK_TIMEOUT = 10
 MAX_CLAUDE_SESSION_START_TIMEOUT = 10
-MAX_CLAUDE_COMMAND_HOOK_TIMEOUT = 120
+MAX_CLAUDE_COMMAND_HOOK_TIMEOUT = 30
 
 FORBIDDEN_STREAM_GUIDE_PHRASES: tuple[str, ...] = (
     "ask to run them outside it",
@@ -318,7 +323,7 @@ def _is_valid_bounded_timeout(value: Any, max_seconds: int) -> bool:
 
 
 def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[str]:
-    """Validate .claude/settings.json edit hooks are async and every command hook is bounded."""
+    """Validate .claude/settings.json tool/stop hooks are async and command hooks are bounded."""
     violations: list[str] = []
     hooks_map = payload.get("hooks")
     if not isinstance(hooks_map, dict):
@@ -333,6 +338,7 @@ def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) ->
     for event_name, entries in hooks_map.items():
         if not isinstance(event_name, str) or not isinstance(entries, list):
             continue
+        is_stop_event = event_name in CLAUDE_STOP_HOOK_EVENTS
         for idx, entry in enumerate(entries):
             if not isinstance(entry, dict):
                 continue
@@ -344,6 +350,13 @@ def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) ->
             )
             is_edit_pretool = event_name == "PreToolUse" and bool(
                 matcher_tokens & CLAUDE_EDIT_MATCHER_TOKENS
+            )
+            is_async_tool_hook = event_name in {"PreToolUse", "PostToolUse"} and bool(
+                matcher_tokens & ASYNC_TOOL_MATCHER_TOKENS
+            )
+            is_short_tool_hook = is_async_tool_hook and (
+                event_name == "PreToolUse"
+                or not (matcher_tokens & CLAUDE_POST_TOOL_EXTENDED_MATCHERS)
             )
             nested = entry.get("hooks")
             hook_items: list[tuple[str, dict[str, Any]]] = []
@@ -375,16 +388,23 @@ def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) ->
                     )
                 if is_edit_pretool:
                     saw_edit_pretool_hook = True
-                    if hook.get("async") is not True:
-                        violations.append(
-                            f"{source}: {loc} edit PreToolUse hook must set 'async': true "
-                            f"(got {hook.get('async')!r})"
-                        )
-                    if not _is_valid_bounded_timeout(timeout, MAX_CLAUDE_EDIT_HOOK_TIMEOUT):
-                        violations.append(
-                            f"{source}: {loc} edit PreToolUse timeout must be <= "
-                            f"{MAX_CLAUDE_EDIT_HOOK_TIMEOUT}s (got {timeout!r})"
-                        )
+                if is_async_tool_hook and hook.get("async") is not True:
+                    violations.append(
+                        f"{source}: {loc} {event_name} tool hook must set 'async': true "
+                        f"(got {hook.get('async')!r})"
+                    )
+                if is_short_tool_hook and not _is_valid_bounded_timeout(
+                    timeout, MAX_CLAUDE_EDIT_HOOK_TIMEOUT
+                ):
+                    violations.append(
+                        f"{source}: {loc} {event_name} tool hook timeout must be <= "
+                        f"{MAX_CLAUDE_EDIT_HOOK_TIMEOUT}s (got {timeout!r})"
+                    )
+                if is_stop_event and hook.get("async") is not True:
+                    violations.append(
+                        f"{source}: {loc} {event_name} hook must set 'async': true "
+                        f"(got {hook.get('async')!r})"
+                    )
 
     if not saw_edit_pretool_hook:
         violations.append(
