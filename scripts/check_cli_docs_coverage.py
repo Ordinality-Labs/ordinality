@@ -20,9 +20,48 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
+try:
+    from scripts.cli_docs_parity import (
+        ACTION_PARITY_NAMES,
+        ACTION_TABLE_ROW_RE,
+        YAML_ITEM_RE,
+        YAML_SECTION_RE,
+        check_action_manifests_against_readmes,
+        check_duplicate_guide_headings,
+        check_extra_cli_docs,
+        check_guide_subcommands_and_flags,
+        check_pqvcs_sign_docs,
+        extract_action_readme_io,
+        extract_action_yaml_io,
+        extract_markdown_section_by_heading as _extract_markdown_section_by_heading,
+        load_clap_cli_schema,
+    )
+except ModuleNotFoundError:
+    from cli_docs_parity import (  # type: ignore[import-not-found,no-redef]
+        ACTION_PARITY_NAMES,
+        ACTION_TABLE_ROW_RE,
+        YAML_ITEM_RE,
+        YAML_SECTION_RE,
+        check_action_manifests_against_readmes,
+        check_duplicate_guide_headings,
+        check_extra_cli_docs,
+        check_guide_subcommands_and_flags,
+        check_pqvcs_sign_docs,
+        extract_action_readme_io,
+        extract_action_yaml_io,
+        extract_markdown_section_by_heading as _extract_markdown_section_by_heading,
+        load_clap_cli_schema,
+    )
+
 ROOT = Path(__file__).resolve().parents[1]
 CLI_MAIN = ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs"
 CLI_COMMANDS_DIR = ROOT / "crates" / "pqvcs-cli" / "src" / "commands"
+PQVCS_SIGN_SRC_DIR = ROOT / "crates" / "pqvcs-sign" / "src"
+ONRAMP_README = ROOT / "docs" / "onramp" / "README.md"
+EXTRA_CLI_DOCS: tuple[Path, ...] = (
+    ROOT / "AGENTS.md",
+    ROOT / "deploy" / "appliance" / "README.md",
+)
 README = ROOT / "README.md"
 USER_GUIDES: tuple[Path, ...] = (
     ROOT / "docs" / "m2" / "README.md",
@@ -85,10 +124,6 @@ SIGN_HEADING_RE = re.compile(
 )
 DOC_LONG_FLAG_RE = re.compile(r"`(--[a-z][a-z0-9-]*)(?:[\s`<]|$)")
 DOC_SHORT_FLAG_RE = re.compile(r"`(-[A-Za-z])(?:[\s`<]|$)")
-ACTION_TABLE_ROW_RE = re.compile(r"^\|\s*`([a-z][a-z0-9-]*)`\s*\|", re.MULTILINE)
-YAML_SECTION_RE = re.compile(r"^([A-Za-z0-9_-]+):\s*(?:#.*)?$")
-YAML_ITEM_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
-ACTION_PARITY_NAMES: tuple[str, ...] = ("sign", "verify-proof")
 
 
 class CliVariant(NamedTuple):
@@ -585,18 +620,6 @@ def extract_pqvcs_sign_surface(
     return global_longs, global_shorts, command_flags
 
 
-def _extract_markdown_section_by_heading(
-    text: str, heading_re: re.Pattern[str], level: int
-) -> str | None:
-    match = heading_re.search(text)
-    if not match:
-        return None
-    after = text[match.end() :]
-    stop_re = re.compile(rf"^#{{1,{level}}}\s+", re.MULTILINE)
-    stop = stop_re.search(after)
-    return after[: stop.start()] if stop else after
-
-
 def extract_onramp_documented_surface(
     readme_text: str,
 ) -> tuple[set[str], set[str], dict[str, tuple[set[str], set[str]]]]:
@@ -625,41 +648,6 @@ def extract_onramp_documented_surface(
             set(DOC_SHORT_FLAG_RE.findall(section)),
         )
     return global_longs, global_shorts, command_sections
-
-
-def extract_action_yaml_io(action_yml_text: str) -> tuple[list[str], list[str]]:
-    """Extract top-level input and output names from a GitHub Action action.yml."""
-    inputs: list[str] = []
-    outputs: list[str] = []
-    section: str | None = None
-    for line in action_yml_text.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        top_match = YAML_SECTION_RE.match(line)
-        if top_match:
-            key = top_match.group(1)
-            section = key if key in ("inputs", "outputs") else None
-            continue
-        if section is not None:
-            item_match = YAML_ITEM_RE.match(line)
-            if item_match:
-                target = inputs if section == "inputs" else outputs
-                target.append(item_match.group(1))
-    return inputs, outputs
-
-
-def extract_action_readme_io(readme_text: str) -> tuple[list[str], list[str]]:
-    """Extract documented input and output names from an Action README.md."""
-    inputs_section = _extract_markdown_section_by_heading(
-        readme_text, re.compile(r"^##\s+Inputs\s*$", re.MULTILINE), level=2
-    ) or ""
-    outputs_section = _extract_markdown_section_by_heading(
-        readme_text, re.compile(r"^##\s+Outputs\s*$", re.MULTILINE), level=2
-    ) or ""
-    return (
-        ACTION_TABLE_ROW_RE.findall(inputs_section),
-        ACTION_TABLE_ROW_RE.findall(outputs_section),
-    )
 
 
 def check_onramp_and_actions_parity(root: Path = ROOT) -> list[str]:
@@ -754,6 +742,9 @@ def check_coverage_details(
     root: Path = ROOT,
     commands_dir: Path | Sequence[Path] | None = None,
     action_readmes: tuple[Path, ...] | None = None,
+    pqvcs_sign_src: Path | None = None,
+    onramp_readme: Path | None = None,
+    extra_cli_docs: tuple[Path, ...] | None = None,
     include_onramp_and_actions: bool | None = None,
 ) -> CoverageResult:
     """Return (cli_commands, documented_map, visible_surface, hidden_commands, errors)."""
@@ -785,6 +776,39 @@ def check_coverage_details(
 
     present_guides = tuple(g for g in guides if g.is_file())
     documented = extract_documented_commands(present_guides, root=root)
+
+    resolved_cmd_dirs = _resolve_command_source_dirs(resolved_commands_dir)
+    ord_global_flags, ord_commands = load_clap_cli_schema(
+        (main_rs,), resolved_cmd_dirs
+    )
+    errors.extend(check_duplicate_guide_headings(present_guides, root, ord_commands))
+    errors.extend(
+        check_guide_subcommands_and_flags(
+            present_guides, root, ord_global_flags, ord_commands, visible_surface
+        )
+    )
+
+    resolved_extra_docs = (
+        extra_cli_docs
+        if extra_cli_docs is not None
+        else (EXTRA_CLI_DOCS if root.resolve() == ROOT.resolve() else ())
+    )
+    errors.extend(
+        check_extra_cli_docs(resolved_extra_docs, root, ord_global_flags, ord_commands)
+    )
+
+    resolved_sign_src = (
+        pqvcs_sign_src
+        if pqvcs_sign_src is not None
+        else (PQVCS_SIGN_SRC_DIR if root.resolve() == ROOT.resolve() else None)
+    )
+    resolved_onramp = (
+        onramp_readme
+        if onramp_readme is not None
+        else (ONRAMP_README if root.resolve() == ROOT.resolve() else None)
+    )
+    if resolved_sign_src is not None and resolved_onramp is not None:
+        errors.extend(check_pqvcs_sign_docs(resolved_sign_src, resolved_onramp, root))
 
     guide_list = ", ".join(
         g.resolve().relative_to(root.resolve()).as_posix()
@@ -878,6 +902,7 @@ def check_coverage_details(
                 errors.append(
                     f"Public GitHub Action README `{rel}` is not linked from README.md."
                 )
+        errors.extend(check_action_manifests_against_readmes(resolved_action_readmes, root))
     else:
         errors.append(f"README not found: {readme.as_posix()}")
 
@@ -905,6 +930,9 @@ def check_coverage(
     root: Path = ROOT,
     commands_dir: Path | Sequence[Path] | None = None,
     action_readmes: tuple[Path, ...] | None = None,
+    pqvcs_sign_src: Path | None = None,
+    onramp_readme: Path | None = None,
+    extra_cli_docs: tuple[Path, ...] | None = None,
 ) -> tuple[list[str], dict[str, list[str]], list[str]]:
     """Return (cli_commands, documented_map, errors)."""
     result = check_coverage_details(
@@ -914,6 +942,9 @@ def check_coverage(
         root=root,
         commands_dir=commands_dir,
         action_readmes=action_readmes,
+        pqvcs_sign_src=pqvcs_sign_src,
+        onramp_readme=onramp_readme,
+        extra_cli_docs=extra_cli_docs,
     )
     return result.cli_commands, result.documented, result.errors
 
