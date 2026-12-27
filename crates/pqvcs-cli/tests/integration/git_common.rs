@@ -344,4 +344,192 @@ mod tests {
         assert!(parse_cat_file_batch(&stream[..stream.len() - 1], Some(&[id1, id2])).is_err());
         assert!(parse_cat_file_batch(b"bad header\n", None).is_err());
     }
+
+    #[test]
+    fn in_process_git_head_and_refs_match_real_git() {
+        use std::collections::BTreeMap;
+
+        use pqvcs_cli_test_support::git::{
+            git_head_oid, git_head_state, git_object_exists, git_ok, git_refs, git_text,
+            GitHeadState,
+        };
+
+        let ord = OrdHarness::shared("git-in-process-refs-parity");
+        init_git(&ord, "false");
+
+        // Unborn HEAD
+        assert_eq!(
+            git_head_state(&ord),
+            GitHeadState::Unborn {
+                reference: "refs/heads/main".to_owned(),
+            }
+        );
+        assert_eq!(git_head_oid(&ord), None);
+        assert!(git_refs(&ord).is_empty());
+
+        // Attached HEAD with loose ref
+        fs::write(ord.work().join("a.txt"), b"one\n").unwrap();
+        git_ok(&ord, &["add", "a.txt"]);
+        git_ok(&ord, &["commit", "-q", "-m", "first"]);
+        let first = git_text(&ord, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            git_head_state(&ord),
+            GitHeadState::Attached {
+                reference: "refs/heads/main".to_owned(),
+                oid: first.clone(),
+            }
+        );
+        assert_eq!(git_head_oid(&ord), Some(first.clone()));
+        assert!(git_object_exists(&ord, &first));
+        assert!(!git_object_exists(
+            &ord,
+            "0000000000000000000000000000000000000000"
+        ));
+
+        // Second commit + extra refs + pack-refs + loose override
+        git_ok(&ord, &["branch", "topic", &first]);
+        git_ok(&ord, &["update-ref", "refs/ord/parked/main/1", &first]);
+        git_ok(&ord, &["tag", "-a", "v1", "-m", "annotated tag"]);
+        git_ok(&ord, &["pack-refs", "--all"]);
+
+        // Attached HEAD resolved from packed-refs (no loose refs/heads/main)
+        assert!(!ord.work().join(".git/refs/heads/main").exists());
+        assert_eq!(
+            git_head_state(&ord),
+            GitHeadState::Attached {
+                reference: "refs/heads/main".to_owned(),
+                oid: first.clone(),
+            }
+        );
+
+        // Update topic loosely so loose ref overrides packed-refs, and add a new loose ref
+        fs::write(ord.work().join("a.txt"), b"two\n").unwrap();
+        git_ok(&ord, &["commit", "-q", "-a", "-m", "second"]);
+        let second = git_text(&ord, &["rev-parse", "HEAD"]);
+        git_ok(&ord, &["update-ref", "refs/heads/topic", &second]);
+        git_ok(&ord, &["update-ref", "refs/ord/other", &first]);
+
+        let real_refs: BTreeMap<String, String> = String::from_utf8(git_ok(
+            &ord,
+            &["for-each-ref", "--format=%(refname) %(objectname)", "refs/"],
+        ))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let (name, oid) = line.split_once(' ').unwrap();
+            (name.to_owned(), oid.to_owned())
+        })
+        .collect();
+        assert_eq!(git_refs(&ord), real_refs);
+
+        // Detached HEAD
+        git_ok(&ord, &["checkout", "-q", "--detach", &first]);
+        assert_eq!(
+            git_head_state(&ord),
+            GitHeadState::Detached { oid: first.clone() }
+        );
+        assert_eq!(git_head_oid(&ord), Some(first));
+    }
+
+    #[test]
+    fn in_process_commit_tree_listing_matches_real_git_sha1_sha256_and_packed() {
+        use std::collections::BTreeMap;
+
+        use pqvcs_cli_test_support::git::{
+            disable_git_maintenance_at, git_commit_file_paths, git_head_state, git_id_from_hex,
+            git_object_exists, git_ok, git_refs, git_text, read_commit_tree_entries,
+            GitTreeListingEntry,
+        };
+        use pqvcs_kernel::git::GitObjectType;
+
+        let check_repo = |ord: &OrdHarness| {
+            fs::create_dir_all(ord.work().join("deep/nested")).unwrap();
+            fs::create_dir_all(ord.work().join("space dir")).unwrap();
+            fs::write(ord.work().join("a.txt"), b"alpha\n").unwrap();
+            fs::write(ord.work().join("deep/nested/file name.bin"), b"beta\n").unwrap();
+            fs::write(ord.work().join("space dir/utf8-é.txt"), b"gamma\n").unwrap();
+            git_ok(ord, &["add", "--", "."]);
+            git_ok(ord, &["commit", "-q", "-m", "nested tree"]);
+
+            let head = git_text(ord, &["rev-parse", "HEAD"]);
+            let ls_tree = git_ok(ord, &["ls-tree", "-r", "-t", "-z", &head]);
+            let expected: BTreeMap<Vec<u8>, GitTreeListingEntry> = ls_tree
+                .split(|&byte| byte == 0)
+                .filter(|record| !record.is_empty())
+                .map(|record| {
+                    let tab = record.iter().position(|&b| b == b'\t').unwrap();
+                    let meta = &record[..tab];
+                    let path = record[tab + 1..].to_vec();
+                    let mut fields = meta.split(|&b| b == b' ');
+                    let mode = u32::from_str_radix(
+                        std::str::from_utf8(fields.next().unwrap()).unwrap(),
+                        8,
+                    )
+                    .unwrap();
+                    let kind = match fields.next().unwrap() {
+                        b"blob" => GitObjectType::Blob,
+                        b"tree" => GitObjectType::Tree,
+                        b"commit" => GitObjectType::Commit,
+                        other => panic!("unexpected ls-tree kind {other:?}"),
+                    };
+                    let id = git_id_from_hex(std::str::from_utf8(fields.next().unwrap()).unwrap());
+                    (path, GitTreeListingEntry { mode, kind, id })
+                })
+                .collect();
+
+            assert_eq!(read_commit_tree_entries(ord, &head), expected);
+
+            let ls_files = git_ok(ord, &["ls-tree", "-r", "--name-only", "-z", &head]);
+            let mut expected_files: Vec<Vec<u8>> = ls_files
+                .split(|&byte| byte == 0)
+                .filter(|path| !path.is_empty())
+                .map(<[u8]>::to_vec)
+                .collect();
+            expected_files.sort();
+            assert_eq!(git_commit_file_paths(ord, &head), expected_files);
+            head
+        };
+
+        // SHA-1 loose + packed object fallback
+        let sha1_ord = OrdHarness::shared("git-in-process-tree-sha1");
+        init_git(&sha1_ord, "false");
+        let sha1_head = check_repo(&sha1_ord);
+        git_ok(&sha1_ord, &["repack", "-a", "-d", "-q"]);
+        assert!(git_object_exists(&sha1_ord, &sha1_head));
+        assert!(!git_object_exists(
+            &sha1_ord,
+            "1111111111111111111111111111111111111111"
+        ));
+        assert_eq!(
+            git_commit_file_paths(&sha1_ord, &sha1_head).len(),
+            3,
+            "packed fallback should still read commit tree entries"
+        );
+
+        // SHA-256 repository
+        let sha256_ord = OrdHarness::shared("git-in-process-tree-sha256");
+        git_ok(
+            &sha256_ord,
+            &[
+                "init",
+                "--quiet",
+                "--template=",
+                "--object-format=sha256",
+                "-b",
+                "main",
+            ],
+        );
+        disable_git_maintenance_at(&sha256_ord.work());
+        let sha256_head = check_repo(&sha256_ord);
+        assert_eq!(sha256_head.len(), 64);
+        assert_eq!(
+            git_head_state(&sha256_ord).oid(),
+            Some(sha256_head.as_str())
+        );
+        assert_eq!(
+            git_refs(&sha256_ord).get("refs/heads/main"),
+            Some(&sha256_head)
+        );
+        assert!(git_object_exists(&sha256_ord, &sha256_head));
+    }
 }

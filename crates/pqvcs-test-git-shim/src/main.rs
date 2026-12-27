@@ -6,22 +6,13 @@
 
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn env_value(name: &str) -> OsString {
     env::var_os(name).unwrap_or_default()
-}
-
-fn os(text: &str) -> OsString {
-    OsString::from(text)
-}
-
-fn global_arg(flag: &str, value: OsString) -> OsString {
-    let mut out = os(flag);
-    out.push(value);
-    out
 }
 
 fn append_trace(line: &str) {
@@ -35,49 +26,115 @@ fn append_trace(line: &str) {
     let _ = writeln!(file, "{line}");
 }
 
-fn run_git(args: &[OsString]) {
-    let mut command = Command::new(env_value("TEST_REAL_GIT"));
-    command
-        .arg(global_arg("--git-dir=", env_value("TEST_GIT_DIR")))
-        .arg(global_arg("--work-tree=", env_value("TEST_WORK_TREE")))
-        .args(args)
-        .stdin(Stdio::null());
-    let _ = command.status();
+fn git_dir() -> Option<PathBuf> {
+    let dir = env_value("TEST_GIT_DIR");
+    (!dir.is_empty()).then(|| PathBuf::from(dir))
 }
 
-fn update_args(reference: &str, value: OsString) -> Vec<OsString> {
-    vec![os("update-ref"), os(reference), value]
+fn loose_ref_path(git_dir: &Path, reference: &str) -> PathBuf {
+    let mut path = git_dir.to_path_buf();
+    for part in reference.split('/') {
+        if !part.is_empty() {
+            path.push(part);
+        }
+    }
+    path
 }
 
-fn delete_args(reference: &str) -> Vec<OsString> {
-    vec![os("update-ref"), os("-d"), os(reference)]
+fn write_ref_file(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, content);
 }
 
-fn inject_ref(action: &str, commit: &str, reference: &str) {
-    let action = env::var(action).unwrap_or_default();
-    let args = match action.as_str() {
-        "injected" => update_args(reference, env_value(commit)),
-        "parked" => update_args(reference, env_value("TEST_PARKED")),
-        "delete" => delete_args(reference),
-        _ => return,
+fn write_loose_ref(git_dir: &Path, reference: &str, oid: &str) {
+    let oid = oid.trim();
+    if oid.is_empty() {
+        return;
+    }
+    let path = loose_ref_path(git_dir, reference);
+    write_ref_file(&path, &format!("{oid}\n"));
+}
+
+fn remove_from_packed_refs(git_dir: &Path, reference: &str) {
+    let packed_path = git_dir.join("packed-refs");
+    let Ok(contents) = fs::read_to_string(&packed_path) else {
+        return;
     };
-    run_git(&args);
+    let mut out = String::with_capacity(contents.len());
+    let mut removed = false;
+    let mut skip_peeled = false;
+    for line in contents.lines() {
+        if skip_peeled {
+            skip_peeled = false;
+            if line.starts_with('^') {
+                continue;
+            }
+        }
+        let is_target = !line.starts_with('#')
+            && !line.starts_with('^')
+            && line
+                .split_once(' ')
+                .is_some_and(|(_, name)| name.trim() == reference);
+        if is_target {
+            removed = true;
+            skip_peeled = true;
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if removed {
+        let _ = fs::write(&packed_path, out);
+    }
 }
 
-fn inject_head() {
+fn delete_ref(git_dir: &Path, reference: &str) {
+    let path = loose_ref_path(git_dir, reference);
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => {}
+    }
+    remove_from_packed_refs(git_dir, reference);
+}
+
+fn inject_ref(git_dir: &Path, action: &str, commit: &str, reference: &str) {
+    let action = env::var(action).unwrap_or_default();
+    match action.as_str() {
+        "injected" => {
+            if let Ok(oid) = env::var(commit) {
+                write_loose_ref(git_dir, reference, &oid);
+            }
+        }
+        "parked" => {
+            if let Ok(oid) = env::var("TEST_PARKED") {
+                write_loose_ref(git_dir, reference, &oid);
+            }
+        }
+        "delete" => delete_ref(git_dir, reference),
+        _ => {}
+    }
+}
+
+fn inject_head(git_dir: &Path) {
     let action = env::var("TEST_INJECT_HEAD").unwrap_or_default();
     let value = match action.as_str() {
-        "detach-injected" => Some(env_value("TEST_INJECT_HEAD_COMMIT")),
-        "detach-parked" => Some(env_value("TEST_PARKED")),
-        "detach-base" => Some(env_value("TEST_BASE")),
+        "detach-injected" => env::var("TEST_INJECT_HEAD_COMMIT").ok(),
+        "detach-parked" => env::var("TEST_PARKED").ok(),
+        "detach-base" => env::var("TEST_BASE").ok(),
         _ => None,
     };
     if let Some(value) = value {
-        run_git(&[os("update-ref"), os("--no-deref"), os("HEAD"), value]);
+        let oid = value.trim();
+        if !oid.is_empty() {
+            write_ref_file(&git_dir.join("HEAD"), &format!("{oid}\n"));
+        }
         return;
     }
     if action == "attach-topic" {
-        run_git(&[os("symbolic-ref"), os("HEAD"), os("refs/heads/topic")]);
+        write_ref_file(&git_dir.join("HEAD"), "ref: refs/heads/topic\n");
     }
 }
 
@@ -94,28 +151,35 @@ fn inject_once() {
     {
         return;
     }
+    let Some(git_dir) = git_dir() else {
+        return;
+    };
     append_trace("injected");
     inject_ref(
+        &git_dir,
         "TEST_INJECT_MAIN",
         "TEST_INJECT_MAIN_COMMIT",
         "refs/heads/main",
     );
     inject_ref(
+        &git_dir,
         "TEST_INJECT_TOPIC",
         "TEST_INJECT_TOPIC_COMMIT",
         "refs/heads/topic",
     );
     inject_ref(
+        &git_dir,
         "TEST_INJECT_PARKED",
         "TEST_INJECT_PARKED_COMMIT",
         "refs/ord/parked/main/1",
     );
     inject_ref(
+        &git_dir,
         "TEST_INJECT_UNMANAGED",
         "TEST_INJECT_UNMANAGED_COMMIT",
         "refs/ord/other",
     );
-    inject_head();
+    inject_head(&git_dir);
     append_trace("done");
 }
 

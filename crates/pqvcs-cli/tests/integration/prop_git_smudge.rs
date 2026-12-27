@@ -15,15 +15,16 @@ use pqvcs_cli::commands::status::StatusArgs;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::chunk::read_file;
-use pqvcs_kernel::git::{GitCommitRecord, GitId, ObjectFormat, Origin};
+use pqvcs_kernel::git::{GitCommitRecord, GitId, GitObjectType, ObjectFormat, Origin};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry};
 use proptest::prelude::*;
 
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::git::{
-    append_git_config, format_git_filter_command, git_executable, init_git, init_git_on_branch,
-    isolate_git, test_git_shim, RepoTemplate,
+    append_git_config, format_git_filter_command, git_executable, git_head_oid, init_git,
+    init_git_on_branch, isolate_git, read_commit_tree_entries, test_git_shim, GitTreeListingEntry,
+    RepoTemplate,
 };
 use pqvcs_cli_test_support::git::{
     init_default_in_process, ord_command, status_in_process, sync_records, AutoCrlfSpec, EolSpec,
@@ -394,27 +395,7 @@ fn configure_repo(ord: &OrdHarness, case: &Case, filter_process: &str) {
 }
 
 fn git_head_id(ord: &OrdHarness) -> String {
-    let git_dir = ord.work().join(".git");
-    let head = fs::read_to_string(git_dir.join("HEAD")).expect("read .git/HEAD");
-    let trimmed = head.trim();
-    let Some(reference) = trimmed.strip_prefix("ref: ") else {
-        return trimmed.to_owned();
-    };
-    let reference_path = git_dir.join(reference);
-    if reference_path.exists() {
-        return fs::read_to_string(reference_path)
-            .expect("read loose HEAD ref")
-            .trim()
-            .to_owned();
-    }
-    fs::read_to_string(git_dir.join("packed-refs"))
-        .expect("read packed-refs")
-        .lines()
-        .find_map(|line| {
-            let (id, name) = line.split_once(' ')?;
-            (name == reference).then(|| id.to_owned())
-        })
-        .unwrap_or_else(|| panic!("HEAD ref {reference} missing from loose and packed refs"))
+    git_head_oid(ord).expect("HEAD ref missing from loose and packed refs")
 }
 
 fn commit_tree(ord: &OrdHarness, message: &str) -> String {
@@ -423,6 +404,15 @@ fn commit_tree(ord: &OrdHarness, message: &str) -> String {
         ord,
         &["commit", "-q", "-m", message],
         "git commit generated tree",
+    );
+    git_head_id(ord)
+}
+
+fn commit_tracked_tree(ord: &OrdHarness, message: &str) -> String {
+    git_ok(
+        ord,
+        &["commit", "-q", "-a", "-m", message],
+        "git commit -a generated child tree",
     );
     git_head_id(ord)
 }
@@ -453,53 +443,19 @@ fn read_tree_checkout(ord: &OrdHarness, name: &str, commit: &str) -> PathBuf {
     oracle
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct GitEntry {
-    mode: u32,
-    kind: Vec<u8>,
-    id: GitId,
-}
-
+type GitEntry = GitTreeListingEntry;
 type GitEntries = BTreeMap<Vec<u8>, GitEntry>;
 type OrdEntries = BTreeMap<Vec<u8>, TreeEntry>;
 type OracleFiles = BTreeMap<Vec<u8>, Vec<u8>>;
 
-fn parse_ls_tree(output: &[u8]) -> GitEntries {
-    let mut entries = BTreeMap::new();
-    for record in output.split(|&byte| byte == 0) {
-        if record.is_empty() {
-            continue;
-        }
-        let tab = record
-            .iter()
-            .position(|&byte| byte == b'\t')
-            .expect("ls-tree record has a tab");
-        let meta = &record[..tab];
-        let path = record[tab + 1..].to_vec();
-        let mut fields = meta.split(|&byte| byte == b' ');
-        let mode_text = fields.next().expect("ls-tree mode");
-        let kind = fields.next().expect("ls-tree object type").to_vec();
-        let id_text = fields.next().expect("ls-tree object ID");
-        let mode = u32::from_str_radix(std::str::from_utf8(mode_text).unwrap(), 8).unwrap();
-        let id = oid(std::str::from_utf8(id_text).unwrap());
-        entries.insert(path, GitEntry { mode, kind, id });
-    }
-    entries
-}
-
 fn git_entries(ord: &OrdHarness, commit: &str) -> GitEntries {
-    let output = git_ok(
-        ord,
-        &["ls-tree", "-r", "-t", "-z", commit],
-        "git ls-tree commit",
-    );
-    parse_ls_tree(&output)
+    read_commit_tree_entries(ord, commit)
 }
 
 fn oracle_files(root: &Path, entries: &GitEntries) -> OracleFiles {
     entries
         .iter()
-        .filter(|(_, entry)| entry.kind == b"blob")
+        .filter(|(_, entry)| entry.kind == GitObjectType::Blob)
         .map(|(path, _)| {
             let file = path_below(root, path);
             (
@@ -542,7 +498,7 @@ fn imported_record(repo: &Repo, idx: &OpIndex, wanted: &GitId) -> Option<GitComm
 fn blob_paths(entries: &GitEntries) -> BTreeSet<Vec<u8>> {
     entries
         .iter()
-        .filter(|(_, entry)| entry.kind == b"blob")
+        .filter(|(_, entry)| entry.kind == GitObjectType::Blob)
         .map(|(path, _)| path.clone())
         .collect()
 }
@@ -681,7 +637,7 @@ fn check_child_import(
                 String::from_utf8_lossy(path),
                 case
             );
-        } else if child_entry.kind == b"blob" {
+        } else if child_entry.kind == GitObjectType::Blob {
             compare_blob(repo, &child_flat, oracle, path, case, "child import")?;
         } else {
             let child_tree_entry = child_flat.get(path).unwrap_or_else(|| {
@@ -734,7 +690,7 @@ fn run_case(
     copy_initialized_repo(ord_template, &ord);
 
     write_tree(&ord, case.child_attrs, case, true);
-    let child_hex = commit_tree(&ord, "child");
+    let child_hex = commit_tracked_tree(&ord, "child");
     let child_entries = git_entries(&ord, &child_hex);
     let child_oracle_dir = read_tree_checkout(&ord, "oracle-child", &child_hex);
     let child_oracle = oracle_files(&child_oracle_dir, &child_entries);
@@ -861,7 +817,7 @@ fn cli_colocated_status_import_subprocess_smoke() {
     ord_ok(&ord, &["init"], "initialize colocated repo for smoke test");
 
     write_file(&ord, "src/sample.bin", b"line one\r\nline two\nchild\r\n");
-    let child_hex = commit_tree(&ord, "smoke child");
+    let child_hex = commit_tracked_tree(&ord, "smoke child");
     let child_entries = git_entries(&ord, &child_hex);
     let child_oracle_dir = read_tree_checkout(&ord, "oracle-smoke", &child_hex);
     let child_oracle = oracle_files(&child_oracle_dir, &child_entries);

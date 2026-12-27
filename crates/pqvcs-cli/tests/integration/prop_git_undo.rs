@@ -28,9 +28,10 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_cli_test_support::fixture::{
     copy_dir_linking_objects, disk_files as read_disk_files, DiskSkip,
 };
-use pqvcs_cli_test_support::git::{git, init_git};
 use pqvcs_cli_test_support::git::{
-    git_ok, init_default_in_process, ord_ok, save_message_in_process, undo_in_process,
+    git, git_commit_file_paths, git_head_oid, git_head_state, git_object_exists, git_ok, git_refs,
+    init_default_in_process, init_git, ord_ok, save_message_in_process, undo_in_process,
+    GitHeadState,
 };
 use pqvcs_cli_test_support::reference::undo_model::{FileState, OpKind, UndoModel};
 use pqvcs_cli_test_support::{inspect_read_only_clean, join, load, write_work, OrdHarness, Rng};
@@ -256,9 +257,13 @@ fn do_git_commit(ord: &OrdHarness, state: &mut CaseState, step: StepContext) {
     );
     let variant = choose_variant(&mut state.rng, current);
     set_work(ord, path, variant);
-    git_ok(ord, &["add", "--", path]);
     let message = step.message();
-    git_ok(ord, &["commit", "-q", "-m", &message]);
+    if current == 0 {
+        git_ok(ord, &["add", "--", path]);
+        git_ok(ord, &["commit", "-q", "-m", &message]);
+    } else {
+        git_ok(ord, &["commit", "-q", "-a", "-m", &message]);
+    }
     match &mut state.pending {
         Some(pending_import) => {
             pending_import.variant = variant;
@@ -387,25 +392,11 @@ fn oracle_data_in_index(repo: &Repo, idx: &OpIndex) -> GitOracle {
 }
 
 fn actual_refs(ord: &OrdHarness) -> BTreeMap<String, String> {
-    let output = git_ok(ord, &["for-each-ref", "--format=%(refname) %(objectname)"]);
-    std::str::from_utf8(&output)
-        .unwrap()
-        .lines()
-        .map(|line| {
-            let (name, id) = line.split_once(' ').unwrap();
-            (name.to_owned(), id.to_owned())
-        })
-        .collect()
+    git_refs(ord)
 }
 
 fn git_head(ord: &OrdHarness) -> Option<String> {
-    let output = git(ord, ["rev-parse", "--verify", "--quiet", "HEAD"]);
-    if output.status.success() {
-        Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    } else {
-        assert_eq!(output.status.code(), Some(1), "git rev-parse: {output:?}");
-        None
-    }
+    git_head_oid(ord)
 }
 
 fn check_git_oracle(ord: &OrdHarness, oracle: &GitOracle, context: &str) {
@@ -414,57 +405,61 @@ fn check_git_oracle(ord: &OrdHarness, oracle: &GitOracle, context: &str) {
         oracle.refs,
         "managed refs do not equal the export of the View in {context}"
     );
-    let actual_head = git_head(ord);
-    check_head_oracle(ord, &oracle.head, actual_head.as_deref(), context);
-    check_head_tree_oracle(ord, oracle, actual_head.is_some(), context);
+    let actual_head = git_head_state(ord);
+    check_head_oracle(&oracle.head, &actual_head, context);
+    check_head_tree_oracle(ord, oracle, actual_head.oid(), context);
     check_git_status_oracle(ord, oracle, context);
 }
 
-fn check_head_oracle(
-    ord: &OrdHarness,
-    head: &HeadOracle,
-    actual_head: Option<&str>,
-    context: &str,
-) {
+fn check_head_oracle(head: &HeadOracle, actual_head: &GitHeadState, context: &str) {
     match head {
         HeadOracle::AttachedMain(id) => {
             assert_eq!(
-                git_ok(ord, &["symbolic-ref", "HEAD"]),
-                b"refs/heads/main\n",
+                actual_head.symbolic_ref(),
+                Some(MAIN),
                 "HEAD is not attached to main in {context}"
             );
             assert_eq!(
-                actual_head,
+                actual_head.oid(),
                 Some(id.as_str()),
                 "HEAD commit mismatch in {context}"
             );
         }
         HeadOracle::Detached(id) => {
             assert_eq!(
-                actual_head,
+                actual_head.symbolic_ref(),
+                None,
+                "HEAD should be detached in {context}"
+            );
+            assert_eq!(
+                actual_head.oid(),
                 Some(id.as_str()),
                 "detached HEAD commit mismatch in {context}"
             );
         }
         HeadOracle::Unborn => {
-            assert_eq!(actual_head, None, "HEAD should be unborn in {context}");
             assert_eq!(
-                git_ok(ord, &["symbolic-ref", "HEAD"]),
-                b"refs/heads/main\n",
+                actual_head.oid(),
+                None,
+                "HEAD should be unborn in {context}"
+            );
+            assert_eq!(
+                actual_head.symbolic_ref(),
+                Some(MAIN),
                 "unborn HEAD is not main in {context}"
             );
         }
     }
 }
 
-fn check_head_tree_oracle(ord: &OrdHarness, oracle: &GitOracle, has_head: bool, context: &str) {
-    if has_head {
-        let listing = git_ok(ord, &["ls-tree", "-r", "--name-only", "-z", "HEAD"]);
-        let actual: Vec<Vec<u8>> = listing
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-            .map(<[u8]>::to_vec)
-            .collect();
+fn check_head_tree_oracle(
+    ord: &OrdHarness,
+    oracle: &GitOracle,
+    head_oid: Option<&str>,
+    context: &str,
+) {
+    if let Some(head_oid) = head_oid {
+        let actual = git_commit_file_paths(ord, head_oid);
         let expected: Vec<Vec<u8>> = oracle.parent_files.keys().cloned().collect();
         assert_eq!(actual, expected, "HEAD tree paths mismatch in {context}");
     }
@@ -607,10 +602,9 @@ fn do_undo(ord: &OrdHarness, state: &mut CaseState, step: StepContext) -> bool {
     let context = step.context("undo");
     assert_objects_preserved(&objects, ord, &context);
     if let Some(old_head) = old_head {
-        let exists = git(ord, ["cat-file", "-e", old_head.as_str()]);
         assert!(
-            exists.status.success(),
-            "undone Git commit {old_head} is missing in {context}: {exists:?}"
+            git_object_exists(ord, &old_head),
+            "undone Git commit {old_head} is missing in {context}"
         );
     }
     let (import_undone, oracle, after_ops) = inspect_read_only_clean(ord, |repo, idx| {

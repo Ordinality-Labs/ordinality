@@ -20,6 +20,7 @@ use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::history::View;
+use pqvcs_kernel::record::op_type;
 use proptest::prelude::*;
 
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
@@ -33,7 +34,9 @@ use pqvcs_cli_test_support::reference::drift_model::{
     self, branch_for_ref, Commit, CommitGraph, Head, Input, State,
 };
 use pqvcs_cli_test_support::run_property_shard;
-use pqvcs_cli_test_support::{current_view as load_view, trimmed_text as text, OrdHarness};
+use pqvcs_cli_test_support::{
+    current_view as load_view, load_change, trimmed_text as text, OrdHarness,
+};
 
 const CASES: u32 = 100;
 const BASE: Commit = 1;
@@ -313,14 +316,6 @@ fn injected_hash(hashes: &Hashes, label: Commit) -> &String {
     hashes.injected.get(&label).unwrap_or(&hashes.base)
 }
 
-fn hash_with_subject(ord: &OrdHarness, subject: &str) -> Option<String> {
-    let out = git_ok(ord, &["log", "--all", "--format=%H%x09%s"]);
-    String::from_utf8_lossy(&out).lines().find_map(|line| {
-        let (hash, found) = line.split_once('\t')?;
-        (found == subject).then(|| hash.to_owned())
-    })
-}
-
 fn head_disk(ord: &OrdHarness) -> String {
     fs::read_to_string(ord.work().join(".git/HEAD"))
         .unwrap()
@@ -460,6 +455,7 @@ struct CheckContext<'a> {
 }
 
 struct RepositoryState {
+    repo: Repo,
     idx: OpIndex,
     mapping: mapping::Mapping,
     view: View,
@@ -558,8 +554,31 @@ fn run_race(
     converge(&prepared.ord, case)
 }
 
-fn observe_after(prepared: &PreparedCase, case: &CaseInput) -> Result<ObservedCase, TestCaseError> {
-    let repository = hash_with_subject(&prepared.ord, &prepared.subject)
+fn exported_commit_for_subject(state: &RepositoryState, subject: &str) -> Option<String> {
+    let subject_bytes = subject.as_bytes();
+    for op in state.idx.ops().iter().rev() {
+        if op.op_type != op_type::SAVE {
+            continue;
+        }
+        for revision in &op.created {
+            let change = load_change(&state.repo, revision);
+            if change.description.trim_ascii() == subject_bytes {
+                return state
+                    .mapping
+                    .git_for_revision(revision)
+                    .map(|id| hex::encode(id.bytes()));
+            }
+        }
+    }
+    None
+}
+
+fn observe_after(
+    prepared: &PreparedCase,
+    state: &RepositoryState,
+    case: &CaseInput,
+) -> Result<ObservedCase, TestCaseError> {
+    let repository = exported_commit_for_subject(state, &prepared.subject)
         .ok_or_else(|| TestCaseError::fail(format!("exported commit missing: {case:?}")))?;
     let refs = refs(&prepared.ord);
     Ok(ObservedCase { repository, refs })
@@ -670,7 +689,12 @@ fn load_repository_state(
     );
     let mapping = mapping::load(&repo, &idx).unwrap();
     let view = load_view(&repo, &idx);
-    Ok(RepositoryState { idx, mapping, view })
+    Ok(RepositoryState {
+        repo,
+        idx,
+        mapping,
+        view,
+    })
 }
 
 fn branch_label(ctx: &CheckContext<'_>, state: &RepositoryState, branch: &[u8]) -> Option<Commit> {
@@ -822,7 +846,8 @@ fn verify_repository(ctx: &CheckContext<'_>, state: &RepositoryState) -> Result<
 fn run_case(template: &Template, case: &CaseInput) -> Result<(), TestCaseError> {
     let prepared = prepare_case(template, case);
     run_race(&prepared, template, case)?;
-    let observed = observe_after(&prepared, case)?;
+    let state = load_repository_state(&prepared.ord, case)?;
+    let observed = observe_after(&prepared, &state, case)?;
     let ctx = CheckContext {
         ord: &prepared.ord,
         case,
@@ -832,7 +857,6 @@ fn run_case(template: &Template, case: &CaseInput) -> Result<(), TestCaseError> 
     };
     verify_refs(&ctx)?;
     verify_head(&ctx)?;
-    let state = load_repository_state(&prepared.ord, case)?;
     verify_repository(&ctx, &state)
 }
 
@@ -993,4 +1017,81 @@ fn drift_regression_detached_head_interference_seed_0() {
         injected_parent_parked: false,
     };
     run_case(template, &case).unwrap();
+}
+
+#[test]
+fn race_git_mutates_loose_refs_packed_refs_and_head_directly() {
+    let ord = OrdHarness::shared("race-git-direct-refs");
+    init_git(&ord, "false");
+    write(&ord, "story.txt", b"base\n");
+    git_ok(&ord, &["add", "story.txt"]);
+    git_ok(&ord, &["commit", "-q", "-m", "base"]);
+    let base = text(&git_ok(&ord, &["rev-parse", "--verify", "HEAD"]));
+    write(&ord, "story.txt", b"second\n");
+    git_ok(&ord, &["commit", "-q", "-a", "-m", "second"]);
+    let second = text(&git_ok(&ord, &["rev-parse", "--verify", "HEAD"]));
+
+    git_ok(&ord, &["branch", "topic", &base]);
+    git_ok(&ord, &["pack-refs", "--all"]);
+    assert!(!ord.work().join(".git/refs/heads/topic").exists());
+
+    let shim = race_git();
+    let injected = BTreeMap::from([
+        (INJECT_MAIN, base.clone()),
+        (INJECT_TOPIC, second.clone()),
+        (INJECT_PARKED, second.clone()),
+        (INJECT_UNMANAGED, base.clone()),
+        (INJECT_HEAD, base.clone()),
+    ]);
+    let hashes = Hashes {
+        base: base.clone(),
+        parked: base.clone(),
+        unmanaged: base.clone(),
+        injected,
+    };
+    let case = CaseInput {
+        seed: 0,
+        main: RefAction::Injected,
+        topic: RefAction::Delete,
+        parked: RefAction::Injected,
+        unmanaged: RefAction::Delete,
+        head: HeadAction::AttachTopic,
+        injected_parent_parked: false,
+    };
+    let race = RaceGit::new(&ord, &shim);
+    let input = RaceEnv {
+        ord: &ord,
+        hashes: &hashes,
+        case: &case,
+    };
+    let output = run_shim_update(&race, input);
+    assert!(
+        output.status.success(),
+        "shim update-ref failed: stdout {}; stderr {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Verify with real Git that packed ref `topic` was deleted, `main` was updated,
+    // nested `refs/ord/parked/main/1` was created, missing `refs/ord/other` delete was ignored,
+    // and HEAD points to refs/heads/topic.
+    let real_refs: BTreeMap<String, String> = String::from_utf8(git_ok(
+        &ord,
+        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/"],
+    ))
+    .unwrap()
+    .lines()
+    .map(|line| {
+        let (name, oid) = line.split_once(' ').unwrap();
+        (name.to_owned(), oid.to_owned())
+    })
+    .collect();
+    assert_eq!(real_refs.get(MAIN_REF), Some(&base));
+    assert_eq!(real_refs.get(TOPIC_REF), None);
+    assert_eq!(real_refs.get(PARKED_REF), Some(&second));
+    assert_eq!(real_refs.get(UNMANAGED_REF), None);
+    assert_eq!(
+        text(&git_ok(&ord, &["symbolic-ref", "HEAD"])),
+        "refs/heads/topic"
+    );
 }
