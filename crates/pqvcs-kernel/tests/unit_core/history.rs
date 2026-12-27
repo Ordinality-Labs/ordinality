@@ -77,6 +77,12 @@ fn repository_aliases_are_rejected() {
         "gıt~3",
         "ord~1.",
         "G\u{131}T~9",
+        ".git:$DATA",
+        ".ord:$DATA",
+        ".git :$DATA",
+        ".ord.:stream",
+        "GIT~1:$DATA",
+        ".g\u{131}t:$DATA",
     ] {
         assert!(rejected(name.as_bytes()), "{name:?}");
     }
@@ -94,6 +100,8 @@ fn repository_aliases_are_rejected() {
         b"git~",
         b".ord\xff",
         b"ord~\xd9\xa1", // Arabic-Indic digit one: not an ASCII digit
+        b"2026-12-25T12:00.log",
+        b"readme.txt:$DATA",
     ] {
         assert_eq!(check_entry_name(name), Ok(()), "{name:?}");
     }

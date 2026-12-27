@@ -3,10 +3,12 @@
 This runbook documents maintainer-only GitHub repository administration tasks
 for `Ordinality-Labs/ordinality`:
 
-1. Applying the agent-first repository description, curated GitHub discovery
+1. Enabling GitHub Pages (GitHub Actions build source) and deploying the hosted
+   walkthrough via `.github/workflows/pages.yml`.
+2. Applying the agent-first repository description, curated GitHub discovery
    topics, homepage cleanup, GitHub Discussions, and `delete_branch_on_merge`.
-2. Auditing and pruning stale remote branches after an explicit dry-run review.
-3. Verifying `repro.yml` badge health on `main` and running the read-only
+3. Auditing and pruning stale remote branches after an explicit dry-run review.
+4. Verifying `repro.yml` badge health on `main` and running the read-only
    storefront drift audit.
 
 > **Permission boundary and safety guardrail:** Updating repository metadata,
@@ -29,7 +31,32 @@ for `Ordinality-Labs/ordinality`:
 
 ---
 
-## 1. GitHub About metadata, topics, homepage, and Discussions
+## 1. GitHub Pages, About metadata, topics, homepage, and Discussions
+
+### GitHub Pages (hosted walkthrough)
+
+`README.md` promotes `https://ordinality-labs.github.io/ordinality/` as the
+zero-install browser walkthrough deployed from `docs/prototypes/` by
+`.github/workflows/pages.yml`. Enable GitHub Pages in repository settings with
+**GitHub Actions** as the build source (`build_type: "workflow"`), then dispatch
+`.github/workflows/pages.yml` on `main`.
+
+> **Workflow least-privilege guardrail:** Once GitHub Pages is enabled with
+> GitHub Actions as the build source in repository settings, do **not** add
+> `pages: write` to the `build` job in `.github/workflows/pages.yml`; keep
+> `pages: write` scoped strictly to the `deploy` job.
+
+```bash
+# Enable GitHub Pages with GitHub Actions as the build source.
+# (If a legacy branch-based Pages site already exists, switch to --method PUT.)
+gh api --method POST repos/Ordinality-Labs/ordinality/pages \
+  -H "Accept: application/vnd.github+json" \
+  -f build_type=workflow
+
+# Dispatch the Pages workflow on main to publish docs/prototypes/ and verify completion.
+gh workflow run pages.yml --repo Ordinality-Labs/ordinality --ref main
+gh run list --repo Ordinality-Labs/ordinality --workflow pages.yml --branch main --limit 3
+```
 
 ### Agent-first repository description
 
@@ -57,9 +84,11 @@ Use only accurate, preview-honest topics:
 
 ### Homepage URL
 
-Clear any dead or 404 homepage URL (such as the deprecated
-`https://ordinality-projectview.vercel.app` link) by setting `homepage` to an
-empty string `""` until a live, verified HTTP 200 landing page exists.
+Replace any dead or 404 homepage URL (such as the deprecated
+`https://ordinality-projectview.vercel.app` link) with the verified HTTP 200
+hosted walkthrough URL `https://ordinality-labs.github.io/ordinality/` once
+GitHub Pages is live (or `https://ordinality.dev` once live and verified HTTP
+200; otherwise set `homepage` to `""`).
 
 ### Apply settings
 
@@ -83,36 +112,42 @@ gh api --method PUT repos/Ordinality-Labs/ordinality/topics \
 }
 EOF
 
-# Update the agent-first description, clear the broken 404 homepage URL,
-# enable GitHub Discussions (referenced by .github/ISSUE_TEMPLATE/config.yml
-# and CONTRIBUTING.md), and enable automatic head branch deletion on merge.
+# Update the agent-first description, replace the broken 404 homepage URL with
+# the live GitHub Pages walkthrough (or "" until verified HTTP 200), enable
+# GitHub Discussions (referenced by .github/ISSUE_TEMPLATE/config.yml and
+# CONTRIBUTING.md), and enable automatic head branch deletion on merge.
 gh api --method PATCH repos/Ordinality-Labs/ordinality \
   -H "Accept: application/vnd.github+json" \
   -f description="Local-first version control beside Git for parallel coding agents with signed operation history, offline proof receipts, and one-command rollback (early preview)." \
-  -f homepage="" \
+  -f homepage="https://ordinality-labs.github.io/ordinality/" \
   -F has_discussions=true \
   -F delete_branch_on_merge=true
 ```
 
-### Verify settings and community health
+### Verify settings, live URLs, and community health
 
 ```bash
 gh api repos/Ordinality-Labs/ordinality \
-  --jq '{default_branch, description, homepage, has_discussions, delete_branch_on_merge, topics}'
+  --jq '{default_branch, description, homepage, has_pages, has_discussions, delete_branch_on_merge, topics}'
 
 gh api repos/Ordinality-Labs/ordinality/community/profile \
-  --jq '{health_percentage, code_of_conduct: .files.code_of_conduct.name}'
+  --jq '{health_percentage, code_of_conduct: .files.code_of_conduct.name, issue_template: .files.issue_template.html_url}'
+
+# Confirm live HTTP 200 responses for the hosted walkthrough and Discussions.
+curl -fsSI https://ordinality-labs.github.io/ordinality/ | head -n 1
+curl -fsSI https://github.com/Ordinality-Labs/ordinality/discussions | head -n 1
 ```
 
 Expected output confirms:
 
 - `"default_branch": "main"`
 - agent-first preview-honest `"description"`
-- `"homepage": ""` (or a verified HTTP 200 URL)
-- `"has_discussions": true`
+- `"homepage": "https://ordinality-labs.github.io/ordinality/"` (or `""` / another verified HTTP 200 URL)
+- `"has_pages": true` with `https://ordinality-labs.github.io/ordinality/` returning HTTP 200
+- `"has_discussions": true` with `/discussions` returning HTTP 200
 - `"delete_branch_on_merge": true`
 - all curated preview-honest topics above
-- `"health_percentage": 100` with `CODE_OF_CONDUCT.md` detected on `main`
+- `"health_percentage": 100` with both `CODE_OF_CONDUCT.md` and a Markdown issue template (`.github/ISSUE_TEMPLATE/documentation.md`, alongside the structured YAML forms) detected on `main`
 
 ---
 
@@ -120,13 +155,14 @@ Expected output confirms:
 
 ### Background inventory
 
-At the storefront audit snapshot, `origin` accumulated 670 remote branches
-(growing from 343+ in an earlier snapshot), primarily historical task and
-automation refs (`stitch/*`, `m4-task-*`, `m8/*`, `SCRUM-*`, `m4/*`, `devin/*`,
-`cursor/*`, `dependabot/*`). Because many pull requests were squash-merged into
-`main`, `git branch -r --merged origin/main` alone does not identify every
-merged branch; this runbook cross-checks live GitHub pull request state before
-classifying candidates.
+At the latest storefront audit snapshot, `origin` accumulated 1,313 remote
+branches (growing from 670 and 343+ in earlier snapshots), primarily historical
+task and automation refs (`1,057` `stitch/*`, `103` `m4-task-*`, `47` `m8/*`,
+`16` `SCRUM-*`, `10` `m4/*`, `6` `dependabot/*`, `4` `devin/*`, `4` `m5-task-*`,
+`2` `cursor/*`, and `64` other refs). Because many pull requests were
+squash-merged into `main`, `git branch -r --merged origin/main` alone does not
+identify every merged branch; this runbook cross-checks live GitHub pull request
+state before classifying candidates.
 
 ### Mandatory exclusions (never delete)
 
@@ -144,8 +180,8 @@ The dry-run audit must unconditionally exclude:
 ### Step 1: Read-only dry-run audit
 
 Run the following read-only audit into a temporary directory. It modifies no
-remote refs and produces `excluded.txt`, `candidates.txt`, and `review.tsv` for
-maintainer inspection.
+remote refs and produces `excluded.txt`, `candidates.txt`, and
+`manual-review.txt` for maintainer inspection.
 
 ```bash
 AUDIT_DIR="$(mktemp -d)"
@@ -300,6 +336,7 @@ To prevent future storefront regressions without granting CI any write scopes,
 
 - Curated preview-honest topics and agent-first repository description
 - Homepage URL reachability (empty or HTTP 2xx; flags 404/broken links)
+- `has_pages: true` and HTTP 200 reachability of the hosted walkthrough URL in `README.md`
 - `has_discussions: true` and `delete_branch_on_merge: true`
 - Community profile health (`health_percentage: 100` with `CODE_OF_CONDUCT.md`)
 - Latest completed `main` workflow conclusions for `check.yml`, `codeql.yml`,

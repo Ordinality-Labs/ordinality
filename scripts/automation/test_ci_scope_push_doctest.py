@@ -416,6 +416,7 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_REFUSALS_RESULT": "success",
                     "LINUX_E5_RESULT": "skipped",
+                    "LINUX_CLI_SMOKE_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                     "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
@@ -465,8 +466,7 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
                     "WINDOWS_PR_CORE_SHARD_RESULT": "skipped",
                     "WINDOWS_SECONDARY_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_SECONDARY_FAULT_SHARD_RESULT": "skipped",
-                    "WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT": "skipped",
-                    "WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT": "skipped",
+                    "WINDOWS_SECONDARY_NO_DEFAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                     "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
                 }

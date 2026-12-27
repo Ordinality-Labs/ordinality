@@ -528,6 +528,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_docs_static_scope",
                     "test_gha_sccache_and_scoped_caches",
                     "test_required_checks",
+                    "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
@@ -618,6 +619,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_check_static_workers",
                     "test_generate_firewall_graph",
                     "test_sparse_registry_config",
+                    "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",
                 ],
             ),
@@ -628,6 +630,15 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 ["scripts/guard_git.py"],
                 ["test_githooks_guards", "test_naming_guard", "test_privacy_guard"],
+            ),
+            (
+                ["scripts/rust_lexer.py"],
+                [
+                    "test_check_cli_mldsa_cfg",
+                    "test_check_rust_static_guards",
+                    "test_rust_lexer",
+                    "test_visibility_ratchet",
+                ],
             ),
             (["scripts/privacy-guard.py"], ["test_githooks_guards", "test_privacy_guard"]),
             (["scripts/naming-guard.py"], ["test_githooks_guards", "test_naming_guard"]),

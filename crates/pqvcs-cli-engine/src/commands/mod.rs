@@ -29,6 +29,7 @@ pub mod difftool;
 pub mod dry_run;
 pub mod editor;
 pub(crate) mod ext_tool;
+pub mod file_blame;
 pub mod file_diff;
 pub mod file_search;
 pub mod integrate;
@@ -224,7 +225,8 @@ pub fn prepare_for_status(
     key_store: &(impl KeyStoreProvider + ?Sized),
 ) -> Result<(SnapshotReport, BridgeContext), CliError> {
     let mut ctx = prepare_before_snapshot(repo, idx, signer, key_store)?;
-    let report = wc::scan::snapshot_with_context_options(repo, idx, signer, &[], &mut ctx, false)?;
+    let report =
+        wc::scan::snapshot_with_context_options(repo, idx, signer, &[], &mut ctx, false, true)?;
     Ok((report, ctx))
 }
 
