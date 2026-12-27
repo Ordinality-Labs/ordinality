@@ -45,7 +45,7 @@ to `ADAPTERS` in `docs/m9/corpus_tool.py`. `RehearsalAdapter` runs `ord rehearse
   published totals, so nothing was substituted.
 - Results show textual merge behavior only, not compilation or semantics.
 - Gitleaks on the bundled commits reports two dummy test keys in
-  `crates/pqvcs-evidence-gate-adapter/tests/cli_smoke.rs` (PR head content, public).
+  `crates/pqvcs-evidence-gate-adapter/tests/integration/cli_smoke.rs` (PR head content, public).
   The privacy guard passes. Both results are in `manifest.json` under `bundle.scans`.
 
 ## Rehearsal versus the oracle
