@@ -697,6 +697,8 @@ impl<'a> Verify<'a> {
                             delegator: None,
                             label: None,
                             trusted: false,
+                            revoked: false,
+                            revocation_reason: None,
                         });
                     }
                 }
