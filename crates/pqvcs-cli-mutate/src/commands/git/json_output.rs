@@ -145,15 +145,19 @@ pub(super) fn format_push_json(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn format_clone_json(
     command: &str,
     url: &str,
     root: &std::path::Path,
     branch: Option<&str>,
     depth: Option<u32>,
+    filter: Option<&str>,
+    sparse: bool,
+    single_branch: bool,
     recursive: bool,
 ) -> String {
-    json::success_stream(command, 320, |w| {
+    json::success_stream(command, 384, |w| {
         w.object(|obj| {
             obj.field_str("schema", GIT_CLONE_JSON_SCHEMA);
             obj.field_str("url", url);
@@ -166,6 +170,12 @@ pub(super) fn format_clone_json(
                 Some(d) => obj.field_u64("depth", u64::from(d)),
                 None => obj.field_null("depth"),
             }
+            match filter {
+                Some(f) => obj.field_str("filter", f),
+                None => obj.field_null("filter"),
+            }
+            obj.field_bool("sparse", sparse);
+            obj.field_bool("single_branch", single_branch);
             obj.field_bool("recursive", recursive);
             obj.field_bool("colocated", true);
         });
@@ -193,6 +203,55 @@ pub(super) fn format_pull_json(
                 Some(rev) => obj.field_str("revision", rev),
                 None => obj.field_null("revision"),
             }
+        });
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn format_pull_stack_json(
+    command: &str,
+    action: &str,
+    dry_run: bool,
+    remote: &str,
+    branch: Option<&str>,
+    upstream: &str,
+    revision: Option<&str>,
+    stack_branches: &[String],
+    rebased_count: usize,
+    pruned_branches: &[String],
+    skipped_prune_branches: &[String],
+) -> String {
+    json::success_stream(command, 448, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", GIT_PULL_JSON_SCHEMA);
+            obj.field_str("action", action);
+            obj.field_bool("dry_run", dry_run);
+            obj.field_str("remote", remote);
+            match branch {
+                Some(b) => obj.field_str("branch", b),
+                None => obj.field_null("branch"),
+            }
+            obj.field_str("upstream", upstream);
+            match revision {
+                Some(rev) => obj.field_str("revision", rev),
+                None => obj.field_null("revision"),
+            }
+            obj.field_array("stack_branches", |arr| {
+                for b in stack_branches {
+                    arr.str(b);
+                }
+            });
+            obj.field_u64("rebased_count", rebased_count as u64);
+            obj.field_array("pruned_branches", |arr| {
+                for b in pruned_branches {
+                    arr.str(b);
+                }
+            });
+            obj.field_array("skipped_prune_branches", |arr| {
+                for b in skipped_prune_branches {
+                    arr.str(b);
+                }
+            });
         });
     })
 }
