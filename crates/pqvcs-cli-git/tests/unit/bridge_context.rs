@@ -158,3 +158,126 @@ fn git_wc_rules_propagates_core_ignorecase_true_and_false() {
         "git_wc_rules_read_only must honor explicit core.ignorecase = false"
     );
 }
+
+#[test]
+fn linked_worktree_git_wc_rules_uses_common_dir_exclude_and_per_worktree_sparse_checkout() {
+    use pqvcs_cli_core::repo::Repo;
+    use pqvcs_cli_git::git::binary::test_support::TestDir;
+    use pqvcs_cli_git::git::binary::Git;
+
+    let (f, _env, _home) = init_colocated();
+
+    // Create an initial Git commit so `git worktree add` can check out a branch.
+    fs::write(f.repo.root().join("base.txt"), b"base\n").unwrap();
+    let add = real_git(f.repo.root(), &["add", "base.txt"]);
+    assert!(add.status.success(), "{add:?}");
+    let commit = real_git(f.repo.root(), &["commit", "-m", "initial"]);
+    assert!(commit.status.success(), "{commit:?}");
+
+    // Add a linked Git worktree inside a dedicated TestDir for clean teardown.
+    let wt_dir = TestDir::new("bridge-ctx-wt");
+    let wt_root = wt_dir.path().join("linked-wt");
+    let wt_add = real_git(
+        f.repo.root(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-branch",
+            wt_root.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    assert!(wt_add.status.success(), "{wt_add:?}");
+
+    // Initialize and colocate an ord repository inside the linked worktree.
+    let wt_repo = Repo::init(
+        &wt_root,
+        pqvcs_kernel::hash::HashAlgorithm::Sha384,
+        pqvcs_kernel::crypto::keys::Profile::Default,
+    )
+    .unwrap();
+    colocate::colocate(&wt_repo).unwrap();
+
+    // Verify typed semantic accessors on ResolvedGitDirs and Git.
+    let mut ctx = BridgeContext::default();
+    let resolved = ctx.resolved_git_dirs(&wt_repo).unwrap();
+    assert!(resolved.is_linked_worktree);
+    assert_ne!(resolved.git_dir, resolved.common_dir);
+    assert_eq!(
+        resolved.info_exclude_path(),
+        resolved.common_dir.join("info").join("exclude")
+    );
+    assert_eq!(resolved.config_path(), resolved.common_dir.join("config"));
+    assert_eq!(resolved.hooks_dir(), resolved.common_dir.join("hooks"));
+    assert_eq!(
+        resolved.sparse_checkout_path(),
+        resolved.git_dir.join("info").join("sparse-checkout")
+    );
+    assert_eq!(resolved.index_path(), resolved.git_dir.join("index"));
+    assert_eq!(resolved.head_path(), resolved.git_dir.join("HEAD"));
+
+    let git = Git::find(&wt_root).unwrap();
+    assert_eq!(git.info_exclude_path(), resolved.info_exclude_path());
+    assert_eq!(git.config_path(), resolved.config_path());
+    assert_eq!(git.hooks_dir(), resolved.hooks_dir());
+    assert_eq!(git.sparse_checkout_path(), resolved.sparse_checkout_path());
+    assert_eq!(git.index_path(), resolved.index_path());
+    assert_eq!(git.head_path(), resolved.head_path());
+
+    // Cold read, warm cache hit, and read-only path must all resolve
+    // info/exclude from `common_dir/info/exclude`.
+    let cold_rules = git_wc_rules(&wt_repo, Some(&mut ctx)).unwrap();
+    let cold_excludes = cold_rules
+        .excludes
+        .expect("colocated linked worktree must populate excludes");
+    assert!(
+        cold_excludes.contains(&(ExcludeSource::InfoExclude, resolved.info_exclude_path())),
+        "expected common_dir/info/exclude in {cold_excludes:?}"
+    );
+    assert!(
+        !cold_excludes.contains(&(
+            ExcludeSource::InfoExclude,
+            resolved.git_dir.join("info").join("exclude"),
+        )),
+        "must not read per-worktree git_dir/info/exclude"
+    );
+
+    let mut warm_ctx = BridgeContext::default();
+    let warm_rules = git_wc_rules(&wt_repo, Some(&mut warm_ctx)).unwrap();
+    let warm_excludes = warm_rules.excludes.expect("warm cache excludes");
+    assert!(
+        warm_excludes.contains(&(ExcludeSource::InfoExclude, resolved.info_exclude_path())),
+        "warm cache hit must resolve common_dir/info/exclude"
+    );
+
+    let ro_rules = git_wc_rules_read_only(&wt_repo).unwrap();
+    let ro_excludes = ro_rules.excludes.expect("read-only excludes");
+    assert!(
+        ro_excludes.contains(&(ExcludeSource::InfoExclude, resolved.info_exclude_path())),
+        "read-only path must resolve common_dir/info/exclude"
+    );
+
+    // Sparse-checkout isolation: creating common_dir/info/sparse-checkout must
+    // NOT trigger sparse_checkout_exists for the linked worktree; only
+    // per-worktree git_dir/info/sparse-checkout does.
+    let common_sparse = resolved.common_dir.join("info").join("sparse-checkout");
+    fs::create_dir_all(common_sparse.parent().unwrap()).unwrap();
+    fs::write(&common_sparse, b"/*\n").unwrap();
+
+    let mut sparse_ctx_a = BridgeContext::default();
+    assert!(
+        !sparse_ctx_a.sparse_checkout_exists(&resolved),
+        "common_dir/info/sparse-checkout must not affect linked worktree"
+    );
+
+    let wt_sparse = resolved.sparse_checkout_path();
+    fs::create_dir_all(wt_sparse.parent().unwrap()).unwrap();
+    fs::write(&wt_sparse, b"/*\n").unwrap();
+
+    let mut sparse_ctx_b = BridgeContext::default();
+    assert!(
+        sparse_ctx_b.sparse_checkout_exists(&resolved),
+        "per-worktree git_dir/info/sparse-checkout must be detected"
+    );
+}

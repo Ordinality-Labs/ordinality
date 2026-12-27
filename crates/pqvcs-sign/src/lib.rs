@@ -33,6 +33,7 @@ pub(crate) mod json;
 pub mod keys;
 pub(crate) mod oidc;
 pub(crate) mod oidc_jwks;
+pub(crate) mod oidc_pool;
 mod regular_file;
 pub(crate) mod revocation;
 pub(crate) mod rfc3161;
@@ -45,6 +46,12 @@ pub(crate) mod verify_output;
 pub(crate) mod version;
 
 pub use error::ToolError;
+#[doc(hidden)]
+pub use oidc::binding_payload as oidc_binding_payload;
+#[doc(hidden)]
+pub use revocation::{
+    signing_payload as revocation_signing_payload, EntryKind as RevocationEntryKind,
+};
 
 /// Runs the `pqvcs-sign` CLI binary using process arguments and returns its exit code.
 pub fn run_binary() -> std::process::ExitCode {
