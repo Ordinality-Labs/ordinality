@@ -2,7 +2,9 @@
 
 use crate::common;
 
-use pqvcs_evidence_gate_adapter::verifier_admission::verify_verifier_admission_packet;
+use pqvcs_evidence_gate_adapter::verifier_admission::{
+    verify_verifier_admission_packet, verify_verifier_admission_value,
+};
 use pqvcs_evidence_gate_adapter::AdapterError;
 use pqvcs_server_qualification::verifier_admission_checkpoint::{
     verifier_admission_case_inventory, VerifierAdmissionCheckpointError, EXACT_PASS,
@@ -10,6 +12,7 @@ use pqvcs_server_qualification::verifier_admission_checkpoint::{
 };
 use serde_json::{json, Value};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use common::{freeze, sha, COMMIT, TREE};
 
@@ -67,13 +70,19 @@ fn cases() -> Vec<Value> {
         })
         .collect()
 }
-fn closed_packet() -> Value {
-    json!({
-        "schema_version":PACKET_SCHEMA_VERSION,
-        "inventory_schema_version":INVENTORY_SCHEMA_VERSION,
-        "freeze":freeze(),
-        "cases":cases()
+fn base_closed_packet() -> &'static Value {
+    static PACKET: OnceLock<Value> = OnceLock::new();
+    PACKET.get_or_init(|| {
+        json!({
+            "schema_version":PACKET_SCHEMA_VERSION,
+            "inventory_schema_version":INVENTORY_SCHEMA_VERSION,
+            "freeze":freeze(),
+            "cases":cases()
+        })
     })
+}
+fn closed_packet() -> Value {
+    base_closed_packet().clone()
 }
 fn remove(path: &Path) {
     let _ = std::fs::remove_file(path);
@@ -81,7 +90,7 @@ fn remove(path: &Path) {
 
 #[test]
 fn closed_packet_passes_library_with_exact_counts() {
-    let path = common::write_packet("verifier-admission", "closed", &closed_packet());
+    let path = common::write_packet("verifier-admission", "closed", base_closed_packet());
     let verified = verify_verifier_admission_packet(&path, COMMIT, TREE).unwrap();
     assert_eq!(verified.capabilities, 5);
     assert_eq!(
@@ -100,8 +109,7 @@ fn intended_error_position_and_refusal_state_mutants_fail_closed() {
     packet["cases"][0]["mutants"][0]["actual_error"] = json!("ERR_OTHER");
     packet["cases"][0]["mutants"][0]["actual_position"] = json!(18);
     packet["cases"][0]["mutants"][0]["durable_state_after_sha256"] = json!(sha('d'));
-    let path = common::write_packet("verifier-admission", "mutant-exactness", &packet);
-    let error = verify_verifier_admission_packet(&path, COMMIT, TREE).unwrap_err();
+    let error = verify_verifier_admission_value(&packet, COMMIT, TREE).unwrap_err();
     assert!(error
         .to_string()
         .contains("ERR_VERIFIER_ADMISSION_CHECKPOINT_INCOMPLETE"));
@@ -114,27 +122,22 @@ fn intended_error_position_and_refusal_state_mutants_fail_closed() {
     assert_eq!(report.inexact_error_mutants.len(), 1);
     assert_eq!(report.inexact_position_mutants.len(), 1);
     assert_eq!(report.changed_refusal_state_mutants.len(), 1);
-    remove(&path);
 }
 
 #[test]
 fn missing_and_unknown_cases_fail_closed() {
     let mut packet = closed_packet();
     packet["cases"].as_array_mut().unwrap().remove(0);
-    let path = common::write_packet("verifier-admission", "missing-case", &packet);
-    let error = verify_verifier_admission_packet(&path, COMMIT, TREE).unwrap_err();
+    let error = verify_verifier_admission_value(&packet, COMMIT, TREE).unwrap_err();
     assert!(error.to_string().contains("missing_cases=1"));
-    remove(&path);
 
     let mut packet = closed_packet();
     packet["cases"][0]["case_id"] = json!("producer-invented-case");
-    let path = common::write_packet("verifier-admission", "unknown-case", &packet);
-    let error = verify_verifier_admission_packet(&path, COMMIT, TREE).unwrap_err();
+    let error = verify_verifier_admission_value(&packet, COMMIT, TREE).unwrap_err();
     assert!(matches!(
         error,
         AdapterError::VerifierAdmissionCheckpoint(_)
     ));
-    remove(&path);
 }
 
 #[test]
@@ -145,45 +148,37 @@ fn cross_platform_copy_and_output_mismatch_are_refused() {
         .unwrap();
     let mut packet = closed_packet();
     packet["cases"][index]["cross_platform_comparison"]["windows_output_sha256"] = json!(sha('b'));
-    let path = common::write_packet("verifier-admission", "cross-mismatch", &packet);
-    let error = verify_verifier_admission_packet(&path, COMMIT, TREE).unwrap_err();
+    let error = verify_verifier_admission_value(&packet, COMMIT, TREE).unwrap_err();
     assert!(matches!(
         error,
         AdapterError::VerifierAdmissionCheckpoint(_)
     ));
-    remove(&path);
 
     let mut packet = closed_packet();
     packet["cases"][index]["cross_platform_comparison"]["windows_artifact_sha256"] =
         json!(sha('a'));
-    let path = common::write_packet("verifier-admission", "cross-copy", &packet);
-    let error = verify_verifier_admission_packet(&path, COMMIT, TREE).unwrap_err();
+    let error = verify_verifier_admission_value(&packet, COMMIT, TREE).unwrap_err();
     assert!(matches!(
         error,
         AdapterError::VerifierAdmissionCheckpoint(_)
     ));
-    remove(&path);
 }
 
 #[test]
 fn wrong_freeze_and_unknown_shape_are_rejected() {
-    let path = common::write_packet("verifier-admission", "wrong-freeze", &closed_packet());
-    let error = verify_verifier_admission_packet(&path, TREE, COMMIT).unwrap_err();
+    let error = verify_verifier_admission_value(base_closed_packet(), TREE, COMMIT).unwrap_err();
     assert!(matches!(
         error,
         AdapterError::VerifierAdmissionCheckpoint(_)
     ));
-    remove(&path);
 
     let mut malformed = closed_packet();
     malformed["cases"][0]["positive"]["unexpected"] = json!(true);
-    let path = common::write_packet("verifier-admission", "malformed", &malformed);
-    let error = verify_verifier_admission_packet(&path, COMMIT, TREE).unwrap_err();
+    let error = verify_verifier_admission_value(&malformed, COMMIT, TREE).unwrap_err();
     assert!(matches!(error, AdapterError::Shape(_)));
     let rendered = error.to_string();
     assert!(rendered.contains("unexpected field unexpected"));
     assert!(!rendered.contains("ERR_VERIFIER_ADMISSION_CHECKPOINT_INCOMPLETE"));
-    remove(&path);
 }
 
 #[test]
