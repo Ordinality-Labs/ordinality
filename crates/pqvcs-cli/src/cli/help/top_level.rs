@@ -71,6 +71,7 @@ pub(in crate::cli) fn match_top_level_help_kind(raw_args: &[OsString]) -> Option
     let mut seen_no_pager = false;
     let mut seen_time = false;
     let mut seen_json = false;
+    let mut seen_non_interactive = false;
     let mut seen_lock_timeout = false;
     let mut seen_quiet = false;
     let mut seen_verbose = false;
@@ -192,6 +193,14 @@ pub(in crate::cli) fn match_top_level_help_kind(raw_args: &[OsString]) -> Option
                 return None;
             }
             seen_json = true;
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        if text == "--non-interactive" {
+            if seen_non_interactive {
+                return None;
+            }
+            seen_non_interactive = true;
             idx = idx.saturating_add(1);
             continue;
         }
@@ -320,6 +329,7 @@ Options:
       --no-pager                 Write output directly to standard output without spawning a pager
       --time <FORMAT>            Timestamp format for human-readable output (defaults to relative on interactive terminals) [possible values: relative, utc]
       --json                     Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose
+      --non-interactive          Disable interactive prompts and editor launches; fail fast or use non-interactive defaults
       --lock-timeout <DURATION>  Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds)
   -q, --quiet                    Suppress human-readable output on success and non-error warnings
   -v, --verbose                  Emit additional diagnostic context on standard error
@@ -423,6 +433,9 @@ Options:
       --json
           Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose
 
+      --non-interactive
+          Disable interactive prompts and editor launches; fail fast or use non-interactive defaults
+
       --lock-timeout <DURATION>
           Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds)
 
@@ -474,6 +487,7 @@ Options:
       \x1b[1m--no-pager\x1b[0m                 Write output directly to standard output without spawning a pager
       \x1b[1m--time\x1b[0m <FORMAT>            Timestamp format for human-readable output (defaults to relative on interactive terminals) [possible values: relative, utc]
       \x1b[1m--json\x1b[0m                     Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose
+      \x1b[1m--non-interactive\x1b[0m          Disable interactive prompts and editor launches; fail fast or use non-interactive defaults
       \x1b[1m--lock-timeout\x1b[0m <DURATION>  Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds)
   \x1b[1m-q\x1b[0m, \x1b[1m--quiet\x1b[0m                    Suppress human-readable output on success and non-error warnings
   \x1b[1m-v\x1b[0m, \x1b[1m--verbose\x1b[0m                  Emit additional diagnostic context on standard error
@@ -576,6 +590,9 @@ Options:
 
       \x1b[1m--json\x1b[0m
           Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose
+
+      \x1b[1m--non-interactive\x1b[0m
+          Disable interactive prompts and editor launches; fail fast or use non-interactive defaults
 
       \x1b[1m--lock-timeout\x1b[0m <DURATION>
           Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds)
