@@ -80,6 +80,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/workflows/storefront-drift.yml": ("test_storefront_audit",),
+    ".github/workflows/refresh-macos-shard-weights.yml": (
+        "test_check_action_pins",
+        "test_macos_weighted_shard",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/refresh-windows-shard-weights.yml": (
         "test_check_action_pins",
         "test_windows_shard_weights",
@@ -177,6 +183,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/generate-firewall-graph.py": ("test_generate_firewall_graph",),
     "scripts/generate_firewall_graph.py": ("test_generate_firewall_graph",),
     ".config/linux-shard-weights.json": ("test_ci_scope", "test_macos_weighted_shard"),
+    ".config/macos-shard-weights.json": ("test_ci_scope", "test_macos_weighted_shard"),
     ".config/windows-shard-weights.json": ("test_check_ps1", "test_windows_shard_weights"),
     ".config/nextest.toml": ("test_macos_weighted_shard",),
     ".config/nextest-archive-bins.txt": (
@@ -184,8 +191,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_check_debuginfo",
         "test_check_static_workers",
     ),
-    "scripts/update-windows-shard-weights.py": ("test_windows_shard_weights",),
-    "scripts/update_windows_shard_weights.py": ("test_windows_shard_weights",),
+    "scripts/update-windows-shard-weights.py": ("test_macos_weighted_shard", "test_windows_shard_weights"),
+    "scripts/update_windows_shard_weights.py": ("test_macos_weighted_shard", "test_windows_shard_weights"),
     "scripts/check-action-pins.py": ("test_check_action_pins", "test_githooks_guards"),
     "scripts/check_action_pins.py": ("test_check_action_pins", "test_githooks_guards"),
     "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),

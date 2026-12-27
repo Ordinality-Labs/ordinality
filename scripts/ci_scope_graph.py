@@ -269,6 +269,8 @@ LANE_ALIASES: dict[str, str] = {
     "NoDefaultTests": "no_default",
     "e5": "e5",
     "E5": "e5",
+    "https_transport": "https_transport",
+    "HttpsTransport": "https_transport",
 }
 
 
@@ -499,6 +501,7 @@ def load_workspace_closures(
         "e5": compute_closure(E5_STATIC_ROOTS),
         "doctest": compute_closure(doctest_roots),
         "sign_action": compute_closure(SIGN_ACTION_ROOTS, with_root_dev=False),
+        "https_transport": compute_closure(SIGN_ACTION_ROOTS, with_root_dev=True),
         "verify_proof_action": compute_closure(
             VERIFY_PROOF_ACTION_ROOTS, with_root_dev=False
         ),

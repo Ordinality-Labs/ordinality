@@ -188,6 +188,7 @@ def build_weights_manifest(
     default_weight_secs: float = DEFAULT_WEIGHT_SECS,
     shard_overhead_secs: dict[str, float] | None = None,
     m7_probe_overhead_secs: float = DEFAULT_M7_PROBE_OVERHEAD_SECS,
+    include_windows_overheads: bool = True,
 ) -> dict[str, object]:
     """Aggregate parsed JUnit records into a deterministic weights manifest dict."""
     per_test: dict[str, list[float]] = defaultdict(list)
@@ -221,14 +222,16 @@ def build_weights_manifest(
         )
     }
 
-    return {
+    manifest: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "default_weight_secs": round(float(default_weight_secs), 3),
-        "m7_probe_overhead_secs": round(float(m7_probe_overhead_secs), 3),
-        "shard_overhead_secs": overhead,
         "module_weights_secs": module_weights,
         "test_weights_secs": test_weights,
     }
+    if include_windows_overheads:
+        manifest["m7_probe_overhead_secs"] = round(float(m7_probe_overhead_secs), 3)
+        manifest["shard_overhead_secs"] = overhead
+    return manifest
 
 
 def _parse_overhead_arg(raw: str) -> tuple[str, float]:
@@ -311,6 +314,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Optional minimum max absolute weight drift in seconds; records drift_exceeded in --drift-report.",
     )
     parser.add_argument(
+        "--omit-windows-overheads",
+        action="store_true",
+        help="Omit Windows-specific shard_overhead_secs and m7_probe_overhead_secs fields (for macOS manifests).",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print summary and manifest preview without writing the output file.",
@@ -373,6 +381,7 @@ def main(argv: list[str] | None = None) -> int:
         default_weight_secs=args.default_weight,
         shard_overhead_secs=overhead,
         m7_probe_overhead_secs=m7_probe_overhead,
+        include_windows_overheads=not args.omit_windows_overheads,
     )
 
     drift = compute_manifest_drift(old_manifest, manifest)

@@ -5270,7 +5270,7 @@ jobs:
   macos_secondary:
     name: check (macos ${{ matrix.lane }})
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true') && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')
     runs-on: macos-15
     timeout-minutes: 60
     strategy:
@@ -5420,6 +5420,13 @@ jobs:
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
             cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli --features fault-injection --test fault_integration >> "$CARGO_ACTIVE_UNITS_FILE"
           fi
+      - name: Test pqvcs-sign (--features https-transport)
+        if: matrix.lane == 'HttpsTransport'
+        run: |
+          cargo nextest run --locked --profile ci -p pqvcs-sign --features https-transport --lib --test integration
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-sign --features https-transport --lib --test integration >> "$CARGO_ACTIVE_UNITS_FILE"
+          fi
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         env:
@@ -5489,104 +5496,38 @@ jobs:
         with:
           name: macos-nextest-archive
           path: ${{ runner.temp }}
-      - name: Compute weighted macOS shard filter (shard ${{ matrix.shard }}/4)
+      - name: Test CLI, colocation, wire, and proof crates (default features, shard ${{ matrix.shard }}/4)
         run: |
           python3 scripts/automation/macos_weighted_shard.py \
+            --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" \
             --test-list-json "${RUNNER_TEMP}/macos-nextest-list.json" \
-            --weights-file .config/linux-shard-weights.json \
+            --weights-file .config/macos-shard-weights.json \
             --shard "${{ matrix.shard }}" \
             --shard-count 4 \
             --base-config .config/nextest.toml \
-            --output-config "${RUNNER_TEMP}/macos-shard-${{ matrix.shard }}-nextest.toml"
-      - name: Test CLI, colocation, wire, and proof crates (default features, shard ${{ matrix.shard }}/4)
-        run: |
-          cargo-nextest nextest run \
-            --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" \
+            --output-config "${RUNNER_TEMP}/macos-shard-${{ matrix.shard }}-nextest.toml" \
             --workspace-remap . \
-            --config-file "${RUNNER_TEMP}/macos-shard-${{ matrix.shard }}-nextest.toml" \
-            --profile ci-weighted-shard
+            --junit-output target/nextest/ci/junit.xml \
+            --run-nextest
+      - name: Upload macOS shard JUnit XML (shard ${{ matrix.shard }})
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-shard-junit-${{ matrix.shard }}
+          path: target/nextest/ci/junit.xml
+          retention-days: 14
+          if-no-files-found: warn
 
-  macos_extra_checks:
-    name: check (macos extra checks)
+  macos_smoke:
+    name: check (macos smoke)
     needs: [scope, macos_build]
     if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')
     runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Cache Cargo registry and tools
-        uses: ./actions/cargo-registry-cache
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
-        id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
       - name: Restore cargo-nextest cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -5605,7 +5546,7 @@ jobs:
               break
             fi
           done
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
+          if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
             echo "nextest=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Install cargo-nextest
@@ -5880,17 +5821,10 @@ jobs:
           assert refuse_results[0]["exit_code"] == 1, refuse_results
           assert refuse_results[0]["result"]["schema"] == "pqvcs/proof-refusal/v1", refuse_results
           PY
-      - name: Test pqvcs-sign (--features https-transport)
-        run: |
-          cargo nextest run --locked --profile ci -p pqvcs-sign --features https-transport --lib --test integration
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        run: sccache --show-stats
 
   macos:
     name: check (macos apple silicon)
-    needs: [scope, macos_build, macos_clippy, macos_shard, macos_extra_checks, macos_secondary]
+    needs: [scope, macos_build, macos_clippy, macos_shard, macos_smoke, macos_secondary]
     if: always() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'full-ci'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -5911,14 +5845,14 @@ jobs:
           MACOS_BUILD_RESULT: ${{ needs.macos_build.result }}
           MACOS_CLIPPY_RESULT: ${{ needs.macos_clippy.result }}
           MACOS_SHARD_RESULT: ${{ needs.macos_shard.result }}
-          MACOS_EXTRA_CHECKS_RESULT: ${{ needs.macos_extra_checks.result }}
+          MACOS_SMOKE_RESULT: ${{ needs.macos_smoke.result }}
           MACOS_SECONDARY_RESULT: ${{ needs.macos_secondary.result }}
         run: |
           echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, macos_rust=$SCOPE_MACOS_RUST, macos_specific=$SCOPE_MACOS_SPECIFIC, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, lanes=$MACOS_SECONDARY_LANES, event=$EVENT_NAME, full_ci=$FULL_CI)"
           echo "macos_build result: $MACOS_BUILD_RESULT"
           echo "macos_clippy result: $MACOS_CLIPPY_RESULT"
           echo "macos_shard result: $MACOS_SHARD_RESULT"
-          echo "macos_extra_checks result: $MACOS_EXTRA_CHECKS_RESULT"
+          echo "macos_smoke result: $MACOS_SMOKE_RESULT"
           echo "macos_secondary result: $MACOS_SECONDARY_RESULT"
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "Scope classification failed, was cancelled, or did not complete."
@@ -5928,7 +5862,7 @@ jobs:
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                  ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
+                  ( "$MACOS_SMOKE_RESULT" == "skipped" || "$MACOS_SMOKE_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
               echo "macOS checks were skipped for draft pull request."
               exit 0
@@ -5939,12 +5873,12 @@ jobs:
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                  ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
+                  ( "$MACOS_SMOKE_RESULT" == "skipped" || "$MACOS_SMOKE_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
               echo "macOS Rust checks were skipped because this run did not require macOS Rust checks."
               exit 0
             fi
-            echo "macOS job had unexpected result when macOS Rust checks were not required (build=$MACOS_BUILD_RESULT, clippy=$MACOS_CLIPPY_RESULT, shard=$MACOS_SHARD_RESULT, extra_checks=$MACOS_EXTRA_CHECKS_RESULT, secondary=$MACOS_SECONDARY_RESULT)."
+            echo "macOS job had unexpected result when macOS Rust checks were not required (build=$MACOS_BUILD_RESULT, clippy=$MACOS_CLIPPY_RESULT, shard=$MACOS_SHARD_RESULT, smoke=$MACOS_SMOKE_RESULT, secondary=$MACOS_SECONDARY_RESULT)."
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_MACOS_SPECIFIC" != "true" ]]; then
@@ -5952,9 +5886,9 @@ jobs:
               if [[ "$MACOS_BUILD_RESULT" == "success" &&
                     ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
                     ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                    ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
+                    ( "$MACOS_SMOKE_RESULT" == "skipped" || "$MACOS_SMOKE_RESULT" == "success" ) &&
                     ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
-                echo "macOS cache-pruning dry-run passed; clippy, shard, extra_checks, and secondary lanes skipped on non-full-ci pull request."
+                echo "macOS cache-pruning dry-run passed; clippy, shard, smoke, and secondary lanes skipped on non-full-ci pull request."
                 exit 0
               fi
               echo "macOS cache-pruning dry-run failed or had unexpected downstream job result."
@@ -5963,7 +5897,7 @@ jobs:
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                  ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
+                  ( "$MACOS_SMOKE_RESULT" == "skipped" || "$MACOS_SMOKE_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
               echo "macOS Rust checks were skipped on non-full-ci pull request."
               exit 0
@@ -5986,7 +5920,8 @@ jobs:
             "macos_build:$MACOS_BUILD_RESULT" \
             "macos_clippy:$MACOS_CLIPPY_RESULT" \
             "macos_shard:$MACOS_SHARD_RESULT" \
-            "macos_extra_checks:$MACOS_EXTRA_CHECKS_RESULT"; do
+            "macos_smoke:$MACOS_SMOKE_RESULT" \
+            "macos_secondary:$MACOS_SECONDARY_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
             if [[ "$result" != "success" ]]; then
@@ -5994,17 +5929,6 @@ jobs:
               failed=1
             fi
           done
-          if [[ "$SCOPE_FAULT" == "true" || "$SCOPE_NO_DEFAULT" == "true" ]]; then
-            if [[ "$MACOS_SECONDARY_RESULT" != "success" ]]; then
-              echo "macos_secondary failed, was cancelled, or was unexpectedly skipped (result=$MACOS_SECONDARY_RESULT)."
-              failed=1
-            fi
-          else
-            if [[ "$MACOS_SECONDARY_RESULT" != "skipped" && "$MACOS_SECONDARY_RESULT" != "success" ]]; then
-              echo "macos_secondary failed or was cancelled (result=$MACOS_SECONDARY_RESULT)."
-              failed=1
-            fi
-          fi
           exit "$failed"
 
   prune_target_caches:

@@ -726,7 +726,7 @@ class CiScopeWorkflowContractsTest(
         full_outputs = expected_check_outputs(True, True)
         dynamic_matrix_values = {
             "linux_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
-            "macos_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
+            "macos_secondary_lanes": [*json.loads(full_outputs["linux_secondary_lanes"]), "HttpsTransport"],
             "windows_secondary_lanes": json.loads(full_outputs["windows_secondary_lanes"]),
         }
         expanded: list[str] = []
@@ -805,9 +805,10 @@ class CiScopeWorkflowContractsTest(
             "check (macos build)",
             "check (macos clippy)",
             "check (macos shard 1)",
-            "check (macos extra checks)",
+            "check (macos smoke)",
             "check (macos FaultInjection)",
             "check (macos NoDefaultBackend)",
+            "check (macos HttpsTransport)",
             "check (macos apple silicon)",
             "check (windows NoDefaultTests)",
         ):
