@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 13879,
-      "sha384": "sha384:91400af1bba2b2c9f340c659c9a8662567fd4106a5f61707a84561e3435c95dd11f0367612855227f46ad571590599d9",
+      "bytes": 14056,
+      "sha384": "sha384:000d83d8b52560d1c716d94411d764592a0d96e02216f1ddaff76a9568000128295ccc8ee041f36240b5fd906ad86c47",
       "notes": "canonical encoding and domain-tag rules"
     },
     {
@@ -399,8 +399,8 @@
       "path": "docs/format-spec/02-objects.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 14398,
-      "sha384": "sha384:560c003e5d2c4426b8fbf5b2ed90bd2bdb49cbc9625ba1ce9c117e63c4b1d439ca60d7fb75d685645ac5a3c372884483",
+      "bytes": 14418,
+      "sha384": "sha384:73d64b1ef907e5514c8dbdcf6872d5df4b0ec045e111b1563417a3d86a90f7e37634e86c1d92bfc862ce39fe4674b29c",
       "notes": "object formats and chunker contract"
     },
     {
@@ -471,8 +471,8 @@
       "path": "docs/m3/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 53869,
-      "sha384": "sha384:93a1ba851bea683fc5d98a3d5831216abec971993c42b8aaa22fd4702e501820ac2d68bce15d41fffb556f8693f0fc52",
+      "bytes": 57404,
+      "sha384": "sha384:2ea71f6eb7c5c26174114ebc786f1b3603d7dbc34aef62e7a136ee7b4c094eaac6399832064c0dc7a142ab758b7588e8",
       "notes": "M3 Git bridge formats"
     },
     {
