@@ -59,6 +59,12 @@ impl FlatEntries {
         self.inner.get(key.borrow())
     }
 
+    /// Binary-searches for `key`, returning both its sorted index and entry
+    /// reference from a single search.
+    pub fn get_with_index<Q: Borrow<[u8]> + ?Sized>(&self, key: &Q) -> Option<(usize, &Entry)> {
+        self.inner.get_with_index(key.borrow())
+    }
+
     /// Whether `key` is present.
     pub fn contains_key<Q: Borrow<[u8]> + ?Sized>(&self, key: &Q) -> bool {
         self.inner.index_of(key.borrow()).is_some()

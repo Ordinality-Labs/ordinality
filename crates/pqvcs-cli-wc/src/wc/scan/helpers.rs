@@ -255,6 +255,28 @@ pub(super) fn symlink_metadata(path: &Path) -> io::Result<fs::Metadata> {
     fs::symlink_metadata(path)
 }
 
+/// Whether the test-only thread-local `SYMLINK_METADATA_LOG` is currently
+/// capturing calls on the calling thread.
+pub(super) fn is_symlink_metadata_log_active() -> bool {
+    #[cfg(test)]
+    {
+        SYMLINK_METADATA_LOG.with(|log| log.borrow().is_some())
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// Bounded worker count for read-only working-copy directory traversals.
+pub(super) fn scan_worker_count() -> usize {
+    const MAX_SCAN_WORKERS: usize = 8;
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .clamp(1, MAX_SCAN_WORKERS)
+}
+
 pub(super) struct ReusableBufReader<'a, R> {
     inner: R,
     buf: &'a mut [u8],

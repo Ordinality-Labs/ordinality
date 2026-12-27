@@ -1,5 +1,6 @@
 //! Directory traversal and per-entry scanning for [`Scan`].
 
+use std::ffi::OsStr;
 use std::fs::{self, Metadata};
 use std::io;
 use std::path::Path;
@@ -113,6 +114,13 @@ impl<'a> Scan<'a> {
                 }
             }
         }
+        if self.should_walk_parallel(&names) {
+            let result = self.walk_parallel(abs, rel, ignored, in_scope, names);
+            if pushed_scope {
+                self.rules.pop_scope();
+            }
+            return result;
+        }
         let mut result = Ok(());
         for mut dir_entry in names {
             let Some(name) = dir_entry.name.take() else {
@@ -152,7 +160,8 @@ impl<'a> Scan<'a> {
             let cached_meta = dir_entry.take_metadata();
             let entry_res = if entry_scope == ScopeMatch::AncestorOnly {
                 self.descend_ancestor_dir(
-                    &abs.join(&dir_entry.os),
+                    abs,
+                    &dir_entry.os,
                     path,
                     basename_start,
                     ignored,
@@ -161,7 +170,8 @@ impl<'a> Scan<'a> {
                 )
             } else {
                 self.entry(
-                    &abs.join(&dir_entry.os),
+                    abs,
+                    &dir_entry.os,
                     path,
                     basename_start,
                     ignored,
@@ -182,9 +192,11 @@ impl<'a> Scan<'a> {
 
     /// Descends into a proper ancestor directory of [`Scan::path_scope`]
     /// without scanning non-directory entries at the ancestor path itself.
+    #[allow(clippy::too_many_arguments)]
     fn descend_ancestor_dir(
         &mut self,
-        abs: &Path,
+        parent_abs: &Path,
+        os_name: &OsStr,
         path: Vec<u8>,
         basename_start: usize,
         ignored: bool,
@@ -197,13 +209,14 @@ impl<'a> Scan<'a> {
         if let Some(ft) = cached_ft {
             if ft.is_dir() && !ft.is_symlink() {
                 self.mark_seen(&path);
-                return self.entry_dir(abs, path, basename_start, ignored, false);
+                return self.entry_dir(parent_abs, os_name, path, basename_start, ignored, false);
             }
             return Ok(());
         }
+        let child_abs = parent_abs.join(os_name);
         let meta = match cached_meta {
             Some(m) => m,
-            None => match symlink_metadata(abs) {
+            None => match symlink_metadata(&child_abs) {
                 Ok(m) => m,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
                 Err(e) => {
@@ -216,7 +229,7 @@ impl<'a> Scan<'a> {
         let ft = meta.file_type();
         if ft.is_dir() && !ft.is_symlink() {
             self.mark_seen(&path);
-            return self.entry_dir(abs, path, basename_start, ignored, false);
+            return self.entry_dir_abs(&child_abs, path, basename_start, ignored, false);
         }
         Ok(())
     }
@@ -236,9 +249,39 @@ impl<'a> Scan<'a> {
                 .contains(&folded_path_key(self.folding, path))
     }
 
-    /// Directory handling for Step 3: submodule non-descent, ignore filtering,
-    /// and recursive walk.
+    /// Directory handling for Step 3, deferring `parent_abs.join(os_name)`
+    /// until after the ignore check passes.
     fn entry_dir(
+        &mut self,
+        parent_abs: &Path,
+        os_name: &OsStr,
+        path: Vec<u8>,
+        basename_start: usize,
+        ignored: bool,
+        in_scope: bool,
+    ) -> Result<(), CliError> {
+        if self
+            .old
+            .get(&path)
+            .is_some_and(|entry| entry.kind == EntryKind::Submodule)
+        {
+            let child_abs = parent_abs.join(os_name);
+            return self.entry_dir_submodule(&child_abs, path);
+        }
+        let basename = path.get(basename_start..).unwrap_or(&path);
+        let ignored = ignored
+            || self
+                .rules
+                .is_ignored_in_scope_with_basename(&path, basename, true);
+        if ignored && !self.tracked_under(&path) {
+            return Ok(());
+        }
+        let child_abs = parent_abs.join(os_name);
+        self.walk(&child_abs, &path, ignored, in_scope)
+    }
+
+    /// Directory handling for Step 3 when `abs` has already been joined.
+    fn entry_dir_abs(
         &mut self,
         abs: &Path,
         path: Vec<u8>,
@@ -246,27 +289,12 @@ impl<'a> Scan<'a> {
         ignored: bool,
         in_scope: bool,
     ) -> Result<(), CliError> {
-        // A Submodule_Entry is kept whole and its path is not entered,
-        // whatever the submodule checkout holds (Requirement 11.2). Check
-        // for nested-repository markers directly here so checked-out
-        // submodules still emit `Warning::NestedRepository` without
-        // listing their contents.
         if self
             .old
             .get(&path)
             .is_some_and(|entry| entry.kind == EntryKind::Submodule)
         {
-            match nested_repository(abs) {
-                Ok(false) => {}
-                Ok(true) => {
-                    if self.tracked_under(&path) {
-                        self.kept.push(path.clone());
-                        self.warn(Warning::NestedRepository { path });
-                    }
-                }
-                Err(e) => self.unreadable(&path, &e),
-            }
-            return Ok(());
+            return self.entry_dir_submodule(abs, path);
         }
         let basename = path.get(basename_start..).unwrap_or(&path);
         let ignored = ignored
@@ -279,10 +307,31 @@ impl<'a> Scan<'a> {
         self.walk(abs, &path, ignored, in_scope)
     }
 
+    fn entry_dir_submodule(&mut self, abs: &Path, path: Vec<u8>) -> Result<(), CliError> {
+        // A Submodule_Entry is kept whole and its path is not entered,
+        // whatever the submodule checkout holds (Requirement 11.2). Check
+        // for nested-repository markers directly here so checked-out
+        // submodules still emit `Warning::NestedRepository` without
+        // listing their contents.
+        match nested_repository(abs) {
+            Ok(false) => {}
+            Ok(true) => {
+                if self.tracked_under(&path) {
+                    self.kept.push(path.clone());
+                    self.warn(Warning::NestedRepository { path });
+                }
+            }
+            Err(e) => self.unreadable(&path, &e),
+        }
+        Ok(())
+    }
+
     /// Step 3 for one directory entry.
+    #[allow(clippy::too_many_arguments)]
     fn entry(
         &mut self,
-        abs: &Path,
+        parent_abs: &Path,
+        os_name: &OsStr,
         path: Vec<u8>,
         basename_start: usize,
         ignored: bool,
@@ -299,20 +348,20 @@ impl<'a> Scan<'a> {
         if let Some(ft) = cached_ft {
             if ft.is_dir() && !ft.is_symlink() {
                 self.mark_seen(&path);
-                return self.entry_dir(abs, path, basename_start, ignored, true);
+                return self.entry_dir(parent_abs, os_name, path, basename_start, ignored, true);
             }
             if ft.is_file() || ft.is_symlink() {
                 // A file or link has nothing below it, so only an entry or a
                 // Checkout record at exactly this path makes it tracked.
-                let old_entry = self.old.get(&path);
-                let old_rec = self.old_state.records.get(&path);
+                let old_entry = self.old.get_with_index(&path);
+                let old_rec = self.old_state.records.get_with_index(&path);
                 // Empty-directory markers are Git round-trip metadata, not
                 // tracked file content, so they do not make a replacement file
                 // tracked.
                 let has_nondirectory_entry =
-                    old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+                    old_entry.is_some_and(|(_, entry)| entry.kind != EntryKind::Directory);
                 let checkout_record =
-                    old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
+                    old_rec.is_some_and(|(_, r)| !matches!(r.state, PathState::Normal(_)));
                 let basename = path.get(basename_start..).unwrap_or(&path);
                 if !has_nondirectory_entry
                     && !checkout_record
@@ -326,9 +375,10 @@ impl<'a> Scan<'a> {
                 prechecked = Some((old_entry, old_rec));
             }
         }
+        let child_abs = parent_abs.join(os_name);
         let meta = match cached_meta {
             Some(m) => m,
-            None => match symlink_metadata(abs) {
+            None => match symlink_metadata(&child_abs) {
                 Ok(m) => m,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
                 Err(e) => {
@@ -341,22 +391,22 @@ impl<'a> Scan<'a> {
         self.mark_seen(&path);
         let ft = meta.file_type();
         if ft.is_dir() && !ft.is_symlink() {
-            return self.entry_dir(abs, path, basename_start, ignored, true);
+            return self.entry_dir_abs(&child_abs, path, basename_start, ignored, true);
         }
         let (old_entry, old_rec) = match prechecked {
             Some(pair) => pair,
             None => {
                 // A file or link has nothing below it, so only an entry or a
                 // Checkout record at exactly this path makes it tracked.
-                let old_entry = self.old.get(&path);
-                let old_rec = self.old_state.records.get(&path);
+                let old_entry = self.old.get_with_index(&path);
+                let old_rec = self.old_state.records.get_with_index(&path);
                 // Empty-directory markers are Git round-trip metadata, not
                 // tracked file content, so they do not make a replacement file
                 // tracked.
                 let has_nondirectory_entry =
-                    old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+                    old_entry.is_some_and(|(_, entry)| entry.kind != EntryKind::Directory);
                 let checkout_record =
-                    old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
+                    old_rec.is_some_and(|(_, r)| !matches!(r.state, PathState::Normal(_)));
                 let basename = path.get(basename_start..).unwrap_or(&path);
                 if !has_nondirectory_entry
                     && !checkout_record
@@ -370,6 +420,14 @@ impl<'a> Scan<'a> {
                 (old_entry, old_rec)
             }
         };
+        let (old_entry_idx, old_entry) = match old_entry {
+            Some((idx, entry)) => (Some(idx), Some(entry)),
+            None => (None, None),
+        };
+        let (old_rec_idx, old_rec) = match old_rec {
+            Some((idx, rec)) => (Some(idx), Some(rec)),
+            None => (None, None),
+        };
         // Step 4 keeps an Unmaterialized_Path's entry over whatever is here,
         // file, link or anything else, and warns.
         if matches!(
@@ -379,9 +437,11 @@ impl<'a> Scan<'a> {
             return Ok(());
         }
         if ft.is_symlink() {
-            self.symlink(abs, path, &meta, old_rec)
+            self.symlink(&child_abs, path, &meta, old_entry_idx, old_rec_idx, old_rec)
         } else if ft.is_file() {
-            self.file(abs, path, &meta, old_entry, old_rec)
+            let old_entry_pair = old_entry_idx.zip(old_entry);
+            let old_rec_pair = old_rec_idx.zip(old_rec);
+            self.file(&child_abs, path, &meta, old_entry_pair, old_rec_pair)
         } else {
             // A socket, device or FIFO: nothing to read, so the previous
             // entry stays rather than reading as deleted.
@@ -391,11 +451,13 @@ impl<'a> Scan<'a> {
         }
     }
 
-    fn symlink(
+    pub(super) fn symlink(
         &mut self,
         abs: &Path,
         path: Vec<u8>,
         meta: &Metadata,
+        old_entry_idx: Option<usize>,
+        old_rec_idx: Option<usize>,
         old_rec: Option<&WcRecord>,
     ) -> Result<(), CliError> {
         let mtime = mtime_ns(meta);
@@ -406,8 +468,10 @@ impl<'a> Scan<'a> {
             && self.old_state.is_fresh(rec, meta.len(), mtime, fp)
         {
             let entry = entry.clone();
-            self.record(
+            self.record_at(
                 path,
+                old_entry_idx,
+                old_rec_idx,
                 PathState::Normal(entry.clone()),
                 entry,
                 meta.len(),
@@ -436,8 +500,10 @@ impl<'a> Scan<'a> {
             kind: EntryKind::Symlink,
             target,
         };
-        self.record(
+        self.record_at(
             path,
+            old_entry_idx,
+            old_rec_idx,
             PathState::Normal(entry.clone()),
             entry,
             meta.len(),
@@ -447,17 +513,21 @@ impl<'a> Scan<'a> {
         Ok(())
     }
 
-    pub(super) fn record(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_at(
         &mut self,
         path: Vec<u8>,
+        old_entry_idx: Option<usize>,
+        old_rec_idx: Option<usize>,
         state: PathState,
         entry: Entry,
         size: u64,
         mtime_ns: u64,
         fingerprint: Option<WcFingerprint>,
     ) {
-        self.record_state_only(
+        self.record_state_only_at(
             &path,
+            old_rec_idx,
             WcRecord {
                 state,
                 size,
@@ -465,7 +535,7 @@ impl<'a> Scan<'a> {
                 fingerprint,
             },
         );
-        self.set_logical_entry(path, entry);
+        self.set_logical_entry_at(path, old_entry_idx, entry);
     }
 
     pub(super) fn file(
@@ -473,9 +543,17 @@ impl<'a> Scan<'a> {
         abs: &Path,
         path: Vec<u8>,
         meta: &Metadata,
-        old_entry: Option<&'a Entry>,
-        old_rec: Option<&'a WcRecord>,
+        old_entry: Option<(usize, &'a Entry)>,
+        old_rec: Option<(usize, &'a WcRecord)>,
     ) -> Result<(), CliError> {
+        let (old_entry_idx, old_entry) = match old_entry {
+            Some((idx, entry)) => (Some(idx), Some(entry)),
+            None => (None, None),
+        };
+        let (old_rec_idx, old_rec) = match old_rec {
+            Some((idx, rec)) => (Some(idx), Some(rec)),
+            None => (None, None),
+        };
         let mtime = mtime_ns(meta);
         let rec = old_rec;
         let state = rec.map(|r| &r.state);
@@ -522,6 +600,8 @@ impl<'a> Scan<'a> {
                         kind,
                         git_link_target,
                         old_state: state,
+                        old_entry_idx,
+                        old_rec_idx,
                     },
                     id.clone(),
                 )?;
@@ -567,6 +647,8 @@ impl<'a> Scan<'a> {
                     kind,
                     git_link_target,
                     old_state: state,
+                    old_entry_idx,
+                    old_rec_idx,
                 },
             );
         }
@@ -584,6 +666,8 @@ impl<'a> Scan<'a> {
                             kind,
                             git_link_target,
                             old_state: state,
+                            old_entry_idx,
+                            old_rec_idx,
                         },
                     );
                 }
@@ -602,6 +686,8 @@ impl<'a> Scan<'a> {
                             kind,
                             git_link_target,
                             old_state: state,
+                            old_entry_idx,
+                            old_rec_idx,
                         },
                         id,
                     )?;
@@ -631,6 +717,8 @@ impl<'a> Scan<'a> {
                 kind,
                 git_link_target,
                 old_state: state,
+                old_entry_idx,
+                old_rec_idx,
             },
             id,
         )?;

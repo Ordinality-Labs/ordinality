@@ -57,6 +57,8 @@ pub(super) struct FileOutcome<'a> {
     pub(super) kind: EntryKind,
     pub(super) git_link_target: Option<ObjectId>,
     pub(super) old_state: Option<&'a PathState>,
+    pub(super) old_entry_idx: Option<usize>,
+    pub(super) old_rec_idx: Option<usize>,
 }
 
 /// One small file already read into a canonical pre-prefixed `Blob` buffer,
@@ -178,6 +180,8 @@ impl<'a> Scan<'a> {
             kind,
             git_link_target,
             old_state: state,
+            old_entry_idx,
+            old_rec_idx,
         } = outcome;
         // On Windows, or when Git checks symlinks out as plain files, a file
         // holding exactly the symlink target is still that symlink
@@ -191,8 +195,10 @@ impl<'a> Scan<'a> {
             // is only Git's placeholder while the platform rule applies. A
             // normal record makes a later ordinary file read as a file again
             // when `core.symlinks` is enabled.
-            self.record(
+            self.record_at(
                 path,
+                old_entry_idx,
+                old_rec_idx,
                 PathState::Normal(entry.clone()),
                 entry,
                 size,
@@ -214,8 +220,9 @@ impl<'a> Scan<'a> {
                     disk: disk.clone(),
                     reason: reason.clone(),
                 };
-                self.record_state_only(
+                self.record_state_only_at(
                     &path,
+                    old_rec_idx,
                     WcRecord {
                         state: carried,
                         size,
@@ -224,7 +231,7 @@ impl<'a> Scan<'a> {
                     },
                 );
                 if let Some(w) = wanted {
-                    self.set_logical_entry(path, w.clone());
+                    self.set_logical_entry_at(path, old_entry_idx, w.clone());
                 }
             }
             // Untouched since Checkout wrote it (Requirement 8.10).
@@ -239,7 +246,16 @@ impl<'a> Scan<'a> {
                     conflict: conflict.clone(),
                     written: written.clone(),
                 };
-                self.record(path, carried, entry, size, mtime, fp);
+                self.record_at(
+                    path,
+                    old_entry_idx,
+                    old_rec_idx,
+                    carried,
+                    entry,
+                    size,
+                    mtime,
+                    fp,
+                );
             }
             // Partially edited conflict file that still contains conflict
             // markers: keep EntryKind::Conflict and ConflictWritten so
@@ -255,11 +271,13 @@ impl<'a> Scan<'a> {
                         conflict: conflict.clone(),
                         written: written.clone(),
                     };
-                    self.record(path, carried, entry, 0, 0, None);
+                    self.record_at(path, old_entry_idx, old_rec_idx, carried, entry, 0, 0, None);
                 } else {
                     let entry = Entry { kind, target: id };
-                    self.record(
+                    self.record_at(
                         path,
+                        old_entry_idx,
+                        old_rec_idx,
                         PathState::Normal(entry.clone()),
                         entry,
                         size,
@@ -274,8 +292,10 @@ impl<'a> Scan<'a> {
                     kind: EntryKind::Symlink,
                     target: id.clone(),
                 };
-                self.record(
+                self.record_at(
                     path,
+                    old_entry_idx,
+                    old_rec_idx,
                     PathState::SymlinkAsFile { target: id },
                     entry,
                     size,
@@ -285,8 +305,10 @@ impl<'a> Scan<'a> {
             }
             _ => {
                 let entry = Entry { kind, target: id };
-                self.record(
+                self.record_at(
                     path,
+                    old_entry_idx,
+                    old_rec_idx,
                     PathState::Normal(entry.clone()),
                     entry,
                     size,

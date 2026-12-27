@@ -274,6 +274,7 @@ fn scan_revision_with_store_and_rules_inner(
 }
 
 mod batch;
+mod parallel;
 mod paths;
 mod walk;
 use batch::PendingSmallFile;
@@ -425,11 +426,11 @@ impl<'a> Scan<'a> {
         }
     }
 
-    fn warn(&mut self, w: Warning) {
+    pub(super) fn warn(&mut self, w: Warning) {
         self.report.warnings.push(w);
     }
 
-    fn mark_seen(&mut self, path: &[u8]) {
+    pub(super) fn mark_seen(&mut self, path: &[u8]) {
         if !self.watch_seen.is_empty()
             && let Some(&watched) = self.watch_seen.get(path)
         {
@@ -437,14 +438,14 @@ impl<'a> Scan<'a> {
         }
     }
 
-    fn unmark_seen(&mut self, path: &[u8]) {
+    pub(super) fn unmark_seen(&mut self, path: &[u8]) {
         if !self.seen.is_empty() {
             self.seen.remove(path);
         }
     }
 
     /// Keeps `path`'s previous entries and records, and warns (Requirement 8.8).
-    fn unreadable(&mut self, path: &[u8], error: &dyn fmt::Display) {
+    pub(super) fn unreadable(&mut self, path: &[u8], error: &dyn fmt::Display) {
         self.kept.push(path.to_vec());
         self.warn(Warning::Unreadable {
             path: path.to_vec(),
@@ -455,14 +456,28 @@ impl<'a> Scan<'a> {
     /// Records a `WcRecord` for `path` in the delta tracker without rebuilding
     /// a full `WcState` map.
     fn record_state_only(&mut self, path: &[u8], new_rec: WcRecord) {
-        if let Some(idx) = self.old_state.records.index_of(path) {
+        let idx = self.old_state.records.index_of(path);
+        self.record_state_only_at(path, idx, new_rec);
+    }
+
+    /// Records a `WcRecord` for `path` using a precomputed `old_state.records`
+    /// index (`None` means `path` is absent from `old_state.records`).
+    pub(super) fn record_state_only_at(
+        &mut self,
+        path: &[u8],
+        idx: Option<usize>,
+        new_rec: WcRecord,
+    ) {
+        if let Some(idx) = idx {
             if let Some(slot) = self.visited_records.get_mut(idx) {
                 *slot = true;
             }
             if let Some((_, old_rec)) = self.old_state.records.get_index(idx)
                 && *old_rec == new_rec
             {
-                self.upserts.remove(path);
+                if !self.upserts.is_empty() {
+                    self.upserts.remove(path);
+                }
                 if !self.gains_freshness
                     && !self.old_state.is_fresh(
                         old_rec,
@@ -554,7 +569,14 @@ impl<'a> Scan<'a> {
     /// Records `entry` at `path` in the logical new Tree without allocating or
     /// inserting into `entry_delta` when it matches `old`.
     pub(super) fn set_logical_entry(&mut self, path: Vec<u8>, entry: Entry) {
-        if let Some(idx) = self.old.index_of(&path) {
+        let idx = self.old.index_of(&path);
+        self.set_logical_entry_at(path, idx, entry);
+    }
+
+    /// Records `entry` at `path` using a precomputed `old` index (`None` means
+    /// `path` is absent from `old`).
+    pub(super) fn set_logical_entry_at(&mut self, path: Vec<u8>, idx: Option<usize>, entry: Entry) {
+        if let Some(idx) = idx {
             if let Some(slot) = self.visited_old.get_mut(idx) {
                 *slot = true;
             }
@@ -563,7 +585,9 @@ impl<'a> Scan<'a> {
                 .get_index(idx)
                 .is_some_and(|(_, old_entry)| *old_entry == entry)
             {
-                self.entry_delta.remove(&path);
+                if !self.entry_delta.is_empty() {
+                    self.entry_delta.remove(&path);
+                }
                 return;
             }
         }

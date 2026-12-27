@@ -157,6 +157,11 @@ impl<V> PathArenaMap<V> {
         self.entries.get(idx).map(|(_, v)| v)
     }
 
+    fn get_with_index(&self, needle: &[u8]) -> Option<(usize, &V)> {
+        let idx = self.index_of(needle)?;
+        self.entries.get(idx).map(|(_, v)| (idx, v))
+    }
+
     fn get_mut(&mut self, needle: &[u8]) -> Option<&mut V> {
         let idx = self.index_of(needle)?;
         self.entries.get_mut(idx).map(|(_, v)| v)
@@ -557,6 +562,12 @@ impl WcRecords {
     /// Returns a reference to the record for `key`, if present.
     pub fn get<Q: Borrow<[u8]> + ?Sized>(&self, key: &Q) -> Option<&WcRecord> {
         self.inner.get(key.borrow())
+    }
+
+    /// Binary-searches for `key`, returning both its sorted index and record
+    /// reference from a single search.
+    pub fn get_with_index<Q: Borrow<[u8]> + ?Sized>(&self, key: &Q) -> Option<(usize, &WcRecord)> {
+        self.inner.get_with_index(key.borrow())
     }
 
     /// Returns a mutable reference to the record for `key`, if present.

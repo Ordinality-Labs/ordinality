@@ -43,6 +43,15 @@ fn wc_records_arena_lookup_range_retain_and_compaction() {
         records.get_index(0).map(|(p, r)| (p, r.size)),
         Some((b"dir/000/long_segment_for_compaction_000.txt".as_slice(), 0))
     );
+    assert_eq!(
+        records
+            .get_with_index(b"dir/000/long_segment_for_compaction_000.txt".as_slice())
+            .map(|(idx, r)| (idx, r.size)),
+        Some((0, 0))
+    );
+    assert!(records
+        .get_with_index(b"nonexistent.txt".as_slice())
+        .is_none());
 
     // Range and descendant queries.
     let desc = records.descendant_indices(b"dir/010");
