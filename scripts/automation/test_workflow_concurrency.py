@@ -535,6 +535,26 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
                 self.assertEqual(eval_group(config.group, draft_target_labeled), f"{prefix}-4004")
                 self.assertNotEqual(eval_group(config.group, draft_target_labeled), sync_group)
 
+    def test_check_workflow_serializes_prune_target_caches(self) -> None:
+        text = (WORKFLOWS_DIR / "check.yml").read_text(encoding="utf-8")
+        configs = extract_concurrency_configs(text)
+        push_a = {
+            "github.event_name": "push",
+            "github.ref": "refs/heads/main",
+            "github.run_id": "5001",
+            "github.event.action": None,
+            "github.event.pull_request.draft": None,
+            "github.event.label.name": None,
+        }
+        push_b = {**push_a, "github.run_id": "5002"}
+
+        prune_configs = [c for c in configs if c.scope == "job:prune_target_caches"]
+        self.assertEqual(len(prune_configs), 1)
+        prune_cfg = prune_configs[0]
+        self.assertFalse(eval_cancel_in_progress(prune_cfg.cancel_in_progress, push_a))
+        self.assertEqual(eval_group(prune_cfg.group, push_a), "prune-target-caches-refs/heads/main")
+        self.assertEqual(eval_group(prune_cfg.group, push_b), "prune-target-caches-refs/heads/main")
+
     def test_codeql_serializes_non_pr_events_by_ref_without_cancellation(self) -> None:
         codeql_path = WORKFLOWS_DIR / "codeql.yml"
         text = codeql_path.read_text(encoding="utf-8")
