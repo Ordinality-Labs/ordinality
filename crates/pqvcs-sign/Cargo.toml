@@ -18,8 +18,11 @@ bench = false
 [features]
 # Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
 # --no-default-features gives the Interim_Build (interim algorithm ID).
-default = ["mldsa-context", "pqvcs-kernel/default", "pqvcs-keystore/default"]
+default = ["mldsa-context", "pkcs11", "pqvcs-kernel/default", "pqvcs-keystore/default"]
 mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-keystore/mldsa-context", "pqvcs-platform-signers/mldsa-context"]
+# Native PKCS#11 HSM / smart-card module loading via cryptoki. Enabled by
+# default in pqvcs-sign; --no-default-features disables it alongside mldsa-context.
+pkcs11 = ["pqvcs-keystore/pkcs11", "pqvcs-platform-signers/pkcs11"]
 # Opt-in HTTPS transport over rustls (with aws-lc-rs) for cloud KMS signing,
 # online OIDC JWKS discovery, and transparency log submission. Off by default
 # so default pqvcs-sign builds remain strictly zero-network.

@@ -107,6 +107,9 @@ fault-injection = [
 # `proof-push`, `sync-status`, and HTTPS enrollment bundle fetch). Off by
 # default so offline `ord` builds remain strictly zero-network.
 hosted-client = ["pqvcs-cli-hosted/hosted-client"]
+# Opt-in native PKCS#11 HSM / smart-card module loading via cryptoki. Off by
+# default so standalone `ord` builds skip compiling cryptoki / libloading.
+pkcs11 = ["pqvcs-keystore/pkcs11"]
 
 [dependencies]
 # Lower-level domain crates with features forwarded as above so leaf command

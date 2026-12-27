@@ -38,6 +38,7 @@ const PKCS11_HELPER_VAR: &str = "PQVCS_PKCS11_HELPER";
 /// Environment variable for a default PKCS#11 shared library path when `module-path` is omitted from the URI.
 const PKCS11_MODULE_VAR: &str = "PQVCS_PKCS11_MODULE";
 /// Environment variable for the PKCS#11 user PIN.
+#[cfg(feature = "pkcs11")]
 const PKCS11_PIN_VAR: &str = "PQVCS_PKCS11_PIN";
 /// Environment variable for a local PKCS#11 token store directory (testing/mock HSM).
 const PKCS11_TOKEN_DIR_VAR: &str = "PQVCS_PKCS11_TOKEN_DIR";
@@ -411,6 +412,7 @@ enum BackendImpl {
     /// Local vault / token / mock-KMS key pair loaded from a private backend directory.
     LocalVault { pair: KeyPair },
     /// Native PKCS#11 HSM / smart-card handle backed by `pqvcs-platform-signers`.
+    #[cfg(feature = "pkcs11")]
     NativePkcs11(pqvcs_platform_signers::pkcs11::NativePkcs11Handle),
 }
 
@@ -431,6 +433,7 @@ impl fmt::Debug for BackendImpl {
                 .debug_struct("LocalVault")
                 .field("key_id", &pair.key_id())
                 .finish(),
+            #[cfg(feature = "pkcs11")]
             Self::NativePkcs11(handle) => fmt::Debug::fmt(handle, f),
         }
     }
@@ -441,6 +444,7 @@ impl BackendImpl {
         match self {
             Self::Helper { public, .. } => public,
             Self::LocalVault { pair } => pair.public(),
+            #[cfg(feature = "pkcs11")]
             Self::NativePkcs11(handle) => handle.public_key(),
         }
     }
@@ -448,6 +452,7 @@ impl BackendImpl {
     fn sign(&self, message: &[u8]) -> Result<Signature, KernelError> {
         match self {
             Self::LocalVault { pair } => pair.sign(message),
+            #[cfg(feature = "pkcs11")]
             Self::NativePkcs11(handle) => handle.sign(message),
             Self::Helper {
                 program,
@@ -703,6 +708,7 @@ fn lookup_native_os_keychain(
     }
 }
 
+#[cfg(feature = "pkcs11")]
 fn extract_pkcs11_pin_from_uri(uri: &str) -> Option<Zeroizing<String>> {
     let (_, query) = uri.split_once('?')?;
     for pair in query.split('&') {
@@ -775,29 +781,43 @@ impl Pkcs11Signer {
                 ),
             });
         };
-        let env_pin = env(PKCS11_PIN_VAR)
-            .filter(|v| !v.is_empty())
-            .and_then(|v| v.into_string().ok())
-            .map(Zeroizing::new);
-        let uri_pin = extract_pkcs11_pin_from_uri(uri);
-        let pin = env_pin.or(uri_pin);
-        let opts = pqvcs_platform_signers::pkcs11::Pkcs11OpenOptions {
-            module_path: &module,
-            slot_id,
-            token,
-            object,
-            pin: pin.as_deref().map(String::as_str),
-        };
-        let handle = pqvcs_platform_signers::pkcs11::open_native_pkcs11(&opts).map_err(
-            |e: pqvcs_platform_signers::pkcs11::Pkcs11Error| KeyStoreError::Backend {
+        #[cfg(feature = "pkcs11")]
+        {
+            let env_pin = env(PKCS11_PIN_VAR)
+                .filter(|v| !v.is_empty())
+                .and_then(|v| v.into_string().ok())
+                .map(Zeroizing::new);
+            let uri_pin = extract_pkcs11_pin_from_uri(uri);
+            let pin = env_pin.or(uri_pin);
+            let opts = pqvcs_platform_signers::pkcs11::Pkcs11OpenOptions {
+                module_path: &module,
+                slot_id,
+                token,
+                object,
+                pin: pin.as_deref().map(String::as_str),
+            };
+            let handle = pqvcs_platform_signers::pkcs11::open_native_pkcs11(&opts).map_err(
+                |e: pqvcs_platform_signers::pkcs11::Pkcs11Error| KeyStoreError::Backend {
+                    backend: "pkcs11",
+                    reason: e.to_string(),
+                },
+            )?;
+            Ok(Self {
+                uri: uri.to_owned(),
+                inner: BackendImpl::NativePkcs11(handle),
+            })
+        }
+        #[cfg(not(feature = "pkcs11"))]
+        {
+            let _ = slot_id;
+            Err(KeyStoreError::Backend {
                 backend: "pkcs11",
-                reason: e.to_string(),
-            },
-        )?;
-        Ok(Self {
-            uri: uri.to_owned(),
-            inner: BackendImpl::NativePkcs11(handle),
-        })
+                reason: format!(
+                    "native PKCS#11 module loading ('{}') is disabled in this build; rebuild with `--features pkcs11` or configure {PKCS11_HELPER_VAR} / {PKCS11_TOKEN_DIR_VAR}",
+                    module.display()
+                ),
+            })
+        }
     }
 }
 
@@ -948,3 +968,7 @@ mod tests {
         assert!(verify_signature(signer.public_key(), msg, &sig).is_ok());
     }
 }
+
+#[cfg(test)]
+#[path = "signer_pkcs11_tests.rs"]
+mod pkcs11_tests;
