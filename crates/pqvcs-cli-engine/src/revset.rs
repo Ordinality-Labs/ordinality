@@ -715,26 +715,11 @@ pub fn resolve_set(
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let view = current_view_from(repo.store(), idx)?;
-    resolve_set_with(repo, repo.store(), idx, view.as_ref(), expr, ctx)
+    let mut c = HashMap::new();
+    resolve_set_with_cached(repo, repo.store(), idx, view.as_ref(), expr, ctx, &mut c)
 }
 
-/// Evaluates a composable revset expression using `store` and an explicit
-/// effective [`View`].
-pub fn resolve_set_with(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    idx: &OpIndex,
-    view: Option<&View>,
-    expr: &str,
-    ctx: &mut impl RevsetContext,
-) -> Result<HashSet<ObjectId>, CliError> {
-    let mut cache = HashMap::new();
-    resolve_set_with_cached(repo, store, idx, view, expr, ctx, &mut cache)
-}
-
-/// Evaluates a composable revset expression using `store` and an explicit
-/// effective [`View`], reusing and populating `cache` with every `Change`
-/// decoded during evaluation.
+/// Evaluates a revset using `store`, `view`, and a reusable `Change` cache.
 pub fn resolve_set_with_cached(
     repo: &Repo,
     store: &dyn ObjectStore,
