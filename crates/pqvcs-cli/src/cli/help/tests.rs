@@ -277,14 +277,54 @@ fn top_level_help_fast_path_matches_valid_invocations_and_rejects_invalid_or_con
 
     let os = |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };
 
-    assert_eq!(
-        match_top_level_help_kind(&os(&["ord"])),
-        Some(TopLevelHelpKind::ShortStderr)
-    );
-    assert_eq!(
-        match_top_level_help_kind(&os(&["/usr/local/bin/ord"])),
-        Some(TopLevelHelpKind::ShortStderr)
-    );
+    for bin in [
+        "ord",
+        "/usr/local/bin/ord",
+        "ord.exe",
+        "ORD.EXE",
+        "/usr/local/bin/ord.exe",
+    ] {
+        assert_eq!(
+            match_top_level_help_kind(&os(&[bin])),
+            Some(TopLevelHelpKind::ShortStderr),
+            "bin={bin}"
+        );
+        assert_eq!(
+            match_top_level_help_kind(&os(&[bin, "-h"])),
+            Some(TopLevelHelpKind::ShortStdout),
+            "bin={bin} -h"
+        );
+        for long_args in [
+            &[bin, "--help"][..],
+            &[bin, "help"],
+            &[bin, "help", "--all"],
+        ] {
+            assert_eq!(
+                match_top_level_help_kind(&os(long_args)),
+                Some(TopLevelHelpKind::LongStdout),
+                "args={long_args:?}"
+            );
+        }
+    }
+    #[cfg(windows)]
+    for bin in ["ORD", r"C:\Program Files\Ordinality\ord.exe"] {
+        assert_eq!(
+            match_top_level_help_kind(&os(&[bin, "--help"])),
+            Some(TopLevelHelpKind::LongStdout),
+            "bin={bin}"
+        );
+    }
+    #[cfg(not(windows))]
+    assert_eq!(match_top_level_help_kind(&os(&["ORD", "--help"])), None);
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        assert_eq!(
+            match_top_level_help_kind(&[OsString::from_vec(vec![0xff]), OsString::from("--help")]),
+            None
+        );
+    }
+    assert_eq!(match_top_level_help_kind(&[]), None);
     for short_stdout in [
         &["ord", "-h"][..],
         &["ord", "--color=never", "-h"],
@@ -320,6 +360,8 @@ fn top_level_help_fast_path_matches_valid_invocations_and_rejects_invalid_or_con
     }
     for fallthrough in [
         &["ord-fault", "--help"][..],
+        &["ord-fault.exe", "--help"],
+        &["ord.exe.bak", "--help"],
         &["ord", "-C", ".", "-R", ".", "--help"],
         &["ord", "-R", ".", "-C", ".", "-h"],
         &["ord", "-R", "a", "-R", "b", "--help"],
