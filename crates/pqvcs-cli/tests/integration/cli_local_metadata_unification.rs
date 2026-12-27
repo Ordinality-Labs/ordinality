@@ -38,7 +38,48 @@ fn assert_ok(out: &std::process::Output, label: &str) {
 }
 
 fn contains_rel_path(output: &str, rel: &str) -> bool {
-    output.contains(rel) || output.replace("\\\\", "/").replace('\\', "/").contains(rel)
+    if output.contains(rel) {
+        return true;
+    }
+    let mut normalized = String::with_capacity(output.len());
+    let mut prev_backslash = false;
+    for ch in output.chars() {
+        if ch == '\\' {
+            if !prev_backslash {
+                normalized.push('/');
+                prev_backslash = true;
+            }
+        } else {
+            normalized.push(ch);
+            prev_backslash = false;
+        }
+    }
+    normalized.contains(rel)
+}
+
+#[test]
+fn contains_rel_path_matches_windows_escaped_and_json_paths() {
+    let win_path = PathBuf::from(r"C:\Users\runner\repo\.ord\git\export-pending");
+    let err = pqvcs_cli_core::error::CliError::corrupt_local_metadata(
+        win_path,
+        "malformed export marker line",
+    );
+    let human_display = err.to_string();
+    let human_diag = err.diagnostic().render_terminal();
+    let json_envelope = pqvcs_cli_runtime::json::error("verify", &err);
+
+    assert!(
+        contains_rel_path(&human_display, "git/export-pending"),
+        "human display: {human_display}"
+    );
+    assert!(
+        contains_rel_path(&human_diag, "git/export-pending"),
+        "human diagnostic: {human_diag}"
+    );
+    assert!(
+        contains_rel_path(&json_envelope, "git/export-pending"),
+        "json envelope: {json_envelope}"
+    );
 }
 
 fn find_first_object_file(dir: &Path) -> Option<PathBuf> {
