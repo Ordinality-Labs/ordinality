@@ -18,7 +18,8 @@ use pqvcs_hosted_service::daemon_telemetry::TELEMETRY_DAEMON_KIND;
 use pqvcs_hosted_service::daemon_witness::WITNESS_DAEMON_KIND;
 use pqvcs_hosted_service::license::{
     inspect_license_file, load_and_verify_license, ApplianceLicensePayload, EnterpriseEntitlement,
-    LicenseError, LicenseGate, LicenseStatus, LicenseTier, SignedApplianceLicense,
+    LicenseError, LicenseGate, LicenseInspectionReport, LicenseStatus, LicenseTier,
+    SignedApplianceLicense, VerifiedApplianceLicense,
 };
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -483,8 +484,9 @@ fn daemons_fail_closed_when_appliance_license_missing_tampered_unentitled_or_exp
 
     // Restore valid license and verify expiration past grace fails closed via check_time_ms.
     fs::write(&out.license_file, &orig_license).expect("restore license");
-    let verified = load_and_verify_license(&out.license_file, &out.license_issuer_public_key)
-        .expect("verify restored license");
+    let verified: VerifiedApplianceLicense =
+        load_and_verify_license(&out.license_file, &out.license_issuer_public_key)
+            .expect("verify restored license");
     let past_grace = verified.payload().grace_ends_at_ms() + 1_000;
     let orig_backup_conf = fs::read_to_string(&out.backup_config).expect("read backup.conf");
     let expired_backup_conf = format!("{orig_backup_conf}license.check_time_ms = {past_grace}\n");
@@ -552,7 +554,8 @@ fn license_status_inspection_reports_active_grace_expired_and_tampered() {
     .unwrap();
 
     // Active report
-    let active = inspect_license_file(&lic_path, &pub_path, payload.issued_at_ms + 1_000);
+    let active: LicenseInspectionReport =
+        inspect_license_file(&lic_path, &pub_path, payload.issued_at_ms + 1_000);
     assert!(active.signature_valid);
     assert_eq!(active.status, "active");
     assert!(active.enterprise_writes_unlocked);

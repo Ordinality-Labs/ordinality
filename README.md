@@ -727,8 +727,7 @@ adoption and air-gapped enterprise security deployments:
 - **Self-hosted single-tenant only:** Commercial licenses target self-hosted
   single-tenant appliance deployments (see [deploy/appliance/README.md](deploy/appliance/README.md)).
   Hosted multi-tenant SaaS, self-serve billing, and public witness networks
-  remain out of scope while M8 external rollout gates (`g1` and `g3`) remain
-  closed.
+  remain out of scope.
 - **100% offline ML-DSA-87 license verification:** Enterprise appliances verify
   canonical ML-DSA-87 signed license files locally using `pqvcs-kernel` and
   `aws-lc-rs` with zero phone-home telemetry and zero outbound network calls.

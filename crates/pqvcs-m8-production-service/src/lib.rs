@@ -44,7 +44,6 @@ use pqvcs_hosted_service::ingress::{
     IngressContextProvider, IngressError, IngressEvaluationSnapshot, IngressEvaluationView,
     PayloadScopeError, PayloadScopeExtractor, ProductionDispatcher,
 };
-use pqvcs_hosted_service::license::LicenseGate;
 use pqvcs_hosted_service::operations::{FileOperationsSink, ServiceOperationsAdapter};
 use pqvcs_hosted_service::operators::{IndependentOperatorBinding, IndependentOperatorBindings};
 use pqvcs_hosted_service::recovery::RecoveryCoordinator;
@@ -1861,41 +1860,7 @@ fn run(config_path: &Path) -> Result<(), String> {
         })?;
     let domain = FixtureControlDomain::new(fixed_hex::<16>(admission_config, "fixtureDomainHex")?)
         .map_err(|error| format!("ERR_M8_SERVICE_CONFIG: fixture domain {}", error.code()))?;
-    let mut admission = ScopedServiceAdmission::isolated_fixture_control(inputs.clone(), domain);
-    if self_hosted_appliance || config.get("license").is_some() {
-        let license_gate = match config.get("license") {
-            None => LicenseGate::missing(),
-            Some(license_cfg) if license_cfg.is_object() => {
-                match (
-                    license_cfg.get("file").and_then(Value::as_str),
-                    license_cfg
-                        .get("issuerPublicKeyFile")
-                        .and_then(Value::as_str),
-                ) {
-                    (Some(license_rel), Some(issuer_rel)) => {
-                        match (
-                            resolve_path(&base, license_rel),
-                            resolve_path(&base, issuer_rel),
-                        ) {
-                            (Ok(license_path), Ok(issuer_path)) => {
-                                LicenseGate::load_from_files(&license_path, &issuer_path)
-                            }
-                            _ => LicenseGate::invalid(
-                                pqvcs_hosted_service::license::LicenseError::Malformed(
-                                    "license file path",
-                                ),
-                            ),
-                        }
-                    }
-                    _ => LicenseGate::missing(),
-                }
-            }
-            Some(_) => {
-                return fail("ERR_M8_SERVICE_CONFIG", "license must be an object");
-            }
-        };
-        admission = admission.with_license_gate(license_gate);
-    }
+    let admission: ScopedServiceAdmission = m8_service_ext::admit(&inputs, domain, &base, &config)?;
     let time = object(admission_config, "trustedTime")?;
     let trusted_time_hi_ms = integer(time, "hiMs")?;
     let trusted_time = TimeIntervalMs::new(integer(time, "loMs")?, trusted_time_hi_ms)
