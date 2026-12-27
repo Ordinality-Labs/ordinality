@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import os
@@ -12,7 +13,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -143,6 +146,103 @@ if __name__ == "__main__":
 '''
 
 SERVICE_SCRIPT = "#!/bin/sh\nexit 0\n"
+
+
+def _digest_text(text: str) -> str:
+    return "sha384:" + hashlib.sha384(text.encode("utf-8")).hexdigest()
+
+
+def build_adapter_evidence(request: dict) -> dict:
+    cases = request["cases"]
+    required: list[str] = []
+    for case in cases:
+        for service in case.get("topologyRefs", []):
+            if service not in required:
+                required.append(service)
+    endpoint_pins = [
+        pin
+        for pin in request["profile"]["endpointPins"]
+        if pin["logicalId"] in required
+    ]
+    candidate = copy.deepcopy(request["candidatePins"])
+    candidate["sourceDirty"] = False
+    return {
+        "schema": "pqvcs/m8-qualification-evidence/v1",
+        "runId": request["runId"],
+        "suite": request["suite"],
+        "nativeSet": None,
+        "mode": "real",
+        "task": request["task"],
+        "generatedAtMs": int(time.time() * 1000),
+        "candidate": candidate,
+        "topology": {
+            "overlay": request["boundary"]["overlay"],
+            "environment": request["boundary"]["environment"],
+            "authorizationRef": request["profile"]["authorizationRef"],
+            "externalTenantData": False,
+            "g1": "closed",
+            "g3": "ineligible",
+            "endpointPins": endpoint_pins,
+        },
+        "profile": {
+            "profileDigest": request["profile"]["profileDigest"],
+            "environment": request["boundary"]["environment"],
+            "endpointPins": endpoint_pins,
+        },
+        "fixture": {
+            "registryDigest": request["registry"]["digest"],
+            "fragmentDigests": {request["fragment"]["path"]: request["fragment"]["digest"]},
+            "tenants": ["TEAM-ALPHA", "TEAM-BETA"],
+            "clients": ["CLIENT-A1", "CLIENT-A2", "CLIENT-B1", "CLIENT-B2"],
+        },
+        "execution": {
+            "adapterKind": "production-adapter",
+            "independentProcesses": True,
+            "actualNetwork": True,
+            "serviceInstances": [
+                {"service": service, "processCount": 1, "independent": True, "simulated": False}
+                for service in required
+            ],
+            "networkEvents": [{"kind": "tls-request", "digest": _digest_text("network-" + request["runId"])}],
+            "authoritativeRereads": [{"subjectDigest": _digest_text("reread-" + request["runId"]), "freshConnection": True}],
+            "databaseSequences": ["db-seq-1"],
+            "custodySequences": ["custody-seq-1"],
+            "stateBeforeAfter": ["state-pair-1"],
+            "faultsInjected": [],
+        },
+        "summary": {
+            "caseCount": len(cases),
+            "PASS": len(cases),
+            "FAIL": 0,
+            "BLOCKED-EXTERNAL": 0,
+            "PENDING-FOUNDER": 0,
+            "unexpectedCount": 0,
+        },
+        "cases": [
+            {
+                "caseId": case["caseId"],
+                "expectedOutcome": case["expectedOutcome"],
+                "actualOutcome": case["expectedOutcome"],
+                "status": "PASS",
+                "assertions": [
+                    {"id": assertion["id"], "result": "passed", "detailDigest": _digest_text(case["caseId"] + "-" + assertion["id"])}
+                    for assertion in case["assertions"]
+                ],
+                "beforeStateDigest": _digest_text("before-" + case["caseId"]),
+                "afterStateDigest": _digest_text("after-" + case["caseId"]),
+                "durableEffectCount": 1,
+                "faults": [],
+                "evidenceRefs": [
+                    {"kind": "adapter-process", "digest": _digest_text("process-" + case["caseId"])},
+                    {"kind": "adapter-request", "digest": _digest_text("request-" + case["caseId"])},
+                    {"kind": "durable-state", "digest": _digest_text("durable-" + case["caseId"])},
+                ],
+                "observations": case["expectedEffect"]["requiredObservations"],
+            }
+            for case in cases
+        ],
+        "redaction": {"scanner": "m8-secret-scan/v1", "secretsFound": False, "omittedFields": []},
+    }
 
 
 def write_executable(path: Path, text: str) -> None:
@@ -410,6 +510,34 @@ class AdapterExecutionTests(M8AdapterRunnerTest):
         self.assertEqual(raised.exception.code, code)
         return raised.exception
 
+    def assert_real_failure_in_process(
+        self,
+        code: str,
+        suite: str,
+        profile_path: Path,
+        mutate: Callable[[dict], None],
+        *,
+        dirty: bool = False,
+    ):
+        real_subprocess_run = m7q.subprocess.run
+
+        def fake_adapter_run(command, *args, **kwargs):
+            if isinstance(command, (list, tuple)) and "--request" in command and "--output" in command:
+                request_path = Path(command[command.index("--request") + 1])
+                output_path = Path(command[command.index("--output") + 1])
+                request = json.loads(request_path.read_text(encoding="utf-8"))
+                evidence = build_adapter_evidence(request)
+                mutate(evidence)
+                output_path.write_text(
+                    json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n",
+                    encoding="utf-8",
+                )
+                return subprocess.CompletedProcess(command, 0, b"", b"")
+            return real_subprocess_run(command, *args, **kwargs)
+
+        with mock.patch.object(m7q.subprocess, "run", side_effect=fake_adapter_run):
+            return self.assert_real_failure(code, suite, profile_path, dirty=dirty)
+
     def test_positive_pinned_adapter_executes_and_collects_process_request_and_durable_observations(self) -> None:
         with adapter_workspace() as (root, adapter, service):
             profile = valid_m8_profile(adapter, service)
@@ -457,60 +585,53 @@ class AdapterExecutionTests(M8AdapterRunnerTest):
         self.assertIn("no production-adapter runner", error["error"]["message"])
 
     def test_redaction_loss_in_adapter_evidence_fails_closed(self) -> None:
-        mutated = ADAPTER_SCRIPT.replace(
-            '"schema": "pqvcs/m8-qualification-evidence/v1",',
-            '"schema": "pqvcs/m8-qualification-evidence/v1",\n        "token": "abcdef0123456789",',
-            1,
-        )
-        self.assertNotEqual(mutated, ADAPTER_SCRIPT)
-        with adapter_workspace(mutated) as (root, adapter, service):
+        def mutate(evidence: dict) -> None:
+            evidence["token"] = "abcdef0123456789"
+
+        with adapter_workspace() as (root, adapter, service):
             profile = valid_m8_profile(adapter, service)
             profile_path = self.write_profile(root, profile)
-            error = self.assert_real_failure(m7q.ERR_SECRET_IN_OUTPUT, "network", profile_path)
+            error = self.assert_real_failure_in_process(m7q.ERR_SECRET_IN_OUTPUT, "network", profile_path, mutate)
         self.assertNotIn("abcdef0123456789", error.message)
 
     def test_mock_adapter_evidence_is_refused_even_when_schema_shaped(self) -> None:
-        mutated = ADAPTER_SCRIPT.replace('"adapterKind": "production-adapter",', '"adapterKind": "mock",', 1)
-        self.assertNotEqual(mutated, ADAPTER_SCRIPT)
-        with adapter_workspace(mutated) as (root, adapter, service):
+        def mutate(evidence: dict) -> None:
+            evidence["execution"]["adapterKind"] = "mock"
+
+        with adapter_workspace() as (root, adapter, service):
             profile = valid_m8_profile(adapter, service)
             profile_path = self.write_profile(root, profile)
-            self.assert_real_failure(m8.ERR_SIMULATED_REAL_MODE, "network", profile_path)
+            self.assert_real_failure_in_process(m8.ERR_SIMULATED_REAL_MODE, "network", profile_path, mutate)
 
     def test_missing_adapter_assertions_fail_closed(self) -> None:
-        mutated = ADAPTER_SCRIPT.replace(
-            "    Path(args.output).write_text(",
-            '    evidence["cases"][0]["assertions"] = []\n    Path(args.output).write_text(',
-            1,
-        )
-        self.assertNotEqual(mutated, ADAPTER_SCRIPT)
-        with adapter_workspace(mutated) as (root, adapter, service):
+        def mutate(evidence: dict) -> None:
+            evidence["cases"][0]["assertions"] = []
+
+        with adapter_workspace() as (root, adapter, service):
             profile = valid_m8_profile(adapter, service)
             profile_path = self.write_profile(root, profile)
-            self.assert_real_failure(m8.ERR_EVIDENCE, "network", profile_path)
+            self.assert_real_failure_in_process(m8.ERR_EVIDENCE, "network", profile_path, mutate)
 
     def test_missing_durable_state_observations_fail_closed(self) -> None:
-        mutated = ADAPTER_SCRIPT.replace('"databaseSequences": ["db-seq-1"],', '"databaseSequences": [],', 1)
-        mutated = mutated.replace('"custodySequences": ["custody-seq-1"],', '"custodySequences": [],', 1)
-        mutated = mutated.replace('"stateBeforeAfter": ["state-pair-1"],', '"stateBeforeAfter": [],', 1)
-        self.assertNotEqual(mutated, ADAPTER_SCRIPT)
-        with adapter_workspace(mutated) as (root, adapter, service):
+        def mutate(evidence: dict) -> None:
+            evidence["execution"]["databaseSequences"] = []
+            evidence["execution"]["custodySequences"] = []
+            evidence["execution"]["stateBeforeAfter"] = []
+
+        with adapter_workspace() as (root, adapter, service):
             profile = valid_m8_profile(adapter, service)
             profile_path = self.write_profile(root, profile)
-            error = self.assert_real_failure(m7q.ERR_SIMULATED_REAL_MODE, "network", profile_path)
+            error = self.assert_real_failure_in_process(m7q.ERR_SIMULATED_REAL_MODE, "network", profile_path, mutate)
         self.assertIn("durable-state", error.message)
 
     def test_evidence_binary_pin_mismatch_is_rejected_as_stale_candidate_evidence(self) -> None:
-        mutated = ADAPTER_SCRIPT.replace(
-            '    candidate["sourceDirty"] = False',
-            '    candidate["sourceDirty"] = False\n    candidate["binaryDigests"]["adapter-runner"] = digest_text("stale-binary")',
-            1,
-        )
-        self.assertNotEqual(mutated, ADAPTER_SCRIPT)
-        with adapter_workspace(mutated) as (root, adapter, service):
+        def mutate(evidence: dict) -> None:
+            evidence["candidate"]["binaryDigests"]["adapter-runner"] = _digest_text("stale-binary")
+
+        with adapter_workspace() as (root, adapter, service):
             profile = valid_m8_profile(adapter, service)
             profile_path = self.write_profile(root, profile)
-            self.assert_real_failure(m7q.ERR_PREREQUISITE, "network", profile_path)
+            self.assert_real_failure_in_process(m7q.ERR_PREREQUISITE, "network", profile_path, mutate)
 
     def test_dirty_candidate_tree_is_refused_before_adapter_connection(self) -> None:
         with adapter_workspace() as (root, adapter, service):

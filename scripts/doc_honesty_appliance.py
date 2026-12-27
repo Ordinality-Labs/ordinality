@@ -3,15 +3,22 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 APPLIANCE_README_REL_PATH = Path("deploy/appliance/README.md")
 APPLIANCE_DOCKERFILE_REL_PATH = Path("deploy/appliance/Dockerfile")
 RUST_TOOLCHAIN_REL_PATH = Path("rust-toolchain.toml")
 PROTOTYPE_INDEX_REL_PATH = Path("docs/prototypes/index.html")
+DEMO_CONTRACT_REL_PATH = Path("docs/m5/demo_contract.py")
 CLI_HELP_SOURCE_FILES = tuple(
     Path(p)
     for p in (
@@ -25,7 +32,7 @@ CLI_HELP_SOURCE_FILES = tuple(
 EARLY_PREVIEW_DISCLAIMER_RE = re.compile(r"\bearly\s+(?:developer\s+)?preview\b", re.IGNORECASE)
 RUST_TOOLCHAIN_CHANNEL_RE = re.compile(r'^\s*channel\s*=\s*"([^"]+)"', re.MULTILINE)
 DOCKERFILE_RUST_IMAGE_RE = re.compile(
-    r"^\s*ARG\s+RUST_IMAGE\s*=\s*rust:(\d+\.\d+(?:\.\d+)?)(?:-[^\s]+)?\s*$",
+    r"^\s*ARG\s+RUST_IMAGE\s*=\s*(?:[^\s/]+/)*rust:(\d+\.\d+(?:\.\d+)?)(?:-[^\s]+)?\s*$",
     re.MULTILINE,
 )
 UNQUALIFIED_HOSTED_NEVER_CONTACTS_RE = re.compile(
@@ -42,6 +49,9 @@ HOSTED_CLIENT_QUALIFIER_RE = re.compile(
 )
 INVALID_REHEARSE_GITHUB_SYNTAX_RE = re.compile(r"\bord\s+rehearse\s+--github\b")
 HTML_TAG_RE = re.compile(r"<[^>]+>")
+DEMO_DEMAND_TEST_RE = re.compile(r"\bdemand-test\b", re.IGNORECASE)
+DEMO_PRODUCTION_EVIDENCE_RE = re.compile(r"\bproduction\s+evidence\b", re.IGNORECASE)
+DEMO_MILESTONE_LABEL_RE = re.compile(r"\bM[1-9]\b")
 
 
 def check_hosted_markdown_block(
@@ -133,12 +143,147 @@ def scan_cli_help_and_prototype_sources(repo_root: Path) -> list[str]:
     return violations
 
 
+def scan_demo_output_text(source_label: str, text: str) -> list[str]:
+    """Reject internal demand-test, production-evidence, or milestone labels in demo stdout/help."""
+    violations: list[str] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if DEMO_DEMAND_TEST_RE.search(line):
+            violations.append(
+                f"{source_label}:{lineno}: internal `demand-test` label in preview demo output"
+            )
+        if DEMO_PRODUCTION_EVIDENCE_RE.search(line):
+            violations.append(
+                f"{source_label}:{lineno}: misleading `production evidence` label in preview demo output"
+            )
+        match = DEMO_MILESTONE_LABEL_RE.search(line)
+        if match:
+            violations.append(
+                f"{source_label}:{lineno}: internal milestone label `{match.group(0)}` in preview demo output"
+            )
+    return violations
+
+
+def _demo_sample_inputs(production_evidence: bool) -> tuple[dict[str, object], dict[str, object], dict[str, object]]:
+    mode = "implementation" if production_evidence else "self-test"
+    summary: dict[str, object] = {
+        "mode": mode,
+        "production_evidence": production_evidence,
+        "initial_state": {
+            "repository_id": "0" * 64,
+            "authoritative_revision": "1" * 64,
+            "authoritative_tree": "2" * 64,
+            "policy_digest": "sha384:" + "3" * 96,
+        },
+        "proof_digest": "sha384:" + "4" * 96,
+        "capsule_digest": "sha384:" + "5" * 96,
+        "negative_code": "ERR_ACW_SCOPE",
+        "offline_identical": True,
+        "offline_isolation": "unshare",
+        "elapsed_seconds": 1.25,
+        "time_budget_seconds": 300,
+        "steps": [
+            {"step": 1, "name": "fresh repository and disposable key store", "status": "passed"}
+        ],
+    }
+    positive: dict[str, object] = {
+        "warrant_path": ".ord/proofs/warrants/demo.acw",
+        "proof_path": ".ord/proofs/demo.ocp",
+    }
+    negative: dict[str, object] = {
+        "code": "ERR_ACW_SCOPE",
+        "path": "demo/out-of-scope.txt",
+    }
+    return summary, positive, negative
+
+
+def _render_demo_outputs_from_module(mod: object) -> list[tuple[str, str]]:
+    outputs: list[tuple[str, str]] = []
+    for label, production_evidence in (("implementation", True), ("self-test", False)):
+        summary, positive, negative = _demo_sample_inputs(production_evidence)
+        outputs.append(
+            (
+                f"{DEMO_CONTRACT_REL_PATH.as_posix()} ({label} transcript)",
+                mod.render_demand_transcript(summary, positive, negative),  # type: ignore[attr-defined]
+            )
+        )
+        outputs.append(
+            (
+                f"{DEMO_CONTRACT_REL_PATH.as_posix()} ({label} fallback)",
+                mod.render_human(summary),  # type: ignore[attr-defined]
+            )
+        )
+    outputs.append(
+        (
+            f"{DEMO_CONTRACT_REL_PATH.as_posix()} (--help)",
+            mod.build_parser().format_help(),  # type: ignore[attr-defined]
+        )
+    )
+    return outputs
+
+
+def _render_demo_outputs_via_subprocess(repo_root: Path) -> list[tuple[str, str]]:
+    script = (
+        "import json, sys\n"
+        "from docs.m5 import demo_contract as mod\n"
+        "payload = json.loads(sys.stdin.read())\n"
+        "outputs = []\n"
+        "for label, summary, positive, negative in payload:\n"
+        "    outputs.append((f'docs/m5/demo_contract.py ({label} transcript)', mod.render_demand_transcript(summary, positive, negative)))\n"
+        "    outputs.append((f'docs/m5/demo_contract.py ({label} fallback)', mod.render_human(summary)))\n"
+        "outputs.append(('docs/m5/demo_contract.py (--help)', mod.build_parser().format_help()))\n"
+        "print(json.dumps(outputs))\n"
+    )
+    payload = [
+        ("implementation", *_demo_sample_inputs(True)),
+        ("self-test", *_demo_sample_inputs(False)),
+    ]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(repo_root)
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        env=env,
+        cwd=str(repo_root),
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or f"subprocess exited {proc.returncode}")
+    return [(str(label), str(text)) for label, text in json.loads(proc.stdout)]
+
+
+def scan_demo_contract_stdout(repo_root: Path) -> list[str]:
+    """Inspect rendered five-minute demo stdout and CLI help text for preview honesty."""
+    demo_path = repo_root / DEMO_CONTRACT_REL_PATH
+    if not demo_path.is_file():
+        return []
+    outputs: list[tuple[str, str]]
+    try:
+        if repo_root.resolve() == REPO_ROOT:
+            try:
+                from docs.m5 import demo_contract as mod
+                outputs = _render_demo_outputs_from_module(mod)
+            except ModuleNotFoundError:
+                outputs = _render_demo_outputs_via_subprocess(repo_root)
+        else:
+            outputs = _render_demo_outputs_via_subprocess(repo_root)
+    except Exception as exc:
+        return [f"{DEMO_CONTRACT_REL_PATH.as_posix()}:1: failed to render demo stdout for honesty scan: {exc}"]
+
+    violations: list[str] = []
+    for source_label, text in outputs:
+        violations.extend(scan_demo_output_text(source_label, text))
+    return violations
+
+
 def scan_appliance_and_hosted(repo_root: Path) -> list[str]:
     """Run all repository-level appliance and hosted CLI/prototype honesty checks."""
     return [
         *check_appliance_dockerfile_rust_pin(repo_root),
         *check_appliance_preview_disclaimer(repo_root),
         *scan_cli_help_and_prototype_sources(repo_root),
+        *scan_demo_contract_stdout(repo_root),
     ]
 
 
@@ -158,6 +303,11 @@ def make_appliance_honesty_test_case(scan_repository):
                 self.assertIn("1.86", violations[0])
                 self.assertIn("1.100.1", violations[0])
                 (root / "deploy/appliance/Dockerfile").write_text("ARG RUST_IMAGE=rust:1.100.1-bookworm\n", encoding="utf-8")
+                self.assertEqual(check_appliance_dockerfile_rust_pin(root), [])
+                (root / "deploy/appliance/Dockerfile").write_text(
+                    "ARG RUST_IMAGE=docker.io/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d\n",
+                    encoding="utf-8",
+                )
                 self.assertEqual(check_appliance_dockerfile_rust_pin(root), [])
 
         def test_requires_deploy_appliance_preview_disclaimer(self) -> None:
