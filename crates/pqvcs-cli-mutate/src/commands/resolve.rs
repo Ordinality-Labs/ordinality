@@ -35,8 +35,8 @@ use crate::wc::state::{mtime_ns, Entry, PathState, WcState};
 use crate::wc::tree::{build_tree, flatten, join, EmptyDirs};
 
 use super::integrate::{
-    after_snapshot, dedup_preserving_order, descendants_of, load_change, reachable_children,
-    resolve_single, rev_prefix, topo_sort,
+    after_snapshot, dedup_preserving_order, descendants_of_target_cached, load_change_cached,
+    resolve_single, rev_prefix, topo_sort_cached,
 };
 use super::mergetool;
 use super::rebase::replay_revision;
@@ -1222,10 +1222,11 @@ fn rewrite_and_replay_in(
     target_tree: ObjectId,
 ) -> Result<RewritePlan, CliError> {
     let now = SystemClock.now();
-    let old_wc_tree = load_change(store, &view.working_copy)?.tree;
-    let children = reachable_children(store, view)?;
-    let descendants = descendants_of([target_rev.clone()], &children);
-    let desc_order = topo_sort(store, &descendants)?;
+    let mut changes = HashMap::from([(target_rev.clone(), target_change.clone())]);
+    let old_wc = load_change_cached(store, &view.working_copy, &mut changes)?;
+    let old_wc_tree = old_wc.tree.clone();
+    let descendants = descendants_of_target_cached(store, view, target_rev, &mut changes)?;
+    let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
 
     let hash_alg = repo.config().hash;
     let mut cache = crate::wc::tree::TreeCache::new(store);
@@ -1240,13 +1241,12 @@ fn rewrite_and_replay_in(
     };
     let resolved_id = store.put(&resolved_change.encode()?)?;
 
-    let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
-    rewritten.insert(target_rev.clone(), resolved_id.clone());
+    let mut rewritten = HashMap::from([(target_rev.clone(), resolved_id.clone())]);
     let mut created: Vec<ObjectId> = vec![resolved_id.clone()];
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
 
     for desc_id in desc_order {
-        let desc_change = super::integrate::load_change(store, &desc_id)?;
+        let desc_change = load_change_cached(store, &desc_id, &mut changes)?;
         let new_parents = dedup_preserving_order(
             desc_change
                 .parents
@@ -1258,7 +1258,7 @@ fn rewrite_and_replay_in(
             &mut cache,
             hash_alg,
             &desc_id,
-            &desc_change,
+            desc_change,
             new_parents,
             now,
         )?;
