@@ -20,5 +20,6 @@
 pub mod hosted_transport;
 
 pub use hosted_transport::{
-    fetch_https_bundle, ClientCredentials, ClientTransportProfile, HostedClient,
+    fetch_https_bundle, post_https_form, post_https_json, ClientCredentials,
+    ClientTransportProfile, HostedClient,
 };

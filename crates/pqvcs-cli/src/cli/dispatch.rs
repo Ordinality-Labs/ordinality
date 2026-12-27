@@ -59,6 +59,7 @@ use crate::commands::restore::RestoreArgs;
 use crate::commands::save::SaveArgs;
 use crate::commands::shelve::ShelveCommand;
 use crate::commands::show::ShowArgs;
+use crate::commands::sparse::SparseCommand;
 use crate::commands::split::SplitArgs;
 use crate::commands::squash::SquashArgs;
 use crate::commands::stash::StashArgs;
@@ -114,6 +115,7 @@ pub(super) enum TopCommand {
     Agent,
     Hosted,
     Git,
+    Sparse,
     Pr,
     File,
     Blame,
@@ -129,7 +131,7 @@ pub(super) enum TopCommand {
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
     #[cfg(test)]
-    pub(super) const ALL: [Self; 50] = [
+    pub(super) const ALL: [Self; 51] = [
         Self::Init,
         Self::Clone,
         Self::Pull,
@@ -170,6 +172,7 @@ impl TopCommand {
         Self::Agent,
         Self::Hosted,
         Self::Git,
+        Self::Sparse,
         Self::Pr,
         Self::File,
         Self::Blame,
@@ -224,6 +227,7 @@ impl TopCommand {
             "agent" => Some(Self::Agent),
             "hosted" => Some(Self::Hosted),
             "git" => Some(Self::Git),
+            "sparse" => Some(Self::Sparse),
             "pr" => Some(Self::Pr),
             "file" => Some(Self::File),
             "blame" => Some(Self::Blame),
@@ -280,6 +284,7 @@ impl TopCommand {
             Self::Agent => "agent",
             Self::Hosted => "hosted",
             Self::Git => "git",
+            Self::Sparse => "sparse",
             Self::Pr => "pr",
             Self::File => "file",
             Self::Blame => "blame",
@@ -294,7 +299,8 @@ impl TopCommand {
     }
 
     pub(super) fn is_hidden(self) -> bool {
-        matches!(self, Self::Hosted)
+        let _ = self;
+        false
     }
 
     pub(super) fn is_group(self) -> bool {
@@ -306,6 +312,7 @@ impl TopCommand {
                 | Self::Proof
                 | Self::Hosted
                 | Self::Git
+                | Self::Sparse
                 | Self::Pr
                 | Self::File
                 | Self::Tag
@@ -329,7 +336,7 @@ impl TopCommand {
             Self::Init => "Create a repository in the current or target directory",
             Self::Clone => "Clone a Git repository and initialize Ordinality colocation in one step",
             Self::Pull => {
-                "Fetch from a Git remote and integrate upstream commits into the active branch"
+                "Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)"
             }
             Self::Status => "Show what changed in the working copy",
             Self::Diff => "Show line-level changes in the working copy or between revisions",
@@ -383,11 +390,12 @@ impl TopCommand {
             Self::Version => "Identify this Ordinality binary",
             Self::Agent => "Run a command (a coding agent) under its own key",
             Self::Hosted => {
-                "Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync)"
+                "Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync"
             }
             Self::Git => {
                 "Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository"
             }
+            Self::Sparse => "Manage Git sparse-checkout patterns in a colocated repository",
             Self::Pr => {
                 "Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab"
             }
@@ -426,7 +434,7 @@ impl TopCommand {
         let mut cmd = cmd.about(self.about()).long_about(None);
         if self == Self::Hosted {
             cmd = cmd.long_about(
-                "Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync).\n\nDefault builds keep all `ord hosted` subcommands strictly offline on local pins, policies, and transfer gates without contacting a remote host. Building with `--features hosted-client` opts into TLS appliance sync (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches; `disable-sync` and `enable-sync` always remain offline local transfer gate controls.",
+                "Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync.\n\nOffline-first by default: local subcommands never contact a remote host, and online subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches only run when explicitly invoked against an enrolled self-hosted appliance (`--features hosted-client`, enabled by default; omit with `--no-default-features --features mldsa-context`). `disable-sync` and `enable-sync` always remain offline local transfer gate controls.",
             );
         }
         for &alias in self.visible_aliases() {
@@ -497,7 +505,7 @@ fn scan_leading_global_flags(args: &[OsString], mut idx: usize) -> LeadingScan {
         }
         if matches!(
             text,
-            "--no-pager" | "--json" | "-q" | "--quiet" | "-v" | "--verbose"
+            "--no-pager" | "--json" | "--non-interactive" | "-q" | "--quiet" | "-v" | "--verbose"
         ) {
             idx = idx.saturating_add(1);
             continue;
@@ -733,6 +741,9 @@ fn build_top_subcommand(
             TopCommand::Git => GitCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
+            TopCommand::Sparse => SparseCommand::augment_subcommands(
+                base.subcommand_required(true).arg_required_else_help(true),
+            ),
             TopCommand::Pr => PrCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
@@ -856,6 +867,7 @@ fn extract_top_command(
             Command::Hosted(Box::new(HostedCommand::from_arg_matches(sub_matches)?))
         }
         TopCommand::Git => Command::Git(GitCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Sparse => Command::Sparse(SparseCommand::from_arg_matches(sub_matches)?),
         TopCommand::Pr => Command::Pr(PrCommand::from_arg_matches(sub_matches)?),
         TopCommand::File => Command::File(FileCommand::from_arg_matches(sub_matches)?),
         TopCommand::Blame => Command::Blame(FileAnnotateArgs::from_arg_matches(sub_matches)?),

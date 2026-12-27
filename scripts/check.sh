@@ -331,9 +331,6 @@ if [[ -n "$archive_file" && ( -n "$ci_shard" || "$ci_lane" == "E5" || "$ci_lane"
     exit 2
 fi
 
-# shellcheck source=scripts/cargo-env.sh
-. "./scripts/cargo-env.sh"
-
 if [[ -n "$with_debuginfo" ]]; then
     export CARGO_PROFILE_DEV_DEBUG="line-tables-only"
     export CARGO_PROFILE_TEST_DEBUG="line-tables-only"
@@ -345,6 +342,9 @@ else
         export CARGO_PROFILE_TEST_DEBUG=0
     fi
 fi
+
+# shellcheck source=scripts/cargo-env.sh
+. "./scripts/cargo-env.sh"
 
 if [[ -n "${CI:-}" ]]; then
     nextest+=(--profile ci)

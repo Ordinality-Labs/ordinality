@@ -172,7 +172,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
         passed = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
         self.assertIn("GitHub Actions SHA pinning", passed.stdout)
-        self.assertNotIn("automation unit tests", passed.stdout)
+        self.assertIn("automation unit tests", passed.stdout)
         self.assertFalse(cargo_log.exists())
 
         # Unpinned workflow edit fails pre-commit before Cargo.
