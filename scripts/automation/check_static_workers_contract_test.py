@@ -224,3 +224,69 @@ class CheckStaticWorkersContractMixin:
         self.assertIn("Test-Path Env:ORD_BUILD_COMMIT", wrapper_block)
         self.assertIn('$env:ORD_BUILD_COMMIT = "static-check"', wrapper_block)
         self.assertIn("Remove-Item Env:ORD_BUILD_COMMIT -ErrorAction SilentlyContinue", wrapper_block)
+
+    def test_local_full_modes_have_automation_and_static_guard_unit_test_parity(self) -> None:
+        sh_text = CHECK_SH.read_text(encoding="utf-8")
+        sh_pre_clippy = _extract_block(
+            sh_text,
+            'local_static_tmp="$(mktemp -d "${local_static_tmp_base%/}/ord-local-static-XXXXXX")"',
+            'if [[ "$local_fg_rc" -ne 0 ]]; then',
+        )
+        sh_local_tail = _extract_block(
+            sh_text,
+            'local_tmp="$(mktemp -d "${local_tmp_base%/}/ord-local-tail-XXXXXX")"',
+            'printf \'\\033[32mAll checks passed.\\033[0m\\n\'',
+        )
+
+        for token in (
+            'scripts/check-python-imports.py --receipt-path "$local_static_python_imports_receipt"',
+            'scripts/check-wildcard-reexports.py --receipt-path "$local_static_wildcard_receipt"',
+        ):
+            self.assertIn(token, sh_pre_clippy)
+
+        for token in (
+            "export PYTHONDONTWRITEBYTECODE=1",
+            'scripts/automation/run_tests.py -j "$local_tail_jobs"',
+            'ORD_PYTHON_IMPORTS_RECEIPT="$local_static_python_imports_receipt"',
+            'ORD_WILDCARD_REEXPORTS_RECEIPT="$local_static_wildcard_receipt"',
+            "scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py",
+            'flush_bg_step "static guardrail unit tests" "$local_tmp/static_guard_tests"',
+        ):
+            self.assertIn(token, sh_local_tail)
+
+        ps1_text = CHECK_PS1.read_text(encoding="utf-8")
+        ps1_gating = _extract_block(
+            ps1_text,
+            "    $ciStepOwner = @{",
+            "    function Resolve-PythonCommand(",
+        )
+        self.assertIn('StaticGuardTests = "static"', ps1_gating)
+        self.assertIn('$name -eq "StaticGuardTests"', ps1_gating)
+
+        ps1_pre_clippy = _extract_block(
+            ps1_text,
+            "    $localStaticMetadataPath = $null",
+            "    function Invoke-BinaryConformanceSuites {",
+        )
+        for token in (
+            '"scripts/check-wildcard-reexports.py", "--receipt-path", $localStaticWildcardReceiptPath',
+            '"scripts/check-python-imports.py", "--receipt-path", $localStaticPythonImportsReceiptPath',
+        ):
+            self.assertIn(token, ps1_pre_clippy)
+
+        ps1_local_static = _extract_block(
+            ps1_text,
+            "    $localBgTmpDir = $null; $localStaticSteps = [System.Collections.Generic.List[object]]::new();",
+            "    $hasNextest = [bool](Get-Command cargo-nextest",
+        )
+        self.assertNotIn("test_stitch_snapshot.py", ps1_local_static)
+        for token in (
+            "Get-BoundedBgJobLimit",
+            '"scripts/automation/run_tests.py", "-j", $automationJobs',
+            'if (Test-StepEnabled "StaticGuardTests") {',
+            '"scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py"',
+            "$env:ORD_WILDCARD_REEXPORTS_RECEIPT = $localStaticWildcardReceiptPath",
+            "$env:ORD_PYTHON_IMPORTS_RECEIPT = $localStaticPythonImportsReceiptPath",
+            '$env:PYTHONDONTWRITEBYTECODE = "1"',
+        ):
+            self.assertIn(token, ps1_local_static)
