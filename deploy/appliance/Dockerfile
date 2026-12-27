@@ -3,7 +3,7 @@
 # Builds the production service, consolidated daemon runner, and appliance CLI
 # with PostgreSQL support enabled.
 
-ARG RUST_IMAGE=rust:1.86-bookworm
+ARG RUST_IMAGE=rust:1.100.1-bookworm
 ARG RUNTIME_IMAGE=debian:bookworm-slim
 
 FROM ${RUST_IMAGE} AS builder

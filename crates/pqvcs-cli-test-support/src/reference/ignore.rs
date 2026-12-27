@@ -7,8 +7,6 @@
 //! shallow files first, in file order, and takes the last one that matches;
 //! then it asks the same question about every parent directory.
 
-#![allow(dead_code)]
-
 /// One `.gitignore`: its directory (empty for the root) and its lines.
 #[derive(Debug, Clone)]
 pub struct RefFile {

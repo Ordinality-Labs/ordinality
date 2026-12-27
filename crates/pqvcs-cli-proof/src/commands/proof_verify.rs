@@ -273,16 +273,8 @@ fn increment_files_seen(
 }
 
 fn parse_object_id_hex(name: &str) -> Option<[u8; 48]> {
-    if name.len() != 96 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
     let mut object_id = [0u8; 48];
-    let (pairs, _) = name.as_bytes().as_chunks::<2>();
-    for (slot, &[high_byte, low_byte]) in object_id.iter_mut().zip(pairs) {
-        let high = (high_byte as char).to_digit(16)?;
-        let low = (low_byte as char).to_digit(16)?;
-        *slot = ((high << 4) | low) as u8;
-    }
+    hex::decode_to_slice(name, &mut object_id).ok()?;
     Some(object_id)
 }
 
@@ -712,8 +704,20 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                         .and_then(|record| record.bytes_list(W_PATHS))
                 })
                 .flatten();
+            let missing_trust_hint = (trust_anchors.is_empty()
+                && matches!(
+                    refusal.code,
+                    RefusalCode::PccActionSignatureInvalid | RefusalCode::AcwSignatureInvalid
+                ))
+            .then_some(
+                if args.trust_anchors.is_empty() && resolved_repo.is_none() {
+                    "trust anchors are required: pass --trust-anchors <PATH> or --repo <PATH>"
+                } else {
+                    "trust anchors are empty; supply at least one trusted signer public key via --trust-anchors <PATH> or --repo <PATH>"
+                },
+            );
             Err(proof_output::verify_error(
-                proof_output::format_verify_refusal_styled(
+                proof_output::format_verify_refusal_with_next_action_styled(
                     &refusal,
                     expected_scope,
                     None,
@@ -721,6 +725,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                     version,
                     ctx.is_json(),
                     style,
+                    missing_trust_hint,
                 ),
                 1,
                 ctx.is_json(),

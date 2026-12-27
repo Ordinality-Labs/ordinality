@@ -11,8 +11,8 @@ fn linux_syncfs_batches_ten_depths_into_two_barriers_without_staged_file_fstat()
     let mut map = current_flat(&f);
     let mut paths = Vec::new();
     let mut prefix = String::new();
-    // 16 depths x 2 files = 32 writes (>= LINUX_SYNCFS_WRITE_THRESHOLD) across
-    // 16 dirty directories (>= LINUX_SYNCFS_DIR_THRESHOLD).
+    // 4 depths x 8 files = 32 writes (>= LINUX_SYNCFS_WRITE_THRESHOLD) across
+    // 4 dirty directories (>= LINUX_SYNCFS_DIR_THRESHOLD).
     let depths = super::sync::LINUX_SYNCFS_DIR_THRESHOLD;
     let files_per_depth = super::sync::LINUX_SYNCFS_WRITE_THRESHOLD.div_ceil(depths);
     for d in 1..=depths {
@@ -65,7 +65,7 @@ fn linux_syncfs_splits_waves_on_byte_cap_and_file_count_cap() {
         }
     }
 
-    // 1. Byte cap: 32 files of 100 bytes each across 16 depths with max_bytes = 1_200
+    // 1. Byte cap: 32 files of 100 bytes each across 4 depths with max_bytes = 1_200
     // should split into 3 pre-rename waves (12 + 12 + 8) + 1 dirty-dir barrier = 4 calls.
     {
         let mut f = setup();
@@ -107,7 +107,7 @@ fn linux_syncfs_splits_waves_on_byte_cap_and_file_count_cap() {
         }
     }
 
-    // 2. File-count cap: 32 small files across 16 depths with max_files = 12
+    // 2. File-count cap: 32 small files across 4 depths with max_files = 12
     // should split into 3 pre-rename waves (12 + 12 + 8) + 1 dirty-dir barrier = 4 calls.
     {
         let mut f = setup();
@@ -367,7 +367,7 @@ fn linux_small_checkouts_skip_syncfs_below_thresholds() {
     assert_eq!(read(&f, "only.txt").unwrap(), b"single-file-payload");
 
     // 2. Multi-file checkout just below both thresholds (31 writes < 32 and
-    //    15 surviving dirty dirs: root + 14 subdirs < 16) invokes zero syncfs calls.
+    //    3 surviving dirty dirs: root + 2 subdirs < 4) invokes zero syncfs calls.
     let mut map2 = current_flat(&f);
     let mut small_paths = Vec::new();
     for i in 0..(super::sync::LINUX_SYNCFS_WRITE_THRESHOLD - 1) {
@@ -387,7 +387,7 @@ fn linux_small_checkouts_skip_syncfs_below_thresholds() {
         assert_eq!(read(&f, p).unwrap(), format!("small-{p}").as_bytes());
     }
 
-    // 3. Checkout at the file threshold (32 files) in a single directory (< 16 dirs)
+    // 3. Checkout at the file threshold (32 files) in a single directory (< 4 dirs)
     //    invokes syncfs for writes (1) and uses flush_dir_raw for the directory (0).
     let mut map3 = current_flat(&f);
     let mut flat_paths = Vec::new();
@@ -405,6 +405,27 @@ fn linux_small_checkouts_skip_syncfs_below_thresholds() {
     assert_no_temp_files(&root(&f));
     for p in &flat_paths {
         assert_eq!(read(&f, p).unwrap(), format!("flat-{p}").as_bytes());
+    }
+
+    // 4. Checkout below the file threshold (4 files < 32) across 4 subdirectories
+    //    (5 surviving dirty dirs: root + 4 subdirs >= 4) invokes syncfs once in
+    //    flush_dirty_dirs (1) instead of using SyncPool.
+    let mut map4 = current_flat(&f);
+    let mut dir_paths = Vec::new();
+    for d in 0..super::sync::LINUX_SYNCFS_DIR_THRESHOLD {
+        let p = format!("syncdir{d:02}/only.txt");
+        map4 = with(map4, &p, Some(file(&f, format!("dir-{p}").as_bytes())));
+        dir_paths.push(p);
+    }
+    let to4 = tree_of(&f, &map4);
+    let from4 = record_restore(&mut f, &to4);
+
+    super::sync::syncfs_hook::reset();
+    checkout(&f.repo, &mut f.idx, &f.device, &from4, &to4).unwrap();
+    assert_eq!(super::sync::syncfs_hook::take_count(), 1);
+    assert_no_temp_files(&root(&f));
+    for p in &dir_paths {
+        assert_eq!(read(&f, p).unwrap(), format!("dir-{p}").as_bytes());
     }
 }
 
