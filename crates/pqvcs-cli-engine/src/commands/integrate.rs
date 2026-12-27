@@ -114,7 +114,15 @@ pub fn resolve_revisions(
                     .map(|(id, _)| id)
             })?),
         };
-        let set = revset::resolve_set_with(repo, store, idx, Some(view), expr, listing)?;
+        let set = revset::resolve_set_with_cached(
+            repo,
+            store,
+            idx,
+            Some(view),
+            expr,
+            listing,
+            &mut HashMap::new(),
+        )?;
         if set.is_empty() {
             return Err(CliError::UnknownRevision(expr.clone()));
         }
@@ -147,7 +155,15 @@ pub fn resolve_single(
             .flatten()
             .map(|(id, _)| id)
     })?;
-    let set = revset::resolve_set_with(repo, store, idx, Some(view), expr, &mut ctx)?;
+    let set = revset::resolve_set_with_cached(
+        repo,
+        store,
+        idx,
+        Some(view),
+        expr,
+        &mut ctx,
+        &mut HashMap::new(),
+    )?;
     let mut iter = set.into_iter();
     match (iter.next(), iter.next()) {
         (Some(only), None) => Ok(only),

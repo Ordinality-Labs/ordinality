@@ -1,7 +1,5 @@
 //! In-process `RunContext` helpers for colocated Git bridge integration tests.
 
-#![allow(dead_code)]
-
 use std::path::Path;
 
 use super::OrdHarness;
