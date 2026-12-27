@@ -934,11 +934,9 @@ if [[ -n "$ci_static" ]]; then
         run_bg_step "$static_tmp/metadata" generate_static_cargo_metadata "$static_metadata_json" &
         pid_metadata=$!
         if [[ -n "$active_units_file" ]]; then
-            record_cargo_json_units "cargo build (pqvcs-build-firewall)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-build-firewall
-            record_cargo_json_units "cargo build (aws_lc_primitive_boundary)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-bench --example aws_lc_primitive_boundary
+            record_cargo_json_units "cargo build (pqvcs-build-firewall, aws_lc_primitive_boundary)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-build-firewall --bin pqvcs-build-firewall -p pqvcs-bench --example aws_lc_primitive_boundary
         else
-            step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall
-            step "cargo build (aws_lc_primitive_boundary)" cargo build --locked -q -p pqvcs-bench --example aws_lc_primitive_boundary
+            step "cargo build (pqvcs-build-firewall, aws_lc_primitive_boundary)" cargo build --locked -q -p pqvcs-build-firewall --bin pqvcs-build-firewall -p pqvcs-bench --example aws_lc_primitive_boundary
         fi
         wait "$pid_metadata" || true; pid_metadata=""; static_metadata_rc=0
         flush_bg_step "cargo metadata (shared static graph)" "$static_tmp/metadata" || static_metadata_rc=$?
