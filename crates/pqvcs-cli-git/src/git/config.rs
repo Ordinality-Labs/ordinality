@@ -111,6 +111,7 @@ pub enum FoundGitConfig {
 #[cfg(debug_assertions)]
 std::thread_local! {
     static FIND_AND_READ_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static READ_UNCACHED_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(debug_assertions)]
@@ -123,6 +124,18 @@ pub fn reset_find_and_read_count() {
 #[doc(hidden)]
 pub fn find_and_read_count() -> usize {
     FIND_AND_READ_CALLS.with(std::cell::Cell::get)
+}
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn reset_read_uncached_count() {
+    READ_UNCACHED_CALLS.with(|count| count.set(0));
+}
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn read_uncached_count() -> usize {
+    READ_UNCACHED_CALLS.with(std::cell::Cell::get)
 }
 
 /// Finds a supported Git binary and reads the repository's effective Git
@@ -455,6 +468,8 @@ fn cache_key_matches(cache: &Cache, binary: &FileKey, git_dir: &Path) -> bool {
 /// refuse a repository owned by someone else before any repository-controlled
 /// configuration is processed.
 pub fn read_uncached(git: &Git) -> Result<GitConfig, CliError> {
+    #[cfg(debug_assertions)]
+    READ_UNCACHED_CALLS.with(|count| count.set(count.get().saturating_add(1)));
     check_repo_config_regular(
         git.common_dir(),
         super::colocate::is_colocated_at(git.work_tree()),
