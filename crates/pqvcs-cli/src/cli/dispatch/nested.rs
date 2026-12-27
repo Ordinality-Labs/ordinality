@@ -55,6 +55,7 @@ use pqvcs_cli_inspect::commands::key::{
     KeyCommand, KeyExportArgs, KeyExportManifestArgs, KeyImportArgs, KeyLabelArgs, KeyListArgs,
     KeyRevokeArgs, KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
 };
+use pqvcs_cli_mutate::commands::stash::StashShowArgs;
 use pqvcs_cli_rehearse::commands::pr::{
     PrCheckArgs, PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommand, PrCreateArgs, PrDiffArgs,
     PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs, PrReviewArgs, PrStatusArgs,
@@ -165,6 +166,7 @@ pub(in crate::cli) enum NestedChild {
     StashPush,
     StashPop,
     StashList,
+    StashShow,
     StashDrop,
 }
 
@@ -273,6 +275,7 @@ impl NestedChild {
             (TopCommand::Stash, "push") => Some(Self::StashPush),
             (TopCommand::Stash, "pop") => Some(Self::StashPop),
             (TopCommand::Stash, "list") => Some(Self::StashList),
+            (TopCommand::Stash, "show") => Some(Self::StashShow),
             (TopCommand::Stash, "drop") => Some(Self::StashDrop),
             _ => None,
         }
@@ -390,6 +393,7 @@ impl NestedChild {
             Self::StashPush => StashPushArgs::augment_args(ClapCommand::new("push")),
             Self::StashPop => StashPopArgs::augment_args(ClapCommand::new("pop")),
             Self::StashList => StashListArgs::augment_args(ClapCommand::new("list")),
+            Self::StashShow => StashShowArgs::augment_args(ClapCommand::new("show")),
             Self::StashDrop => StashDropArgs::augment_args(ClapCommand::new("drop")),
         }
     }
@@ -670,6 +674,11 @@ impl NestedChild {
                     matches,
                 )?)),
             }),
+            Self::StashShow => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Show(StashShowArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
             Self::StashDrop => Command::Stash(StashArgs {
                 subcommand: Some(StashCommand::Drop(StashDropArgs::from_arg_matches(
                     matches,
@@ -682,14 +691,6 @@ impl NestedChild {
 fn agent_subcommand(subcommand: AgentCommand) -> Command {
     Command::Agent(AgentArgs {
         subcommand: Some(subcommand),
-        profile: None,
-        name: None,
-        hours: None,
-        scope: Vec::new(),
-        deny_path: Vec::new(),
-        message: None,
-        no_default_deny: false,
-        allow_expired_exit: false,
-        command: Vec::new(),
+        ..AgentArgs::for_command(Vec::new())
     })
 }

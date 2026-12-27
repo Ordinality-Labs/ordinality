@@ -1181,29 +1181,29 @@
           .map(function (line) {
             var rowCls = 'udiff-line udiff-line-ctx';
             var sign = ' ';
+            var statusLabel = '';
             var num = line.newNum !== null && line.newNum !== undefined ? line.newNum : line.oldNum;
             if (line.type === 'del') {
               rowCls = 'udiff-line udiff-line-del';
               sign = '-';
+              statusLabel = 'Removed line ';
               num = line.oldNum;
             } else if (line.type === 'add') {
               rowCls = 'udiff-line udiff-line-add';
               sign = '+';
+              statusLabel = 'Added line ';
               num = line.newNum;
             }
+            var srLabelHtml = statusLabel
+              ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
             return (
-              '<div class="' +
-              rowCls +
-              '">' +
+              '<div class="' + rowCls + '">' +
               '<span class="udiff-num">' +
               escapeHtml(num !== null && num !== undefined ? num : '') +
               '</span>' +
-              '<span class="udiff-sign" aria-hidden="true">' +
-              escapeHtml(sign) +
-              '</span>' +
-              '<span class="udiff-text">' +
-              escapeHtml(line.text) +
-              '</span>' +
+              srLabelHtml +
+              '<span class="udiff-sign" aria-hidden="true">' + escapeHtml(sign) + '</span>' +
+              '<span class="udiff-text">' + escapeHtml(line.text) + '</span>' +
               '</div>'
             );
           })
@@ -4670,6 +4670,25 @@
     var toggleSettingsBtn = document.getElementById('toggle-settings-btn');
     var closeSettingsBtn = document.getElementById('close-settings-btn');
     var resetFixturesBtn = document.getElementById('reset-fixtures-btn');
+    var moreMenu = document.getElementById('more-views-menu');
+    var moreMenuSummary = moreMenu ? moreMenu.querySelector('summary') : null;
+
+    function closeMoreViewsMenu(restoreFocus) {
+      if (!moreMenu || !moreMenu.open) return;
+      var wasFocusInside = moreMenu.contains(document.activeElement);
+      moreMenu.open = false;
+      if (restoreFocus !== false && wasFocusInside && moreMenuSummary) {
+        if (!moveFocusSafely([moreMenuSummary])) moreMenuSummary.focus();
+      }
+    }
+    if (moreMenu) {
+      moreMenu.addEventListener('focusout', function (e) {
+        if (moreMenu.open && e.relatedTarget && !moreMenu.contains(e.relatedTarget)) closeMoreViewsMenu(false);
+      });
+      document.addEventListener('pointerdown', function (e) {
+        if (moreMenu.open && !moreMenu.contains(e.target)) closeMoreViewsMenu(false);
+      });
+    }
 
     function setOverlayOpen(overlay, triggerBtn, isOpen, options) {
       var opts = options || {};
@@ -4691,12 +4710,8 @@
       }
     }
 
-    function openCliDrawer() {
-      setOverlayOpen(cliDrawer, toggleCliBtn, true, { rootClass: 'cli-drawer-open', initialFocusEl: closeCliBtn });
-    }
-    function closeCliDrawer() {
-      setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' });
-    }
+    function openCliDrawer() { setOverlayOpen(cliDrawer, toggleCliBtn, true, { rootClass: 'cli-drawer-open', initialFocusEl: closeCliBtn }); }
+    function closeCliDrawer() { setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' }); }
 
     window.OrdShellCommandDispatcher = function (rawCmd) {
       if (state.activeView === 'working-copy') {
@@ -4733,15 +4748,9 @@
         : null;
 
     toggleCliBtn.addEventListener('click', function () {
-      if (cliDrawer.classList.contains('is-open')) {
-        closeCliDrawer();
-      } else {
-        openCliDrawer();
-      }
+      if (cliDrawer.classList.contains('is-open')) closeCliDrawer(); else openCliDrawer();
     });
-    closeCliBtn.addEventListener('click', function () {
-      closeCliDrawer();
-    });
+    closeCliBtn.addEventListener('click', closeCliDrawer);
 
     var cliFilterBtn = document.getElementById('cli-filter-btn');
     var cliFilterInput = document.getElementById('cli-filter-input');
@@ -4799,15 +4808,9 @@
     }
 
     toggleSettingsBtn.addEventListener('click', function () {
-      if (settingsPopover.classList.contains('is-open')) {
-        closeSettingsPopover();
-      } else {
-        openSettingsPopover();
-      }
+      if (settingsPopover.classList.contains('is-open')) closeSettingsPopover(); else openSettingsPopover();
     });
-    closeSettingsBtn.addEventListener('click', function () {
-      closeSettingsPopover();
-    });
+    closeSettingsBtn.addEventListener('click', closeSettingsPopover);
     resetFixturesBtn.addEventListener('click', function () {
       var currentView = state.activeView;
       state = createInitialState();
@@ -4844,12 +4847,9 @@
 
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
-      var moreMenu = document.getElementById('more-views-menu');
       if (moreMenu && moreMenu.open) {
         e.preventDefault();
-        moreMenu.open = false;
-        var summary = moreMenu.querySelector('summary');
-        if (summary) summary.focus();
+        closeMoreViewsMenu();
         return;
       }
       if (settingsPopover.classList.contains('is-open')) {
