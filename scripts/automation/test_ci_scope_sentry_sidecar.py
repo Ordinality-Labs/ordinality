@@ -238,9 +238,9 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                 self.assertIn("hashFiles('rust-toolchain.toml')", body)
                 self.assertIn("hashFiles('.cargo/config.toml')", body)
                 self.assertIn("hashFiles('sidecars/sentry-telemetry/Cargo.lock')", body)
-                self.assertIn("scripts/aws-lc-prefix.py cache-key", body)
-                self.assertIn("--cargo-config .cargo/config.toml", body)
-                self.assertIn("path: ~/.cache/aws-lc-prefix-sidecar", lines)
+                self.assertIn("uses: ./actions/restore-aws-lc-prefix", lines)
+                self.assertIn("prefix-path: ~/.cache/aws-lc-prefix-sidecar", lines)
+                self.assertIn("cargo-config: .cargo/config.toml", lines)
                 self.assertIn("run: sccache --show-stats", lines)
                 self.assertNotIn("SENTRY_DSN", body)
                 self.assertNotIn(

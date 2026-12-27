@@ -850,7 +850,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 "uses: ./actions/setup-ci-tools",
                 "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
                 "uses: ./actions/export-gha-cache-env", "run: scripts/sccache-probe.sh", "run: sccache --show-stats",
-                "scripts/aws-lc-prefix.py cache-key", "scripts/aws-lc-prefix.py verify", 'build-from-source: "true"',
+                "uses: ./actions/restore-aws-lc-prefix", 'build-from-source: "true"',
             ):
                 self.assertIn(token, body)
             for forbidden in (
@@ -864,7 +864,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 next_step = "- name: Run actions/sign"
             else:
                 next_step = "- name: Prepare bootstrap placeholder for source-build"
-            self.assertLess(body.index("- name: Activate AWS-LC static prefix"), body.index(next_step))
+            self.assertLess(body.index("- name: Restore AWS-LC static prefix"), body.index(next_step))
             self.assertLess(body.index("- name: Configure sccache"), body.index(next_step))
 
         sign_action_text = by_rel["actions/sign/action.yml"].read_text(encoding="utf-8")
@@ -912,10 +912,16 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertEqual(reg_steps[0].with_inputs.get("save"), main_save)
                 self.assertNotIn("~/.cargo/registry/src", body)
 
-                self.assertIn("--cargo-lock sidecars/sentry-telemetry/Cargo.lock --cargo-toml sidecars/sentry-telemetry/Cargo.toml --cargo-config .cargo/config.toml", body)
-                self.assertIn("path: ~/.cache/aws-lc-prefix-sidecar", body)
-                self.assertIn("--prefix ~/.cache/aws-lc-prefix-sidecar --cargo-lock sidecars/sentry-telemetry/Cargo.lock", body)
-                self.assertIn("--allow-missing", body)
+                prefix_steps = [
+                    s for s in steps if s.uses_raw and strip_yaml_scalar(s.uses_raw) == "./actions/restore-aws-lc-prefix"
+                ]
+                self.assertEqual(len(prefix_steps), 1)
+                self.assertEqual(prefix_steps[0].with_inputs.get("prefix-path"), "~/.cache/aws-lc-prefix-sidecar")
+                self.assertEqual(prefix_steps[0].with_inputs.get("cargo-lock"), "sidecars/sentry-telemetry/Cargo.lock")
+                self.assertEqual(prefix_steps[0].with_inputs.get("cargo-toml"), "sidecars/sentry-telemetry/Cargo.toml")
+                self.assertEqual(prefix_steps[0].with_inputs.get("cargo-config"), ".cargo/config.toml")
+                self.assertNotIn("retry-on-miss", prefix_steps[0].with_inputs)
+                self.assertIn("key: ${{ steps.aws_lc_prefix.outputs.key }}", body)
                 self.assertIn("--repo-root sidecars/sentry-telemetry", body)
                 self.assertIn("uses: ./actions/export-gha-cache-env", body)
                 self.assertIn("run: sccache --show-stats", body)
@@ -929,11 +935,23 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 tgt_key = tgt_restore[0].with_inputs.get("key", "")
                 for token in (awslc_seg, "hashFiles('.cargo/config.toml')", "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')", "hashFiles('sidecars/sentry-telemetry/Cargo.toml')", "needs.scope.outputs.cache_bucket"):
                     self.assertIn(token, tgt_key)
-                for rk in tgt_restore[0].with_inputs.get("restore-keys", "").splitlines():
+                restore_key_lines = tgt_restore[0].with_inputs.get("restore-keys", "").splitlines()
+                self.assertEqual(len(restore_key_lines), 6)
+                state_rks = restore_key_lines[:3]
+                fallback_rks = restore_key_lines[3:]
+                for rk in state_rks:
                     self.assertIn(awslc_seg, rk)
                     self.assertIn("hashFiles('.cargo/config.toml')", rk)
+                self.assertEqual(
+                    fallback_rks,
+                    [rk.replace(awslc_seg, "awslc1") for rk in state_rks],
+                )
                 self.assertNotIn("src/**/*.rs", tgt_key)
                 self.assertEqual(tgt_save[0].with_inputs.get("key"), "${{ steps.sidecar_target_cache.outputs.cache-primary-key }}")
+                self.assertIn(
+                    "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.sidecar_target_cache.outputs.cache-hit != 'true'",
+                    body,
+                )
 
                 self.assertIn("if: steps.sidecar_target_cache.outputs.cache-matched-key != ''", body)
                 self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'", body)

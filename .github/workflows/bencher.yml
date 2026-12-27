@@ -12,6 +12,7 @@ on:
       - '.cargo/**'
       - 'actions/setup-rust-toolchain/**'
       - 'actions/cargo-registry-cache/**'
+      - 'actions/restore-aws-lc-prefix/**'
       - 'scripts/aws-lc-prefix.py'
       - 'scripts/aws_lc_prefix.py'
       - 'scripts/prune-target-cache.py'
@@ -29,6 +30,7 @@ on:
       - '.cargo/**'
       - 'actions/setup-rust-toolchain/**'
       - 'actions/cargo-registry-cache/**'
+      - 'actions/restore-aws-lc-prefix/**'
       - 'scripts/aws-lc-prefix.py'
       - 'scripts/aws_lc_prefix.py'
       - 'scripts/prune-target-cache.py'
@@ -92,19 +94,9 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
+      - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
-        if: steps.aws_lc_cache.outputs.cache-hit == 'true'
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+        uses: ./actions/restore-aws-lc-prefix
       - name: Restore target cache
         id: target_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -115,6 +107,9 @@ jobs:
             rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-bench-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-bench-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-bench-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
         if: steps.target_cache.outputs.cache-matched-key != ''
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target

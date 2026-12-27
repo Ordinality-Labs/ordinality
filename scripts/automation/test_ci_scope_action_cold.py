@@ -338,8 +338,16 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
             "ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-",
             body,
         )
+        self.assertIn(
+            "ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
+            body,
+        )
+        self.assertIn(
+            "ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-",
+            body,
+        )
         self.assertIn("- name: Save verify-proof target cache", body)
-        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", body)
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true'", body)
         self.assertEqual(body.count("build-profile: ${{ env.VERIFY_PROOF_BUILD_PROFILE }}"), 3)
         self.assertIn('ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord"', body)
         self.assertNotIn('ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"', body)
