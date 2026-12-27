@@ -123,21 +123,23 @@ fn config_cache_rejects_empty_zero_filled_legacy_and_tail_truncated_inputs() {
         key: None,
     });
     let rendered = render_cache(&cache);
-    assert!(rendered.starts_with("format = 7\n") && rendered.ends_with("end = 1\n"));
+    assert!(rendered.starts_with("format = 8\n") && rendered.ends_with("end = 1\n"));
     assert!(parse_cache(rendered.as_bytes()).is_some());
 
-    // Empty, zero-filled, and legacy format-4/format-5/format-6 inputs are rejected.
+    // Empty, zero-filled, and legacy format-4..format-7 inputs are rejected.
     assert!(parse_cache(b"").is_none());
     assert!(parse_cache(&vec![0u8; rendered.len()]).is_none());
     assert!(parse_cache(b"\0\0\0\n").is_none());
     let legacy_v4 = rendered
-        .replacen("format = 7\n", "format = 4\n", 1)
+        .replacen("format = 8\n", "format = 4\n", 1)
         .replacen("end = 1\n", "", 1);
     assert!(parse_cache(legacy_v4.as_bytes()).is_none());
-    let legacy_v5 = rendered.replacen("format = 7\n", "format = 5\n", 1);
+    let legacy_v5 = rendered.replacen("format = 8\n", "format = 5\n", 1);
     assert!(parse_cache(legacy_v5.as_bytes()).is_none());
-    let legacy_v6 = rendered.replacen("format = 7\n", "format = 6\n", 1);
+    let legacy_v6 = rendered.replacen("format = 8\n", "format = 6\n", 1);
     assert!(parse_cache(legacy_v6.as_bytes()).is_none());
+    let legacy_v7 = rendered.replacen("format = 8\n", "format = 7\n", 1);
+    assert!(parse_cache(legacy_v7.as_bytes()).is_none());
 
     // Tail truncation right after msystem, file, or candidate is rejected.
     for marker in ["msystem = none\n", "file = ", "candidate = "] {
@@ -200,4 +202,63 @@ fn unix_standard_usr_bin_git_omits_redundant_usr_etc_gitconfig_candidate() {
         "standard /usr/bin/git must not record redundant /usr/etc/gitconfig candidate: {:?}",
         cache.candidates
     );
+}
+
+#[test]
+fn config_cache_tracks_external_and_info_attributes_and_invalidates_on_creation() {
+    let dir = TestDir::new("config-cache-attrs");
+    let root = dir.path().join("repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("ORD_GIT");
+
+    let repo = init_repos(&root);
+    let git = Git::find(&root).unwrap();
+    let cfg = read(&git, &repo).unwrap();
+    assert!(!cfg.attributes_file_exists);
+    assert!(!cfg.info_attributes_exists);
+    assert!(!cfg.has_external_attributes());
+
+    // Warm cache should hit while both attribute files remain absent.
+    let (_, warm_cfg) = read_cache_valid(&repo)
+        .unwrap()
+        .expect("warm config-cache should hit");
+    assert!(!warm_cfg.has_external_attributes());
+
+    // Creating .git/info/attributes invalidates the warm cache immediately.
+    let info_attrs = root.join(".git").join("info").join("attributes");
+    fs::create_dir_all(info_attrs.parent().unwrap()).unwrap();
+    fs::write(&info_attrs, b"*.bin filter=lfs\n").unwrap();
+    assert!(
+        read_cache_valid(&repo).unwrap().is_none(),
+        "creating .git/info/attributes must invalidate config-cache immediately"
+    );
+
+    let cfg_with_info = read(&git, &repo).unwrap();
+    assert!(!cfg_with_info.attributes_file_exists);
+    assert!(cfg_with_info.info_attributes_exists);
+    assert!(cfg_with_info.has_external_attributes());
+
+    // Remove .git/info/attributes and re-warm.
+    fs::remove_file(&info_attrs).unwrap();
+    assert!(read_cache_valid(&repo).unwrap().is_none());
+    let cfg_clean = read(&git, &repo).unwrap();
+    assert!(!cfg_clean.has_external_attributes());
+
+    // Creating the default global attributes file invalidates the warm cache immediately.
+    let global_attrs = cfg_clean
+        .attributes_file
+        .clone()
+        .expect("default global attributes_file should be set");
+    fs::create_dir_all(global_attrs.parent().unwrap()).unwrap();
+    fs::write(&global_attrs, b"*.bin filter=lfs\n").unwrap();
+    assert!(
+        read_cache_valid(&repo).unwrap().is_none(),
+        "creating default global attributes file must invalidate config-cache immediately"
+    );
+
+    let cfg_with_global = read(&git, &repo).unwrap();
+    assert!(cfg_with_global.attributes_file_exists);
+    assert!(!cfg_with_global.info_attributes_exists);
+    assert!(cfg_with_global.has_external_attributes());
 }

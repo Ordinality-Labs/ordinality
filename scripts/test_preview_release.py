@@ -638,6 +638,48 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("14680064", dockerfile_text)
         self.assertIn("4456448", dockerfile_text)
 
+    def test_preview_release_enables_hosted_client_and_smoke_tests_on_all_targets(self) -> None:
+        text = PREVIEW_WORKFLOW.read_text(encoding="utf-8")
+
+        def job_body(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in preview-release.yml")
+            assert match is not None
+            return match.group(1)
+
+        hosted_subcommands = ("login", "policy-pull", "proof-push", "sync-status")
+
+        for unix_job in ("build_linux", "build_macos"):
+            body = job_body(unix_job)
+            self.assertIn("--features pqvcs-cli/hosted-client", body, unix_job)
+            self.assertIn("hosted --help", body, unix_job)
+
+        win_arm64_body = job_body("build_windows_arm64")
+        self.assertIn("--features pqvcs-cli/hosted-client", win_arm64_body)
+        self.assertIn("ord.exe hosted --help", win_arm64_body)
+        for sub in hosted_subcommands:
+            self.assertIn(sub, win_arm64_body)
+
+        win_x64_body = job_body("build_windows")
+        self.assertIn("-Features 'pqvcs-cli/hosted-client'", win_x64_body)
+        self.assertIn("ord.exe hosted --help", win_x64_body)
+        for sub in hosted_subcommands:
+            self.assertIn(sub, win_x64_body)
+
+        repro_script = (ROOT / "scripts" / "repro-record.ps1").read_text(encoding="utf-8")
+        self.assertIn("[string]$Features = ''", repro_script)
+        self.assertIn("'--features', $Features", repro_script)
+        self.assertEqual(
+            repro_script.count("@featureArgs"),
+            2,
+            "repro-record.ps1 must forward @featureArgs to both cargo build invocations",
+        )
+        self.assertNotIn("features=", repro_script)
+
     def test_release_dist_profile_and_linux_elf_contracts(self) -> None:
         import shutil
         import sys
