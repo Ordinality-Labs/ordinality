@@ -257,12 +257,12 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             },
         )
         for conformance_path in (
+            "docs/wire_cursor_common.py",
+            "docs/harness_common.py",
             "docs/m4/README.md",
             "docs/m4/wire_table_data.py",
             "docs/m5/test_proof_fixtures.py",
             "docs/m6/test_local_baseline.py",
-            "docs/m7/wire-tables.json",
-            "docs/m7/wire-vectors/manifest.json",
             "docs/m8/tasks.md",
             "docs/m8/qualification-case-registry.json",
             "docs/m8/compatibility-manifest.json",
@@ -272,6 +272,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                     f"{conformance_path}\n", mode="check", include_metadata=True
                 )
                 self.assertEqual(out_check["conformance_static"], "true")
+                self.assertEqual(out_check["macos_rust"], "false")
                 self.assertEqual(
                     self.run_classify_stdin(f"{conformance_path}\n", mode="check"),
                     {
@@ -289,6 +290,54 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 )
                 self.assertEqual(
                     self.run_classify_stdin(f"{conformance_path}\n", mode="codeql"),
+                    {
+                        "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                        "m8_lab": "false",
+                        "cache_pruning": "false",
+                        "sign_action": "false",
+                    },
+                )
+
+        for promoted_conformance_path in (
+            "docs/m4/approved-wire-table.json",
+            "docs/m4/operations-guide.md",
+            "docs/m4/standalone-format/manifest.json",
+            "docs/m6/local_baseline.py",
+            "docs/m7/wire-tables.json",
+            "docs/m7/wire-vectors/manifest.json",
+            "docs/m7/roster-transition-vectors/manifest.json",
+            "docs/m7/roster-transition-vectors/accept-epoch-1.bin",
+            "docs/m9/schemas/rehearsal-v1.schema.json",
+        ):
+            with self.subTest(promoted_conformance_path=promoted_conformance_path):
+                out_check = self.run_classify_stdin(
+                    f"{promoted_conformance_path}\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(out_check["conformance_static"], "true")
+                self.assertEqual(out_check["macos_rust"], "false")
+                self.assertEqual(
+                    self.run_classify_stdin(f"{promoted_conformance_path}\n", mode="check"),
+                    {
+                        "rust": "true",
+                        "linux_rust": "true",
+                        "windows_rust": "false",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                        "m8_lab": "false",
+                        "cache_pruning": "false",
+                        "sign_action": "false",
+                    },
+                )
+                self.assertEqual(
+                    self.run_classify_stdin(f"{promoted_conformance_path}\n", mode="codeql"),
                     {
                         "rust": "false",
                         "linux_rust": "false",
@@ -529,8 +578,8 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
         self.assertEqual(automation_only["m8_lab"], "false")
 
         for path in (
-            "scripts/m8-lab/m8_lab.py",
-            "scripts/m8-lab/test_m8_lab.py",
+            "scripts/m8_lab/m8_lab.py",
+            "scripts/m8_lab/test_m8_lab.py",
         ):
             for mode in ("check", "codeql"):
                 with self.subTest(m8_lab_path=path, mode=mode):
@@ -591,6 +640,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             ("scripts/install-hooks.ps1", "false", "false", "false", "false"),
             ("scripts/install-hooks.sh", "false", "false", "false", "false"),
             ("scripts/guard_git.py", "false", "false", "true", "false"),
+            ("scripts/rust_lexer.py", "false", "false", "true", "false"),
             ("scripts/privacy-guard.py", "false", "false", "true", "false"),
             ("scripts/prune-gha-target-caches.py", "false", "false", "true", "true"),
             ("scripts/update-third-party-notice.py", "false", "false", "false", "false"),

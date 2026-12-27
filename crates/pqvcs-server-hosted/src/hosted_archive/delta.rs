@@ -195,10 +195,15 @@ impl HostedArchiveService {
                     receipt: receipt.clone(),
                     state: EntryState::Stored,
                 };
-                self.entries
+                let previous = self
+                    .entries
                     .entry(scope.clone())
                     .or_default()
                     .insert(receipt.proof_id, entry);
+                if let Some(prev) = previous {
+                    self.unindex_entry(scope, receipt.proof_id, prev.expires_at_ms);
+                }
+                self.index_entry(scope, receipt.proof_id, *expires_at_ms);
                 self.intakes.entry(scope.clone()).or_default().insert(
                     request_id.clone(),
                     IntakeRecord::Completed {
@@ -256,10 +261,15 @@ impl HostedArchiveService {
                     receipt: receipt.clone(),
                     state: EntryState::Pending,
                 };
-                self.entries
+                let previous = self
+                    .entries
                     .entry(scope.clone())
                     .or_default()
                     .insert(proof_id, entry);
+                if let Some(prev) = previous {
+                    self.unindex_entry(scope, proof_id, prev.expires_at_ms);
+                }
+                self.index_entry(scope, proof_id, *expires_at_ms);
                 self.intakes.entry(scope.clone()).or_default().insert(
                     request_id.clone(),
                     IntakeRecord::Pending {
@@ -342,13 +352,17 @@ impl HostedArchiveService {
                     .unwrap_or(0)
                     .max(receipt.export_revision);
                 self.inventory_revisions.insert(scope.clone(), next_rev);
-                self.exports.entry(scope.clone()).or_default().insert(
+                let previous = self.exports.entry(scope.clone()).or_default().insert(
                     request_id.clone(),
                     ExportRecord {
                         input_digest: *input_digest,
                         receipt: receipt.clone(),
                     },
                 );
+                if let Some(prev) = previous {
+                    self.unindex_export(scope, request_id, &prev.receipt.proof_ids);
+                }
+                self.index_export(scope, request_id, &receipt.proof_ids);
                 self.record_mutation(scope, "archive-export");
             }
             HostedArchiveDelta::CancelService {
@@ -380,9 +394,12 @@ impl HostedArchiveService {
                             "deletion marker ordering",
                         ));
                     }
+                    let mut removed_expires_at_ms = *expires_at_ms;
                     let remove_entry_scope =
                         if let Some(scope_entries) = self.entries.get_mut(scope) {
-                            scope_entries.remove(proof_id);
+                            if let Some(removed) = scope_entries.remove(proof_id) {
+                                removed_expires_at_ms = removed.expires_at_ms;
+                            }
                             scope_entries.is_empty()
                         } else {
                             false
@@ -390,6 +407,7 @@ impl HostedArchiveService {
                     if remove_entry_scope {
                         self.entries.remove(scope);
                     }
+                    self.unindex_entry(scope, *proof_id, removed_expires_at_ms);
                     self.remove_pending_entry(scope, *proof_id);
                     self.pending_intakes.remove(&(scope.clone(), *proof_id));
                     self.deletion_markers.insert(
@@ -401,10 +419,14 @@ impl HostedArchiveService {
                     );
                 }
                 if !purged_proofs.is_empty() {
+                    let mut removed_exports = Vec::with_capacity(purged_export_requests.len());
                     let remove_export_scope =
                         if let Some(scope_exports) = self.exports.get_mut(scope) {
                             for req_id in purged_export_requests {
-                                scope_exports.remove(req_id);
+                                if let Some(removed) = scope_exports.remove(req_id) {
+                                    removed_exports
+                                        .push((req_id.as_slice(), removed.receipt.proof_ids));
+                                }
                             }
                             scope_exports.is_empty()
                         } else {
@@ -412,6 +434,9 @@ impl HostedArchiveService {
                         };
                     if remove_export_scope {
                         self.exports.remove(scope);
+                    }
+                    for (req_id, proof_ids) in &removed_exports {
+                        self.unindex_export(scope, req_id, proof_ids);
                     }
                     self.record_mutation(scope, "archive-expiry-delete");
                 }
