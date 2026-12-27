@@ -171,6 +171,7 @@ pub(super) fn supports_json(command: &Command) -> bool {
         | Command::Abandon(_)
         | Command::Rebase(_)
         | Command::Merge(_)
+        | Command::CherryPick(_)
         | Command::Duplicate(_)
         | Command::Resolve(_)
         | Command::Restore(_)
