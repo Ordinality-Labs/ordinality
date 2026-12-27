@@ -570,3 +570,117 @@ fn verify_created_batch_metadata_checks_all_rows_in_one_query() {
     let dup = vec![observed[0].clone(), observed[0].clone()];
     assert_eq!(verify_created_batch_metadata(&expected, &dup), Err(CORRUPT));
 }
+
+#[cfg(feature = "postgres")]
+#[test]
+fn sync_dirs_empty_skips_db_and_batch_sql_uses_unnest() {
+    let config = StoreConfig::with_limits(
+        "host=127.0.0.1 dbname=test",
+        Duration::from_secs(1),
+        Duration::from_secs(1),
+        64,
+        64,
+    )
+    .expect("valid config");
+    let repository = pqvcs_wire::hosted_enrollment::HostedRepositoryIdentity::new(
+        [0x11; 16],
+        1,
+        b"sha-384".to_vec(),
+        b"slh-dsa".to_vec(),
+    )
+    .expect("valid repository identity");
+    let scope = HostedScope::new(
+        [0x22; 16],
+        repository,
+        [0x33; 16],
+        [0x44; 16],
+        b"refs/heads/main".to_vec(),
+    )
+    .expect("valid scope");
+    let mut store = PgHostedStore::new(config, scope).expect("valid store");
+
+    assert_eq!(store.sync_dirs(&[]), Ok(()));
+    assert_eq!(store.pool_stats().pool_checkouts, 0);
+
+    assert!(batch::INSERT_BARRIERS_BATCH_SQL.contains("unnest($2::bytea[])"));
+    assert!(batch::INSERT_BARRIERS_BATCH_SQL.contains("RETURNING barrier_id"));
+    assert!(batch::VERIFY_BARRIERS_BATCH_SQL.contains("barrier_id = ANY($2::bigint[])"));
+    assert!(batch::INSERT_CHUNKS_BATCH_SQL.contains("unnest($2::bytea[],$3::bytea[])"));
+    assert!(batch::INSERT_OBJECTS_BATCH_SQL.contains("unnest($3::bytea[],$4::bytea[],$5::bytea[])"));
+
+    let root = StoragePath::root();
+    let d1 = StoragePath::parse(b"objects/sha384").unwrap();
+    let d2 = StoragePath::parse(b"objects").unwrap();
+    let dedup = batch::deduplicate_barrier_prefixes(&[&d1, &root, &d2, &d1, &root]);
+    assert_eq!(
+        dedup,
+        vec![Vec::new(), b"objects".to_vec(), b"objects/sha384".to_vec()]
+    );
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+fn exclusive_batch_plan_and_outcome_reconciliation_handle_duplicates_and_corruption() {
+    let p0 = StoragePath::parse(b"objects/0").unwrap();
+    let p1 = StoragePath::parse(b"objects/1").unwrap();
+    let p2 = StoragePath::parse(b"objects/2").unwrap();
+
+    // Duplicate digest across p0/p1 and duplicate path p2 within the same batch.
+    let plan = batch::plan_exclusive_batch(
+        &[
+            (&p0, b"same-body"),
+            (&p1, b"same-body"),
+            (&p2, b"first-p2"),
+            (&p2, b"second-p2"),
+        ],
+        64,
+    )
+    .expect("valid plan");
+    assert_eq!(plan.input_len, 4);
+    assert_eq!(plan.unique_chunks.len(), 2);
+    assert_eq!(plan.unique_objects.len(), 3);
+
+    // Existing chunk length verification accepts exact matches and rejects mismatches/missing.
+    let observed_chunks: Vec<(Vec<u8>, i32)> = plan
+        .unique_chunks
+        .iter()
+        .map(|(d, b)| (d.to_vec(), i32::try_from(b.len()).unwrap()))
+        .collect();
+    assert_eq!(
+        batch::verify_existing_chunk_lengths(&plan.unique_chunks, &observed_chunks),
+        Ok(())
+    );
+    let mut bad_len = observed_chunks.clone();
+    bad_len[0].1 += 1;
+    assert_eq!(
+        batch::verify_existing_chunk_lengths(&plan.unique_chunks, &bad_len),
+        Err(CORRUPT)
+    );
+    assert_eq!(
+        batch::verify_existing_chunk_lengths(&plan.unique_chunks, &observed_chunks[..1]),
+        Err(CORRUPT)
+    );
+
+    // Reconcile: p0 and p2 inserted, p1 already existed in DB, second p2 was in-batch duplicate.
+    let (outcomes, created) = batch::reconcile_batch_outcomes(
+        plan.input_len,
+        plan.unique_objects,
+        &[10, 11, 12],
+        vec![b"objects/2".to_vec(), b"objects/0".to_vec()],
+    )
+    .expect("reconcile");
+    assert_eq!(
+        outcomes,
+        vec![
+            CreateExclusiveOutcome::Created,
+            CreateExclusiveOutcome::AlreadyExists,
+            CreateExclusiveOutcome::Created,
+            CreateExclusiveOutcome::AlreadyExists,
+        ]
+    );
+    assert_eq!(created.len(), 2);
+    assert_eq!(created[0].path_bytes, b"objects/0");
+    assert_eq!(created[0].fence, FenceToken::new(10));
+    assert_eq!(created[1].path_bytes, b"objects/2");
+    assert_eq!(created[1].fence, FenceToken::new(12));
+}

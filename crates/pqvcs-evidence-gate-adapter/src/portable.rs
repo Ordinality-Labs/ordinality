@@ -44,6 +44,9 @@ use pqvcs_server_proofs::witness_intake_reconciliation::MAX_ORIGIN_BYTES;
 use serde_json::Value;
 
 use crate::json_util::{count_u64, shape};
+use crate::portable_inventory_guard::{
+    check_export_inventory_value_budget, precheck_export_inventory_budget, InventoryBudgetPrecheck,
+};
 use crate::strict_json::{exact_keys, lowercase_hex_field, parse_strict_json};
 use crate::AdapterError;
 
@@ -1093,7 +1096,11 @@ pub fn parse_inventory_contract(
     bytes: &[u8],
     expected: &PortableInventoryExpectation<'_>,
 ) -> Result<PortableInventoryContract, AdapterError> {
-    let value = json_root(bytes, "inventory contract")?;
+    let (value, overlimit_export) = match precheck_export_inventory_budget(bytes, expected.purpose)?
+    {
+        InventoryBudgetPrecheck::Overlimit { header_root } => (header_root, true),
+        InventoryBudgetPrecheck::Continue => (json_root(bytes, "inventory contract")?, false),
+    };
     exact_keys(
         &value,
         "inventory contract",
@@ -1140,6 +1147,9 @@ pub fn parse_inventory_contract(
             "inventory revision pin mismatch",
         ));
     }
+    if overlimit_export {
+        return Err(shape("proofs", "export inventory exceeds fixture budget"));
+    }
     let proof_values = value
         .get("proofs")
         .and_then(Value::as_array)
@@ -1150,25 +1160,7 @@ pub fn parse_inventory_contract(
             "selected proof count exceeds export budget",
         ));
     }
-    if purpose == PortableInventoryPurpose::Export
-        && let Some(report_values) = value.get("reports").and_then(Value::as_array)
-    {
-        let mut total_objects = report_values.len();
-        let mut all_object_arrays = true;
-        for item in proof_values {
-            let Some(objects) = item.get("objects").and_then(Value::as_array) else {
-                all_object_arrays = false;
-                break;
-            };
-            let Some(next) = total_objects.checked_add(objects.len()) else {
-                return Err(shape("proofs", "aggregate object count overflows"));
-            };
-            total_objects = next;
-        }
-        if all_object_arrays && total_objects > MAX_EXPORT_OBJECTS {
-            return Err(shape("proofs", "export inventory exceeds fixture budget"));
-        }
-    }
+    check_export_inventory_value_budget(&value, purpose, proof_values)?;
     let mut proofs = Vec::with_capacity(proof_values.len());
     for (index, item) in proof_values.iter().enumerate() {
         proofs.push(parse_proof_entry(item, &format!("proofs[{index}]"))?);
