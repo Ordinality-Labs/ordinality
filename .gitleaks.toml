@@ -180,6 +180,13 @@ regexes = [
   '''^eyJhbGciOiJFUzI1NiJ9\.eyJpc3MiOiJodHRwczovL3Rva2VuLmFjdGlvbnMuZ2l0aHVidXNlcmNvbnRlbnQuY29tIn0\.c2lnbmF0dXJl$''',
 ]
 
+[[rules.allowlists]]
+description = "Allowlist historical synthetic unexpected-crash redaction test literal in commit deb2885a"
+condition = "AND"
+commits = ["deb2885a4c82c5d9558a917fd047a26c6da70293"]
+paths = ['''^scripts/automation/test_stitch_loop_sync_hardening\.py$''']
+regexes = ['''^unexpected-crash-secret-777$''']
+
 [[rules]]
 id = "private-key"
 

@@ -1,3 +1,4 @@
+import fnmatch
 import itertools
 import json
 import os
@@ -522,6 +523,11 @@ class CiScopeWorkflowContractsTest(
             "actions/compare-repro-records/action.yml",
             "actions/verify-proof/action.yml",
             "actions/verify-proof/run.sh",
+            "deploy/helm/ordinality-appliance/Chart.yaml",
+            "editors/vscode/package.json",
+            "sidecars/ord-tui/src/main.rs",
+            "sidecars/ord-tui/Cargo.toml",
+            "sidecars/ord-tui/Cargo.lock",
         )
         static_script_paths = (
             "scripts/naming-guard.py",
@@ -649,6 +655,13 @@ class CiScopeWorkflowContractsTest(
             "scripts/aws-lc-prefix.py",
             "scripts/aws_lc_prefix.py",
             "scripts/onramp-action-test.sh",
+            "rustfmt.toml",
+            "clippy.toml",
+            "scripts/generate-firewall-graph.py",
+            "scripts/generate_firewall_graph.py",
+            "actions/cargo-registry-cache/*",
+            "actions/export-gha-cache-env/*",
+            "actions/setup-ci-tools/*",
         )
         self.assertEqual(graph.NON_SECONDARY_CI_CONFIG_PATTERNS, expected_ci_config_paths)
         for ci_cfg_path in expected_ci_config_paths:
@@ -670,6 +683,39 @@ class CiScopeWorkflowContractsTest(
                 self.assertEqual(
                     self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", ci_cfg_path]),
                     {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
+                )
+
+        for lint_cfg_path in ("rustfmt.toml", "clippy.toml"):
+            with self.subTest(lint_config_path=lint_cfg_path):
+                out_check = self.run_classify_stdin(f"{lint_cfg_path}\n", mode="check", include_metadata=True)
+                self.assertEqual(
+                    {k: out_check[k] for k in ("rust", "linux_rust", "windows_rust", "macos_rust", "deps")},
+                    {"rust": "true", "linux_rust": "true", "windows_rust": "false", "macos_rust": "false", "deps": "false"},
+                )
+                out_codeql = self.run_classify_stdin(f"{lint_cfg_path}\n", mode="codeql", include_metadata=True)
+                self.assertEqual(out_codeql["rust"], "false")
+                self.assertEqual(
+                    graph.classify_action_lanes_for_graph(self._workspace_graph, [lint_cfg_path]),
+                    {"sign_action": False, "verify_proof_action": False},
+                )
+                self.assertTrue(graph.compute_worker_plan(ROOT, [lint_cfg_path]).fail_closed)
+
+        for helper_path in (
+            "scripts/generate-firewall-graph.py",
+            "scripts/generate_firewall_graph.py",
+            "actions/cargo-registry-cache/action.yml",
+            "actions/export-gha-cache-env/action.yml",
+            "actions/export-gha-cache-env/index.js",
+            "actions/setup-ci-tools/action.yml",
+        ):
+            with self.subTest(automation_helper_path=helper_path):
+                self.assertEqual(
+                    self.classify_graph_in_process([helper_path]),
+                    {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
+                )
+                self.assertEqual(
+                    graph.classify_action_lanes_for_graph(self._workspace_graph, [helper_path]),
+                    {"sign_action": False, "verify_proof_action": False},
                 )
 
         self.assertEqual(
@@ -701,17 +747,34 @@ class CiScopeWorkflowContractsTest(
         )
 
     def test_tracked_scripts_no_unlisted_fallthrough(self) -> None:
-        tracked_scripts = [p for p in git(ROOT, "ls-files", "scripts/").splitlines() if p]
-        self.assertGreater(len(tracked_scripts), 0)
+        tracked_non_crate = [
+            p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")
+        ]
+        self.assertGreater(len(tracked_non_crate), 0)
 
-        # Cross-OS Rust scripts intentionally rely on the all-OS `*)` fallthrough branch
-        # because both scripts/check.sh (Linux) and scripts/check.ps1 (Windows) invoke them.
+        # Cross-OS Rust/workspace/tooling files outside crates/ that intentionally trigger
+        # all three OS Rust lanes (with macos_specific=false).
         intentional_all_os_fallthrough = {
+            ".cargo/config.toml",
+            ".config/nextest.toml",
+            ".gitattributes",
+            ".github/workflows/check.yml",
+            "Cargo.lock",
+            "Cargo.toml",
+            "actions/cargo-registry-cache/action.yml",
+            "actions/export-gha-cache-env/action.yml",
+            "actions/export-gha-cache-env/index.js",
+            "actions/setup-ci-tools/action.yml",
+            "actions/setup-rust-toolchain/action.yml",
+            "rust-toolchain.toml",
             "scripts/generate-firewall-graph.py",
             "scripts/generate_firewall_graph.py",
         }
         actual_all_os_fallthrough: set[str] = set()
-        for path in tracked_scripts:
+        for path in tracked_non_crate:
+            # Artifact schemas are explicitly classified as all-OS Rust fixture paths.
+            if fnmatch.fnmatchcase(path, "artifacts/*/*.schema.json"):
+                continue
             scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
             if (
                 scoped["linux_rust"] == "true"
@@ -724,41 +787,47 @@ class CiScopeWorkflowContractsTest(
         self.assertEqual(
             actual_all_os_fallthrough,
             intentional_all_os_fallthrough,
-            "Tracked scripts/ files fell through to the all-OS wildcard branch in scripts/ci-scope.sh; "
-            "classify them explicitly or document why they require cross-OS Rust checks",
+            "Tracked non-crate files fell through to the all-OS wildcard branch in scripts/ci-scope.sh; "
+            "classify new paths explicitly in scripts/ci-scope.sh and scripts/ci_scope_graph.py "
+            "or document why they require cross-OS Rust checks",
         )
 
         # Unknown/untracked paths must still fail closed via the `*)` wildcard branch.
-        unknown_out = self.run_classify_stdin(
-            "scripts/__unlisted_fallthrough_sentinel__.sh\n",
-            mode="check",
-            include_metadata=True,
-        )
-        self.assertEqual(
-            {
-                k: unknown_out[k]
-                for k in (
-                    "rust",
-                    "linux_rust",
-                    "windows_rust",
-                    "macos_rust",
-                    "macos_specific",
-                    "static_scripts",
-                    "tier",
-                    "affected_crates",
+        for sentinel in (
+            "scripts/__unlisted_fallthrough_sentinel__.sh",
+            "__unlisted_top_level_sentinel__/file.txt",
+        ):
+            with self.subTest(sentinel=sentinel):
+                unknown_out = self.run_classify_stdin(
+                    f"{sentinel}\n",
+                    mode="check",
+                    include_metadata=True,
                 )
-            },
-            {
-                "rust": "true",
-                "linux_rust": "true",
-                "windows_rust": "true",
-                "macos_rust": "true",
-                "macos_specific": "false",
-                "static_scripts": "false",
-                "tier": "high-risk-core",
-                "affected_crates": "",
-            },
-        )
+                self.assertEqual(
+                    {
+                        k: unknown_out[k]
+                        for k in (
+                            "rust",
+                            "linux_rust",
+                            "windows_rust",
+                            "macos_rust",
+                            "macos_specific",
+                            "static_scripts",
+                            "tier",
+                            "affected_crates",
+                        )
+                    },
+                    {
+                        "rust": "true",
+                        "linux_rust": "true",
+                        "windows_rust": "true",
+                        "macos_rust": "true",
+                        "macos_specific": "false",
+                        "static_scripts": "false",
+                        "tier": "high-risk-core",
+                        "affected_crates": "",
+                    },
+                )
 
     def _expand_check_workflow_job_names(self, workflow_text: str) -> list[str]:
         jobs_section = workflow_text.split("\njobs:\n", 1)[1]

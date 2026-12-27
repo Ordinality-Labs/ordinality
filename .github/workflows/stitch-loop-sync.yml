@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 5
       - name: Run offline snapshot and doc-drift checks
         run: python3 scripts/automation/stitch_snapshot.py check
       - name: Check live sync credentials
@@ -111,6 +111,9 @@ jobs:
           python3 scripts/stitch_loop_sync.py \
             "$mode_flag" \
             --compact \
+            --skip-doc-drift-check \
+            --wait-for-index-seconds 120 \
+            --poll-interval-seconds 5 \
             --commit-sha "$GITHUB_SHA" \
             --telemetry-out "${RUNNER_TEMP}/stitch-loop-telemetry.json" \
             --step-summary "$GITHUB_STEP_SUMMARY"

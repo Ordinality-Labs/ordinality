@@ -22,7 +22,7 @@ class StitchWorkspaceMapTest(unittest.TestCase):
         self.assertIsNotNone(parsed)
         assert parsed is not None
         self.assertEqual(parsed.command, "workspace-map")
-        self.assertEqual(parsed.repo_root, Path("/tmp/repo"))
+        self.assertEqual(parsed.repo_root, "/tmp/repo")
         self.assertTrue(parsed.compact)
         self.assertIsNone(stitch_snapshot._fast_parse_args(["workspace-map", "--help"]))
 

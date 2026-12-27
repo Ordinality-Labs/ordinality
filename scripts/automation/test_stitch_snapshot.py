@@ -713,7 +713,7 @@ class StitchSnapshotTest(unittest.TestCase):
         probe = (
             "import sys; "
             "import scripts.automation.stitch_snapshot; "
-            "loaded = [m for m in ('argparse', 'shutil', 'tomllib', 'typing', 'hashlib', 'json', 'datetime') if m in sys.modules]; "
+            "loaded = [m for m in ('argparse', 'shutil', 'tomllib', 'typing', 'hashlib', 'json', 'datetime', 'subprocess', 'pathlib') if m in sys.modules]; "
             "print(','.join(loaded))"
         )
         proc = subprocess.run(
@@ -765,22 +765,22 @@ class StitchSnapshotTest(unittest.TestCase):
         self.assertIsNotNone(parsed_build)
         assert parsed_build is not None
         self.assertEqual(parsed_build.command, "build")
-        self.assertEqual(parsed_build.repo_root, Path("/tmp/repo"))
-        self.assertEqual(parsed_build.spannercg_json, Path("/tmp/cg.json"))
+        self.assertEqual(parsed_build.repo_root, "/tmp/repo")
+        self.assertEqual(parsed_build.spannercg_json, "/tmp/cg.json")
         self.assertEqual(parsed_build.ord_bin, "/tmp/ord")
         self.assertTrue(parsed_build.allow_dirty)
         self.assertTrue(parsed_build.allow_missing_spannercg)
         self.assertTrue(parsed_build.compact)
         self.assertEqual(parsed_build.recent_commits, 3)
-        self.assertEqual(parsed_build.output, Path("/tmp/out.json"))
+        self.assertEqual(parsed_build.output, "/tmp/out.json")
 
         parsed_val = stitch_snapshot._fast_parse_args(
             ["validate", "--allow-dirty", "/tmp/snap.json", "--repo-root", "/tmp/repo"]
         )
         self.assertIsNotNone(parsed_val)
         assert parsed_val is not None
-        self.assertEqual(parsed_val.snapshot, Path("/tmp/snap.json"))
-        self.assertEqual(parsed_val.repo_root, Path("/tmp/repo"))
+        self.assertEqual(parsed_val.snapshot, "/tmp/snap.json")
+        self.assertEqual(parsed_val.repo_root, "/tmp/repo")
         self.assertTrue(parsed_val.allow_dirty)
 
         for fallback_argv in (
@@ -950,6 +950,31 @@ class StitchSnapshotTest(unittest.TestCase):
         for status in ("stale", "indexing", "pending", "queued"):
             status_errors = stitch_snapshot.validate_spannercg_block({**base, "status": status})
             self.assertTrue(any("non-ready" in e for e in status_errors), status_errors)
+
+    def test_start_git_cleans_pipe_fds_on_posix_spawn_error_and_raises_called_process_error(self) -> None:
+        import os
+        import subprocess
+
+        if os.name == "posix" and hasattr(os, "posix_spawn"):
+            closed_fds: list[int] = []
+            real_close = os.close
+
+            def spy_close(fd: int) -> None:
+                closed_fds.append(fd)
+                real_close(fd)
+
+            with (
+                mock.patch("os.posix_spawn", side_effect=FileNotFoundError("no git")),
+                mock.patch("os.close", side_effect=spy_close),
+            ):
+                with self.assertRaises(FileNotFoundError):
+                    stitch_snapshot._start_git(ROOT, "status")
+            self.assertEqual(len(closed_fds), 4)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(subprocess.CalledProcessError) as ctx:
+                stitch_snapshot._git(tmp, "rev-parse", "--verify", "HEAD")
+            self.assertNotEqual(ctx.exception.returncode, 0)
 
 
 __all__ = ["StitchSnapshotTest", "StitchWorkspaceMapTest"]
