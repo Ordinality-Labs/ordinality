@@ -910,20 +910,20 @@ exit 1
             self.assertIn("missing or invalid SHA-256 digest", proc_missing.stderr)
 
     def test_workflow_and_action_contracts(self) -> None:
+        workflows_dir = ROOT / ".github" / "workflows"
         release_text = RELEASE_YML.read_text(encoding="utf-8")
-        preview_text = (ROOT / ".github" / "workflows" / "preview-release.yml").read_text(encoding="utf-8")
+        preview_text = (workflows_dir / "preview-release.yml").read_text(encoding="utf-8")
         wf_support.assert_release_preview_tag_disjointness(self, release_text, preview_text)
         wf_support.assert_release_workflow_publish_isolation(self, release_text)
+        wf_support.assert_workflows_have_no_step_local_env_in_if(self, workflows_dir)
         wf_support.assert_release_contract_guards_catch_regressions(self, release_text, preview_text)
         self.assertIn("--locked --profile release-dist", release_text)
-        for target in (
-            "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu",
-            "x86_64-apple-darwin",
-            "aarch64-apple-darwin",
-            "x86_64-pc-windows-msvc",
-            "aarch64-pc-windows-msvc",
-        ):
+        targets = (
+            "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
+            "x86_64-apple-darwin", "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc",
+        )
+        for target in targets:
             self.assertIn(target, release_text)
         for runner in (
             "ubuntu-latest",

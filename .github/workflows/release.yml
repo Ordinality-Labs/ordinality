@@ -388,7 +388,7 @@ jobs:
           fi
 
       - name: Update Homebrew tap repository
-        if: needs.package.outputs.publish == 'true' && needs.package.outputs.is_prerelease != 'true' && env.HOMEBREW_TAP_TOKEN != ''
+        if: needs.package.outputs.publish == 'true' && needs.package.outputs.is_prerelease != 'true'
         shell: bash
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -396,9 +396,26 @@ jobs:
           TAG: ${{ needs.package.outputs.tag }}
         run: |
           set -euo pipefail
+          if [[ -z "${HOMEBREW_TAP_TOKEN:-}" ]]; then
+            echo "::notice::HOMEBREW_TAP_TOKEN is not configured; skipping Homebrew tap update for ${TAG}."
+            exit 0
+          fi
+          tap_dir=""
+          askpass=""
+          trap 'rm -rf "$tap_dir" "$askpass"' EXIT
           tap_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/homebrew-tap.XXXXXX")"
-          trap 'rm -rf "$tap_dir"' EXIT
-          git clone --depth 1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP_REPO}.git" "$tap_dir"
+          askpass="$(mktemp "${RUNNER_TEMP:-/tmp}/homebrew-tap-askpass.XXXXXX")"
+          chmod 700 "$askpass"
+          cat <<'EOF' > "$askpass"
+          #!/usr/bin/env bash
+          case "${1:-}" in
+            *[Uu]sername*) printf '%s\n' "x-access-token" ;;
+            *[Pp]assword*) printf '%s\n' "${HOMEBREW_TAP_TOKEN}" ;;
+          esac
+          EOF
+          export GIT_ASKPASS="$askpass"
+          export GIT_TERMINAL_PROMPT=0
+          git clone --depth 1 "https://github.com/${HOMEBREW_TAP_REPO}.git" "$tap_dir"
           mkdir -p "$tap_dir/Formula"
           cp dist/ordinality.rb "$tap_dir/Formula/ordinality.rb"
           cd "$tap_dir"

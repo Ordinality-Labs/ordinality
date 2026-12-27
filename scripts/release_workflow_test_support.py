@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import re
 import unittest
+from pathlib import Path
 
 
 def extract_push_tag_filters(workflow_text: str) -> tuple[list[str], list[str]]:
@@ -207,9 +208,304 @@ def assert_release_workflow_publish_isolation(
     test_case.assertIn("subject-checksums: dist/SHA256SUMS", attest_step)
 
     brew_step = extract_step_block(publish_body, "Update Homebrew tap repository")
-    test_case.assertIn(
-        "if: needs.package.outputs.publish == 'true' && needs.package.outputs.is_prerelease != 'true' && env.HOMEBREW_TAP_TOKEN != ''",
+    test_case.assertRegex(
         brew_step,
+        r"(?m)^        if: needs\.package\.outputs\.publish == 'true' && needs\.package\.outputs\.is_prerelease != 'true'$",
+        "Update Homebrew tap repository must not gate if: on step-local env.HOMEBREW_TAP_TOKEN",
+    )
+    test_case.assertRegex(
+        brew_step,
+        r'if \[\[ -z "\$\{HOMEBREW_TAP_TOKEN:-\}" \]\]; then[\s\S]*?exit 0',
+        "Update Homebrew tap repository must skip cleanly in bash when HOMEBREW_TAP_TOKEN is empty",
+    )
+    test_case.assertIn(
+        'git clone --depth 1 "https://github.com/${HOMEBREW_TAP_REPO}.git" "$tap_dir"',
+        brew_step,
+    )
+    test_case.assertNotIn("${HOMEBREW_TAP_TOKEN}@", brew_step)
+    test_case.assertNotIn("x-access-token:${HOMEBREW_TAP_TOKEN}", brew_step)
+    test_case.assertIn("GIT_ASKPASS", brew_step)
+    test_case.assertIn("GIT_TERMINAL_PROMPT=0", brew_step)
+    test_case.assertIn("trap ", brew_step)
+    test_case.assertEqual(
+        find_step_local_env_in_if_violations(release_text),
+        [],
+        "release.yml must not reference step-local env vars inside step if: expressions",
+    )
+
+
+_BLOCK_SCALAR_RE = re.compile(r"^[|>][+-]?[0-9]*$")
+_MAPPING_KEY_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(.*)$")
+_ENV_REF_DOT_RE = re.compile(r"\benv\.([A-Za-z_][A-Za-z0-9_]*)\b")
+_ENV_REF_INDEX_RE = re.compile(r"""\benv\[['"]([A-Za-z_][A-Za-z0-9_]*)['"]\]""")
+
+
+def _line_indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _is_blank_or_comment(line: str) -> bool:
+    stripped = line.strip()
+    return not stripped or stripped.startswith("#")
+
+
+def _is_block_scalar_header(raw_value: str) -> bool:
+    value = raw_value.split("#", 1)[0].strip()
+    return bool(_BLOCK_SCALAR_RE.fullmatch(value))
+
+
+def _skip_indented_block(lines: list[str], start_idx: int, parent_indent: int) -> int:
+    idx = start_idx
+    while idx < len(lines):
+        line = lines[idx]
+        if _is_blank_or_comment(line):
+            idx += 1
+            continue
+        if _line_indent(line) <= parent_indent:
+            break
+        idx += 1
+    return idx
+
+
+def _parse_env_mapping(lines: list[str], start_idx: int, env_indent: int) -> tuple[set[str], int]:
+    keys: set[str] = set()
+    idx = start_idx
+    entry_indent: int | None = None
+    while idx < len(lines):
+        line = lines[idx]
+        if _is_blank_or_comment(line):
+            idx += 1
+            continue
+        indent = _line_indent(line)
+        if indent <= env_indent:
+            break
+        if entry_indent is None:
+            entry_indent = indent
+        if indent == entry_indent:
+            match = _MAPPING_KEY_RE.match(line.lstrip(" "))
+            if match:
+                keys.add(match.group(1))
+                if _is_block_scalar_header(match.group(2)):
+                    idx = _skip_indented_block(lines, idx + 1, indent)
+                    continue
+        idx += 1
+    return keys, idx
+
+
+def _collect_if_expression(lines: list[str], raw_value: str, start_idx: int, key_indent: int) -> tuple[str, int]:
+    parts: list[str] = []
+    if not _is_block_scalar_header(raw_value):
+        parts.append(raw_value.strip())
+    idx = start_idx
+    while idx < len(lines):
+        line = lines[idx]
+        if _is_blank_or_comment(line):
+            idx += 1
+            continue
+        if _line_indent(line) <= key_indent:
+            break
+        parts.append(line.strip())
+        idx += 1
+    return " ".join(part for part in parts if part), idx
+
+
+def _parse_steps_block(
+    lines: list[str],
+    start_idx: int,
+    steps_indent: int,
+) -> tuple[list[tuple[str, str, set[str]]], int]:
+    steps: list[tuple[str, str, set[str]]] = []
+    idx = start_idx
+    dash_indent: int | None = None
+    step_index = 0
+
+    while idx < len(lines):
+        line = lines[idx]
+        if _is_blank_or_comment(line):
+            idx += 1
+            continue
+        indent = _line_indent(line)
+        if indent <= steps_indent:
+            break
+        stripped = line.lstrip(" ")
+        if not stripped.startswith("- ") and stripped != "-":
+            idx += 1
+            continue
+        if dash_indent is None:
+            dash_indent = indent
+        if indent != dash_indent:
+            idx += 1
+            continue
+
+        step_index += 1
+        step_name = f"step #{step_index}"
+        step_if = ""
+        step_env: set[str] = set()
+
+        first_body = stripped[2:].lstrip(" ") if stripped.startswith("- ") else ""
+        first_key_indent = indent + 2
+        idx += 1
+
+        if first_body:
+            first_match = _MAPPING_KEY_RE.match(first_body)
+            if first_match:
+                key, raw_val = first_match.group(1), first_match.group(2)
+                if key == "name":
+                    step_name = raw_val.strip().strip("'\"") or step_name
+                elif key == "if":
+                    step_if, idx = _collect_if_expression(lines, raw_val, idx, first_key_indent)
+                elif key == "env":
+                    step_env, idx = _parse_env_mapping(lines, idx, first_key_indent)
+                elif _is_block_scalar_header(raw_val):
+                    idx = _skip_indented_block(lines, idx, first_key_indent)
+
+        while idx < len(lines):
+            sub_line = lines[idx]
+            if _is_blank_or_comment(sub_line):
+                idx += 1
+                continue
+            sub_indent = _line_indent(sub_line)
+            if sub_indent <= dash_indent:
+                break
+            sub_match = _MAPPING_KEY_RE.match(sub_line.lstrip(" "))
+            if sub_match and sub_indent == first_key_indent:
+                key, raw_val = sub_match.group(1), sub_match.group(2)
+                if key == "name":
+                    step_name = raw_val.strip().strip("'\"") or step_name
+                    idx += 1
+                elif key == "if":
+                    step_if, idx = _collect_if_expression(lines, raw_val, idx + 1, sub_indent)
+                elif key == "env":
+                    parsed_env, idx = _parse_env_mapping(lines, idx + 1, sub_indent)
+                    step_env |= parsed_env
+                elif _is_block_scalar_header(raw_val):
+                    idx = _skip_indented_block(lines, idx + 1, sub_indent)
+                else:
+                    idx += 1
+            else:
+                idx += 1
+
+        steps.append((step_name, step_if, step_env))
+
+    return steps, idx
+
+
+def find_step_local_env_in_if_violations(workflow_text: str) -> list[str]:
+    """Return violations where a step ``if:`` references an ``env.<NAME>`` defined only in that step."""
+    lines = workflow_text.splitlines()
+    workflow_env: set[str] = set()
+    parsed_jobs: list[tuple[str, set[str], list[tuple[str, str, set[str]]]]] = []
+
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        if _is_blank_or_comment(line):
+            idx += 1
+            continue
+        indent = _line_indent(line)
+        if indent != 0:
+            idx += 1
+            continue
+        match = _MAPPING_KEY_RE.match(line)
+        if not match:
+            idx += 1
+            continue
+        top_key, raw_val = match.group(1), match.group(2)
+        if top_key == "env":
+            parsed_env, idx = _parse_env_mapping(lines, idx + 1, 0)
+            workflow_env |= parsed_env
+        elif top_key == "jobs":
+            idx += 1
+            job_indent: int | None = None
+            while idx < len(lines):
+                jline = lines[idx]
+                if _is_blank_or_comment(jline):
+                    idx += 1
+                    continue
+                jindent = _line_indent(jline)
+                if jindent == 0:
+                    break
+                if job_indent is None:
+                    job_indent = jindent
+                if jindent != job_indent:
+                    idx += 1
+                    continue
+                jmatch = _MAPPING_KEY_RE.match(jline.lstrip(" "))
+                if not jmatch:
+                    idx += 1
+                    continue
+                job_id = jmatch.group(1)
+                job_env: set[str] = set()
+                job_steps: list[tuple[str, str, set[str]]] = []
+                idx += 1
+                job_key_indent: int | None = None
+                while idx < len(lines):
+                    kline = lines[idx]
+                    if _is_blank_or_comment(kline):
+                        idx += 1
+                        continue
+                    kindent = _line_indent(kline)
+                    if kindent <= job_indent:
+                        break
+                    if job_key_indent is None:
+                        job_key_indent = kindent
+                    if kindent != job_key_indent:
+                        idx += 1
+                        continue
+                    kmatch = _MAPPING_KEY_RE.match(kline.lstrip(" "))
+                    if not kmatch:
+                        idx += 1
+                        continue
+                    jkey, jval = kmatch.group(1), kmatch.group(2)
+                    if jkey == "env":
+                        parsed_env, idx = _parse_env_mapping(lines, idx + 1, kindent)
+                        job_env |= parsed_env
+                    elif jkey == "steps":
+                        parsed_steps, idx = _parse_steps_block(lines, idx + 1, kindent)
+                        job_steps.extend(parsed_steps)
+                    elif _is_block_scalar_header(jval):
+                        idx = _skip_indented_block(lines, idx + 1, kindent)
+                    else:
+                        idx += 1
+                parsed_jobs.append((job_id, job_env, job_steps))
+        elif _is_block_scalar_header(raw_val):
+            idx = _skip_indented_block(lines, idx + 1, 0)
+        else:
+            idx += 1
+
+    violations: list[str] = []
+    for job_id, job_env, steps in parsed_jobs:
+        available_env = workflow_env | job_env
+        for step_name, step_if, step_env in steps:
+            if not step_if or not step_env:
+                continue
+            referenced = set(_ENV_REF_DOT_RE.findall(step_if)) | set(_ENV_REF_INDEX_RE.findall(step_if))
+            for var_name in sorted(referenced):
+                if var_name in step_env and var_name not in available_env:
+                    violations.append(
+                        f"job '{job_id}' step '{step_name}' references step-local env.{var_name} in if:"
+                    )
+    return violations
+
+
+def assert_workflows_have_no_step_local_env_in_if(
+    test_case: unittest.TestCase,
+    workflows_dir: Path,
+) -> None:
+    """Assert no workflow in ``workflows_dir`` checks a step-local ``env.<NAME>`` in step ``if:``."""
+    workflow_files = sorted(
+        path for path in workflows_dir.iterdir() if path.is_file() and path.suffix in {".yml", ".yaml"}
+    )
+    test_case.assertTrue(workflow_files, f"no workflow files found under {workflows_dir}")
+    all_violations: list[str] = []
+    for wf_path in workflow_files:
+        for violation in find_step_local_env_in_if_violations(wf_path.read_text(encoding="utf-8")):
+            all_violations.append(f"{wf_path.name}: {violation}")
+    test_case.assertEqual(
+        all_violations,
+        [],
+        "Workflow step if: expressions must not reference step-local env variables:\n"
+        + "\n".join(all_violations),
     )
 
 
@@ -286,4 +582,59 @@ def assert_release_contract_guards_catch_regressions(
                 "",
             ),
         )
+
+    regressed_step_env_if = release_text.replace(
+        "if: needs.package.outputs.publish == 'true' && needs.package.outputs.is_prerelease != 'true'\n",
+        "if: needs.package.outputs.publish == 'true' && needs.package.outputs.is_prerelease != 'true' && env.HOMEBREW_TAP_TOKEN != ''\n",
+    )
+    with test_case.assertRaises(AssertionError):
+        assert_release_workflow_publish_isolation(test_case, regressed_step_env_if)
+    test_case.assertTrue(
+        find_step_local_env_in_if_violations(regressed_step_env_if),
+        "step-local env guard must reject env.HOMEBREW_TAP_TOKEN in step if:",
+    )
+
+    with test_case.assertRaises(AssertionError):
+        assert_release_workflow_publish_isolation(
+            test_case,
+            release_text.replace(
+                'git clone --depth 1 "https://github.com/${HOMEBREW_TAP_REPO}.git" "$tap_dir"',
+                'git clone --depth 1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP_REPO}.git" "$tap_dir"',
+            ),
+        )
+
+    synthetic_bad = (
+        "name: Synthetic\n"
+        "jobs:\n"
+        "  demo:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - name: Bad step\n"
+        "        env:\n"
+        "          SECRET_TOKEN: ${{ secrets.SECRET_TOKEN }}\n"
+        "        if: env.SECRET_TOKEN != ''\n"
+        "        run: echo ok\n"
+    )
+    test_case.assertEqual(
+        find_step_local_env_in_if_violations(synthetic_bad),
+        ["job 'demo' step 'Bad step' references step-local env.SECRET_TOKEN in if:"],
+    )
+
+    synthetic_ok = (
+        "name: Synthetic\n"
+        "env:\n"
+        "  WF_VAR: '1'\n"
+        "jobs:\n"
+        "  demo:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    env:\n"
+        "      JOB_VAR: '1'\n"
+        "    steps:\n"
+        "      - name: Good step\n"
+        "        if: env.WF_VAR == '1' && env.JOB_VAR == '1'\n"
+        "        env:\n"
+        "          JOB_VAR: '2'\n"
+        "        run: echo ok\n"
+    )
+    test_case.assertEqual(find_step_local_env_in_if_violations(synthetic_ok), [])
 
