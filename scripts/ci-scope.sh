@@ -281,11 +281,11 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            actions/sign/*|actions/fetch-preview-binary.sh|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) sign_action=true ;;
+            actions/sign/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) sign_action=true ;;
         esac
         case "$path" in
             crates/pqvcs-cli/tests/*|crates/pqvcs-cli/benches/*|crates/pqvcs-cli/examples/*) ;;
-            actions/verify-proof/*|actions/fetch-preview-binary.sh|crates/pqvcs-cli/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) verify_proof_action=true ;;
+            actions/verify-proof/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|crates/pqvcs-cli/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) verify_proof_action=true ;;
         esac
         case "$path" in
             sidecars/sentry-telemetry/*|rust-toolchain.toml|.github/workflows/check.yml)
@@ -981,30 +981,18 @@ fi
 
 if [[ "$mode" == "check" ]]; then
     if [[ "$gha_rust" != "true" ]]; then
-        fault=false
-        no_default=false
-        e5=false
-        doctest=false
+        fault=false; no_default=false; e5=false; doctest=false
     else
-        fault=true
-        no_default=true
-        e5=true
-        doctest=true
+        fault=true; no_default=true; e5=true; doctest=true
+        graph_scoped=false
         if [[ "$can_scope_secondary" == true ]]; then
             script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
             graph_helper="${script_dir}/ci-scope-graph.py"
-            py_bin=""
-            if command -v python3 >/dev/null 2>&1; then
-                py_bin="python3"
-            elif command -v python >/dev/null 2>&1; then
-                py_bin="python"
-            fi
+            py_bin="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
             if [[ -n "$py_bin" && -f "$graph_helper" && -f "$PWD/Cargo.toml" ]]; then
                 if graph_out="$(printf '%s\n' "$changed" | "$py_bin" "$graph_helper" --repo-root "$PWD" 2>/dev/null)"; then
-                    parsed_fault=""
-                    parsed_no_default=""
-                    parsed_e5=""
-                    parsed_doctest=""
+                    parsed_fault=""; parsed_no_default=""; parsed_e5=""; parsed_doctest=""
+                    parsed_sign_action=""; parsed_verify_proof_action=""
                     while IFS='=' read -r k v; do
                         v="${v%$'\r'}"
                         case "$k" in
@@ -1012,19 +1000,27 @@ if [[ "$mode" == "check" ]]; then
                             no_default) parsed_no_default="$v" ;;
                             e5) parsed_e5="$v" ;;
                             doctest) parsed_doctest="$v" ;;
+                            sign_action) parsed_sign_action="$v" ;;
+                            verify_proof_action) parsed_verify_proof_action="$v" ;;
                         esac
                     done <<< "$graph_out"
                     if [[ ( "$parsed_fault" == "true" || "$parsed_fault" == "false" ) &&
                           ( "$parsed_no_default" == "true" || "$parsed_no_default" == "false" ) &&
                           ( "$parsed_e5" == "true" || "$parsed_e5" == "false" ) &&
-                          ( "$parsed_doctest" == "true" || "$parsed_doctest" == "false" ) ]]; then
-                        fault="$parsed_fault"
-                        no_default="$parsed_no_default"
-                        e5="$parsed_e5"
-                        doctest="$parsed_doctest"
+                          ( "$parsed_doctest" == "true" || "$parsed_doctest" == "false" ) &&
+                          ( "$parsed_sign_action" == "true" || "$parsed_sign_action" == "false" ) &&
+                          ( "$parsed_verify_proof_action" == "true" || "$parsed_verify_proof_action" == "false" ) ]]; then
+                        fault="$parsed_fault"; no_default="$parsed_no_default"
+                        e5="$parsed_e5"; doctest="$parsed_doctest"
+                        [[ "$parsed_sign_action" == "true" ]] && sign_action=true
+                        [[ "$parsed_verify_proof_action" == "true" ]] && verify_proof_action=true
+                        graph_scoped=true
                     fi
                 fi
             fi
+        fi
+        if [[ "$graph_scoped" != true ]]; then
+            sign_action=true; verify_proof_action=true
         fi
         [[ "$force_fault" == true ]] && fault=true
         [[ "$force_no_default" == true ]] && no_default=true
