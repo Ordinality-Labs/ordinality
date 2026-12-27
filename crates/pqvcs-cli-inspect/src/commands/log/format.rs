@@ -411,7 +411,7 @@ pub(super) fn revision_patch_lines(
         parent_tree.as_ref(),
         &change.tree,
         path_filters,
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
         super::super::diff::DiffOptions::default(),
     )?;
     if diffs.is_empty() {

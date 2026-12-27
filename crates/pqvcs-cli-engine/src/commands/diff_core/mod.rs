@@ -144,7 +144,7 @@ pub fn compute_tree_diffs(
     from_tree: Option<&ObjectId>,
     to_tree: &ObjectId,
     include: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
     options: DiffOptions,
 ) -> Result<Vec<FileDiff>, CliError> {
     let planned = plan_tree_diffs(
@@ -152,7 +152,7 @@ pub fn compute_tree_diffs(
         from_tree,
         to_tree,
         include,
-        case_insensitive,
+        folding,
         options.find_renames,
         options.find_copies,
     )?;
@@ -165,19 +165,19 @@ pub fn compute_tree_diffs(
 }
 
 /// Filters `changed` by optional `include` path prefixes, matching both files
-/// and directories and respecting `case_insensitive` repositories. Unmatched
+/// and directories and respecting repository [`NameFolding`]. Unmatched
 /// filters simply select no paths without returning an error.
 fn select_changed_paths(
     changed: &BTreeSet<Vec<u8>>,
     include: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
 ) -> Result<BTreeSet<Vec<u8>>, CliError> {
     if include.is_empty() {
         return Ok(changed.clone());
     }
     let mut matched = BTreeSet::new();
     for filter in include {
-        if let Some(prefix) = resolve_changed_filter(changed, filter, case_insensitive)? {
+        if let Some(prefix) = resolve_changed_filter(changed, filter, folding)? {
             collect_matching_paths(changed, &prefix, &mut matched);
         }
     }
@@ -602,7 +602,7 @@ mod tests {
             Some(&from_tree),
             &to_tree,
             &[],
-            false,
+            crate::wc::portable::NameFolding::default(),
             DiffOptions {
                 detail: DiffDetail::MetadataOnly,
                 ..DiffOptions::default()
@@ -626,7 +626,7 @@ mod tests {
             Some(&from_tree),
             &to_tree,
             &[],
-            false,
+            crate::wc::portable::NameFolding::default(),
             DiffOptions {
                 detail: DiffDetail::StatsOnly,
                 ..DiffOptions::default()

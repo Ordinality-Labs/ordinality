@@ -147,13 +147,13 @@ pub(super) fn plan_file_hunks(
     explicit_into: bool,
 ) -> Result<RoutingResult, CliError> {
     let hash_alg = repo.config().hash;
-    let case_insensitive = repo.config().case_insensitive;
+    let folding = repo.config().name_folding();
     let planned = plan_tree_diffs(
         store,
         Some(parent_tree),
         source_tree,
         repo_paths,
-        case_insensitive,
+        folding,
         None,
         None,
     )?;
@@ -246,7 +246,7 @@ pub(super) fn plan_file_hunks(
                     parent_id,
                     BlamePath {
                         names: &segments,
-                        case_insensitive,
+                        folding,
                     },
                     0..old_lines.len(),
                 )?;
@@ -311,7 +311,7 @@ pub(super) fn plan_file_hunks(
                             tree_cache,
                             &target_change.tree,
                             &segments,
-                            case_insensitive,
+                            folding,
                         )?;
                         target_file_bytes.insert(owner.clone(), loaded);
                         target_file_bytes.get(&owner).and_then(|v| v.as_deref())
@@ -725,10 +725,10 @@ fn load_target_utf8_file(
     tree_cache: &mut TreeCache<'_>,
     tree_id: &ObjectId,
     segments: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
 ) -> Result<Option<Vec<u8>>, CliError> {
     let Some((kind, blob_id)) =
-        pqvcs_cli_core::tree_path::lookup_cached(tree_cache, tree_id, segments, case_insensitive)?
+        pqvcs_cli_core::tree_path::lookup_cached(tree_cache, tree_id, segments, folding)?
     else {
         return Ok(None);
     };

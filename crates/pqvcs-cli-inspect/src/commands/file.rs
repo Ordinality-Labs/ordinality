@@ -174,7 +174,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         repo.root(),
         ctx.work_dir(),
         &args.path,
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
     )?;
     let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
@@ -216,13 +216,9 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
     let target_change = Rc::new(listing.change(&rev_id)?);
     change_cache.insert(rev_id.clone(), Rc::clone(&target_change));
 
-    let case_insensitive = repo.config().case_insensitive;
-    let Some((kind, target_blob_id)) = tree_path::lookup_cached(
-        &mut tree_cache,
-        &target_change.tree,
-        names,
-        case_insensitive,
-    )?
+    let folding = repo.config().name_folding();
+    let Some((kind, target_blob_id)) =
+        tree_path::lookup_cached(&mut tree_cache, &target_change.tree, names, folding)?
     else {
         return Err(CliError::PathNotFound(join_names(names)));
     };
@@ -264,10 +260,7 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
             &mut tree_cache,
             &mut blob_cache,
             &rev_id,
-            BlamePath {
-                names,
-                case_insensitive,
-            },
+            BlamePath { names, folding },
             start_idx..end_exclusive,
         )?
     };
@@ -416,7 +409,7 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         repo.root(),
         ctx.work_dir(),
         &args.path,
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
     )?;
     let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
@@ -452,19 +445,14 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// Lists tracked files in a revision tree in deterministic sorted order.
 pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
-    let filters = normalize_path_filters(
-        repo.root(),
-        ctx.work_dir(),
-        &args.paths,
-        repo.config().case_insensitive,
-    )?;
+    let folding = repo.config().name_folding();
+    let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths, folding)?;
     let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let change = load_change(repo.store(), &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
-    let resolved_filters =
-        resolve_path_filters(&entries, &filters, repo.config().case_insensitive)?;
+    let resolved_filters = resolve_path_filters(&entries, &filters, folding)?;
 
     let matched_entries: Vec<(&[u8], &Entry)> = entries
         .iter()
@@ -555,18 +543,11 @@ fn normalize_path_filters(
     root: &Path,
     cwd: &Path,
     paths: &[PathBuf],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
 ) -> Result<Vec<Vec<u8>>, CliError> {
     paths
         .iter()
-        .map(|p| {
-            Ok(join_names(&tree_path::repo_names(
-                root,
-                cwd,
-                p,
-                case_insensitive,
-            )?))
-        })
+        .map(|p| Ok(join_names(&tree_path::repo_names(root, cwd, p, folding)?)))
         .collect()
 }
 
@@ -574,15 +555,16 @@ fn matches_any_filter(path: &[u8], filters: &[Vec<u8>]) -> bool {
     if filters.is_empty() {
         return true;
     }
+    let strict = crate::wc::portable::NameFolding::default();
     filters
         .iter()
-        .any(|prefix| tree_path::path_matches_prefix(path, prefix, false))
+        .any(|prefix| tree_path::path_matches_prefix(path, prefix, strict))
 }
 
 fn resolve_path_filters(
     entries: &BTreeMap<Vec<u8>, Entry>,
     filters: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
 ) -> Result<Vec<Vec<u8>>, CliError> {
     let mut resolved = Vec::with_capacity(filters.len());
     for filter in filters {
@@ -590,11 +572,8 @@ fn resolve_path_filters(
             resolved.push(Vec::new());
             continue;
         }
-        let Some(matched) = tree_path::resolve_path_filter(
-            entries.keys().map(Vec::as_slice),
-            filter,
-            case_insensitive,
-        )?
+        let Some(matched) =
+            tree_path::resolve_path_filter(entries.keys().map(Vec::as_slice), filter, folding)?
         else {
             return Err(CliError::PathNotFound(filter.clone()));
         };

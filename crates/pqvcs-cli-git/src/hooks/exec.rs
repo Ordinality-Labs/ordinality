@@ -141,13 +141,15 @@ pub fn verify_no_symlink_components(
         Ok(meta)
     };
 
-    let rel_inside_repo =
-        pqvcs_cli_core::helpers::strip_repo_prefix(hook_path, repo_root, cfg!(windows)).filter(
-            |rel| {
-                rel.components()
-                    .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-            },
-        );
+    let folding = pqvcs_cli_core::wc::portable::NameFolding {
+        case: cfg!(windows),
+        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
+    };
+    let rel_inside_repo = pqvcs_cli_core::helpers::strip_repo_prefix(hook_path, repo_root, folding)
+        .filter(|rel| {
+            rel.components()
+                .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        });
 
     if let Some(rel) = rel_inside_repo {
         let mut cursor = repo_root.to_path_buf();

@@ -172,14 +172,14 @@ pub fn build_candidates(
     base_tree: &ObjectId,
     target_tree: &ObjectId,
     include: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
 ) -> Result<Vec<FileDiffCandidate>, CliError> {
     let planned = plan_tree_diffs(
         store,
         Some(base_tree),
         target_tree,
         include,
-        case_insensitive,
+        folding,
         None,
         None,
     )?;

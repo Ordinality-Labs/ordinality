@@ -661,7 +661,7 @@ impl<'a> Scan<'a> {
             Err((path, error)) => {
                 self.kept.push(Vec::new());
                 self.warn(Warning::Unreadable {
-                    path: shown_path(root, &path, self.folding.case),
+                    path: shown_path(root, &path, self.folding),
                     error,
                 });
                 false

@@ -56,17 +56,17 @@ pub fn paths_for_repo(
 }
 
 fn path_for_repo(repo: &Repo, cwd: &Path, path: &Path) -> Result<Vec<u8>, CliError> {
-    let case_insensitive = repo.config().case_insensitive;
+    let folding = repo.config().name_folding();
     let mut parts = Vec::new();
     if path.is_absolute() {
-        let rel = strip_repo_prefix(path, repo.root(), case_insensitive).ok_or(
-            CliError::Kernel(KernelError::InvalidParams("path is outside the repository")),
-        )?;
+        let rel = strip_repo_prefix(path, repo.root(), folding).ok_or(CliError::Kernel(
+            KernelError::InvalidParams("path is outside the repository"),
+        ))?;
         add_components(rel, &mut parts)?;
     } else {
-        let cwd_rel = strip_repo_prefix(cwd, repo.root(), case_insensitive).ok_or(
-            CliError::Kernel(KernelError::InvalidParams("path is outside the repository")),
-        )?;
+        let cwd_rel = strip_repo_prefix(cwd, repo.root(), folding).ok_or(CliError::Kernel(
+            KernelError::InvalidParams("path is outside the repository"),
+        ))?;
         add_components(cwd_rel, &mut parts)?;
         add_components(path, &mut parts)?;
     }

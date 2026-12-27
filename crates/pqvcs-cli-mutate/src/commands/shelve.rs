@@ -456,7 +456,7 @@ fn show(args: &ShelveShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         Some(&shelf.base_tree),
         &shelf.shelf_tree,
         &[],
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
         options,
     )?;
 

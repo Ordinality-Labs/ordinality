@@ -159,7 +159,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         from_tree.as_ref(),
         &to_change.tree,
         &include,
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
         options,
     )?;
 

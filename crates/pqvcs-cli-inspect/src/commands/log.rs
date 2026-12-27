@@ -191,7 +191,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
                 repo.root(),
                 ctx.work_dir(),
                 path,
-                repo.config().case_insensitive,
+                repo.config().name_folding(),
             )
         })
         .collect::<Result<_, _>>()?;
@@ -788,8 +788,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         if let Some(df) = query.diff_filter
             && !selected.is_empty()
         {
-            let ci = self.repo.config().case_insensitive;
-            selected = df.filter_revisions(self.store, &selected, &mut changes, query.paths, ci)?;
+            let f = self.repo.config().name_folding();
+            selected = df.filter_revisions(self.store, &selected, &mut changes, query.paths, f)?;
         }
 
         if selected.is_empty() {
@@ -918,7 +918,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     &mut changes,
                     &mut tree_cache,
                     query.paths,
-                    self.repo.config().case_insensitive,
+                    self.repo.config().name_folding(),
                 )?;
             }
             if keep {
