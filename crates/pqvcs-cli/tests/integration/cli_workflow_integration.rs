@@ -5,7 +5,10 @@ mod cli_agent_inspect;
 mod cli_agent_metadata;
 mod cli_apply;
 mod cli_bisect;
+#[cfg(unix)]
+mod cli_bisect_symlink;
 mod cli_branch_switch;
+mod cli_cherry_pick;
 mod cli_dry_run_save_resolve_tag;
 mod cli_evolog_op;
 mod cli_evolog_op_presentation;

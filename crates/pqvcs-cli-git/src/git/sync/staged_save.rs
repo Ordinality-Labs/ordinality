@@ -24,10 +24,10 @@ use super::super::refs::{self, GitState, HeadUpdate, RefError, RefUpdate};
 use super::super::GitUnavailablePolicy;
 use super::fault;
 use super::{
-    apply_carried_deletions, apply_refs_and_head_with_barrier, copy_state, copy_updates,
-    deletion_names, derive_post_export_state, export_with_context, filter_updates,
-    first_sync_has_unreconciled_commit, head_commit, import_interference_if_needed, load,
-    mark_plan_with_cache, marker_exists, parse_marker, perform_index_update_with_barrier,
+    apply_carried_deletions, apply_refs_and_head_with_barrier, build_sync_record, copy_state,
+    copy_updates, current_view, deletion_names, derive_post_export_state, export_with_context,
+    filter_updates, first_sync_has_unreconciled_commit, head_commit, import_interference_if_needed,
+    load, mark_plan_with_cache, marker_exists, parse_marker, perform_index_update_with_barrier,
     planned_interference, planned_refs, print_warning, record_export_operation_with_barrier,
     remove_marker, remove_marker_coalesced, resolve_git_and_config, same_git_state,
     state_from_sync, store_in, summarize_ref_updates, sync_ref_map, write_marker,
@@ -96,10 +96,7 @@ pub(super) fn export_once(
         .and_then(BridgeContextGitExt::take_git_state);
     let initial_state = if interrupted_export { None } else { observed };
     let export_batch = repo.store().batch();
-    let cached_trees = ctx
-        .as_deref()
-        .and_then(BridgeContext::snapshot_tree)
-        .map(|snapshot| snapshot.cached_trees.clone());
+    let snapshot_tree = ctx.as_deref().and_then(BridgeContext::snapshot_tree);
     let (report, writer, reader) = if let Some(view_id) = idx.current_view() {
         let view: View = load(repo, view_id)?;
         let (report, writer, reader) = super::super::export::stage_export_with_batch(
@@ -113,7 +110,7 @@ pub(super) fn export_once(
             desired_head,
             &export_batch,
             &view,
-            cached_trees,
+            snapshot_tree,
         )?;
         (report, Some(writer), reader)
     } else {
@@ -197,12 +194,16 @@ pub(super) fn export_once(
     } else {
         None
     };
+    let ws_name = repo.workspace_name().as_bytes();
     let index_base_commit = if let Some(old_marker) = &old_marker {
         if let Some(commit) = &old_marker.before_head_commit {
             commit.clone()
         } else if let Some(from) = &old_marker.from {
             let sync: GitSyncRecord = load(repo, from)?;
-            head_commit(&sync.head, &sync_ref_map(&sync))
+            head_commit(
+                sync.head_for_workspace(ws_name).unwrap_or(&sync.head),
+                &sync_ref_map(&sync),
+            )
         } else {
             None
         }
@@ -258,7 +259,11 @@ pub(super) fn export_once(
         .iter()
         .map(|commit| commit.record.clone())
         .collect();
-    let planned = GitSyncRecord::new(
+    let view = current_view(repo, idx)?;
+    let planned = build_sync_record(
+        repo,
+        &view,
+        mapping.sync_point(),
         cfg.object_format,
         planned_head,
         planned_ref_map.into_iter().collect(),
@@ -272,8 +277,9 @@ pub(super) fn export_once(
         export_batch.finish()?;
     }
     let from = idx.git_syncs().last().cloned();
-    let planned_head_commit = head_commit(&planned.head, &sync_ref_map(&planned)).or_else(|| {
-        if matches!(&planned.head, HeadState::Attached(_)) {
+    let planned_ws_head = planned.head_for_workspace(ws_name).unwrap_or(&planned.head);
+    let planned_head_commit = head_commit(planned_ws_head, &sync_ref_map(&planned)).or_else(|| {
+        if matches!(planned_ws_head, HeadState::Attached(_)) {
             report.observed.head_commit().cloned()
         } else {
             None
@@ -367,20 +373,21 @@ pub(super) fn export_once(
         defer_barrier,
         reader,
     )?;
-    let actual_state =
-        if apply_outcome == ApplyRefsOutcome::Atomic && !pending && !interrupted_export {
-            let derived = derive_post_export_state(&report.observed, &updates, &planned.head);
-            let (current_head, current_commit) =
-                refs::read_head_and_commit(git.git_dir(), &cfg, &git)?;
-            if current_head == planned.head && current_commit.as_ref() == derived.head_commit() {
-                derived
-            } else {
-                refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?
-            }
+    let actual_state = if apply_outcome == ApplyRefsOutcome::Atomic
+        && !pending
+        && !interrupted_export
+    {
+        let derived = derive_post_export_state(&report.observed, &updates, planned_ws_head);
+        let (current_head, current_commit) = refs::read_head_and_commit(git.git_dir(), &cfg, &git)?;
+        if current_head == *planned_ws_head && current_commit.as_ref() == derived.head_commit() {
+            derived
         } else {
             refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?
-        };
-    let interference = planned_interference(&planned, &actual_state);
+        }
+    } else {
+        refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?
+    };
+    let interference = planned_interference(ws_name, &planned, &actual_state);
     let exported = record_export_operation_with_barrier(
         repo,
         idx,
@@ -533,12 +540,17 @@ impl StagedSaveExport {
             self.defer_barrier,
             self.reader.take(),
         )?;
+        let ws_name = repo.workspace_name().as_bytes();
+        let planned_ws_head = self
+            .planned
+            .head_for_workspace(ws_name)
+            .unwrap_or(&self.planned.head);
         let actual_state = if apply_outcome == ApplyRefsOutcome::Atomic && !pending {
             let derived =
-                derive_post_export_state(&self.report.observed, &self.updates, &self.planned.head);
+                derive_post_export_state(&self.report.observed, &self.updates, planned_ws_head);
             let (current_head, current_commit) =
                 refs::read_head_and_commit(self.git.git_dir(), &self.cfg, &self.git)?;
-            if current_head == self.planned.head && current_commit.as_ref() == derived.head_commit()
+            if current_head == *planned_ws_head && current_commit.as_ref() == derived.head_commit()
             {
                 derived
             } else {
@@ -557,7 +569,7 @@ impl StagedSaveExport {
                 Some(&self.mapping),
             )?
         };
-        let interference = planned_interference(&self.planned, &actual_state);
+        let interference = planned_interference(ws_name, &self.planned, &actual_state);
         let exported = record_export_operation_with_barrier(
             repo,
             idx,
@@ -640,9 +652,7 @@ pub fn try_stage_save_export(
     };
     let observed = bridge.take_git_state();
     let desired_head = bridge.take_desired_head();
-    let cached_trees = bridge
-        .snapshot_tree()
-        .map(|snapshot| snapshot.cached_trees.clone());
+    let snapshot_tree = bridge.snapshot_tree();
     let (report, writer, reader) = super::super::export::stage_export_with_batch(
         repo,
         idx,
@@ -654,10 +664,13 @@ pub fn try_stage_save_export(
         desired_head.as_ref(),
         batch,
         next_view,
-        cached_trees,
+        snapshot_tree,
     )?;
 
-    let expected = mapping.sync_point().map(state_from_sync);
+    let ws_name = repo.workspace_name().as_bytes();
+    let expected = mapping
+        .sync_point()
+        .and_then(|sync| state_from_sync(ws_name, sync));
     let stale_observation = match expected.as_ref() {
         Some(expected) => !same_git_state(&report.observed, expected),
         None => first_sync_has_unreconciled_commit(&report.observed),
@@ -711,7 +724,10 @@ pub fn try_stage_save_export(
         .iter()
         .map(|commit| commit.record.clone())
         .collect();
-    let planned = GitSyncRecord::new(
+    let planned = build_sync_record(
+        repo,
+        next_view,
+        mapping.sync_point(),
         cfg.object_format,
         planned_head,
         planned_ref_map.into_iter().collect(),

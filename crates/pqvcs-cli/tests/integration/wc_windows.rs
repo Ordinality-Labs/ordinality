@@ -606,3 +606,238 @@ fn a_non_unicode_name_is_skipped_with_a_warning() {
     assert_eq!(flat.len(), 1, "{flat:?}");
     assert!(flat.contains_key(&b"ok"[..]));
 }
+
+fn try_create_junction(link: &Path, target: &Path) -> bool {
+    let output = Command::new("cmd")
+        .arg("/c")
+        .arg("mklink")
+        .arg("/J")
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap();
+    if !output.status.success() || fs::symlink_metadata(link).is_err() {
+        println!(
+            "SKIP junction: cmd /c mklink /J failed with status {:?}",
+            output.status.code()
+        );
+        return false;
+    }
+    true
+}
+
+#[test]
+fn scan_and_verify_do_not_descend_into_external_or_looping_junctions() {
+    let mut f = fixture("junction-scan-verify");
+    let root = root(&f);
+    write(&f, "tracked.txt", b"hello");
+    let _ = snap(&mut f);
+
+    let outside = root.parent().unwrap().join("junction-scan-outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), b"external-secret").unwrap();
+
+    let ext_link = root.join("ext_link");
+    let loop_link = root.join("loop_link");
+    if !try_create_junction(&ext_link, &outside) {
+        return;
+    }
+    if !try_create_junction(&loop_link, &root) {
+        let _ = fs::remove_dir(&ext_link);
+        return;
+    }
+
+    let report = snap(&mut f);
+    let flat = current_flat(&f);
+    assert!(flat.contains_key(&b"tracked.txt"[..]));
+    assert!(
+        !flat.contains_key(&b"ext_link/secret.txt"[..]),
+        "scan descended into external junction: {flat:?}"
+    );
+    assert!(
+        !flat.keys().any(|k| k.starts_with(b"loop_link/")),
+        "scan descended into ancestor-loop junction: {flat:?}"
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| matches!(w, Warning::OtherKind { path } if path == b"ext_link")),
+        "expected Warning::OtherKind for ext_link, got {:?}",
+        report.warnings
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| matches!(w, Warning::OtherKind { path } if path == b"loop_link")),
+        "expected Warning::OtherKind for loop_link, got {:?}",
+        report.warnings
+    );
+
+    let saved = WcState::load(&f.repo).unwrap();
+    let verified = pqvcs_cli::wc::scan::verify_wc_matches_state(
+        &f.repo,
+        &saved,
+        &pqvcs_cli::wc::GitWcRules::default(),
+    )
+    .unwrap();
+    assert!(
+        !verified,
+        "verify_wc_matches_state must not treat unignored junctions as clean or loop"
+    );
+
+    let _ = fs::remove_dir(&ext_link);
+    let _ = fs::remove_dir(&loop_link);
+}
+
+#[test]
+fn gc_does_not_delete_or_count_files_through_abandoned_init_junctions() {
+    use pqvcs_cli_test_support::{init_repo, text, OrdHarness};
+
+    let ord = OrdHarness::shared("gc-win-junction");
+    init_repo(&ord);
+
+    let external = ord.work().parent().unwrap().join("gc-junction-outside");
+    fs::create_dir_all(&external).unwrap();
+    let secret = external.join("precious.bin");
+    fs::write(&secret, vec![b'X'; 4096]).unwrap();
+
+    let abandoned = ord.work().join(".ord-init-abandoned-junction");
+    fs::create_dir_all(&abandoned).unwrap();
+    fs::write(abandoned.join("local.tmp"), b"abcd").unwrap();
+    let nested_junction = abandoned.join("escape");
+    let root_junction = ord.work().join(".ord-init-root-junction");
+
+    if !try_create_junction(&nested_junction, &external) {
+        return;
+    }
+    if !try_create_junction(&root_junction, &external) {
+        let _ = fs::remove_dir(&nested_junction);
+        return;
+    }
+
+    let (bytes, files) = pqvcs_cli_core::helpers::dir_usage_no_follow(&abandoned).unwrap();
+    assert_eq!((bytes, files), (4, 1));
+    assert_eq!(
+        pqvcs_cli_core::helpers::dir_usage_no_follow(&root_junction).unwrap(),
+        (0, 0)
+    );
+
+    let gc = ord.run(["gc"]);
+    assert_eq!(gc.status.code(), Some(0), "{}", text(&gc.stderr));
+    assert!(
+        secret.exists(),
+        "ord gc deleted external file through Windows junction"
+    );
+    assert!(
+        !abandoned.exists(),
+        "abandoned real .ord-init-* directory should be removed"
+    );
+    assert!(
+        fs::symlink_metadata(&root_junction).is_ok(),
+        "root .ord-init-* junction should not be treated as a real abandoned init dir"
+    );
+    let _ = fs::remove_dir(&root_junction);
+}
+
+#[test]
+fn resolve_rejects_conflict_root_junction_and_skips_nested_junctions() {
+    use pqvcs_cli_test_support::{init_repo, inspect, text, write_work, OrdHarness};
+    use pqvcs_kernel::history::{Change, View};
+
+    let ord = OrdHarness::shared("resolve-win-junction");
+    init_repo(&ord);
+    write_work(&ord, "item", b"base\n");
+    let save_base = ord.run(["save", "-m", "base"]);
+    assert_eq!(
+        save_base.status.code(),
+        Some(0),
+        "{}",
+        text(&save_base.stderr)
+    );
+
+    // Create a file-vs-file conflict on `item` via two branches.
+    let branch = ord.run(["branch", "create", "side"]);
+    assert_eq!(branch.status.code(), Some(0), "{}", text(&branch.stderr));
+    write_work(&ord, "item", b"main-version\n");
+    let save_main = ord.run(["save", "-m", "main edit"]);
+    assert_eq!(
+        save_main.status.code(),
+        Some(0),
+        "{}",
+        text(&save_main.stderr)
+    );
+    let sw_side = ord.run(["switch", "side"]);
+    assert_eq!(sw_side.status.code(), Some(0), "{}", text(&sw_side.stderr));
+    write_work(&ord, "item", b"side-version\n");
+    let save_side = ord.run(["save", "-m", "side edit"]);
+    assert_eq!(
+        save_side.status.code(),
+        Some(0),
+        "{}",
+        text(&save_side.stderr)
+    );
+    let sw_main = ord.run(["switch", "main"]);
+    assert_eq!(sw_main.status.code(), Some(0), "{}", text(&sw_main.stderr));
+    let merge = ord.run(["merge", "side", "-m", "merge conflict"]);
+    assert_eq!(merge.status.code(), Some(0), "{}", text(&merge.stderr));
+
+    let external = ord
+        .work()
+        .parent()
+        .unwrap()
+        .join("resolve-junction-outside");
+    fs::create_dir_all(&external).unwrap();
+    fs::write(external.join("leak.txt"), b"must-not-ingest").unwrap();
+
+    // Case 1: junction at conflict root must be rejected as unsupported file type.
+    let item_path = ord.work().join("item");
+    fs::remove_file(&item_path).unwrap();
+    if !try_create_junction(&item_path, &external) {
+        return;
+    }
+    let bad_resolve = ord.run(["resolve", "--mark-resolved", "item"]);
+    assert_ne!(
+        bad_resolve.status.code(),
+        Some(0),
+        "ord resolve must reject a junction at conflict root"
+    );
+    let stderr = text(&bad_resolve.stderr);
+    assert!(
+        stderr.contains("unsupported file type"),
+        "expected unsupported file type error, got: {stderr}"
+    );
+    fs::remove_dir(&item_path).unwrap();
+
+    // Case 2: real directory at conflict root with a nested junction must skip the junction.
+    fs::create_dir_all(&item_path).unwrap();
+    fs::write(item_path.join("real.txt"), b"kept\n").unwrap();
+    let nested_junction = item_path.join("nested_link");
+    if !try_create_junction(&nested_junction, &external) {
+        return;
+    }
+    let ok_resolve = ord.run(["resolve", "--mark-resolved", "item"]);
+    assert_eq!(
+        ok_resolve.status.code(),
+        Some(0),
+        "{}",
+        text(&ok_resolve.stderr)
+    );
+    let flat = inspect(&ord, |repo, idx| {
+        let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
+        let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        flat_tree(repo.store(), &change.tree)
+    });
+    assert!(
+        flat.contains_key(&b"item/real.txt"[..]),
+        "expected item/real.txt in resolved tree, got: {flat:?}"
+    );
+    assert!(
+        !flat
+            .keys()
+            .any(|k| k.starts_with(b"item/nested_link") || k.ends_with(b"leak.txt")),
+        "ord resolve ingested file or link through nested Windows junction: {flat:?}"
+    );
+    let _ = fs::remove_dir(&nested_junction);
+}

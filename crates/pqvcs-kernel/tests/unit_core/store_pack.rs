@@ -274,63 +274,6 @@ fn pack_trailer_crc_matches_full_scan_across_raw_and_lz4_entries() {
 }
 
 #[test]
-fn write_pack_stream_reads_once_in_sorted_digest_order_and_is_deterministic() {
-    use std::collections::HashMap;
-
-    let dir_a = TestDir::new("pack-stream-det-a");
-    let dir_b = TestDir::new("pack-stream-det-b");
-    let packs_a = dir_a.path().join("packs");
-    let packs_b = dir_b.path().join("packs");
-
-    let mut payloads: HashMap<ObjectId, Vec<u8>> = HashMap::new();
-    let mut ids_a = Vec::new();
-    for i in 0..32u8 {
-        let content = if i % 2 == 0 {
-            vec![i; 4096]
-        } else {
-            format!("stream-object-{i}").into_bytes()
-        };
-        let encoded = Blob { content }.encode().unwrap();
-        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &encoded);
-        ids_a.push(id.clone());
-        payloads.insert(id, encoded);
-    }
-
-    let mut ids_b = ids_a.clone();
-    ids_b.reverse();
-    ids_b.push(ids_a[0].clone()); // duplicate
-
-    let mut load_order_a = Vec::new();
-    let sum_a = write_pack_stream(&packs_a, HashAlgorithm::Sha384, ids_a, |id| {
-        load_order_a.push(id.clone());
-        Ok(payloads.get(id).unwrap().clone())
-    })
-    .unwrap();
-
-    let mut load_order_b = Vec::new();
-    let sum_b = write_pack_stream(&packs_b, HashAlgorithm::Sha384, ids_b, |id| {
-        load_order_b.push(id.clone());
-        Ok(payloads.get(id).unwrap().clone())
-    })
-    .unwrap();
-
-    assert_eq!(load_order_a.len(), 32);
-    assert_eq!(load_order_a, load_order_b);
-    for pair in load_order_a.windows(2) {
-        assert!(pair[0].digest() < pair[1].digest());
-    }
-    assert_eq!(sum_a.pack_path.file_name(), sum_b.pack_path.file_name());
-    assert_eq!(
-        fs::read(&sum_a.pack_path).unwrap(),
-        fs::read(&sum_b.pack_path).unwrap()
-    );
-    assert_eq!(
-        fs::read(&sum_a.idx_path).unwrap(),
-        fs::read(&sum_b.idx_path).unwrap()
-    );
-}
-
-#[test]
 fn write_pack_stream_mid_stream_error_cleans_up_temp_file() {
     let dir = TestDir::new("pack-stream-err");
     let packs = dir.path().join("packs");
@@ -912,6 +855,8 @@ fn load_index_binary_search_unreachable_and_zero_entry_index() {
         12
     );
 }
+
+mod locality;
 
 #[test]
 fn v2_ancestor_frames_under_over_4kib_near_eof_and_truncated() {
