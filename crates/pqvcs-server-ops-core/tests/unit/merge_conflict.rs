@@ -336,7 +336,7 @@ fn single_field_negatives_assert_the_exact_error() {
         b"line\nbreak",
         b"control/\x01",
         &[0xff][..],
-        b"bad name",
+        b"bad\0name",
     ] {
         assert_eq!(
             dec(&p.with("path", e::b(path))),
@@ -465,7 +465,7 @@ fn constructed_noncanonical_values_are_not_encoded() {
     let conflict = dec(&parts()).unwrap();
 
     let mut bad_path = conflict.clone();
-    bad_path.path = b"bad name".to_vec();
+    bad_path.path = b"bad\0name".to_vec();
     assert_eq!(
         bad_path.encode().unwrap_err().kind,
         RecordErrorKind::InvalidValue

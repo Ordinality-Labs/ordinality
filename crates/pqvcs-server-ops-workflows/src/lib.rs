@@ -19,10 +19,8 @@
 pub mod check_stmt;
 #[doc(hidden)]
 pub mod checkpoint_validation;
-#[cfg_attr(not(test), allow(dead_code))]
 #[doc(hidden)]
 pub mod ci_coordinator;
-#[cfg_attr(not(test), allow(dead_code))]
 #[doc(hidden)]
 pub mod ci_retries;
 pub mod conditional_companion;
@@ -32,7 +30,6 @@ pub mod history_horizon;
 pub mod hold_subject;
 pub mod intent;
 pub mod log_bootstrap;
-#[cfg_attr(not(test), allow(dead_code))]
 #[doc(hidden)]
 pub mod m8_cutover;
 pub mod monitor_state;
@@ -42,23 +39,18 @@ pub mod profile_promotion;
 pub mod protected_admission_checkpoint;
 pub mod quota;
 pub mod reserved;
-#[cfg_attr(not(test), allow(dead_code))]
 #[doc(hidden)]
 pub mod reserved_checkpoint;
-#[cfg_attr(not(test), allow(dead_code))]
 #[doc(hidden)]
 pub mod reserved_hash;
-#[cfg_attr(not(test), allow(dead_code))]
 #[doc(hidden)]
 pub mod reserved_work;
 pub mod rule_manifest;
 pub mod scan_evidence;
 pub mod scan_input;
 pub mod scheduler;
-#[cfg_attr(not(test), allow(dead_code))]
 #[doc(hidden)]
 pub mod transport_negotiation;
-#[cfg_attr(not(test), allow(dead_code))]
 #[doc(hidden)]
 pub mod trusted_workflow;
 pub mod unpublished_work;

@@ -17,6 +17,5 @@
 #![warn(missing_docs, missing_debug_implementations, unreachable_pub)]
 
 pub mod change_proof;
-#[cfg_attr(not(test), allow(dead_code))]
 pub mod durable_acceptance;
 pub mod offline_bundle;
