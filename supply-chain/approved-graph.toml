@@ -1289,7 +1289,7 @@ version = "1.1.6"
 kind = "registry"
 checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
-features = ["alloc", "default", "fs", "process", "std"]
+features = ["alloc", "default", "event", "fs", "pipe", "process", "std"]
 
 [[package]]
 name = "rustversion"
