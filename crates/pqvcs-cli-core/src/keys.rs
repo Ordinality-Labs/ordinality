@@ -501,10 +501,8 @@ pub(crate) fn signer_with_credentials(
     signer_with_credentials_and_notice(repo, store, now, credentials, &mut io::stderr())
 }
 
-/// Resolves the signer using explicit `credentials` when provided (falling back
-/// to process-global [`AGENT_RUN_VAR`] and [`AGENT_KEY_VAR`] when `credentials`
-/// is `None`), writing any one-time device key creation notice to `notice`
-/// instead of process `stderr`.
+/// Like `signer_with_credentials`, writing any one-time device key creation
+/// notice to `notice` instead of process `stderr`.
 pub fn signer_with_credentials_and_notice(
     repo: &Repo,
     store: &KeyStore,
