@@ -4,7 +4,10 @@
 
 mod interactive;
 mod splice;
+mod stack;
 mod todo;
+
+pub(crate) use stack::execute_stack_rebase;
 
 use std::collections::{HashMap, HashSet};
 
