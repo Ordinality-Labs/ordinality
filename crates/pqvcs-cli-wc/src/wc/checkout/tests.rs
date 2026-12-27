@@ -2616,6 +2616,33 @@ fn ancestor_lookups_scale_with_unique_directories() {
 }
 
 #[cfg(unix)]
+fn file_latest_ns(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path).unwrap();
+    let mtime = u64::try_from(meta.mtime()).unwrap() * 1_000_000_000
+        + u64::try_from(meta.mtime_nsec()).unwrap();
+    let ctime = u64::try_from(meta.ctime()).unwrap() * 1_000_000_000
+        + u64::try_from(meta.ctime_nsec()).unwrap();
+    mtime.max(ctime)
+}
+
+#[cfg(unix)]
+fn ensure_subsecond_mtime(path: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path).unwrap();
+    if meta.mtime_nsec() == 0 && meta.ctime_nsec() == 0 {
+        let sec = u64::try_from(meta.mtime()).unwrap();
+        let ts = std::time::UNIX_EPOCH + Duration::new(sec, 123_456);
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(ts)
+            .unwrap();
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn non_racy_recheck_reuses_step3_read_while_racy_and_edited_files_reread() {
     let mut f = setup();
@@ -2627,18 +2654,30 @@ fn non_racy_recheck_reuses_step3_read_while_racy_and_edited_files_reread() {
     ];
     for p in paths {
         write(&f, p, b"v1-data");
+        ensure_subsecond_mtime(&root(&f).join(p));
     }
     assert!(snap(&mut f));
 
-    // Part 1: files just created are inside the racy-clean window, so Step 4
-    // must re-read every file instead of reusing Step 3.
+    // Part 1: files within FINGERPRINT_FAST_PATH_MARGIN_NS (1 ms) of
+    // max(mtime_ns, ctime_ns) are racy, so Step 4 must re-read every file
+    // instead of reusing Step 3.
+    let earliest_v1 = paths
+        .iter()
+        .map(|p| file_latest_ns(&root(&f).join(p)))
+        .min()
+        .unwrap();
     let mut map_v2 = current_flat(&f);
     for p in paths {
         map_v2 = with(map_v2, p, Some(file(&f, b"v2-data")));
     }
     let to_v2 = tree_of(&f, &map_v2);
-    checkout_probe::reset();
-    let r1 = go(&mut f, &to_v2);
+    let r1 = {
+        let _racy_clock = checkout_probe::set_now_ns_override(Some(
+            earliest_v1 + crate::wc::state::FINGERPRINT_FAST_PATH_MARGIN_NS,
+        ));
+        checkout_probe::reset();
+        go(&mut f, &to_v2)
+    };
     let c1 = checkout_probe::counts();
     assert_eq!(r1.written.len(), 4);
     assert_eq!(
@@ -2650,10 +2689,21 @@ fn non_racy_recheck_reuses_step3_read_while_racy_and_edited_files_reread() {
         "racy files must be read in both Step 3 and Step 4: {c1:?}"
     );
 
-    // Part 2: once observed_ns is strictly past ctime + FAST_PATH_MARGIN_NS (2s),
-    // Step 4 verifies the fstat fingerprint via statat and reuses Step 3.
-    let _clock =
-        checkout_probe::set_now_ns_offset(crate::wc::state::FAST_PATH_MARGIN_NS + 1_000_000_000);
+    // Part 2: once observed_ns is strictly past max(mtime_ns, ctime_ns) +
+    // FINGERPRINT_FAST_PATH_MARGIN_NS (1 ms) — while still well below
+    // FAST_PATH_MARGIN_NS (2 s) — Step 4 verifies the fstat fingerprint via
+    // statat and reuses Step 3. Rewind wc-state written_ms so Step 3 reads
+    // from disk rather than hitting the settled prepass.
+    for p in paths {
+        ensure_subsecond_mtime(&root(&f).join(p));
+    }
+    let mut state = WcState::load(&f.repo).unwrap();
+    state.written_ms = 0;
+    state.save(&f.repo).unwrap();
+
+    let _clock = checkout_probe::set_now_ns_offset(
+        crate::wc::state::FINGERPRINT_FAST_PATH_MARGIN_NS + 5_000_000,
+    );
     let mut map_v3 = current_flat(&f);
     for p in paths {
         map_v3 = with(map_v3, p, Some(file(&f, b"v3-data")));
@@ -2665,15 +2715,22 @@ fn non_racy_recheck_reuses_step3_read_while_racy_and_edited_files_reread() {
     assert_eq!(r2.written.len(), 4);
     assert_eq!(
         c2.recheck_hits, 4,
-        "non-racy files should reuse Step 3 reads: {c2:?}"
+        "non-racy sub-second files should reuse Step 3 reads after 1 ms: {c2:?}"
     );
     assert_eq!(
         c2.file_reads, 4,
         "non-racy files should be read only once (Step 3): {c2:?}"
     );
 
-    // Part 3: even outside the racy-clean window, a same-size same-mtime
+    // Part 3: even outside the 1 ms racy-clean window, a same-size same-mtime
     // rewrite at BeforeReplace updates ctime, forcing a re-read and rescue.
+    for p in paths {
+        ensure_subsecond_mtime(&root(&f).join(p));
+    }
+    let mut state = WcState::load(&f.repo).unwrap();
+    state.written_ms = 0;
+    state.save(&f.repo).unwrap();
+
     let mut map_v4 = current_flat(&f);
     for p in paths {
         map_v4 = with(map_v4, p, Some(file(&f, b"v4-data")));
@@ -3001,14 +3058,17 @@ fn settled_prepass_skips_step3_read_and_falls_back_on_racy_or_modified_or_missin
     ];
     for (p, data) in initial_files {
         write(&f, p, data);
+        ensure_subsecond_mtime(&root(&f).join(p));
     }
-    // Let files settle past FAST_PATH_MARGIN_NS (2s), then snapshot (like `ord status`)
-    // so `.ord/wc-state` records settled Unix fingerprints with `written_ms > ctime_ns + 2s`.
-    std::thread::sleep(Duration::from_millis(2200));
+    // Let files settle past FINGERPRINT_FAST_PATH_MARGIN_NS (1 ms) — well
+    // below FAST_PATH_MARGIN_NS (2 s) — then snapshot (like `ord status`) so
+    // `.ord/wc-state` records settled sub-second Unix fingerprints.
+    std::thread::sleep(Duration::from_millis(25));
     assert!(snap(&mut f));
 
-    // Part 1: Settled regular files with matching wc-state fingerprints and
-    // present store objects skip Step 3 disk reads AND reuse Step 3 in Step 4.
+    // Part 1: Settled sub-second regular files with matching wc-state
+    // fingerprints and present store objects skip Step 3 disk reads AND reuse
+    // Step 3 in Step 4 after 1 ms.
     let mut map1 = current_flat(&f);
     map1 = with(map1, "a.txt", Some(file(&f, b"alpha-v2")));
     map1 = with(map1, "b.txt", Some(file(&f, b"bravo-v2")));
@@ -3033,14 +3093,20 @@ fn settled_prepass_skips_step3_read_and_falls_back_on_racy_or_modified_or_missin
     assert_eq!(read(&f, "a.txt").unwrap(), b"alpha-v2");
     assert_eq!(read(&f, "b.txt").unwrap(), b"bravo-v2");
 
-    // Part 2: A file just written by Part 1 has a racy ctime_ns within
-    // FAST_PATH_MARGIN_NS, so it must fall back to full disk reads in Step 3
-    // and Step 4.
+    // Part 2: A file within FINGERPRINT_FAST_PATH_MARGIN_NS (1 ms) of
+    // max(mtime_ns, ctime_ns) is racy, so it must fall back to full disk reads
+    // in Step 3 and Step 4.
+    let a_latest = file_latest_ns(&root(&f).join("a.txt"));
     let mut map2 = current_flat(&f);
     map2 = with(map2, "a.txt", Some(file(&f, b"alpha-v3")));
     let to2 = tree_of(&f, &map2);
-    checkout_probe::reset();
-    let r2 = go(&mut f, &to2);
+    let r2 = {
+        let _racy_clock = checkout_probe::set_now_ns_override(Some(
+            a_latest + crate::wc::state::FINGERPRINT_FAST_PATH_MARGIN_NS,
+        ));
+        checkout_probe::reset();
+        go(&mut f, &to2)
+    };
     let c2 = checkout_probe::counts();
     assert_eq!(r2.written.len(), 1);
     assert_eq!(
@@ -3175,6 +3241,162 @@ fn settled_prepass_skips_step3_read_and_falls_back_on_racy_or_modified_or_missin
         c6.file_reads, 1,
         "record without fingerprint must read in Step 3 (and reuse in Step 4): {c6:?}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn coarse_whole_second_unix_timestamps_enforce_two_second_margin_in_prepasses() {
+    use std::ffi::OsStr;
+    use std::os::fd::AsFd;
+
+    let mut f = setup();
+    write(&f, "coarse.txt", b"coarse-v1");
+    assert!(snap(&mut f));
+
+    let mut old = WcState::load(&f.repo).unwrap();
+    let rec = old.records.get_mut(b"coarse.txt".as_slice()).unwrap();
+    let (dev, ino, mode) = match rec.fingerprint {
+        Some(WcFingerprint::Unix { dev, ino, mode, .. }) => (dev, ino, mode),
+        other => panic!("expected Unix fingerprint, got {other:?}"),
+    };
+    let disk_id = rec.state.disk_content().unwrap().clone();
+    rec.mtime_ns = 10_000_000_000;
+    rec.fingerprint = Some(WcFingerprint::Unix {
+        dev,
+        ino,
+        ctime_ns: 10_000_000_000,
+        mode,
+    });
+
+    // Step 3 (try_settled_prepass): coarse whole-second timestamps must enforce
+    // FAST_PATH_MARGIN_NS (2 s) rather than the 1 ms sub-second margin.
+    let root_dir = File::open(root(&f)).unwrap();
+    let mut prepass_files = HashMap::new();
+    for (written_ms, observed_ns) in [
+        // 1 s past 10 s: well past 1 ms, still within 2 s.
+        (11_000, 11_000_000_000),
+        // Exactly at 10 s + 2 s boundary: not strictly greater than threshold.
+        (12_000, 12_000_000_000),
+    ] {
+        old.written_ms = written_ms;
+        checkout_probe::reset();
+        let res = Ctx::try_settled_prepass(
+            &f.repo,
+            &old,
+            observed_ns,
+            &mut prepass_files,
+            root_dir.as_fd(),
+            OsStr::new("coarse.txt"),
+            b"coarse.txt",
+        )
+        .unwrap();
+        assert!(
+            res.is_none(),
+            "coarse whole-second record must miss try_settled_prepass at written_ms={written_ms}, observed_ns={observed_ns}"
+        );
+        assert_eq!(checkout_probe::counts().settled_prepass_hits, 0);
+        assert!(prepass_files.is_empty());
+    }
+
+    // Step 3 also anchors the threshold to max(mtime_ns, ctime_ns): a sub-second
+    // mtime_ns newer than ctime_ns must not settle when observed_ns is only past
+    // ctime_ns + 1 ms.
+    let rec = old.records.get_mut(b"coarse.txt".as_slice()).unwrap();
+    rec.mtime_ns = 10_500_500_000;
+    rec.fingerprint = Some(WcFingerprint::Unix {
+        dev,
+        ino,
+        ctime_ns: 10_000_500_000,
+        mode,
+    });
+    old.written_ms = 10_100;
+    let res = Ctx::try_settled_prepass(
+        &f.repo,
+        &old,
+        10_100_000_000,
+        &mut prepass_files,
+        root_dir.as_fd(),
+        OsStr::new("coarse.txt"),
+        b"coarse.txt",
+    )
+    .unwrap();
+    assert!(
+        res.is_none(),
+        "try_settled_prepass must use max(mtime_ns, ctime_ns), not ctime_ns alone"
+    );
+
+    // Step 4 (try_reuse_prepass): coarse whole-second timestamps must also
+    // enforce FAST_PATH_MARGIN_NS (2 s) and anchor to max(mtime_ns, ctime_ns).
+    let tree = current_tree(&f);
+    let view = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+    let cache = TreeCache::new(f.repo.store());
+    let mut ctx = Ctx::new(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        old,
+        view.working_copy,
+        &tree,
+        &tree,
+        BTreeSet::new(),
+        cache,
+        false,
+        None,
+    )
+    .unwrap();
+    ctx.known.insert(b"coarse.txt".to_vec(), disk_id.clone());
+
+    let dummy_disk = Disk::File {
+        stat: Stat {
+            kind: 1,
+            len: 9,
+            mtime: 10_000_000_000,
+            readonly: false,
+        },
+        content: Some(disk_id),
+        exec: false,
+    };
+
+    for (mtime_ns, ctime_ns, observed_ns, label) in [
+        (
+            10_000_000_000,
+            10_000_000_000,
+            11_000_000_000,
+            "coarse whole-second within 2 s (1 s elapsed)",
+        ),
+        (
+            10_000_000_000,
+            10_000_000_000,
+            12_000_000_000,
+            "coarse whole-second at exact 2 s boundary",
+        ),
+        (
+            10_500_500_000,
+            10_000_500_000,
+            10_100_000_000,
+            "sub-second mtime_ns > ctime_ns within mtime_ns + 1 ms",
+        ),
+    ] {
+        ctx.prepass_files.insert(
+            b"coarse.txt".to_vec(),
+            dir_cache::PrepassFile {
+                fingerprint: dir_cache::FileFingerprint {
+                    dev,
+                    ino,
+                    size: 9,
+                    mtime_ns,
+                    ctime_ns,
+                    mode,
+                },
+                observed_ns,
+                disk: dummy_disk.clone(),
+            },
+        );
+        checkout_probe::reset();
+        let res = ctx.try_reuse_prepass(b"coarse.txt").unwrap();
+        assert!(res.is_none(), "try_reuse_prepass must reject: {label}");
+        assert_eq!(checkout_probe::counts().recheck_hits, 0);
+    }
 }
 
 #[test]
