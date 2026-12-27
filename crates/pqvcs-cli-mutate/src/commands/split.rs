@@ -24,7 +24,9 @@ use super::integrate::{
     topo_sort_cached,
 };
 use super::rebase::replay_revision;
-use super::reshape::{change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan};
+use super::reshape::{
+    change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
+};
 use super::restore::{apply_restore_paths, resolve_restore_path};
 use super::save::paths_for_repo;
 use super::undo::refuse_git_in_progress;
@@ -360,15 +362,14 @@ fn compute_split(
     let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
     let new_wc_change = load_change(store, &next_wc)?;
 
-    let verb = if dry_run { "would split" } else { "split" };
-    let summary = format!(
-        "{verb} {} into {} ({}) and {} ({})",
-        change_prefix(&target_change.id),
-        change_prefix(&first_change.id),
-        rev_prefix(&first_id),
-        change_prefix(&second_change_id),
-        rev_prefix(&second_id),
-    );
+    let summary = ReshapeSummary::Split {
+        dry_run,
+        target_change_prefix: change_prefix(&target_change.id),
+        first_change_prefix: change_prefix(&first_change.id),
+        first_rev_prefix: rev_prefix(&first_id),
+        second_change_prefix: change_prefix(&second_change_id),
+        second_rev_prefix: rev_prefix(&second_id),
+    };
 
     Ok(ReshapePlan {
         old_wc_tree: old_wc_change.tree,
