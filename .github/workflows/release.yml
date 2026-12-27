@@ -51,6 +51,8 @@ jobs:
     name: resolve release parameters
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       publish: ${{ steps.meta.outputs.publish }}
@@ -101,9 +103,10 @@ jobs:
             echo "::error::Refusing to publish placeholder tag '$tag'" >&2
             exit 1
           fi
-          is_prerelease="false"
           if [[ "$tag" == *-* ]]; then
             is_prerelease="true"
+          else
+            is_prerelease="false"
           fi
           {
             echo "tag=$tag"
@@ -118,6 +121,8 @@ jobs:
     needs: [resolve]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -159,6 +164,8 @@ jobs:
 
       - name: Restore Cargo registry cache
         uses: ./actions/cargo-registry-cache
+        with:
+          save: "false"
 
       - name: Build ord and pqvcs-sign (release-dist)
         shell: bash
@@ -201,7 +208,7 @@ jobs:
           esac
           "$sign_bin" --version
 
-      - name: Verify Linux ELF RELR packing
+      - name: Verify Linux ELF stripping, RELR packing, and size
         if: endsWith(matrix.target, '-unknown-linux-gnu')
         shell: bash
         env:
@@ -215,7 +222,18 @@ jobs:
               printf '%s\n' "$dyn" >&2
               exit 1
             fi
+            secs="$(readelf -SW "$bin")"
+            if grep -Eq '[[:space:]]\.symtab[[:space:]]' <<< "$secs" || grep -Eq '[[:space:]]\.strtab[[:space:]]' <<< "$secs"; then
+              echo "::error::Unstripped .symtab/.strtab section present in ${bin}" >&2
+              printf '%s\n' "$secs" >&2
+              exit 1
+            fi
           done
+          sign_size="$(wc -c < "target/${TARGET}/release-dist/pqvcs-sign")"
+          if [ "$sign_size" -gt 3145728 ]; then
+            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 3145728)" >&2
+            exit 1
+          fi
 
       - name: Package Unix release archives
         if: matrix.archive_ext == 'tar.gz'
@@ -262,6 +280,8 @@ jobs:
     if: needs.resolve.outputs.verify_windows_repro == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -305,6 +325,8 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Restore Cargo registry cache
         uses: ./actions/cargo-registry-cache
+        with:
+          save: "false"
       - name: Record deterministic release-dist build
         shell: pwsh
         run: |
@@ -342,16 +364,18 @@ jobs:
       - name: Compare repro records
         uses: ./actions/compare-repro-records
 
-  publish:
-    name: publish and attest release
+  package:
+    name: package checksums and Homebrew formula
     needs: [resolve, build, verify_windows_repro]
     if: ${{ always() && needs.resolve.result == 'success' && needs.build.result == 'success' && (needs.verify_windows_repro.result == 'success' || needs.verify_windows_repro.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
+    outputs:
+      tag: ${{ needs.resolve.outputs.tag }}
+      publish: ${{ needs.resolve.outputs.publish }}
+      is_prerelease: ${{ needs.resolve.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -380,11 +404,6 @@ jobs:
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
 
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-checksums: dist/SHA256SUMS
-
       - name: Render and validate Homebrew formula
         shell: bash
         env:
@@ -392,36 +411,74 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          mkdir -p homebrew
           python3 scripts/render-homebrew-formula.py \
             --version "$TAG" \
             --checksums dist/SHA256SUMS \
             --repo "$REPO" \
             --template packaging/homebrew/ordinality.rb.tmpl \
-            --out homebrew/ordinality.rb
-          ruby -c homebrew/ordinality.rb
+            --out dist/ordinality.rb
+          ruby -c dist/ordinality.rb
 
       - name: Upload rendered Homebrew formula artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: homebrew-formula
-          path: homebrew/ordinality.rb
+          path: dist/ordinality.rb
           if-no-files-found: error
 
+      - name: Upload verified release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dist-bundle
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish and attest release
+    needs: [package]
+    if: needs.package.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download verified release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist-bundle
+          path: dist
+
+      - name: Verify release bundle checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd dist
+            sha256sum -c SHA256SUMS
+          )
+
+      - name: Attest build provenance
+        if: needs.package.outputs.publish == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+
       - name: Publish GitHub Release
-        if: needs.resolve.outputs.publish == 'true'
+        if: needs.package.outputs.publish == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.resolve.outputs.tag }}
-          IS_PRERELEASE: ${{ needs.resolve.outputs.is_prerelease }}
+          TAG: ${{ needs.package.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.package.outputs.is_prerelease }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           shopt -s nullglob
           assets=(dist/ord-* dist/pqvcs-sign-* dist/SHA256SUMS)
           prerelease_flag=()
-          if [[ "$IS_PRERELEASE" == "true" ]]; then
+          if [[ "$IS_PRERELEASE" == "true" || "$TAG" == *-* ]]; then
             prerelease_flag+=(--prerelease)
           fi
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
@@ -436,19 +493,19 @@ jobs:
           fi
 
       - name: Update Homebrew tap repository
-        if: needs.resolve.outputs.publish == 'true' && env.HOMEBREW_TAP_TOKEN != ''
+        if: needs.package.outputs.publish == 'true' && env.HOMEBREW_TAP_TOKEN != ''
         shell: bash
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'Ordinality-Labs/homebrew-tap' }}
-          TAG: ${{ needs.resolve.outputs.tag }}
+          TAG: ${{ needs.package.outputs.tag }}
         run: |
           set -euo pipefail
           tap_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/homebrew-tap.XXXXXX")"
           trap 'rm -rf "$tap_dir"' EXIT
           git clone --depth 1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP_REPO}.git" "$tap_dir"
           mkdir -p "$tap_dir/Formula"
-          cp homebrew/ordinality.rb "$tap_dir/Formula/ordinality.rb"
+          cp dist/ordinality.rb "$tap_dir/Formula/ordinality.rb"
           cd "$tap_dir"
           if git diff --quiet -- Formula/ordinality.rb && [ -z "$(git ls-files --others --exclude-standard -- Formula/ordinality.rb)" ]; then
             echo "Homebrew tap formula is already up to date for ${TAG}."

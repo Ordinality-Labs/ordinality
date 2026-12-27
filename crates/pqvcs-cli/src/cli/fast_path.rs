@@ -4,25 +4,42 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
+use crate::commands::config::{self, ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::{OutputBuffer, RunContext};
-use crate::term::Presentation;
+use crate::term::{ColorChoice, Presentation, Verbosity};
 use crate::CliError;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum FastPathCommand {
     Version,
-    Status { no_snapshot: bool },
-    ConfigList,
-    ConfigPath,
+    Status {
+        no_snapshot: bool,
+    },
+    ConfigList {
+        global: bool,
+        local: bool,
+    },
+    ConfigPath {
+        global: bool,
+        local: bool,
+    },
+    ConfigGet {
+        key: String,
+        global: bool,
+        local: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FastPath {
     pub(super) command: FastPathCommand,
     pub(super) json: bool,
+    pub(super) color: Option<ColorChoice>,
+    pub(super) no_pager: bool,
+    pub(super) quiet: bool,
+    pub(super) verbose: bool,
     pub(super) change_dir: Vec<PathBuf>,
     pub(super) repository: Option<PathBuf>,
 }
@@ -32,13 +49,92 @@ impl FastPath {
         self.json
     }
 
+    pub(super) fn verbosity(&self) -> Verbosity {
+        Verbosity::from_flags(self.quiet && !self.json, self.verbose)
+    }
+
     pub(super) fn json_command(&self) -> Option<&'static str> {
-        self.json.then_some(match self.command {
+        self.json.then_some(match &self.command {
             FastPathCommand::Version => "version",
             FastPathCommand::Status { .. } => "status",
-            FastPathCommand::ConfigList => "config list",
-            FastPathCommand::ConfigPath => "config path",
+            FastPathCommand::ConfigList { .. } => "config list",
+            FastPathCommand::ConfigPath { .. } => "config path",
+            FastPathCommand::ConfigGet { .. } => "config get",
         })
+    }
+}
+
+#[derive(Default)]
+struct SharedGlobalFlags {
+    json: bool,
+    color: Option<ColorChoice>,
+    no_pager: bool,
+    quiet: bool,
+    verbose: bool,
+}
+
+impl SharedGlobalFlags {
+    /// Attempts to consume a shared global flag at `args[idx]`.
+    ///
+    /// Returns:
+    /// - `Ok(Some(next_idx))` when a valid shared global flag was consumed.
+    /// - `Ok(None)` when `args[idx]` is not a shared global flag.
+    /// - `Err(())` when `args[idx]` is a duplicate, conflicting, or invalid
+    ///   shared global flag so the caller falls back to `clap`.
+    fn try_consume(&mut self, args: &[OsString], idx: usize) -> Result<Option<usize>, ()> {
+        let text = args.get(idx).and_then(|a| a.to_str()).ok_or(())?;
+        match text {
+            "--json" => {
+                if self.json || self.quiet {
+                    return Err(());
+                }
+                self.json = true;
+                Ok(Some(idx.saturating_add(1)))
+            }
+            "--no-pager" => {
+                if self.no_pager {
+                    return Err(());
+                }
+                self.no_pager = true;
+                Ok(Some(idx.saturating_add(1)))
+            }
+            "-q" | "--quiet" => {
+                if self.quiet || self.verbose || self.json {
+                    return Err(());
+                }
+                self.quiet = true;
+                Ok(Some(idx.saturating_add(1)))
+            }
+            "-v" | "--verbose" => {
+                if self.verbose || self.quiet {
+                    return Err(());
+                }
+                self.verbose = true;
+                Ok(Some(idx.saturating_add(1)))
+            }
+            "--color" => {
+                if self.color.is_some() {
+                    return Err(());
+                }
+                let val = args
+                    .get(idx.saturating_add(1))
+                    .and_then(|a| a.to_str())
+                    .ok_or(())?;
+                self.color = Some(ColorChoice::parse(val).ok_or(())?);
+                Ok(Some(idx.saturating_add(2)))
+            }
+            _ => {
+                if let Some(rest) = text.strip_prefix("--color=") {
+                    if self.color.is_some() {
+                        return Err(());
+                    }
+                    self.color = Some(ColorChoice::parse(rest).ok_or(())?);
+                    Ok(Some(idx.saturating_add(1)))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
     }
 }
 
@@ -49,27 +145,27 @@ pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
             return Some(FastPath {
                 command: FastPathCommand::Version,
                 json: false,
+                color: None,
+                no_pager: false,
+                quiet: false,
+                verbose: false,
                 change_dir: Vec::new(),
                 repository: None,
             });
         }
     }
 
-    let mut json = false;
+    let mut globals = SharedGlobalFlags::default();
     let mut change_dir: Vec<PathBuf> = Vec::new();
     let mut repository: Option<PathBuf> = None;
     let mut idx: usize = 0;
 
     while let Some(arg) = args.get(idx) {
-        let text = arg.to_str()?;
-        if text == "--json" {
-            if json {
-                return None;
-            }
-            json = true;
-            idx = idx.saturating_add(1);
+        if let Some(next_idx) = globals.try_consume(args, idx).ok()? {
+            idx = next_idx;
             continue;
         }
+        let text = arg.to_str()?;
         if text == "-C" {
             if repository.is_some() {
                 return None;
@@ -136,47 +232,103 @@ pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
     let cmd = cmd_os.to_str()?;
     let command = match cmd {
         "version" => {
-            for arg in tail {
-                if arg.to_str()? == "--json" && !json {
-                    json = true;
-                } else {
-                    return None;
-                }
+            let mut tail_idx: usize = 0;
+            while tail_idx < tail.len() {
+                tail_idx = globals.try_consume(tail, tail_idx).ok()??;
             }
             FastPathCommand::Version
         }
         "status" => {
             let mut no_snapshot = false;
-            for arg in tail {
+            let mut tail_idx: usize = 0;
+            while let Some(arg) = tail.get(tail_idx) {
+                if let Some(next_idx) = globals.try_consume(tail, tail_idx).ok()? {
+                    tail_idx = next_idx;
+                    continue;
+                }
                 match arg.to_str()? {
-                    "--json" if !json => json = true,
-                    "--no-snapshot" if !no_snapshot => no_snapshot = true,
+                    "--no-snapshot" if !no_snapshot => {
+                        no_snapshot = true;
+                        tail_idx = tail_idx.saturating_add(1);
+                    }
                     _ => return None,
                 }
             }
             FastPathCommand::Status { no_snapshot }
         }
-        "config" => {
-            let mut sub: Option<FastPathCommand> = None;
-            for arg in tail {
-                match arg.to_str()? {
-                    "--json" if !json => json = true,
-                    "list" if sub.is_none() => sub = Some(FastPathCommand::ConfigList),
-                    "path" if sub.is_none() => sub = Some(FastPathCommand::ConfigPath),
-                    _ => return None,
-                }
-            }
-            sub?
-        }
+        "config" => parse_config_fast_path(tail, &mut globals)?,
         _ => return None,
     };
 
     Some(FastPath {
         command,
-        json,
+        json: globals.json,
+        color: globals.color,
+        no_pager: globals.no_pager,
+        quiet: globals.quiet,
+        verbose: globals.verbose,
         change_dir,
         repository,
     })
+}
+
+enum ConfigSubcommand {
+    List,
+    Path,
+    Get,
+}
+
+fn parse_config_fast_path(
+    tail: &[OsString],
+    globals: &mut SharedGlobalFlags,
+) -> Option<FastPathCommand> {
+    let mut sub: Option<ConfigSubcommand> = None;
+    let mut global = false;
+    let mut local = false;
+    let mut key: Option<String> = None;
+    let mut idx: usize = 0;
+
+    while let Some(arg) = tail.get(idx) {
+        if let Some(next_idx) = globals.try_consume(tail, idx).ok()? {
+            idx = next_idx;
+            continue;
+        }
+        let text = arg.to_str()?;
+        match (&sub, text) {
+            (None, "list") => sub = Some(ConfigSubcommand::List),
+            (None, "path") => sub = Some(ConfigSubcommand::Path),
+            (None, "get") => sub = Some(ConfigSubcommand::Get),
+            (Some(_), "--global") => {
+                if global || local {
+                    return None;
+                }
+                global = true;
+            }
+            (Some(_), "--local") => {
+                if local || global {
+                    return None;
+                }
+                local = true;
+            }
+            (Some(ConfigSubcommand::Get), val)
+                if key.is_none() && !val.is_empty() && !val.starts_with('-') =>
+            {
+                key = Some(val.to_owned());
+            }
+            _ => return None,
+        }
+        idx = idx.saturating_add(1);
+    }
+
+    match sub? {
+        ConfigSubcommand::List => Some(FastPathCommand::ConfigList { global, local }),
+        ConfigSubcommand::Path => Some(FastPathCommand::ConfigPath { global, local }),
+        ConfigSubcommand::Get => Some(FastPathCommand::ConfigGet {
+            key: key?,
+            global,
+            local,
+        }),
+    }
 }
 
 pub(super) fn run_fast_path(
@@ -184,6 +336,7 @@ pub(super) fn run_fast_path(
     caller_cwd: Option<&Path>,
     sinks: Option<(OutputBuffer, OutputBuffer)>,
     presentation: Presentation,
+    pager_cmd: Option<String>,
 ) -> Result<(), CliError> {
     let resolved = match caller_cwd {
         Some(cwd) => RunContext::resolve_from(cwd, &fast.change_dir, fast.repository.as_deref())?,
@@ -192,42 +345,90 @@ pub(super) fn run_fast_path(
     let base = match sinks {
         Some((stdout, stderr)) => resolved.with_output_buffers(stdout, stderr),
         None => resolved,
-    };
-    match fast.command {
+    }
+    .with_pager_cmd(pager_cmd);
+    match &fast.command {
         FastPathCommand::Version => {
-            let version_presentation = if fast.json {
-                Presentation::json()
-            } else {
-                Presentation::plain()
+            let version_presentation = Presentation {
+                verbosity: fast.verbosity(),
+                ..if fast.json {
+                    Presentation::json()
+                } else {
+                    Presentation::plain()
+                }
             };
+            if !fast.change_dir.is_empty() || fast.repository.is_some() {
+                version_presentation.verbose(&format!(
+                    "working directory: {}",
+                    crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
+                ));
+            } else {
+                version_presentation.verbose("running command: version");
+            }
             version::version(
                 &VersionArgs {},
                 &base.with_presentation(version_presentation),
             )
         }
-        FastPathCommand::Status { no_snapshot } => status::status(
-            &StatusArgs { no_snapshot },
-            &base
-                .with_presentation(presentation)
-                .with_command_label("status"),
-        ),
-        FastPathCommand::ConfigList => config::config(
-            &ConfigCommand::List(ConfigListArgs {
-                global: false,
-                local: false,
-            }),
-            &base
-                .with_presentation(presentation)
-                .with_command_label("config"),
-        ),
-        FastPathCommand::ConfigPath => config::config(
-            &ConfigCommand::Path(ConfigPathArgs {
-                global: false,
-                local: false,
-            }),
-            &base
-                .with_presentation(presentation)
-                .with_command_label("config"),
-        ),
+        FastPathCommand::Status { no_snapshot } => {
+            presentation.verbose(&format!(
+                "working directory: {}",
+                crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
+            ));
+            status::status(
+                &StatusArgs {
+                    no_snapshot: *no_snapshot,
+                },
+                &base
+                    .with_presentation(presentation)
+                    .with_command_label("status"),
+            )
+        }
+        FastPathCommand::ConfigList { global, local } => {
+            presentation.verbose(&format!(
+                "working directory: {}",
+                crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
+            ));
+            config::config(
+                &ConfigCommand::List(ConfigListArgs {
+                    global: *global,
+                    local: *local,
+                }),
+                &base
+                    .with_presentation(presentation)
+                    .with_command_label("config"),
+            )
+        }
+        FastPathCommand::ConfigPath { global, local } => {
+            presentation.verbose(&format!(
+                "working directory: {}",
+                crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
+            ));
+            config::config(
+                &ConfigCommand::Path(ConfigPathArgs {
+                    global: *global,
+                    local: *local,
+                }),
+                &base
+                    .with_presentation(presentation)
+                    .with_command_label("config"),
+            )
+        }
+        FastPathCommand::ConfigGet { key, global, local } => {
+            presentation.verbose(&format!(
+                "working directory: {}",
+                crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
+            ));
+            config::config(
+                &ConfigCommand::Get(ConfigGetArgs {
+                    key: key.clone(),
+                    global: *global,
+                    local: *local,
+                }),
+                &base
+                    .with_presentation(presentation)
+                    .with_command_label("config"),
+            )
+        }
     }
 }

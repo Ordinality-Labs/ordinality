@@ -18,6 +18,11 @@ import unittest
 import zipfile
 from pathlib import Path
 
+try:
+    from scripts import release_workflow_test_support as wf_support
+except ModuleNotFoundError:
+    import release_workflow_test_support as wf_support
+
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SH = ROOT / "scripts" / "install-ord.sh"
 INSTALL_PS1 = ROOT / "scripts" / "install-ord.ps1"
@@ -906,8 +911,10 @@ exit 1
 
     def test_workflow_and_action_contracts(self) -> None:
         release_text = RELEASE_YML.read_text(encoding="utf-8")
-        self.assertIn("v*.*.*", release_text)
-        self.assertNotIn("!v*-preview.*", release_text)
+        self.assertFalse((ROOT / ".github" / "workflows" / "preview-release.yml").exists())
+        wf_support.assert_unified_release_tag_triggers(self, release_text)
+        wf_support.assert_release_workflow_publish_isolation(self, release_text)
+        wf_support.assert_release_contract_guards_catch_regressions(self, release_text)
         self.assertIn("--locked --profile release-dist", release_text)
         for target in (
             "x86_64-unknown-linux-gnu",
@@ -936,6 +943,10 @@ exit 1
         self.assertIn("readelf -d", release_text)
         self.assertIn("(RELR)", release_text)
         self.assertIn("(RELRSZ)", release_text)
+        self.assertIn("readelf -SW", release_text)
+        self.assertIn(r"\.symtab", release_text)
+        self.assertIn(r"\.strtab", release_text)
+        self.assertIn("3145728", release_text)
 
         sign_text = SIGN_ACTION_YML.read_text(encoding="utf-8")
         self.assertIn("build-from-source:", sign_text)
@@ -963,27 +974,15 @@ exit 1
         # install-ord.ps1 must support all 6 targets, -FromSource, -Version, -Prerelease, SHA256SUMS,
         # prebuilt pqvcs-sign, and default gh attestation verification with -SkipAttestation.
         ps1_text = INSTALL_PS1.read_text(encoding="utf-8")
-        self.assertIn("[switch]$FromSource", ps1_text)
-        self.assertIn("[switch]$SkipAttestation", ps1_text)
-        self.assertIn('[string]$Version = "latest"', ps1_text)
-        self.assertIn("[switch]$Prerelease", ps1_text)
-        self.assertIn("SHA256SUMS", ps1_text)
-        self.assertIn("Get-FileHash", ps1_text)
-        self.assertIn("Get-PrebuiltReleaseBinary 'pqvcs-sign'", ps1_text)
-        self.assertIn("Test-ArchiveAttestation", ps1_text)
-        self.assertIn("attestation verify", ps1_text)
-        self.assertIn("--repo", ps1_text)
-        for secret in ("PQVCS_SIGNING_KEY", "INPUT_KEY", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
-            self.assertIn(secret, ps1_text)
-        for target in (
-            "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu",
-            "x86_64-apple-darwin",
-            "aarch64-apple-darwin",
-            "x86_64-pc-windows-msvc",
-            "aarch64-pc-windows-msvc",
+        for token in (
+            "[switch]$FromSource", "[switch]$SkipAttestation", '[string]$Version = "latest"',
+            "[switch]$Prerelease", "SHA256SUMS", "Get-FileHash", "Get-PrebuiltReleaseBinary 'pqvcs-sign'",
+            "Test-ArchiveAttestation", "attestation verify", "--repo",
+            "PQVCS_SIGNING_KEY", "INPUT_KEY", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+            "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin",
+            "aarch64-apple-darwin", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc",
         ):
-            self.assertIn(target, ps1_text)
+            self.assertIn(token, ps1_text)
 
 
 if __name__ == "__main__":

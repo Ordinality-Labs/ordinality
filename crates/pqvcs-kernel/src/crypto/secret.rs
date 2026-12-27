@@ -33,6 +33,7 @@ use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P384_SHA384_ASN1_SIGNING};
 use zeroize::Zeroizing;
 
 use super::backend::default_backend;
+use super::composite_worker;
 use super::keys::{
     default_composite_algorithm, EcdsaPrivate, KeyId, KeyPair, MlDsaPrivate, Profile, SigAlgorithm,
     MLDSA_SEED_LEN,
@@ -53,7 +54,7 @@ pub const ECDSA_FORM_SUFFIX: [u8; 9] = [0xa0, 0x07, 0x06, 0x05, 0x2b, 0x81, 0x04
 /// ECDSA P-384 scalar length.
 const ECDSA_SCALAR_LEN: usize = 48;
 /// The whole 64-byte RFC 5915 form.
-const ECDSA_FORM_LEN: usize = 64;
+pub(super) const ECDSA_FORM_LEN: usize = 64;
 /// The P-384 group order n (SEC 2, section 2.5.1), big-endian.
 #[doc(hidden)]
 pub const P384_ORDER: [u8; ECDSA_SCALAR_LEN] = [
@@ -217,16 +218,21 @@ impl SecretKey {
         let seed: &[u8; MLDSA_SEED_LEN] = seed
             .try_into()
             .map_err(|_| KernelError::SecretKey("private key has the wrong length"))?;
-        let mldsa = MlDsaPrivate::from_seed(seed)
-            .map_err(|_| KernelError::SecretKey("ML-DSA-87 seed rejected"))?;
-        let ecdsa = if self.alg.is_composite() {
+        let (mldsa, ecdsa) = if self.alg.is_composite() {
             check_ecdsa_form(ecdsa_form).map_err(KernelError::SecretKey)?;
-            Some(
+            let mut seed_copy = Zeroizing::new([0u8; MLDSA_SEED_LEN]);
+            seed_copy.copy_from_slice(seed);
+            let (mldsa_res, ecdsa_res) = composite_worker::expand_mldsa_and_run(seed_copy, || {
                 EcdsaPrivate::from_private_key_der(ecdsa_form)
-                    .map_err(|_| KernelError::SecretKey("ECDSA P-384 private key rejected"))?,
-            )
+            });
+            let mldsa = mldsa_res.map_err(|_| KernelError::SecretKey("ML-DSA-87 seed rejected"))?;
+            let ecdsa = ecdsa_res
+                .map_err(|_| KernelError::SecretKey("ECDSA P-384 private key rejected"))?;
+            (mldsa, Some(ecdsa))
         } else {
-            None
+            let mldsa = MlDsaPrivate::from_seed(seed)
+                .map_err(|_| KernelError::SecretKey("ML-DSA-87 seed rejected"))?;
+            (mldsa, None)
         };
         let pair = KeyPair::from_parts(self.alg, mldsa, ecdsa)
             .map_err(|_| KernelError::SecretKey("private key does not match its algorithm"))?;
@@ -415,6 +421,42 @@ impl SecretKey {
     }
 }
 
+fn generate_exportable_mldsa(
+) -> Result<(MlDsaPrivate, Zeroizing<[u8; MLDSA_SEED_LEN]>), KernelError> {
+    let mut seed = Zeroizing::new([0u8; MLDSA_SEED_LEN]);
+    aws_lc_rs::rand::fill(seed.as_mut_slice())
+        .map_err(|_| KernelError::InvalidParams("random number generation failed"))?;
+    let mldsa = MlDsaPrivate::from_seed(&seed)?;
+    Ok((mldsa, seed))
+}
+
+pub(super) fn generate_exportable_ecdsa(
+) -> Result<(EcdsaPrivate, Zeroizing<[u8; ECDSA_FORM_LEN]>), KernelError> {
+    let key = EcdsaKeyPair::generate(&ECDSA_P384_SHA384_ASN1_SIGNING)
+        .map_err(|_| KernelError::InvalidParams("ECDSA P-384 key generation failed"))?;
+    // A Buffer that AWS-LC zeroizes on drop, always 48 bytes for P-384.
+    let scalar = key
+        .private_key()
+        .as_be_bytes()
+        .map_err(|_| KernelError::InvalidParams("ECDSA P-384 key export failed"))?;
+    if scalar.as_ref().len() != ECDSA_SCALAR_LEN {
+        return Err(KernelError::InvalidParams("ECDSA P-384 key export failed"));
+    }
+    let mut form = Zeroizing::new([0u8; ECDSA_FORM_LEN]);
+    let (prefix, rest) = form
+        .split_at_mut_checked(ECDSA_FORM_PREFIX.len())
+        .ok_or(KernelError::InvalidParams("ECDSA P-384 key export failed"))?;
+    let (scalar_slot, suffix) = rest
+        .split_at_mut_checked(ECDSA_SCALAR_LEN)
+        .ok_or(KernelError::InvalidParams("ECDSA P-384 key export failed"))?;
+    prefix.copy_from_slice(&ECDSA_FORM_PREFIX);
+    scalar_slot.copy_from_slice(scalar.as_ref());
+    suffix.copy_from_slice(&ECDSA_FORM_SUFFIX);
+    check_ecdsa_form(form.as_slice()).map_err(KernelError::SecretKey)?;
+    let ecdsa = EcdsaPrivate::from_key(key)?;
+    Ok((ecdsa, form))
+}
+
 impl KeyPair {
     /// Generates a fresh key pair for `profile` together with its Secret_Key
     /// (Requirement 2.1). Default_Profile keys are bound to
@@ -428,37 +470,21 @@ impl KeyPair {
             Profile::Default => default_composite_algorithm(),
             Profile::Strict => SigAlgorithm::MlDsa87,
         };
-        let mut seed = Zeroizing::new([0u8; MLDSA_SEED_LEN]);
-        aws_lc_rs::rand::fill(seed.as_mut_slice())
-            .map_err(|_| KernelError::InvalidParams("random number generation failed"))?;
-        let mldsa = MlDsaPrivate::from_seed(&seed)?;
-        let mut private = Zeroizing::new(Vec::with_capacity(private_len(alg)));
-        private.extend_from_slice(seed.as_slice());
-        let ecdsa = if alg.is_composite() {
-            let key = EcdsaKeyPair::generate(&ECDSA_P384_SHA384_ASN1_SIGNING)
-                .map_err(|_| KernelError::InvalidParams("ECDSA P-384 key generation failed"))?;
-            // A Buffer that AWS-LC zeroizes on drop, always 48 bytes for P-384.
-            let scalar = key
-                .private_key()
-                .as_be_bytes()
-                .map_err(|_| KernelError::InvalidParams("ECDSA P-384 key export failed"))?;
-            if scalar.as_ref().len() != ECDSA_SCALAR_LEN {
-                return Err(KernelError::InvalidParams("ECDSA P-384 key export failed"));
-            }
-            private.extend_from_slice(&ECDSA_FORM_PREFIX);
-            private.extend_from_slice(scalar.as_ref());
-            private.extend_from_slice(&ECDSA_FORM_SUFFIX);
-            Some(EcdsaPrivate::from_key(key)?)
+        let (mldsa, ecdsa, private) = if alg.is_composite() {
+            let (ecdsa_res, mldsa_res) =
+                composite_worker::generate_exportable_ecdsa_and_run(generate_exportable_mldsa);
+            let (mldsa, seed) = mldsa_res?;
+            let (ecdsa, ecdsa_form) = ecdsa_res?;
+            let mut private = Zeroizing::new(Vec::with_capacity(private_len(alg)));
+            private.extend_from_slice(seed.as_slice());
+            private.extend_from_slice(ecdsa_form.as_slice());
+            (mldsa, Some(ecdsa), private)
         } else {
-            None
+            let (mldsa, seed) = generate_exportable_mldsa()?;
+            let mut private = Zeroizing::new(Vec::with_capacity(private_len(alg)));
+            private.extend_from_slice(seed.as_slice());
+            (mldsa, None, private)
         };
-        if alg.is_composite() {
-            let ecdsa_form = private
-                .as_slice()
-                .get(MLDSA_SEED_LEN..)
-                .ok_or(KernelError::SecretKey("private key has the wrong length"))?;
-            check_ecdsa_form(ecdsa_form).map_err(KernelError::SecretKey)?;
-        }
         let generated = KeyPair::from_parts(alg, mldsa, ecdsa)?;
         let secret = SecretKey {
             alg,

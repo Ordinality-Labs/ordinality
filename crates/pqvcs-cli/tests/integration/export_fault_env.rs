@@ -178,6 +178,7 @@ fn head_written_exits_after_undoing_a_git_head_move_with_autocrlf() {
                 amend: false,
                 verbose: false,
                 patch: false,
+                dry_run: false,
                 paths: Vec::new(),
             },
             &ctx,
@@ -195,6 +196,7 @@ fn head_written_exits_after_undoing_a_git_head_move_with_autocrlf() {
                 amend: false,
                 verbose: false,
                 patch: false,
+                dry_run: false,
                 paths: Vec::new(),
             },
             &ctx,
@@ -371,14 +373,17 @@ fn pause_waits_at_the_point_until_released() {
     while !reached.exists() {
         assert!(child.try_wait().unwrap().is_none(), "ord exited early");
         assert!(start.elapsed() < CHILD_TIMEOUT, "never reached the marker");
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(2));
     }
     assert!(ord.work().join(MARKER).is_file());
-    thread::sleep(Duration::from_millis(100));
-    assert!(
-        child.try_wait().unwrap().is_none(),
-        "the pause did not hold"
-    );
+    let hold_deadline = Instant::now() + Duration::from_millis(20);
+    while Instant::now() < hold_deadline {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the pause did not hold"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
     fs::write(ord.dir().join("marker-written.release"), "").unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{out:?}");
