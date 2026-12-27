@@ -143,6 +143,43 @@ fn highlight_search_line_escapes_control_bytes_before_ansi_wrapping() {
     assert!(!zero_colored.as_bytes().contains(&0x1b));
 }
 
+#[test]
+fn single_pass_match_and_highlight_spans_matches_highlight_search_line() {
+    let cases: &[(&str, bool, &[u8], bool)] = &[
+        ("MATCH", true, b"pre \x1b[32mMATCH\x07 post", true),
+        ("\x1b\\[32m", false, b"pre \x1b[32mMATCH\x07 post", true),
+        (r"(foo|bar)\d+", false, b"xx foo12 and bar345 yy", true),
+        (r"(foo|bar)\d+", false, b"no match on this line", false),
+        ("^", false, b"hello", true),
+        ("a*", false, b"bbb", true),
+        ("a*", false, b"baab", true),
+        (r"\b", false, b"word", true),
+        (r"\b", false, b"---", false),
+    ];
+
+    let mut spans = Vec::new();
+    for &(pattern, fixed, line, expect_match) in cases {
+        let matcher = PatternMatcher::compile(pattern, fixed, false).unwrap();
+        let mut scratch = matcher.new_scratch();
+        let matched = matcher.match_and_find_spans(line, &mut scratch, &mut spans);
+        assert_eq!(matched, expect_match, "pattern={pattern:?} line={line:?}");
+        if matched {
+            assert_eq!(
+                super::search::highlight_spans(line, &spans, Style::colored()),
+                highlight_search_line(line, &matcher, Style::colored()),
+                "colored output mismatch for pattern={pattern:?} line={line:?}"
+            );
+            assert_eq!(
+                super::search::highlight_spans(line, &spans, Style::plain()),
+                highlight_search_line(line, &matcher, Style::plain()),
+                "plain output mismatch for pattern={pattern:?} line={line:?}"
+            );
+        } else {
+            assert!(spans.is_empty());
+        }
+    }
+}
+
 mod dag_tests {
     use std::cell::RefCell;
 
