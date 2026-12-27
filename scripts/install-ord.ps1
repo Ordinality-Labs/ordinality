@@ -416,7 +416,7 @@ function Test-ArchiveAttestation([string]$ArchivePath, [string]$ArchiveName, [st
     foreach ($varName in @('PQVCS_SIGNING_KEY', 'INPUT_KEY', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN')) {
         if (Test-Path "Env:$varName") {
             $savedEnv[$varName] = [Environment]::GetEnvironmentVariable($varName)
-            [Environment]::SetEnvironmentVariable($varName, $null)
+            Remove-Item -Path "Env:$varName" -ErrorAction SilentlyContinue
         }
     }
 
