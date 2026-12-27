@@ -64,15 +64,16 @@ fn pickaxe_detects_added_deleted_and_changed_counts_but_skips_unchanged() {
     changes.insert(r0_id, r0.clone());
     changes.insert(r1_id, r1.clone());
     let mut tree_cache = TreeCache::new(&store);
+    let strict = pqvcs_cli_core::wc::portable::NameFolding::default();
 
     assert!(filter
-        .matches_revision(&store, &r0, &mut changes, &mut tree_cache, &[], false)
+        .matches_revision(&store, &r0, &mut changes, &mut tree_cache, &[], strict)
         .unwrap());
     assert!(!filter
-        .matches_revision(&store, &r1, &mut changes, &mut tree_cache, &[], false)
+        .matches_revision(&store, &r1, &mut changes, &mut tree_cache, &[], strict)
         .unwrap());
     assert!(filter
-        .matches_revision(&store, &r2, &mut changes, &mut tree_cache, &[], false)
+        .matches_revision(&store, &r2, &mut changes, &mut tree_cache, &[], strict)
         .unwrap());
 }
 
@@ -95,15 +96,16 @@ fn regex_matches_inserted_or_deleted_lines_only() {
     changes.insert(r0_id, r0.clone());
     changes.insert(r1_id, r1.clone());
     let mut tree_cache = TreeCache::new(&store);
+    let strict = pqvcs_cli_core::wc::portable::NameFolding::default();
 
     assert!(filter
-        .matches_revision(&store, &r0, &mut changes, &mut tree_cache, &[], false)
+        .matches_revision(&store, &r0, &mut changes, &mut tree_cache, &[], strict)
         .unwrap());
     assert!(!filter
-        .matches_revision(&store, &r1, &mut changes, &mut tree_cache, &[], false)
+        .matches_revision(&store, &r1, &mut changes, &mut tree_cache, &[], strict)
         .unwrap());
     assert!(filter
-        .matches_revision(&store, &r2, &mut changes, &mut tree_cache, &[], false)
+        .matches_revision(&store, &r2, &mut changes, &mut tree_cache, &[], strict)
         .unwrap());
 }
 
@@ -126,45 +128,60 @@ fn skips_binary_and_oversized_blobs_without_false_matches() {
     let regex = DiffFilter::from_regex("needle_in_").unwrap();
     let mut changes = HashMap::new();
     let mut tree_cache = TreeCache::new(&store);
+    let strict = pqvcs_cli_core::wc::portable::NameFolding::default();
 
     assert!(!pickaxe
-        .matches_revision(&store, &r_bin, &mut changes, &mut tree_cache, &[], false)
+        .matches_revision(&store, &r_bin, &mut changes, &mut tree_cache, &[], strict)
         .unwrap());
     assert!(!regex
-        .matches_revision(&store, &r_bin, &mut changes, &mut tree_cache, &[], false)
+        .matches_revision(&store, &r_bin, &mut changes, &mut tree_cache, &[], strict)
         .unwrap());
     assert!(!pickaxe
-        .matches_revision(&store, &r_big, &mut changes, &mut tree_cache, &[], false)
+        .matches_revision(&store, &r_big, &mut changes, &mut tree_cache, &[], strict)
         .unwrap());
     assert!(!regex
-        .matches_revision(&store, &r_big, &mut changes, &mut tree_cache, &[], false)
+        .matches_revision(&store, &r_big, &mut changes, &mut tree_cache, &[], strict)
         .unwrap());
 }
 
 #[test]
 fn path_filter_matches_exact_file_and_directory_prefix_only() {
+    let strict = pqvcs_cli_core::wc::portable::NameFolding::default();
     let filter = vec![b"src".to_vec()];
-    assert!(path_matches_filter(b"src", &filter, false));
-    assert!(path_matches_filter(b"src/lib.rs", &filter, false));
-    assert!(path_matches_filter(b"src/a/b.rs", &filter, false));
-    assert!(!path_matches_filter(b"src_other/lib.rs", &filter, false));
-    assert!(path_matches_filter(b"any/path.rs", &[], false));
+    assert!(path_matches_filter(b"src", &filter, strict));
+    assert!(path_matches_filter(b"src/lib.rs", &filter, strict));
+    assert!(path_matches_filter(b"src/a/b.rs", &filter, strict));
+    assert!(!path_matches_filter(b"src_other/lib.rs", &filter, strict));
+    assert!(path_matches_filter(b"any/path.rs", &[], strict));
 }
 
 #[test]
 fn path_filter_respects_case_insensitive_flag() {
+    let strict = pqvcs_cli_core::wc::portable::NameFolding::default();
+    let case_only = pqvcs_cli_core::wc::portable::NameFolding {
+        case: true,
+        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
+    };
     let filter = vec![b"docs".to_vec(), b"readme.md".to_vec()];
-    assert!(!path_matches_filter(b"Docs/README.md", &filter, false));
-    assert!(path_matches_filter(b"Docs/README.md", &filter, true));
-    assert!(path_matches_filter(b"DOCS/readme.md", &filter, true));
-    assert!(!path_matches_filter(b"Docs/README.md.bak", &filter, true));
+    assert!(!path_matches_filter(b"Docs/README.md", &filter, strict));
+    assert!(path_matches_filter(b"Docs/README.md", &filter, case_only));
+    assert!(path_matches_filter(b"DOCS/readme.md", &filter, case_only));
+    assert!(!path_matches_filter(
+        b"Docs/README.md.bak",
+        &filter,
+        case_only
+    ));
 
     let dir_filter = vec![b"src".to_vec()];
-    assert!(!path_matches_filter(b"SRC/Lib.rs", &dir_filter, false));
-    assert!(path_matches_filter(b"SRC/Lib.rs", &dir_filter, true));
-    assert!(!path_matches_filter(b"SRC_OTHER/Lib.rs", &dir_filter, true));
+    assert!(!path_matches_filter(b"SRC/Lib.rs", &dir_filter, strict));
+    assert!(path_matches_filter(b"SRC/Lib.rs", &dir_filter, case_only));
+    assert!(!path_matches_filter(
+        b"SRC_OTHER/Lib.rs",
+        &dir_filter,
+        case_only
+    ));
 
-    // Verify DiffFilter::matches_revision honors case_insensitive on path filters.
+    // Verify DiffFilter::matches_revision honors NameFolding on path filters.
     let store = MemoryStore::new(HashAlgorithm::Sha384);
     let t0 = store_tree(&store, &[(b"README.md", b"needle_token\n")]);
     let (_, r0) = store_change(&store, vec![], t0);
@@ -175,10 +192,17 @@ fn path_filter_respects_case_insensitive_flag() {
     let mut tree_cache = TreeCache::new(&store);
     let query = vec![vec![b"readme.md".to_vec()]];
     assert!(!pickaxe
-        .matches_revision(&store, &r0, &mut changes, &mut tree_cache, &query, false)
+        .matches_revision(&store, &r0, &mut changes, &mut tree_cache, &query, strict)
         .unwrap());
     assert!(pickaxe
-        .matches_revision(&store, &r0, &mut changes, &mut tree_cache, &query, true)
+        .matches_revision(
+            &store,
+            &r0,
+            &mut changes,
+            &mut tree_cache,
+            &query,
+            case_only
+        )
         .unwrap());
 }
 

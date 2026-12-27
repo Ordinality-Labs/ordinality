@@ -10,18 +10,29 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf, Prefix};
 
+use pqvcs_cli_core::wc::portable::{NameFolding, Normalization};
+
+const STRICT: NameFolding = NameFolding {
+    case: false,
+    normalization: Normalization::None,
+};
+const CASE_ONLY: NameFolding = NameFolding {
+    case: true,
+    normalization: Normalization::None,
+};
+
 #[test]
 fn strip_repo_prefix_fast_path_matches_exact_without_disk() {
     let root = Path::new("/nonexistent/ord-root");
     let target = root.join("sub").join("file.txt");
     assert_eq!(
-        strip_repo_prefix(&target, root, false),
+        strip_repo_prefix(&target, root, STRICT),
         Some(Path::new("sub/file.txt"))
     );
-    assert_eq!(strip_repo_prefix(root, root, false), Some(Path::new("")));
+    assert_eq!(strip_repo_prefix(root, root, STRICT), Some(Path::new("")));
     let sibling = Path::new("/nonexistent/ord-root-other/file.txt");
-    assert_eq!(strip_repo_prefix(sibling, root, false), None);
-    assert_eq!(strip_repo_prefix(sibling, root, true), None);
+    assert_eq!(strip_repo_prefix(sibling, root, STRICT), None);
+    assert_eq!(strip_repo_prefix(sibling, root, CASE_ONLY), None);
 }
 
 #[test]
@@ -51,21 +62,21 @@ fn read_bounded_handles_empty_exact_limit_over_limit_and_extreme_bounds() {
 
 #[test]
 fn prefix_eq_normalizes_disk_and_unc_verbatim_prefixes() {
-    assert!(prefix_eq(Prefix::Disk(b'C'), Prefix::Disk(b'c'), false));
+    assert!(prefix_eq(Prefix::Disk(b'C'), Prefix::Disk(b'c'), STRICT));
     assert!(prefix_eq(
         Prefix::Disk(b'c'),
         Prefix::VerbatimDisk(b'C'),
-        false
+        STRICT
     ));
     assert!(prefix_eq(
         Prefix::VerbatimDisk(b'C'),
         Prefix::Disk(b'c'),
-        true
+        CASE_ONLY
     ));
     assert!(!prefix_eq(
         Prefix::Disk(b'C'),
         Prefix::VerbatimDisk(b'D'),
-        true
+        CASE_ONLY
     ));
 
     let srv_lo = OsStr::new("server");
@@ -76,22 +87,22 @@ fn prefix_eq_normalizes_disk_and_unc_verbatim_prefixes() {
     assert!(prefix_eq(
         Prefix::UNC(srv_lo, shr_lo),
         Prefix::VerbatimUNC(srv_hi, shr_hi),
-        false
+        STRICT
     ));
     assert!(prefix_eq(
         Prefix::VerbatimUNC(srv_hi, shr_lo),
         Prefix::UNC(srv_lo, shr_hi),
-        true
+        CASE_ONLY
     ));
     assert!(!prefix_eq(
         Prefix::UNC(srv_lo, shr_lo),
         Prefix::VerbatimUNC(srv_lo, other),
-        true
+        CASE_ONLY
     ));
     assert!(!prefix_eq(
         Prefix::Disk(b'C'),
         Prefix::UNC(srv_lo, shr_lo),
-        true
+        CASE_ONLY
     ));
 
     let dev_lo = OsStr::new("pipe");
@@ -99,12 +110,12 @@ fn prefix_eq_normalizes_disk_and_unc_verbatim_prefixes() {
     assert!(!prefix_eq(
         Prefix::DeviceNS(dev_lo),
         Prefix::DeviceNS(dev_hi),
-        false
+        STRICT
     ));
     assert!(prefix_eq(
         Prefix::DeviceNS(dev_lo),
         Prefix::DeviceNS(dev_hi),
-        true
+        CASE_ONLY
     ));
 }
 
@@ -123,19 +134,28 @@ fn strip_repo_prefix_handles_case_folding_and_rejects_distinct_dirs() {
         .is_some_and(|(a, b)| a == b);
     if same_dir {
         assert_eq!(
-            strip_repo_prefix(&other_case_file, &repo_root, true),
+            strip_repo_prefix(&other_case_file, &repo_root, CASE_ONLY),
             Some(Path::new("nested").join("a.txt").as_path())
         );
-        assert_eq!(strip_repo_prefix(&other_case_file, &repo_root, false), None);
+        assert_eq!(
+            strip_repo_prefix(&other_case_file, &repo_root, STRICT),
+            None
+        );
     } else {
         std::fs::create_dir(&other_case_root).unwrap();
-        assert_eq!(strip_repo_prefix(&other_case_file, &repo_root, true), None);
-        assert_eq!(strip_repo_prefix(&other_case_file, &repo_root, false), None);
+        assert_eq!(
+            strip_repo_prefix(&other_case_file, &repo_root, CASE_ONLY),
+            None
+        );
+        assert_eq!(
+            strip_repo_prefix(&other_case_file, &repo_root, STRICT),
+            None
+        );
     }
 
     let sibling = base.join("RepoDir-sibling").join("a.txt");
-    assert_eq!(strip_repo_prefix(&sibling, &repo_root, true), None);
-    assert_eq!(strip_repo_prefix(&sibling, &repo_root, false), None);
+    assert_eq!(strip_repo_prefix(&sibling, &repo_root, CASE_ONLY), None);
+    assert_eq!(strip_repo_prefix(&sibling, &repo_root, STRICT), None);
 }
 
 #[cfg(unix)]
@@ -154,17 +174,89 @@ fn strip_repo_prefix_rejects_symlink_to_other_dir_and_allows_case_alias_symlink(
     // Skip only if the filesystem is case-insensitive and `repolink` already names `RepoLink`.
     if symlink(&other_dir, &alias_to_other).is_ok() {
         let file_in_other = alias_to_other.join("a.txt");
-        assert_eq!(strip_repo_prefix(&file_in_other, &repo_root, true), None);
-        assert_eq!(strip_repo_prefix(&file_in_other, &repo_root, false), None);
+        assert_eq!(
+            strip_repo_prefix(&file_in_other, &repo_root, CASE_ONLY),
+            None
+        );
+        assert_eq!(strip_repo_prefix(&file_in_other, &repo_root, STRICT), None);
         std::fs::remove_file(&alias_to_other).unwrap();
 
         symlink(&repo_root, &alias_to_other).unwrap();
         let file_via_alias = alias_to_other.join("sub").join("a.txt");
         assert_eq!(
-            strip_repo_prefix(&file_via_alias, &repo_root, true),
+            strip_repo_prefix(&file_via_alias, &repo_root, CASE_ONLY),
             Some(Path::new("sub/a.txt"))
         );
-        assert_eq!(strip_repo_prefix(&file_via_alias, &repo_root, false), None);
+        assert_eq!(strip_repo_prefix(&file_via_alias, &repo_root, STRICT), None);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn strip_repo_prefix_handles_unicode_normalization_aliases_and_rejects_outside() {
+    use std::os::unix::fs::symlink;
+
+    let f = pqvcs_cli_core::ops::test_support::fixture();
+    let base = f.repo.root();
+    let nfc_root = base.join("Caf\u{00e9}Repo");
+    let other_dir = base.join("OtherNormDir");
+    std::fs::create_dir(&nfc_root).unwrap();
+    std::fs::create_dir(&other_dir).unwrap();
+
+    let nfd_alias = base.join("Cafe\u{0301}Repo");
+    let nfd_upper_alias = base.join("CAFE\u{0301}REPO");
+    if symlink(&nfc_root, &nfd_alias).is_ok() {
+        let via_nfd = nfd_alias.join("src").join("lib.rs");
+        for norm in [Normalization::Canonical, Normalization::Hfs] {
+            let cs = NameFolding {
+                case: false,
+                normalization: norm,
+            };
+            let ci = NameFolding {
+                case: true,
+                normalization: norm,
+            };
+            assert_eq!(
+                strip_repo_prefix(&via_nfd, &nfc_root, cs),
+                Some(Path::new("src/lib.rs"))
+            );
+            assert_eq!(
+                strip_repo_prefix(&via_nfd, &nfc_root, ci),
+                Some(Path::new("src/lib.rs"))
+            );
+        }
+        assert_eq!(strip_repo_prefix(&via_nfd, &nfc_root, STRICT), None);
+        assert_eq!(strip_repo_prefix(&via_nfd, &nfc_root, CASE_ONLY), None);
+    }
+    if symlink(&nfc_root, &nfd_upper_alias).is_ok() {
+        let via_upper = nfd_upper_alias.join("src").join("lib.rs");
+        for norm in [Normalization::Canonical, Normalization::Hfs] {
+            let cs = NameFolding {
+                case: false,
+                normalization: norm,
+            };
+            let ci = NameFolding {
+                case: true,
+                normalization: norm,
+            };
+            assert_eq!(strip_repo_prefix(&via_upper, &nfc_root, cs), None);
+            assert_eq!(
+                strip_repo_prefix(&via_upper, &nfc_root, ci),
+                Some(Path::new("src/lib.rs"))
+            );
+        }
+    }
+    // Symlink with equivalent NFD name pointing to a different directory is rejected.
+    let bad_root = base.join("R\u{00e9}sum\u{00e9}");
+    std::fs::create_dir(&bad_root).unwrap();
+    let bad_alias = base.join("Re\u{0301}sume\u{0301}");
+    if symlink(&other_dir, &bad_alias).is_ok() {
+        let file_in_other = bad_alias.join("a.txt");
+        let ci = NameFolding {
+            case: true,
+            normalization: Normalization::Canonical,
+        };
+        assert_eq!(strip_repo_prefix(&file_in_other, &bad_root, ci), None);
     }
 }
 
@@ -181,12 +273,12 @@ fn strip_repo_prefix_normalizes_windows_verbatim_and_drive_casing() {
 
     let target_verbatim = verbatim_root.join("dir").join("file.txt");
     assert_eq!(
-        strip_repo_prefix(&target_verbatim, &plain_root, false),
+        strip_repo_prefix(&target_verbatim, &plain_root, STRICT),
         Some(Path::new(r"dir\file.txt"))
     );
     let target_plain = plain_root.join("dir").join("file.txt");
     assert_eq!(
-        strip_repo_prefix(&target_plain, &verbatim_root, false),
+        strip_repo_prefix(&target_plain, &verbatim_root, STRICT),
         Some(Path::new(r"dir\file.txt"))
     );
 
@@ -201,12 +293,12 @@ fn strip_repo_prefix_normalizes_windows_verbatim_and_drive_casing() {
         let flipped_root = PathBuf::from(format!("{flipped}{rest}"));
         let flipped_target = flipped_root.join("dir").join("file.txt");
         assert_eq!(
-            strip_repo_prefix(&flipped_target, &plain_root, false),
+            strip_repo_prefix(&flipped_target, &plain_root, STRICT),
             Some(Path::new(r"dir\file.txt"))
         );
         let flipped_verbatim = PathBuf::from(format!(r"\\?\{flipped}{rest}")).join("file.txt");
         assert_eq!(
-            strip_repo_prefix(&flipped_verbatim, &plain_root, false),
+            strip_repo_prefix(&flipped_verbatim, &plain_root, STRICT),
             Some(Path::new("file.txt"))
         );
     }

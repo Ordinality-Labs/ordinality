@@ -4,7 +4,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use pqvcs_kernel::encoding::Canonical;
@@ -45,7 +45,8 @@ pub(crate) const WORKSPACE_POINTER_FILE: &str = "workspace";
 /// Local file inside `<workspace>/.ord` tracking the last checked-out working-copy revision.
 pub(crate) const WC_REV_FILE: &str = "wc-rev";
 /// Short-lived shared oplog lock file inside the primary `.ord` directory.
-pub(crate) const OPLOG_LOCK_FILE: &str = "oplog.lock";
+#[doc(hidden)]
+pub const OPLOG_LOCK_FILE: &str = "oplog.lock";
 /// Maximum bytes read from `.ord/workspace` or `.ord/wc-rev`.
 pub(crate) const MAX_WORKSPACE_FILE_LEN: u64 = 4096;
 
@@ -56,10 +57,21 @@ pub(crate) struct OpenedRepoFiles {
     pub(crate) lock_file: File,
 }
 
-/// Holds the short-lived shared oplog lock (`.ord/oplog.lock`) until dropped.
+/// Holds the short-lived shared oplog lock (`.ord/oplog.lock`) until dropped,
+/// or acts as a no-op guard when a primary single-workspace handle already
+/// holds `.ord/lock` in a compatible mode.
 #[derive(Debug)]
-pub(crate) struct OplogLockGuard {
-    _file: File,
+#[doc(hidden)]
+pub struct OplogLockGuard {
+    _file: Option<File>,
+}
+
+#[cfg(debug_assertions)]
+impl OplogLockGuard {
+    #[doc(hidden)]
+    pub const fn is_holding_lock(&self) -> bool {
+        self._file.is_some()
+    }
 }
 
 /// Parsed `.ord/workspace` pointer file in a secondary workspace.
@@ -469,6 +481,18 @@ impl Repo {
             flush_dir(&temp)?;
             set_metadata_entries_owner(&temp, &[WORKSPACE_POINTER_FILE, "lock", WC_REV_FILE])?;
             validate_repo_owner(&primary_dir)?;
+            let oplog_lock_path = primary_dir.join(OPLOG_LOCK_FILE);
+            match File::create_new(&oplog_lock_path) {
+                Ok(created) => {
+                    created
+                        .sync_all()
+                        .map_err(|e| io_err(&oplog_lock_path, e))?;
+                    flush_dir(&primary_dir)?;
+                    set_metadata_entries_owner(&primary_dir, &[OPLOG_LOCK_FILE])?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(io_err(&oplog_lock_path, e)),
+            }
             claim(&target)?;
             match pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target) {
                 Ok(()) => flush_dir(&ws_root),
@@ -618,10 +642,62 @@ impl Repo {
         }
     }
 
+    /// Verifies ownership of an already-opened `.ord/oplog` handle and its
+    /// metadata if oplog verification was deferred when this [`Repo`] was opened.
+    pub(crate) fn verify_opened_oplog_owner(
+        &self,
+        path: &Path,
+        file: &File,
+        metadata: &fs::Metadata,
+    ) -> io::Result<()> {
+        if self.oplog_owner_checked.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let res = {
+            #[cfg(unix)]
+            {
+                let _ = file;
+                let uid = rustix::process::geteuid().as_raw();
+                crate::repo::require_owner(path, metadata, uid)
+            }
+            #[cfg(windows)]
+            {
+                let _ = metadata;
+                crate::repo::WindowsOwnerChecker::current_process().check_handle(path, file)
+            }
+            #[cfg(not(any(unix, windows)))]
+            {
+                let _ = (path, file, metadata);
+                Ok(())
+            }
+        };
+        if let Err(err) = res {
+            return Err(match err {
+                CliError::Io { source, .. } => source,
+                other => io::Error::other(other.to_string()),
+            });
+        }
+        self.oplog_owner_checked.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Whether this primary-workspace handle can skip `.ord/oplog.lock` when it
+    /// does not exist: either it already holds `.ord/lock` in a mode compatible
+    /// with `mode`, or it is a non-blocking read-only probe (`_lock: None`,
+    /// `LockMode::Read`) that must not block on or require `.ord/lock`.
+    fn can_skip_missing_oplog_lock(&self, mode: LockMode) -> bool {
+        !self.is_secondary_workspace()
+            && matches!(
+                (self.mode, mode),
+                (LockMode::Write, _) | (LockMode::Read, LockMode::Read)
+            )
+    }
+
     /// Acquires the short-lived shared oplog lock (`.ord/oplog.lock`) in the
     /// primary `.ord` directory so concurrent workspaces can scan independently
     /// and serialize only around oplog reads/appends.
-    pub(crate) fn lock_oplog(&self, mode: LockMode) -> Result<OplogLockGuard, CliError> {
+    #[doc(hidden)]
+    pub fn lock_oplog(&self, mode: LockMode) -> Result<OplogLockGuard, CliError> {
         let path = self.dir.join(OPLOG_LOCK_FILE);
         let access = match mode {
             LockMode::Write => FileAccess::ReadWrite,
@@ -630,6 +706,9 @@ impl Repo {
         let file = match open_file_nofollow(&path, access) {
             Ok((f, _)) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if self.can_skip_missing_oplog_lock(mode) {
+                    return Ok(OplogLockGuard { _file: None });
+                }
                 if mode == LockMode::Write {
                     match File::create_new(&path) {
                         Ok(created) => {
@@ -643,8 +722,8 @@ impl Repo {
                         .map_err(|oe| io_err(&path, oe))?
                         .0
                 } else {
-                    // Older read-only repository without oplog.lock: fall back to
-                    // shared lock on primary `.ord/lock`.
+                    // Secondary workspace without oplog.lock: fall back to shared
+                    // lock on primary `.ord/lock`.
                     let fallback = self.dir.join("lock");
                     let (f, _) = open_file_nofollow(&fallback, FileAccess::Read)
                         .map_err(|oe| io_err(&fallback, oe))?;
@@ -656,7 +735,9 @@ impl Repo {
                     let lock_info_path = self.dir.join(LOCK_INFO_FILE);
                     let locked =
                         lock_open_file(&fallback, &lock_info_path, f, LockMode::Read, wait)?;
-                    return Ok(OplogLockGuard { _file: locked });
+                    return Ok(OplogLockGuard {
+                        _file: Some(locked),
+                    });
                 }
             }
             Err(e) => return Err(io_err(&path, e)),
@@ -668,6 +749,8 @@ impl Repo {
         );
         let oplog_lock_info_path = self.dir.join("oplog.lock.info");
         let locked = lock_open_file(&path, &oplog_lock_info_path, file, mode, wait)?;
-        Ok(OplogLockGuard { _file: locked })
+        Ok(OplogLockGuard {
+            _file: Some(locked),
+        })
     }
 }

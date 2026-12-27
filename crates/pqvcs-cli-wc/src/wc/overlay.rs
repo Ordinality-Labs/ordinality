@@ -12,17 +12,61 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::store::{FsStore, ObjectStore, PreparedObject};
 use pqvcs_kernel::KernelError;
 
+/// Maximum number of backing objects held in [`ScanOverlayStore`]'s read cache.
+const READ_CACHE_MAX_ENTRIES: usize = 256;
+/// Maximum encoded size of a single backing object cached in memory (256 KiB).
+#[doc(hidden)]
+pub const READ_CACHE_MAX_OBJECT_BYTES: usize = 256 * 1024;
+/// Maximum total encoded bytes held in [`ScanOverlayStore`]'s read cache (4 MiB).
+#[doc(hidden)]
+pub const READ_CACHE_MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Default)]
+struct ReadCache {
+    entries: HashMap<ObjectId, Vec<u8>>,
+    total_bytes: usize,
+}
+
+impl ReadCache {
+    fn get(&self, id: &ObjectId) -> Option<&[u8]> {
+        self.entries.get(id).map(Vec::as_slice)
+    }
+
+    fn contains(&self, id: &ObjectId) -> bool {
+        self.entries.contains_key(id)
+    }
+
+    fn insert(&mut self, id: ObjectId, bytes: Vec<u8>) {
+        let len = bytes.len();
+        if len > READ_CACHE_MAX_OBJECT_BYTES
+            || self.entries.len() >= READ_CACHE_MAX_ENTRIES
+            || self.entries.contains_key(&id)
+        {
+            return;
+        }
+        let Some(next_total) = self.total_bytes.checked_add(len) else {
+            return;
+        };
+        if next_total > READ_CACHE_MAX_TOTAL_BYTES {
+            return;
+        }
+        self.entries.insert(id, bytes);
+        self.total_bytes = next_total;
+    }
+}
+
 /// In-memory overlay over a backing [`ObjectStore`]. New objects written while
 /// scanning are validated and held once in memory as [`PreparedObject`]s unless
 /// [`Self::persist`], [`Self::persist_into`], or [`Self::persist_to_fs`] is
 /// called; objects already present in the backing store are validated and
 /// skipped without buffering, and existing repository objects are read through
-/// the backing store.
+/// the backing store with a bounded in-memory read cache for small objects.
 pub struct ScanOverlayStore<'a> {
     backing: &'a dyn ObjectStore,
     alg: HashAlgorithm,
     #[doc(hidden)]
     pub written: RefCell<HashMap<ObjectId, PreparedObject>>,
+    read_cache: RefCell<ReadCache>,
 }
 
 impl<'a> ScanOverlayStore<'a> {
@@ -32,7 +76,14 @@ impl<'a> ScanOverlayStore<'a> {
             backing,
             alg,
             written: RefCell::new(HashMap::new()),
+            read_cache: RefCell::new(ReadCache::default()),
         }
+    }
+
+    #[doc(hidden)]
+    pub fn read_cache_stats(&self) -> (usize, usize) {
+        let cache = self.read_cache.borrow();
+        (cache.entries.len(), cache.total_bytes)
     }
 
     /// Writes every newly buffered object captured in memory into `target` in a
@@ -108,6 +159,7 @@ impl fmt::Debug for ScanOverlayStore<'_> {
         f.debug_struct("ScanOverlayStore")
             .field("alg", &self.alg)
             .field("written", &self.written.borrow().len())
+            .field("read_cache", &self.read_cache.borrow().entries.len())
             .finish_non_exhaustive()
     }
 }
@@ -116,7 +168,7 @@ impl ObjectStore for ScanOverlayStore<'_> {
     fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
         let prepared = PreparedObject::prepare(self.alg, encoded.to_vec())?;
         let id = prepared.id().clone();
-        if self.written.borrow().contains_key(&id) {
+        if self.written.borrow().contains_key(&id) || self.read_cache.borrow().contains(&id) {
             return Ok(id);
         }
         if self.backing.contains(&id)? {
@@ -130,11 +182,20 @@ impl ObjectStore for ScanOverlayStore<'_> {
         if let Some(prepared) = self.written.borrow().get(id) {
             return Ok(prepared.as_bytes().to_vec());
         }
-        self.backing.get(id)
+        if let Some(bytes) = self.read_cache.borrow().get(id) {
+            return Ok(bytes.to_vec());
+        }
+        let bytes = self.backing.get(id)?;
+        if bytes.len() <= READ_CACHE_MAX_OBJECT_BYTES {
+            self.read_cache
+                .borrow_mut()
+                .insert(id.clone(), bytes.clone());
+        }
+        Ok(bytes)
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        if self.written.borrow().contains_key(id) {
+        if self.written.borrow().contains_key(id) || self.read_cache.borrow().contains(id) {
             return Ok(true);
         }
         self.backing.contains(id)

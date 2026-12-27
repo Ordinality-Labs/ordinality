@@ -234,11 +234,40 @@ pub fn confirm(
     diff_cache: &mut PlanDiffCache<'_>,
     style: Style,
 ) -> Result<bool, CliError> {
-    let terminal = io::stdin().is_terminal() && ctx.stdout_is_terminal();
+    let is_terminal = io::stdin().is_terminal() && ctx.stdout_is_terminal();
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut output = ctx.stdout_writer();
-    confirm_in(&mut input, &mut output, terminal, yes, diff_cache, style)
+    confirm_with_terminal(
+        ctx,
+        &mut input,
+        &mut output,
+        is_terminal,
+        yes,
+        diff_cache,
+        style,
+    )
+}
+
+/// Prompts for interactive confirmation after applying [`RunContext::is_interactive`]
+/// to `is_terminal`.
+pub fn confirm_with_terminal(
+    ctx: &crate::commands::RunContext,
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+    is_terminal: bool,
+    yes: bool,
+    diff_cache: &mut PlanDiffCache<'_>,
+    style: Style,
+) -> Result<bool, CliError> {
+    confirm_in(
+        input,
+        output,
+        ctx.is_interactive(is_terminal),
+        yes,
+        diff_cache,
+        style,
+    )
 }
 
 /// Prompts for interactive confirmation using the provided reader and writer.

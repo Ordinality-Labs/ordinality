@@ -25,3 +25,4 @@ mod range_diff;
 mod rev_order;
 mod status;
 mod verify;
+mod verify_repair;

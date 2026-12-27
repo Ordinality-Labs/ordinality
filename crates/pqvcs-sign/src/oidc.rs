@@ -27,8 +27,10 @@ use crate::base64::{decode_standard_whitespace, decode_url};
 use crate::error::ToolError;
 use crate::json::{parse_json, JsonValue};
 use crate::keys::{ProfileArg, SignerBackendArg};
+pub(crate) use crate::oidc_jwks::load_trusted_tsa_keys;
 use crate::oidc_jwks::read_bounded_utf8;
-pub(crate) use crate::oidc_jwks::{load_trusted_tsa_keys, JwksResolver};
+#[doc(hidden)]
+pub use crate::oidc_jwks::JwksResolver;
 use crate::oidc_pool::{JwtJobHandle, OidcVerifyPool};
 use crate::output::OutputMode;
 use crate::rfc3161::{self, TrustedTsaKeys};

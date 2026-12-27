@@ -138,20 +138,18 @@ pub struct VerifyArgs {
     pub yes: bool,
 }
 
-/// Checks the repository around the resolved context directory under the read
-/// lock, without a Snapshot, and prints the summary (Requirement 16).
+/// Checks the repository under the read lock, without a Snapshot, and prints the summary (Req 16).
 pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.repair {
         return super::verify_repair::repair(args, ctx);
     }
     let is_json = ctx.is_json();
     let repo = ctx.open_repo(LockMode::Read)?;
-    let show_progress = !is_json && ctx.stderr_is_terminal();
-    let summary = verify_repo_with_progress(&repo, args.local_trust_only, &mut |step| {
-        if show_progress {
-            ctx.write_stderr_line(&format!("ord: {step}"));
-        }
+    let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
+    let summary = verify_repo_with_progress(&repo, args.local_trust_only, &mut |step, count| {
+        progress.set_phase(step, count.map(|n| (n, None)));
     })?;
+    progress.finish();
     if let Some(warning) = tail_warning(&summary.report).filter(|_| !is_json) {
         ctx.write_warning(&warning);
     }
@@ -256,34 +254,35 @@ fn build_summary(
 /// failing Operation and the reason; other errors are I/O failures that
 /// stopped the check.
 pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
-    verify_repo_with_progress(repo, false, &mut |_| {})
+    verify_repo_with_progress(repo, false, &mut |_, _| {})
 }
 
 pub(crate) fn verify_repo_with_progress(
     repo: &Repo,
     local_trust_only: bool,
-    progress: &mut dyn FnMut(&str),
+    progress: &mut dyn FnMut(&str, Option<u64>),
 ) -> Result<Summary, CliError> {
     let mut v = Verify::new(repo);
     // Step 1.
-    progress("verifying operation log...");
+    progress("verifying operation log...", None);
     let (ops, report, corrupted) = v.open_log()?;
     // Step 2.
-    progress("loading signers...");
+    progress("loading signers...", None);
     let keys = v.load_signers(&ops, corrupted)?;
     // Steps 3 and 4.
-    progress("verifying signatures...");
+    progress("verifying signatures...", Some(to_u64(ops.len())));
     let (signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
     // Step 5.
-    progress("verifying view chain...");
+    progress("verifying view chain...", Some(to_u64(ops.len())));
     v.check_chain(&ops);
     // Step 6.
-    progress("verifying objects...");
+    progress("verifying objects...", None);
     let walk = v.check_objects(&ops)?;
     // Agent delegation path-scope checks after objects are verified.
     v.check_agent_scopes(&ops, &agent_delegations)?;
     // The M3 bridge checks, after M2's object checks.
-    progress("verifying git bridge...");
+    let seen = to_u64(walk.seen.len());
+    progress("verifying git bridge...", Some(seen));
     v.check_bridge(&ops, &walk)?;
     // Step 7.
     if let Some((position, reason)) = v.first {
@@ -360,6 +359,7 @@ impl<'a> Verify<'a> {
     /// Step 1 variant that also returns `(corrupt_index, valid_prefix_bytes)`
     /// when a mid-file oplog corruption boundary was encountered.
     fn open_log_with_prefix(&mut self) -> Result<OpenedLog, CliError> {
+        self.repo.verify_oplog_owner()?;
         let path = self.repo.dir().join("oplog");
         match fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() => {}

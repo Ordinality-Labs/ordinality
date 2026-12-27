@@ -153,9 +153,10 @@ struct RangeDiffEntry {
 /// under a shared read lock.
 pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.revision.is_none() && !matches!(args.specs.len(), 2 | 3) {
-        return Err(CliError::Kernel(KernelError::InvalidParams(
-            "range-diff requires `-r <REV>`, `<RANGE1> <RANGE2>`, or `<BASE> <REV1> <REV2>`",
-        )));
+        return Err(CliError::InvalidUsage(
+            "range-diff requires `-r <REV>`, `<RANGE1> <RANGE2>`, or `<BASE> <REV1> <REV2>`"
+                .to_owned(),
+        ));
     }
 
     let repo = ctx.open_repo(LockMode::Read)?;
@@ -180,62 +181,63 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
     )?;
 
     let mut changes: HashMap<ObjectId, Change> = HashMap::new();
-    let (left_ids, right_ids, effective_view, used_simulated) =
-        if let Some(rev_expr) = &args.revision {
-            let resolved =
-                revset::resolve_with_metadata(&repo, &overlay, &idx, Some(&stored_view), rev_expr)?;
-            let (effective_view, used_simulated, new_id) = if resolved.targets_working_copy {
-                let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-                if !ctx.is_json() {
-                    print_snapshot_warnings(ctx, &scan.report);
-                }
-                match scan.changed {
-                    Some((view, new_wc_id)) => (view, true, new_wc_id),
-                    None => (stored_view.clone(), false, resolved.id),
-                }
-            } else {
-                (stored_view.clone(), false, resolved.id)
-            };
-            ensure_change_cached(&overlay, &new_id, &mut changes)?;
-            let old_id = changes
-                .get(&new_id)
-                .and_then(|c| c.predecessors.first().cloned())
-                .ok_or(KernelError::InvalidParams(
-                    "revision has no predecessor to compare against",
-                ))?;
-            (vec![old_id], vec![new_id], effective_view, used_simulated)
+    let (left_ids, right_ids, effective_view, used_simulated) = if let Some(rev_expr) =
+        &args.revision
+    {
+        let resolved =
+            revset::resolve_with_metadata(&repo, &overlay, &idx, Some(&stored_view), rev_expr)?;
+        let (effective_view, used_simulated, new_id) = if resolved.targets_working_copy {
+            let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+            if !ctx.is_json() {
+                print_snapshot_warnings(ctx, &scan.report);
+            }
+            match scan.changed {
+                Some((view, new_wc_id)) => (view, true, new_wc_id),
+                None => (stored_view.clone(), false, resolved.id),
+            }
         } else {
-            let (mut left_ids, mut right_ids) = resolve_spec_ranges(
-                &repo,
-                &overlay,
-                &idx,
-                &stored_view,
-                &mut listing,
-                &args.specs,
-                &mut changes,
-            )?;
-            let needs_wc_scan = left_ids.iter().any(|id| id == &stored_wc)
-                || right_ids.iter().any(|id| id == &stored_wc);
-            let (effective_view, used_simulated) = if needs_wc_scan {
-                let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-                if !ctx.is_json() {
-                    print_snapshot_warnings(ctx, &scan.report);
-                }
-                if let Some((view, new_wc_id)) = scan.changed {
-                    for id in left_ids.iter_mut().chain(right_ids.iter_mut()) {
-                        if *id == stored_wc {
-                            *id = new_wc_id.clone();
-                        }
+            (stored_view.clone(), false, resolved.id)
+        };
+        ensure_change_cached(&overlay, &new_id, &mut changes)?;
+        let old_id = changes
+            .get(&new_id)
+            .and_then(|c| c.predecessors.first().cloned())
+            .ok_or_else(|| {
+                CliError::InvalidUsage("revision has no predecessor to compare against".to_owned())
+            })?;
+        (vec![old_id], vec![new_id], effective_view, used_simulated)
+    } else {
+        let (mut left_ids, mut right_ids) = resolve_spec_ranges(
+            &repo,
+            &overlay,
+            &idx,
+            &stored_view,
+            &mut listing,
+            &args.specs,
+            &mut changes,
+        )?;
+        let needs_wc_scan = left_ids.iter().any(|id| id == &stored_wc)
+            || right_ids.iter().any(|id| id == &stored_wc);
+        let (effective_view, used_simulated) = if needs_wc_scan {
+            let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+            if !ctx.is_json() {
+                print_snapshot_warnings(ctx, &scan.report);
+            }
+            if let Some((view, new_wc_id)) = scan.changed {
+                for id in left_ids.iter_mut().chain(right_ids.iter_mut()) {
+                    if *id == stored_wc {
+                        *id = new_wc_id.clone();
                     }
-                    (view, true)
-                } else {
-                    (stored_view.clone(), false)
                 }
+                (view, true)
             } else {
                 (stored_view.clone(), false)
-            };
-            (left_ids, right_ids, effective_view, used_simulated)
+            }
+        } else {
+            (stored_view.clone(), false)
         };
+        (left_ids, right_ids, effective_view, used_simulated)
+    };
 
     let effective_wc = repo.workspace_working_copy(&effective_view)?;
     let mut tree_cache = TreeCache::new(&overlay);
@@ -368,9 +370,10 @@ fn resolve_spec_ranges<S: ObjectStore>(
                 order_oldest_first(store, idx, Some(wc), &right_set, Some(&base_anc), changes)?;
             Ok((left_ordered, right_ordered))
         }
-        _ => Err(CliError::Kernel(KernelError::InvalidParams(
-            "range-diff requires `-r <REV>`, `<RANGE1> <RANGE2>`, or `<BASE> <REV1> <REV2>`",
-        ))),
+        _ => Err(CliError::InvalidUsage(
+            "range-diff requires `-r <REV>`, `<RANGE1> <RANGE2>`, or `<BASE> <REV1> <REV2>`"
+                .to_owned(),
+        )),
     }
 }
 

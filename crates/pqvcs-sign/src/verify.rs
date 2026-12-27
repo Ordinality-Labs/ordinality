@@ -9,16 +9,17 @@ use std::cmp::Reverse;
 use std::ffi::OsString;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use clap::Args;
 use pqvcs_kernel::artifact::{
     verify_artifact, verify_artifact_concurrent, ArtifactDigest, ArtifactVerifier,
-    ArtifactVerifyScratch, VerifiedArtifact, VerifyOptions,
+    ArtifactVerifyScratch, SignatureFile, VerifiedArtifact, VerifyOptions,
 };
 use pqvcs_kernel::crypto::{KeyId, Profile};
-use pqvcs_kernel::{ArtifactError, SigError};
+use pqvcs_kernel::encoding::{Canonical, Decoder};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::ArtifactError;
 
 use crate::error::ToolError;
 use crate::json;
@@ -26,7 +27,7 @@ use crate::keys::ProfileArg;
 use crate::oidc::{
     check_signing_time_within_oidc_window, check_witnessed_time_within_oidc_window,
     load_trusted_tsa_keys, resolve_attestation_path, verify_oidc_attestation_with_tsa_keys,
-    JwksResolver, VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
+    VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
 };
 use crate::output::{BatchOut, OutputMode};
 use crate::regular_file::{
@@ -36,8 +37,20 @@ use crate::regular_file::{
 use crate::revocation::{load_revocation_manifest, RevocationManifest};
 use crate::rfc3161::TrustedTsaKeys;
 use crate::sign::{name_bytes, SIGNATURE_SUFFIX};
-use crate::tlog::{resolve_tlog_proof_path, verify_tlog_proof_file, VerifiedTlogProof};
+use crate::tlog::{
+    resolve_tlog_proof_path, verify_tlog_proof_file, verify_tlog_proof_file_cached,
+    VerifiedTlogProof,
+};
 use crate::verify_output::{write_verified_fields, write_verified_human};
+
+mod batch;
+mod cache;
+#[doc(hidden)]
+pub use crate::oidc::{JwksResolver, OfflineJwks, OIDC_ATTESTATION_SCHEMA, OIDC_AUDIENCE_PREFIX};
+#[doc(hidden)]
+pub use batch::{batch_worker_count, size_hint, verify_batch_with_workers};
+#[doc(hidden)]
+pub use cache::{BatchVerifyCache, CheckpointCacheKey};
 
 /// Maximum size of a `--key-file`, in bytes (64 KiB).
 #[doc(hidden)]
@@ -316,12 +329,14 @@ pub struct VerifyContext {
     pub tlog_key: Option<KeyId>,
     pub tlog_root: Option<String>,
     pub require_tlog: bool,
+    pub batch_cache: BatchVerifyCache,
 }
 
 fn verify_oidc_for_sig(
     sig_path: &Path,
     ctx: &VerifyContext,
     args: &VerifyArgs,
+    use_cache: bool,
     allow_parallel: bool,
 ) -> Result<Option<VerifiedOidcAttestation>, ToolError> {
     if !ctx.oidc_mode {
@@ -336,14 +351,28 @@ fn verify_oidc_for_sig(
         .as_deref()
         .unwrap_or(DEFAULT_GITHUB_OIDC_ISSUER);
     let att_path = resolve_attestation_path(sig_path, args.oidc_attestation.as_deref());
-    let att = verify_oidc_attestation_with_tsa_keys(
-        &att_path,
-        resolver,
-        issuer,
-        args.oidc_repo.as_deref(),
-        ctx.tsa_keys.as_ref(),
-        allow_parallel,
-    )?;
+    let att = if use_cache {
+        let cached = ctx.batch_cache.get_or_verify_oidc(&att_path, || {
+            verify_oidc_attestation_with_tsa_keys(
+                &att_path,
+                resolver,
+                issuer,
+                args.oidc_repo.as_deref(),
+                ctx.tsa_keys.as_ref(),
+                allow_parallel,
+            )
+        })?;
+        (*cached).clone()
+    } else {
+        verify_oidc_attestation_with_tsa_keys(
+            &att_path,
+            resolver,
+            issuer,
+            args.oidc_repo.as_deref(),
+            ctx.tsa_keys.as_ref(),
+            allow_parallel,
+        )?
+    };
     if let Some(want_sub) = args.oidc_subject.as_deref() {
         let matches_sub = att.subject.as_deref() == Some(want_sub);
         let matches_email = att.email.as_deref() == Some(want_sub);
@@ -369,12 +398,11 @@ fn verify_oidc_for_sig(
     Ok(Some(att))
 }
 
-fn verify_tlog_for_sig(
+fn resolve_required_tlog_path(
     sig_path: &Path,
-    sig_bytes: &[u8],
     ctx: &VerifyContext,
     args: &VerifyArgs,
-) -> Result<Option<VerifiedTlogProof>, ToolError> {
+) -> Result<Option<PathBuf>, ToolError> {
     if ctx.tlog_key.is_none() && ctx.tlog_root.is_none() {
         if args.tlog_proof.is_some() {
             return Err(ToolError::TlogVerification(
@@ -391,6 +419,18 @@ fn verify_tlog_for_sig(
                 sig_path.display()
             )));
         }
+        return Ok(None);
+    };
+    Ok(Some(tlog_path))
+}
+
+fn verify_tlog_for_sig(
+    sig_path: &Path,
+    sig_bytes: &[u8],
+    ctx: &VerifyContext,
+    args: &VerifyArgs,
+) -> Result<Option<VerifiedTlogProof>, ToolError> {
+    let Some(tlog_path) = resolve_required_tlog_path(sig_path, ctx, args)? else {
         return Ok(None);
     };
     let proof = verify_tlog_proof_file(
@@ -499,7 +539,7 @@ pub fn verify_one_with_parallelism(
     } else if ctx.oidc_mode && has_tlog_anchor && can_overlap {
         let (oidc_res, tlog_res) = std::thread::scope(|scope| {
             let tlog_handle = scope.spawn(|| verify_tlog_for_sig(&sig_path, &sig, ctx, args));
-            let oidc_res = verify_oidc_for_sig(&sig_path, ctx, args, can_overlap);
+            let oidc_res = verify_oidc_for_sig(&sig_path, ctx, args, false, can_overlap);
             let tlog_res = match tlog_handle.join() {
                 Ok(res) => res,
                 Err(payload) => std::panic::resume_unwind(payload),
@@ -516,7 +556,7 @@ pub fn verify_one_with_parallelism(
         let v = verify_artifact_file(input, &sig, effective_pins, args, true)?;
         (attested, tlog, v)
     } else {
-        let attested = verify_oidc_for_sig(&sig_path, ctx, args, can_overlap)?;
+        let attested = verify_oidc_for_sig(&sig_path, ctx, args, false, can_overlap)?;
         let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
         let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
         let effective_pins: &[KeyId] = match &oidc_pin {
@@ -539,8 +579,38 @@ fn verify_one(input: &Path, ctx: &VerifyContext, args: &VerifyArgs) -> FileVerif
     verify_one_with_parallelism(input, ctx, args, available_parallelism())
 }
 
-/// Verifies a single file using a shared [`ArtifactVerifier`] and per-worker
-/// [`ArtifactVerifyScratch`].
+fn extract_statement_payload(sig_bytes: &[u8]) -> Result<&[u8], ToolError> {
+    let mut d = Decoder::new(sig_bytes, SignatureFile::TAG)
+        .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig: {e}")))?;
+    d.bytes()
+        .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig: {e}")))
+}
+
+fn verify_tlog_for_sig_cached(
+    sig_path: &Path,
+    sig_bytes: &[u8],
+    statement_bytes: &[u8],
+    statement_id: &ObjectId,
+    ctx: &VerifyContext,
+    args: &VerifyArgs,
+) -> Result<Option<VerifiedTlogProof>, ToolError> {
+    let Some(tlog_path) = resolve_required_tlog_path(sig_path, ctx, args)? else {
+        return Ok(None);
+    };
+    let proof = verify_tlog_proof_file_cached(
+        &tlog_path,
+        sig_bytes,
+        statement_bytes,
+        statement_id,
+        ctx.tlog_key.as_ref(),
+        ctx.tlog_root.as_deref(),
+        &ctx.batch_cache,
+    )?;
+    Ok(Some(proof))
+}
+
+/// Verifies a single file using a shared [`ArtifactVerifier`], per-worker
+/// [`ArtifactVerifyScratch`], and batch-scoped [`BatchVerifyCache`].
 fn verify_one_with(
     input: &Path,
     ctx: &VerifyContext,
@@ -551,8 +621,7 @@ fn verify_one_with(
 ) -> FileVerifyOutcome {
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
-    let attested = verify_oidc_for_sig(&sig_path, ctx, args, allow_oidc_parallel)?;
-    let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
+    let attested = verify_oidc_for_sig(&sig_path, ctx, args, true, allow_oidc_parallel)?;
 
     let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
     let effective_pins: &[KeyId] = match &oidc_pin {
@@ -581,64 +650,17 @@ fn verify_one_with(
             ArtifactError::Io(source) => io_error(input, source),
             other => other.into(),
         })?;
+    let tlog = if ctx.tlog_key.is_some() || ctx.tlog_root.is_some() || args.tlog_proof.is_some() {
+        let statement_bytes = extract_statement_payload(&sig)?;
+        verify_tlog_for_sig_cached(&sig_path, &sig, statement_bytes, &v.statement_id, ctx, args)?
+    } else {
+        None
+    };
     if let Some(ref rev) = ctx.revocations {
         rev.check_not_revoked(&v.key_id)?;
     }
     verify_oidc_witnessed_times(&v, attested.as_ref(), tlog.as_ref())?;
     Ok((sig_path, v, attested, tlog))
-}
-
-/// Selects the worker count for multi-file batch verification, falling back to
-/// inline sequential execution for small batches or single-core hosts.
-#[doc(hidden)]
-pub fn batch_worker_count(file_count: usize) -> usize {
-    if file_count < PARALLEL_BATCH_THRESHOLD {
-        return 1;
-    }
-    available_parallelism().min(file_count)
-}
-
-fn verify_batch_chunk(
-    verifier: &ArtifactVerifier,
-    files: &[PathBuf],
-    ctx: &VerifyContext,
-    args: &VerifyArgs,
-    out: &mut [Option<FileVerifyOutcome>],
-) {
-    let mut scratch = match ArtifactVerifyScratch::new() {
-        Ok(s) => s,
-        Err(e) => {
-            for slot in out {
-                *slot = Some(Err(ToolError::Verify(ArtifactError::BadSignature(
-                    e.clone(),
-                ))));
-            }
-            return;
-        }
-    };
-    for (input, slot) in files.iter().zip(out.iter_mut()) {
-        *slot = Some(verify_one_with(
-            input,
-            ctx,
-            args,
-            verifier,
-            &mut scratch,
-            true,
-        ));
-    }
-}
-
-/// Best-effort regular-file size hint for LPT batch scheduling.
-///
-/// Uses [`std::fs::symlink_metadata`] so symlinks are never followed during
-/// scheduling; missing, non-regular, or unreadable paths fall back to `0` so
-/// [`open_regular_file`] remains the authoritative check.
-#[doc(hidden)]
-pub fn size_hint(path: &Path) -> u64 {
-    std::fs::symlink_metadata(path)
-        .ok()
-        .filter(std::fs::Metadata::is_file)
-        .map_or(0, |meta| meta.len())
 }
 
 /// Returns original item indices ordered by descending size (Longest Processing
@@ -648,109 +670,6 @@ pub fn lpt_order(sizes: impl IntoIterator<Item = u64>) -> Vec<usize> {
     let mut indexed: Vec<(usize, u64)> = sizes.into_iter().enumerate().collect();
     indexed.sort_by_key(|&(idx, size)| (Reverse(size), idx));
     indexed.into_iter().map(|(idx, _)| idx).collect()
-}
-
-fn verify_batch_worker(
-    verifier: &ArtifactVerifier,
-    files: &[PathBuf],
-    order: &[usize],
-    next: &AtomicUsize,
-    ctx: &VerifyContext,
-    args: &VerifyArgs,
-) -> Vec<(usize, FileVerifyOutcome)> {
-    let mut results = Vec::new();
-    let mut scratch = match ArtifactVerifyScratch::new() {
-        Ok(s) => s,
-        Err(e) => {
-            loop {
-                let pos = next.fetch_add(1, Ordering::Relaxed);
-                let Some(&orig_idx) = order.get(pos) else {
-                    break;
-                };
-                results.push((
-                    orig_idx,
-                    Err(ToolError::Verify(ArtifactError::BadSignature(e.clone()))),
-                ));
-            }
-            return results;
-        }
-    };
-    loop {
-        let pos = next.fetch_add(1, Ordering::Relaxed);
-        let Some(&orig_idx) = order.get(pos) else {
-            break;
-        };
-        let Some(input) = files.get(orig_idx) else {
-            continue;
-        };
-        results.push((
-            orig_idx,
-            verify_one_with(input, ctx, args, verifier, &mut scratch, false),
-        ));
-    }
-    results
-}
-
-/// Verifies `files` using `workers` threads (inline when `workers <= 1`),
-/// returning per-file outcomes in exact input argument order without writing
-/// to stdout or stderr from worker threads.
-#[doc(hidden)]
-pub fn verify_batch_with_workers(
-    files: &[PathBuf],
-    ctx: &VerifyContext,
-    args: &VerifyArgs,
-    workers: usize,
-) -> Vec<FileVerifyOutcome> {
-    if files.is_empty() {
-        return Vec::new();
-    }
-    let verifier = ArtifactVerifier::new();
-    let mut slots: Vec<Option<FileVerifyOutcome>> =
-        std::iter::repeat_with(|| None).take(files.len()).collect();
-    let workers = workers.max(1).min(files.len());
-    if workers <= 1 {
-        verify_batch_chunk(&verifier, files, ctx, args, &mut slots);
-    } else {
-        let order = lpt_order(files.iter().map(|p| size_hint(p)));
-        let next = AtomicUsize::new(0);
-        let worker_results = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers.saturating_sub(1))
-                .map(|_| {
-                    let verifier = &verifier;
-                    let order = &order;
-                    let next = &next;
-                    scope
-                        .spawn(move || verify_batch_worker(verifier, files, order, next, ctx, args))
-                })
-                .collect();
-            let mut all = Vec::with_capacity(workers);
-            all.push(verify_batch_worker(
-                &verifier, files, &order, &next, ctx, args,
-            ));
-            for handle in handles {
-                match handle.join() {
-                    Ok(res) => all.push(res),
-                    Err(payload) => std::panic::resume_unwind(payload),
-                }
-            }
-            all
-        });
-        for batch in worker_results {
-            for (orig_idx, outcome) in batch {
-                if let Some(slot) = slots.get_mut(orig_idx) {
-                    *slot = Some(outcome);
-                }
-            }
-        }
-    }
-    slots
-        .into_iter()
-        .map(|slot| {
-            slot.unwrap_or(Err(ToolError::Verify(ArtifactError::BadSignature(
-                SigError::Malformed,
-            ))))
-        })
-        .collect()
 }
 
 /// `pqvcs-sign verify`: verifies one or more files (Requirement 9), formatting
@@ -846,6 +765,7 @@ pub(crate) fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<()
         tlog_key: args.tlog_key,
         tlog_root,
         require_tlog,
+        batch_cache: BatchVerifyCache::default(),
     };
 
     if let [single] = args.files.as_slice() {

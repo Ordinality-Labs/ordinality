@@ -14,9 +14,8 @@ use super::{
 /// `path` as a warning names it: relative to the root when it is inside it,
 /// `/`-separated.
 #[doc(hidden)]
-pub fn shown_path(root: &Path, path: &Path, case_insensitive: bool) -> Vec<u8> {
-    let rel =
-        pqvcs_cli_core::helpers::strip_repo_prefix(path, root, case_insensitive).unwrap_or(path);
+pub fn shown_path(root: &Path, path: &Path, folding: NameFolding) -> Vec<u8> {
+    let rel = pqvcs_cli_core::helpers::strip_repo_prefix(path, root, folding).unwrap_or(path);
     let mut bytes = rel.as_os_str().as_encoded_bytes().to_vec();
     if cfg!(windows) {
         for b in &mut bytes {

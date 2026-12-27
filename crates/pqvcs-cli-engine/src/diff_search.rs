@@ -70,7 +70,7 @@ impl DiffFilter {
         selected: &HashSet<ObjectId>,
         changes: &mut HashMap<ObjectId, Change>,
         path_filters: &[Vec<Vec<u8>>],
-        case_insensitive: bool,
+        folding: crate::wc::portable::NameFolding,
     ) -> Result<HashSet<ObjectId>, CliError> {
         let mut tree_cache = TreeCache::new(store);
         let mut kept = HashSet::with_capacity(selected.len());
@@ -81,7 +81,7 @@ impl DiffFilter {
                 changes,
                 &mut tree_cache,
                 path_filters,
-                case_insensitive,
+                folding,
             )? {
                 kept.insert(id.clone());
             }
@@ -97,17 +97,10 @@ impl DiffFilter {
         changes: &mut HashMap<ObjectId, Change>,
         tree_cache: &mut TreeCache<'_>,
         path_filters: &[Vec<Vec<u8>>],
-        case_insensitive: bool,
+        folding: crate::wc::portable::NameFolding,
     ) -> Result<bool, CliError> {
         let change = load_change_cached(store, id, changes)?;
-        self.matches_revision(
-            store,
-            &change,
-            changes,
-            tree_cache,
-            path_filters,
-            case_insensitive,
-        )
+        self.matches_revision(store, &change, changes, tree_cache, path_filters, folding)
     }
 
     /// Returns `true` if `change` (compared against its first parent, or an
@@ -120,7 +113,7 @@ impl DiffFilter {
         changes: &mut HashMap<ObjectId, Change>,
         tree_cache: &mut TreeCache<'_>,
         path_filters: &[Vec<Vec<u8>>],
-        case_insensitive: bool,
+        folding: crate::wc::portable::NameFolding,
     ) -> Result<bool, CliError> {
         let mut changed_entries: Vec<TreeDiffEntry> = Vec::new();
         if let Some(parent_id) = change.parents.first() {
@@ -129,18 +122,14 @@ impl DiffFilter {
                 return Ok(false);
             }
             tree_cache.diff_entries_into(&parent_tree, &change.tree, &mut |path, entry| {
-                if path_matches_any(&path, path_filters, case_insensitive)
-                    && is_candidate_diff(&entry)
-                {
+                if path_matches_any(&path, path_filters, folding) && is_candidate_diff(&entry) {
                     changed_entries.push(entry);
                 }
             })?;
         } else {
             let diff = tree_cache.diff_from_empty_with(&change.tree, EmptyDirs::Omit)?;
             for (path, entry) in diff {
-                if path_matches_any(&path, path_filters, case_insensitive)
-                    && is_candidate_diff(&entry)
-                {
+                if path_matches_any(&path, path_filters, folding) && is_candidate_diff(&entry) {
                     changed_entries.push(entry);
                 }
             }
@@ -210,18 +199,26 @@ fn is_candidate_diff(entry: &TreeDiffEntry) -> bool {
     true
 }
 
-fn path_matches_any(path: &[u8], filters: &[Vec<Vec<u8>>], case_insensitive: bool) -> bool {
+fn path_matches_any(
+    path: &[u8],
+    filters: &[Vec<Vec<u8>>],
+    folding: crate::wc::portable::NameFolding,
+) -> bool {
     if filters.is_empty() {
         return true;
     }
     filters
         .iter()
-        .any(|filter| path_matches_filter(path, filter, case_insensitive))
+        .any(|filter| path_matches_filter(path, filter, folding))
 }
 
 #[doc(hidden)]
-pub fn path_matches_filter(path: &[u8], filter: &[Vec<u8>], case_insensitive: bool) -> bool {
-    tree_path::path_matches_prefix_components(path, filter, case_insensitive)
+pub fn path_matches_filter(
+    path: &[u8],
+    filter: &[Vec<u8>],
+    folding: crate::wc::portable::NameFolding,
+) -> bool {
+    tree_path::path_matches_prefix_components(path, filter, folding)
 }
 
 /// Reads a text blob up to [`MAX_DIFF_SEARCH_BLOB_BYTES`] using

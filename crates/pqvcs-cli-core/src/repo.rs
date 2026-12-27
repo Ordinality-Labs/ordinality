@@ -73,7 +73,8 @@ pub struct Repo {
     /// Per-workspace lock (`None` only for non-blocking read probes).
     pub(crate) _lock: Option<File>,
     /// Whether `.ord/oplog` has already passed reparse-point and owner checks.
-    pub(crate) oplog_owner_checked: AtomicBool,
+    #[doc(hidden)]
+    pub oplog_owner_checked: AtomicBool,
 }
 
 /// Whether opening a repository verifies `.ord/oplog` ownership eagerly.
@@ -900,10 +901,10 @@ fn set_init_metadata_owner(temp: &Path) -> Result<(), CliError> {
 }
 
 #[cfg(unix)]
-pub fn require_owner(path: &Path, metadata: &fs::Metadata, uid: u32) -> Result<(), CliError> {
+pub fn require_owner(path: &Path, meta: &fs::Metadata, uid: u32) -> Result<(), CliError> {
     use std::os::unix::fs::MetadataExt;
 
-    if metadata.uid() != uid {
+    if meta.uid() != uid {
         return Err(owner_denied(path));
     }
     Ok(())

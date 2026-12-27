@@ -91,7 +91,7 @@ fn metadata_only_diff_performs_zero_blob_reads() {
         Some(&from_tree),
         &to_tree,
         &[],
-        false,
+        pqvcs_cli_core::wc::portable::NameFolding::default(),
         DiffOptions {
             detail: DiffDetail::MetadataOnly,
             ..DiffOptions::default()
@@ -115,7 +115,7 @@ fn metadata_only_diff_performs_zero_blob_reads() {
         Some(&from_tree),
         &to_tree,
         &[],
-        false,
+        pqvcs_cli_core::wc::portable::NameFolding::default(),
         DiffOptions {
             detail: DiffDetail::StatsOnly,
             ..DiffOptions::default()

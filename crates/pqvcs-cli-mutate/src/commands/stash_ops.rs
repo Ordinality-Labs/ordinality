@@ -648,7 +648,7 @@ pub(crate) fn show(args: &StashShowArgs, ctx: &RunContext) -> Result<(), CliErro
         Some(resolved.base_tree()),
         resolved.stash_tree(),
         &[],
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
         options,
     )?;
 

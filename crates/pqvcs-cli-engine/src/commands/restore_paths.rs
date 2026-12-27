@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree};
-use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::wc::portable::NameFolding;
@@ -147,15 +146,11 @@ impl RestoreResolver {
                     &resolved,
                     folding,
                 )? {
-                    return Err(CliError::Kernel(KernelError::InvalidParams(
-                        "ambiguous path differing only in case; pass the exact spelling",
-                    )));
+                    return Err(CliError::AmbiguousPath(path.to_vec()));
                 }
                 Ok(resolved)
             }
-            _ => Err(CliError::Kernel(KernelError::InvalidParams(
-                "ambiguous path differing only in case; pass the exact spelling",
-            ))),
+            _ => Err(CliError::AmbiguousPath(path.to_vec())),
         }
     }
 

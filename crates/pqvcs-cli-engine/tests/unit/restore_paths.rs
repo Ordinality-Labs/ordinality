@@ -139,7 +139,7 @@ fn case_insensitive_prefers_exact_and_rejects_ambiguous_alias() {
     );
     let err = resolve_restore_path(&mut cache, &current, &source, b"NOTES.TXT", NTFS).unwrap_err();
     assert!(
-        matches!(err, CliError::Kernel(KernelError::InvalidParams(msg)) if msg.contains("ambiguous")),
+        matches!(err, CliError::AmbiguousPath(_)),
         "unexpected error: {err:?}"
     );
 }
@@ -153,7 +153,7 @@ fn case_insensitive_rejects_deleted_child_under_case_renamed_directory() {
 
     let err = resolve_restore_path(&mut cache, &current, &source, b"dir/a.txt", NTFS).unwrap_err();
     assert!(
-        matches!(err, CliError::Kernel(KernelError::InvalidParams(msg)) if msg.contains("ambiguous")),
+        matches!(err, CliError::AmbiguousPath(_)),
         "unexpected error: {err:?}"
     );
 }
@@ -233,7 +233,7 @@ fn case_insensitive_rejects_ambiguous_match_across_parents() {
     let err =
         resolve_restore_path(&mut cache, &current, &source, b"DOCS/Sub/new.txt", NTFS).unwrap_err();
     assert!(
-        matches!(err, CliError::Kernel(KernelError::InvalidParams(msg)) if msg.contains("ambiguous")),
+        matches!(err, CliError::AmbiguousPath(_)),
         "unexpected error: {err:?}"
     );
 }
@@ -285,7 +285,7 @@ fn apfs_and_hfsx_detect_ancestor_normalization_clash() {
     for folding in [APFS, HFSX] {
         let err = resolve_restore_path(&mut cache, &current, &source, nfd_a, folding).unwrap_err();
         assert!(
-            matches!(err, CliError::Kernel(KernelError::InvalidParams(msg)) if msg.contains("ambiguous")),
+            matches!(err, CliError::AmbiguousPath(_)),
             "unexpected error for {folding:?}: {err:?}"
         );
     }

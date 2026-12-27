@@ -24,3 +24,4 @@ mod sign_plan;
 mod sshsig;
 mod tlog;
 mod verify;
+mod verify_cache;

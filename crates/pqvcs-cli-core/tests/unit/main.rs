@@ -12,6 +12,7 @@ mod display;
 mod env;
 mod error;
 mod executable;
+mod extra_tests;
 mod head;
 mod helpers;
 mod keys;

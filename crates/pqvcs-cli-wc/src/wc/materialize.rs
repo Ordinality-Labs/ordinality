@@ -30,9 +30,12 @@ use pqvcs_cli_core::helpers::is_real_dir_metadata;
 #[cfg(not(unix))]
 use pqvcs_cli_core::helpers::is_reparse_point;
 use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, EntryKind};
+use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
 #[cfg(unix)]
 use rustix::fs::{
     mkdirat, openat, statat, symlinkat, unlinkat, AtFlags, Dir, FileType, Mode as FsMode, OFlags,
@@ -59,6 +62,10 @@ use crate::wc::checkout::plan::name_problem_for_platform;
 use crate::wc::checkout::{ancestors, split_last};
 use crate::wc::portable::{is_hfs_repository_alias, NameFolding};
 use crate::wc::state::Entry;
+
+/// Maximum number of target entries prefetched per `ObjectStore::get_batch`
+/// window during tree materialization.
+const MATERIALIZE_BATCH_SIZE: usize = 64;
 
 /// Applies the diff from `from_tree` to `to_tree` onto `root` without mutating
 /// `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, `.ord/checkout-pending`,
@@ -102,9 +109,7 @@ pub fn materialize_tree_diff(
     // Write added/updated paths shallowest-first.
     plan.writes
         .sort_by(|(a, _), (b, _)| path_depth(a).cmp(&path_depth(b)).then_with(|| a.cmp(b)));
-    for (rel, entry) in &plan.writes {
-        mat.write_entry(store, rel, entry)?;
-    }
+    mat.write_entries_batched(store, &plan.writes)?;
 
     Ok(())
 }
@@ -130,9 +135,7 @@ pub fn materialize_tree_full(
     mat.preflight_check_ancestors(&[], &entries)?;
 
     entries.sort_by(|(a, _), (b, _)| path_depth(a).cmp(&path_depth(b)).then_with(|| a.cmp(b)));
-    for (rel, entry) in &entries {
-        mat.write_entry(store, rel, entry)?;
-    }
+    mat.write_entries_batched(store, &entries)?;
     Ok(())
 }
 
@@ -727,21 +730,71 @@ impl<'a> Materializer<'a> {
         Ok(())
     }
 
+    fn write_entries_batched(
+        &mut self,
+        store: &dyn ObjectStore,
+        entries: &[(Vec<u8>, Entry)],
+    ) -> Result<(), CliError> {
+        for chunk in entries.chunks(MATERIALIZE_BATCH_SIZE) {
+            let mut ids: Vec<&ObjectId> = Vec::new();
+            let mut seen: HashSet<&ObjectId> = HashSet::new();
+            for (_, entry) in chunk {
+                if matches!(
+                    entry.kind,
+                    EntryKind::File | EntryKind::Executable | EntryKind::Symlink
+                ) && seen.insert(&entry.target)
+                {
+                    ids.push(&entry.target);
+                }
+            }
+            let prefetched: HashMap<&ObjectId, Vec<u8>> = if ids.is_empty() {
+                HashMap::new()
+            } else {
+                match store.get_batch(&ids) {
+                    Ok(payloads) if payloads.len() == ids.len() => {
+                        ids.into_iter().zip(payloads).collect()
+                    }
+                    _ => HashMap::new(),
+                }
+            };
+            for (rel, entry) in chunk {
+                self.write_entry(store, rel, entry, &prefetched)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn read_materialized_bytes(
+        store: &dyn ObjectStore,
+        id: &ObjectId,
+        prefetched: &HashMap<&ObjectId, Vec<u8>>,
+    ) -> Result<Vec<u8>, KernelError> {
+        if let Some(encoded) = prefetched.get(id)
+            && encoded
+                .strip_prefix(Blob::TAG.name().as_bytes())
+                .is_some_and(|rest| rest.first() == Some(&0))
+        {
+            return Ok(Blob::decode(encoded)?.content);
+        }
+        read_file(store, id)
+    }
+
     fn write_entry(
         &mut self,
         store: &dyn ObjectStore,
         rel: &[u8],
         entry: &Entry,
+        prefetched: &HashMap<&ObjectId, Vec<u8>>,
     ) -> Result<(), CliError> {
         self.ensure_parents(rel)?;
         match entry.kind {
             EntryKind::File | EntryKind::Executable => {
-                let bytes = read_file(store, &entry.target)?;
+                let bytes = Self::read_materialized_bytes(store, &entry.target, prefetched)?;
                 self.remove_path_if_exists(rel)?;
                 self.create_regular_file(rel, &bytes, entry.kind == EntryKind::Executable)?;
             }
             EntryKind::Symlink => {
-                let bytes = read_file(store, &entry.target)?;
+                let bytes = Self::read_materialized_bytes(store, &entry.target, prefetched)?;
                 self.remove_path_if_exists(rel)?;
                 self.create_symlink(rel, &bytes)?;
             }

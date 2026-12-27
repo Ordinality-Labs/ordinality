@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_sign::verify::{
     batch_worker_count, load_key_file, lpt_order, parse_key_file_bytes, size_hint,
-    validate_sig_dir, verify_batch_with_workers, VerifyArgs, VerifyContext, MAX_KEY_FILE_LEN,
+    validate_sig_dir, verify_batch_with_workers, BatchVerifyCache, VerifyArgs, VerifyContext,
+    MAX_KEY_FILE_LEN,
 };
 
 fn verify_context_for_pins(pins: Vec<KeyId>) -> VerifyContext {
@@ -19,6 +20,7 @@ fn verify_context_for_pins(pins: Vec<KeyId>) -> VerifyContext {
         tlog_key: None,
         tlog_root: None,
         require_tlog: false,
+        batch_cache: BatchVerifyCache::default(),
     }
 }
 
@@ -569,6 +571,7 @@ fn batch_workers_gt_one_keep_oidc_checks_inline_without_pool_dispatch() {
         tlog_key: None,
         tlog_root: None,
         require_tlog: false,
+        batch_cache: BatchVerifyCache::default(),
     };
 
     let before_par = OidcVerifyPool::global().dispatch_count();
@@ -723,6 +726,7 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
             tlog_key: None,
             tlog_root: None,
             require_tlog: false,
+            batch_cache: BatchVerifyCache::default(),
         };
         let seq = verify_one_with_parallelism(&path, &plain_ctx, &plain_args, 1);
         let par = verify_one_with_parallelism(&path, &plain_ctx, &plain_args, 4);
@@ -740,6 +744,7 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
             tlog_key: Some(tlog_key.key_id()),
             tlog_root: None,
             require_tlog: true,
+            batch_cache: BatchVerifyCache::default(),
         };
         let seq = verify_one_with_parallelism(&path, &tlog_ctx, &tlog_args, 1);
         let par = verify_one_with_parallelism(&path, &tlog_ctx, &tlog_args, 4);
@@ -776,6 +781,7 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
         tlog_key: None,
         tlog_root: None,
         require_tlog: false,
+        batch_cache: BatchVerifyCache::default(),
     };
     let seq = verify_one_with_parallelism(&bad_path, &plain_ctx, &plain_args, 1);
     let par = verify_one_with_parallelism(&bad_path, &plain_ctx, &plain_args, 4);
@@ -798,6 +804,7 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
         tlog_key: Some(tlog_key.key_id()),
         tlog_root: None,
         require_tlog: true,
+        batch_cache: BatchVerifyCache::default(),
     };
     let seq = verify_one_with_parallelism(&bad_path, &tlog_ctx, &tlog_args, 1);
     let par = verify_one_with_parallelism(&bad_path, &tlog_ctx, &tlog_args, 4);
@@ -818,6 +825,7 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
         tlog_key: Some(tlog_key.key_id()),
         tlog_root: None,
         require_tlog: true,
+        batch_cache: BatchVerifyCache::default(),
     };
     let seq = verify_one_with_parallelism(&bad_path, &oidc_ctx, &oidc_args, 1);
     let par = verify_one_with_parallelism(&bad_path, &oidc_ctx, &oidc_args, 4);

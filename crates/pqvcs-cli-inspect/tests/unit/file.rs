@@ -298,7 +298,7 @@ mod dag_tests {
             tip,
             BlamePath {
                 names: &names,
-                case_insensitive: false,
+                folding: pqvcs_cli_core::wc::portable::NameFolding::default(),
             },
             0..1,
         )
@@ -360,7 +360,7 @@ mod dag_tests {
             tip,
             BlamePath {
                 names: &names,
-                case_insensitive: false,
+                folding: pqvcs_cli_core::wc::portable::NameFolding::default(),
             },
             0..2,
         )
@@ -429,7 +429,7 @@ mod dag_tests {
             &r_merge,
             BlamePath {
                 names: &names,
-                case_insensitive: false,
+                folding: pqvcs_cli_core::wc::portable::NameFolding::default(),
             },
             0..6,
         )
@@ -513,7 +513,7 @@ mod dag_tests {
             &r2,
             BlamePath {
                 names: &names,
-                case_insensitive: false,
+                folding: pqvcs_cli_core::wc::portable::NameFolding::default(),
             },
             0..1,
         )

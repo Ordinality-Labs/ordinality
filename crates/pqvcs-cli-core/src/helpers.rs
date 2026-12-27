@@ -15,7 +15,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
-use crate::wc::portable::fold_key;
+use crate::wc::portable::NameFolding;
 
 /// Non-following classification of a filesystem entry from `fs::symlink_metadata`
 /// (or Windows `DirEntry::metadata`).
@@ -421,19 +421,19 @@ pub fn strip_windows_verbatim_wide(wide: &[u16]) -> Option<Vec<u16>> {
 /// Strips `root` from `path`, returning the repository-relative remainder.
 ///
 /// Uses [`Path::strip_prefix`] as a zero-syscall fast path. When that does not
-/// match and either `case_insensitive` is true or a Windows [`Component::Prefix`]
+/// match and either `folding.any()` is true or a Windows [`Component::Prefix`]
 /// is present, compares root components with Windows verbatim-prefix
-/// normalization (and [`fold_key`] case folding when `case_insensitive` is
+/// normalization (and [`NameFolding::key`] folding when `folding.any()` is
 /// true), then verifies canonical root identity via [`std::fs::canonicalize`].
 pub fn strip_repo_prefix<'a>(
     path: &'a Path,
     root: &Path,
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Option<&'a Path> {
     if let Ok(rel) = path.strip_prefix(root) {
         return Some(rel);
     }
-    if !case_insensitive && !has_prefix_component(path) && !has_prefix_component(root) {
+    if !folding.any() && !has_prefix_component(path) && !has_prefix_component(root) {
         return None;
     }
     let mut root_comps = root.components();
@@ -441,7 +441,7 @@ pub fn strip_repo_prefix<'a>(
     let mut candidate_root = PathBuf::new();
     for rc in &mut root_comps {
         let pc = path_comps.next()?;
-        if !component_eq(rc, pc, case_insensitive) {
+        if !component_eq(rc, pc, folding) {
             return None;
         }
         candidate_root.push(pc.as_os_str());
@@ -458,27 +458,25 @@ fn has_prefix_component(path: &Path) -> bool {
     matches!(path.components().next(), Some(Component::Prefix(_)))
 }
 
-fn component_eq(a: Component<'_>, b: Component<'_>, case_insensitive: bool) -> bool {
+fn component_eq(a: Component<'_>, b: Component<'_>, folding: NameFolding) -> bool {
     match (a, b) {
         (Component::RootDir, Component::RootDir)
         | (Component::CurDir, Component::CurDir)
         | (Component::ParentDir, Component::ParentDir) => true,
         (Component::Normal(a), Component::Normal(b)) => {
-            if case_insensitive {
-                os_eq_ci(a, b)
+            if folding.any() {
+                os_eq_ci(a, b, folding)
             } else {
                 a == b
             }
         }
-        (Component::Prefix(a), Component::Prefix(b)) => {
-            prefix_eq(a.kind(), b.kind(), case_insensitive)
-        }
+        (Component::Prefix(a), Component::Prefix(b)) => prefix_eq(a.kind(), b.kind(), folding),
         _ => false,
     }
 }
 
 #[doc(hidden)]
-pub fn prefix_eq(a: Prefix<'_>, b: Prefix<'_>, case_insensitive: bool) -> bool {
+pub fn prefix_eq(a: Prefix<'_>, b: Prefix<'_>, folding: NameFolding) -> bool {
     match (a, b) {
         (Prefix::Disk(a) | Prefix::VerbatimDisk(a), Prefix::Disk(b) | Prefix::VerbatimDisk(b)) => {
             a.eq_ignore_ascii_case(&b)
@@ -486,10 +484,16 @@ pub fn prefix_eq(a: Prefix<'_>, b: Prefix<'_>, case_insensitive: bool) -> bool {
         (
             Prefix::UNC(a_server, a_share) | Prefix::VerbatimUNC(a_server, a_share),
             Prefix::UNC(b_server, b_share) | Prefix::VerbatimUNC(b_server, b_share),
-        ) => os_eq_ci(a_server, b_server) && os_eq_ci(a_share, b_share),
+        ) => {
+            let unc_folding = NameFolding {
+                case: true,
+                normalization: folding.normalization,
+            };
+            os_eq_ci(a_server, b_server, unc_folding) && os_eq_ci(a_share, b_share, unc_folding)
+        }
         (Prefix::Verbatim(a), Prefix::Verbatim(b)) | (Prefix::DeviceNS(a), Prefix::DeviceNS(b)) => {
-            if case_insensitive {
-                os_eq_ci(a, b)
+            if folding.any() {
+                os_eq_ci(a, b, folding)
             } else {
                 a == b
             }
@@ -498,10 +502,13 @@ pub fn prefix_eq(a: Prefix<'_>, b: Prefix<'_>, case_insensitive: bool) -> bool {
     }
 }
 
-fn os_eq_ci(a: &OsStr, b: &OsStr) -> bool {
+fn os_eq_ci(a: &OsStr, b: &OsStr, folding: NameFolding) -> bool {
+    if a == b {
+        return true;
+    }
     match (os_bytes(a), os_bytes(b)) {
-        (Some(a), Some(b)) => fold_key(&a) == fold_key(&b),
-        _ => a == b,
+        (Some(a), Some(b)) => folding.key(&a) == folding.key(&b),
+        _ => false,
     }
 }
 

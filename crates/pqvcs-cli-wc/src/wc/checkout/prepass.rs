@@ -8,11 +8,11 @@ use std::os::fd::BorrowedFd;
 #[cfg(unix)]
 use rustix::fs::{statat, AtFlags, FileType};
 
-#[cfg(any(unix, windows))]
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use pqvcs_kernel::hash::ObjectId;
 #[cfg(any(unix, windows))]
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::store::{ObjectStore, PackIndexSnapshot};
 
 #[cfg(any(unix, windows))]
 use super::dir_cache::{note_recheck_hit, note_settled_prepass_hit, FileFingerprint, PrepassFile};
@@ -23,9 +23,8 @@ use super::os_name;
 #[cfg(windows)]
 use super::{abs_path, Stat};
 #[cfg(any(unix, windows))]
-use super::{
-    split_last, CliError, Ctx, Disk, Entry, EntryKind, PathState, Repo, WcFingerprint, WcState,
-};
+use super::{split_last, EntryKind, PathState, Repo, WcFingerprint, WcState};
+use super::{Action, CliError, Ctx, Disk, EmptyDirs, Entry, Mode};
 #[cfg(unix)]
 use crate::wc::state::unix_fingerprint_settled_threshold_ns;
 #[cfg(windows)]
@@ -38,8 +37,10 @@ impl<'a> Ctx<'a> {
     /// the recorded content object exists in the store.
     #[cfg(unix)]
     #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
     pub fn try_settled_prepass(
         repo: &Repo,
+        pack_snapshot: Option<&PackIndexSnapshot>,
         old: &WcState,
         observed_ns: u64,
         prepass_files: &mut HashMap<Vec<u8>, PrepassFile>,
@@ -101,7 +102,11 @@ impl<'a> Ctx<'a> {
             return Ok(None);
         }
         let recorded_id = recorded_id.clone();
-        if !repo.store().contains(&recorded_id)? {
+        let in_pack_snapshot = match pack_snapshot {
+            Some(snapshot) => snapshot.contains(&recorded_id)?,
+            None => false,
+        };
+        if !in_pack_snapshot && !repo.store().contains(&recorded_id)? {
             return Ok(None);
         }
         let stat = stat_of_unix(&st);
@@ -128,8 +133,10 @@ impl<'a> Ctx<'a> {
     /// (without reading file bytes) when `.ord/wc-state` recorded a settled
     /// strong Windows fingerprint and the recorded object exists in the store.
     #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn try_settled_prepass_windows(
         repo: &Repo,
+        pack_snapshot: Option<&PackIndexSnapshot>,
         old: &WcState,
         observed_ns: u64,
         prepass_files: &mut HashMap<Vec<u8>, PrepassFile>,
@@ -186,7 +193,11 @@ impl<'a> Ctx<'a> {
             return Ok(None);
         }
         let recorded_id = recorded_id.clone();
-        if !repo.store().contains(&recorded_id)? {
+        let in_pack_snapshot = match pack_snapshot {
+            Some(snapshot) => snapshot.contains(&recorded_id)?,
+            None => false,
+        };
+        if !in_pack_snapshot && !repo.store().contains(&recorded_id)? {
             return Ok(None);
         }
         let stat = Stat {
@@ -310,5 +321,122 @@ impl<'a> Ctx<'a> {
         }
         note_recheck_hit();
         Ok(Some(cached.disk))
+    }
+
+    /// Runs Step 3 (the rescue pre-pass) over planned removals and writes,
+    /// capturing a shared `PackIndexSnapshot` once so settled packed files
+    /// avoid per-file loose probes and packs-dir stats.
+    pub(super) fn run_rescue_prepass(
+        &mut self,
+        from: &ObjectId,
+        mode: Mode,
+        removals: &[Vec<u8>],
+        writes: &[(Vec<u8>, Entry)],
+    ) -> Result<HashMap<Vec<u8>, Action>, CliError> {
+        let mut actions: HashMap<Vec<u8>, Action> = HashMap::new();
+        let mut rescue = Vec::new();
+        let mut looked: HashSet<Vec<u8>> = HashSet::new();
+        let rescue_batch = self.repo.store().batch();
+        #[cfg(any(unix, windows))]
+        {
+            self.prepass_pack_snapshot = Some(self.repo.store().pack_index_snapshot()?);
+        }
+        let changes = removals
+            .iter()
+            .map(|p| (p, None))
+            .chain(writes.iter().map(|(p, e)| (p, Some(e))));
+        for (path, want) in changes {
+            let disk = self.inspect_with_store(&rescue_batch, path, true)?;
+            let other_case_path = if !disk.is_absent() {
+                self.actual_disk_path(path)?
+            } else {
+                None
+            };
+            let had = if mode == Mode::Resume && self.was_materialized(path) {
+                self.cache.flat_entry_at_with(from, path, EmptyDirs::Omit)?
+            } else {
+                None
+            };
+            let mut action = match (&other_case_path, want) {
+                // A differently-cased entry on disk means `path` itself is absent:
+                // never delete another spelling on removal.
+                (Some(_), None) => Action::Done,
+                // A differently-cased entry on disk cannot satisfy a write target.
+                (Some(actual), Some(_)) => {
+                    if mode == Mode::Resume {
+                        match actions.get(actual) {
+                            Some(Action::Proceed) => Action::Proceed,
+                            _ => Action::Left,
+                        }
+                    } else if actions.contains_key(actual) {
+                        Action::Proceed
+                    } else if self.prepass_content(actual, &disk, &mut rescue).is_none() {
+                        Action::Left
+                    } else {
+                        Action::Proceed
+                    }
+                }
+                (None, _) => {
+                    if self.holds_with_store(&rescue_batch, &disk, want, true)? {
+                        Action::Done
+                    } else if (mode == Mode::Resume
+                        && !self.holds_with_store(&rescue_batch, &disk, had.as_ref(), false)?)
+                        || self.prepass_content(path, &disk, &mut rescue).is_none()
+                    {
+                        Action::Left
+                    } else {
+                        Action::Proceed
+                    }
+                }
+            };
+            // In resume mode, propagate a leave decision from a blocking ancestor
+            // to dependent writes so recovery never removes an edited or newly
+            // created parent file. The blocker is looked up by its on-disk
+            // spelling: on a case-insensitive disk `CONFIG` blocks `config/x`.
+            if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action)
+                && mode == Mode::Resume
+            {
+                let a = self.actual_disk_path(a)?.unwrap_or_else(|| a.clone());
+                let leave_blocker = match actions.get(&a) {
+                    Some(Action::Left) => true,
+                    Some(Action::Proceed) => false,
+                    _ => {
+                        let in_way = self.inspect_with_store(&rescue_batch, &a, true)?;
+                        let had_a = if self.was_materialized(&a) {
+                            self.cache.flat_entry_at_with(from, &a, EmptyDirs::Omit)?
+                        } else {
+                            None
+                        };
+                        !self.holds_with_store(&rescue_batch, &in_way, had_a.as_ref(), false)?
+                    }
+                };
+                if leave_blocker {
+                    action = Action::Left;
+                }
+            }
+            looked.insert(path.clone());
+            if action == Action::Done {
+                match want {
+                    Some(e) => {
+                        let st = self.done_state(e, &disk)?;
+                        self.set_record(path, st);
+                    }
+                    None => {
+                        self.next_remove(path);
+                    }
+                }
+            }
+            actions.insert(path.clone(), action);
+            // Something that isn't a directory where a directory must go.
+            if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action)
+                && looked.insert(a.clone())
+            {
+                let in_way = self.inspect_with_store(&rescue_batch, a, true)?;
+                // What can't be stored there stays, and the write is refused later.
+                let _ = self.prepass_content(a, &in_way, &mut rescue);
+            }
+        }
+        self.rescue_with_batch(rescue_batch, rescue)?;
+        Ok(actions)
     }
 }

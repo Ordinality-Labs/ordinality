@@ -172,6 +172,29 @@ pub enum CliError {
     /// `ord file annotate` / `ord blame` was given a binary file.
     #[error("cannot annotate binary file: {}", crate::display::escape(.0))]
     BinaryFile(Vec<u8>),
+    /// Command flags or positional arguments are incompatible or invalid.
+    #[error("{}", crate::display::escape_controls(.0))]
+    InvalidUsage(String),
+    /// A path matches multiple repository entries differing only in case or normalization.
+    #[error(
+        "ambiguous path differing only in case: {}",
+        crate::display::escape(.0)
+    )]
+    AmbiguousPath(Vec<u8>),
+    /// An operation ID selector does not match any recorded Operation.
+    #[error("unknown operation {}", crate::display::escape(.0.as_bytes()))]
+    UnknownOperation(String),
+    /// An operation ID prefix matches more than one Operation.
+    #[error("{}", format_ambiguous_operation(.prefix, .candidates))]
+    AmbiguousOperation {
+        /// The prefix given.
+        prefix: String,
+        /// Up to five matching candidates.
+        candidates: Vec<String>,
+    },
+    /// A file inspection command targeted a directory or other non-file entry.
+    #[error("path is not a file: {}", crate::display::escape(.0))]
+    NotAFile(Vec<u8>),
     /// A revision expression names nothing.
     #[error("unknown revision {0}")]
     UnknownRevision(String),
@@ -544,6 +567,11 @@ impl CliError {
             Self::RestoreFromWorkingCopy => "restore_from_working_copy",
             Self::PathConflicted(_) => "path_conflicted",
             Self::BinaryFile(_) => "binary_file",
+            Self::InvalidUsage(_) => "invalid_usage",
+            Self::AmbiguousPath(_) => "ambiguous_path",
+            Self::UnknownOperation(_) => "unknown_operation",
+            Self::AmbiguousOperation { .. } => "ambiguous_operation",
+            Self::NotAFile(_) => "not_a_file",
             Self::UnknownRevision(_) => "unknown_revision",
             Self::InvalidPattern(_) => "invalid_pattern",
             Self::InvalidRevset(_) => "invalid_revset",
@@ -609,6 +637,15 @@ impl CliError {
 /// The directory that holds `path` (the path itself if it has no parent).
 fn containing_dir(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
+}
+
+fn format_ambiguous_operation(prefix: &str, candidates: &[String]) -> String {
+    let escaped = crate::display::escape(prefix.as_bytes());
+    if candidates.is_empty() {
+        format!("ambiguous operation {escaped}")
+    } else {
+        format!("ambiguous operation {escaped}: {}", candidates.join(", "))
+    }
 }
 
 fn format_locked(
