@@ -100,7 +100,7 @@ Read-only commands take a shared read lock, do not snapshot the working copy, an
 - `ord file` (`annotate`, `show`, `list`, `search`) and `ord blame`;
 - `ord agent list`, `ord agent show`, `ord agent diff`, and `ord agent policy`;
 - `ord config list`, `ord config get`, and `ord config path`;
-- `ord branch list` and `ord stash list`;
+- `ord branch list`, `ord stash list`, and `ord stash show`;
 - `ord tag list`;
 - `ord key list` and `ord key export`;
 - `ord git mapping`;
@@ -920,23 +920,25 @@ Subcommands:
 - `ord branch set <name> [-r <revision> | --revision <revision>] [-f | --force] [--json]`: opens with an exclusive write lock and creates or moves a local branch pointing to a saved revision (defaults to `@-`; `@` is refused). `<name>` must be a valid Git ref name under `refs/heads/`, cannot begin with `-`, cannot be `@` or `HEAD`, and cannot collide as a path prefix with an existing branch (for example `feat` and `feat/a`). Pass `-f` / `--force` to move an existing branch. Records a signed operation and syncs with colocated Git `refs/heads/*`.
 - `ord branch delete <name> [-f | --force] [--json]`: opens with an exclusive write lock, removes an existing branch from the current view, records a signed operation, and syncs with colocated Git `refs/heads/*`. Deleting the currently active branch is refused unless `-f` / `--force` is passed (which detaches local `.ord/head`).
 
-### `ord switch [<target>] [-c | --create [-r <revision> | --revision <revision>]] [--detach] [-n | --dry-run] [-f | --force] [--json]`
+### `ord switch [<target>] [-c | --create [-r <revision> | --revision <revision>]] [--detach] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
 
-Switches the active local branch (tracked in local-only `.ord/head`) or detaches `HEAD` at a revision, snapshotting working-copy changes first, materializing the target tree crash-safely, creating a new working-copy change parented on the target revision, and syncing colocated Git `HEAD` in one step (reversible with `ord undo`). Also available under the alias `ord checkout`.
+Switches the active local branch (tracked in local-only `.ord/head`) or detaches `HEAD` at a revision, guarding unsaved working-copy edits unless `--carry` or `--discard` is passed, materializing the target tree crash-safely, creating a new working-copy change parented on the target revision, and syncing colocated Git `HEAD` in one step (reversible with `ord undo`). Also available under the alias `ord checkout`.
 
 Flags and forms:
 
-- `ord switch <branch>`: switches to an existing local branch `<branch>` and attaches `.ord/head` (and colocated Git `HEAD`) to it.
+- `ord switch <branch>`: switches to an existing local branch `<branch>` and attaches `.ord/head` (and colocated Git `HEAD`) to it. Refuses without mutating `.ord/`, `.git/`, or working-copy files if unsaved edits exist unless `--carry` or `--discard` is passed.
 - `-c` / `--create` (mutually exclusive with `--detach`): creates a new local branch `<target>` at `<revision>` (defaults to `@-`; `@` is refused) and switches to it.
 - `-r <revision>` / `--revision <revision>` (requires `-c`/`--create`): starting revision when creating a new branch with `-c`/`--create` (defaults to `@-`).
 - `--detach` (mutually exclusive with `-c`/`--create`): detaches `.ord/head` (and colocated Git `HEAD`) at `<target>` revision (defaults to `@-` when `<target>` is omitted; `@` is refused).
-- `-n` / `--dry-run`: previews the planned branch, HEAD, and working-copy changes under a shared read lock without mutating `.ord/`, `.git/`, or the working copy.
-- `-f` / `--force`: allows switching during an active Git merge or rebase (otherwise refused). Unsaved working-copy edits do not require `--force` because `ord switch` auto-snapshots them first.
-- `--json`: emits the `ordinality.cli.v1` envelope (`"command":"switch"`).
+- `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target branch or revision (copying directly when the target tree matches `@-`, or three-way merging and recording conflicts when divergent).
+- `--discard` (mutually exclusive with `--carry`): snapshots unsaved working-copy edits into the old working-copy revision, switches cleanly to the target tree, and prints the orphaned Change ID with `ord undo` and `ord restore --from <change_id>` recovery hints.
+- `-n` / `--dry-run`: previews the planned branch, HEAD, and working-copy changes under a shared read lock without mutating `.ord/`, `.git/`, or the working copy, reflecting the same guard, `--carry`, and `--discard` behavior.
+- `-f` / `--force`: allows switching during an active Git merge or rebase (otherwise refused). Does not override the unsaved working-copy edits guard.
+- `--json`: emits the `ordinality.cli.v1` envelope (`"command":"switch"`) including `carried_edits`, `orphaned_change_id`, `orphaned_revision`, and `conflicts`.
 
 In colocated Git repositories, `ord switch` updates `.git/HEAD` and `refs/heads/*` directly without leaving spurious `refs/ord/parked/*` refs. Subsequent `ord save` commands advance the active branch recorded in `.ord/head` (or leave HEAD detached when detached), and `ord undo` / `ord redo` reconcile `.ord/head` against the restored view.
 
-### `ord stash <push | pop | list | drop>`
+### `ord stash <push | pop | list | show | drop>`
 
 Temporarily shelves uncommitted working-copy edits as signed, undoable operations in `.ord/oplog`.
 
@@ -944,6 +946,7 @@ Subcommands:
 
 - `ord stash push [-m <message> | --message <message>] [-f | --force]`: snapshots the working copy, stores the edits as a stashed change, and resets the working copy to its clean parent tree. Records a signed `stash_push` operation.
 - `ord stash [list] [--json]`: opens the repository with a shared read lock and lists active stashes newest-first (`stash@{0}`, ...). Bare `ord stash` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash list"`) with `data.stashes`.
+- `ord stash show [<stash>] [--stat] [-U <N> | --context <N>] [--json]`: opens the repository with a shared read lock and displays metadata and the diff (or `--stat` summary) stored in an active stash (default `stash@{0}`) without mutating the repository. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash show"`) with stash metadata, `files`, and `summary`.
 - `ord stash pop [<stash>] [-f | --force] [-n | --dry-run]`: three-way merges the stashed change (default `stash@{0}`) onto the current working copy and marks the stash popped. Records a signed `stash_pop` operation. Pass `-n` / `--dry-run` to preview without mutating.
 - `ord stash drop [<stash>]`: marks a stashed change dropped without applying it (default `stash@{0}`). Records a signed `stash_drop` operation reversible with `ord undo`.
 

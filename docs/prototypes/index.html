@@ -561,13 +561,13 @@
                   <button type="button" class="fault-chip" data-fault="parent" aria-pressed="false">Missing parent object</button>
                 </div>
               </section>
-              <!-- Live Warrant Scope Path Tester -->
               <section class="card-section warrant-tester-bar" id="warrant-scope-tester" aria-label="Warrant Scope Path Tester">
                 <div class="warrant-tester-row">
                   <label class="section-label" for="scope-path-input">WARRANT SCOPE TESTER</label>
-                  <input type="text" class="warrant-input" id="scope-path-input" placeholder="e.g. src/auth/token.rs" aria-label="Test file path against warrant scope">
+                  <input type="text" class="warrant-input" id="scope-path-input" placeholder="e.g. src/auth/token.rs" aria-describedby="scope-path-help">
                   <button type="button" class="btn btn-sm" id="test-path-btn">Test Path</button>
                 </div>
+                <span class="sr-only" id="scope-path-help">Test file path against warrant scope</span>
                 <div class="warrant-result" id="scope-test-result"></div>
               </section>
               <!-- Verification Checklist -->
@@ -1105,7 +1105,7 @@
               <div class="card-header">
                 <div class="file-header-left">
                   <h2 class="panel-heading">Op State Diff</h2>
-                  <span class="code-chip">ord op diff --from op_91f1d0 --to op_91f4c2 --stat</span>
+                  <span class="code-chip" id="opdiff-range-cmd">ord op diff --from op_91f1d0 --to op_91f4c2 --stat</span>
                 </div>
                 <div class="inline-controls">
                   <select id="opdiff-range-select" class="compact-select" aria-label="Operation diff range">
@@ -1177,7 +1177,7 @@
               <div class="card-header">
                 <div class="file-header-left">
                   <h2 class="panel-heading">Line Blame</h2>
-                  <span class="code-chip">ord blame src/auth/token.rs --json</span>
+                  <span class="code-chip" id="blame-file-cmd">ord blame src/auth/token.rs --json</span>
                 </div>
                 <select id="blame-file-select" class="compact-select" aria-label="File to blame">
                   <option value="src/auth/token.rs">src/auth/token.rs</option>
@@ -1319,16 +1319,14 @@
       </div>
     </footer>
   </div>
-
-  <script src="./live-announcer.js"></script>
-  <script src="./focus-manager.js"></script>
-  <script src="./aria-state.js"></script>
+  <script src="./live-announcer.js"></script><script src="./focus-manager.js"></script><script src="./aria-state.js"></script>
   <script src="./keyboard-widgets.js"></script>
   <script src="./home-fixtures.js"></script>
   <script src="./hunk-selection.js"></script>
   <script src="./home-workbench.js"></script>
   <script src="./pr-fixtures.js"></script>
   <script src="./fixtures.js"></script>
+  <script src="./repo-fixtures.js"></script><script src="./repo-fixtures-auth-v2.js"></script><script src="./repo-fixtures-core-sdk.js"></script><script src="./shell-bus.js"></script>
   <script src="./view-agent-ops.js"></script>
   <script src="./view-trust-hosted.js"></script>
   <script src="./cli-drawer.js"></script>
