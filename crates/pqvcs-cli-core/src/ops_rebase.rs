@@ -242,20 +242,29 @@ fn merge_named_entries(
     merged.into_iter().collect()
 }
 
+/// Pre-sync callback invoked after appending oplog frames and before the
+/// coalesced durability barrier, receiving the signed operation IDs.
+pub type PreSyncHook<'a> = &'a mut dyn FnMut(&[ObjectId]) -> Result<(), CliError>;
+
 /// Appends encoded operation records to `log`, optionally staging `.ord/wc-rev`
-/// and a caller `pre_sync` hook before coalescing into one Linux `syncfs(2)`
-/// durability barrier.
+/// and a caller `pre_sync` hook (receiving the signed `op_ids`) before
+/// coalescing into one Linux `syncfs(2)` durability barrier.
+///
+/// Returns `Ok(true)` when a Linux `syncfs(2)` barrier ran and succeeded, or
+/// `Ok(false)` when `syncfs(2)` was skipped, unsupported (`ENOSYS`/`EPERM`),
+/// or on non-Linux platforms.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn append_and_sync_oplog_batch(
     repo: &Repo,
     log: &mut pqvcs_kernel::log::OpLogFile,
     store: &dyn ObjectStore,
     stored_records: &[pqvcs_kernel::record::StoredRecord],
+    op_ids: &[ObjectId],
     final_view_id: Option<&ObjectId>,
     any_view_change: bool,
-    pre_sync: Option<&mut dyn FnMut() -> Result<(), CliError>>,
+    pre_sync: Option<PreSyncHook<'_>>,
     force_syncfs: bool,
-) -> Result<(), CliError> {
+) -> Result<bool, CliError> {
     #[cfg(target_os = "linux")]
     {
         let mut pre_sync = pre_sync;
@@ -268,7 +277,7 @@ pub(crate) fn append_and_sync_oplog_batch(
                     sync_workspace_wc_rev_nosync(repo, store, final_view_id);
                 }
                 if let Some(hook) = pre_sync.as_deref_mut()
-                    && let Err(err) = hook()
+                    && let Err(err) = hook(op_ids)
                 {
                     pre_sync_err = Some(err);
                     return Err(std::io::Error::other("pre-sync hook failed"));
@@ -292,8 +301,10 @@ pub(crate) fn append_and_sync_oplog_batch(
             if syncfs_unsupported && any_view_change {
                 sync_workspace_wc_rev(repo, store, final_view_id);
             }
+            Ok(!syncfs_unsupported)
         } else {
             log.append_batch(stored_records)?;
+            Ok(false)
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -304,10 +315,41 @@ pub(crate) fn append_and_sync_oplog_batch(
             sync_workspace_wc_rev(repo, store, final_view_id);
         }
         if let Some(hook) = pre_sync {
+            hook(op_ids)?;
+        }
+        Ok(false)
+    }
+}
+
+/// Like [`crate::ops::record_batch`], optionally staging sibling metadata
+/// before a coalesced Linux `syncfs(2)` barrier.
+pub fn record_batch_coalesced(
+    repo: &Repo,
+    idx: &mut crate::ops::OpIndex,
+    signer: &crate::keys::Signer,
+    ops: &[crate::ops::PendingOp<'_>],
+    mut pre_sync: Option<&mut dyn FnMut() -> Result<(), CliError>>,
+    force_syncfs: bool,
+    checkpoint: crate::ops_checkpoint::CheckpointPolicy,
+) -> Result<Vec<ObjectId>, CliError> {
+    let has_hook = pre_sync.is_some();
+    let mut wrapped = |_: &[ObjectId]| -> Result<(), CliError> {
+        if let Some(hook) = pre_sync.as_deref_mut() {
             hook()?;
         }
-    }
-    Ok(())
+        Ok(())
+    };
+    let hook: Option<PreSyncHook<'_>> = has_hook.then_some(&mut wrapped);
+    let (ids, _) = crate::ops::record_batch_coalesced_with_op_ids(
+        repo,
+        idx,
+        signer,
+        ops,
+        hook,
+        force_syncfs,
+        checkpoint,
+    )?;
+    Ok(ids)
 }
 
 #[cfg(test)]
