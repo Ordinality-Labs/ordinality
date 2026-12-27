@@ -627,7 +627,7 @@ fn wc_records_lookup_mutation_range_and_delta_merge() {
     )));
 }
 
-fn populated_state(count: usize, written_ms: u64) -> WcState {
+pub(super) fn populated_state(count: usize, written_ms: u64) -> WcState {
     let mut s = WcState::new(written_ms);
     for i in 0..count {
         let path = format!("src/mod_{:04}/file_{:04}.rs", i / 50, i).into_bytes();
