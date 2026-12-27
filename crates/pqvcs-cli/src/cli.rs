@@ -892,22 +892,8 @@ pub fn run_binary() -> ExitCode {
             let _ = std::io::Write::write_all(&mut std::io::stdout(), topic_text.as_bytes());
             return ExitCode::SUCCESS;
         }
-        if let Some(top_help) = help::resolve_top_level_help(
-            &raw_args,
-            || std::io::IsTerminal::is_terminal(&std::io::stdout()),
-            || std::io::IsTerminal::is_terminal(&std::io::stderr()),
-        ) {
-            match top_help.stream {
-                help::TopLevelHelpStream::Stdout => {
-                    let _ =
-                        std::io::Write::write_all(&mut std::io::stdout(), top_help.text.as_bytes());
-                }
-                help::TopLevelHelpStream::Stderr => {
-                    let _ =
-                        std::io::Write::write_all(&mut std::io::stderr(), top_help.text.as_bytes());
-                }
-            }
-            return ExitCode::from(top_help.exit_code);
+        if let Some(code) = help::try_write_top_level_help_binary(&raw_args) {
+            return code;
         }
         if let Some(fast) = match_fast_path(rest) {
             return execute_fast_path_binary(&fast);
