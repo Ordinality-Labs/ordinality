@@ -4,27 +4,8 @@
 use std::fs;
 use std::process::Stdio;
 
+use pqvcs_cli::term::strip_ansi;
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
-
-/// Strips ANSI CSI SGR sequences (`\x1b[...m`) so styled output can be compared
-/// against plain output for byte-exact text equivalence.
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
 
 fn setup_repo(name: &str) -> OrdHarness {
     let ord = OrdHarness::new(name);
