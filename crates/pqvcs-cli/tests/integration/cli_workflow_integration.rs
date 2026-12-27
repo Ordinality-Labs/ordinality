@@ -1,5 +1,6 @@
 //! Workflow, conflict resolution, rehearsal, and undo integration tests for `pqvcs-cli`.
 
+mod cli_absorb;
 mod cli_agent_inspect;
 mod cli_agent_metadata;
 mod cli_apply;
@@ -26,3 +27,5 @@ mod m9_schema;
 mod undo_revision;
 mod undo_run;
 mod undo_run_preview;
+#[cfg(unix)]
+mod unix_pty;
