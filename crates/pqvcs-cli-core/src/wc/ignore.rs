@@ -22,7 +22,6 @@ pub mod git_excludes;
 mod pattern;
 
 use git_excludes::user_excludes_file;
-#[cfg(all(debug_assertions, unix))]
 use pattern::{file_patterns, FoldedBytes, Pattern, PatternKind, SegMatcher, SegsBuf};
 
 /// Which of Git's repository-wide exclude files a pattern came from.

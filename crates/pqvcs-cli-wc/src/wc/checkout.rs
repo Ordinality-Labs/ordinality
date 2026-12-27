@@ -28,7 +28,6 @@
 //! removed, and nothing is written outside the Working_Copy root.
 
 #![allow(missing_docs, missing_debug_implementations)]
-use crate::wc::tree::flatten;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
@@ -59,7 +58,7 @@ use crate::wc::state::WcFingerprint;
 #[cfg(debug_assertions)]
 use crate::wc::state::WcRecords;
 use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
-#[cfg(all(not(target_os = "linux"), not(windows)))]
+#[cfg(debug_assertions)]
 use crate::wc::tree::flatten;
 use crate::wc::tree::{join, EmptyDirs, TreeCache, TreePatch};
 use pqvcs_cli_core::error::CliError;
@@ -82,7 +81,7 @@ pub(crate) const BACKOFF_MS: [u64; 5] = pqvcs_kernel::atomic_rename::BUSY_BACKOF
 /// schedule and fault hooks intact.
 #[cfg(not(any(debug_assertions, feature = "fault-injection")))]
 fn wait_for_retry(ms: u64) {
-    std::thread::sleep(Duration::from_millis(ms));
+    std::thread::sleep(std::time::Duration::from_millis(ms));
 }
 
 #[cfg(any(debug_assertions, feature = "fault-injection"))]

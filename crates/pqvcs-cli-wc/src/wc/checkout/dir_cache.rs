@@ -66,6 +66,7 @@ pub mod probe;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use self::probe::checkout_probe;
+#[cfg(debug_assertions)]
 pub(in crate::wc::checkout) use self::probe::note_blob_cache_peak;
 #[cfg(unix)]
 pub(in crate::wc::checkout) use self::probe::note_dir_fd_eviction;
