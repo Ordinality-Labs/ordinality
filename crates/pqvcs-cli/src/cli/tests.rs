@@ -372,6 +372,9 @@ fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
         &["stash", "--json"],
         &["stash", "push", "-m", "wip"],
         &["stash", "list", "--json"],
+        &["stash", "show"],
+        &["stash", "show", "0", "--stat"],
+        &["stash", "show", "-U", "1", "--json"],
         &["stash", "pop", "--dry-run"],
         &["stash", "drop", "0"],
         &["tag", "list", "--json"],
@@ -435,6 +438,7 @@ fn non_fast_path_commands_build_scoped_tree_not_full_tree() {
         (&["ord", "bookmark", "create", "feat"], 2),
         (&["ord", "stash", "pop"], 2),
         (&["ord", "stash", "list"], 2),
+        (&["ord", "stash", "show"], 2),
         (&["ord", "agent", "list"], 2),
         (&["ord", "-C", ".", "agent", "policy"], 2),
         (&["ord", "agent", "close", "--all"], 2),
@@ -696,6 +700,9 @@ fn unified_short_flags_output_aliases_quiet_and_provenance_json_parse() {
         &["rebase", "-f", "-d", "@"][..],
         &["merge", "-f", "@", "@-"],
         &["duplicate", "-f", "@"],
+        &["cherry-pick", "-f", "@"],
+        &["cherry-pick", "-n", "--no-commit", "@"],
+        &["pick", "-f", "@"],
         &["resolve", "-f", "--all"],
         &["restore", "-f", "a.txt"],
         &["apply", "-f", "patch.diff"],
@@ -836,4 +843,9 @@ fn builtin_commands_matches_clap_subcommands_without_duplicates() {
         builtin_commands, clap_commands,
         "prefs::BUILTIN_COMMANDS drifted from clap top-level subcommands"
     );
+}
+
+#[test]
+fn prerendered_top_level_help_matches_build_cli_command_byte_for_byte() {
+    super::help::tests::assert_prerendered_top_level_help_parity();
 }

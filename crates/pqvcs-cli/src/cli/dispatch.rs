@@ -27,6 +27,7 @@ use crate::commands::apply::ApplyArgs;
 use crate::commands::bisect::BisectCommand;
 use crate::commands::branch::BranchArgs;
 use crate::commands::bugreport::BugreportArgs;
+use crate::commands::cherry_pick::CherryPickArgs;
 use crate::commands::completions::CompletionsArgs;
 use crate::commands::config::ConfigCommand;
 use crate::commands::describe::DescribeArgs;
@@ -89,6 +90,7 @@ pub(super) enum TopCommand {
     Rebase,
     Merge,
     Duplicate,
+    CherryPick,
     Resolve,
     Restore,
     Shelve,
@@ -123,7 +125,7 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 49] = [
+    pub(super) const ALL: [Self; 50] = [
         Self::Init,
         Self::Clone,
         Self::Pull,
@@ -143,6 +145,7 @@ impl TopCommand {
         Self::Rebase,
         Self::Merge,
         Self::Duplicate,
+        Self::CherryPick,
         Self::Resolve,
         Self::Restore,
         Self::Shelve,
@@ -196,6 +199,7 @@ impl TopCommand {
             "rebase" => Some(Self::Rebase),
             "merge" => Some(Self::Merge),
             "duplicate" => Some(Self::Duplicate),
+            "cherry-pick" | "pick" => Some(Self::CherryPick),
             "resolve" => Some(Self::Resolve),
             "restore" => Some(Self::Restore),
             "shelve" => Some(Self::Shelve),
@@ -251,6 +255,7 @@ impl TopCommand {
             Self::Rebase => "rebase",
             Self::Merge => "merge",
             Self::Duplicate => "duplicate",
+            Self::CherryPick => "cherry-pick",
             Self::Resolve => "resolve",
             Self::Restore => "restore",
             Self::Shelve => "shelve",
@@ -376,6 +381,10 @@ impl TopCommand {
             Self::Duplicate => cmd
                 .about("Copy revisions with new Change_IDs, optionally onto a new destination")
                 .long_about(None),
+            Self::CherryPick => cmd
+                .about("Replay revisions linearly onto the active branch or working copy")
+                .long_about(None)
+                .visible_alias("pick"),
             Self::Resolve => cmd
                 .about("Inspect and resolve working-copy conflicts")
                 .long_about(None),
@@ -659,6 +668,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Rebase => RebaseArgs::augment_args(base),
             TopCommand::Merge => MergeArgs::augment_args(base),
             TopCommand::Duplicate => DuplicateArgs::augment_args(base),
+            TopCommand::CherryPick => CherryPickArgs::augment_args(base),
             TopCommand::Resolve => ResolveArgs::augment_args(base),
             TopCommand::Restore => RestoreArgs::augment_args(base),
             TopCommand::Shelve => ShelveCommand::augment_subcommands(
@@ -781,6 +791,9 @@ fn extract_top_command(
         TopCommand::Rebase => Command::Rebase(RebaseArgs::from_arg_matches(sub_matches)?),
         TopCommand::Merge => Command::Merge(MergeArgs::from_arg_matches(sub_matches)?),
         TopCommand::Duplicate => Command::Duplicate(DuplicateArgs::from_arg_matches(sub_matches)?),
+        TopCommand::CherryPick => {
+            Command::CherryPick(CherryPickArgs::from_arg_matches(sub_matches)?)
+        }
         TopCommand::Resolve => Command::Resolve(ResolveArgs::from_arg_matches(sub_matches)?),
         TopCommand::Restore => Command::Restore(RestoreArgs::from_arg_matches(sub_matches)?),
         TopCommand::Shelve => Command::Shelve(ShelveCommand::from_arg_matches(sub_matches)?),

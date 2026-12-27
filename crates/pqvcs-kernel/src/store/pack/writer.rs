@@ -1,6 +1,6 @@
 //! Streaming v2 offset-delta packfile writer (and v1 writer for test coverage).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -22,7 +22,7 @@ use crate::store::fs::{create_dirs_durably, create_temp, sync_dir, MAX_OBJECT_LE
 
 /// Maximum number of candidate base objects retained per `(domain_tag, size_bucket)` window.
 const DELTA_WINDOW_SIZE: usize = 16;
-/// Maximum total bytes of raw candidate payloads retained across all delta windows (16 MiB).
+/// Maximum total bytes of raw candidate payloads and delta index tables retained across all delta windows (16 MiB).
 const MAX_WINDOW_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum single object size eligible for delta encoding / window retention (2 MiB).
 const MAX_DELTA_OBJECT_LEN: usize = 2 * 1024 * 1024;
@@ -43,17 +43,37 @@ struct WindowEntry {
     seq: u64,
 }
 
+impl WindowEntry {
+    fn retained_bytes(&self) -> usize {
+        self.raw.len().saturating_add(self.index.memory_bytes())
+    }
+}
+
+struct SelectedDelta {
+    rel_offset: u64,
+    depth: usize,
+    comp: u8,
+    raw_delta_len: usize,
+    body: Vec<u8>,
+}
+
 struct DeltaWindow {
     buckets: BTreeMap<WindowKey, VecDeque<WindowEntry>>,
     total_bytes: usize,
+    max_total_bytes: usize,
     next_seq: u64,
 }
 
 impl DeltaWindow {
     fn new() -> Self {
+        Self::with_max_total_bytes(MAX_WINDOW_TOTAL_BYTES)
+    }
+
+    fn with_max_total_bytes(max_total_bytes: usize) -> Self {
         Self {
             buckets: BTreeMap::new(),
             total_bytes: 0,
+            max_total_bytes,
             next_seq: 0,
         }
     }
@@ -64,7 +84,7 @@ impl DeltaWindow {
         target: &[u8],
         entry_offset: u64,
         best_non_delta_len: usize,
-    ) -> Option<(u64, usize, Vec<u8>)> {
+    ) -> Option<SelectedDelta> {
         let bucket = self.buckets.get(key)?;
         if best_non_delta_len <= OFS_DELTA_HEADER_LEN {
             return None;
@@ -73,7 +93,7 @@ impl DeltaWindow {
         // We also allow slightly larger raw deltas that might beat `best_non_delta_len`
         // once LZ4-compressed, capped at `target.len()`.
         let max_raw_delta = target.len().min(best_non_delta_len.saturating_mul(2));
-        let mut best: Option<(u64, usize, Vec<u8>, usize)> = None;
+        let mut best: Option<(SelectedDelta, usize)> = None;
 
         // Iterate newest-to-oldest deterministically so recent bases win ties.
         for cand in bucket.iter().rev() {
@@ -92,42 +112,49 @@ impl DeltaWindow {
             {
                 continue;
             }
-            let current_limit = best
-                .as_ref()
-                .map_or(max_raw_delta, |(_, _, _, best_encoded)| {
-                    best_encoded.saturating_mul(2).min(max_raw_delta)
-                });
+            let current_limit = best.as_ref().map_or(max_raw_delta, |(_, best_encoded)| {
+                best_encoded.saturating_mul(2).min(max_raw_delta)
+            });
             let Some(delta) = cand.index.encode(&cand.raw, target, current_limit) else {
                 continue;
             };
-            let raw_stored = OFS_DELTA_HEADER_LEN.saturating_add(delta.len());
-            let effective_len = if delta.len() >= 32 {
-                let lz4_len = lz4_flex::block::compress(&delta).len();
-                let lz4_stored = OFS_DELTA_LZ4_HEADER_LEN.saturating_add(lz4_len);
-                raw_stored.min(lz4_stored)
+            let raw_delta_len = delta.len();
+            let raw_stored = OFS_DELTA_HEADER_LEN.saturating_add(raw_delta_len);
+            let (comp, body, effective_len) = if raw_delta_len >= 32 {
+                let compressed = lz4_flex::block::compress(&delta);
+                let lz4_stored = OFS_DELTA_LZ4_HEADER_LEN.saturating_add(compressed.len());
+                if lz4_stored < raw_stored {
+                    (COMP_OFS_DELTA_LZ4, compressed, lz4_stored)
+                } else {
+                    (COMP_OFS_DELTA_RAW, delta, raw_stored)
+                }
             } else {
-                raw_stored
+                (COMP_OFS_DELTA_RAW, delta, raw_stored)
             };
             if effective_len < best_non_delta_len
                 && best
                     .as_ref()
-                    .is_none_or(|(_, _, _, prev_len)| effective_len < *prev_len)
+                    .is_none_or(|(_, prev_len)| effective_len < *prev_len)
             {
                 best = Some((
-                    rel_offset,
-                    cand.depth.saturating_add(1),
-                    delta,
+                    SelectedDelta {
+                        rel_offset,
+                        depth: cand.depth.saturating_add(1),
+                        comp,
+                        raw_delta_len,
+                        body,
+                    },
                     effective_len,
                 ));
             }
         }
 
-        best.map(|(rel_offset, depth, delta, _)| (rel_offset, depth, delta))
+        best.map(|(selected, _)| selected)
     }
 
     fn insert(&mut self, key: WindowKey, offset: u64, depth: usize, raw: Vec<u8>) {
         let len = raw.len();
-        if len > MAX_DELTA_OBJECT_LEN || len > MAX_WINDOW_TOTAL_BYTES {
+        if len > MAX_DELTA_OBJECT_LEN || len > self.max_total_bytes {
             return;
         }
         // Only insert entries that can still serve as delta bases.
@@ -135,9 +162,14 @@ impl DeltaWindow {
             return;
         }
 
+        let index = DeltaIndex::new(&raw);
+        let entry_bytes = len.saturating_add(index.memory_bytes());
+        if entry_bytes > self.max_total_bytes {
+            return;
+        }
+
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
-        let index = DeltaIndex::new(&raw);
 
         let entry = WindowEntry {
             offset,
@@ -151,12 +183,12 @@ impl DeltaWindow {
         if bucket.len() >= DELTA_WINDOW_SIZE
             && let Some(evicted) = bucket.pop_front()
         {
-            self.total_bytes = self.total_bytes.saturating_sub(evicted.raw.len());
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.retained_bytes());
         }
         bucket.push_back(entry);
-        self.total_bytes = self.total_bytes.saturating_add(len);
+        self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
 
-        while self.total_bytes > MAX_WINDOW_TOTAL_BYTES {
+        while self.total_bytes > self.max_total_bytes {
             let oldest_key = self
                 .buckets
                 .iter()
@@ -168,7 +200,7 @@ impl DeltaWindow {
             };
             if let Some(q) = self.buckets.get_mut(&evict_k) {
                 if let Some(evicted) = q.pop_front() {
-                    self.total_bytes = self.total_bytes.saturating_sub(evicted.raw.len());
+                    self.total_bytes = self.total_bytes.saturating_sub(evicted.retained_bytes());
                 }
                 if q.is_empty() {
                     self.buckets.remove(&evict_k);
@@ -208,24 +240,26 @@ fn write_pack_chunk(
     Ok(())
 }
 
-fn encode_delta_payload(rel_offset: u64, delta: &[u8]) -> Result<(u8, Vec<u8>), KernelError> {
-    let raw_delta_len =
-        u32::try_from(delta.len()).map_err(|_| invalid_data("delta length exceeds u32"))?;
-    let raw_total = OFS_DELTA_HEADER_LEN.saturating_add(delta.len());
-    let compressed = lz4_flex::block::compress(delta);
-    let lz4_total = OFS_DELTA_LZ4_HEADER_LEN.saturating_add(compressed.len());
-
-    if lz4_total < raw_total {
-        let mut buf = Vec::with_capacity(lz4_total);
-        buf.extend_from_slice(&rel_offset.to_be_bytes());
-        buf.extend_from_slice(&raw_delta_len.to_be_bytes());
-        buf.extend_from_slice(&compressed);
-        Ok((COMP_OFS_DELTA_LZ4, buf))
-    } else {
-        let mut buf = Vec::with_capacity(raw_total);
-        buf.extend_from_slice(&rel_offset.to_be_bytes());
-        buf.extend_from_slice(delta);
-        Ok((COMP_OFS_DELTA_RAW, buf))
+fn encode_delta_payload(selected: &SelectedDelta) -> Result<(u8, Vec<u8>), KernelError> {
+    let raw_delta_len = u32::try_from(selected.raw_delta_len)
+        .map_err(|_| invalid_data("delta length exceeds u32"))?;
+    match selected.comp {
+        COMP_OFS_DELTA_LZ4 => {
+            let lz4_total = OFS_DELTA_LZ4_HEADER_LEN.saturating_add(selected.body.len());
+            let mut buf = Vec::with_capacity(lz4_total);
+            buf.extend_from_slice(&selected.rel_offset.to_be_bytes());
+            buf.extend_from_slice(&raw_delta_len.to_be_bytes());
+            buf.extend_from_slice(&selected.body);
+            Ok((COMP_OFS_DELTA_LZ4, buf))
+        }
+        COMP_OFS_DELTA_RAW => {
+            let raw_total = OFS_DELTA_HEADER_LEN.saturating_add(selected.body.len());
+            let mut buf = Vec::with_capacity(raw_total);
+            buf.extend_from_slice(&selected.rel_offset.to_be_bytes());
+            buf.extend_from_slice(&selected.body);
+            Ok((COMP_OFS_DELTA_RAW, buf))
+        }
+        _ => Err(invalid_data("invalid selected delta compression mode").into()),
     }
 }
 
@@ -250,8 +284,8 @@ where
         }
     }
 
-    ids.sort_by(|a, b| a.digest().cmp(b.digest()));
-    ids.dedup();
+    let mut seen_ids = HashSet::with_capacity(ids.len());
+    ids.retain(|id| seen_ids.insert(id.clone()));
 
     let count_u32 = u32::try_from(ids.len())
         .map_err(|_| KernelError::InvalidParams("too many objects for one packfile"))?;
@@ -321,17 +355,17 @@ where
                 delta_window.find_best_delta(key, &raw, entry_offset, base_payload.len())
             });
 
-            let (comp, owned_delta, entry_depth) =
-                if let Some((rel_offset, depth, delta_bytes)) = delta_choice {
-                    let (d_comp, d_payload) = encode_delta_payload(rel_offset, &delta_bytes)?;
-                    if d_payload.len() < base_payload.len() {
-                        (d_comp, Some(d_payload), depth)
-                    } else {
-                        (base_comp, None, 0)
-                    }
+            let (comp, owned_delta, entry_depth) = if let Some(selected) = delta_choice {
+                let depth = selected.depth;
+                let (d_comp, d_payload) = encode_delta_payload(&selected)?;
+                if d_payload.len() < base_payload.len() {
+                    (d_comp, Some(d_payload), depth)
                 } else {
                     (base_comp, None, 0)
-                };
+                }
+            } else {
+                (base_comp, None, 0)
+            };
 
             let payload: &[u8] = match &owned_delta {
                 Some(buf) => buf.as_slice(),
@@ -395,13 +429,14 @@ where
         Ok((index_entries, total_uncompressed, pack_bytes))
     })();
 
-    let (index_entries, uncompressed_bytes, pack_bytes) = match build_result {
+    let (mut index_entries, uncompressed_bytes, pack_bytes) = match build_result {
         Ok(res) => res,
         Err(e) => {
             let _ = fs::remove_file(&pack_temp);
             return Err(e);
         }
     };
+    index_entries.sort_by(|a, b| a.digest.cmp(&b.digest));
 
     let pack_digest = hash_ctx.finish();
     let id_slice = pack_digest
@@ -483,9 +518,10 @@ where
 /// and sorted `.idx` under `packs_dir`, publishing `.pack` then `.idx`
 /// atomically with fsync.
 ///
-/// Target IDs are validated, sorted by digest, and deduplicated before streaming
-/// so entries are written in deterministic order and every unique object is
-/// loaded once.
+/// Target IDs are validated and deduplicated deterministically in caller-provided
+/// order (keeping the first occurrence of each ID) so `.pack` entries follow
+/// the caller's locality order while `.idx` records are sorted strictly by
+/// cryptographic digest before publication. Every unique object is loaded once.
 #[doc(hidden)]
 pub fn write_pack_stream<F>(
     packs_dir: &Path,
@@ -502,7 +538,8 @@ where
 /// Writes `objects` into a new v2 delta-compressed `.pack` and sorted `.idx`
 /// under `packs_dir`, publishing `.pack` then `.idx` atomically with fsync.
 ///
-/// Every object in `objects` must use `alg`. Duplicate `ObjectId`s are deduplicated.
+/// Every object in `objects` must use `alg`. Duplicate `ObjectId`s are
+/// deduplicated and entries are sorted by digest for order-invariant output.
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub fn write_pack(
@@ -516,6 +553,7 @@ pub fn write_pack(
         ids.push(id.clone());
         payloads.entry(id).or_insert(bytes);
     }
+    ids.sort_by(|a, b| a.digest().cmp(b.digest()));
     write_pack_stream(packs_dir, alg, ids, |id| {
         payloads
             .remove(id)
@@ -538,6 +576,7 @@ pub fn write_v1_pack(
         ids.push(id.clone());
         payloads.entry(id).or_insert(bytes);
     }
+    ids.sort_by(|a, b| a.digest().cmp(b.digest()));
     write_pack_stream_with_version(
         packs_dir,
         alg,
@@ -549,4 +588,143 @@ pub fn write_v1_pack(
         },
         false,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        encode_delta_payload, size_bucket, DeltaWindow, WindowKey, COMP_OFS_DELTA_LZ4,
+        COMP_OFS_DELTA_RAW, MAX_WINDOW_TOTAL_BYTES, OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN,
+    };
+    use crate::store::pack::delta::{apply_delta, DeltaIndex};
+
+    fn pseudo_random_bytes(seed: u64, len: usize) -> Vec<u8> {
+        let mut state = seed;
+        let mut out = Vec::with_capacity(len);
+        while out.len() < len {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let bytes = z.to_le_bytes();
+            let take = (len - out.len()).min(bytes.len());
+            out.extend_from_slice(&bytes[..take]);
+        }
+        out
+    }
+
+    #[test]
+    fn selected_delta_single_pass_lz4_and_raw_framing_parity() {
+        let base = pseudo_random_bytes(0xA1A1, 16_384);
+        let key = WindowKey {
+            tag: b"blob".to_vec(),
+            size_bucket: size_bucket(base.len()),
+        };
+
+        let mut window = DeltaWindow::new();
+        window.insert(key.clone(), 100, 0, base.clone());
+
+        // 1. Target with a repetitive literal tail so LZ4 delta beats raw delta.
+        let mut target_lz4 = base.clone();
+        target_lz4[8_000..8_512].fill(b'Q');
+        let entry_offset_lz4 = 2_000u64;
+        let selected_lz4 = window
+            .find_best_delta(&key, &target_lz4, entry_offset_lz4, target_lz4.len())
+            .expect("expected LZ4 delta selection");
+        assert_eq!(selected_lz4.comp, COMP_OFS_DELTA_LZ4);
+        assert_eq!(selected_lz4.rel_offset, entry_offset_lz4 - 100);
+        assert_eq!(selected_lz4.depth, 1);
+
+        let (comp_lz4, framed_lz4) = encode_delta_payload(&selected_lz4).unwrap();
+        assert_eq!(comp_lz4, COMP_OFS_DELTA_LZ4);
+        assert_eq!(
+            framed_lz4.len(),
+            OFS_DELTA_LZ4_HEADER_LEN + selected_lz4.body.len()
+        );
+        assert_eq!(
+            u64::from_be_bytes(framed_lz4[..8].try_into().unwrap()),
+            selected_lz4.rel_offset
+        );
+        let raw_delta_len = u32::from_be_bytes(framed_lz4[8..12].try_into().unwrap()) as usize;
+        assert_eq!(raw_delta_len, selected_lz4.raw_delta_len);
+        let decompressed = lz4_flex::block::decompress(&framed_lz4[12..], raw_delta_len).unwrap();
+        assert_eq!(
+            apply_delta(&base, &decompressed, target_lz4.len()).unwrap(),
+            target_lz4
+        );
+
+        // 2. Target with a tiny single-byte edit so raw delta (< 32 bytes) wins.
+        let mut target_raw = base.clone();
+        target_raw[4_096] ^= 0xFF;
+        let entry_offset_raw = 3_000u64;
+        let selected_raw = window
+            .find_best_delta(&key, &target_raw, entry_offset_raw, target_raw.len())
+            .expect("expected raw delta selection");
+        assert_eq!(selected_raw.comp, COMP_OFS_DELTA_RAW);
+
+        let (comp_raw, framed_raw) = encode_delta_payload(&selected_raw).unwrap();
+        assert_eq!(comp_raw, COMP_OFS_DELTA_RAW);
+        assert_eq!(
+            framed_raw.len(),
+            OFS_DELTA_HEADER_LEN + selected_raw.body.len()
+        );
+        assert_eq!(
+            u64::from_be_bytes(framed_raw[..8].try_into().unwrap()),
+            entry_offset_raw - 100
+        );
+        assert_eq!(
+            apply_delta(&base, &framed_raw[8..], target_raw.len()).unwrap(),
+            target_raw
+        );
+    }
+
+    #[test]
+    fn delta_window_eviction_accounts_for_index_memory_under_cap() {
+        let mut window = DeltaWindow::new();
+        let raw_len = 65_536usize;
+        let sample = pseudo_random_bytes(0x7777, raw_len);
+        let index_bytes = DeltaIndex::new(&sample).memory_bytes();
+        assert!(index_bytes > raw_len);
+
+        // Insert 64 distinct-bucket 64 KiB entries: raw bytes = 4 MiB (< 16 MiB),
+        // but raw + DeltaIndex = 20 MiB (> 16 MiB), forcing eviction under MAX_WINDOW_TOTAL_BYTES.
+        for i in 0..64u64 {
+            let key = WindowKey {
+                tag: format!("tag-{i:02}").into_bytes(),
+                size_bucket: size_bucket(raw_len),
+            };
+            window.insert(key, 1_000 + i * 1_000, 0, sample.clone());
+            assert!(
+                window.total_bytes <= MAX_WINDOW_TOTAL_BYTES,
+                "window exceeded cap at entry {i}: total_bytes={}",
+                window.total_bytes
+            );
+        }
+
+        let retained_count: usize = window.buckets.values().map(|q| q.len()).sum();
+        let computed_bytes: usize = window
+            .buckets
+            .values()
+            .flat_map(|q| q.iter())
+            .map(|e| e.retained_bytes())
+            .sum();
+        assert_eq!(window.total_bytes, computed_bytes);
+        assert!(
+            retained_count < 64,
+            "expected eviction due to DeltaIndex memory, retained {retained_count}"
+        );
+        assert!(retained_count > 0);
+
+        // Single entry whose raw + index exceeds the window cap must be skipped cleanly.
+        let tight_cap = raw_len + index_bytes - 1;
+        let mut tight_window = DeltaWindow::with_max_total_bytes(tight_cap);
+        let key = WindowKey {
+            tag: b"oversized".to_vec(),
+            size_bucket: size_bucket(raw_len),
+        };
+        tight_window.insert(key, 1_000, 0, sample);
+        assert_eq!(tight_window.total_bytes, 0);
+        assert!(tight_window.buckets.is_empty());
+    }
 }

@@ -452,6 +452,51 @@ fn read_bounded_object_with_scratch_reuses_buffer_across_reads() {
 }
 
 #[test]
+fn read_bounded_object_with_scratch_escalates_and_reuses_buffer_across_reads() {
+    let mut storage = ScriptedStorage::new(usize::MAX);
+    // First read: 4-byte full initial probe escalates to 16-byte chunk.
+    storage.push_bytes(b"abcd");
+    storage.push_bytes(b"efghijklmnopqrst");
+    storage.push_bytes(b"uv");
+    // Second read: 4-byte full initial probe + escalated 16-byte chunk reusing grown scratch.
+    storage.push_bytes(b"0123");
+    storage.push_bytes(b"456789");
+    // Third read: after shrinking len below buf_len while keeping capacity, resize reuses allocation.
+    storage.push_bytes(b"WXYZ");
+    storage.push_bytes(b"0123456789ab");
+
+    let mut opts = BoundedReadOptions::new(16, Some(64));
+    opts.initial_chunk_bytes = Some(4);
+    opts.stop_on_short_read = true;
+
+    let mut scratch = Vec::new();
+    let first =
+        read_bounded_object_with_scratch(&mut storage, &test_path(), opts, &mut scratch).unwrap();
+    assert_eq!(first.bytes, b"abcdefghijklmnopqrstuv");
+    assert_eq!(first.effective_chunk_bytes, 16);
+    assert_eq!(scratch.len(), 16);
+    assert!(scratch.capacity() >= 16);
+    let ptr_after_escalation = scratch.as_ptr();
+    let cap_after_escalation = scratch.capacity();
+
+    let second =
+        read_bounded_object_with_scratch(&mut storage, &test_path(), opts, &mut scratch).unwrap();
+    assert_eq!(second.bytes, b"0123456789");
+    assert_eq!(second.effective_chunk_bytes, 16);
+    assert_eq!(scratch.as_ptr(), ptr_after_escalation);
+    assert_eq!(scratch.capacity(), cap_after_escalation);
+
+    scratch.truncate(4);
+    let third =
+        read_bounded_object_with_scratch(&mut storage, &test_path(), opts, &mut scratch).unwrap();
+    assert_eq!(third.bytes, b"WXYZ0123456789ab");
+    assert_eq!(third.effective_chunk_bytes, 16);
+    assert_eq!(scratch.len(), 16);
+    assert_eq!(scratch.as_ptr(), ptr_after_escalation);
+    assert_eq!(scratch.capacity(), cap_after_escalation);
+}
+
+#[test]
 fn initial_chunk_bytes_escalates_after_full_probe_and_stops_on_short_probe() {
     // Full initial probe escalates to chunk_bytes on the second call.
     let mut storage = ScriptedStorage::new(usize::MAX);

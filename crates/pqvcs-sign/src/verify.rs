@@ -70,10 +70,10 @@ pub struct VerifyArgs {
         required_unless_present_any = ["keys", "oidc_repo", "oidc_issuer"]
     )]
     pub key_files: Vec<PathBuf>,
-    /// Verify an OIDC-attested ephemeral key issued by this issuer URL (default: GitHub Actions).
+    /// Verify an OIDC-attested ephemeral key issued by this issuer URL (default: GitHub Actions; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
     #[arg(long = "oidc-issuer", value_name = "URL")]
     pub oidc_issuer: Option<String>,
-    /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`).
+    /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
     #[arg(long = "oidc-repo", value_name = "OWNER/NAME")]
     pub oidc_repo: Option<String>,
     /// Path to an offline OIDC JWKS JSON snapshot (or set PQVCS_OIDC_JWKS_FILE).
@@ -82,10 +82,10 @@ pub struct VerifyArgs {
     /// Explicit OIDC attestation file (default: <FILE>.pqsig.oidc.json or oidc-attestation.json).
     #[arg(long = "oidc-attestation", value_name = "PATH")]
     pub oidc_attestation: Option<PathBuf>,
-    /// Disable online HTTPS OIDC discovery; require explicit --oidc-jwks or cached JWKS.
+    /// Disable online HTTPS OIDC discovery (which requires `--features https-transport`); require explicit --oidc-jwks or cached JWKS.
     #[arg(long)]
     pub offline: bool,
-    /// Optional PEM CA bundle for HTTPS OIDC discovery (or set PQVCS_CA_BUNDLE).
+    /// Optional PEM CA bundle for HTTPS OIDC discovery (or set PQVCS_CA_BUNDLE; requires `--features https-transport`).
     #[arg(long, value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// Explicit transparency log proof file (requires --tlog-key or --tlog-root; default: <FILE>.pqsig.tlog.json when pinned; one input only).
@@ -933,24 +933,32 @@ pub fn inspect_with_mode(args: &InspectArgs, mode: OutputMode) -> Result<(), Too
 
     match mode {
         OutputMode::Human => {
-            outln!("not verified: this only shows what the file says");
-            outln!("  file       {}", args.signature.display());
-            outln!(
+            let mut out = BatchOut::default();
+            out.line(format_args!(
+                "not verified: this only shows what the file says"
+            ));
+            out.line(format_args!("  file       {}", args.signature.display()));
+            out.line(format_args!(
                 "  profile    {} ({})",
                 profile_name(statement.header.profile),
                 escape(statement.header.alg.id())
-            );
-            outln!("  key        {}", hex::encode(s.signer.key_id().as_bytes()));
-            outln!("  digest     {}", s.digest);
-            outln!("  length     {}", s.length);
-            outln!("  statement  {statement_id}");
-            outln!("claims made by the signer (not checked by anyone):");
-            print_claims(&s.claims)?;
-            outln!(
+            ));
+            out.line(format_args!(
+                "  key        {}",
+                hex::encode(s.signer.key_id().as_bytes())
+            ));
+            out.line(format_args!("  digest     {}", s.digest));
+            out.line(format_args!("  length     {}", s.length));
+            out.line(format_args!("  statement  {statement_id}"));
+            out.line(format_args!(
+                "claims made by the signer (not checked by anyone):"
+            ));
+            print_claims(&mut out, &s.claims);
+            out.line(format_args!(
                 "To trust this file, check it with `pqvcs-sign verify <file> --key <Key_ID>`, using a \
                  Key_ID the project publishes, not the one above."
-            );
-            Ok(())
+            ));
+            out.finish()
         }
         OutputMode::Quiet => Ok(()),
         OutputMode::Json => {
