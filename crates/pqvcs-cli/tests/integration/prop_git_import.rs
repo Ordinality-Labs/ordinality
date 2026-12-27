@@ -8,8 +8,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 
-use pqvcs_cli::commands::save::SaveArgs;
-use pqvcs_cli::commands::status::StatusArgs;
 use pqvcs_cli::git::objects::parse_tree;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
@@ -23,12 +21,11 @@ use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree,
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use proptest::prelude::*;
 
-use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
-use pqvcs_cli_test_support::git::{
-    cat_file_batch_all, git_ok, git_stdin, init_default_in_process, init_git, save_in_process,
-    status_in_process, GitProbe, RepoTemplate,
-};
+use pqvcs_cli_test_support::git::{cat_file_batch_all, git_ok, git_stdin, GitProbe};
 use pqvcs_cli_test_support::{self as common, checked, load, OrdHarness, Rng};
+
+mod templates;
+use templates::ShardTemplates;
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const BASE_CONTENT: &[u8] = b"base\n";
@@ -1157,64 +1154,6 @@ fn validate_import(
         }
         Ok(())
     })
-}
-
-struct ShardTemplates {
-    raw: RepoTemplate,
-    imported: RepoTemplate,
-    exported: RepoTemplate,
-    base_tip: String,
-    exported_tip: String,
-}
-
-impl ShardTemplates {
-    fn new() -> Self {
-        let mut base_tip = None;
-        let raw = RepoTemplate::new("git-import-template", |ord| {
-            init_git(ord, "false");
-            init_default_in_process(ord);
-            write_worktree(ord, "base.txt", BASE_CONTENT);
-            git_ok(ord, &["add", "--", "base.txt"]);
-            git_ok(ord, &["commit", "-q", "-m", "base"]);
-            base_tip = Some(head_hex(ord));
-        });
-        let base_tip = base_tip.expect("base template recorded HEAD");
-
-        let imported =
-            RepoTemplate::sharing_keys("git-import-template-imported", raw.ord(), |ord| {
-                copy_dir_linking_objects(&raw.ord().work(), &ord.work());
-                status_in_process(ord, &StatusArgs::default());
-            });
-
-        let mut exported_tip = None;
-        let exported =
-            RepoTemplate::sharing_keys("git-import-template-exported", raw.ord(), |ord| {
-                copy_dir_linking_objects(&raw.ord().work(), &ord.work());
-                save_in_process(
-                    ord,
-                    &SaveArgs {
-                        message: Some("setup export".to_owned()),
-                        include: Vec::new(),
-                        allow_empty: true,
-                        amend: false,
-                        no_verify: false,
-                        verbose: false,
-                        patch: false,
-                        paths: Vec::new(),
-                    },
-                );
-                exported_tip = Some(head_hex(ord));
-            });
-        let exported_tip = exported_tip.expect("exported template recorded HEAD");
-
-        Self {
-            raw,
-            imported,
-            exported,
-            base_tip,
-            exported_tip,
-        }
-    }
 }
 
 fn run_case(seed: u64, templates: &ShardTemplates) -> Result<(), TestCaseError> {
