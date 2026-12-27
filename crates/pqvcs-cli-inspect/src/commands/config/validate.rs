@@ -47,9 +47,9 @@ pub(super) fn validate_pref_value(
         PrefKey::DiffToolCmd => difftool::validate_tool_cmd(value),
         PrefKey::MergeTool => mergetool::validate_tool(value, existing_tool_cmd),
         PrefKey::MergeToolCmd => mergetool::validate_tool_cmd(value),
-        PrefKey::LogDefaultRevset => {
+        PrefKey::LogDefaultRevset | PrefKey::RevsetTrunk | PrefKey::RevsetImmutableHeads => {
             if value.trim().is_empty() {
-                return Err(bad("log.default_revset", "revset cannot be empty"));
+                return Err(bad(&key_str, "revset cannot be empty"));
             }
             Ok(())
         }

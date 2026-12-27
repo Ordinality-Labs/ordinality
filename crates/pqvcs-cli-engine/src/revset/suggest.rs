@@ -63,6 +63,19 @@ fn suggest_revision_symbol(
         return closest_match(remote_query, candidates.iter().map(String::as_str), 2)
             .map(|m| format!("{prefix}{m}"));
     }
+    if let Some(ws_query) = base.strip_suffix('@')
+        && !ws_query.is_empty()
+    {
+        let view = view?;
+        let mut candidates: Vec<String> = vec!["default".to_owned()];
+        candidates.extend(
+            view.workspaces()
+                .iter()
+                .map(|(name, _)| utf8_or_escape(name).into_owned()),
+        );
+        return closest_match(ws_query, candidates.iter().map(String::as_str), 2)
+            .map(|m| format!("{m}@"));
+    }
     let mut candidates: Vec<String> = Vec::new();
     if let Some(view) = view {
         for (name, _) in view.branches() {

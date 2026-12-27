@@ -454,8 +454,8 @@ Options:
           Print version
 
 Additional help topics:
-  ord help revsets     Complete revset syntax, operators, and all 17 functions
-  ord help templates   Complete log template placeholders, escapes, and styling rules\n"
+  ord help revsets     Complete revset syntax, operators, and all 24 functions
+  ord help templates   Complete log template placeholders, combinators, and styling rules\n"
 );
 
 pub(in crate::cli) const TOP_LEVEL_SHORT_HELP_ANSI: &str = "\
@@ -611,6 +611,6 @@ Options:
           Print version
 
 Additional help topics:
-  ord help revsets     Complete revset syntax, operators, and all 17 functions
-  ord help templates   Complete log template placeholders, escapes, and styling rules\n"
+  ord help revsets     Complete revset syntax, operators, and all 24 functions
+  ord help templates   Complete log template placeholders, combinators, and styling rules\n"
 );

@@ -1080,6 +1080,12 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             return Ok(render_export_format(&input, self));
         }
 
+        let maps = (&branch_map, &tag_map, &conflict_by_rev, working_copy);
+        let tpl_state = query
+            .template
+            .map(|t| self.prepare_template_state(t, ordered, changes, view, maps))
+            .transpose()?;
+
         if query.no_graph {
             let mut out = String::new();
             for id in ordered {
@@ -1097,12 +1103,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     .and_then(|s| rev_unique.get(s))
                     .copied()
                     .unwrap_or(MIN_UNIQUE_PREFIX);
-                if let Some(template) = query.template {
-                    let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
-                    let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
-                    let row = self.render_template(
-                        template, id, change, branches, tags, is_wc, change_u, rev_u,
-                    )?;
+                if let Some((t, st)) = query.template.zip(tpl_state.as_ref()) {
+                    let row = self.render_template(t, st, id, change, change_u, rev_u)?;
                     let _ = writeln!(out, "{row}");
                 } else {
                     let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
@@ -1174,10 +1176,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 .and_then(|s| rev_unique.get(s))
                 .copied()
                 .unwrap_or(MIN_UNIQUE_PREFIX);
-            let row = match query.template {
-                Some(template) => self.render_template(
-                    template, id, change, branches, tags, is_wc, change_u, rev_u,
-                )?,
+            let row = match query.template.zip(tpl_state.as_ref()) {
+                Some((t, st)) => self.render_template(t, st, id, change, change_u, rev_u)?,
                 None => self.revision_row_with_prefixes(
                     id,
                     change,
