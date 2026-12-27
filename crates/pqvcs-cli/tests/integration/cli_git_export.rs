@@ -653,6 +653,10 @@ mod tests {
                 .count(),
             1
         );
+        assert!(
+            git_ok(&ord, &["diff", "--cached", "--raw", "-z"]).is_empty(),
+            "index should match HEAD after rescuing staged work"
+        );
     }
 
     #[test]

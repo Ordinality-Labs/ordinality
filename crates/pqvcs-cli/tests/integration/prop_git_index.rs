@@ -19,7 +19,7 @@ use pqvcs_cli_test_support::checked;
 #[cfg(feature = "fault-injection")]
 use pqvcs_cli_test_support::git::isolate_git;
 use pqvcs_cli_test_support::git::{git, init_git, RepoTemplate};
-use pqvcs_cli_test_support::git::{git_ok, ord_ok};
+use pqvcs_cli_test_support::git::{git_ok, ok_ord_in_process};
 use pqvcs_cli_test_support::{self as common, inspect_read_only_clean, load, OrdHarness};
 
 const EDIT: &str = "edit.txt";
@@ -70,7 +70,7 @@ fn case_input() -> impl Strategy<Value = Case> {
 
 fn colocated(ord: &OrdHarness) {
     init_git(ord, "false");
-    ord_ok(ord, &["init", "--no-git"]);
+    ok_ord_in_process(ord, &["init", "--no-git"]);
     git_ok(
         ord,
         &["init", "--bare", "--quiet", "--template=", ".ord/.git"],
@@ -117,7 +117,7 @@ fn check_unmoved_export(ord: &OrdHarness) {
     let before = fs::read(&index).unwrap();
     let diff = staged_diff(ord);
     assert!(!diff.is_empty());
-    ord_ok(ord, &["git", "sync"]);
+    ok_ord_in_process(ord, &["git", "sync"]);
     assert_eq!(
         fs::read(index).unwrap(),
         before,
@@ -332,7 +332,7 @@ impl ShardTemplates {
             }
             git_ok(ord, &["add", "--", "."]);
             check_unmoved_export(ord);
-            ord_ok(ord, &["save", "-m", "base"]);
+            ok_ord_in_process(ord, &["save", "-m", "base"]);
             head_tree = Some(head_and_tree(ord));
         });
         let (old_head, old_tree) = head_tree.expect("base template recorded HEAD and tree");
@@ -435,7 +435,7 @@ fn run_case(case: &Case, templates: &ShardTemplates) -> Result<(), TestCaseError
     if rescue {
         save_checking_rescue_order(&ord);
     } else {
-        ord_ok(&ord, &SAVE_ADVANCE);
+        ok_ord_in_process(&ord, &SAVE_ADVANCE);
     }
     let mut expected_skip = sparse.clone();
     expected_skip.insert(UNMATERIALIZED.to_owned());
@@ -453,7 +453,7 @@ fn run_case(case: &Case, templates: &ShardTemplates) -> Result<(), TestCaseError
 
     drop(read_only);
     rematerialize(&ord, base);
-    ord_ok(&ord, &["save", "--allow-empty", "-m", "normal paths again"]);
+    ok_ord_in_process(&ord, &["save", "--allow-empty", "-m", "normal paths again"]);
     check_index(&ord, &new_head, sparse, case)?;
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     prop_assert!(
@@ -468,7 +468,7 @@ fn run_case(case: &Case, templates: &ShardTemplates) -> Result<(), TestCaseError
 
 #[cfg(not(feature = "fault-injection"))]
 fn save_checking_rescue_order(ord: &OrdHarness) {
-    ord_ok(ord, &SAVE_ADVANCE);
+    ok_ord_in_process(ord, &SAVE_ADVANCE);
 }
 
 #[cfg(feature = "fault-injection")]
