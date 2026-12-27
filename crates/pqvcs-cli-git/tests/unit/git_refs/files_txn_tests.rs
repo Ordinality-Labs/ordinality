@@ -413,3 +413,188 @@ fn ignorecase_case_collisions_and_mixed_case_head_fall_back_to_git() {
         "mixed-case HEAD must fall back to git; got:\n{logged}"
     );
 }
+
+#[test]
+fn case_sensitive_loose_update_and_head_only_do_not_open_packed_refs() {
+    let scratch = init_scratch("files-txn-lazy-packed");
+    let first = commit_file(&scratch, "a.txt", "first");
+    let second = commit_file(&scratch, "b.txt", "second");
+    git_ok(&scratch, &["branch", "other", &hex::encode(first.bytes())]);
+
+    // Write a malformed sentinel packed-refs file. Any attempt to load and
+    // parse packed-refs returns FallbackToGit and spawns git.
+    let packed_path = scratch.git_dir().join("packed-refs");
+    fs::write(&packed_path, b"not-a-valid-oid refs/heads/sentinel\n").unwrap();
+
+    let bin_dir = TestDir::new_executable("files-txn-lazy-wrap");
+    let log_path = bin_dir.path().join("git-spawns.log");
+    let wrapper = logging_git_wrapper(bin_dir.path(), &log_path);
+    let mut env = EnvGuard::new();
+    env.set("ORD_GIT", &wrapper);
+
+    let git = Git::find(&scratch.work).unwrap();
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+
+    // 1. Loose-ref update with matching HEAD must succeed without opening packed-refs.
+    fs::write(&log_path, "").unwrap();
+    let updates = [RefUpdate {
+        name: b"refs/heads/main".to_vec(),
+        new: Some(first.clone()),
+        old: Some(second.clone()),
+    }];
+    let head_same = HeadUpdate {
+        old: HeadState::Attached(b"refs/heads/main".to_vec()),
+        new: HeadState::Attached(b"refs/heads/main".to_vec()),
+    };
+    transaction(&cfg, &git, &updates, Some(&head_same), "lazy loose").unwrap();
+    let logged = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        logged.is_empty(),
+        "loose-ref update on case-sensitive repo must not read packed-refs or spawn git; got:\n{logged}"
+    );
+    assert_eq!(
+        fs::read_to_string(git.common_dir().join("refs/heads/main"))
+            .unwrap()
+            .trim(),
+        hex::encode(first.bytes())
+    );
+
+    // 2. HEAD-only switch between existing loose branches must not open packed-refs.
+    fs::write(&log_path, "").unwrap();
+    let head_switch = HeadUpdate {
+        old: HeadState::Attached(b"refs/heads/main".to_vec()),
+        new: HeadState::Attached(b"refs/heads/other".to_vec()),
+    };
+    transaction(&cfg, &git, &[], Some(&head_switch), "lazy head switch").unwrap();
+    let logged = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        logged.is_empty(),
+        "HEAD-only switch between loose refs must not read packed-refs or spawn git; got:\n{logged}"
+    );
+    assert_eq!(
+        fs::read_to_string(git.git_dir().join("HEAD"))
+            .unwrap()
+            .trim(),
+        "ref: refs/heads/other"
+    );
+
+    // 3. HEAD-only detach must not open packed-refs.
+    fs::write(&log_path, "").unwrap();
+    let head_detach = HeadUpdate {
+        old: HeadState::Attached(b"refs/heads/other".to_vec()),
+        new: HeadState::Detached(first.clone()),
+    };
+    transaction(&cfg, &git, &[], Some(&head_detach), "lazy head detach").unwrap();
+    let logged = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        logged.is_empty(),
+        "HEAD-only detach must not read packed-refs or spawn git; got:\n{logged}"
+    );
+    assert_eq!(
+        fs::read_to_string(git.git_dir().join("HEAD"))
+            .unwrap()
+            .trim(),
+        hex::encode(first.bytes())
+    );
+}
+
+#[test]
+fn packed_df_conflict_and_ignorecase_multi_ref_batch_behavior() {
+    let scratch = init_scratch("files-txn-df-and-batch");
+    let first = commit_file(&scratch, "a.txt", "first");
+    let second = commit_file(&scratch, "b.txt", "second");
+    git_ok(&scratch, &["branch", "foo", &hex::encode(first.bytes())]);
+    git_ok(
+        &scratch,
+        &["branch", "dir/leaf", &hex::encode(first.bytes())],
+    );
+    git_ok(&scratch, &["pack-refs", "--all"]);
+
+    let bin_dir = TestDir::new_executable("files-txn-df-wrap");
+    let log_path = bin_dir.path().join("git-spawns.log");
+    let wrapper = logging_git_wrapper(bin_dir.path(), &log_path);
+    let mut env = EnvGuard::new();
+    env.set("ORD_GIT", &wrapper);
+
+    let git = Git::find(&scratch.work).unwrap();
+    let cfg_cs = test_config(ObjectFormat::Sha1, RefStorage::Files);
+
+    // Case-sensitive ancestor D/F conflict against packed ref -> RefError::Moved without spawning git.
+    fs::write(&log_path, "").unwrap();
+    let child_under_packed = [RefUpdate {
+        name: b"refs/heads/foo/bar".to_vec(),
+        new: Some(second.clone()),
+        old: None,
+    }];
+    let err = transaction(&cfg_cs, &git, &child_under_packed, None, "df child").unwrap_err();
+    assert!(
+        matches!(err, RefError::Moved),
+        "expected Moved, got {err:?}"
+    );
+    assert!(fs::read_to_string(&log_path).unwrap().is_empty());
+
+    // Case-sensitive descendant D/F conflict against packed ref -> RefError::Moved without spawning git.
+    fs::write(&log_path, "").unwrap();
+    let parent_of_packed = [RefUpdate {
+        name: b"refs/heads/dir".to_vec(),
+        new: Some(second.clone()),
+        old: None,
+    }];
+    let err = transaction(&cfg_cs, &git, &parent_of_packed, None, "df parent").unwrap_err();
+    assert!(
+        matches!(err, RefError::Moved),
+        "expected Moved, got {err:?}"
+    );
+    assert!(fs::read_to_string(&log_path).unwrap().is_empty());
+
+    // Non-conflicting prefix edge case `refs/heads/foobar` succeeds in process.
+    fs::write(&log_path, "").unwrap();
+    let foobar = [RefUpdate {
+        name: b"refs/heads/foobar".to_vec(),
+        new: Some(second.clone()),
+        old: None,
+    }];
+    transaction(&cfg_cs, &git, &foobar, None, "prefix edge").unwrap();
+    assert!(fs::read_to_string(&log_path).unwrap().is_empty());
+
+    // Multi-ref batch under refs/heads on ignorecase=true succeeds in process.
+    let mut cfg_ic = test_config(ObjectFormat::Sha1, RefStorage::Files);
+    cfg_ic.ignorecase = true;
+    fs::write(&log_path, "").unwrap();
+    let batch = [
+        RefUpdate {
+            name: b"refs/heads/batch-a".to_vec(),
+            new: Some(first.clone()),
+            old: None,
+        },
+        RefUpdate {
+            name: b"refs/heads/batch-b".to_vec(),
+            new: Some(second.clone()),
+            old: None,
+        },
+        RefUpdate {
+            name: b"refs/heads/foobar".to_vec(),
+            new: Some(first.clone()),
+            old: Some(second.clone()),
+        },
+    ];
+    transaction(&cfg_ic, &git, &batch, None, "ic batch").unwrap();
+    let logged = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        logged.is_empty(),
+        "ignorecase multi-ref batch must not spawn git; got:\n{logged}"
+    );
+    let state = read_state(git.git_dir(), &cfg_ic, &git).unwrap();
+    assert_eq!(
+        state.refs.get(b"refs/heads/batch-a".as_slice()),
+        Some(&first)
+    );
+    assert_eq!(
+        state.refs.get(b"refs/heads/batch-b".as_slice()),
+        Some(&second)
+    );
+    assert_eq!(
+        state.refs.get(b"refs/heads/foobar".as_slice()),
+        Some(&first)
+    );
+}
