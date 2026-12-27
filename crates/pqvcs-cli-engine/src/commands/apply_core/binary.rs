@@ -93,7 +93,7 @@ pub fn apply_binary_block(block: &BinaryBlock, source: Option<&[u8]>) -> Result<
 }
 
 /// Decodes Git's base85 line format into raw compressed bytes.
-pub fn decode_base85_lines(lines: &[&[u8]]) -> Result<Vec<u8>, CliError> {
+fn decode_base85_lines(lines: &[&[u8]]) -> Result<Vec<u8>, CliError> {
     let mut out = Vec::new();
     for &line in lines {
         let Some(&len_char) = line.first() else {
@@ -293,7 +293,7 @@ fn read_delta_varint(delta: &[u8], pos: &mut usize) -> Result<usize, CliError> {
 
 /// Decompresses an RFC 1950 zlib stream, verifying its header and Adler-32
 /// checksum while enforcing `max_output_len`.
-pub fn inflate_zlib(input: &[u8], max_output_len: usize) -> Result<Vec<u8>, CliError> {
+fn inflate_zlib(input: &[u8], max_output_len: usize) -> Result<Vec<u8>, CliError> {
     if input.len() < 6 {
         return Err(CliError::Apply(
             "zlib stream in binary patch is too short".to_owned(),
