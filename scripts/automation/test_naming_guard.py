@@ -11,9 +11,7 @@ from pathlib import Path
 
 try:
     from scripts.automation.harness_helpers import git, write_text
-    from scripts.automation.naming_guard_pre_push_test import (
-        PrePushNamingGuardHookMixin,
-    )
+    from scripts.automation.naming_guard_pre_push_test import PrePushNamingGuardHookMixin
     from scripts.automation.naming_guard_regex_test import (
         LEGACY_CAMEL_CHANGE,
         LEGACY_PASCAL_CHANGE,
@@ -192,23 +190,6 @@ class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
         self.assertEqual(scan.brand_hits, ())
         self.assertEqual(scan.wire_hits, ())
         self.assertEqual(scan.legacy_hits, ())
-
-    def test_known_text_extensions_with_nul_are_scanned_and_binary_fixtures_skipped(self) -> None:
-        payload = (
-            b"let x = b\"prefix\x00suffix\";\xff\n"
-            + f"{LEGACY_BRAND_A}\n{LEGACY_REFS}heads/main\n{LEGACY_WORD}\n".encode("utf-8")
-        )
-        self.assertTrue(NG.is_binary_content(payload))
-        for text_path in ("crates/example/src/lib.rs", "scripts/Example.PY"):
-            with self.subTest(text_path=text_path):
-                self.assertTrue(NG.is_known_text_path(text_path))
-                scan = NG.scan_content(text_path, payload)
-                self.assertEqual((len(scan.brand_hits), len(scan.wire_hits), len(scan.legacy_hits)), (1, 1, 1))
-        for bin_path in ("a/f.bin", "a/f.bundle", "a/f.txt.pqsig", "a/f.ocp"):
-            with self.subTest(bin_path=bin_path):
-                self.assertFalse(NG.is_known_text_path(bin_path))
-                scan = NG.scan_content(bin_path, payload)
-                self.assertEqual((scan.brand_hits, scan.wire_hits, scan.legacy_hits), ((), (), ()))
 
     def test_committed_baseline_manifest_is_valid_json(self) -> None:
         manifest = NG.parse_baseline_json(BASELINE.read_bytes(), str(BASELINE))

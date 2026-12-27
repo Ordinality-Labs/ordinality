@@ -1,7 +1,8 @@
-"""Pre-push hook regression tests for naming-guard.py scoping and strict baseline enforcement."""
+"""Pre-push hook regression tests for the naming guard."""
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -16,9 +17,6 @@ except ModuleNotFoundError:
 
 ROOT = Path(__file__).resolve().parents[2]
 NOREPLY_EMAIL = "12345+naming-guard-test@users.noreply.github.com"
-
-# Construct synthetic legacy tokens via concatenation so this test module itself
-# never contains literal forbidden naming tokens.
 LEGACY_WORD = "s" + "or"
 LEGACY_CAMEL = "S" + "or"
 LEGACY_DOT = "." + LEGACY_WORD
