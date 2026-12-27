@@ -148,6 +148,7 @@ fn windows_settled_prepass_and_step4_reuse_and_fallbacks() {
         ("c.txt", b"charl-03".as_slice()),
         ("d.txt", b"delta-04".as_slice()),
         ("ro.txt", b"reado-05".as_slice()),
+        ("locked_settled.txt", b"lockd-06".as_slice()),
     ];
     for (p, data) in initial_files {
         write(&f, p, data);
@@ -182,6 +183,92 @@ fn windows_settled_prepass_and_step4_reuse_and_fallbacks() {
     assert_eq!(c1.file_reads, 0, "zero full-file reads: {c1:?}");
     assert_eq!(read(&f, "a.txt").unwrap(), b"alpha-v2");
     assert_eq!(read(&f, "b.txt").unwrap(), b"bravo-v2");
+
+    // Part 1b: A settled file held open without FILE_SHARE_READ must still hit
+    // settled prepass via metadata-only `access_mode(0)` with zero file reads,
+    // without attempting `open_regular_file_read_nofollow`. Once modified on
+    // disk, it must miss settled prepass and fall back to reading bytes.
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let locked_state = WcState::load(&f.repo).unwrap();
+        let expected_id = locked_state
+            .records
+            .get(b"locked_settled.txt".as_slice())
+            .and_then(|r| r.state.disk_content())
+            .cloned()
+            .expect("locked_settled.txt must have recorded content");
+        let locked_path = root(&f).join("locked_settled.txt");
+        let locked_handle = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&locked_path)
+            .unwrap();
+        let from = current_tree(&f);
+        let parent = f.idx.ops()[0].output_view.clone();
+        let cache = TreeCache::new(f.repo.store());
+        let mut ctx = Ctx::new(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            locked_state,
+            parent,
+            &from,
+            &from,
+            BTreeSet::new(),
+            cache,
+            false,
+            None,
+        )
+        .unwrap();
+        checkout_probe::reset();
+        let disk = ctx.inspect(b"locked_settled.txt", true).unwrap();
+        let c_locked = checkout_probe::counts();
+        assert!(
+            matches!(
+                disk,
+                Disk::File {
+                    content: Some(ref id),
+                    ..
+                } if id == &expected_id
+            ),
+            "settled file held open without FILE_SHARE_READ must satisfy settled prepass: {disk:?}"
+        );
+        assert_eq!(
+            c_locked.settled_prepass_hits, 1,
+            "settled file without FILE_SHARE_READ must hit settled prepass: {c_locked:?}"
+        );
+        assert_eq!(
+            c_locked.file_reads, 0,
+            "settled file without FILE_SHARE_READ must perform zero file reads: {c_locked:?}"
+        );
+        drop(locked_handle);
+
+        // Modifying the settled file on disk must miss settled prepass and fall
+        // back to reading bytes.
+        fs::write(&locked_path, b"lockd-06-changed").unwrap();
+        checkout_probe::reset();
+        let changed_disk = ctx.inspect(b"locked_settled.txt", true).unwrap();
+        let c_changed = checkout_probe::counts();
+        assert!(
+            matches!(
+                changed_disk,
+                Disk::File {
+                    content: Some(ref id),
+                    ..
+                } if id != &expected_id
+            ),
+            "changed settled file must hash new content: {changed_disk:?}"
+        );
+        assert_eq!(
+            c_changed.settled_prepass_hits, 0,
+            "changed settled file must miss settled prepass: {c_changed:?}"
+        );
+        assert_eq!(
+            c_changed.file_reads, 1,
+            "changed settled file must fall back to reading bytes: {c_changed:?}"
+        );
+    }
 
     // Part 2: Just-written file is inside FAST_PATH_MARGIN_NS (racy), so it
     // must fall back to full reads in both Step 3 and Step 4.

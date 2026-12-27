@@ -655,12 +655,21 @@ classify_docs_static_modes() {
                     ;;
             esac
             case "$_path" in
-                docs/prototypes/*|crates/pqvcs-build-firewall/src/firewall.rs|crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*)
+                docs/prototypes/*|crates/pqvcs-build-firewall/src/firewall.rs)
                     prototype_audit_mode="full"
+                    ;;
+                crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*)
+                    if [ "$prototype_audit_mode" = "none" ]; then
+                        prototype_audit_mode="cli_only"
+                    elif [ "$prototype_audit_mode" = "readme_anchors" ]; then
+                        prototype_audit_mode="full"
+                    fi
                     ;;
                 README.md)
                     if [ "$prototype_audit_mode" = "none" ]; then
                         prototype_audit_mode="readme_anchors"
+                    elif [ "$prototype_audit_mode" = "cli_only" ]; then
+                        prototype_audit_mode="full"
                     fi
                     ;;
             esac
@@ -724,6 +733,10 @@ if [ "$has_new_commits" = "true" ] || [ "$privacy_fail_open" = "true" ]; then
     fi
     if [ "$prototype_audit_mode" = "readme_anchors" ]; then
         run_bg_step "$pre_push_tmp/prototype_audit" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py --readme-anchors-only &
+        pid_prototype_audit=$!
+        py_bg_pids="$py_bg_pids $pid_prototype_audit"
+    elif [ "$prototype_audit_mode" = "cli_only" ]; then
+        run_bg_step "$pre_push_tmp/prototype_audit" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py --cli-only &
         pid_prototype_audit=$!
         py_bg_pids="$py_bg_pids $pid_prototype_audit"
     elif [ "$prototype_audit_mode" = "full" ]; then
@@ -793,79 +806,43 @@ if [ -z "${python_bin:-}" ]; then
     fi
 fi
 
-if [ -n "$py_bg_pids" ]; then
-    rc_doc_honesty=0
-    if [ -n "$pid_doc_honesty" ]; then
-        wait "$pid_doc_honesty" || rc_doc_honesty=$?
+flush_py_bg_step() {
+    [ -n "$1" ] || return 0
+    _step_rc=0
+    flush_bg_step "$2" "$3" "$4" || _step_rc=$?
+    if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
+        py_batch_rc="$_step_rc"
     fi
-    rc_cli_docs=0
-    if [ -n "$pid_cli_docs" ]; then
-        wait "$pid_cli_docs" || rc_cli_docs=$?
-    fi
-    rc_prototype_audit=0
-    if [ -n "$pid_prototype_audit" ]; then
-        wait "$pid_prototype_audit" || rc_prototype_audit=$?
-    fi
-    rc_action_pins=0
-    if [ -n "$pid_action_pins" ]; then
-        wait "$pid_action_pins" || rc_action_pins=$?
-    fi
-    rc_automation=0
-    if [ -n "$pid_automation" ]; then
-        wait "$pid_automation" || rc_automation=$?
-    fi
-    rc_m8_lab=0
-    if [ -n "$pid_m8_lab" ]; then
-        wait "$pid_m8_lab" || rc_m8_lab=$?
-    fi
+}
+
+wait_and_flush_py_bg_pids() {
+    [ -n "$py_bg_pids" ] || return 0
+    rc_doc_honesty=0; [ -n "$pid_doc_honesty" ] && { wait "$pid_doc_honesty" || rc_doc_honesty=$?; }
+    rc_cli_docs=0; [ -n "$pid_cli_docs" ] && { wait "$pid_cli_docs" || rc_cli_docs=$?; }
+    rc_prototype_audit=0; [ -n "$pid_prototype_audit" ] && { wait "$pid_prototype_audit" || rc_prototype_audit=$?; }
+    rc_action_pins=0; [ -n "$pid_action_pins" ] && { wait "$pid_action_pins" || rc_action_pins=$?; }
+    rc_automation=0; [ -n "$pid_automation" ] && { wait "$pid_automation" || rc_automation=$?; }
+    rc_m8_lab=0; [ -n "$pid_m8_lab" ] && { wait "$pid_m8_lab" || rc_m8_lab=$?; }
     pre_push_bg_pids=""
+    py_bg_pids=""
 
     py_batch_rc=0
-    if [ -n "$pid_doc_honesty" ]; then
-        _step_rc=0
-        flush_bg_step "documentation honesty check" "$pre_push_tmp/doc_honesty" "$rc_doc_honesty" || _step_rc=$?
-        if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
-            py_batch_rc="$_step_rc"
-        fi
-    fi
-    if [ -n "$pid_cli_docs" ]; then
-        _step_rc=0
-        flush_bg_step "CLI user-guide documentation coverage" "$pre_push_tmp/cli_docs" "$rc_cli_docs" || _step_rc=$?
-        if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
-            py_batch_rc="$_step_rc"
-        fi
-    fi
-    if [ -n "$pid_prototype_audit" ]; then
-        _step_rc=0
-        flush_bg_step "prototype suite audit" "$pre_push_tmp/prototype_audit" "$rc_prototype_audit" || _step_rc=$?
-        if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
-            py_batch_rc="$_step_rc"
-        fi
-    fi
-    if [ -n "$pid_action_pins" ]; then
-        _step_rc=0
-        flush_bg_step "GitHub Actions SHA pinning" "$pre_push_tmp/action_pins" "$rc_action_pins" || _step_rc=$?
-        if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
-            py_batch_rc="$_step_rc"
-        fi
-    fi
-    if [ -n "$pid_automation" ]; then
-        _step_rc=0
-        flush_bg_step "automation unit tests" "$pre_push_tmp/automation" "$rc_automation" || _step_rc=$?
-        if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
-            py_batch_rc="$_step_rc"
-        fi
-    fi
-    if [ -n "$pid_m8_lab" ]; then
-        _step_rc=0
-        flush_bg_step "M8 lab unit tests" "$pre_push_tmp/m8_lab" "$rc_m8_lab" || _step_rc=$?
-        if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
-            py_batch_rc="$_step_rc"
-        fi
-    fi
-    if [ "$py_batch_rc" -ne 0 ]; then
-        exit "$py_batch_rc"
-    fi
+    flush_py_bg_step "$pid_doc_honesty" "documentation honesty check" "$pre_push_tmp/doc_honesty" "$rc_doc_honesty"
+    flush_py_bg_step "$pid_cli_docs" "CLI user-guide documentation coverage" "$pre_push_tmp/cli_docs" "$rc_cli_docs"
+    flush_py_bg_step "$pid_prototype_audit" "prototype suite audit" "$pre_push_tmp/prototype_audit" "$rc_prototype_audit"
+    flush_py_bg_step "$pid_action_pins" "GitHub Actions SHA pinning" "$pre_push_tmp/action_pins" "$rc_action_pins"
+    flush_py_bg_step "$pid_automation" "automation unit tests" "$pre_push_tmp/automation" "$rc_automation"
+    flush_py_bg_step "$pid_m8_lab" "M8 lab unit tests" "$pre_push_tmp/m8_lab" "$rc_m8_lab"
+    return "$py_batch_rc"
+}
+
+defer_py_bg_wait=false
+if [ "$needs_rust" = "true" ] && [ "${ORD_FULL_PREPUSH:-0}" != "1" ]; then
+    defer_py_bg_wait=true
+fi
+
+if [ -n "$py_bg_pids" ] && [ "$defer_py_bg_wait" = "false" ]; then
+    wait_and_flush_py_bg_pids || exit $?
 fi
 
 if [ "$needs_pulumi" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
@@ -979,17 +956,30 @@ else
 fi
 
 export PROPTEST_CASES="${PROPTEST_CASES:-16}"
+worker_rc=0
 case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
     MINGW*|MSYS*|CYGWIN*|Windows_NT)
         if ! command -v pwsh >/dev/null 2>&1; then
             printf 'FAILED [pre-push]: PowerShell 7 (pwsh) is required to run scripts/check.ps1 on Windows.\n' >&2
-            exit 1
+            worker_rc=1
+        else
+            printf '==> [pre-push] pwsh scripts/check.ps1 -Worker %s (PROPTEST_CASES=%s)\n' "$*" "$PROPTEST_CASES"
+            without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1 -Worker "$@" || worker_rc=$?
         fi
-        printf '==> [pre-push] pwsh scripts/check.ps1 -Worker %s (PROPTEST_CASES=%s)\n' "$*" "$PROPTEST_CASES"
-        without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1 -Worker "$@"
         ;;
     *)
         printf '==> [pre-push] scripts/check.sh --worker %s (PROPTEST_CASES=%s)\n' "$*" "$PROPTEST_CASES"
-        without_hook_git_environment_command "$python_bin" bash scripts/check.sh --worker "$@"
+        without_hook_git_environment_command "$python_bin" bash scripts/check.sh --worker "$@" || worker_rc=$?
         ;;
 esac
+
+py_bg_rc=0
+if [ -n "$py_bg_pids" ]; then
+    wait_and_flush_py_bg_pids || py_bg_rc=$?
+fi
+if [ "$worker_rc" -ne 0 ]; then
+    exit "$worker_rc"
+fi
+if [ "$py_bg_rc" -ne 0 ]; then
+    exit "$py_bg_rc"
+fi

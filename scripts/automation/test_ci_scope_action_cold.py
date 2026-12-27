@@ -329,6 +329,11 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         self.assertIn("VERIFY_PROOF_BUILD_PROFILE: release", body)
         self.assertIn("- name: Restore verify-proof target cache", body)
         self.assertIn("path: ${{ runner.temp }}/ord-verify-proof-target", body)
+        self.assertIn(
+            "key: ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ needs.scope.outputs.cache_bucket }}",
+            body,
+        )
+        self.assertNotIn("${{ github.sha }}", body)
         self.assertIn("restore-keys: |", body)
         self.assertIn(
             "ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
@@ -338,9 +343,33 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
             "ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-",
             body,
         )
+        main_awslc_save_if = (
+            "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+            " && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'"
+        )
+        self.assertIn("- name: Restore source mtimes from verify-proof target cache", body)
+        self.assertIn(
+            "if: runner.environment == 'github-hosted' && steps.verify_proof_target_cache.outputs.cache-matched-key != ''",
+            body,
+        )
+        self.assertIn(
+            'run: python3 scripts/prune-target-cache.py --restore-mtimes --target "${RUNNER_TEMP}/ord-verify-proof-target" --repo .',
+            body,
+        )
+        self.assertIn("- name: Prepare verify-proof target cache pruning", body)
+        self.assertIn(
+            'run: python3 scripts/prune-target-cache.py --prepare --target "${RUNNER_TEMP}/ord-verify-proof-target" --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"',
+            body,
+        )
+        self.assertIn("- name: Prune stale verify-proof target artifacts", body)
+        self.assertIn(
+            'run: python3 scripts/prune-target-cache.py --target "${RUNNER_TEMP}/ord-verify-proof-target" --repo . --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"',
+            body,
+        )
         self.assertIn("- name: Save verify-proof target cache", body)
-        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", body)
+        self.assertEqual(body.count(main_awslc_save_if), 3)
         self.assertEqual(body.count("build-profile: ${{ env.VERIFY_PROOF_BUILD_PROFILE }}"), 3)
+        self.assertEqual(body.count('cache: "false"'), 3)
         self.assertIn('ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord"', body)
         self.assertNotIn('ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"', body)
 
@@ -370,6 +399,8 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         action_text = action_path.read_text(encoding="utf-8")
         self.assertIn("build-profile:", action_text)
         self.assertIn('default: "release-dist"', action_text)
+        self.assertIn("if ! rustup show active-toolchain >/dev/null 2>&1; then", action_text)
+        self.assertNotIn('"$TOOLCHAIN_INSTALLED" != "true"', action_text)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             ws = Path(tmpdir)

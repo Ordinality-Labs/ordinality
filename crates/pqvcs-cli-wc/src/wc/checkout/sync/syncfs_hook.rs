@@ -1,0 +1,74 @@
+//! Test-only hook for counting and injecting failures into `syncfs_dir`,
+//! thread-local so unit tests can run in parallel.
+
+use std::cell::RefCell;
+use std::io;
+
+#[derive(Default)]
+struct State {
+    calls: usize,
+    fail_on_call: Option<(usize, Option<i32>)>,
+    wave_limits: Option<(usize, usize)>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+pub(crate) fn reset() {
+    STATE.with(|s| *s.borrow_mut() = State::default());
+}
+
+pub(crate) fn set_wave_limits(limits: Option<(usize, usize)>) {
+    STATE.with(|s| {
+        s.borrow_mut().wave_limits = limits;
+    });
+}
+
+pub(super) fn wave_limits() -> Option<(usize, usize)> {
+    STATE.with(|s| s.borrow().wave_limits)
+}
+
+pub(crate) fn fail_on_call(call_index: usize) {
+    STATE.with(|s| {
+        let mut state = s.borrow_mut();
+        state.calls = 0;
+        state.fail_on_call = Some((call_index, None));
+    });
+}
+
+pub(crate) fn fail_on_call_errno(call_index: usize, errno: i32) {
+    STATE.with(|s| {
+        let mut state = s.borrow_mut();
+        state.calls = 0;
+        state.fail_on_call = Some((call_index, Some(errno)));
+    });
+}
+
+pub(crate) fn take_count() -> usize {
+    STATE.with(|s| {
+        let mut state = s.borrow_mut();
+        let calls = state.calls;
+        state.calls = 0;
+        state.fail_on_call = None;
+        calls
+    })
+}
+
+pub(super) fn before_call() -> io::Result<()> {
+    STATE.with(|s| {
+        let mut state = s.borrow_mut();
+        let current = state.calls;
+        state.calls = state.calls.saturating_add(1);
+        if let Some((target, errno)) = state.fail_on_call
+            && target == current
+        {
+            state.fail_on_call = None;
+            return match errno {
+                Some(code) => Err(io::Error::from_raw_os_error(code)),
+                None => Err(io::Error::other("injected syncfs failure")),
+            };
+        }
+        Ok(())
+    })
+}
