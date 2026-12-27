@@ -154,7 +154,7 @@ def _resolve_prebuilt_boundary(cwd: Path) -> Path | None:
     else:
         target_dir = cwd / "target"
     binary_name = "aws_lc_primitive_boundary.exe" if os.name == "nt" else "aws_lc_primitive_boundary"
-    candidate = target_dir / "debug" / "examples" / binary_name
+    candidate = target_dir / "debug" / binary_name
     if candidate.is_file() and os.access(candidate, os.X_OK):
         return candidate
     return None
@@ -186,8 +186,8 @@ class SubprocessPrimitiveBoundary(PrimitiveBoundary):
                         "-q",
                         "--locked",
                         "-p",
-                        "pqvcs-bench",
-                        "--example",
+                        "pqvcs-primitive-boundary",
+                        "--bin",
                         "aws_lc_primitive_boundary",
                     ]
         if isinstance(command, str):
