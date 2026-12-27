@@ -82,7 +82,7 @@ pub struct AttestOidcArgs {
     /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`, `file://...`).
     #[arg(long, value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Optional PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`, or set `PQVCS_CA_BUNDLE`).
+    /// Optional PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`, or set `PQVCS_CA_BUNDLE`; requires `--features https-transport`).
     #[arg(long, value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the ephemeral key must have.
