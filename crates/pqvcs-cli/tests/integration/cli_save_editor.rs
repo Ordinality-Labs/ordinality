@@ -169,3 +169,245 @@ fn save_tty_verbose_template_includes_headers_and_strips_scissor_diff() {
     assert_eq!(described.description, b"Save with verbose diff");
     assert!(!ord.work().join(".ord/LAST_EDITMSG").exists());
 }
+
+#[test]
+fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
+    use std::io;
+
+    use pqvcs_cli::commands::describe::{describe_with_terminal_for_test, DescribeArgs};
+    use pqvcs_cli::commands::merge::{merge_with_terminal_for_test, MergeArgs};
+    use pqvcs_cli::commands::save::save_with_terminal_and_input_for_test;
+    use pqvcs_cli::commands::split::{split_with_terminal_and_input_for_test, SplitArgs};
+    use pqvcs_cli::commands::squash::{
+        squash_with_terminal_and_input_for_test, squash_with_terminal_for_test, SquashArgs,
+    };
+    use pqvcs_cli::CliError;
+
+    struct PanicReader;
+    impl io::Read for PanicReader {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            panic!("hunk selector must not read stdin when non-interactive");
+        }
+    }
+    impl io::BufRead for PanicReader {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            panic!("hunk selector must not read stdin when non-interactive");
+        }
+        fn consume(&mut self, _amt: usize) {}
+    }
+
+    let helper_dir = TestDir::new("non-interactive-sentinel-editor");
+    let editor_marker = helper_dir.path().join("editor-was-invoked");
+    let sentinel_editor = helper_dir.path().join("sentinel-editor.sh");
+    fs::write(
+        &sentinel_editor,
+        format!("#!/bin/sh\ntouch '{}'\nexit 99\n", editor_marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&sentinel_editor, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let ord = OrdHarness::new("non-interactive-commands");
+    init_repo(&ord);
+    write(&ord, "base.txt", b"base\n");
+    ok(ord.run(["save", "-m", "base commit"]));
+
+    let key_store = KeyStore::file(ord.key_dir());
+    let base_ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let agent_ctx =
+        base_ctx
+            .clone()
+            .with_agent_credentials(pqvcs_cli::keys::AgentCredentials::from_str_pair(
+                "00112233",
+                "secret-key",
+            ));
+
+    let mut env = EnvGuard::new();
+    env.remove("VISUAL");
+    env.remove("ORD_NON_INTERACTIVE");
+    env.remove("ORD_AGENT_RUN");
+    env.remove("ORD_AGENT_KEY");
+    env.set("EDITOR", sentinel_editor.as_os_str());
+
+    // 1. `ord describe` without -m must return CliError::Integrate and never spawn $EDITOR.
+    let describe_args = DescribeArgs {
+        revision: None,
+        message: None,
+        force: false,
+        dry_run: false,
+    };
+    let err = describe_with_terminal_for_test(
+        &describe_args,
+        &base_ctx.clone().with_non_interactive(true),
+        &key_store,
+        true,
+    )
+    .unwrap_err();
+    assert!(matches!(err, CliError::Integrate(_)), "{err:?}");
+
+    env.set("ORD_NON_INTERACTIVE", "1");
+    let err =
+        describe_with_terminal_for_test(&describe_args, &base_ctx, &key_store, true).unwrap_err();
+    assert!(matches!(err, CliError::Integrate(_)), "{err:?}");
+    env.remove("ORD_NON_INTERACTIVE");
+
+    let err =
+        describe_with_terminal_for_test(&describe_args, &agent_ctx, &key_store, true).unwrap_err();
+    assert!(matches!(err, CliError::Integrate(_)), "{err:?}");
+    assert!(!editor_marker.exists(), "describe spawned $EDITOR");
+
+    // 2. `ord save` without -m skips $EDITOR under --non-interactive and ORD_NON_INTERACTIVE=1.
+    let save_args = SaveArgs {
+        message: None,
+        include: Vec::new(),
+        allow_empty: false,
+        no_verify: false,
+        amend: false,
+        verbose: false,
+        patch: false,
+        paths: Vec::new(),
+    };
+    write(&ord, "a.txt", b"one\n");
+    save_with_terminal_for_test(
+        &save_args,
+        &base_ctx.clone().with_non_interactive(true),
+        &key_store,
+        true,
+    )
+    .unwrap();
+    assert!(
+        !editor_marker.exists(),
+        "save --non-interactive spawned $EDITOR"
+    );
+
+    write(&ord, "b.txt", b"two\n");
+    env.set("ORD_NON_INTERACTIVE", "1");
+    save_with_terminal_for_test(&save_args, &base_ctx, &key_store, true).unwrap();
+    env.remove("ORD_NON_INTERACTIVE");
+    assert!(
+        !editor_marker.exists(),
+        "save ORD_NON_INTERACTIVE spawned $EDITOR"
+    );
+
+    // Agent run skips $EDITOR (fails later on undelegated test agent key, never spawning editor).
+    write(&ord, "c.txt", b"three\n");
+    let _ = save_with_terminal_for_test(&save_args, &agent_ctx, &key_store, true);
+    assert!(!editor_marker.exists(), "save in agent run spawned $EDITOR");
+
+    // 3. `ord save -p`, `ord squash -p`, and `ord split -p` fail fast without reading stdin.
+    let save_patch_args = SaveArgs {
+        patch: true,
+        ..save_args
+    };
+    for ctx_case in [
+        base_ctx.clone().with_non_interactive(true),
+        agent_ctx.clone(),
+    ] {
+        let err = save_with_terminal_and_input_for_test(
+            &save_patch_args,
+            &ctx_case,
+            &key_store,
+            true,
+            &mut PanicReader,
+        )
+        .unwrap_err();
+        assert!(matches!(err, CliError::Editor(_)), "{err:?}");
+    }
+
+    let squash_patch_args = SquashArgs {
+        revision: None,
+        from: None,
+        into: None,
+        message: None,
+        force: false,
+        patch: true,
+        dry_run: false,
+        paths: Vec::new(),
+    };
+    for ctx_case in [
+        base_ctx.clone().with_non_interactive(true),
+        agent_ctx.clone(),
+    ] {
+        let err = squash_with_terminal_and_input_for_test(
+            &squash_patch_args,
+            &ctx_case,
+            &key_store,
+            true,
+            &mut PanicReader,
+        )
+        .unwrap_err();
+        assert!(matches!(err, CliError::Editor(_)), "{err:?}");
+    }
+
+    let split_patch_args = SplitArgs {
+        revision: None,
+        message: None,
+        force: false,
+        patch: true,
+        dry_run: false,
+        paths: Vec::new(),
+    };
+    for ctx_case in [
+        base_ctx.clone().with_non_interactive(true),
+        agent_ctx.clone(),
+    ] {
+        let err = split_with_terminal_and_input_for_test(
+            &split_patch_args,
+            &ctx_case,
+            &key_store,
+            true,
+            &mut PanicReader,
+        )
+        .unwrap_err();
+        assert!(matches!(err, CliError::Editor(_)), "{err:?}");
+    }
+
+    // 4. `ord squash` without -m when both source and dest have descriptions skips $EDITOR.
+    ok(ord.run(["save", "-m", "dest desc"]));
+    write(&ord, "d.txt", b"four\n");
+    ok(ord.run(["save", "-m", "source desc"]));
+    let squash_args = SquashArgs {
+        revision: Some("@-".to_owned()),
+        from: None,
+        into: None,
+        message: None,
+        force: false,
+        patch: false,
+        dry_run: false,
+        paths: Vec::new(),
+    };
+    squash_with_terminal_for_test(
+        &squash_args,
+        &base_ctx.clone().with_non_interactive(true),
+        &key_store,
+        true,
+    )
+    .unwrap();
+    assert!(
+        !editor_marker.exists(),
+        "squash --non-interactive spawned $EDITOR"
+    );
+
+    // 5. `ord merge` without -m on divergent branches skips $EDITOR.
+    ok(ord.run(["branch", "create", "side"]));
+    write(&ord, "main_side.txt", b"main\n");
+    ok(ord.run(["save", "-m", "main change"]));
+    ok(ord.run(["switch", "side"]));
+    write(&ord, "other_side.txt", b"side\n");
+    ok(ord.run(["save", "-m", "side change"]));
+    ok(ord.run(["switch", "main"]));
+
+    let merge_args = MergeArgs {
+        revisions: vec!["side".to_owned()],
+        message: None,
+        no_ff: false,
+        force: false,
+        dry_run: false,
+    };
+    env.set("ORD_NON_INTERACTIVE", "1");
+    merge_with_terminal_for_test(&merge_args, &base_ctx, &key_store, true).unwrap();
+    env.remove("ORD_NON_INTERACTIVE");
+    assert!(
+        !editor_marker.exists(),
+        "merge ORD_NON_INTERACTIVE spawned $EDITOR"
+    );
+}

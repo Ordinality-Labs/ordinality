@@ -105,7 +105,7 @@ fn merge_with_terminal(
     if args.dry_run {
         return merge_dry_run(args, ctx);
     }
-    let message = if args.message.is_none() && is_terminal && !ctx.is_json() {
+    let message = if args.message.is_none() && ctx.is_interactive(is_terminal) && !ctx.is_json() {
         let prompt = {
             let repo = ctx.open_repo(LockMode::Read)?;
             super::bisect::refuse_bisect_in_progress(&repo)?;

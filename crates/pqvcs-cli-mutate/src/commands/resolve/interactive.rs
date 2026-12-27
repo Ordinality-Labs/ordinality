@@ -139,7 +139,7 @@ pub(super) fn resolve_interactive_in(
     output: &mut dyn Write,
     is_tty: bool,
 ) -> Result<(), CliError> {
-    if !is_tty {
+    if !ctx.is_interactive(is_tty) {
         let list = render_conflict_list(ctx, None, raw_paths)?;
         return write_out(output, &list);
     }

@@ -134,6 +134,13 @@ struct GlobalArgs {
     /// Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose.
     #[arg(long = "json", global = true, help_heading = "Global Options")]
     json: bool,
+    /// Disable interactive prompts and editor launches; fail fast or use non-interactive defaults.
+    #[arg(
+        long = "non-interactive",
+        global = true,
+        help_heading = "Global Options"
+    )]
+    non_interactive: bool,
     /// Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds).
     #[arg(
         long = "lock-timeout",
@@ -587,7 +594,8 @@ fn run_with_sinks(
             Some((stdout, stderr)) => base.with_output_buffers(stdout, stderr),
             None => base,
         }
-        .with_presentation(presentation);
+        .with_presentation(presentation)
+        .with_non_interactive(cli.global.non_interactive);
         return version::version(a, &ctx);
     }
     let resolved = match caller_cwd {
@@ -603,6 +611,7 @@ fn run_with_sinks(
         None => resolved,
     }
     .with_presentation(presentation)
+    .with_non_interactive(cli.global.non_interactive)
     .with_lock_timeout(cli.global.lock_timeout)
     .with_command_label(command_label(&cli.command));
     presentation.verbose(&format!(
