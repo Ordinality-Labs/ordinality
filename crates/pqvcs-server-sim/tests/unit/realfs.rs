@@ -386,3 +386,288 @@ fn realfs_parallel_batch_64_objects_and_sync_dirs_preserve_invariants() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn realfs_linux_syncfs_threshold_transitions_and_descriptor_release() {
+    use pqvcs_server_sim::realfs::{syncfs_hook, LINUX_SYNCFS_THRESHOLD};
+
+    assert_eq!(LINUX_SYNCFS_THRESHOLD, 2);
+
+    let root = TempRoot::new("linux-syncfs-threshold");
+    let mut storage = RealFs::new(root.path.clone());
+    syncfs_hook::reset();
+
+    // Below threshold: 1 staged write uses per-file sync_all, not syncfs.
+    let p0 = StoragePath::parse(b"objects/s0/obj-0").expect("valid path");
+    let outcomes = storage
+        .create_exclusive_batch(&[(&p0, b"single")])
+        .expect("single-item batch");
+    assert_eq!(outcomes, vec![CreateExclusiveOutcome::Created]);
+    let (syncfs_calls, file_syncs, dir_syncs, retained) = syncfs_hook::take_counts();
+    assert_eq!(syncfs_calls, 0);
+    assert_eq!(file_syncs, 1);
+    assert_eq!(dir_syncs, 0);
+    assert_eq!(retained, None);
+
+    // Below threshold: 1 unique directory (even with duplicate entries) uses sync_dir.
+    let s0 = StoragePath::parse(b"objects/s0").expect("dir path");
+    storage.sync_dirs(&[&s0, &s0]).expect("single unique dir");
+    let (syncfs_calls, file_syncs, dir_syncs, _) = syncfs_hook::take_counts();
+    assert_eq!(syncfs_calls, 0);
+    assert_eq!(file_syncs, 0);
+    assert_eq!(dir_syncs, 1);
+
+    // Mixed batch with 1 existing + 1 new has only 1 staged write (< threshold).
+    let p1 = StoragePath::parse(b"objects/s1/obj-1").expect("valid path");
+    let outcomes = storage
+        .create_exclusive_batch(&[(&p0, b"ignored"), (&p1, b"second")])
+        .expect("mixed single-new batch");
+    assert_eq!(
+        outcomes,
+        vec![
+            CreateExclusiveOutcome::AlreadyExists,
+            CreateExclusiveOutcome::Created,
+        ]
+    );
+    let (syncfs_calls, file_syncs, dir_syncs, retained) = syncfs_hook::take_counts();
+    assert_eq!(syncfs_calls, 0);
+    assert_eq!(file_syncs, 1);
+    assert_eq!(dir_syncs, 0);
+    assert_eq!(retained, None);
+
+    // At threshold (2 staged writes across 2 dirs) + 2 unique dirs:
+    // 1 syncfs in Phase 1, 1 syncfs in Phase 2, 0 fallback syncs, 0 retained handles.
+    let p2 = StoragePath::parse(b"objects/s0/obj-2").expect("valid path");
+    let p3 = StoragePath::parse(b"objects/s1/obj-3").expect("valid path");
+    let outcomes = storage
+        .create_exclusive_batch(&[(&p2, b"alpha"), (&p3, b"beta")])
+        .expect("threshold batch");
+    assert_eq!(
+        outcomes,
+        vec![
+            CreateExclusiveOutcome::Created,
+            CreateExclusiveOutcome::Created,
+        ]
+    );
+    let s1 = StoragePath::parse(b"objects/s1").expect("dir path");
+    storage.sync_dirs(&[&s0, &s1]).expect("threshold sync_dirs");
+    let (syncfs_calls, file_syncs, dir_syncs, retained) = syncfs_hook::take_counts();
+    assert_eq!(syncfs_calls, 2);
+    assert_eq!(file_syncs, 0);
+    assert_eq!(dir_syncs, 0);
+    assert_eq!(retained, Some(0));
+
+    // Larger batch (16 objects across 4 dirs) also releases all descriptors and uses 2 syncfs.
+    let mut paths = Vec::with_capacity(16);
+    let mut payloads = Vec::with_capacity(16);
+    for i in 0..16u8 {
+        paths.push(
+            StoragePath::parse(format!("objects/s{}/batch-{i:02}", i % 4).as_bytes())
+                .expect("valid path"),
+        );
+        payloads.push(vec![i.wrapping_add(11); 1024]);
+    }
+    let batch: Vec<(&StoragePath, &[u8])> = paths
+        .iter()
+        .zip(&payloads)
+        .map(|(p, b)| (p, b.as_slice()))
+        .collect();
+    let outcomes = storage
+        .create_exclusive_batch(&batch)
+        .expect("16-object batch");
+    assert!(outcomes
+        .iter()
+        .all(|o| *o == CreateExclusiveOutcome::Created));
+    let s2 = StoragePath::parse(b"objects/s2").expect("dir path");
+    let s3 = StoragePath::parse(b"objects/s3").expect("dir path");
+    storage
+        .sync_dirs(&[&s0, &s1, &s2, &s3])
+        .expect("4-dir sync_dirs");
+    let (syncfs_calls, file_syncs, dir_syncs, retained) = syncfs_hook::take_counts();
+    assert_eq!(syncfs_calls, 2);
+    assert_eq!(file_syncs, 0);
+    assert_eq!(dir_syncs, 0);
+    assert_eq!(retained, Some(0));
+
+    let mut buf = vec![0u8; 1024];
+    for (path, expected) in paths.iter().zip(&payloads) {
+        let n = storage.read_at(path, 0, &mut buf).expect("read back");
+        assert_eq!(&buf[..n], expected.as_slice());
+    }
+    let scan = RealFs::scan_readonly(&root.path).expect("scan readonly");
+    assert_eq!(
+        scan,
+        RealFsArtifactScan {
+            temporary_files: 0,
+            lock_directories: 0,
+            logical_objects: 20,
+            corrupt_objects: 0,
+            unexpected_entries: 0,
+        }
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn realfs_linux_syncfs_enosys_and_eperm_fall_back_to_parallel_syncs() {
+    use pqvcs_server_sim::realfs::syncfs_hook;
+
+    for (label, errno) in [
+        ("enosys", rustix::io::Errno::NOSYS.raw_os_error()),
+        ("eperm", rustix::io::Errno::PERM.raw_os_error()),
+    ] {
+        let root = TempRoot::new(&format!("linux-fallback-{label}"));
+        let mut storage = RealFs::new(root.path.clone());
+
+        let mut paths = Vec::with_capacity(8);
+        let mut payloads = Vec::with_capacity(8);
+        for i in 0..8u8 {
+            paths.push(
+                StoragePath::parse(format!("objects/s{}/obj-{i:02}", i % 4).as_bytes())
+                    .expect("valid path"),
+            );
+            payloads.push(vec![i.wrapping_mul(17).wrapping_add(3); 2048]);
+        }
+        let batch: Vec<(&StoragePath, &[u8])> = paths
+            .iter()
+            .zip(&payloads)
+            .map(|(p, b)| (p, b.as_slice()))
+            .collect();
+
+        syncfs_hook::fail_with_errno(errno);
+        let outcomes = storage
+            .create_exclusive_batch(&batch)
+            .expect("batch falls back on unsupported syncfs");
+        assert_eq!(outcomes.len(), 8);
+        assert!(outcomes
+            .iter()
+            .all(|o| *o == CreateExclusiveOutcome::Created));
+
+        let dirs: Vec<StoragePath> = (0..4)
+            .map(|s| StoragePath::parse(format!("objects/s{s}").as_bytes()).expect("dir path"))
+            .collect();
+        let dir_refs: Vec<&StoragePath> = dirs.iter().collect();
+        storage
+            .sync_dirs(&dir_refs)
+            .expect("sync_dirs falls back on unsupported syncfs");
+
+        let (syncfs_calls, file_syncs, dir_syncs, retained) = syncfs_hook::take_counts();
+        assert_eq!(syncfs_calls, 2, "{label}: attempted syncfs in both phases");
+        assert_eq!(file_syncs, 8, "{label}: reopened and synced all 8 files");
+        assert_eq!(dir_syncs, 4, "{label}: synced all 4 unique dirs");
+        assert_eq!(
+            retained,
+            Some(0),
+            "{label}: handles were released before fallback"
+        );
+
+        let mut buf = vec![0u8; 2048];
+        for (path, expected) in paths.iter().zip(&payloads) {
+            let n = storage.read_at(path, 0, &mut buf).expect("read back");
+            assert_eq!(&buf[..n], expected.as_slice());
+        }
+        let scan = RealFs::scan_readonly(&root.path).expect("scan readonly");
+        assert_eq!(
+            scan,
+            RealFsArtifactScan {
+                temporary_files: 0,
+                lock_directories: 0,
+                logical_objects: 8,
+                corrupt_objects: 0,
+                unexpected_entries: 0,
+            }
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn realfs_linux_sync_dirs_multi_directory_not_found_fails_closed() {
+    use pqvcs_server_sim::realfs::syncfs_hook;
+
+    let root = TempRoot::new("linux-sync-dirs-not-found");
+    let mut storage = RealFs::new(root.path.clone());
+
+    let p0 = StoragePath::parse(b"objects/s0/a").expect("valid path");
+    let p1 = StoragePath::parse(b"objects/s1/b").expect("valid path");
+    storage
+        .create_exclusive_batch(&[(&p0, b"a"), (&p1, b"b")])
+        .expect("seed dirs");
+    let _ = syncfs_hook::take_counts();
+
+    let s0 = StoragePath::parse(b"objects/s0").expect("dir path");
+    let s1 = StoragePath::parse(b"objects/s1").expect("dir path");
+    let missing = StoragePath::parse(b"objects/missing").expect("missing path");
+
+    for case in [
+        vec![&s0, &missing],
+        vec![&missing, &s0],
+        vec![&s0, &s1, &missing],
+    ] {
+        syncfs_hook::reset();
+        assert_eq!(storage.sync_dirs(&case), Err(StorageFailure::NotFound));
+        let (syncfs_calls, _, dir_syncs, _) = syncfs_hook::take_counts();
+        assert_eq!(syncfs_calls, 0);
+        assert_eq!(dir_syncs, 0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn realfs_linux_syncfs_256_object_batch_uses_two_barriers() {
+    use pqvcs_server_sim::realfs::syncfs_hook;
+
+    let root = TempRoot::new("linux-syncfs-256");
+    let mut storage = RealFs::new(root.path.clone());
+    syncfs_hook::reset();
+
+    let mut paths = Vec::with_capacity(256);
+    let mut payloads = Vec::with_capacity(256);
+    for i in 0..256u16 {
+        paths.push(
+            StoragePath::parse(format!("objects/s{:02x}/obj-{i:03}", i % 16).as_bytes())
+                .expect("valid path"),
+        );
+        payloads.push(vec![(i as u8).wrapping_mul(29).wrapping_add(5); 4096]);
+    }
+    let batch: Vec<(&StoragePath, &[u8])> = paths
+        .iter()
+        .zip(&payloads)
+        .map(|(p, b)| (p, b.as_slice()))
+        .collect();
+
+    let outcomes = storage
+        .create_exclusive_batch(&batch)
+        .expect("256-object batch");
+    assert_eq!(outcomes.len(), 256);
+    assert!(outcomes
+        .iter()
+        .all(|o| *o == CreateExclusiveOutcome::Created));
+
+    let dirs: Vec<StoragePath> = (0..16u8)
+        .map(|s| StoragePath::parse(format!("objects/s{s:02x}").as_bytes()).expect("dir path"))
+        .collect();
+    let objects_root = StoragePath::parse(b"objects").expect("objects root");
+    let mut dir_refs: Vec<&StoragePath> = dirs.iter().collect();
+    dir_refs.push(&objects_root);
+    storage.sync_dirs(&dir_refs).expect("256-object sync_dirs");
+
+    let (syncfs_calls, file_syncs, dir_syncs, retained) = syncfs_hook::take_counts();
+    assert_eq!(syncfs_calls, 2);
+    assert_eq!(file_syncs, 0);
+    assert_eq!(dir_syncs, 0);
+    assert_eq!(retained, Some(0));
+
+    let scan = RealFs::scan_readonly(&root.path).expect("scan readonly");
+    assert_eq!(
+        scan,
+        RealFsArtifactScan {
+            temporary_files: 0,
+            lock_directories: 0,
+            logical_objects: 256,
+            corrupt_objects: 0,
+            unexpected_entries: 0,
+        }
+    );
+}
