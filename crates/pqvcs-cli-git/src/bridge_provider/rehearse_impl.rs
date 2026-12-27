@@ -939,5 +939,4 @@ pub(super) fn git_push_branches(
 }
 
 #[cfg(test)]
-#[path = "rehearse_impl_tests.rs"]
 mod tests;

@@ -295,7 +295,7 @@ not block M9a.
   state report; LFS missing-object detection in status and doctor
   (design section 4). No Tree change.
 - **Tests:** `crates/pqvcs-cli/tests/integration/cli_submodule.rs`,
-  `crates/pqvcs-cli-inspect/src/commands/log/git_tests.rs` additions, LFS fixtures
+  `crates/pqvcs-cli/tests/integration/cli_git_status_log.rs` additions, LFS fixtures
   with and without git-lfs installed.
 
 - [x] Gitlink pointers round-trip through import, export and checkout,
