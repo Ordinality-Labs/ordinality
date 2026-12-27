@@ -4,7 +4,10 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{PoisonError, RwLock};
 
-use super::{try_map_parallel, verified, verify_bytes, ObjectStore, PreparedObject};
+use super::{
+    try_map_parallel_with_bytes, verified, verify_bytes, ObjectStore, PreparedObject,
+    PARALLEL_MIN_BYTES,
+};
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::object::check_object;
@@ -84,7 +87,10 @@ impl ObjectStore for MemoryStore {
             [single] => return Ok(vec![self.put(single)?]),
             _ => {}
         }
-        let ids = try_map_parallel(encoded, |bytes| {
+        let total_bytes = encoded
+            .iter()
+            .fold(0usize, |acc, bytes| acc.saturating_add(bytes.len()));
+        let ids = try_map_parallel_with_bytes(encoded, total_bytes, |bytes| {
             check_object(bytes)?;
             Ok(ObjectId::of_encoded(self.alg, bytes))
         })?;
@@ -127,6 +133,7 @@ impl ObjectStore for MemoryStore {
             [single] => return Ok(vec![self.get(single)?]),
             _ => {}
         }
+        let mut total_bytes: usize = 0;
         let raw_bytes = {
             let objects = self.objects.read().unwrap_or_else(PoisonError::into_inner);
             let mut entries = Vec::with_capacity(ids.len());
@@ -135,16 +142,25 @@ impl ObjectStore for MemoryStore {
                     .get(*id)
                     .cloned()
                     .ok_or_else(|| KernelError::NotFound((*id).clone()))?;
+                total_bytes = total_bytes.saturating_add(bytes.len());
                 entries.push(bytes);
             }
             entries
         };
-        let pairs: Vec<(&ObjectId, &[u8])> = ids
-            .iter()
-            .copied()
-            .zip(raw_bytes.iter().map(Vec::as_slice))
-            .collect();
-        try_map_parallel(&pairs, |(id, bytes)| verify_bytes(id, bytes))?;
+        if total_bytes < PARALLEL_MIN_BYTES {
+            for (id, bytes) in ids.iter().zip(raw_bytes.iter()) {
+                verify_bytes(id, bytes)?;
+            }
+        } else {
+            let pairs: Vec<(&ObjectId, &[u8])> = ids
+                .iter()
+                .copied()
+                .zip(raw_bytes.iter().map(Vec::as_slice))
+                .collect();
+            try_map_parallel_with_bytes(&pairs, total_bytes, |(id, bytes)| {
+                verify_bytes(id, bytes)
+            })?;
+        }
         Ok(raw_bytes)
     }
 }

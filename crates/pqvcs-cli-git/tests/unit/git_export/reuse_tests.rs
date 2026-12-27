@@ -433,3 +433,65 @@ fn export_reuses_unchanged_custom_filter_and_respects_config_change_and_opt_out(
         b"hapunatrq 0\n"
     );
 }
+
+#[test]
+fn export_reads_packed_parent_trees_with_zero_loose_opens() {
+    let mut scratch = Scratch::new();
+    let (rev1, sub_tree) = {
+        let repo = &scratch.fixture.repo;
+        let sub = tree(
+            repo,
+            vec![entry(b"a.txt", EntryKind::File, blob(repo, b"alpha\n"))],
+        );
+        let root_tree = tree(
+            repo,
+            vec![
+                entry(b"sub", EntryKind::Directory, sub.clone()),
+                entry(b"root.txt", EntryKind::File, blob(repo, b"v1\n")),
+            ],
+        );
+        (scratch.revision(1, &root_tree, &[]), sub)
+    };
+    let view1 = scratch.save(&rev1, &[(b"main", &rev1)]);
+    let report1 = scratch.plan();
+    scratch.remember_export(&view1, &report1);
+
+    // Publish refs and pack all historical Git objects so none remain loose.
+    let head_hex = hex::encode(report1.commits[0].git.bytes());
+    scratch.git(&["update-ref", "refs/heads/main", &head_hex]);
+    scratch.git(&["gc", "--quiet", "--prune=now"]);
+
+    let rev2 = {
+        let repo = &scratch.fixture.repo;
+        let root_tree = tree(
+            repo,
+            vec![
+                entry(b"sub", EntryKind::Directory, sub_tree),
+                entry(b"root.txt", EntryKind::File, blob(repo, b"v2\n")),
+            ],
+        );
+        scratch.revision(2, &root_tree, &[rev1])
+    };
+    scratch.save(&rev2, &[(b"main", &rev2)]);
+
+    let _ = pqvcs_cli_git::git::objects::zlib::take_loose_object_opens();
+    let _ = pqvcs_cli_git::git::objects::take_cat_file_starts();
+    let report2 = scratch.plan();
+    assert_eq!(
+        pqvcs_cli_git::git::objects::zlib::take_loose_object_opens(),
+        0,
+        "export reading packed parent trees must not probe missing loose object files"
+    );
+    assert_eq!(
+        pqvcs_cli_git::git::objects::take_cat_file_starts(),
+        0,
+        "export reading packed parent trees must stay in-process"
+    );
+    let record2 = scratch.record_of(&report2.commits[0]);
+    let git_root2 = parse_commit_body(FORMAT, &record2.body).unwrap().tree;
+    let root_entries2 = scratch.tree_of(&git_root2);
+    assert_eq!(
+        scratch.raw("blob", &get(&root_entries2, b"root.txt").id),
+        b"v2\n"
+    );
+}

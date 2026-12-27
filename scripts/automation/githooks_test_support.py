@@ -33,6 +33,7 @@ BAD_LINUX_HOME = "/" + "home" + "/" + "jdoe/work"
 LEGACY_WORD = "s" + "or"
 LEGACY_DOT = "." + LEGACY_WORD
 LEGACY_BRAND = "successor-" + "ordinal"
+NOOP_STUB_MARKER = "# no-op test stub"
 
 _TEMPLATE_CACHE: tuple[tempfile.TemporaryDirectory[str], Path, str, Path, str] | None = None
 _TEMPLATE_CACHE_PID: int | None = None
@@ -116,6 +117,11 @@ def get_template_fixture(
     git(hook_repo, "commit", "-m", "initial")
     hook_head_sha = git(hook_repo, "rev-parse", "HEAD")
 
+    if os.name != "nt":
+        py_shim_dir = template_root / "py_shim"
+        py_shim_dir.mkdir(exist_ok=True)
+        write_executable(py_shim_dir / "python3", python3_noop_shim_script())
+
     _TEMPLATE_CACHE = (template_tmp, rename_repo, rename_old_sha, hook_repo, hook_head_sha)
     _TEMPLATE_CACHE_PID = pid
     if _CLEANUP_REGISTERED_PID != pid:
@@ -139,6 +145,37 @@ def link_tool(found: str, target: Path) -> None:
 
 def shell_path(path: Path | str) -> str:
     return str(path).replace("\\", "/")
+
+
+def python3_noop_shim_script() -> str:
+    """Return a POSIX sh wrapper that short-circuits `# no-op test stub` scripts."""
+    return (
+        "#!/bin/sh\n"
+        'case "${1:-}" in\n'
+        '  ""|-*) ;;\n'
+        "  *)\n"
+        '    if [ -f "$1" ]; then\n'
+        '      _first_line=""\n'
+        "      {\n"
+        "        IFS= read -r _first_line || true\n"
+        f'        if [ "$_first_line" = "{NOOP_STUB_MARKER}" ]; then\n'
+        '          _extra_line=""\n'
+        '          while IFS= read -r _extra_line || [ -n "$_extra_line" ]; do\n'
+        '            if [ -n "$_extra_line" ]; then\n'
+        '              _first_line=""\n'
+        "              break\n"
+        "            fi\n"
+        "          done\n"
+        "        fi\n"
+        '      } < "$1" 2>/dev/null\n'
+        f'      if [ "$_first_line" = "{NOOP_STUB_MARKER}" ]; then\n'
+        "        exit 0\n"
+        "      fi\n"
+        "    fi\n"
+        "    ;;\n"
+        "esac\n"
+        f'exec "{shell_path(sys.executable)}" "$@"\n'
+    )
 
 
 def copy_hook_support_into(
@@ -184,7 +221,7 @@ def copy_hook_support_into(
             if impl_source != (ROOT / relative) and impl_source.is_file():
                 shutil.copy2(impl_source, target.with_name(impl_name))
         else:
-            write_text(target, "# no-op test stub\n")
+            write_text(target, f"{NOOP_STUB_MARKER}\n")
 
     write_text(
         repo / "scripts" / "test_doc_honesty.py",
@@ -242,9 +279,11 @@ def cargo_stub_script(
     log_env: str = "HOOK_TEST_CARGO_LOG",
     check_git_env: bool = False,
     real_cargo_metadata: str | None = None,
+    cached_cargo_metadata_path: Path | str | None = None,
     nextest_ok: bool = False,
 ) -> str:
-    lines = ["#!/usr/bin/env bash" if real_cargo_metadata else "#!/bin/sh"]
+    use_real_metadata = bool(real_cargo_metadata) and not cached_cargo_metadata_path
+    lines = ["#!/usr/bin/env bash" if use_real_metadata else "#!/bin/sh"]
     if check_git_env:
         lines.extend(
             [
@@ -254,7 +293,16 @@ def cargo_stub_script(
                 "fi",
             ]
         )
-    if real_cargo_metadata:
+    if cached_cargo_metadata_path:
+        lines.extend(
+            [
+                'if [ "${1:-}" = "metadata" ]; then',
+                f'  cat "{shell_path(cached_cargo_metadata_path)}"',
+                "  exit 0",
+                "fi",
+            ]
+        )
+    elif real_cargo_metadata:
         preinstalled_tc = resolve_preinstalled_rustup_toolchain()
         metadata_exec = (
             f'  RUSTUP_TOOLCHAIN="{preinstalled_tc}" exec "{shell_path(real_cargo_metadata)}" "$@"'
@@ -412,6 +460,20 @@ class GitHooksTestBase(unittest.TestCase):
             )
         return bin_dir
 
+    def _ensure_python3_noop_shim_dir(self) -> Path | None:
+        if os.name == "nt":
+            return None
+        template_tmp = getattr(self, "_template_tmp", None)
+        if template_tmp is not None:
+            cached_dir = Path(template_tmp.name) / "py_shim"
+            if (cached_dir / "python3").is_file():
+                return cached_dir
+        shim_dir = self.tmp_root / "py_shim"
+        if not (shim_dir / "python3").is_file():
+            shim_dir.mkdir(exist_ok=True)
+            write_executable(shim_dir / "python3", python3_noop_shim_script())
+        return shim_dir
+
     def hook_env(self, bin_dir, **values):
         env = os.environ.copy()
         # The hooks treat OS=Windows_NT as a Windows host before they look at uname,
@@ -422,7 +484,14 @@ class GitHooksTestBase(unittest.TestCase):
             # Git sh puts /usr/bin ahead of PATH, so a stub uname is never found there;
             # an exported shell function takes priority over any executable.
             env["BASH_FUNC_uname%%"] = f'() {{ cat "{shell_path(uname_value)}"; }}'
-        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+        path_parts = [str(bin_dir)]
+        shim_dir = self._ensure_python3_noop_shim_dir()
+        if shim_dir is not None:
+            path_parts.append(str(shim_dir))
+        existing_path = env.get("PATH", "")
+        if existing_path:
+            path_parts.append(existing_path)
+        env["PATH"] = os.pathsep.join(path_parts)
         for key, value in values.items():
             env[key] = shell_path(value)
         return env
@@ -622,7 +691,12 @@ def make_standalone_minimal_path(tmp_root: Path, name: str, *, include_npm: bool
         found = shutil.which(tool)
         if found:
             link_tool(found, bin_dir / tool)
-    write_executable(bin_dir / "python3", f'#!/bin/sh\nexec "{shell_path(sys.executable)}" "$@"\n')
+    write_executable(
+        bin_dir / "python3",
+        python3_noop_shim_script()
+        if os.name != "nt"
+        else f'#!/bin/sh\nexec "{shell_path(sys.executable)}" "$@"\n',
+    )
     if include_npm:
         write_npm_stub(bin_dir)
     if include_cargo:
