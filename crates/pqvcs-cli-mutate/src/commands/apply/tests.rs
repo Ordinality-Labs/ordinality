@@ -1,8 +1,7 @@
-use pqvcs_cli_engine::commands::apply_core::hunk::{
+use super::hunk::{
     apply_hunks_exact, diagnose_bytes_line_ending_mismatch, diagnose_hunk_line_ending_mismatch,
     expected_deleted_file, materialize_created_file, synthesize_three_way, LineEndingMismatch,
 };
-
 use super::parser::{parse_patch, strip_and_validate_path, HunkLineKind, PatchOp};
 use crate::wc::merge::{merge_text, MergeOutcome};
 
