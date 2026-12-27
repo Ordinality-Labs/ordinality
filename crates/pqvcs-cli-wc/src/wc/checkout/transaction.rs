@@ -388,10 +388,10 @@ fn pre_stage_writes_linux(
 
     for (path, entry) in &upfront.writes {
         if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
-            continue;
+            break;
         }
         if path.split(|&b| b == b'/').any(is_hfs_repository_alias) {
-            continue;
+            break;
         }
         // Skip if any ancestor is being removed or written in this checkout.
         let ancestor_conflict = ancestors(path).any(|anc| {
@@ -403,14 +403,12 @@ fn pre_stage_writes_linux(
             break;
         }
         let Some(abs) = abs_path(repo.root(), path) else {
-            continue;
+            break;
         };
         let parent = abs.parent().unwrap_or_else(|| repo.root());
-        let parent_meta = match fs::symlink_metadata(parent) {
-            Ok(m) if is_real_dir(&m) && m.dev() == repo_dev => m,
-            _ => continue,
-        };
-        let _ = parent_meta;
+        if !fs::symlink_metadata(parent).is_ok_and(|m| is_real_dir(&m) && m.dev() == repo_dev) {
+            break;
+        }
 
         // Read target blob and check wave byte budget before creating temp file.
         let bytes = pqvcs_kernel::chunk::read_file(store, &entry.target)?;
@@ -805,6 +803,9 @@ pub(super) fn write_entries_with_prestaged(
     if let Some(rest) = writes.get(remaining_start..)
         && !rest.is_empty()
     {
+        // Drop any unconsumed pre-staged temp files before `ctx.write_entries`
+        // stages with the same checkout nonce so temp names cannot collide.
+        *pre_staged = PreStagedWrites::default();
         ctx.write_entries(rest, actions)?;
     }
     Ok(())

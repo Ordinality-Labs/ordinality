@@ -795,3 +795,71 @@ fn linux_syncfs_splits_waves_to_avoid_dir_fd_cache_evictions() {
         }
     }
 }
+
+#[test]
+fn coalesced_transaction_mixed_non_prestageable_and_regular_writes_avoid_temp_collision() {
+    use pqvcs_cli_core::ops::PendingOp;
+    use pqvcs_kernel::clock::{Clock, SystemClock};
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::{Change, ChangeId};
+    use pqvcs_kernel::record::op_type;
+
+    let mut f = setup();
+    write(&f, "z_existing.txt", b"v1");
+    assert!(snap(&mut f));
+    let from = current_tree(&f);
+
+    // `a_newdir/first.txt` sorts before `z_existing.txt` and its parent does
+    // not exist on disk yet, so pre-staging cannot stage it. `z_existing.txt`
+    // is a regular file in an existing directory. Previously, pre-staging
+    // `z_existing.txt` after skipping `a_newdir/first.txt` left an unconsumed
+    // `.ord-tmp-<nonce>-1` that collided with `ctx.write_entries` (`EEXIST`).
+    let mut map = current_flat(&f);
+    map = with(map, "a_newdir/first.txt", Some(file(&f, b"nested")));
+    map = with(map, "z_existing.txt", Some(file(&f, b"v2")));
+    let to = tree_of(&f, &map);
+
+    let view_id = f.idx.current_view().unwrap().clone();
+    let view = pqvcs_cli_core::helpers::load_view(f.repo.store(), &view_id).unwrap();
+    let prev_wc = f.repo.workspace_working_copy(&view).unwrap().clone();
+    let new_change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![prev_wc],
+        predecessors: Vec::new(),
+        tree: to.clone(),
+        description: b"mixed writes".to_vec(),
+        time: SystemClock.now(),
+    };
+    let batch = f.repo.store().batch();
+    let rev_id = batch.put(&new_change.encode().unwrap()).unwrap();
+    let next_view = view
+        .with_workspace_revision(f.repo.workspace_name().as_bytes(), rev_id.clone())
+        .unwrap();
+    batch.put(&next_view.encode().unwrap()).unwrap();
+
+    execute_transaction(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        CheckoutTx {
+            from: &from,
+            to: &to,
+            ops: &[PendingOp {
+                op_type: op_type::RESTORE,
+                view: &next_view,
+                created: std::slice::from_ref(&rev_id),
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: None,
+            head_transition: None,
+            skip_checkout: false,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(read(&f, "a_newdir/first.txt").unwrap(), b"nested");
+    assert_eq!(read(&f, "z_existing.txt").unwrap(), b"v2");
+    assert!(read_marker(&f.repo).unwrap().is_none());
+    assert_no_temp_files(&root(&f));
+}
