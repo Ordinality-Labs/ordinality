@@ -157,7 +157,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
             ctx.write_warning("skipping pre-save hooks (--no-verify)");
         } else {
-            let colocated = crate::git::colocate::is_colocated(&repo);
+            let colocated = pqvcs_cli_bridge_api::is_colocated(&repo, None);
             if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
                 let repo_root = repo.root().to_path_buf();
                 let config = repo.config().clone();

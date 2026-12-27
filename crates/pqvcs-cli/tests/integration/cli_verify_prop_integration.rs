@@ -23,6 +23,7 @@ mod prop_unmaterialized;
 mod prop_verify;
 mod unit_ops;
 mod unit_proof;
+mod unit_proof_git;
 mod unit_repo;
 mod unit_wc_checkout;
 mod unit_wc_portable;

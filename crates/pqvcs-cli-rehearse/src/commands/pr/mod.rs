@@ -9,7 +9,6 @@ mod proof;
 mod stack;
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -29,11 +28,10 @@ use crate::forge::{
     ChangeRequestSummary, CreateChangeRequest, ForgeKind, ForgeTarget, MergeMethod,
     MergeRequestOptions, PlannedForgeOp, ReviewAction, ReviewRequest,
 };
-use crate::git::binary::Git;
 use crate::json::{self, Json};
 use crate::repo::LockMode;
-use pqvcs_cli_git::git::remotes::{
-    collect_stack_branches, current_attached_branch, resolve_remote_trunk,
+use pqvcs_cli_bridge_api::rehearse::{
+    collect_stack_branches, current_attached_branch, git_push_branches, resolve_remote_trunk,
 };
 
 const DEFAULT_LIST_LIMIT: usize = 30;
@@ -227,18 +225,13 @@ pub fn resolve_target_releasing_lock(
         return Ok((target, overrides.remote.clone()));
     }
     let repo = ctx.open_repo(LockMode::Read)?;
-    if !crate::git::colocate::is_colocated(&repo) {
+    if !pqvcs_cli_bridge_api::is_colocated(&repo, None) {
         return Err(CliError::Forge(
             "repository is not colocated with Git; pass --forge and --repo explicitly or run 'ord git colocate'"
                 .to_owned(),
         ));
     }
-    let git = Git::find(repo.root()).map_err(|reason| CliError::Git {
-        command: "git".to_owned(),
-        status: None,
-        stderr: reason.0.to_owned(),
-    })?;
-    let resolved = resolve_from_git(&git, overrides)?;
+    let resolved = resolve_from_git(&repo, overrides)?;
     drop(repo);
     Ok(resolved)
 }
@@ -392,16 +385,11 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
     // .ocp proof summaries), and drop the lock before any network / forge CLI.
     let repo = ctx.open_repo(LockMode::Read)?;
     let repo_root = repo.root().to_path_buf();
-    let colocated = crate::git::colocate::is_colocated(&repo);
+    let colocated = pqvcs_cli_bridge_api::is_colocated(&repo, None);
     if !colocated {
         return Err(CliError::NotColocated);
     }
-    let git = Git::find(&repo_root).map_err(|reason| CliError::Git {
-        command: "git".to_owned(),
-        status: None,
-        stderr: reason.0.to_owned(),
-    })?;
-    let (target, remote_opt) = resolve_from_git(&git, &overrides)?;
+    let (target, remote_opt) = resolve_from_git(&repo, &overrides)?;
     let remote = remote_opt.unwrap_or_else(|| "origin".to_owned());
     let idx = super::open_index_read_only(&repo)?;
     let trunk = match args.base.as_deref() {
@@ -409,14 +397,14 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
             validate_branch_name(base)?;
             base.to_owned()
         }
-        None => resolve_remote_trunk(&git, &remote).unwrap_or_else(|| "main".to_owned()),
+        None => resolve_remote_trunk(&repo, &remote)?.unwrap_or_else(|| "main".to_owned()),
     };
 
     let mut planned = Vec::new();
     let mut push_branches = Vec::new();
 
     if args.stack {
-        let stack = collect_ordered_stack(&repo, &idx, &git, &remote, &trunk)?;
+        let stack = collect_ordered_stack(&repo, &idx, &remote, &trunk)?;
         if stack.is_empty() {
             return Err(CliError::Forge(
                 "no local stack branches found ahead of trunk; create a branch and save changes first"
@@ -424,7 +412,7 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
             ));
         }
         if args.push {
-            push_branches = collect_stack_branches(&repo, &idx, &git, &remote, false)?;
+            push_branches = collect_stack_branches(&repo, &idx, &remote, false)?;
         }
         for entry in stack {
             validate_branch_name(&entry.head_ref)?;
@@ -464,7 +452,7 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         let head_ref = match args.head.as_deref() {
             Some(head) => head.to_owned(),
-            None => current_attached_branch(&git).ok_or_else(|| {
+            None => current_attached_branch(&repo)?.ok_or_else(|| {
                 CliError::Forge(
                     "HEAD is detached; switch to a branch or pass --head <BRANCH>".to_owned(),
                 )
@@ -481,7 +469,7 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
             push_branches.push(head_ref.clone());
         }
         let (rev_opt, desc) = branch_revision_and_description(&repo, &idx, &head_ref)?;
-        let git_head = git_rev_parse_head(&git, &head_ref);
+        let git_head = git_rev_parse_head(&repo, &head_ref);
         let (default_title, default_body) = split_description(&desc, &head_ref);
         let title = args.title.clone().unwrap_or(default_title);
         let mut body = args.body.clone().unwrap_or(default_body);
@@ -547,12 +535,7 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     // Optional push of unpushed branches before opening requests.
     if args.push && !push_branches.is_empty() {
-        let mut git_args: Vec<&OsStr> = vec![OsStr::new("push"), OsStr::new("--force-with-lease")];
-        git_args.push(OsStr::new(remote.as_str()));
-        for branch in &push_branches {
-            git_args.push(OsStr::new(branch.as_str()));
-        }
-        let _ = git.run(&git_args, b"")?;
+        git_push_branches(&repo_root, &remote, &push_branches)?;
     }
 
     // For `--stack`, inspect existing open requests once so already-open stack

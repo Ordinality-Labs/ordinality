@@ -15,6 +15,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
+pub use crate::commands::listing::{Listing, ObservedIdentity, OperationDetails, RowDecorations};
 use crate::commands::RunContext;
 use crate::display::utf8_or_escape;
 use crate::error::CliError;

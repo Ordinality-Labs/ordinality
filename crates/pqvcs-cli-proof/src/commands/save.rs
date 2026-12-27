@@ -257,7 +257,7 @@ fn save_with_terminal_and_input(
                 verbose_diff: verbose_diff.as_deref(),
             });
             let editor_spec = editor::resolve_editor_for_repo(&repo)?;
-            let colocated = crate::git::colocate::is_colocated(&repo);
+            let colocated = pqvcs_cli_bridge_api::is_colocated(&repo, None);
             let pre_scan = PreEditorScan {
                 overlay: overlay.into_detached(),
                 scan,
@@ -341,7 +341,7 @@ fn save_with_terminal_and_input(
             }
             ctx.write_warning("skipping pre-save hooks (--no-verify)");
         } else {
-            let colocated = crate::git::colocate::is_colocated(&repo);
+            let colocated = pqvcs_cli_bridge_api::is_colocated(&repo, None);
             if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
                 let repo_root = repo.root().to_path_buf();
                 let config = repo.config().clone();
@@ -610,7 +610,7 @@ fn save_with_terminal_and_input(
         (None, None)
     };
     let (mut staged_export, git_unavailable) = if !signer.is_agent() {
-        match crate::git::sync::try_stage_save_export(
+        match pqvcs_cli_bridge_api::proof::try_stage_save_export(
             &repo,
             &idx,
             &signer,
@@ -619,9 +619,9 @@ fn save_with_terminal_and_input(
             &scan.state,
             &mut bridge,
         )? {
-            crate::git::sync::StagedSaveExportOutcome::Staged(staged) => (Some(staged), false),
-            crate::git::sync::StagedSaveExportOutcome::Fallback => (None, false),
-            crate::git::sync::StagedSaveExportOutcome::Unavailable => (None, true),
+            pqvcs_cli_bridge_api::StagedSaveExportOutcome::Staged(staged) => (Some(staged), false),
+            pqvcs_cli_bridge_api::StagedSaveExportOutcome::Fallback => (None, false),
+            pqvcs_cli_bridge_api::StagedSaveExportOutcome::Unavailable => (None, true),
         }
     } else {
         (None, false)
@@ -686,7 +686,7 @@ fn save_with_terminal_and_input(
     };
     let finish_export = |repo: &Repo,
                          idx: &mut OpIndex,
-                         bridge: &mut pqvcs_cli_git::bridge_context::BridgeContext|
+                         bridge: &mut pqvcs_cli_bridge_api::BridgeContext|
      -> Result<(), CliError> {
         if git_unavailable {
             return Ok(());

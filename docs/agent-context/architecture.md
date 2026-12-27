@@ -17,8 +17,11 @@
 - `crates/pqvcs-cli-proof/` - proof construction/verification helpers, `ord proof` commands, and `ord save` / auto-pack commands.
 - `crates/pqvcs-cli-rehearse/` - rehearsal engine, forge integration, `ord pr`, and `ord rehearse` commands.
 - `crates/pqvcs-cli-agent/` - `ord agent`, `ord undo`, `ord redo`, and OS signal handling.
-- `crates/pqvcs-cli-inspect/` - read-only inspection, diff, log, status, verify, provenance, config, git, tag, key, gc, bugreport, and version commands.
-- `crates/pqvcs-cli-mutate/` - history-mutating and working-copy commands (`resolve`, `apply`, `restore`, `merge`, `rebase`, `duplicate`, `init`, `git`).
+- `crates/pqvcs-cli-inspect-status/` - read-only status, diff, show, range-diff, file, tag, who, key, config, and version commands (decoupled from `pqvcs-cli-git`).
+- `crates/pqvcs-cli-inspect-history/` - read-only log, log export (HTML/JSON), op, and evolog commands (decoupled from `pqvcs-cli-git`).
+- `crates/pqvcs-cli-inspect-diag/` - diagnostic, verification, provenance, doctor, bugreport, orphan, gc, and bisect commands (decoupled from `pqvcs-cli-git`).
+- `crates/pqvcs-cli-mutate/` - history-mutating and working-copy commands (`resolve`, `apply`, `restore`, `merge`, `rebase`, `duplicate`, `init`, `workspace`, `branch`, `shelve`, decoupled from `pqvcs-cli-git`).
+- `crates/pqvcs-cli-git-commands/` - explicit `ord git` subcommands depending on `pqvcs-cli-git` and `pqvcs-cli-mutate`.
 - `crates/pqvcs-cli/` - thin `ord` binary, top-level CLI parsing and dispatch, compatibility re-exports, and integration tests.
 - `crates/pqvcs-cli-test-support/` - dev-only shared integration test harness for `pqvcs-cli`.
 - `crates/pqvcs-hosted-client/` - standalone hosted mTLS client transport (`pqvcs-hosted-net` + `pqvcs-wire`) kept out of `pqvcs-cli`.

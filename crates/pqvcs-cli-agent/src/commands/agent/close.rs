@@ -416,7 +416,13 @@ fn import_git_before_end_snapshot(
     bridge: &mut BridgeContext,
 ) -> Result<(), CliError> {
     if commands::has_colocated_git(repo) {
-        crate::git::sync::import_before_snapshot_with_context(repo, idx, agent, bridge)?;
+        pqvcs_cli_bridge_api::import_before_snapshot(
+            repo,
+            idx,
+            agent,
+            bridge,
+            pqvcs_cli_bridge_api::GitUnavailablePolicy::WarnAndContinue,
+        )?;
     }
     Ok(())
 }

@@ -37,8 +37,8 @@ FAULT_ROOTS = frozenset(
         "pqvcs-cli-proof",
         "pqvcs-cli-rehearse",
         "pqvcs-cli-agent",
-        "pqvcs-cli-inspect",
-        "pqvcs-cli-mutate",
+        "pqvcs-cli-inspect-status", "pqvcs-cli-inspect-history", "pqvcs-cli-inspect-diag",
+        "pqvcs-cli-mutate", "pqvcs-cli-git-commands",
     }
 )
 NO_DEFAULT_ROOTS = frozenset(
@@ -55,8 +55,8 @@ NO_DEFAULT_ROOTS = frozenset(
         "pqvcs-cli-proof",
         "pqvcs-cli-rehearse",
         "pqvcs-cli-agent",
-        "pqvcs-cli-inspect",
-        "pqvcs-cli-mutate",
+        "pqvcs-cli-inspect-status", "pqvcs-cli-inspect-history", "pqvcs-cli-inspect-diag",
+        "pqvcs-cli-mutate", "pqvcs-cli-git-commands",
         "pqvcs-cli",
         "pqvcs-keystore",
     }

@@ -792,6 +792,13 @@ license = "Apache-2.0"
 features = ["default", "fault-injection", "mldsa-context"]
 
 [[package]]
+name = "pqvcs-cli-git-commands"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "fault-injection", "mldsa-context"]
+
+[[package]]
 name = "pqvcs-cli-hosted"
 version = "0.1.0"
 kind = "workspace"
@@ -799,7 +806,21 @@ license = "Apache-2.0"
 features = ["default", "hosted-client", "mldsa-context"]
 
 [[package]]
-name = "pqvcs-cli-inspect"
+name = "pqvcs-cli-inspect-diag"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "fault-injection", "mldsa-context"]
+
+[[package]]
+name = "pqvcs-cli-inspect-history"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "fault-injection", "mldsa-context"]
+
+[[package]]
+name = "pqvcs-cli-inspect-status"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"

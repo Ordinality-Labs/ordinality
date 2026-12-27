@@ -2,22 +2,27 @@
 //! `pqvcs-cli-git`.
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use pqvcs_cli_bridge_api::{
-    BridgeContext, BridgeProvider, ExportResumePolicy, ExportSummary, GitUnavailablePolicy,
-    ImportSummary,
+    BridgeContext, BridgeProvider, ColocateAfterInitOutcome, ExportResumePolicy, ExportSummary,
+    GitMappingView, GitProofError, GitProofObservation, GitPublicationCapture,
+    GitUnavailablePolicy, HookStage, ImportSummary, OrphanGitSnapshot, PreflightGitHandle,
+    RehearseGitAccess, SignerKind, StagedSaveExportOutcome, StatusGitObservation,
+    StatusSubmoduleItem, VerifyBridgeWalk, WorktreeSetupOutcome,
 };
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
-use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::repo::{Config, Repo};
+use pqvcs_cli_core::wc::state::{FlatEntries, WcState};
 use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::GitSyncRecord;
+use pqvcs_kernel::git::{GitSyncRecord, ObjectFormat};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
 use pqvcs_kernel::KernelError;
 
 use crate::bridge_context::{git_wc_rules, git_wc_rules_read_only, BridgeContextGitExt};
@@ -28,6 +33,12 @@ use crate::git::import;
 use crate::git::index;
 use crate::git::mapping::{self, Mapping};
 use crate::git::sync;
+use crate::hooks;
+
+mod inspect_impl;
+mod mutate_impl;
+mod proof_impl;
+mod rehearse_impl;
 
 #[derive(Debug)]
 struct GitBridgeProvider;
@@ -372,5 +383,277 @@ impl BridgeProvider for GitBridgeProvider {
             return Ok(BTreeMap::new());
         }
         Ok(mapping::load(repo, idx)?.remote_branches())
+    }
+
+    // --- Hooks ---
+
+    fn has_pre_save_hooks(
+        &self,
+        repo_root: &Path,
+        config: &Config,
+        colocated: bool,
+    ) -> Result<bool, CliError> {
+        hooks::has_pre_save_hooks(repo_root, config, colocated)
+    }
+
+    fn has_save_hooks(
+        &self,
+        repo_root: &Path,
+        config: &Config,
+        colocated: bool,
+    ) -> Result<bool, CliError> {
+        hooks::has_save_hooks(repo_root, config, colocated)
+    }
+
+    fn has_post_save_hooks(&self, repo_root: &Path, config: &Config) -> Result<bool, CliError> {
+        hooks::has_post_save_hooks(repo_root, config)
+    }
+
+    fn warn_skipped_tracked_hook(&self, repo_root: &Path, config: &Config, stage: HookStage) {
+        hooks::warn_skipped_tracked_hook(repo_root, config, stage);
+    }
+
+    fn run_pre_save(
+        &self,
+        repo_root: &Path,
+        config: &Config,
+        colocated: bool,
+        signer_kind: SignerKind,
+    ) -> Result<(), CliError> {
+        hooks::run_pre_save(repo_root, config, colocated, signer_kind)
+    }
+
+    fn run_prepare_commit_msg(
+        &self,
+        repo_root: &Path,
+        config: &Config,
+        colocated: bool,
+        signer_kind: SignerKind,
+        message: &str,
+        source: Option<&str>,
+    ) -> Result<String, CliError> {
+        hooks::run_prepare_commit_msg(repo_root, config, colocated, signer_kind, message, source)
+    }
+
+    fn run_commit_msg(
+        &self,
+        repo_root: &Path,
+        config: &Config,
+        colocated: bool,
+        signer_kind: SignerKind,
+        message: &str,
+    ) -> Result<String, CliError> {
+        hooks::run_commit_msg(repo_root, config, colocated, signer_kind, message)
+    }
+
+    fn run_post_save(
+        &self,
+        repo_root: &Path,
+        config: &Config,
+        signer_kind: SignerKind,
+    ) -> Result<(), CliError> {
+        hooks::run_post_save(repo_root, config, signer_kind)
+    }
+
+    // --- Proof & staged save ---
+
+    fn try_stage_save_export(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        signer: &dyn SignerProvider,
+        batch: &FsStoreBatch,
+        next_view: &View,
+        wc_state: &WcState,
+        bridge: &mut BridgeContext,
+    ) -> Result<StagedSaveExportOutcome, CliError> {
+        proof_impl::try_stage_save_export(repo, idx, signer, batch, next_view, wc_state, bridge)
+    }
+
+    fn observe_git_for_proof(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+    ) -> Result<GitProofObservation, GitProofError> {
+        proof_impl::observe_git_for_proof(repo, idx)
+    }
+
+    fn capture_git_publication(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        before_branch: &[u8],
+        before_head: &[u8],
+        ordinal_head: &[u8; 48],
+    ) -> Result<GitPublicationCapture, GitProofError> {
+        proof_impl::capture_git_publication(repo, idx, before_branch, before_head, ordinal_head)
+    }
+
+    // --- Rehearse & PR / forge remotes ---
+
+    fn open_rehearse_git(&self, repo: &Repo) -> RehearseGitAccess {
+        rehearse_impl::open_rehearse_git(repo)
+    }
+
+    fn resolve_push_remote(&self, repo: &Repo, explicit: Option<&str>) -> Result<String, CliError> {
+        rehearse_impl::resolve_push_remote(repo, explicit)
+    }
+
+    fn current_attached_branch(&self, repo: &Repo) -> Result<Option<String>, CliError> {
+        rehearse_impl::current_attached_branch(repo)
+    }
+
+    fn resolve_remote_trunk(&self, repo: &Repo, remote: &str) -> Result<Option<String>, CliError> {
+        rehearse_impl::resolve_remote_trunk(repo, remote)
+    }
+
+    fn git_remote_url(&self, repo: &Repo, remote: &str) -> Result<String, CliError> {
+        rehearse_impl::git_remote_url(repo, remote)
+    }
+
+    fn git_rev_parse_branch_head(
+        &self,
+        repo: &Repo,
+        branch: &str,
+    ) -> Result<Option<String>, CliError> {
+        rehearse_impl::git_rev_parse_branch_head(repo, branch)
+    }
+
+    fn collect_stack_branches(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        remote: &str,
+        include_trunk: bool,
+    ) -> Result<Vec<String>, CliError> {
+        rehearse_impl::collect_stack_branches(repo, idx, remote, include_trunk)
+    }
+
+    fn git_push_branches(
+        &self,
+        repo_root: &Path,
+        remote: &str,
+        branches: &[String],
+    ) -> Result<(), CliError> {
+        rehearse_impl::git_push_branches(repo_root, remote, branches)
+    }
+
+    // --- Mutate (`init`, `workspace`) ---
+
+    fn preflight_init(&self, root: &Path) -> Result<Option<Box<dyn PreflightGitHandle>>, CliError> {
+        mutate_impl::preflight_init(root)
+    }
+
+    fn colocate_after_init(
+        &self,
+        repo: &Repo,
+        preflight: Option<Box<dyn PreflightGitHandle>>,
+        ctx: &mut BridgeContext,
+    ) -> Result<ColocateAfterInitOutcome, CliError> {
+        mutate_impl::colocate_after_init(repo, preflight, ctx)
+    }
+
+    fn format_colocation_interop_notices(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        ctx: &BridgeContext,
+    ) -> Result<String, CliError> {
+        mutate_impl::format_colocation_interop_notices(repo, idx, ctx)
+    }
+
+    fn attach_or_create_git_worktree(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        ws_root: &Path,
+        base_rev: Option<&ObjectId>,
+    ) -> Result<WorktreeSetupOutcome, CliError> {
+        mutate_impl::attach_or_create_git_worktree(repo, idx, ws_root, base_rev)
+    }
+
+    fn remove_git_worktree(&self, primary_root: &Path, ws_root: &Path) {
+        mutate_impl::remove_git_worktree(primary_root, ws_root);
+    }
+
+    // --- Inspect (`status`, `log`, `file`, `who`, `doctor`, `orphan`, `verify`) ---
+
+    fn read_colocate_object_format(&self, repo: &Repo) -> Result<Option<ObjectFormat>, CliError> {
+        inspect_impl::read_colocate_object_format(repo)
+    }
+
+    fn warn_if_git_stale(&self, repo: &Repo, idx: &OpIndex) {
+        inspect_impl::warn_if_git_stale(repo, idx);
+    }
+
+    fn warn_if_git_stale_with_mapping(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        mapping: Option<&dyn GitMappingView>,
+        format: ObjectFormat,
+    ) {
+        inspect_impl::warn_if_git_stale_with_mapping(repo, idx, mapping, format);
+    }
+
+    fn load_mapping_read_only(
+        &self,
+        repo: &Repo,
+        store: &dyn ObjectStore,
+        idx: &OpIndex,
+        config_format: Option<Option<ObjectFormat>>,
+    ) -> Result<Box<dyn GitMappingView>, CliError> {
+        inspect_impl::load_mapping_read_only(repo, store, idx, config_format)
+    }
+
+    fn load_mapping_and_git_operations(
+        &self,
+        repo: &Repo,
+        store: &dyn ObjectStore,
+        idx: &OpIndex,
+    ) -> Result<pqvcs_cli_bridge_api::inspect::GitMappingAndOps, CliError> {
+        inspect_impl::load_mapping_and_git_operations(repo, store, idx)
+    }
+
+    fn observe_status_git(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        ctx: &mut BridgeContext,
+    ) -> Result<Option<StatusGitObservation>, CliError> {
+        inspect_impl::observe_status_git(repo, idx, ctx)
+    }
+
+    fn status_submodule_report(
+        &self,
+        store: &dyn ObjectStore,
+        repo_root: &Path,
+        entries: &FlatEntries,
+    ) -> Result<Vec<StatusSubmoduleItem>, CliError> {
+        inspect_impl::status_submodule_report(store, repo_root, entries)
+    }
+
+    fn find_git_version(&self, dir: &Path) -> Result<String, String> {
+        inspect_impl::find_git_version(dir)
+    }
+
+    fn validate_dot_git_dir(&self, root: &Path) -> Result<PathBuf, CliError> {
+        inspect_impl::validate_dot_git_dir(root)
+    }
+
+    fn orphan_git_snapshot(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+    ) -> Result<OrphanGitSnapshot, CliError> {
+        inspect_impl::orphan_git_snapshot(repo, idx)
+    }
+
+    fn verify_git_bridge(
+        &self,
+        repo: &Repo,
+        walk: &VerifyBridgeWalk<'_>,
+    ) -> Result<Option<(usize, String)>, CliError> {
+        inspect_impl::verify_git_bridge(repo, walk)
     }
 }

@@ -13,13 +13,13 @@ use super::super::integrate::load_change;
 use super::super::{open_index_read_only, RunContext};
 use super::paths::paths_for_repo;
 use super::{empty_tree_id, file_stamp, resolve_signer_kind, PreEditorScan, SaveArgs};
-use crate::bridge_context::BridgeContext;
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::keys::VerifiedKeyStore;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::wc::scan::RevisionScan;
+use pqvcs_cli_bridge_api::BridgeContext;
 
 /// Scans the working copy under a short-lived read lock, drops the lock, and
 /// prompts the user to select hunks for `ord save -p/--patch`.

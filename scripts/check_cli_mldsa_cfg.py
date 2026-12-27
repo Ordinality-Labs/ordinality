@@ -38,8 +38,8 @@ CLI_CRATES = frozenset(
         "pqvcs-cli-proof",
         "pqvcs-cli-rehearse",
         "pqvcs-cli-agent",
-        "pqvcs-cli-inspect",
-        "pqvcs-cli-mutate",
+        "pqvcs-cli-inspect-status", "pqvcs-cli-inspect-history", "pqvcs-cli-inspect-diag",
+        "pqvcs-cli-mutate", "pqvcs-cli-git-commands",
         "pqvcs-cli",
     }
 )

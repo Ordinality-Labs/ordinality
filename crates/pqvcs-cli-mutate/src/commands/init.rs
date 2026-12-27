@@ -6,8 +6,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use pqvcs_cli_bridge_api::mutate::{
+    colocate_after_init as bridge_colocate_after_init, format_colocation_interop_notices,
+    preflight_init as bridge_preflight_init, ColocateAfterInitOutcome, PreflightGitHandle,
+};
+use pqvcs_cli_bridge_api::GitUnavailablePolicy;
 use pqvcs_cli_core::keys::{device_signer_for_profile, VerifiedKeyStore};
-use pqvcs_cli_git::BridgeContextGitExt;
 use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::keys::Profile;
@@ -86,7 +90,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = ctx.key_store()?;
     let verified_key_store = ensure_key_store_outside_repo(&root, &key_store)?;
     let preflight = if !args.no_git {
-        crate::git::colocate::preflight_init(&root)?
+        bridge_preflight_init(&root)?
     } else {
         None
     };
@@ -201,7 +205,7 @@ fn finish_snapshot(
     init_op: &ObjectId,
     signer: &Signer,
     colocate: bool,
-    preflight: Option<crate::git::colocate::PreflightGit>,
+    preflight: Option<Box<dyn PreflightGitHandle>>,
     as_json: bool,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
@@ -210,23 +214,38 @@ fn finish_snapshot(
     let mut idx = super::open_index_write(&repo)?;
     let mut bridge = super::BridgeContext::default();
     if colocate {
-        if let Some((git, config)) = colocate_after_init(&repo, preflight, presentation)? {
-            import_git_identity(&repo, &config, presentation)?;
-            bridge.set_git(git);
-            bridge.set_config(config);
+        match bridge_colocate_after_init(&repo, preflight, &mut bridge)? {
+            ColocateAfterInitOutcome::Unavailable(reason) => {
+                presentation.warn(&format!(
+                    "Git colocation is off: {reason}; run `ord git colocate` after installing or repairing Git"
+                ));
+            }
+            ColocateAfterInitOutcome::Colocated {
+                user_name,
+                user_email,
+            } => {
+                import_git_identity(
+                    &repo,
+                    user_name.as_deref(),
+                    user_email.as_deref(),
+                    presentation,
+                )?;
+            }
+            ColocateAfterInitOutcome::Skipped => {}
         }
-        crate::git::sync::import_before_snapshot_with_context(
+        pqvcs_cli_bridge_api::import_before_snapshot(
             &repo,
             &mut idx,
             signer,
             &mut bridge,
+            GitUnavailablePolicy::WarnAndContinue,
         )?;
     }
     let report = scan::snapshot_with_context(&repo, &mut idx, signer, &[], &mut bridge)?;
     for warning in &report.warnings {
         presentation.warn(&warning.to_string());
     }
-    let colocated = colocate && crate::git::colocate::is_colocated(&repo);
+    let colocated = colocate && pqvcs_cli_bridge_api::is_colocated(&repo, Some(&mut bridge));
     let git_status = if !colocate {
         "off (skipped with --no-git)"
     } else if colocated {
@@ -280,12 +299,7 @@ fn finish_snapshot(
             presentation.style(),
         );
         if colocated {
-            text.push_str(&super::git::format_colocation_interop_notices(
-                &repo,
-                &idx,
-                bridge.git().map(|g| g.git_dir()),
-                bridge.config(),
-            )?);
+            text.push_str(&format_colocation_interop_notices(&repo, &idx, &bridge)?);
         }
         ctx.print_human(&text)?;
     }
@@ -298,7 +312,8 @@ fn finish_snapshot(
 /// initialization still succeeds.
 fn import_git_identity(
     repo: &Repo,
-    config: &crate::git::config::GitConfig,
+    name: Option<&[u8]>,
+    email: Option<&[u8]>,
     presentation: Presentation,
 ) -> Result<(), CliError> {
     let layered = LayeredPreferences::load(Some(repo.dir()))?;
@@ -306,10 +321,7 @@ fn import_git_identity(
     let mut local_prefs = read_preferences_if_exists(&local_path)?;
     let mut imported = Vec::new();
 
-    for (key, raw_opt) in [
-        (PrefKey::UserName, config.name.as_deref()),
-        (PrefKey::UserEmail, config.email.as_deref()),
-    ] {
+    for (key, raw_opt) in [(PrefKey::UserName, name), (PrefKey::UserEmail, email)] {
         if layered.configured_get(&key).is_some() {
             continue;
         }
@@ -394,26 +406,6 @@ fn count_tracked_files(repo: &Repo, idx: &OpIndex) -> Result<usize, CliError> {
     let mut entries = BTreeMap::new();
     flatten(repo.store(), &tree, &mut entries, None, EmptyDirs::Omit)?;
     Ok(entries.len())
-}
-
-/// Preflights Git discovery for `ord init` so an unusable Git binary leaves
-/// the bridge off with a warning instead of making initialization fail.
-fn colocate_after_init(
-    repo: &Repo,
-    preflight: Option<crate::git::colocate::PreflightGit>,
-    presentation: Presentation,
-) -> Result<Option<(crate::git::binary::Git, crate::git::config::GitConfig)>, CliError> {
-    if preflight.is_none()
-        && let Err(unavailable) = crate::git::binary::Git::find(repo.root())
-    {
-        presentation.warn(&format!(
-            "Git colocation is off: {}; run `ord git colocate` after installing or repairing Git",
-            unavailable.0
-        ));
-        return Ok(None);
-    }
-    let (_, git, config) = crate::git::colocate::colocate_with_preflight(repo, preflight)?;
-    Ok(git.zip(config))
 }
 
 fn make_staging_dir(root: &Path) -> Result<PathBuf, CliError> {

@@ -840,8 +840,11 @@ dependencies = [
  "pqvcs-cli-core",
  "pqvcs-cli-engine",
  "pqvcs-cli-git",
+ "pqvcs-cli-git-commands",
  "pqvcs-cli-hosted",
- "pqvcs-cli-inspect",
+ "pqvcs-cli-inspect-diag",
+ "pqvcs-cli-inspect-history",
+ "pqvcs-cli-inspect-status",
  "pqvcs-cli-mutate",
  "pqvcs-cli-proof",
  "pqvcs-cli-rehearse",
@@ -867,9 +870,9 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "libc",
+ "pqvcs-cli-bridge-api",
  "pqvcs-cli-core",
  "pqvcs-cli-engine",
- "pqvcs-cli-git",
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
@@ -933,6 +936,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pqvcs-cli-git-commands"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hex",
+ "pqvcs-cli-bridge-api",
+ "pqvcs-cli-core",
+ "pqvcs-cli-engine",
+ "pqvcs-cli-git",
+ "pqvcs-cli-mutate",
+ "pqvcs-cli-runtime",
+ "pqvcs-cli-wc",
+ "pqvcs-kernel",
+ "pqvcs-keystore",
+]
+
+[[package]]
 name = "pqvcs-cli-hosted"
 version = "0.1.0"
 dependencies = [
@@ -949,14 +969,44 @@ dependencies = [
 ]
 
 [[package]]
-name = "pqvcs-cli-inspect"
+name = "pqvcs-cli-inspect-diag"
 version = "0.1.0"
 dependencies = [
  "clap",
  "hex",
+ "pqvcs-cli-bridge-api",
  "pqvcs-cli-core",
  "pqvcs-cli-engine",
- "pqvcs-cli-git",
+ "pqvcs-cli-runtime",
+ "pqvcs-cli-wc",
+ "pqvcs-kernel",
+ "pqvcs-keystore",
+]
+
+[[package]]
+name = "pqvcs-cli-inspect-history"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hex",
+ "pqvcs-cli-bridge-api",
+ "pqvcs-cli-core",
+ "pqvcs-cli-engine",
+ "pqvcs-cli-runtime",
+ "pqvcs-cli-wc",
+ "pqvcs-kernel",
+ "pqvcs-keystore",
+]
+
+[[package]]
+name = "pqvcs-cli-inspect-status"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hex",
+ "pqvcs-cli-bridge-api",
+ "pqvcs-cli-core",
+ "pqvcs-cli-engine",
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
@@ -969,9 +1019,9 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "hex",
+ "pqvcs-cli-bridge-api",
  "pqvcs-cli-core",
  "pqvcs-cli-engine",
- "pqvcs-cli-git",
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
@@ -986,9 +1036,9 @@ dependencies = [
  "aws-lc-rs",
  "clap",
  "hex",
+ "pqvcs-cli-bridge-api",
  "pqvcs-cli-core",
  "pqvcs-cli-engine",
- "pqvcs-cli-git",
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
@@ -1005,9 +1055,9 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "hex",
+ "pqvcs-cli-bridge-api",
  "pqvcs-cli-core",
  "pqvcs-cli-engine",
- "pqvcs-cli-git",
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",

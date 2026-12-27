@@ -10,8 +10,6 @@ pub mod proof_verify;
 pub mod proof_verify_decode;
 pub mod save;
 
-#[cfg(test)]
-pub(crate) use pqvcs_cli_engine::commands::finish;
 pub(crate) use pqvcs_cli_engine::commands::log_helpers as log;
 pub(crate) use pqvcs_cli_engine::commands::{
     agent_scope, bisect, diff_core, editor, file_diff, finish_with_context, integrate,

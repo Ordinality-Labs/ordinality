@@ -35,7 +35,7 @@ pub enum SyncPointBranch {
 /// Resolves the attached Git branch state from the latest colocated sync point.
 pub fn attached_sync_point_branch(repo: &Repo, idx: &OpIndex) -> Result<SyncPointBranch, CliError> {
     let local_head = crate::head::read(repo)?;
-    if !crate::git::colocate::is_colocated(repo) {
+    if !pqvcs_cli_bridge_api::is_colocated(repo, None) {
         return Ok(match local_head {
             Some(crate::head::LocalHead::Attached(name)) => SyncPointBranch::Attached {
                 name,
@@ -45,8 +45,7 @@ pub fn attached_sync_point_branch(repo: &Repo, idx: &OpIndex) -> Result<SyncPoin
             None => SyncPointBranch::DefaultMain,
         });
     }
-    let git_dir = crate::git::colocate::resolve_git_dirs(repo.root())?.git_dir;
-    let in_progress = crate::git::index::in_progress(&git_dir)?.is_some();
+    let in_progress = pqvcs_cli_bridge_api::has_git_in_progress(repo)?;
     if let Some(local_head) = local_head {
         return Ok(match local_head {
             crate::head::LocalHead::Attached(name) => SyncPointBranch::Attached {

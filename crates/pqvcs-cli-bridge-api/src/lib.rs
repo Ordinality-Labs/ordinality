@@ -23,21 +23,49 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Debug;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
-use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::state::WcState;
+use pqvcs_cli_core::repo::{Config, Repo};
+use pqvcs_cli_core::wc::state::{FlatEntries, WcState};
 use pqvcs_cli_core::wc::tree::SnapshotTreeState;
 use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord, HeadState};
+use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord, HeadState, ObjectFormat};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
 use pqvcs_kernel::KernelError;
+
+pub mod hooks;
+pub mod inspect;
+pub mod mutate;
+pub mod proof;
+pub mod refs;
+pub mod rehearse;
+
+pub use hooks::{HookStage, SignerKind};
+pub use inspect::{
+    GitMappingView, GitOperationSummary, OrphanGitSnapshot, StatusGitObservation, StatusGitSession,
+    StatusLfsMissingItem, StatusSubmoduleItem, StatusUpstream, VerifyBridgeOp, VerifyBridgeWalk,
+};
+pub use mutate::{ColocateAfterInitOutcome, PreflightGitHandle, WorktreeSetupOutcome};
+pub use proof::{
+    GitProofError, GitProofObservation, GitPublicationCapture, GitPublicationOutcomeKind,
+    GitPublicationRefusalKind, StagedSaveExport, StagedSaveExportOutcome,
+};
+pub use refs::{
+    base_for_parked_branch, branch_for_ref, is_excluded_trunk, parked_ref_for_branch,
+    ref_for_branch, valid_ref_name, EXPORT_PENDING_MARKER, MAX_EXPORT_MARKER_BYTES,
+    MAX_GIT_CONFIG_BYTES,
+};
+pub use rehearse::{
+    RehearseConvertedTree, RehearseGitAccess, RehearseGitCtx, RehearseGitProbe,
+    RehearseGitResolved, RehearseGitState, RehearseGitTreeConverter,
+};
 
 /// Explicit `HEAD` attachment preference for a colocated Git export (e.g. from
 /// `ord switch` or `ord undo` reversing a switch).
@@ -375,6 +403,244 @@ pub trait BridgeProvider: Debug + Send + Sync {
         store: &dyn ObjectStore,
         idx: &OpIndex,
     ) -> Result<BTreeMap<Vec<u8>, ObjectId>, CliError>;
+
+    // --- Hooks ---
+
+    /// Returns `true` if any pre-save hook may need to run.
+    fn has_pre_save_hooks(
+        &self,
+        repo_root: &Path,
+        config: &Config,
+        colocated: bool,
+    ) -> Result<bool, CliError>;
+
+    /// Returns `true` if any pre-save or commit-msg hook may need to run.
+    fn has_save_hooks(
+        &self,
+        repo_root: &Path,
+        config: &Config,
+        colocated: bool,
+    ) -> Result<bool, CliError>;
+
+    /// Returns `true` if any post-save hook may need to run.
+    fn has_post_save_hooks(&self, repo_root: &Path, config: &Config) -> Result<bool, CliError>;
+
+    /// Emits a warning if a tracked native hook exists while disabled in `config`.
+    fn warn_skipped_tracked_hook(&self, repo_root: &Path, config: &Config, stage: HookStage);
+
+    /// Runs pre-save hooks.
+    fn run_pre_save(
+        &self,
+        repo_root: &Path,
+        config: &Config,
+        colocated: bool,
+        signer_kind: SignerKind,
+    ) -> Result<(), CliError>;
+
+    /// Runs colocated Git `prepare-commit-msg` hook when enabled.
+    fn run_prepare_commit_msg(
+        &self,
+        repo_root: &Path,
+        config: &Config,
+        colocated: bool,
+        signer_kind: SignerKind,
+        message: &str,
+        source: Option<&str>,
+    ) -> Result<String, CliError>;
+
+    /// Runs `commit-msg` hooks.
+    fn run_commit_msg(
+        &self,
+        repo_root: &Path,
+        config: &Config,
+        colocated: bool,
+        signer_kind: SignerKind,
+        message: &str,
+    ) -> Result<String, CliError>;
+
+    /// Runs `post-save` hooks.
+    fn run_post_save(
+        &self,
+        repo_root: &Path,
+        config: &Config,
+        signer_kind: SignerKind,
+    ) -> Result<(), CliError>;
+
+    // --- Proof & staged save ---
+
+    /// Attempts to stage a colocated Git export for `ord save` into `batch`.
+    #[allow(clippy::too_many_arguments)]
+    fn try_stage_save_export(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        signer: &dyn SignerProvider,
+        batch: &FsStoreBatch,
+        next_view: &View,
+        wc_state: &WcState,
+        bridge: &mut BridgeContext,
+    ) -> Result<StagedSaveExportOutcome, CliError>;
+
+    /// Observes colocated Git state for proof capture.
+    fn observe_git_for_proof(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+    ) -> Result<GitProofObservation, GitProofError>;
+
+    /// Captures Git colocation publication assurance after export.
+    fn capture_git_publication(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        before_branch: &[u8],
+        before_head: &[u8],
+        ordinal_head: &[u8; 48],
+    ) -> Result<GitPublicationCapture, GitProofError>;
+
+    // --- Rehearse & PR / forge remotes ---
+
+    /// Opens read-only Git access for `ord rehearse`.
+    fn open_rehearse_git(&self, repo: &Repo) -> RehearseGitAccess;
+
+    /// Resolves the push remote for `repo`.
+    fn resolve_push_remote(&self, repo: &Repo, explicit: Option<&str>) -> Result<String, CliError>;
+
+    /// Returns the currently attached local Git branch name, if any.
+    fn current_attached_branch(&self, repo: &Repo) -> Result<Option<String>, CliError>;
+
+    /// Resolves the remote trunk branch name for `remote`, if configured.
+    fn resolve_remote_trunk(&self, repo: &Repo, remote: &str) -> Result<Option<String>, CliError>;
+
+    /// Reads the URL configured for `remote`.
+    fn git_remote_url(&self, repo: &Repo, remote: &str) -> Result<String, CliError>;
+
+    /// Resolves `refs/heads/<branch>` to its hex commit ID, if present.
+    fn git_rev_parse_branch_head(
+        &self,
+        repo: &Repo,
+        branch: &str,
+    ) -> Result<Option<String>, CliError>;
+
+    /// Collects local stack branches reachable from the working copy.
+    fn collect_stack_branches(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        remote: &str,
+        include_trunk: bool,
+    ) -> Result<Vec<String>, CliError>;
+
+    /// Pushes `branches` to `remote` using `--force-with-lease` against `repo_root`.
+    fn git_push_branches(
+        &self,
+        repo_root: &Path,
+        remote: &str,
+        branches: &[String],
+    ) -> Result<(), CliError>;
+
+    // --- Mutate (`init`, `workspace`) ---
+
+    /// Runs Git colocation preflight before `ord init`.
+    fn preflight_init(&self, root: &Path) -> Result<Option<Box<dyn PreflightGitHandle>>, CliError>;
+
+    /// Colocates a newly initialized repository and populates `ctx`.
+    fn colocate_after_init(
+        &self,
+        repo: &Repo,
+        preflight: Option<Box<dyn PreflightGitHandle>>,
+        ctx: &mut BridgeContext,
+    ) -> Result<ColocateAfterInitOutcome, CliError>;
+
+    /// Formats interoperability notices shown after colocation.
+    fn format_colocation_interop_notices(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        ctx: &BridgeContext,
+    ) -> Result<String, CliError>;
+
+    /// Attaches an existing linked Git worktree or creates a new one.
+    fn attach_or_create_git_worktree(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        ws_root: &Path,
+        base_rev: Option<&ObjectId>,
+    ) -> Result<WorktreeSetupOutcome, CliError>;
+
+    /// Best-effort removal of a linked Git worktree on rollback.
+    fn remove_git_worktree(&self, primary_root: &Path, ws_root: &Path);
+
+    // --- Inspect (`status`, `log`, `file`, `who`, `doctor`, `orphan`, `verify`) ---
+
+    /// Reads `.ord/git/config` and returns its [`ObjectFormat`] if colocated.
+    fn read_colocate_object_format(&self, repo: &Repo) -> Result<Option<ObjectFormat>, CliError>;
+
+    /// Emits a staleness warning if colocated Git refs moved since the last sync.
+    fn warn_if_git_stale(&self, repo: &Repo, idx: &OpIndex);
+
+    /// Emits a staleness warning reusing a pre-loaded mapping and format.
+    fn warn_if_git_stale_with_mapping(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        mapping: Option<&dyn GitMappingView>,
+        format: ObjectFormat,
+    );
+
+    /// Loads the read-only Git-to-Ordinality mapping using `store`.
+    fn load_mapping_read_only(
+        &self,
+        repo: &Repo,
+        store: &dyn ObjectStore,
+        idx: &OpIndex,
+        config_format: Option<Option<ObjectFormat>>,
+    ) -> Result<Box<dyn GitMappingView>, CliError>;
+
+    /// Loads the Git mapping and per-operation summaries in a single pass.
+    fn load_mapping_and_git_operations(
+        &self,
+        repo: &Repo,
+        store: &dyn ObjectStore,
+        idx: &OpIndex,
+    ) -> Result<inspect::GitMappingAndOps, CliError>;
+
+    /// Observes live colocated Git state for `ord status`.
+    fn observe_status_git(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        ctx: &mut BridgeContext,
+    ) -> Result<Option<StatusGitObservation>, CliError>;
+
+    /// Reports non-matching submodules in `entries`.
+    fn status_submodule_report(
+        &self,
+        store: &dyn ObjectStore,
+        repo_root: &Path,
+        entries: &FlatEntries,
+    ) -> Result<Vec<StatusSubmoduleItem>, CliError>;
+
+    /// Finds a supported Git binary and returns its version string or error reason.
+    fn find_git_version(&self, dir: &Path) -> Result<String, String>;
+
+    /// Validates and returns the `.git` directory path for `root`.
+    fn validate_dot_git_dir(&self, root: &Path) -> Result<PathBuf, CliError>;
+
+    /// Loads read-only Git mapping and live ref state for `ord orphan`.
+    fn orphan_git_snapshot(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+    ) -> Result<OrphanGitSnapshot, CliError>;
+
+    /// Runs M3 Git bridge verification checks for `ord verify`.
+    fn verify_git_bridge(
+        &self,
+        repo: &Repo,
+        walk: &VerifyBridgeWalk<'_>,
+    ) -> Result<Option<(usize, String)>, CliError>;
 }
 
 static BRIDGE_PROVIDER: OnceLock<&'static dyn BridgeProvider> = OnceLock::new();

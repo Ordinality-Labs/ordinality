@@ -19,13 +19,13 @@ use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::git::refs::valid_ref_name;
 use crate::head::{self, LocalHead};
 use crate::helpers::load_view;
 use crate::json::{self, Json};
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
+use pqvcs_cli_bridge_api::refs::valid_ref_name;
 
 /// Top-level arguments of `ord branch` (and `ord bookmark`).
 #[derive(Debug, Args)]
@@ -163,7 +163,7 @@ pub(crate) fn effective_active_branch(
             LocalHead::Attached(_) | LocalHead::Detached => None,
         });
     }
-    if crate::git::colocate::is_colocated(repo)
+    if pqvcs_cli_bridge_api::is_colocated(repo, None)
         && let Some(sync_id) = idx.git_syncs().last()
     {
         let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;

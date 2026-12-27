@@ -32,6 +32,7 @@ pub(crate) mod ext_tool;
 pub mod file_diff;
 pub mod file_search;
 pub mod integrate;
+pub mod listing;
 pub mod log_graph;
 pub mod log_helpers;
 pub mod mergetool;

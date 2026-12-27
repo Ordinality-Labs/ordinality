@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -18,15 +18,13 @@ use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::git::binary::Git;
-use crate::git::colocate;
-use crate::git::mapping;
 use crate::json::{self, Json};
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
 use crate::wc::scan::SnapshotReport;
+use pqvcs_cli_bridge_api::mutate::{attach_or_create_git_worktree, remove_git_worktree};
 
 /// Subcommands of `ord workspace`.
 #[derive(Debug, Subcommand)]
@@ -169,27 +167,10 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
     let setup_result: Result<bool, CliError> = (|| {
         let mut attached_or_created_git_wt = false;
         if colocated {
-            let primary_git = colocate::resolve_git_dirs(repo.root())?;
-            if ws_root.join(".git").exists() {
-                let ws_git = colocate::resolve_git_dirs(&ws_root)?;
-                let primary_common =
-                    fs::canonicalize(&primary_git.common_dir).unwrap_or(primary_git.common_dir);
-                let ws_common = fs::canonicalize(&ws_git.common_dir).unwrap_or(ws_git.common_dir);
-                if !ws_git.is_linked_worktree || ws_common != primary_common {
-                    return Err(CliError::Workspace(format!(
-                        "target '{}' has a .git entry that is not a linked Git worktree of this repository",
-                        ws_root.display()
-                    )));
-                }
-                colocate::add_exclude_for_root(&ws_root)?;
-                attached_or_created_git_wt = true;
-            } else {
-                let commit_hex = resolve_git_commit_for_worktree(&repo, &idx, new_parents.first())?;
-                run_git_worktree_add(repo.root(), &ws_root, &commit_hex)?;
-                created_git_worktree = true;
-                colocate::add_exclude_for_root(&ws_root)?;
-                attached_or_created_git_wt = true;
-            }
+            let outcome =
+                attach_or_create_git_worktree(&repo, &idx, &ws_root, new_parents.first())?;
+            created_git_worktree = outcome.created_git_worktree;
+            attached_or_created_git_wt = outcome.attached_or_created;
         } else if !ws_root.exists() {
             fs::create_dir_all(&ws_root).map_err(|source| CliError::Io {
                 path: ws_root.clone(),
@@ -222,7 +203,7 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
                 let _ = fs::remove_dir_all(ws_root.join(".ord"));
             }
             if created_git_worktree {
-                let _ = run_git_worktree_remove(repo.root(), &ws_root);
+                remove_git_worktree(repo.root(), &ws_root);
             } else if created_dir {
                 let _ = fs::remove_dir_all(&ws_root);
             }
@@ -449,61 +430,6 @@ fn update_stale(_args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<()
         )
     };
     ctx.write_stdout(&output)
-}
-
-fn resolve_git_commit_for_worktree(
-    repo: &Repo,
-    idx: &crate::ops::OpIndex,
-    base_rev: Option<&ObjectId>,
-) -> Result<String, CliError> {
-    if let Some(rev) = base_rev {
-        let mapping = mapping::load(repo, idx)?;
-        if let Some(git_id) = mapping.git_for_revision(rev) {
-            return Ok(hex::encode(git_id.bytes()));
-        }
-    }
-    let git = Git::find(repo.root()).map_err(|unavail| {
-        CliError::Workspace(format!(
-            "cannot create a linked Git worktree: {}",
-            unavail.0
-        ))
-    })?;
-    let hex = git.rev_parse_head().map_err(|_| {
-        CliError::Workspace(
-            "cannot create a linked Git worktree before the first Git commit; run `ord save` first"
-                .to_owned(),
-        )
-    })?;
-    if hex.is_empty() {
-        return Err(CliError::Workspace(
-            "git rev-parse HEAD returned an empty commit ID".to_owned(),
-        ));
-    }
-    Ok(hex)
-}
-
-fn run_git_worktree_add(
-    primary_root: &Path,
-    ws_root: &Path,
-    commit_hex: &str,
-) -> Result<(), CliError> {
-    let git = Git::find(primary_root).map_err(|unavail| {
-        CliError::Workspace(format!("git worktree add failed: {}", unavail.0))
-    })?;
-    git.worktree_add(ws_root, commit_hex)
-        .map_err(|err| match err {
-            CliError::Git { stderr, .. } => {
-                CliError::Workspace(format!("git worktree add failed: {}", stderr.trim()))
-            }
-            other => other,
-        })
-}
-
-fn run_git_worktree_remove(primary_root: &Path, ws_root: &Path) -> Result<(), CliError> {
-    if let Ok(git) = Git::find(primary_root) {
-        let _ = git.worktree_remove(ws_root);
-    }
-    Ok(())
 }
 
 fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {

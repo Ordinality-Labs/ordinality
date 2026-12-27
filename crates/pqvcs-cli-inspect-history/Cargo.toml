@@ -1,0 +1,48 @@
+[package]
+name = "pqvcs-cli-inspect-history"
+description = "Log, log export, operation log, and evolution log commands for pqvcs-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+default = [
+    "mldsa-context",
+    "pqvcs-cli-bridge-api/default",
+    "pqvcs-cli-engine/default",
+    "pqvcs-cli-runtime/default",
+    "pqvcs-cli-core/default",
+    "pqvcs-cli-wc/default",
+    "pqvcs-kernel/default",
+    "pqvcs-keystore/default",
+]
+mldsa-context = [
+    "pqvcs-cli-bridge-api/mldsa-context",
+    "pqvcs-cli-engine/mldsa-context",
+    "pqvcs-cli-runtime/mldsa-context",
+    "pqvcs-cli-core/mldsa-context",
+    "pqvcs-cli-wc/mldsa-context",
+    "pqvcs-kernel/mldsa-context",
+    "pqvcs-keystore/mldsa-context",
+]
+fault-injection = ["pqvcs-cli-engine/fault-injection", "pqvcs-cli-wc/fault-injection"]
+
+[dependencies]
+pqvcs-cli-bridge-api = { path = "../pqvcs-cli-bridge-api", default-features = false }
+pqvcs-cli-engine = { path = "../pqvcs-cli-engine", default-features = false }
+pqvcs-cli-runtime = { path = "../pqvcs-cli-runtime", default-features = false }
+pqvcs-cli-core = { path = "../pqvcs-cli-core", default-features = false }
+pqvcs-cli-wc = { path = "../pqvcs-cli-wc", default-features = false }
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
+clap.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

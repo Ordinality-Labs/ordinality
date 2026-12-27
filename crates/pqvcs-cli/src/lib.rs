@@ -3,7 +3,8 @@
 //! Thin dispatch and `pub use` facade over the parallel CLI domain crates:
 //! `pqvcs-cli-runtime`, `pqvcs-cli-hosted`, `pqvcs-cli-engine`,
 //! `pqvcs-cli-proof`, `pqvcs-cli-rehearse`, `pqvcs-cli-agent`,
-//! `pqvcs-cli-inspect`, and `pqvcs-cli-mutate`.
+//! `pqvcs-cli-inspect-status`, `pqvcs-cli-inspect-history`,
+//! `pqvcs-cli-inspect-diag`, `pqvcs-cli-mutate`, and `pqvcs-cli-git-commands`.
 
 // No panics on input data (Requirements 1.2, 18.2). Tests may unwrap and index.
 #![cfg_attr(

@@ -1,14 +1,12 @@
 //! Git remote URL parsing and automatic forge/repository detection.
 
-use std::ffi::OsStr;
-
 use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::{
     validate_host, validate_remote_name, validate_repo_path, ForgeKind, ForgeTarget,
 };
-use crate::git::binary::Git;
-use pqvcs_cli_git::git::remotes::{current_attached_branch, resolve_push_remote};
+use crate::repo::Repo;
+use pqvcs_cli_bridge_api::rehearse::{git_remote_url, resolve_push_remote};
 
 /// Explicit CLI overrides for forge detection (supporting self-hosted GitHub
 /// Enterprise and GitLab instances).
@@ -119,7 +117,7 @@ pub(crate) fn resolve_explicit_target(
 /// Resolves a [`ForgeTarget`] from a colocated Git repository and optional
 /// overrides (`--forge`, `--remote`, `--repo`).
 pub(crate) fn resolve_from_git(
-    git: &Git,
+    repo: &Repo,
     overrides: &ForgeOverrides,
 ) -> Result<(ForgeTarget, Option<String>), CliError> {
     if let Some(remote) = overrides.remote.as_deref() {
@@ -127,32 +125,16 @@ pub(crate) fn resolve_from_git(
     }
 
     if let Some(target) = resolve_explicit_target(overrides)? {
-        let remote_name = resolve_push_remote(
-            git,
-            overrides.remote.as_deref(),
-            current_attached_branch(git).as_deref(),
-        )
-        .ok();
+        let remote_name = resolve_push_remote(repo, overrides.remote.as_deref()).ok();
         return Ok((target, remote_name));
     }
 
-    let current_branch = current_attached_branch(git);
-    let remote = resolve_push_remote(git, overrides.remote.as_deref(), current_branch.as_deref())?;
+    let remote = resolve_push_remote(repo, overrides.remote.as_deref())?;
     validate_remote_name(&remote)?;
 
-    let url_bytes = git.run(
-        &[
-            OsStr::new("remote"),
-            OsStr::new("get-url"),
-            OsStr::new(remote.as_str()),
-        ],
-        b"",
-    )?;
-    let url = std::str::from_utf8(&url_bytes)
-        .map_err(|_| CliError::Forge(format!("remote '{remote}' URL is not valid UTF-8")))?
-        .trim();
+    let url = git_remote_url(repo, &remote)?;
 
-    let mut target = parse_remote_url(url, overrides.forge)?;
+    let mut target = parse_remote_url(&url, overrides.forge)?;
     if let Some(repo_override) = overrides.repo.as_deref() {
         let parsed = parse_repo_spec(target.kind, repo_override)?;
         if parsed.host.is_some() {

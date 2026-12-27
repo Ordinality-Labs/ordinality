@@ -6,16 +6,19 @@ pub use pqvcs_cli_agent::commands::{agent, redo, undo, undo_revision, undo_run};
 pub use pqvcs_cli_engine::commands::{
     open_index_read_only, open_index_write, BridgeContext, RunContext,
 };
+pub use pqvcs_cli_git_commands::commands::git;
 pub(crate) use pqvcs_cli_hosted::hosted;
-pub(crate) use pqvcs_cli_inspect::commands::{bisect, evolog};
-pub use pqvcs_cli_inspect::commands::{
-    bugreport, config, diff, doctor, file, gc, key, log, op, orphan, provenance, range_diff, show,
-    status, tag, verify, version, who,
+pub(crate) use pqvcs_cli_inspect_diag::commands::bisect;
+pub use pqvcs_cli_inspect_diag::commands::{bugreport, doctor, gc, orphan, provenance, verify};
+pub(crate) use pqvcs_cli_inspect_history::commands::evolog;
+pub use pqvcs_cli_inspect_history::commands::{log, op};
+pub use pqvcs_cli_inspect_status::commands::{
+    config, diff, file, key, range_diff, show, status, tag, version, who,
 };
 pub(crate) use pqvcs_cli_mutate::commands::stash;
 pub use pqvcs_cli_mutate::commands::{
-    abandon, apply, branch, describe, duplicate, git, init, merge, rebase, resolve, restore,
-    shelve, split, squash, switch, workspace,
+    abandon, apply, branch, describe, duplicate, init, merge, rebase, resolve, restore, shelve,
+    split, squash, switch, workspace,
 };
 pub use pqvcs_cli_proof::commands::save;
 pub(crate) use pqvcs_cli_proof::commands::{proof_create, proof_protect, proof_show, proof_verify};

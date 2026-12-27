@@ -167,7 +167,7 @@ pub(crate) fn load_read_only_with_format(
 /// Store-generic variant of [`load_read_only`] that reads a valid on-disk
 /// `.ord/git/mapping-cache` in O(1) and reads any uncached tail or full replay
 /// objects from `store` without ever writing under `.ord/git/`.
-pub fn load_read_only_with_store<S: ObjectStore>(
+pub fn load_read_only_with_store<S: ObjectStore + ?Sized>(
     repo: &Repo,
     store: &S,
     idx: &OpIndex,
@@ -177,7 +177,7 @@ pub fn load_read_only_with_store<S: ObjectStore>(
 
 /// Like [`load_read_only_with_store`], reusing a pre-read `.ord/git/config`
 /// [`ObjectFormat`] when the caller already loaded [`BridgeConfig`](colocate::BridgeConfig).
-pub fn load_read_only_with_store_and_format<S: ObjectStore>(
+pub fn load_read_only_with_store_and_format<S: ObjectStore + ?Sized>(
     repo: &Repo,
     store: &S,
     idx: &OpIndex,
@@ -307,7 +307,7 @@ pub fn load_single_pass_with_store<S, FSync, FCommit>(
     on_commit: FCommit,
 ) -> Result<Mapping, CliError>
 where
-    S: ObjectStore,
+    S: ObjectStore + ?Sized,
     FSync: FnMut(usize, Option<&GitSyncRecord>, &GitSyncRecord) -> Result<(), CliError>,
     FCommit: FnMut(&GitSyncRecord, &ObjectId, &GitCommitRecord) -> Result<(), CliError>,
 {
@@ -325,7 +325,7 @@ where
     Ok(mapping)
 }
 
-fn load_inner<S: ObjectStore>(
+fn load_inner<S: ObjectStore + ?Sized>(
     repo: &Repo,
     store: &S,
     idx: &OpIndex,
@@ -406,7 +406,7 @@ fn replay_entries<S, FSync, FCommit>(
     mut on_commit: FCommit,
 ) -> Result<(), CliError>
 where
-    S: ObjectStore,
+    S: ObjectStore + ?Sized,
     FSync: FnMut(usize, Option<&GitSyncRecord>, &GitSyncRecord) -> Result<(), CliError>,
     FCommit: FnMut(&GitSyncRecord, &ObjectId, &GitCommitRecord) -> Result<(), CliError>,
 {

@@ -66,8 +66,11 @@ default = [
     "pqvcs-cli-proof/default",
     "pqvcs-cli-rehearse/default",
     "pqvcs-cli-agent/default",
-    "pqvcs-cli-inspect/default",
+    "pqvcs-cli-inspect-status/default",
+    "pqvcs-cli-inspect-history/default",
+    "pqvcs-cli-inspect-diag/default",
     "pqvcs-cli-mutate/default",
+    "pqvcs-cli-git-commands/default",
     "pqvcs-kernel/default",
     "pqvcs-keystore/default",
     "pqvcs-proof-verifier/default",
@@ -83,8 +86,11 @@ mldsa-context = [
     "pqvcs-cli-proof/mldsa-context",
     "pqvcs-cli-rehearse/mldsa-context",
     "pqvcs-cli-agent/mldsa-context",
-    "pqvcs-cli-inspect/mldsa-context",
+    "pqvcs-cli-inspect-status/mldsa-context",
+    "pqvcs-cli-inspect-history/mldsa-context",
+    "pqvcs-cli-inspect-diag/mldsa-context",
     "pqvcs-cli-mutate/mldsa-context",
+    "pqvcs-cli-git-commands/mldsa-context",
     "pqvcs-kernel/mldsa-context",
     "pqvcs-keystore/mldsa-context",
     "pqvcs-proof-verifier/mldsa-context",
@@ -99,8 +105,11 @@ fault-injection = [
     "pqvcs-cli-proof/fault-injection",
     "pqvcs-cli-rehearse/fault-injection",
     "pqvcs-cli-agent/fault-injection",
-    "pqvcs-cli-inspect/fault-injection",
+    "pqvcs-cli-inspect-status/fault-injection",
+    "pqvcs-cli-inspect-history/fault-injection",
+    "pqvcs-cli-inspect-diag/fault-injection",
     "pqvcs-cli-mutate/fault-injection",
+    "pqvcs-cli-git-commands/fault-injection",
 ]
 # Opt-in hosted client transport for `ord hosted` online sync (`policy-pull`,
 # `proof-push`, `sync-status`, and HTTPS enrollment bundle fetch). Off by
@@ -120,8 +129,11 @@ pqvcs-cli-engine = { path = "../pqvcs-cli-engine", default-features = false }
 pqvcs-cli-proof = { path = "../pqvcs-cli-proof", default-features = false }
 pqvcs-cli-rehearse = { path = "../pqvcs-cli-rehearse", default-features = false }
 pqvcs-cli-agent = { path = "../pqvcs-cli-agent", default-features = false }
-pqvcs-cli-inspect = { path = "../pqvcs-cli-inspect", default-features = false }
+pqvcs-cli-inspect-status = { path = "../pqvcs-cli-inspect-status", default-features = false }
+pqvcs-cli-inspect-history = { path = "../pqvcs-cli-inspect-history", default-features = false }
+pqvcs-cli-inspect-diag = { path = "../pqvcs-cli-inspect-diag", default-features = false }
 pqvcs-cli-mutate = { path = "../pqvcs-cli-mutate", default-features = false }
+pqvcs-cli-git-commands = { path = "../pqvcs-cli-git-commands", default-features = false }
 # A path dependency, not the workspace entry: that one keeps the kernel's
 # default features on for pqvcs-bench, and this crate must be able to turn
 # mldsa-context off.
