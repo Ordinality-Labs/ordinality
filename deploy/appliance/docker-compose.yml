@@ -6,7 +6,7 @@ name: ordinality-appliance
 
 services:
   postgres:
-    image: postgres:16.8-alpine
+    image: docker.io/library/postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-ordinality}
