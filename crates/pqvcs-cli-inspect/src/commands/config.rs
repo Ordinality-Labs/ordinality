@@ -179,6 +179,15 @@ const ALL_STORAGE_KEYS: [ConfigKey; 22] = [
     ConfigKey::AutoPackLooseBytes,
 ];
 
+/// Returns all repository storage configuration key names with their mutability
+/// flag (`true` if mutable via `ord config set`, `false` if fixed at init).
+pub fn storage_key_catalog() -> Vec<(&'static str, bool)> {
+    ALL_STORAGE_KEYS
+        .iter()
+        .map(|key| (key.as_str(), key.is_mutable()))
+        .collect()
+}
+
 impl ConfigKey {
     fn parse(key: &str) -> Option<Self> {
         match key {
