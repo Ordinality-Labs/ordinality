@@ -189,6 +189,23 @@ class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
         self.assertEqual(scan.wire_hits, ())
         self.assertEqual(scan.legacy_hits, ())
 
+    def test_known_text_extensions_with_nul_are_scanned_and_binary_fixtures_skipped(self) -> None:
+        payload = (
+            b"let x = b\"prefix\x00suffix\";\xff\n"
+            + f"{LEGACY_BRAND_A}\n{LEGACY_REFS}heads/main\n{LEGACY_WORD}\n".encode("utf-8")
+        )
+        self.assertTrue(NG.is_binary_content(payload))
+        for text_path in ("crates/example/src/lib.rs", "scripts/Example.PY"):
+            with self.subTest(text_path=text_path):
+                self.assertTrue(NG.is_known_text_path(text_path))
+                scan = NG.scan_content(text_path, payload)
+                self.assertEqual((len(scan.brand_hits), len(scan.wire_hits), len(scan.legacy_hits)), (1, 1, 1))
+        for bin_path in ("a/f.bin", "a/f.bundle", "a/f.txt.pqsig", "a/f.ocp"):
+            with self.subTest(bin_path=bin_path):
+                self.assertFalse(NG.is_known_text_path(bin_path))
+                scan = NG.scan_content(bin_path, payload)
+                self.assertEqual((scan.brand_hits, scan.wire_hits, scan.legacy_hits), ((), (), ()))
+
     def test_committed_baseline_manifest_is_valid_json(self) -> None:
         manifest = NG.parse_baseline_json(BASELINE.read_bytes(), str(BASELINE))
         self.assertTrue(manifest.exists)
@@ -886,16 +903,12 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         real_base = git(self.repo, "rev-parse", "HEAD")
         real_clean = commit("docs/clean-push.md", "clean .ord doc\n", "clean doc")
 
-        scoped_pass = self._run_pre_push(
-            env, f"refs/heads/main {real_clean} refs/heads/main {real_base}\n"
-        )
+        scoped_pass = self._run_pre_push(env, f"refs/heads/main {real_clean} refs/heads/main {real_base}\n")
         self.assertEqual(scoped_pass.returncode, 0, scoped_pass.stdout + scoped_pass.stderr)
         self.assertIn("Naming guard passed (1 changed files checked).", scoped_pass.stdout)
 
         real_bad = commit("docs/new-legacy.md", f"introduced: {LEGACY_DOT}\n", "introduce legacy")
-        scoped_fail = self._run_pre_push(
-            env, f"refs/heads/main {real_bad} refs/heads/main {real_clean}\n"
-        )
+        scoped_fail = self._run_pre_push(env, f"refs/heads/main {real_bad} refs/heads/main {real_clean}\n")
         self.assertNotEqual(scoped_fail.returncode, 0)
         self.assertIn("docs/new-legacy.md:1:", scoped_fail.stderr)
 
@@ -905,22 +918,16 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
             '{"schema_version": 1, "brand_exemptions": {}, "files": {"docs/other.md": 1}}\n',
             "edit baseline",
         )
-        bl_fail = self._run_pre_push(
-            env, f"refs/heads/main {real_bl} refs/heads/main {real_clean}\n"
-        )
+        bl_fail = self._run_pre_push(env, f"refs/heads/main {real_bl} refs/heads/main {real_clean}\n")
         self.assertNotEqual(bl_fail.returncode, 0)
         self.assertIn("docs/preexisting.md:1:", bl_fail.stderr)
 
         git(self.repo, "checkout", "--detach", real_clean)
-        det_pass = self._run_pre_push(
-            env, f"refs/heads/main {real_clean} refs/heads/main {real_base}\n"
-        )
+        det_pass = self._run_pre_push(env, f"refs/heads/main {real_clean} refs/heads/main {real_base}\n")
         self.assertEqual(det_pass.returncode, 0, det_pass.stdout + det_pass.stderr)
         self.assertIn("Naming guard passed (1 changed files checked).", det_pass.stdout)
 
-        det_bad = self._run_pre_push(
-            env, f"refs/heads/main {real_bad} refs/heads/main {real_clean}\n"
-        )
+        det_bad = self._run_pre_push(env, f"refs/heads/main {real_bad} refs/heads/main {real_clean}\n")
         self.assertNotEqual(det_bad.returncode, 0)
         self.assertIn("docs/new-legacy.md:1:", det_bad.stderr)
 
@@ -930,10 +937,7 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         self._write_executable(bin_dir / "cargo", "#!/bin/sh\nexit 0\n")
         self._write_executable(bin_dir / "cargo-deny", "#!/bin/sh\nexit 0\n")
         self._write_executable(bin_dir / "rustfmt", "#!/bin/sh\nexit 0\n")
-        self._write_executable(
-            bin_dir / "pwsh",
-            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
-        )
+        self._write_executable(bin_dir / "pwsh", "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n")
         check_log = self.tmp_root / "strict-baseline-check.log"
         env = os.environ.copy()
         env.pop("OS", None)
@@ -947,10 +951,7 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         write_text(self.repo / "docs" / "legacy-baselined.md", f"first: {LEGACY_WORD}\nsecond: Root{LEGACY_CAMEL}\n")
         git(self.repo, "add", "scripts/naming-guard.py", "scripts/naming_guard.py", "scripts/guard_git.py", "docs/legacy-baselined.md")
         git(self.repo, "commit", "-m", "add real guard and legacy doc")
-        subprocess.run(
-            [sys.executable, "scripts/naming-guard.py", "--update-baseline"],
-            cwd=self.repo, check=True, capture_output=True, text=True,
-        )
+        subprocess.run([sys.executable, "scripts/naming-guard.py", "--update-baseline"], cwd=self.repo, check=True, capture_output=True, text=True)
         git(self.repo, "add", "scripts/naming-guard-baseline.json")
         git(self.repo, "commit", "-m", "add matching naming guard baseline")
         baselined_sha = git(self.repo, "rev-parse", "HEAD")
@@ -959,10 +960,7 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         # so incremental local cleanup commits still work, but fails pre-push.
         write_text(self.repo / "docs" / "legacy-baselined.md", f"first: {LEGACY_WORD}\nsecond: RootOrd\n")
         git(self.repo, "add", "docs/legacy-baselined.md")
-        staged_res = subprocess.run(
-            [sys.executable, "scripts/naming-guard.py", "--staged"],
-            cwd=self.repo, env=env, capture_output=True, text=True,
-        )
+        staged_res = subprocess.run([sys.executable, "scripts/naming-guard.py", "--staged"], cwd=self.repo, env=env, capture_output=True, text=True)
         self.assertEqual(staged_res.returncode, 0, staged_res.stdout + staged_res.stderr)
         self.assertIn("stale baseline entry: docs/legacy-baselined.md", staged_res.stdout)
 
@@ -977,10 +975,7 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         self.assertFalse(check_log.exists())
 
         # Ratcheting the baseline down makes pre-push pass (full strict scan).
-        subprocess.run(
-            [sys.executable, "scripts/naming-guard.py", "--update-baseline"],
-            cwd=self.repo, check=True, capture_output=True, text=True,
-        )
+        subprocess.run([sys.executable, "scripts/naming-guard.py", "--update-baseline"], cwd=self.repo, check=True, capture_output=True, text=True)
         git(self.repo, "add", "scripts/naming-guard-baseline.json")
         git(self.repo, "commit", "-m", "ratchet naming guard baseline")
         ratcheted_sha = git(self.repo, "rev-parse", "HEAD")
