@@ -36,11 +36,11 @@ pub mod https;
 pub(crate) mod https_kms;
 #[doc(hidden)]
 pub mod json;
-#[doc(hidden)]
-pub mod json_parse;
 pub mod keys;
 pub(crate) mod oidc;
 pub(crate) mod oidc_jwks;
+#[doc(hidden)]
+pub use self::oidc::{parse_jwt_compact, OfflineJwks, ParsedJwt};
 mod regular_file;
 #[doc(hidden)]
 pub mod revocation;

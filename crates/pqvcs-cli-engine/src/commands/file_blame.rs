@@ -1,4 +1,7 @@
-//! Lazy revision-DAG traversal for `ord blame` / `ord file annotate`.
+//! Lazy revision-DAG line attribution shared by `ord blame` / `ord file annotate`
+//! and `ord absorb`.
+
+pub mod blob_cache;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
@@ -9,14 +12,27 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
 
-use super::blob_cache::BlobCache;
-use super::split_lines;
 use crate::commands::file_diff::match_lines;
 use crate::commands::file_search::is_binary_content;
 use crate::commands::integrate::load_change;
-use crate::commands::tree_path::{self, TreeEntry};
 use crate::error::CliError;
+use crate::tree_path::{self, TreeEntry};
 use crate::wc::tree::TreeCache;
+
+pub use blob_cache::{BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES};
+
+/// Splits `bytes` into line slices with trailing `\n` and optional `\r` stripped,
+/// matching the line indexing used by [`blame_dag`].
+pub fn split_blame_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let trimmed = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    trimmed
+        .split(|&b| b == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .collect()
+}
 
 struct BlameNode {
     parents: Vec<ObjectId>,
@@ -45,12 +61,11 @@ impl PartialOrd for QueueItem {
 }
 
 /// Path lookup parameters threaded through the blame DAG walk.
-#[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 pub struct BlamePath<'a> {
-    #[doc(hidden)]
+    /// Repository-relative path segments.
     pub names: &'a [Vec<u8>],
-    #[doc(hidden)]
+    /// Whether path lookups fold ASCII/Unicode case per repository config.
     pub case_insensitive: bool,
 }
 
@@ -58,7 +73,6 @@ pub struct BlamePath<'a> {
 /// to attribute every line in `target_range` of `path` at `target_rev` to the
 /// revision that introduced it, memoizing `Change`, `Tree`, and `BlameNode`
 /// lookups across the invocation.
-#[doc(hidden)]
 pub fn blame_dag(
     store: &dyn ObjectStore,
     change_cache: &mut HashMap<ObjectId, Rc<Change>>,
@@ -165,7 +179,7 @@ pub fn blame_dag(
         if !node.parents.is_empty() {
             let child_bytes = blob_cache.get_or_load(store, &node.blob_id)?;
             if !is_binary_content(&child_bytes) {
-                let child_lines = split_lines(&child_bytes);
+                let child_lines = split_blame_lines(&child_bytes);
                 for parent_id in &node.parents {
                     if pending.is_empty() {
                         break;
@@ -177,7 +191,7 @@ pub fn blame_dag(
                     if is_binary_content(&parent_bytes) {
                         continue;
                     }
-                    let parent_lines = split_lines(&parent_bytes);
+                    let parent_lines = split_blame_lines(&parent_bytes);
                     let matched = match_lines(&parent_lines, &child_lines);
                     let parent_is_cycle = is_cycle_edge(&nodes, &popped, &rev_id, parent_id);
                     let mut forwarded = false;

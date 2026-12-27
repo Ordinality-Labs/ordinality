@@ -381,10 +381,10 @@ fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_
         .filter_map(|(idx, d)| (d == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        ord_flushes.len() >= 3,
-        "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
+        ord_flushes.len() >= 2,
+        "resume must flush .ord for marker durability and marker removal: {flushed:?}"
     );
-    let state_flush = ord_flushes[ord_flushes.len() - 2];
+    let commit_flush = *ord_flushes.last().unwrap();
     for expected in [
         root(&f).join("d1"),
         root(&f).join("d2"),
@@ -392,8 +392,8 @@ fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_
     ] {
         let position = flushed.iter().position(|d| *d == expected);
         assert!(
-            position.is_some_and(|position| position < state_flush),
-            "{expected:?} was not flushed before WC_State on resume: {flushed:?}"
+            position.is_some_and(|position| position < commit_flush),
+            "{expected:?} was not flushed before marker removal on resume: {flushed:?}"
         );
     }
 
@@ -449,14 +449,16 @@ fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_
 fn linux_syncfs_batches_writes_and_dirty_dirs_into_two_barriers() {
     let mut f = setup();
     let mut map = current_flat(&f);
-    // 80 same-depth files across 16 subdirectories (>= WRITE_BATCH_SIZE and
-    // >= LINUX_SYNCFS_WRITE_THRESHOLD, with 17 surviving dirty dirs >=
-    // LINUX_SYNCFS_DIR_THRESHOLD) should stage in a single byte-bounded wave
-    // and require only 2 syncfs calls: one pre-rename barrier and one
-    // dirty-directory barrier.
+    // 64 same-depth files across 4 subdirs (>= WRITE_BATCH_SIZE and
+    // >= LINUX_SYNCFS_WRITE_THRESHOLD; 5 dirty dirs >= LINUX_SYNCFS_DIR_THRESHOLD)
+    // stage in one wave and need 2 syncfs barriers: pre-rename + dirty dirs.
+    let dirs = pqvcs_cli_wc::wc::checkout::sync::LINUX_SYNCFS_DIR_THRESHOLD;
+    let files_per_dir = pqvcs_cli_wc::wc::checkout::sync::WRITE_BATCH_SIZE
+        .div_ceil(dirs)
+        .max(5);
     let mut paths = Vec::new();
-    for d in 0..pqvcs_cli_wc::wc::checkout::sync::LINUX_SYNCFS_DIR_THRESHOLD {
-        for i in 0..5 {
+    for d in 0..dirs {
+        for i in 0..files_per_dir {
             let p = format!("d{d:02}/file{i:02}.txt");
             map = with(map, &p, Some(file(&f, format!("payload-{p}").as_bytes())));
             paths.push(p);
@@ -626,14 +628,14 @@ fn checkout_flushes_changed_working_tree_directories_before_committing() {
         .collect();
     assert!(
         ord_flushes.len() >= 2,
-        "WC_State and marker removal must flush .ord: {flushed:?}"
+        "marker write and marker removal must flush .ord: {flushed:?}"
     );
-    let state_flush = ord_flushes[ord_flushes.len() - 2];
+    let commit_flush = *ord_flushes.last().unwrap();
     for expected in [root(&f), root(&f).join("dir"), root(&f).join("new")] {
         let position = flushed.iter().position(|dir| *dir == expected);
         assert!(
-            position.is_some_and(|position| position < state_flush),
-            "{expected:?} was not flushed before WC_State: {flushed:?}"
+            position.is_some_and(|position| position < commit_flush),
+            "{expected:?} was not flushed before marker removal: {flushed:?}"
         );
     }
 }

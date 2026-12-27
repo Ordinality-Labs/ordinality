@@ -10,6 +10,10 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::json::{
+    parse_with_options, DuplicateKeyPolicy, JsonValue, LeadingZeroPolicy, NumberMode, ParseOptions,
+    SurrogatePolicy,
+};
 
 use crate::error::CliError;
 use crate::json::JsonWriter;
@@ -24,8 +28,14 @@ pub(crate) const STATE_SCHEMA: &str = "pqvcs/bisect-state/v1";
 /// Maximum size accepted when reading `.ord/bisect-state.json` (4 MiB).
 const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Maximum JSON nesting depth accepted by the state parser.
-const MAX_JSON_DEPTH: usize = 16;
+/// JSON parser configuration for `.ord/bisect-state.json`.
+const BISECT_JSON_OPTIONS: ParseOptions = ParseOptions {
+    max_depth: 16,
+    duplicate_keys: DuplicateKeyPolicy::Overwrite,
+    surrogates: SurrogatePolicy::Reject,
+    leading_zeros: LeadingZeroPolicy::Allow,
+    numbers: NumberMode::I64Only,
+};
 
 /// Verdict recorded for one bisection step.
 #[doc(hidden)]
@@ -238,7 +248,7 @@ impl BisectState {
     /// Parses and validates `.ord/bisect-state.json`.
     #[doc(hidden)]
     pub fn from_json_str(input: &str) -> Result<Self, CliError> {
-        let value = parse_json(input).map_err(|msg| {
+        let value = parse_with_options(input, BISECT_JSON_OPTIONS).map_err(|msg| {
             CliError::Bisect(format!(
                 "corrupt bisect state file: {msg}; your working copy was kept unchanged; inspect or remove .ord/bisect-state.json"
             ))
@@ -289,13 +299,13 @@ fn random_hex() -> Result<String, CliError> {
     Ok(hex::encode(bytes))
 }
 
-fn require_str<'a>(obj: &'a BTreeMap<String, JsonVal>, key: &str) -> Result<&'a str, CliError> {
+fn require_str<'a>(obj: &'a BTreeMap<String, JsonValue>, key: &str) -> Result<&'a str, CliError> {
     obj.get(key)
-        .and_then(JsonVal::as_str)
+        .and_then(JsonValue::as_str)
         .ok_or_else(|| CliError::Bisect(format!("corrupt bisect state: missing string '{key}'")))
 }
 
-fn require_object_id(obj: &BTreeMap<String, JsonVal>, key: &str) -> Result<ObjectId, CliError> {
+fn require_object_id(obj: &BTreeMap<String, JsonValue>, key: &str) -> Result<ObjectId, CliError> {
     let raw = require_str(obj, key)?;
     ObjectId::parse(raw).map_err(|_| {
         CliError::Bisect(format!(
@@ -305,12 +315,12 @@ fn require_object_id(obj: &BTreeMap<String, JsonVal>, key: &str) -> Result<Objec
 }
 
 fn optional_object_id(
-    obj: &BTreeMap<String, JsonVal>,
+    obj: &BTreeMap<String, JsonValue>,
     key: &str,
 ) -> Result<Option<ObjectId>, CliError> {
     match obj.get(key) {
-        None | Some(JsonVal::Null) => Ok(None),
-        Some(JsonVal::Str(raw)) => ObjectId::parse(raw).map(Some).map_err(|_| {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::String(raw)) => ObjectId::parse(raw).map(Some).map_err(|_| {
             CliError::Bisect(format!(
                 "corrupt bisect state: invalid Object_ID in '{key}'"
             ))
@@ -322,12 +332,12 @@ fn optional_object_id(
 }
 
 fn require_object_id_list(
-    obj: &BTreeMap<String, JsonVal>,
+    obj: &BTreeMap<String, JsonValue>,
     key: &str,
 ) -> Result<Vec<ObjectId>, CliError> {
     let items = obj
         .get(key)
-        .and_then(JsonVal::as_array)
+        .and_then(JsonValue::as_array)
         .ok_or_else(|| CliError::Bisect(format!("corrupt bisect state: missing array '{key}'")))?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
@@ -346,10 +356,13 @@ fn require_object_id_list(
     Ok(out)
 }
 
-fn require_steps(obj: &BTreeMap<String, JsonVal>, key: &str) -> Result<Vec<BisectStep>, CliError> {
+fn require_steps(
+    obj: &BTreeMap<String, JsonValue>,
+    key: &str,
+) -> Result<Vec<BisectStep>, CliError> {
     let items = obj
         .get(key)
-        .and_then(JsonVal::as_array)
+        .and_then(JsonValue::as_array)
         .ok_or_else(|| CliError::Bisect(format!("corrupt bisect state: missing array '{key}'")))?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
@@ -364,8 +377,8 @@ fn require_steps(obj: &BTreeMap<String, JsonVal>, key: &str) -> Result<Vec<Bisec
             ))
         })?;
         let exit_code = match map.get("exit_code") {
-            None | Some(JsonVal::Null) => None,
-            Some(JsonVal::Int(n)) => Some(*n),
+            None | Some(JsonValue::Null) => None,
+            Some(JsonValue::I64(n)) => Some(*n),
             Some(_) => {
                 return Err(CliError::Bisect(
                     "corrupt bisect state: step exit_code must be integer or null".to_owned(),
@@ -379,248 +392,4 @@ fn require_steps(obj: &BTreeMap<String, JsonVal>, key: &str) -> Result<Vec<Bisec
         });
     }
     Ok(out)
-}
-
-// ---------------------------------------------------------------------------
-// Minimal zero-dependency JSON parser for local bisect-state.json
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum JsonVal {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Str(String),
-    Array(Vec<JsonVal>),
-    Object(BTreeMap<String, JsonVal>),
-}
-
-impl JsonVal {
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::Str(s) => Some(s.as_str()),
-            _ => None,
-        }
-    }
-
-    fn as_array(&self) -> Option<&[JsonVal]> {
-        match self {
-            Self::Array(items) => Some(items.as_slice()),
-            _ => None,
-        }
-    }
-
-    fn as_object(&self) -> Option<&BTreeMap<String, JsonVal>> {
-        match self {
-            Self::Object(map) => Some(map),
-            _ => None,
-        }
-    }
-}
-
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> JsonParser<'a> {
-    fn new(input: &'a str) -> Self {
-        Self {
-            bytes: input.as_bytes(),
-            pos: 0,
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn advance(&mut self) -> Option<u8> {
-        let b = self.peek()?;
-        self.pos = self.pos.saturating_add(1);
-        Some(b)
-    }
-
-    fn skip_ws(&mut self) {
-        while let Some(b) = self.peek() {
-            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-                self.pos = self.pos.saturating_add(1);
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn expect_bytes(&mut self, expected: &[u8]) -> Result<(), String> {
-        for &b in expected {
-            if self.advance() != Some(b) {
-                return Err("unexpected token".to_owned());
-            }
-        }
-        Ok(())
-    }
-
-    fn parse_value(&mut self, depth: usize) -> Result<JsonVal, String> {
-        if depth > MAX_JSON_DEPTH {
-            return Err("JSON nesting depth exceeded".to_owned());
-        }
-        self.skip_ws();
-        match self.peek() {
-            Some(b'n') => {
-                self.expect_bytes(b"null")?;
-                Ok(JsonVal::Null)
-            }
-            Some(b't') => {
-                self.expect_bytes(b"true")?;
-                Ok(JsonVal::Bool(true))
-            }
-            Some(b'f') => {
-                self.expect_bytes(b"false")?;
-                Ok(JsonVal::Bool(false))
-            }
-            Some(b'"') => self.parse_string().map(JsonVal::Str),
-            Some(b'[') => self.parse_array(depth.saturating_add(1)),
-            Some(b'{') => self.parse_object(depth.saturating_add(1)),
-            Some(b'-' | b'0'..=b'9') => self.parse_int().map(JsonVal::Int),
-            _ => Err("unexpected character in JSON".to_owned()),
-        }
-    }
-
-    fn parse_int(&mut self) -> Result<i64, String> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos = self.pos.saturating_add(1);
-        }
-        let digits_start = self.pos;
-        while let Some(b'0'..=b'9') = self.peek() {
-            self.pos = self.pos.saturating_add(1);
-        }
-        if self.pos == digits_start {
-            return Err("invalid integer".to_owned());
-        }
-        let slice = self
-            .bytes
-            .get(start..self.pos)
-            .ok_or_else(|| "invalid integer slice".to_owned())?;
-        let text = std::str::from_utf8(slice).map_err(|_| "invalid UTF-8 integer".to_owned())?;
-        text.parse::<i64>()
-            .map_err(|_| "integer out of i64 range".to_owned())
-    }
-
-    fn parse_string(&mut self) -> Result<String, String> {
-        if self.advance() != Some(b'"') {
-            return Err("expected '\"'".to_owned());
-        }
-        let mut out = Vec::new();
-        while let Some(b) = self.advance() {
-            match b {
-                b'"' => {
-                    return String::from_utf8(out)
-                        .map_err(|_| "invalid UTF-8 in JSON string".to_owned());
-                }
-                b'\\' => {
-                    let esc = self
-                        .advance()
-                        .ok_or_else(|| "unterminated escape in JSON string".to_owned())?;
-                    match esc {
-                        b'"' => out.push(b'"'),
-                        b'\\' => out.push(b'\\'),
-                        b'/' => out.push(b'/'),
-                        b'b' => out.push(0x08),
-                        b'f' => out.push(0x0c),
-                        b'n' => out.push(b'\n'),
-                        b'r' => out.push(b'\r'),
-                        b't' => out.push(b'\t'),
-                        b'u' => {
-                            let code = self.parse_hex4()?;
-                            let ch = char::from_u32(u32::from(code))
-                                .ok_or_else(|| "invalid unicode escape".to_owned())?;
-                            let mut buf = [0u8; 4];
-                            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-                        }
-                        _ => return Err("unsupported escape sequence".to_owned()),
-                    }
-                }
-                0x00..=0x1f => return Err("unescaped control character in JSON string".to_owned()),
-                other => out.push(other),
-            }
-        }
-        Err("unterminated JSON string".to_owned())
-    }
-
-    fn parse_hex4(&mut self) -> Result<u16, String> {
-        let mut val: u16 = 0;
-        for _ in 0..4 {
-            let b = self
-                .advance()
-                .ok_or_else(|| "truncated \\u escape".to_owned())?;
-            let digit = match b {
-                b'0'..=b'9' => u16::from(b.saturating_sub(b'0')),
-                b'a'..=b'f' => u16::from(b.saturating_sub(b'a')).saturating_add(10),
-                b'A'..=b'F' => u16::from(b.saturating_sub(b'A')).saturating_add(10),
-                _ => return Err("invalid hex digit in \\u escape".to_owned()),
-            };
-            val = val.wrapping_shl(4) | digit;
-        }
-        Ok(val)
-    }
-
-    fn parse_array(&mut self, depth: usize) -> Result<JsonVal, String> {
-        if self.advance() != Some(b'[') {
-            return Err("expected '['".to_owned());
-        }
-        let mut items = Vec::new();
-        self.skip_ws();
-        if self.peek() == Some(b']') {
-            self.pos = self.pos.saturating_add(1);
-            return Ok(JsonVal::Array(items));
-        }
-        loop {
-            items.push(self.parse_value(depth)?);
-            self.skip_ws();
-            match self.advance() {
-                Some(b',') => continue,
-                Some(b']') => return Ok(JsonVal::Array(items)),
-                _ => return Err("expected ',' or ']' in array".to_owned()),
-            }
-        }
-    }
-
-    fn parse_object(&mut self, depth: usize) -> Result<JsonVal, String> {
-        if self.advance() != Some(b'{') {
-            return Err("expected '{'".to_owned());
-        }
-        let mut map = BTreeMap::new();
-        self.skip_ws();
-        if self.peek() == Some(b'}') {
-            self.pos = self.pos.saturating_add(1);
-            return Ok(JsonVal::Object(map));
-        }
-        loop {
-            self.skip_ws();
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.advance() != Some(b':') {
-                return Err("expected ':' in object".to_owned());
-            }
-            let val = self.parse_value(depth)?;
-            map.insert(key, val);
-            self.skip_ws();
-            match self.advance() {
-                Some(b',') => continue,
-                Some(b'}') => return Ok(JsonVal::Object(map)),
-                _ => return Err("expected ',' or '}' in object".to_owned()),
-            }
-        }
-    }
-}
-
-fn parse_json(input: &str) -> Result<JsonVal, String> {
-    let mut parser = JsonParser::new(input);
-    let val = parser.parse_value(0)?;
-    parser.skip_ws();
-    if parser.peek().is_some() {
-        return Err("trailing characters after JSON value".to_owned());
-    }
-    Ok(val)
 }

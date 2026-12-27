@@ -26,7 +26,7 @@ use pqvcs_sign::sign::write_and_place;
 use pqvcs_sign::sign::{fail_next_dir_sync_for_test, DirSyncFault};
 use pqvcs_sign::sign::{
     sign_batch, sign_one, sign_with_env_and_mode, HashArg, Plan, SignArgs, SignedJsonEntry,
-    SIGNATURE_SUFFIX,
+    TlogItem, SIGNATURE_SUFFIX,
 };
 fn args(force: bool) -> SignArgs {
     SignArgs {
@@ -189,7 +189,8 @@ fn a_hard_link_failure_is_no_hard_links() {
         .create_new(true)
         .open(&tmp)
         .unwrap();
-    let err = write_and_place(&p, &key, &args, &bytes, &tmp, file, &mut input_file).unwrap_err();
+    let err =
+        write_and_place(&p, &key, &args, &bytes, &tmp, file, &mut input_file, false).unwrap_err();
     assert!(
         matches!(err, ToolError::NoHardLinks(ref o) if o == &out),
         "{err:?}"
@@ -454,16 +455,19 @@ fn batch_sign_large_files_last_preserves_input_order_and_cleans_up() {
     let mut out = BatchOut::default();
     let mut signed = Vec::new();
     let mut signatures = Vec::new();
+    let mut tlog_items: Vec<TlogItem<'_>> = Vec::new();
     let mut json_files: Vec<SignedJsonEntry<'_>> = Vec::new();
     sign_batch(
         &plans,
         &key,
         &sign_args,
+        false,
         OutputMode::Json,
         &key_id_hex,
         &mut out,
         &mut signed,
         &mut signatures,
+        &mut tlog_items,
         &mut json_files,
     )
     .unwrap();

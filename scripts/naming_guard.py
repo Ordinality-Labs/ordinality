@@ -78,6 +78,24 @@ SELF_PATHS = frozenset(
         DEFAULT_BASELINE_REL_PATH,
     }
 )
+TEXT_SOURCE_EXTENSIONS = frozenset(
+    {
+        ".rs",
+        ".py",
+        ".md",
+        ".toml",
+        ".json",
+        ".yml",
+        ".yaml",
+        ".sh",
+        ".ps1",
+        ".txt",
+        ".js",
+        ".ts",
+        ".html",
+        ".css",
+    }
+)
 SCHEMA_VERSION = 1
 MAX_REPORTED_ERRORS = 50
 MAX_REPORTED_STALE = 25
@@ -87,7 +105,7 @@ MAX_REPORTED_STALE = 25
 _LEGACY_LOWER = "s" + "or"
 _LEGACY_UPPER = "S" + "OR"
 _LEGACY_CAMEL = "S" + "or"
-_BRAND_PRIMARY = "succ" + "essor[- ]+ord" + "inal"
+_BRAND_PRIMARY = "succ" + "essor[-_ .]*ord" + "inal"
 _BRAND_LABS = "ordinality" + "labs"
 _LEGACY_LOWER_BYTES = _LEGACY_LOWER.encode("ascii")
 _BRAND_SUCC_LOWER = "succ" + "essor"
@@ -103,7 +121,7 @@ BRAND_TOKEN_RE = re.compile(
 # Zero-tolerance wire-format tokens (never allowed in the ratchet baseline).
 WIRE_TOKEN_RE = re.compile(
     rf"(?P<refs_legacy>refs/{_LEGACY_LOWER}(?:/|(?![A-Za-z0-9_])))"
-    rf"|(?P<legacy_change>{_LEGACY_LOWER}[-_]change)"
+    rf"|(?P<legacy_change>{_LEGACY_LOWER}[-_]change|(?<![A-Za-z0-9]){_LEGACY_LOWER}change)"
     rf"|(?P<dot_legacy>\.{_LEGACY_LOWER}(?:-init-|-tmp-|(?![A-Za-z0-9_])))"
     rf"|(?P<legacy_alias>{_LEGACY_UPPER}~)",
     re.IGNORECASE,
@@ -118,7 +136,7 @@ LEGACY_TOKEN_RE = re.compile(
 # Case-sensitive CamelCase legacy identifier rule (avoids English words like
 # SortOrder, Source, Cursor, advisory, processor, sponsor, sensor).
 CAMEL_LEGACY_RE = re.compile(
-    rf"(?P<legacy_camel>(?<![A-Z]){_LEGACY_CAMEL}(?![a-z]))",
+    rf"(?P<legacy_camel>(?<![A-Z]){_LEGACY_CAMEL}(?![a-z])|(?<![A-Za-z0-9]){_LEGACY_LOWER}(?=[A-Z]))",
 )
 
 REPLACEMENT_HINTS: dict[str, str] = {
@@ -172,6 +190,10 @@ def is_binary_content(raw: bytes) -> bool:
     return b"\x00" in raw
 
 
+def is_known_text_path(rel_path: str) -> bool:
+    return Path(normalize_rel_path(rel_path)).suffix.lower() in TEXT_SOURCE_EXTENSIONS
+
+
 def _spans_overlap(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
     return any(start < other_end and end > other_start for other_start, other_end in spans)
 
@@ -218,7 +240,7 @@ def scan_content(rel_path: str, raw: bytes) -> ContentScan:
     normalized = normalize_rel_path(rel_path)
     if normalized in SELF_PATHS:
         return ContentScan(brand_hits=(), wire_hits=(), legacy_hits=())
-    if is_binary_content(raw):
+    if not is_known_text_path(normalized) and is_binary_content(raw):
         return ContentScan(brand_hits=(), wire_hits=(), legacy_hits=())
 
     raw_lower = raw.lower()

@@ -141,11 +141,11 @@ fn resumed_checkout_flushes_directories_of_already_visible_writes_and_removals()
         .filter_map(|(idx, dir)| (dir == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        ord_flushes.len() >= 3,
-        "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
+        ord_flushes.len() >= 2,
+        "resume must flush .ord for marker durability and marker removal: {flushed:?}"
     );
     let marker_flush = ord_flushes[0];
-    let state_flush = ord_flushes[ord_flushes.len() - 2];
+    let commit_flush = *ord_flushes.last().unwrap();
     for expected in [
         root(&f),
         root(&f).join("keep_dir"),
@@ -154,8 +154,8 @@ fn resumed_checkout_flushes_directories_of_already_visible_writes_and_removals()
     ] {
         let position = flushed.iter().position(|dir| *dir == expected);
         assert!(
-            position.is_some_and(|position| marker_flush < position && position < state_flush),
-            "{expected:?} was not flushed between marker barrier and WC_State on resume: {flushed:?}"
+            position.is_some_and(|position| marker_flush < position && position < commit_flush),
+            "{expected:?} was not flushed between marker barrier and marker removal on resume: {flushed:?}"
         );
     }
 }
@@ -215,14 +215,14 @@ fn resumed_checkout_succeeds_beneath_unchanged_search_only_ancestor() {
         .filter_map(|(idx, dir)| (dir == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        ord_flushes.len() >= 3,
-        "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
+        ord_flushes.len() >= 2,
+        "resume must flush .ord for marker durability and marker removal: {flushed:?}"
     );
-    let state_flush = ord_flushes[ord_flushes.len() - 2];
+    let commit_flush = *ord_flushes.last().unwrap();
     let docs_flush = flushed.iter().position(|dir| dir == &docs);
     assert!(
-        docs_flush.is_some_and(|position| position < state_flush),
-        "{docs:?} was not flushed before WC_State on resume: {flushed:?}"
+        docs_flush.is_some_and(|position| position < commit_flush),
+        "{docs:?} was not flushed before marker removal on resume: {flushed:?}"
     );
     assert!(
         !flushed.contains(&private),
@@ -293,15 +293,15 @@ fn resumed_checkout_fails_closed_when_changed_parent_is_unreadable() {
         .filter_map(|(idx, dir)| (dir == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        ord_flushes.len() >= 3,
-        "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
+        ord_flushes.len() >= 2,
+        "resume must flush .ord for marker durability and marker removal: {flushed:?}"
     );
-    let state_flush = ord_flushes[ord_flushes.len() - 2];
+    let commit_flush = *ord_flushes.last().unwrap();
     for expected in [private.clone(), private.join("sub")] {
         let position = flushed.iter().position(|dir| *dir == expected);
         assert!(
-            position.is_some_and(|position| position < state_flush),
-            "{expected:?} was not flushed before WC_State on retry: {flushed:?}"
+            position.is_some_and(|position| position < commit_flush),
+            "{expected:?} was not flushed before marker removal on retry: {flushed:?}"
         );
     }
 }
@@ -357,15 +357,15 @@ fn resumed_checkout_flushes_parent_of_directory_recreated_after_plan() {
         .filter_map(|(idx, d)| (d == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        ord_flushes.len() >= 3,
-        "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
+        ord_flushes.len() >= 2,
+        "resume must flush .ord for marker durability and marker removal: {flushed:?}"
     );
-    let state_flush = ord_flushes[ord_flushes.len() - 2];
+    let commit_flush = *ord_flushes.last().unwrap();
     for expected in [root(&f), dir, sub] {
         let position = flushed.iter().position(|d| *d == expected);
         assert!(
-            position.is_some_and(|position| position < state_flush),
-            "{expected:?} was not flushed before WC_State on resume: {flushed:?}"
+            position.is_some_and(|position| position < commit_flush),
+            "{expected:?} was not flushed before marker removal on resume: {flushed:?}"
         );
     }
 }

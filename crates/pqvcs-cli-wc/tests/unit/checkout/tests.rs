@@ -466,7 +466,7 @@ fn canonical_wc_state(f: &Fixture) -> Vec<u8> {
 
 /// Reopens the fixture's repository with `folding` in its config, as if
 /// the probes had found a disk that compares names that way.
-fn with_folding(f: Fixture, folding: NameFolding) -> Fixture {
+pub(super) fn with_folding(f: Fixture, folding: NameFolding) -> Fixture {
     let Fixture {
         _dir,
         repo,

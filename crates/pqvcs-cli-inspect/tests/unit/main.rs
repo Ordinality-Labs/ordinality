@@ -5,6 +5,7 @@ mod bugreport;
 mod evolog;
 mod file;
 mod gc;
+mod key_manifest_format;
 mod log;
 mod log_export;
 mod log_export_html;

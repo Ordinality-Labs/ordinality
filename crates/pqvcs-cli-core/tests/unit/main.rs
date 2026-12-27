@@ -14,6 +14,7 @@ mod repo;
 mod repo_config;
 mod repo_lock;
 mod repo_owner;
+mod repo_wc_rev;
 mod temp_name;
 mod test_tmp;
 mod tree_path;

@@ -1,4 +1,4 @@
-//! Pure-Rust, zero-panic byte-budgeted LRU blob cache for `ord file annotate`.
+//! Pure-Rust, zero-panic byte-budgeted LRU blob cache for `blame_dag`.
 
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -10,11 +10,10 @@ use pqvcs_kernel::store::ObjectStore;
 use crate::error::CliError;
 
 /// Default byte budget for cached historical blobs during `blame_dag`.
-#[doc(hidden)]
 pub const BLAME_BLOB_CACHE_BUDGET_BYTES: usize = 16 * 1024 * 1024;
 
 #[doc(hidden)]
-#[allow(missing_debug_implementations)]
+#[derive(Debug)]
 pub struct CachedBlob {
     bytes: Rc<Vec<u8>>,
     last_used: u64,
@@ -25,8 +24,7 @@ pub struct CachedBlob {
 /// Returns `Rc<Vec<u8>>` handles so a caller can hold both a child blob and a
 /// parent blob simultaneously during a diff even if their combined size
 /// exceeds `budget_bytes`.
-#[doc(hidden)]
-#[allow(missing_debug_implementations)]
+#[derive(Debug)]
 pub struct BlobCache {
     budget_bytes: usize,
     #[doc(hidden)]
@@ -38,7 +36,7 @@ pub struct BlobCache {
 }
 
 impl BlobCache {
-    #[doc(hidden)]
+    /// Creates an empty cache with the given byte budget.
     pub fn new(budget_bytes: usize) -> Self {
         Self {
             budget_bytes,
@@ -54,7 +52,8 @@ impl BlobCache {
         self.tick
     }
 
-    pub(super) fn insert(&mut self, id: ObjectId, bytes: Rc<Vec<u8>>) {
+    /// Inserts a pre-loaded blob into the cache, evicting LRU entries if needed.
+    pub fn insert(&mut self, id: ObjectId, bytes: Rc<Vec<u8>>) {
         if let Some(entry) = self.entries.get_mut(&id) {
             let tick = self.tick.wrapping_add(1);
             self.tick = tick;
@@ -78,7 +77,7 @@ impl BlobCache {
         self.compact_order_if_needed();
     }
 
-    #[doc(hidden)]
+    /// Returns a cached blob or loads it from `store`, updating LRU recency.
     pub fn get_or_load(
         &mut self,
         store: &dyn ObjectStore,
