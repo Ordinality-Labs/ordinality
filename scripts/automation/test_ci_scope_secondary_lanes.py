@@ -113,9 +113,14 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                 "needs: [scope, windows_secondary_fault_build]",
             ),
             (
-                "windows_secondary_no_default",
+                "windows_secondary_no_default_build",
                 "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
                 "needs: [scope]",
+            ),
+            (
+                "windows_secondary_no_default_shard",
+                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+                "needs: [scope, windows_secondary_no_default_build]",
             ),
         ):
             job_body = self._extract_check_workflow_job_body(workflow_text, job_name)
@@ -123,6 +128,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             self.assertIn(expected_needs, job_body)
         for job_name, lane in (
             ("windows_secondary_fault_build", "FaultTests"),
+            ("windows_secondary_no_default_build", "NoDefaultTests"),
         ):
             build_body = self._extract_check_workflow_job_body(workflow_text, job_name)
             upload_match = re.search(
@@ -165,8 +171,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "windows_secondary",
             "windows_secondary_build",
             "windows_secondary_shard",
-            "windows_secondary_no_default_build",
-            "windows_secondary_no_default_shard",
+            "windows_secondary_no_default",
         ):
             self.assertNotIn(f"\n  {removed_job}:\n", workflow_text)
 
@@ -542,7 +547,8 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                 "WINDOWS_PR_CORE_SHARD_RESULT": "skipped",
                 "WINDOWS_SECONDARY_FAULT_BUILD_RESULT": "skipped",
                 "WINDOWS_SECONDARY_FAULT_SHARD_RESULT": "skipped",
-                "WINDOWS_SECONDARY_NO_DEFAULT_RESULT": "skipped",
+                "WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT": "skipped",
+                "WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT": "skipped",
                 "SCOPE_SENTRY_SIDECAR": "false",
                 "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
             },
