@@ -32,7 +32,7 @@ use crate::regular_file::open_regular_file;
 use crate::verify::parse_key_id;
 
 /// Schema identifier for signed revocation and rotation manifests.
-pub const REVOCATION_SCHEMA: &str = "ordinality.revocation.v1";
+const REVOCATION_SCHEMA: &str = "ordinality.revocation.v1";
 /// Maximum revocation manifest size in bytes (256 KiB).
 const MAX_MANIFEST_LEN: usize = 256 * 1024;
 /// Read cap for revocation manifests: one byte over [`MAX_MANIFEST_LEN`].

@@ -29,11 +29,15 @@ use pqvcs_cli_engine::wc::state::{mtime_ns, Entry, PathState, WcState};
 #[allow(unused_imports)]
 use pqvcs_cli_engine::wc::tree::{build_tree, flatten, join, EmptyDirs};
 use pqvcs_cli_mutate::commands::resolve::interactive::resolve_interactive_in;
-use pqvcs_cli_mutate::commands::resolve::tool_mode::validate_tool_conflict;
+use pqvcs_cli_mutate::commands::resolve::tool_mode::{
+    resolve_tool_entry_kind, validate_tool_conflict,
+};
 #[allow(unused_imports)]
 use pqvcs_cli_mutate::commands::resolve::{
-    apply_disk_state_for_platform, disambiguate_tool_arg, disk_path, load_working_copy,
-    prepare_tool_file, resolve, select_side, ConflictSideArg, ResolveArgs, PREVIEW_CONTEXT_LINES,
+    apply_disk_state_for_platform, check_disk_markers, disambiguate_tool_arg, disk_path,
+    disk_path_for_platform, extract_tree_for_platform, is_conflict_modified_on_disk,
+    load_working_copy, prepare_tool_file, resolve, select_side, ConflictSideArg, DiskPathPlatform,
+    ResolveArgs, PREVIEW_CONTEXT_LINES,
 };
 #[allow(unused_imports)]
 use pqvcs_cli_runtime::json;

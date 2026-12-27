@@ -1,7 +1,10 @@
 #![allow(unused_imports)]
 use super::helpers::{put_tree, CountingStore};
-use pqvcs_cli_core::wc::state::Entry;
-use pqvcs_cli_core::wc::tree::{build_tree, EmptyDirs, TreeCache, MAX_DEPTH};
+use pqvcs_cli_core::wc::state::{Entry, FlatEntries};
+use pqvcs_cli_core::wc::tree::{
+    build_tree, validate_ord_tree_budget_cached, EmptyDirs, TreeCache, DEFAULT_TREE_CACHE_CAPACITY,
+    MAX_DEPTH,
+};
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
@@ -444,4 +447,318 @@ fn tree_cache_stats_evicts_least_recently_used() {
         .unwrap();
     assert_eq!(cache.trees.len(), 2);
     assert_eq!(cache.stats.len(), 2);
+}
+
+#[test]
+fn flatten_then_patch_tree_with_over_4096_dirs_skips_unchanged_dirs() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let blob_id = store
+        .put(
+            &pqvcs_kernel::object::Blob {
+                content: b"v1".to_vec(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let updated_blob_id = store
+        .put(
+            &pqvcs_kernel::object::Blob {
+                content: b"v2".to_vec(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+
+    // Build 4,200 distinct directory trees (> DEFAULT_TREE_CACHE_CAPACITY = 4,096).
+    let dir_count = 4_200usize;
+    let mut root_entries = Vec::with_capacity(dir_count);
+    let mut unchanged_dir_ids = std::collections::HashSet::with_capacity(dir_count);
+    for i in 0..dir_count {
+        let file_name = format!("f{i}.txt").into_bytes();
+        let sub_id = put_tree(
+            &store,
+            vec![TreeEntry {
+                name: file_name,
+                kind: EntryKind::File,
+                target: blob_id.clone(),
+            }],
+        );
+        let dir_name = format!("d{i:04}").into_bytes();
+        if i != 0 {
+            unchanged_dir_ids.insert(sub_id.clone());
+        }
+        root_entries.push(TreeEntry {
+            name: dir_name,
+            kind: EntryKind::Directory,
+            target: sub_id,
+        });
+    }
+    let old_root = put_tree(&store, root_entries);
+
+    let counting = CountingStore::new(&store);
+    let mut cache = TreeCache::new(&counting);
+    let mut flat = FlatEntries::new();
+    cache
+        .flatten_entries(&old_root, &mut flat, None, EmptyDirs::Keep)
+        .unwrap();
+    let reads_before_patch = counting.read_ids().len();
+    assert!(
+        cache.stats.len() > DEFAULT_TREE_CACHE_CAPACITY,
+        "stats cache should retain all {} directory stats beyond 4,096",
+        dir_count
+    );
+
+    let mut delta = BTreeMap::new();
+    delta.insert(
+        b"d0000/f0.txt".to_vec(),
+        Some(Entry {
+            kind: EntryKind::File,
+            target: updated_blob_id,
+        }),
+    );
+    let patched_root = cache.patch_tree(&counting, &old_root, &delta).unwrap();
+    assert_ne!(patched_root, old_root);
+
+    let reads_after_patch = counting.read_ids();
+    let extra_reads = &reads_after_patch[reads_before_patch..];
+    for id in extra_reads {
+        assert!(
+            !unchanged_dir_ids.contains(id),
+            "patch_tree must not re-read unchanged directory {id:?}"
+        );
+    }
+}
+
+#[test]
+fn validate_ord_tree_budget_cached_populates_stats_and_preserves_strict_decode() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let blob = |tag: &[u8]| {
+        store
+            .put(
+                &pqvcs_kernel::object::Blob {
+                    content: tag.to_vec(),
+                }
+                .encode()
+                .unwrap(),
+            )
+            .unwrap()
+    };
+
+    let mut flat = BTreeMap::new();
+    for d in 0..4u8 {
+        for f in 0..2u8 {
+            flat.insert(
+                format!("dir{d}/file{f}.txt").into_bytes(),
+                Entry {
+                    kind: EntryKind::File,
+                    target: blob(&[d, f]),
+                },
+            );
+        }
+    }
+    let root = build_tree(&store, &flat).unwrap();
+
+    let counting = CountingStore::new(&store);
+    let mut cache = TreeCache::new(&counting);
+    validate_ord_tree_budget_cached(&mut cache, &root, b"").unwrap();
+    let reads_after_validate = counting.read_ids().len();
+    assert!(reads_after_validate > 0);
+
+    // Subsequent patch_tree on the same TreeCache hits cached stats with zero extra reads.
+    let mut delta = BTreeMap::new();
+    delta.insert(
+        b"dir0/file0.txt".to_vec(),
+        Some(Entry {
+            kind: EntryKind::File,
+            target: blob(b"updated"),
+        }),
+    );
+    let patched = cache.patch_tree(&counting, &root, &delta).unwrap();
+    assert_ne!(patched, root);
+    assert_eq!(
+        counting.read_ids().len(),
+        reads_after_validate,
+        "patch_tree after validate_ord_tree_budget_cached should perform zero extra reads"
+    );
+
+    // Strict decode validation: even if a lenient traversal cached None for a non-tree
+    // directory target, validate_ord_tree_budget_cached must still call load and fail.
+    let non_tree_blob = blob(b"not-a-tree");
+    let invalid_root = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"bad_dir".to_vec(),
+            kind: EntryKind::Directory,
+            target: non_tree_blob.clone(),
+        }],
+    );
+    let mut strict_cache = TreeCache::new(&store);
+    let mut out = BTreeMap::new();
+    strict_cache
+        .flatten(&invalid_root, &mut out, None, EmptyDirs::Keep)
+        .unwrap();
+    assert!(matches!(strict_cache.stats.get(&non_tree_blob), Some(None)));
+    let err = validate_ord_tree_budget_cached(&mut strict_cache, &non_tree_blob, b"").unwrap_err();
+    assert!(
+        matches!(err, CliError::Kernel(KernelError::Decode(_))),
+        "expected decode error for non-tree directory target, got {err:?}"
+    );
+    // Also verify when a fresh parent tree references the None-cached non-tree target.
+    let fresh_parent = put_tree(
+        &store,
+        vec![
+            TreeEntry {
+                name: b"bad_dir".to_vec(),
+                kind: EntryKind::Directory,
+                target: non_tree_blob,
+            },
+            TreeEntry {
+                name: b"ok.txt".to_vec(),
+                kind: EntryKind::File,
+                target: blob(b"ok"),
+            },
+        ],
+    );
+    let err_parent =
+        validate_ord_tree_budget_cached(&mut strict_cache, &fresh_parent, b"").unwrap_err();
+    assert!(
+        matches!(err_parent, CliError::Kernel(KernelError::Decode(_))),
+        "expected decode error when descending into None-cached directory target, got {err_parent:?}"
+    );
+}
+
+#[test]
+fn leaf_count_populates_stats_for_subsequent_patch_tree() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let blob = |tag: &[u8]| {
+        store
+            .put(
+                &pqvcs_kernel::object::Blob {
+                    content: tag.to_vec(),
+                }
+                .encode()
+                .unwrap(),
+            )
+            .unwrap()
+    };
+
+    let empty_dir = put_tree(&store, Vec::new());
+    let dir_a = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"a.txt".to_vec(),
+            kind: EntryKind::File,
+            target: blob(b"a"),
+        }],
+    );
+    let dir_b = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"b.txt".to_vec(),
+            kind: EntryKind::File,
+            target: blob(b"b"),
+        }],
+    );
+    let root = put_tree(
+        &store,
+        vec![
+            TreeEntry {
+                name: b"a".to_vec(),
+                kind: EntryKind::Directory,
+                target: dir_a,
+            },
+            TreeEntry {
+                name: b"b".to_vec(),
+                kind: EntryKind::Directory,
+                target: dir_b,
+            },
+            TreeEntry {
+                name: b"empty".to_vec(),
+                kind: EntryKind::Directory,
+                target: empty_dir,
+            },
+        ],
+    );
+
+    let counting = CountingStore::new(&store);
+    let mut cache = TreeCache::new(&counting);
+    // EmptyDirs::Keep: a/a.txt, b/b.txt, and empty => 3 leaves.
+    assert_eq!(cache.leaf_count(&root).unwrap(), 3);
+    let reads_after_leaf_count = counting.read_ids().len();
+
+    let mut delta = BTreeMap::new();
+    delta.insert(
+        b"a/a.txt".to_vec(),
+        Some(Entry {
+            kind: EntryKind::File,
+            target: blob(b"a2"),
+        }),
+    );
+    let patched = cache.patch_tree(&counting, &root, &delta).unwrap();
+    assert_ne!(patched, root);
+    assert_eq!(
+        counting.read_ids().len(),
+        reads_after_leaf_count,
+        "patch_tree after leaf_count should perform zero extra reads on unchanged subtrees"
+    );
+}
+
+#[test]
+fn cached_trees_handoff_preserves_stats_and_conflict_summaries() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let blob = |tag: &[u8]| {
+        store
+            .put(
+                &pqvcs_kernel::object::Blob {
+                    content: tag.to_vec(),
+                }
+                .encode()
+                .unwrap(),
+            )
+            .unwrap()
+    };
+
+    let mut flat = BTreeMap::new();
+    for d in 0..4u8 {
+        flat.insert(
+            format!("s{d}/f.txt").into_bytes(),
+            Entry {
+                kind: EntryKind::File,
+                target: blob(&[d]),
+            },
+        );
+    }
+    let root = build_tree(&store, &flat).unwrap();
+
+    let mut warm = TreeCache::new(&store);
+    let mut entries = FlatEntries::new();
+    warm.flatten_entries(&root, &mut entries, None, EmptyDirs::Keep)
+        .unwrap();
+    assert!(!warm.has_conflict(&root).unwrap());
+    let exported = warm.into_cached_trees();
+
+    let counting = CountingStore::new(&store);
+    let mut restored = TreeCache::with_cached_trees(&counting, exported);
+    assert!(restored.stats.len() >= 5);
+    assert!(restored.conflict_summaries.len() >= 5);
+
+    // Conflict check and patch_tree on the restored cache should perform zero store reads.
+    assert!(!restored.has_conflict(&root).unwrap());
+    let mut delta = BTreeMap::new();
+    delta.insert(
+        b"s0/f.txt".to_vec(),
+        Some(Entry {
+            kind: EntryKind::File,
+            target: blob(b"changed"),
+        }),
+    );
+    let patched = restored.patch_tree(&counting, &root, &delta).unwrap();
+    assert_ne!(patched, root);
+    assert_eq!(
+        counting.read_ids().len(),
+        0,
+        "restored TreeCache should reuse preserved trees, stats, and conflict_summaries with zero reads"
+    );
 }

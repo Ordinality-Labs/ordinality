@@ -17,7 +17,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::wc::merge::looks_binary;
 use crate::wc::state::Entry;
-use crate::wc::tree::TreeCache;
+use crate::wc::tree::{CachedTrees, TreeCache};
 use crate::wc::tree_merge::merge_trees_with_cache;
 
 use super::binary::{apply_binary_block, BinaryBlockKind};
@@ -46,15 +46,19 @@ fn effective_kind(base: EntryKind, mode_executable: Option<bool>) -> EntryKind {
     }
 }
 
-pub(super) fn plan_apply(
+pub fn plan_apply(
     store: &dyn ObjectStore,
     hash_alg: HashAlgorithm,
     view: &View,
     patches: &[FilePatch],
     three_way: bool,
+    cached_trees: Option<CachedTrees>,
 ) -> Result<ApplyPlan, CliError> {
     let current = load_change(store, &view.working_copy)?;
-    let mut cache = TreeCache::new(store);
+    let mut cache = match cached_trees {
+        Some(cached) => TreeCache::with_cached_trees(store, cached),
+        None => TreeCache::new(store),
+    };
     let mut staged: BTreeMap<Vec<u8>, StagedFile> = BTreeMap::new();
     let mut exact_changes: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
     let mut three_way_base: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();

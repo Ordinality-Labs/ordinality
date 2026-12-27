@@ -332,9 +332,6 @@ if [[ -n "$archive_file" && ( -n "$ci_shard" || "$ci_lane" == "E5" || "$ci_lane"
     exit 2
 fi
 
-# shellcheck source=scripts/cargo-env.sh
-. "./scripts/cargo-env.sh"
-
 if [[ -n "$with_debuginfo" ]]; then
     export CARGO_PROFILE_DEV_DEBUG="line-tables-only"
     export CARGO_PROFILE_TEST_DEBUG="line-tables-only"
@@ -346,6 +343,9 @@ else
         export CARGO_PROFILE_TEST_DEBUG=0
     fi
 fi
+
+# shellcheck source=scripts/cargo-env.sh
+. "./scripts/cargo-env.sh"
 
 if [[ -n "${CI:-}" ]]; then
     nextest+=(--profile ci)
@@ -978,6 +978,8 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/python_imports" "$python" scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py --json
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_audit.py
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
             bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m4" "$python" -m unittest discover -s docs/m4 -p 'test_*.py'
             bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m7" "$python" -m unittest discover -s docs/m7 -p 'test_*.py'
@@ -1000,8 +1002,6 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/snapshot_drift" "$python" scripts/automation/stitch_snapshot.py check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py --json
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_audit.py
         bg_pool_wait_all
         trap - EXIT INT TERM
     ) &
@@ -1155,7 +1155,7 @@ if [[ -n "$ci_lane" ]]; then
                 if [[ -z "${PQVCS_E5_TEST_ADAPTER_BIN:-}" ]]; then
                     record_cargo_json_units "record active Cargo units (E5 adapter)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-e5-test-adapter
                 fi
-                record_cargo_json_units "record active Cargo units (E5)" cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted -p pqvcs-server-identity -p pqvcs-server-ops -p pqvcs-server-proofs -p pqvcs-server-qualification ${feature_args[@]+"${feature_args[@]}"}
+                record_cargo_json_units "record active Cargo units (E5)" cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted-lifecycle -p pqvcs-server-hosted-ops -p pqvcs-server-hosted-runtime -p pqvcs-server-identity -p pqvcs-server-ops-core -p pqvcs-server-ops-workflows -p pqvcs-server-proofs-aux -p pqvcs-server-proofs-change -p pqvcs-server-proofs-core -p pqvcs-server-proofs-custody -p pqvcs-server-proofs-witness -p pqvcs-server-qualification ${feature_args[@]+"${feature_args[@]}"}
             fi
             run_binary_conformance_suites
         fi
@@ -1469,7 +1469,7 @@ if (( ${#worker_tests[@]} )); then
     if [[ -n "$review" ]]; then
         printf '%s\n' "$review"
         step_tests "worker: M4 binding, retry and durability regressions" "${nextest[@]}" \
-            -p pqvcs-server-proofs -p pqvcs-server-sim --lib --test unit --test integration \
+            -p pqvcs-server-proofs-core -p pqvcs-server-sim --lib --test unit --test integration \
             -E 'test(/^proof_composition::(tests::)?(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)'
     fi
     printf 'Worker checks passed (targeted tests only; full CI still required).\n'
@@ -1613,10 +1613,10 @@ if command -v cargo-nextest >/dev/null 2>&1; then
                 --exclude pqvcs-server-concealment
                 --exclude pqvcs-server-foundation
                 --exclude pqvcs-server-governance
-                --exclude pqvcs-server-hosted
+                --exclude pqvcs-server-hosted --exclude pqvcs-server-hosted-lifecycle --exclude pqvcs-server-hosted-ops --exclude pqvcs-server-hosted-runtime
                 --exclude pqvcs-server-identity
-                --exclude pqvcs-server-ops
-                --exclude pqvcs-server-proofs
+                --exclude pqvcs-server-ops --exclude pqvcs-server-ops-core --exclude pqvcs-server-ops-workflows
+                --exclude pqvcs-server-proofs --exclude pqvcs-server-proofs-aux --exclude pqvcs-server-proofs-change --exclude pqvcs-server-proofs-core --exclude pqvcs-server-proofs-custody --exclude pqvcs-server-proofs-witness
                 --exclude pqvcs-server-qualification
             )
             step_tests "cargo nextest run (extra features)" "${nextest[@]}" --workspace "${e5_exclude[@]}" ${feature_args[@]+"${feature_args[@]}"}
@@ -1677,6 +1677,8 @@ local_tail_jobs="$(bg_job_limit)"
 bg_pool_pids=()
 bg_pool_launch "$local_tail_jobs" "$local_tmp/automation_tests" "$python" scripts/automation/run_tests.py -j "$local_tail_jobs"
 bg_pool_launch "$local_tail_jobs" "$local_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
+bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py --json
+bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_audit.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/check_fmt_tests" env ORD_CARGO_METADATA_PATH="$local_static_metadata_json" ORD_FMT_PARITY_RECEIPT="$local_static_fmt_receipt" "$python" -m unittest scripts/test_check_fmt.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py scripts/test_artifact_schemas_batch.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/experiment2" bash scripts/experiment-2/selftest.sh
@@ -1689,8 +1691,6 @@ bg_pool_launch "$local_tail_jobs" "$local_tmp/wire_m7" "$python" docs/m7/gen_wir
 bg_pool_launch "$local_tail_jobs" "$local_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/snapshot_drift" "$python" scripts/automation/stitch_snapshot.py check
 bg_pool_launch "$local_tail_jobs" "$local_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
-bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py --json
-bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_audit.py
 if [[ "${ORD_PROTOTYPE_BROWSER:-0}" == "1" ]]; then bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_browser" "$python" docs/prototypes/run_browser_tests.py; fi
 bg_pool_wait_all
 

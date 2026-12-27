@@ -96,7 +96,7 @@ fn merge_three_way_file_mode(conflict: &MultiConflict) -> Option<EntryKind> {
     }
 }
 
-pub(super) fn resolve_tool_entry_kind(
+pub fn resolve_tool_entry_kind(
     repo: &Repo,
     is_wc: bool,
     path: &[u8],

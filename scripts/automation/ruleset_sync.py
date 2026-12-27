@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify or synchronize GitHub repository ruleset 29454572 on main.
 
-Shared contract and CLI for enforcing the four unconditional GitHub Actions
+Shared contract and CLI for enforcing the five unconditional GitHub Actions
 required status checks bound to integration_id 15368 with
 strict_required_status_checks_policy disabled (the Mergify merge queue
 handles freshness/ordering without forcing every open PR to rebase and
@@ -30,6 +30,7 @@ GITHUB_ACTIONS_INTEGRATION_ID = 15368
 EXPECTED_REQUIRED_CHECKS: tuple[str, ...] = (
     "check (linux)",
     "check (windows)",
+    "check (macos apple silicon)",
     "Gitleaks secret scan",
     "Privacy & hygiene guard",
 )
