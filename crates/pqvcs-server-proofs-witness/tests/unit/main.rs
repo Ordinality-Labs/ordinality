@@ -2,4 +2,5 @@
 
 mod hosted_witness;
 mod m8_wire;
+mod publication_pair;
 mod witness_intake_reconciliation;
