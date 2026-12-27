@@ -78,13 +78,25 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
             "expected category heading {heading:?} in rendered top-level help:\n{rendered}"
         );
     }
+    assert!(
+        !rendered.contains("ord rehearse --github"),
+        "rendered top-level help must not advertise invalid `ord rehearse --github` syntax:\n{rendered}"
+    );
     for network_cmd in [
         "ord clone",
         "ord pull",
         "ord pr",
-        "ord git fetch",
-        "ord git push",
-        "ord rehearse --github",
+        "ord git",
+        "fetch",
+        "push",
+        "lfs",
+        "submodule",
+        "ord rehearse",
+        "--github",
+        "--forge",
+        "--remote",
+        "--repo",
+        "--features hosted-client",
     ] {
         assert!(
             rendered.contains(network_cmd),
