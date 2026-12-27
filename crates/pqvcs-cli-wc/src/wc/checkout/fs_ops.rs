@@ -98,7 +98,7 @@ impl<'a> Ctx<'a> {
                 return Ok(Disk::Alias);
             }
             match pqvcs_cli_core::windows_file_info::open_regular_file_read_nofollow(&abs) {
-                Ok(Some((mut file, info))) => {
+                Ok(Some((file, info))) => {
                     if allow_settled
                         && let Some(disk) = Self::try_settled_prepass_windows(
                             self.repo,
