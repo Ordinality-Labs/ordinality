@@ -57,7 +57,7 @@ impl Problem {
 
 /// The longest path Win32 accepts without long-path opt-in, in UTF-16 code
 /// units (Requirement 10.9).
-const MAX_PATH_CHARS: usize = 260;
+pub(crate) const MAX_PATH_CHARS: usize = 260;
 
 /// The longest name NTFS accepts, in UTF-16 code units (Requirement 10.2).
 const MAX_NAME_UNITS: usize = 255;
@@ -593,6 +593,90 @@ fn scan_sorted_paths<'a, F>(
     }
 }
 
+/// Precomputed UTF-16 code unit length of `root` plus any join separator.
+pub(crate) fn root_base_units(root: &Path) -> usize {
+    os_path_units(&root.join("x")).saturating_sub(1)
+}
+
+/// Single-pass check over sorted repository-relative paths for tree-intrinsic
+/// portability issues (`windows_name_problem`, sibling `CaseClash`, or empty /
+/// leading-slash paths).
+///
+/// Returns `(true, 0)` immediately upon finding any tree-intrinsic issue;
+/// otherwise returns `(false, max_path_len)` where `max_path_len` is the
+/// maximum byte length across all yielded paths.
+pub(crate) fn intrinsic_portability_summary<'a>(
+    sorted_paths: impl Iterator<Item = &'a [u8]>,
+) -> (bool, usize) {
+    let mut stack: Vec<DirFrame<'a>> = Vec::with_capacity(16);
+    let mut pool: Vec<DirFrame<'a>> = Vec::with_capacity(16);
+    stack.push(DirFrame::root());
+    let mut max_path_len = 0usize;
+
+    for path in sorted_paths {
+        if path.is_empty() || path.starts_with(b"/") {
+            return (true, 0);
+        }
+        max_path_len = max_path_len.max(path.len());
+        let mut depth = 0usize;
+        let mut start = 0usize;
+        let mut matched_prefix = true;
+
+        loop {
+            let rest = path.get(start..).unwrap_or_default();
+            let slash = rest.iter().position(|&b| b == b'/');
+            let end = start.saturating_add(slash.unwrap_or(rest.len()));
+            let name = path.get(start..end).unwrap_or_default();
+            let is_leaf = slash.is_none();
+
+            if !is_leaf {
+                let next_depth = depth.saturating_add(1);
+                if matched_prefix
+                    && stack
+                        .get(next_depth)
+                        .is_some_and(|frame| frame.name == name)
+                {
+                    depth = next_depth;
+                    start = end.saturating_add(1);
+                    continue;
+                }
+                matched_prefix = false;
+                while stack.len() > next_depth {
+                    if let Some(frame) = stack.pop() {
+                        pool.push(frame);
+                    }
+                }
+                let comp_lost_clash = stack
+                    .last_mut()
+                    .is_some_and(|parent| parent.siblings.register(name));
+                if comp_lost_clash || windows_name_problem(name).is_some() {
+                    return (true, 0);
+                }
+                let mut frame = pool.pop().unwrap_or_else(DirFrame::root);
+                frame.reset(name, None, false);
+                stack.push(frame);
+                depth = next_depth;
+                start = end.saturating_add(1);
+            } else {
+                let keep_len = depth.saturating_add(1);
+                while stack.len() > keep_len {
+                    if let Some(frame) = stack.pop() {
+                        pool.push(frame);
+                    }
+                }
+                let comp_lost_clash = stack
+                    .last_mut()
+                    .is_some_and(|parent| parent.siblings.register(name));
+                if comp_lost_clash || windows_name_problem(name).is_some() {
+                    return (true, 0);
+                }
+                break;
+            }
+        }
+    }
+    (false, max_path_len)
+}
+
 /// The Portability_Warnings for paths about to be recorded (Requirements
 /// 10.1, 10.2, 10.9): one `(path, problem)` per flagged path, in input order.
 /// `tree_paths` are repository-relative; `root` is the repository root.
@@ -607,7 +691,7 @@ pub fn portability_warnings<'a>(root: &Path, tree_paths: &[&'a [u8]]) -> Vec<(&'
     if tree_paths.is_empty() {
         return Vec::new();
     }
-    let base_units = os_path_units(&root.join("x")).saturating_sub(1);
+    let base_units = root_base_units(root);
     let is_sorted = tree_paths.is_sorted();
     if is_sorted {
         let mut out = Vec::new();
