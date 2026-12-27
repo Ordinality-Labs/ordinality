@@ -90,7 +90,7 @@ fn m6_archive_precheck_rejects_unselected_and_malformed_before_idempotency_while
         kind: ArchiveObjectKind::Dependency,
         class: EvidenceClass::DependencyObjects,
         object_id: [0x55; 48],
-        bytes: vec![0x55; filler_len],
+        bytes: vec![0u8; filler_len],
         in_declared_closure: true,
     }];
     let err = archive

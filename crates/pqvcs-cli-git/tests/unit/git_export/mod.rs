@@ -308,6 +308,7 @@ fn with_tree_builder<R>(
     let mut objects = Objects {
         repo,
         store: repo.store(),
+        tree_cache: pqvcs_cli_core::wc::tree::TreeCache::new(repo.store()),
         git: &scratch.git,
         cfg: &cfg,
         writer: scratch.writer(),

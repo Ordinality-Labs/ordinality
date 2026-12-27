@@ -499,7 +499,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     );
 
     // Verify all five category headings appear in `ord --help` and list
-    // all 46 visible local-ready commands, omitting `hosted` and `rehearse`.
+    // all 49 visible local-ready commands, including `rehearse` and omitting `hosted`.
     let category_headings = [
         "Repository and everyday workflow:\n",
         "Setup, maintenance, and diagnostics:\n",
@@ -536,16 +536,16 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
 
     assert_eq!(
         listed_commands.len(),
-        47,
-        "expected 47 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
+        49,
+        "expected 49 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
     );
     assert!(
         !listed_commands.contains(&"hosted"),
         "expected `hosted` to be hidden from default Commands: list:\n{commands_section}"
     );
     assert!(
-        !listed_commands.contains(&"rehearse"),
-        "expected `rehearse` to be hidden from default Commands: list:\n{commands_section}"
+        listed_commands.contains(&"rehearse"),
+        "expected `rehearse` to be visible in default Commands: list:\n{commands_section}"
     );
     for expected in [
         "clone",
@@ -559,6 +559,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "describe",
         "squash",
         "absorb",
+        "cherry-pick",
         "split",
         "abandon",
         "shelve",
@@ -585,8 +586,8 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "expected experimental preview notice in `ord --help`:\n{top_text}"
     );
     assert!(
-        top_text.contains("ord hosted --help") && top_text.contains("ord rehearse --help"),
-        "expected opt-in help pointers in `ord --help`:\n{top_text}"
+        top_text.contains("ord hosted --help") && !top_text.contains("ord rehearse --help"),
+        "expected hosted opt-in help pointer without rehearse hidden caveat in `ord --help`:\n{top_text}"
     );
 
     // Hidden preview commands remain fully invocable.

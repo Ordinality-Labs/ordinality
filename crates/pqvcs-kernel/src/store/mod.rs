@@ -4,6 +4,7 @@
 //! implementation (Requirement 3.7). Neither has a delete, update or overwrite
 //! operation (Requirement 3.6).
 
+mod batch_pool;
 #[doc(hidden)]
 pub mod fs;
 #[doc(hidden)]
@@ -14,6 +15,8 @@ pub mod pack;
 pub mod pack_cache;
 mod pool;
 
+#[doc(hidden)]
+pub use batch_pool::StoreBatchPool;
 pub use fs::{CleanupStats, FsStore, FsStoreBatch, PackConsolidationSummary};
 pub use memory::MemoryStore;
 pub use pack::{PackFileInfo, PackSummary};
@@ -21,8 +24,8 @@ pub use pack_cache::PackIndexSnapshot;
 #[doc(hidden)]
 pub use pool::BatchWorkerPool;
 
+use std::ffi::OsStr;
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
@@ -154,25 +157,77 @@ pub fn verified(id: &ObjectId, bytes: Vec<u8>) -> Result<Vec<u8>, KernelError> {
     Ok(bytes)
 }
 
+/// Environment variable that explicitly overrides the bounded worker budget
+/// even when `NEXTEST` is set.
+const WORKER_BUDGET_OVERRIDE_ENV: &str = "ORD_TEST_WORKERS";
+
+/// Pure worker-budget calculation for bounded parallel production pools.
+///
+/// Precedence:
+/// 1. Positive integer in `override_var` (clamped to `1..=max_workers`).
+/// 2. `1` when `nextest_var` is non-empty so sharded `cargo-nextest` runs
+///    avoid internal thread oversubscription.
+/// 3. `available_parallelism` clamped to `1..=max_workers` (falling back to
+///    `1` when parallelism cannot be queried).
+#[doc(hidden)]
+pub fn worker_budget_from(
+    max_workers: usize,
+    override_var: Option<&OsStr>,
+    nextest_var: Option<&OsStr>,
+    available_parallelism: Option<NonZeroUsize>,
+) -> usize {
+    let cap = max_workers.max(1);
+    if let Some(override_count) = override_var
+        .and_then(OsStr::to_str)
+        .and_then(|text| text.trim().parse::<usize>().ok())
+        .filter(|&count| count > 0)
+    {
+        return override_count.min(cap);
+    }
+    if nextest_var.is_some_and(|value| !value.is_empty()) {
+        return 1;
+    }
+    available_parallelism
+        .map(NonZeroUsize::get)
+        .unwrap_or(1)
+        .clamp(1, cap)
+}
+
+/// Returns the bounded parallel worker budget for this process, capped at
+/// `max_workers` (at least `1`).
+///
+/// Honors positive `ORD_TEST_WORKERS` overrides, drops to `1` when `NEXTEST`
+/// is non-empty so sharded `cargo-nextest` runs do not oversubscribe CPU
+/// slots, and otherwise clamps [`std::thread::available_parallelism`] to
+/// `1..=max_workers`.
+#[doc(hidden)]
+pub fn worker_budget(max_workers: usize) -> usize {
+    worker_budget_from(
+        max_workers,
+        std::env::var_os(WORKER_BUDGET_OVERRIDE_ENV).as_deref(),
+        std::env::var_os("NEXTEST").as_deref(),
+        std::thread::available_parallelism().ok(),
+    )
+}
+
 /// Returns the bounded parallel worker count for this host.
 #[doc(hidden)]
 pub fn available_parallel_workers() -> usize {
-    std::thread::available_parallelism()
-        .map(NonZeroUsize::get)
-        .unwrap_or(1)
-        .min(MAX_PARALLEL_WORKERS)
+    worker_budget(MAX_PARALLEL_WORKERS)
 }
 
-/// Returns the bounded worker count for a batch of `item_count` items.
-fn parallel_workers(item_count: usize) -> usize {
-    item_count.min(available_parallel_workers())
-}
+/// Minimum number of items before `try_map_parallel` dispatches to the shared
+/// store batch worker pool instead of running inline on the calling thread.
+pub(crate) const PARALLEL_INLINE_THRESHOLD: usize = 16;
 
-/// Minimum number of items before `try_map_parallel` spawns scoped worker
-/// threads instead of running inline on the calling thread.
-pub(crate) const PARALLEL_INLINE_THRESHOLD: usize = 8;
+/// Minimum total payload bytes before `try_map_parallel_with_bytes` dispatches
+/// to the shared store batch worker pool instead of running inline on the
+/// calling thread.
+pub(crate) const PARALLEL_MIN_BYTES: usize = 64 * 1024;
 
-/// Applies `f` to every item in `items` across bounded scoped worker threads.
+/// Applies `f` to every item in `items` across the shared bounded store batch
+/// worker pool when `items.len() > PARALLEL_INLINE_THRESHOLD`, or inline
+/// otherwise.
 ///
 /// Preserves exact input order in the returned vector. If one or more items
 /// fail, returns the error for the lowest-indexed failing item deterministically.
@@ -185,90 +240,56 @@ where
     T: Sync,
     U: Send,
 {
-    let worker_count = parallel_workers(items.len());
+    if items.len() <= PARALLEL_INLINE_THRESHOLD || available_parallel_workers() <= 1 {
+        return batch_pool::run_inline(items, f);
+    }
+    StoreBatchPool::global().try_map_slice(items, f)
+}
+
+/// Applies `f` to every item in `items` using an explicit `max_workers` budget.
+///
+/// Runs inline when `items.len() <= PARALLEL_INLINE_THRESHOLD` or when the
+/// bounded worker count is at most `1`. Preserves exact input order and
+/// deterministic lowest-index error reporting.
+#[doc(hidden)]
+pub fn try_map_parallel_with_workers<T, U>(
+    items: &[T],
+    max_workers: usize,
+    f: impl Fn(&T) -> Result<U, KernelError> + Sync,
+) -> Result<Vec<U>, KernelError>
+where
+    T: Sync,
+    U: Send,
+{
+    let worker_count = items.len().min(max_workers);
     if items.len() <= PARALLEL_INLINE_THRESHOLD || worker_count <= 1 {
-        let mut out = Vec::with_capacity(items.len());
-        for item in items {
-            out.push(f(item)?);
-        }
-        return Ok(out);
+        return batch_pool::run_inline(items, f);
     }
-
-    type WorkerBatch<U> = Vec<(usize, Result<U, KernelError>)>;
-
-    let next = AtomicUsize::new(0);
-    let first_err_idx = AtomicUsize::new(usize::MAX);
-    let worker_results: Result<Vec<WorkerBatch<U>>, KernelError> = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for _ in 0..worker_count {
-            handles.push(scope.spawn(|| {
-                let mut local = Vec::new();
-                loop {
-                    let limit = first_err_idx.load(Ordering::Relaxed);
-                    let idx = next.fetch_add(1, Ordering::Relaxed);
-                    if idx >= limit {
-                        break;
-                    }
-                    let Some(item) = items.get(idx) else {
-                        break;
-                    };
-                    match f(item) {
-                        Ok(val) => local.push((idx, Ok(val))),
-                        Err(err) => {
-                            first_err_idx.fetch_min(idx, Ordering::Relaxed);
-                            local.push((idx, Err(err)));
-                            break;
-                        }
-                    }
-                }
-                local
-            }));
-        }
-
-        let mut all = Vec::with_capacity(worker_count);
-        let mut panicked = false;
-        for handle in handles {
-            match handle.join() {
-                Ok(local) => all.push(local),
-                Err(_) => panicked = true,
-            }
-        }
-        if panicked {
-            return Err(KernelError::Io(std::io::Error::other(
-                "parallel worker thread panicked",
-            )));
-        }
-        Ok(all)
-    });
-
-    let all = worker_results?;
-    let mut slots: Vec<Option<U>> = (0..items.len()).map(|_| None).collect();
-    let mut first_err: Option<(usize, KernelError)> = None;
-    for local in all {
-        for (idx, res) in local {
-            match res {
-                Ok(val) => {
-                    if let Some(slot) = slots.get_mut(idx) {
-                        *slot = Some(val);
-                    }
-                }
-                Err(err) => {
-                    if first_err.as_ref().is_none_or(|(best, _)| idx < *best) {
-                        first_err = Some((idx, err));
-                    }
-                }
-            }
-        }
+    let global = StoreBatchPool::global();
+    if worker_count == global.max_workers() {
+        return global.try_map_slice(items, f);
     }
-    if let Some((_, err)) = first_err {
-        return Err(err);
+    StoreBatchPool::with_exact_workers(worker_count).try_map_slice(items, f)
+}
+
+/// Applies `f` to every item in `items` inline when `total_bytes` is below
+/// `PARALLEL_MIN_BYTES` (or fewer than 2 items), otherwise dispatches across
+/// the shared bounded store batch worker pool.
+///
+/// Preserves exact input order in the returned vector. If one or more items
+/// fail, returns the error for the lowest-indexed failing item deterministically.
+#[doc(hidden)]
+pub fn try_map_parallel_with_bytes<T, U>(
+    items: &[T],
+    total_bytes: usize,
+    f: impl Fn(&T) -> Result<U, KernelError> + Sync,
+) -> Result<Vec<U>, KernelError>
+where
+    T: Sync,
+    U: Send,
+{
+    if items.len() <= 1 || total_bytes < PARALLEL_MIN_BYTES || available_parallel_workers() <= 1 {
+        return batch_pool::run_inline(items, f);
     }
-    slots
-        .into_iter()
-        .map(|opt| {
-            opt.ok_or_else(|| {
-                KernelError::Io(std::io::Error::other("missing parallel worker output"))
-            })
-        })
-        .collect()
+    StoreBatchPool::global().try_map_slice_with_bytes(items, total_bytes, f)
 }
