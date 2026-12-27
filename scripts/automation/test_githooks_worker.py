@@ -19,6 +19,7 @@ try:
         cargo_stub_script,
         git,
         link_tool,
+        resolve_preinstalled_rustup_toolchain,
         shell_path,
         write_executable,
         write_text,
@@ -32,6 +33,7 @@ except ModuleNotFoundError:
         cargo_stub_script,
         git,
         link_tool,
+        resolve_preinstalled_rustup_toolchain,
         shell_path,
         write_executable,
         write_text,
@@ -216,6 +218,8 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             f"exec \"{shell_path(sys.executable)}\" \"$@\"\n",
         )
 
+        preinstalled_tc = resolve_preinstalled_rustup_toolchain()
+
         def run_worker(
             manifest_content=None,
             needs_deps=None,
@@ -229,6 +233,8 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
                 shutil.rmtree(static_log_dir)
             env = os.environ.copy()
             env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+            if preinstalled_tc and not env.get("RUSTUP_TOOLCHAIN"):
+                env["RUSTUP_TOOLCHAIN"] = preinstalled_tc
             env["WORKER_TEST_CARGO_LOG"] = str(cargo_log)
             env["CARGO_TARGET_DIR"] = str(self.tmp_root / "worker_target")
             env.pop("WORKER_TEST_STATIC_LOG_DIR", None)
