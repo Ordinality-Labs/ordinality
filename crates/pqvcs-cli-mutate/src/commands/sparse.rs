@@ -85,7 +85,10 @@ fn validate_sparse_paths(paths: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
-fn open_colocated_git(ctx: &RunContext, lock_mode: LockMode) -> Result<Git, CliError> {
+fn open_colocated_git(
+    ctx: &RunContext,
+    lock_mode: LockMode,
+) -> Result<(crate::repo::Repo, Git), CliError> {
     let repo = ctx.open_repo(lock_mode)?;
     if !is_colocated(&repo) {
         return Err(CliError::NotColocated);
@@ -98,7 +101,55 @@ fn open_colocated_git(ctx: &RunContext, lock_mode: LockMode) -> Result<Git, CliE
         status: None,
         stderr: reason.0.to_owned(),
     })?;
-    Ok(git)
+    Ok((repo, git))
+}
+
+/// Ensures Git's `extensions.worktreeConfig` is enabled when operating in a
+/// colocated repository with linked worktrees so `core.sparseCheckout` and
+/// `core.sparseCheckoutCone` are written to per-worktree `config.worktree`
+/// instead of the shared `.git/config`.
+fn ensure_worktree_config_isolation(repo: &crate::repo::Repo, git: &Git) -> Result<(), CliError> {
+    let has_linked_worktrees = repo.is_secondary_workspace()
+        || git
+            .common_dir()
+            .join("worktrees")
+            .read_dir()
+            .is_ok_and(|mut entries| entries.next().is_some());
+    if !has_linked_worktrees {
+        return Ok(());
+    }
+    let enabled = git
+        .run(
+            &[
+                OsStr::new("config"),
+                OsStr::new("--bool"),
+                OsStr::new("--get"),
+                OsStr::new("extensions.worktreeConfig"),
+            ],
+            b"",
+        )
+        .ok()
+        .is_some_and(|out| out.trim_ascii() == b"true");
+    if enabled {
+        return Ok(());
+    }
+    let _ = git.run(
+        &[
+            OsStr::new("config"),
+            OsStr::new("core.repositoryFormatVersion"),
+            OsStr::new("1"),
+        ],
+        b"",
+    )?;
+    let _ = git.run(
+        &[
+            OsStr::new("config"),
+            OsStr::new("extensions.worktreeConfig"),
+            OsStr::new("true"),
+        ],
+        b"",
+    )?;
+    Ok(())
 }
 
 fn read_sparse_state(git: &Git) -> Result<(bool, Vec<String>, Vec<String>), CliError> {
@@ -194,7 +245,8 @@ fn emit_sparse_output(
 pub fn sparse(cmd: &SparseCommand, ctx: &RunContext) -> Result<(), CliError> {
     match cmd {
         SparseCommand::Init(args) => {
-            let git = open_colocated_git(ctx, LockMode::Write)?;
+            let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
+            ensure_worktree_config_isolation(&repo, &git)?;
             let mut git_args: Vec<&OsStr> = vec![OsStr::new("sparse-checkout"), OsStr::new("init")];
             if args.no_cone {
                 git_args.push(OsStr::new("--no-cone"));
@@ -207,7 +259,8 @@ pub fn sparse(cmd: &SparseCommand, ctx: &RunContext) -> Result<(), CliError> {
         }
         SparseCommand::Set(args) => {
             validate_sparse_paths(&args.paths)?;
-            let git = open_colocated_git(ctx, LockMode::Write)?;
+            let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
+            ensure_worktree_config_isolation(&repo, &git)?;
             let mut git_args: Vec<&OsStr> = vec![OsStr::new("sparse-checkout"), OsStr::new("set")];
             if args.no_cone {
                 git_args.push(OsStr::new("--no-cone"));
@@ -222,7 +275,8 @@ pub fn sparse(cmd: &SparseCommand, ctx: &RunContext) -> Result<(), CliError> {
         }
         SparseCommand::Add(args) => {
             validate_sparse_paths(&args.paths)?;
-            let git = open_colocated_git(ctx, LockMode::Write)?;
+            let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
+            ensure_worktree_config_isolation(&repo, &git)?;
             let mut git_args: Vec<&OsStr> = vec![
                 OsStr::new("sparse-checkout"),
                 OsStr::new("add"),
@@ -236,12 +290,13 @@ pub fn sparse(cmd: &SparseCommand, ctx: &RunContext) -> Result<(), CliError> {
             emit_sparse_output(ctx, "sparse add", "add", enabled, &patterns, &skipped)
         }
         SparseCommand::List(_) => {
-            let git = open_colocated_git(ctx, LockMode::Read)?;
+            let (_repo, git) = open_colocated_git(ctx, LockMode::Read)?;
             let (enabled, patterns, skipped) = read_sparse_state(&git)?;
             emit_sparse_output(ctx, "sparse list", "list", enabled, &patterns, &skipped)
         }
         SparseCommand::Disable(_) => {
-            let git = open_colocated_git(ctx, LockMode::Write)?;
+            let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
+            ensure_worktree_config_isolation(&repo, &git)?;
             let _ = git.run(&[OsStr::new("sparse-checkout"), OsStr::new("disable")], b"")?;
             let (enabled, patterns, skipped) = read_sparse_state(&git)?;
             emit_sparse_output(

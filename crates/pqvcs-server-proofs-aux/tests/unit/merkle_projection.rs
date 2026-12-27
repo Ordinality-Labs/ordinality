@@ -293,3 +293,263 @@ fn rebuild_verifies_index_and_links_encoded_in_envelope_leaves() {
         Err(ProjectionError::InvalidInput("envelope.index"))
     ));
 }
+
+#[test]
+fn ensure_tiles_uses_single_batch_deduplicated_sync_dirs_and_no_readback_hash() {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use pqvcs_server_error::error::{BackendErrorKind, StorageFailure};
+    use pqvcs_server_foundation::storage::{
+        CreateExclusiveOutcome, FenceToken, FloorStorageFs, PublishMode, PublishReceipt, StorageFs,
+        StorageObjectMetadata, StoragePath,
+    };
+    use pqvcs_server_proofs_aux::merkle_projection::{
+        ProjectionInstaller, ProjectionPaths, ProjectionPublishMode, ProjectionPublishOutcome,
+    };
+
+    struct CountingHasher {
+        calls: AtomicUsize,
+    }
+
+    impl NativeHasher for CountingHasher {
+        fn hash(&self, alg: HashAlg, bytes: &[u8]) -> Option<Vec<u8>> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            TestHasher.hash(alg, bytes)
+        }
+    }
+
+    struct MockFloorFs {
+        objects: BTreeMap<StoragePath, (Vec<u8>, u64, u64)>,
+        create_single_calls: usize,
+        create_batch_calls: usize,
+        last_batch_len: usize,
+        sync_dirs_calls: Vec<Vec<StoragePath>>,
+        truncate_outcomes: bool,
+        corrupt_path: Option<StoragePath>,
+    }
+
+    impl MockFloorFs {
+        fn new() -> Self {
+            Self {
+                objects: BTreeMap::new(),
+                create_single_calls: 0,
+                create_batch_calls: 0,
+                last_batch_len: 0,
+                sync_dirs_calls: Vec::new(),
+                truncate_outcomes: false,
+                corrupt_path: None,
+            }
+        }
+    }
+
+    impl StorageFs for MockFloorFs {
+        fn read_at(
+            &mut self,
+            path: &StoragePath,
+            offset: u64,
+            buf: &mut [u8],
+        ) -> Result<usize, StorageFailure> {
+            let Some((bytes, _, _)) = self.objects.get(path) else {
+                return Err(StorageFailure::NotFound);
+            };
+            let start = usize::try_from(offset).unwrap_or(bytes.len());
+            if start >= bytes.len() {
+                return Ok(0);
+            }
+            let slice = &bytes[start..];
+            let n = slice.len().min(buf.len());
+            buf[..n].copy_from_slice(&slice[..n]);
+            if self.corrupt_path.as_ref() == Some(path) && n > 0 {
+                buf[0] ^= 0xff;
+            }
+            Ok(n)
+        }
+
+        fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+            let Some((_, generation, fence)) = self.objects.get(path) else {
+                return Err(StorageFailure::NotFound);
+            };
+            Ok(StorageObjectMetadata {
+                generation: *generation,
+                fence: FenceToken::new(*fence),
+            })
+        }
+
+        fn create_exclusive(
+            &mut self,
+            path: &StoragePath,
+            bytes: &[u8],
+        ) -> Result<(), StorageFailure> {
+            self.create_single_calls += 1;
+            if self.objects.contains_key(path) {
+                return Err(StorageFailure::AlreadyExists);
+            }
+            self.objects.insert(path.clone(), (bytes.to_vec(), 1, 1));
+            Ok(())
+        }
+
+        fn create_exclusive_batch(
+            &mut self,
+            items: &[(&StoragePath, &[u8])],
+        ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
+            self.create_batch_calls += 1;
+            self.last_batch_len = items.len();
+            let mut outcomes = Vec::with_capacity(items.len());
+            for (path, bytes) in items {
+                if self.objects.contains_key(*path) {
+                    outcomes.push(CreateExclusiveOutcome::AlreadyExists);
+                } else {
+                    self.objects
+                        .insert((*path).clone(), ((*bytes).to_vec(), 1, 1));
+                    outcomes.push(CreateExclusiveOutcome::Created);
+                }
+            }
+            if self.truncate_outcomes {
+                outcomes.pop();
+            }
+            Ok(outcomes)
+        }
+
+        fn publish(
+            &mut self,
+            path: &StoragePath,
+            bytes: &[u8],
+            mode: PublishMode,
+        ) -> Result<PublishReceipt, StorageFailure> {
+            let (generation, fence) = match mode {
+                PublishMode::NoReplace => {
+                    if self.objects.contains_key(path) {
+                        return Err(StorageFailure::AlreadyExists);
+                    }
+                    (1, 1)
+                }
+                PublishMode::ReplaceExpected { generation, fence } => {
+                    let Some((_, g, f)) = self.objects.get(path) else {
+                        return Err(StorageFailure::NotFound);
+                    };
+                    if *g != generation {
+                        return Err(StorageFailure::GenerationMismatch {
+                            expected: generation,
+                            actual: *g,
+                        });
+                    }
+                    if *f != fence.get() {
+                        return Err(StorageFailure::FenceMismatch {
+                            expected: fence.get(),
+                            actual: *f,
+                        });
+                    }
+                    (generation + 1, fence.get() + 1)
+                }
+            };
+            self.objects
+                .insert(path.clone(), (bytes.to_vec(), generation, fence));
+            Ok(PublishReceipt {
+                generation,
+                fence: FenceToken::new(fence),
+            })
+        }
+
+        fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
+            Ok(())
+        }
+
+        fn sync_dirs(&mut self, paths: &[&StoragePath]) -> Result<(), StorageFailure> {
+            self.sync_dirs_calls
+                .push(paths.iter().map(|p| (*p).clone()).collect());
+            Ok(())
+        }
+    }
+
+    impl FloorStorageFs for MockFloorFs {
+        fn object_metadata(&self, path: &StoragePath) -> Result<(u64, FenceToken), StorageFailure> {
+            let Some((_, generation, fence)) = self.objects.get(path) else {
+                return Err(StorageFailure::NotFound);
+            };
+            Ok((*generation, FenceToken::new(*fence)))
+        }
+    }
+
+    let records = synthetic_sha512_records(MERKLE_TILE_HASHES * 2);
+    let cut = LeafCut {
+        size: (MERKLE_TILE_HASHES * 2) as u64,
+        root: root_for_records(&records),
+    };
+    let rebuild_hasher = CountingHasher {
+        calls: AtomicUsize::new(0),
+    };
+    let rebuilt = rebuild_verified_tiles(&records, &cut, NativeHash::Sha512, &rebuild_hasher)
+        .expect("rebuild 2 tiles");
+    let expected_rebuild_hashes = rebuild_hasher.calls.load(Ordering::Relaxed);
+    assert_eq!(rebuilt.tiles.len(), 2);
+
+    let paths = ProjectionPaths::new(
+        StoragePath::parse(b"proj/head.bin").unwrap(),
+        StoragePath::parse(b"proj/tiles").unwrap(),
+    )
+    .unwrap();
+    let publish_hasher = CountingHasher {
+        calls: AtomicUsize::new(0),
+    };
+    let mut installer =
+        ProjectionInstaller::new(MockFloorFs::new(), paths.clone(), NativeHash::Sha512);
+    let outcome = installer
+        .publish_exact_cut(
+            &records,
+            &cut,
+            ProjectionPublishMode::Initialize,
+            &publish_hasher,
+        )
+        .expect("publish 2 tiles");
+    let ProjectionPublishOutcome::Published(report) = outcome else {
+        panic!("expected Published outcome");
+    };
+    assert_eq!(report.tiles_created, 2);
+    // Publish must only hash during rebuild_verified_tiles, never during tile readback.
+    assert_eq!(
+        publish_hasher.calls.load(Ordering::Relaxed),
+        expected_rebuild_hashes
+    );
+    assert_eq!(installer.storage().create_single_calls, 0);
+    assert_eq!(installer.storage().create_batch_calls, 1);
+    assert_eq!(installer.storage().last_batch_len, 2);
+    assert_eq!(installer.storage().sync_dirs_calls.len(), 1);
+    assert_eq!(
+        installer.storage().sync_dirs_calls[0],
+        vec![StoragePath::parse(b"proj/tiles").unwrap()]
+    );
+
+    // Protocol violation when outcomes.len() != batch.len().
+    let mut bad_fs = MockFloorFs::new();
+    bad_fs.truncate_outcomes = true;
+    let mut bad_installer = ProjectionInstaller::new(bad_fs, paths.clone(), NativeHash::Sha512);
+    let err = bad_installer
+        .publish_exact_cut(
+            &records,
+            &cut,
+            ProjectionPublishMode::Initialize,
+            &TestHasher,
+        )
+        .expect_err("truncated outcomes must fail closed");
+    assert!(matches!(
+        err,
+        ProjectionError::Storage(StorageFailure::Backend(backend))
+            if backend.kind() == BackendErrorKind::ProtocolViolation
+    ));
+
+    // Corrupt tile readback fails closed with TileMismatch.
+    let tile0_path = paths.tile_path(&rebuilt.tiles[0].digest).unwrap();
+    let mut corrupt_fs = MockFloorFs::new();
+    corrupt_fs.corrupt_path = Some(tile0_path);
+    let mut corrupt_installer = ProjectionInstaller::new(corrupt_fs, paths, NativeHash::Sha512);
+    let err = corrupt_installer
+        .publish_exact_cut(
+            &records,
+            &cut,
+            ProjectionPublishMode::Initialize,
+            &TestHasher,
+        )
+        .expect_err("corrupt tile readback must fail closed");
+    assert_eq!(err, ProjectionError::TileMismatch { index: 0 });
+}

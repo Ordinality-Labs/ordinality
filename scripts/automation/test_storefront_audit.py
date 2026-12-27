@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import sys
@@ -18,9 +19,11 @@ AUTOMATION_DIR = Path(__file__).resolve().parent
 try:
     from scripts.automation import storefront_audit
     from scripts.automation import test_workflow_concurrency as wf_concurrency
+    from scripts.automation import test_workflow_permissions as wf_permissions
 except ModuleNotFoundError:
     import storefront_audit
     import test_workflow_concurrency as wf_concurrency
+    import test_workflow_permissions as wf_permissions
 
 ROOT = Path(__file__).resolve().parents[2]
 STOREFRONT_WORKFLOW = ROOT / ".github" / "workflows" / "storefront-drift.yml"
@@ -476,6 +479,7 @@ class StorefrontAuditLogicTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             report_dir = Path(tmp) / "report"
             step_summary = Path(tmp) / "summary.md"
+            json_report = Path(tmp) / "audit-result.json"
             stdout_buf = io.StringIO()
             stderr_buf = io.StringIO()
             with (
@@ -502,6 +506,8 @@ class StorefrontAuditLogicTests(unittest.TestCase):
                         str(report_dir),
                         "--step-summary",
                         str(step_summary),
+                        "--json-report",
+                        str(json_report),
                     ]
                 )
             self.assertEqual(rc, 1)
@@ -509,6 +515,11 @@ class StorefrontAuditLogicTests(unittest.TestCase):
             self.assertTrue((report_dir / "summary.md").is_file())
             self.assertTrue(step_summary.is_file())
             self.assertIn("Storefront Drift Audit", step_summary.read_text(encoding="utf-8"))
+            self.assertTrue(json_report.is_file())
+            parsed = json.loads(json_report.read_text(encoding="utf-8"))
+            self.assertFalse(parsed["passed"])
+            self.assertEqual(parsed["branch_count"], 3)
+            self.assertTrue(any("3 remote branches" in item for item in parsed["drift"]))
 
 
 class StorefrontRepositoryContractTests(unittest.TestCase):
@@ -525,7 +536,21 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
         self.assertIn("workflow_dispatch", triggers)
         self.assertIn("contents: read", text)
         self.assertIn("--max-open-bot-prs", text)
-        self.assertIsNone(re.search(r":\s*write\b", text), "storefront-drift.yml must not request write permissions")
+        self.assertIn("--json-report", text)
+        self.assertIn("storefront_drift_issue.py", text)
+        self.assertEqual(
+            wf_permissions.check_workflow_top_level_permissions("storefront-drift.yml", text),
+            [],
+        )
+        self.assertIsNone(
+            wf_permissions.extract_job_permissions(text, "storefront-drift"),
+            "storefront-drift audit job must remain strictly read-only",
+        )
+        self.assertEqual(
+            wf_permissions.extract_job_permissions(text, "drift-alert"),
+            {"contents: read", "issues: write"},
+            "drift-alert job must scope write permissions strictly to issues: write",
+        )
         self.assertEqual(
             wf_concurrency.check_workflow_main_push_safety("storefront-drift.yml", text),
             [],
