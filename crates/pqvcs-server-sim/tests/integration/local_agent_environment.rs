@@ -429,7 +429,41 @@ fn executable_path_requires_absolute_unique_entries_without_list_separator() {
     essentials.executable_path = vec![b"/opt/bin".to_vec(), b"/opt/bin".to_vec()];
     let error = construct(&request(Platform::Posix, essentials)).unwrap_err();
     assert_eq!(error.kind, EnvironmentErrorKind::DuplicatePath);
+    assert_eq!(error.field, "essentials.executablePath");
     assert_eq!(error.position, 1);
+
+    for (paths, expected_position) in [
+        (
+            vec![b"D:\\Tools\\Ord".to_vec(), b"d:\\tools\\ord".to_vec()],
+            1,
+        ),
+        (
+            vec![b"D:\\Tools\\Ord".to_vec(), b"D:/Tools/Ord".to_vec()],
+            1,
+        ),
+        (
+            vec![
+                b"D:\\Tools\\Ord".to_vec(),
+                verbatim_windows(b"D:\\Tools\\Ord"),
+            ],
+            1,
+        ),
+        (
+            vec![
+                b"D:\\Tools\\Ord".to_vec(),
+                b"C:\\Tools\\Git".to_vec(),
+                verbatim_windows(b"d:/tools/ord"),
+            ],
+            2,
+        ),
+    ] {
+        let mut essentials = windows_essentials();
+        essentials.executable_path = paths;
+        let error = construct(&request(Platform::Windows, essentials)).unwrap_err();
+        assert_eq!(error.kind, EnvironmentErrorKind::DuplicatePath);
+        assert_eq!(error.field, "essentials.executablePath");
+        assert_eq!(error.position, expected_position);
+    }
 }
 
 #[test]

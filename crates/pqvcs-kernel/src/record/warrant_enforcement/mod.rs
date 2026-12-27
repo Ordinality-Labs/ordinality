@@ -4,12 +4,16 @@
 //! the authoritative evaluation time and, when retrying, the prior durable
 //! use record.
 
-use crate::crypto::sign::{ParsedVerifyKey, VerifyScratch};
+use crate::crypto::sign::ParsedVerifyKey;
+use crate::crypto::verify_pool::{VerifyTask, VerifyWorkerPool};
 use crate::crypto::{Profile, PublicKey, Signature};
 use crate::encoding::Decoder;
 use crate::error::{DelegationError, KernelError, SigError};
 use crate::hash::{HashAlgorithm, ObjectId};
-use crate::identity::{delegation_covers, verify_decoded_delegation, VerifiedDelegation};
+use crate::identity::{
+    delegation_covers, validate_decoded_delegation_pre_sig, validate_delegation_duration,
+    VerifiedDelegation,
+};
 use crate::record::{
     ActionRecord, ActionType, AgentChangeWarrant, DelegationRecord, Signable, SignedHeader,
     SignedRecord,
@@ -301,14 +305,13 @@ struct CommonWarrantContext<'a> {
     use_state: &'a WarrantUseState,
 }
 
-fn verify_decoded_signed_record(
+fn prepare_decoded_signed_record_verify<'a>(
     header: &SignedHeader,
     profile: Profile,
-    key: &ParsedVerifyKey,
-    scratch: &mut VerifyScratch,
-    payload: &[u8],
-    sig: &Signature,
-) -> Result<(), KernelError> {
+    key: &'a ParsedVerifyKey,
+    payload: &'a [u8],
+    sig: &'a Signature,
+) -> Result<VerifyTask<'a>, KernelError> {
     if header.profile != profile {
         return Err(KernelError::ProfileMismatch {
             expected: profile,
@@ -321,16 +324,14 @@ fn verify_decoded_signed_record(
     if !key.matches_component_key_ids(&header.component_key_ids) {
         return Err(SigError::KeyIdMismatch.into());
     }
-    key.verify_signature(scratch, payload, sig)?;
-    Ok(())
+    Ok(VerifyTask::new(key, payload, sig.alg(), sig.bytes()))
 }
 
-fn verify_and_decode_action(
-    signed: &SignedRecord<ActionRecord>,
+fn prepare_action_verify<'a>(
+    signed: &'a SignedRecord<ActionRecord>,
     profile: Profile,
-    agent_key: &ParsedVerifyKey,
-    scratch: &mut VerifyScratch,
-) -> Result<ActionRecord, WarrantEnforcementError> {
+    agent_key: &'a ParsedVerifyKey,
+) -> Result<(Decoder<'a>, VerifyTask<'a>), WarrantEnforcementError> {
     let mut d = check(
         Decoder::new(&signed.payload, ActionRecord::TAG).map_err(KernelError::from),
         true,
@@ -361,12 +362,16 @@ fn verify_and_decode_action(
             KernelError::from(SigError::KeyIdMismatch).to_string(),
         ));
     }
-    check(
-        agent_key
-            .verify_signature(scratch, &signed.payload, &signed.signature)
-            .map_err(KernelError::from),
-        true,
-    )?;
+    let task = VerifyTask::new(
+        agent_key,
+        &signed.payload,
+        signed.signature.alg(),
+        signed.signature.bytes(),
+    );
+    Ok((d, task))
+}
+
+fn finish_decode_action(mut d: Decoder<'_>) -> Result<ActionRecord, WarrantEnforcementError> {
     let action = ActionRecord::decode_fields(&mut d)
         .map_err(|error| WarrantEnforcementError::ActionSignature(error.to_string()))?;
     d.finish()
@@ -374,12 +379,23 @@ fn verify_and_decode_action(
     Ok(action)
 }
 
+fn map_delegation_kernel_error(error: KernelError) -> WarrantEnforcementError {
+    match error {
+        KernelError::Delegation(reason) => WarrantEnforcementError::DelegationRejected(reason),
+        other => WarrantEnforcementError::DeviceSignature(other.to_string()),
+    }
+}
+
+enum DelegationPrecheckError {
+    Decode(WarrantEnforcementError),
+    PreSig(WarrantEnforcementError),
+}
+
 fn enforce_warrant_inner(
     signed_warrant: &SignedRecord<AgentChangeWarrant>,
     context: &CommonWarrantContext<'_>,
 ) -> Result<WarrantEnforcementResult, WarrantEnforcementError> {
     let device_key = ParsedVerifyKey::from_public_key(context.device_key);
-    let mut scratch = check(VerifyScratch::new().map_err(KernelError::from), false)?;
 
     let warrant_payload = check(
         signed_warrant.decode_payload().map_err(KernelError::from),
@@ -390,12 +406,11 @@ fn enforce_warrant_inner(
             KernelError::from(SigError::KeyIdMismatch).to_string(),
         ));
     }
-    check(
-        verify_decoded_signed_record(
+    let warrant_task = check(
+        prepare_decoded_signed_record_verify(
             &warrant_payload.header,
             context.profile,
             &device_key,
-            &mut scratch,
             &signed_warrant.payload,
             &signed_warrant.signature,
         ),
@@ -419,8 +434,101 @@ fn enforce_warrant_inner(
             &parsed_agent_key
         }
     };
-    let action =
-        verify_and_decode_action(context.action, context.profile, agent_key, &mut scratch)?;
+
+    let (action_decoder, action_task) =
+        match prepare_action_verify(context.action, context.profile, agent_key) {
+            Ok((decoder, task)) => (Ok(decoder), Some(task)),
+            Err(err) => (Err(err), None),
+        };
+
+    let skip_delegation_batch = context.use_state.accepted.as_ref().is_some_and(|previous| {
+        previous.repository == warrant.repository
+            && (previous.warrant_id == warrant.warrant_id || previous.nonce == warrant.nonce)
+    });
+
+    let (prepared_delegation_record, prepared_delegation_err, delegation_task) =
+        match context.delegation {
+            DelegationInput::Signed(signed_delegation)
+                if action_task.is_some() && !skip_delegation_batch =>
+            {
+                match signed_delegation.decode_payload() {
+                    Ok(decoded) => match validate_decoded_delegation_pre_sig(
+                        &decoded.header,
+                        &decoded.record,
+                        &signed_delegation.signature,
+                        context.profile,
+                        &device_key,
+                    ) {
+                        Ok(()) => (
+                            Some(decoded.record),
+                            None,
+                            Some(VerifyTask::new(
+                                &device_key,
+                                &signed_delegation.payload,
+                                signed_delegation.signature.alg(),
+                                signed_delegation.signature.bytes(),
+                            )),
+                        ),
+                        Err(error) => (
+                            None,
+                            Some(DelegationPrecheckError::PreSig(
+                                map_delegation_kernel_error(error),
+                            )),
+                            None,
+                        ),
+                    },
+                    Err(error) => (
+                        None,
+                        Some(DelegationPrecheckError::Decode(
+                            WarrantEnforcementError::DeviceSignature(
+                                KernelError::from(error).to_string(),
+                            ),
+                        )),
+                        None,
+                    ),
+                }
+            }
+            _ => (None, None, None),
+        };
+
+    let (warrant_sig_result, action_sig_result, delegation_sig_result) =
+        match (action_task, delegation_task) {
+            (Some(action_task), Some(delegation_task)) => {
+                let tasks = [warrant_task, action_task, delegation_task];
+                let mut results = [
+                    Err(SigError::Malformed),
+                    Err(SigError::Malformed),
+                    Err(SigError::Malformed),
+                ];
+                VerifyWorkerPool::global().verify_batch_into(&tasks, &mut results);
+                let [warrant_res, action_res, delegation_res] = results;
+                (warrant_res, Some(action_res), Some(delegation_res))
+            }
+            (Some(action_task), None) => {
+                let tasks = [warrant_task, action_task];
+                let mut results = [Err(SigError::Malformed), Err(SigError::Malformed)];
+                VerifyWorkerPool::global().verify_batch_into(&tasks, &mut results);
+                let [warrant_res, action_res] = results;
+                (warrant_res, Some(action_res), None)
+            }
+            (None, _) => {
+                let tasks = [warrant_task];
+                let mut results = [Err(SigError::Malformed)];
+                VerifyWorkerPool::global().verify_batch_into(&tasks, &mut results);
+                let [warrant_res] = results;
+                (warrant_res, None, None)
+            }
+        };
+
+    check(warrant_sig_result.map_err(KernelError::from), false)?;
+    let action_decoder = action_decoder?;
+    check(
+        action_sig_result
+            .unwrap_or(Err(SigError::Malformed))
+            .map_err(KernelError::from),
+        true,
+    )?;
+    let action = finish_decode_action(action_decoder)?;
 
     if warrant.repository != context.repository {
         return Err(WarrantEnforcementError::RepositoryMismatch);
@@ -544,31 +652,66 @@ fn enforce_warrant_inner(
     let decoded_delegation;
     let (delegation, delegation_agent_key_id): (&DelegationRecord, _) = match context.delegation {
         DelegationInput::Signed(signed_delegation) => {
-            decoded_delegation = signed_delegation.decode_payload().map_err(|error| {
-                WarrantEnforcementError::DeviceSignature(KernelError::from(error).to_string())
-            })?;
-            #[cfg(debug_assertions)]
-            bump_enforcement_test_counter(|c| {
-                c.delegation_verifications = c.delegation_verifications.saturating_add(1);
-            });
-            verify_decoded_delegation(
-                &decoded_delegation.header,
-                &decoded_delegation.record,
-                &signed_delegation.payload,
-                &signed_delegation.signature,
-                context.profile,
-                &device_key,
-                &mut scratch,
-            )
-            .map_err(|error| match error {
-                KernelError::Delegation(reason) => {
-                    WarrantEnforcementError::DelegationRejected(reason)
+            if let Some(err) = prepared_delegation_err {
+                match err {
+                    DelegationPrecheckError::Decode(err) => return Err(err),
+                    DelegationPrecheckError::PreSig(err) => {
+                        #[cfg(debug_assertions)]
+                        bump_enforcement_test_counter(|c| {
+                            c.delegation_verifications =
+                                c.delegation_verifications.saturating_add(1);
+                        });
+                        return Err(err);
+                    }
                 }
-                other => WarrantEnforcementError::DeviceSignature(other.to_string()),
-            })?;
+            }
+            decoded_delegation = if let Some(record) = prepared_delegation_record {
+                #[cfg(debug_assertions)]
+                bump_enforcement_test_counter(|c| {
+                    c.delegation_verifications = c.delegation_verifications.saturating_add(1);
+                });
+                if !matches!(delegation_sig_result, Some(Ok(()))) {
+                    return Err(WarrantEnforcementError::DelegationRejected(
+                        DelegationError::BadSignature,
+                    ));
+                }
+                validate_delegation_duration(&record).map_err(map_delegation_kernel_error)?;
+                record
+            } else {
+                let decoded = signed_delegation.decode_payload().map_err(|error| {
+                    WarrantEnforcementError::DeviceSignature(KernelError::from(error).to_string())
+                })?;
+                #[cfg(debug_assertions)]
+                bump_enforcement_test_counter(|c| {
+                    c.delegation_verifications = c.delegation_verifications.saturating_add(1);
+                });
+                validate_decoded_delegation_pre_sig(
+                    &decoded.header,
+                    &decoded.record,
+                    &signed_delegation.signature,
+                    context.profile,
+                    &device_key,
+                )
+                .map_err(map_delegation_kernel_error)?;
+                if VerifyWorkerPool::verify_one(
+                    &device_key,
+                    &signed_delegation.payload,
+                    signed_delegation.signature.alg(),
+                    signed_delegation.signature.bytes(),
+                )
+                .is_err()
+                {
+                    return Err(WarrantEnforcementError::DelegationRejected(
+                        DelegationError::BadSignature,
+                    ));
+                }
+                validate_delegation_duration(&decoded.record)
+                    .map_err(map_delegation_kernel_error)?;
+                decoded.record
+            };
             (
-                &decoded_delegation.record,
-                decoded_delegation.record.agent_public_key.key_id(),
+                &decoded_delegation,
+                decoded_delegation.agent_public_key.key_id(),
             )
         }
         DelegationInput::Verified(verified) => {

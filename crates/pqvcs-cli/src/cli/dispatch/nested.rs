@@ -29,7 +29,7 @@ use crate::commands::hosted::{
 use crate::commands::hosted::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
 use crate::commands::pr::{
-    PrCommand, PrCreateArgs, PrListArgs, PrMergeArgs, PrReviewArgs, PrViewArgs,
+    PrCheckArgs, PrCommand, PrCreateArgs, PrListArgs, PrMergeArgs, PrReviewArgs, PrViewArgs,
 };
 use crate::commands::proof_create::{ProofCreateArgs, ProofWarrantArgs};
 use crate::commands::proof_protect::ProofProtectArgs;
@@ -58,6 +58,7 @@ use pqvcs_cli_inspect::commands::key::{
     KeyCommand, KeyExportArgs, KeyExportManifestArgs, KeyImportArgs, KeyLabelArgs, KeyListArgs,
     KeyRevokeArgs, KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
 };
+use pqvcs_cli_mutate::commands::stash::StashShowArgs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::cli) enum NestedChild {
@@ -98,6 +99,7 @@ pub(in crate::cli) enum NestedChild {
     GitLfs,
     GitSubmodule,
     GitMapping,
+    PrCheck,
     PrList,
     PrView,
     PrCreate,
@@ -153,6 +155,7 @@ pub(in crate::cli) enum NestedChild {
     StashPush,
     StashPop,
     StashList,
+    StashShow,
     StashDrop,
 }
 
@@ -196,6 +199,7 @@ impl NestedChild {
             (TopCommand::Git, "lfs") => Some(Self::GitLfs),
             (TopCommand::Git, "submodule") => Some(Self::GitSubmodule),
             (TopCommand::Git, "mapping") => Some(Self::GitMapping),
+            (TopCommand::Pr, "check") => Some(Self::PrCheck),
             (TopCommand::Pr, "list") => Some(Self::PrList),
             (TopCommand::Pr, "view") => Some(Self::PrView),
             (TopCommand::Pr, "create") => Some(Self::PrCreate),
@@ -251,6 +255,7 @@ impl NestedChild {
             (TopCommand::Stash, "push") => Some(Self::StashPush),
             (TopCommand::Stash, "pop") => Some(Self::StashPop),
             (TopCommand::Stash, "list") => Some(Self::StashList),
+            (TopCommand::Stash, "show") => Some(Self::StashShow),
             (TopCommand::Stash, "drop") => Some(Self::StashDrop),
             _ => None,
         }
@@ -299,6 +304,7 @@ impl NestedChild {
             Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
             Self::GitSubmodule => SubmoduleArgs::augment_args(ClapCommand::new("submodule")),
             Self::GitMapping => MappingArgs::augment_args(ClapCommand::new("mapping")),
+            Self::PrCheck => PrCheckArgs::augment_args(ClapCommand::new("check")),
             Self::PrList => PrListArgs::augment_args(ClapCommand::new("list")),
             Self::PrView => PrViewArgs::augment_args(ClapCommand::new("view")),
             Self::PrCreate => PrCreateArgs::augment_args(ClapCommand::new("create")),
@@ -358,6 +364,7 @@ impl NestedChild {
             Self::StashPush => StashPushArgs::augment_args(ClapCommand::new("push")),
             Self::StashPop => StashPopArgs::augment_args(ClapCommand::new("pop")),
             Self::StashList => StashListArgs::augment_args(ClapCommand::new("list")),
+            Self::StashShow => StashShowArgs::augment_args(ClapCommand::new("show")),
             Self::StashDrop => StashDropArgs::augment_args(ClapCommand::new("drop")),
         }
     }
@@ -451,6 +458,7 @@ impl NestedChild {
             Self::GitMapping => {
                 Command::Git(GitCommand::Mapping(MappingArgs::from_arg_matches(matches)?))
             }
+            Self::PrCheck => Command::Pr(PrCommand::Check(PrCheckArgs::from_arg_matches(matches)?)),
             Self::PrList => Command::Pr(PrCommand::List(PrListArgs::from_arg_matches(matches)?)),
             Self::PrView => Command::Pr(PrCommand::View(PrViewArgs::from_arg_matches(matches)?)),
             Self::PrCreate => {
@@ -620,6 +628,11 @@ impl NestedChild {
                     matches,
                 )?)),
             }),
+            Self::StashShow => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Show(StashShowArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
             Self::StashDrop => Command::Stash(StashArgs {
                 subcommand: Some(StashCommand::Drop(StashDropArgs::from_arg_matches(
                     matches,
@@ -632,14 +645,6 @@ impl NestedChild {
 fn agent_subcommand(subcommand: AgentCommand) -> Command {
     Command::Agent(AgentArgs {
         subcommand: Some(subcommand),
-        profile: None,
-        name: None,
-        hours: None,
-        scope: Vec::new(),
-        deny_path: Vec::new(),
-        message: None,
-        no_default_deny: false,
-        allow_expired_exit: false,
-        command: Vec::new(),
+        ..AgentArgs::for_command(Vec::new())
     })
 }

@@ -257,6 +257,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "packaging/homebrew/*",
     "pyproject.toml",
     "scripts/__init__.py",
+    "scripts/release_workflow_test_support.py",
     "scripts/render-homebrew-formula.py",
     "scripts/render_homebrew_formula.py",
     "scripts/fetch-release-binary.sh",

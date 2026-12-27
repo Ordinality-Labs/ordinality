@@ -45,6 +45,36 @@ fn deny_entry_encode_into_clears_buffer_and_matches_encode() {
 }
 
 #[test]
+fn deny_entry_encode_into_matches_build_wire_bytes_across_shapes() {
+    let genesis = deny(0, Vec::new(), 21);
+    let sha384_entry = deny(1, vec![0x38; 48], 22);
+    let mut sha512_multi = deny(2, vec![0x51; 64], 23);
+    sha512_multi.old_root = vec![0x52; 64];
+    sha512_multi.stop_payload = vec![0xab; 128];
+    sha512_multi.packages = vec![
+        package(1),
+        DenyPackage {
+            role: 11,
+            signer: [0x99; 48],
+            algorithm: b"id-MLDSA87-ECDSA-P384-SHA512".to_vec(),
+            signature: vec![0xcd; 96],
+        },
+    ];
+
+    let mut reused = vec![0xff; 512];
+    for entry in [&genesis, &sha384_entry, &sha512_multi] {
+        let built = entry.build().unwrap();
+        let mut fresh = Vec::new();
+        entry.encode_into(&mut fresh).unwrap();
+        assert_eq!(fresh, built);
+        assert_eq!(DenyEntry::decode(&fresh).unwrap(), *entry);
+
+        entry.encode_into(&mut reused).unwrap();
+        assert_eq!(reused, built);
+    }
+}
+
+#[test]
 fn deny_entry_encode_into_matches_decode_errors_and_clears_on_failure() {
     let cases: Vec<DenyEntry> = vec![
         // Fence 0 with non-empty prev_hash

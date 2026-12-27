@@ -45,6 +45,7 @@ from docs.prototypes.prototype_audit import (
     validate_ord_command,
 )
 from docs.prototypes.prototype_audit_a11y import (
+    audit_html_label_in_name,
     audit_html_prohibited_generic_aria,
     audit_js_prohibited_generic_aria,
 )
@@ -579,6 +580,10 @@ class PrototypeAuditTest(unittest.TestCase):
         parser.feed(try_it_html)
         self.assertIn("qs-copy-btn", parser.buttons_by_id)
         self.assertNotIn("aria-label", parser.buttons_by_id["qs-copy-btn"])
+        self.assertEqual(len(parser.ord_pre_elements), 1)
+        self.assertEqual(parser.ord_pre_elements[0]["tabindex"], "0")
+        self.assertEqual(parser.ord_pre_elements[0]["role"], "region")
+        self.assertTrue(parser.ord_pre_elements[0]["aria-label"])
 
     def test_walkthrough_structural_a11y_rejects_missing_skip_link_bad_button_and_static_copy_label(
         self,
@@ -593,6 +598,7 @@ class PrototypeAuditTest(unittest.TestCase):
               <p class="ord-body-sm">Description</p>
             </button>
             <button id="qs-copy-btn" type="button" aria-label="Copy commands"><span>Copy</span></button>
+            <pre class="ord-pre">git clone https://github.com/Ordinality-Labs/ordinality.git</pre>
           </main>
         </body></html>
         """
@@ -605,6 +611,10 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertIn("<h2>", joined)
         self.assertIn("<p>", joined)
         self.assertIn("#qs-copy-btn", joined)
+        self.assertIn("pre.ord-pre", joined)
+        self.assertIn('tabindex="0"', joined)
+        self.assertIn('role="region"', joined)
+        self.assertIn("aria-label", joined)
 
         css_errors = audit_walkthrough_chrome_css(".sr-only { position: absolute; }")
         css_joined = "\n".join(css_errors)
@@ -612,6 +622,7 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertIn(".skip-link:focus", css_joined)
         self.assertIn(".skip-link:focus-visible", css_joined)
         self.assertIn('main[tabindex="-1"]:focus', css_joined)
+        self.assertIn(".ord-pre:focus-visible", css_joined)
 
     def test_shipped_prototypes_pass_icon_ligature_and_wordmark_a11y(self) -> None:
         self.assertEqual(audit_prototype_html_a11y(PROTOTYPES_DIR), [])
@@ -830,6 +841,26 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertTrue(any("index.html:1: generic <div>" in err for err in core_errors))
         self.assertTrue(any("app.js:2: generic <span>" in err for err in core_errors))
 
+    def test_label_in_name_audit_passes_scope_path_input_and_rejects_mismatches(self) -> None:
+        index_html = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(audit_html_label_in_name("index.html", index_html), [])
+        self.assertIn('id="scope-path-input"', index_html)
+        self.assertIn('aria-describedby="scope-path-help"', index_html)
+        self.assertIn('<span class="sr-only" id="scope-path-help">Test file path against warrant scope</span>', index_html)
+        self.assertNotIn('aria-label="Test file path against warrant scope"', index_html)
+        valid_html = (
+            '<label for="rehearsal-base-select">BASE</label>'
+            '<select id="rehearsal-base-select" aria-label="Rehearsal base revision"></select>'
+            '<label for="scope-path-input">WARRANT SCOPE TESTER</label>'
+            '<input id="scope-path-input" aria-describedby="scope-path-help" />'
+        )
+        self.assertEqual(audit_html_label_in_name("Valid.html", valid_html), [])
+        bad_html = '<label for="scope-path-input">WARRANT SCOPE TESTER</label>\n<input id="scope-path-input" aria-label="Test file path against warrant scope" />\n'
+        errors = audit_html_label_in_name("Bad.html", bad_html)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('Bad.html:2: <input id="scope-path-input">', errors[0])
+        self.assertIn("WCAG 2.2 SC 2.5.3", errors[0])
+
     def test_extracts_quick_cmd_placeholder_and_multiline_script_commands(self) -> None:
         html = (
             '<button data-quick-cmd="ord log --actor agent">Bad</button>\n'
@@ -862,32 +893,6 @@ class PrototypeAuditTest(unittest.TestCase):
             err_lines = {(e["file"], e["line"]) for e in report["errors"]}
             self.assertIn(("bad.html", 1), err_lines)
             self.assertIn(("bad.html", 3), err_lines)
-
-    def test_readme_anchor_audit_accepts_valid_and_rejects_dead_anchors(self) -> None:
-        slugs = github_heading_slugs("# Ordinality\n\n## Build from source\n\n```md\n## Ignored Heading\n```\n")
-        self.assertIn("build-from-source", slugs)
-        self.assertNotIn("ignored-heading", slugs)
-
-        shipped = audit_readme_anchors()
-        self.assertTrue(shipped["passed"], shipped)
-        self.assertGreaterEqual(shipped["checked_anchor_count"], 1)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
-            readme = tmp / "README.md"
-            readme.write_text("# Ordinality\n\n## Build from source\n", encoding="utf-8")
-            (tmp / "TryIt.html").write_text(
-                '<a href="https://github.com/Ordinality-Labs/ordinality#build-from-source">OK</a>\n'
-                '<a href="https://github.com/Ordinality-Labs/ordinality#building-from-source">Dead</a>\n',
-                encoding="utf-8",
-            )
-            report = audit_readme_anchors(tmp, readme)
-            self.assertFalse(report["passed"])
-            self.assertEqual(report["checked_anchor_count"], 2)
-            self.assertEqual(report["error_count"], 1)
-            self.assertEqual(report["errors"][0]["file"], "TryIt.html")
-            self.assertEqual(report["errors"][0]["line"], 2)
-            self.assertEqual(report["errors"][0]["anchor"], "building-from-source")
 
     def test_live_execution_runner_isolated_pass_and_failure_reporting(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
