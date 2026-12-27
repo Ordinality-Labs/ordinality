@@ -17,7 +17,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::diff::{diff_path_entries, FileDiff};
-use super::file_diff::{diff_text_lines, DEFAULT_CONTEXT_LINES};
+use super::file_diff::diff_text_lines;
 use super::integrate::load_change;
 use super::log::{warn_unreadable_key, Listing};
 use super::save::print_snapshot_warnings;
@@ -26,6 +26,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
 use crate::ops::OpIndex;
+use crate::prefs::{resolve_diff_context, LayeredPreferences};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::overlay::ScanOverlayStore;
@@ -61,14 +62,9 @@ pub struct RangeDiffArgs {
     /// Omit unified inter-diff hunks for modified revisions.
     #[arg(long = "no-patch")]
     pub no_patch: bool,
-    /// Number of unchanged context lines around each unified diff hunk.
-    #[arg(
-        short = 'U',
-        long = "context",
-        value_name = "N",
-        default_value_t = DEFAULT_CONTEXT_LINES
-    )]
-    pub context: usize,
+    /// Number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or 3).
+    #[arg(short = 'U', long = "context", value_name = "N")]
+    pub context: Option<usize>,
     /// Either `<RANGE1> <RANGE2>` or `<BASE> <REV1> <REV2>`.
     #[arg(value_name = "SPEC")]
     pub specs: Vec<String>,
@@ -165,6 +161,8 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
     }
 
     let repo = ctx.open_repo(LockMode::Read)?;
+    let prefs = LayeredPreferences::load(Some(repo.dir()))?;
+    let context = resolve_diff_context(args.context, &prefs)?;
     let idx = open_index_read_only(&repo)?;
 
     let stored_view_id = idx.current_view().ok_or(KernelError::InvalidParams(
@@ -212,7 +210,7 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
             stored_wc,
             used_simulated,
             id,
-            args.context,
+            context,
         )?);
     }
 
@@ -227,7 +225,7 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
             stored_wc,
             used_simulated,
             id,
-            args.context,
+            context,
         )?);
     }
 
@@ -254,13 +252,7 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
 
     let raw_pairs = pair_revisions(&left_keys, &right_keys);
     let include_patch = !args.no_patch;
-    let entries = build_entries(
-        &left_revs,
-        &right_revs,
-        &raw_pairs,
-        args.context,
-        include_patch,
-    );
+    let entries = build_entries(&left_revs, &right_revs, &raw_pairs, context, include_patch);
 
     if ctx.is_json() {
         return json::print_success_stream(ctx, "range-diff", |w| {

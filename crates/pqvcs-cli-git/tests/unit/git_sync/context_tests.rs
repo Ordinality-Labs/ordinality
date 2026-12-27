@@ -2,7 +2,7 @@ use super::*;
 use pqvcs_cli_core::wc::state::WcState;
 use pqvcs_cli_git::bridge_context::{BridgeContext, BridgeContextGitExt};
 use pqvcs_cli_git::git::binary::test_support::real_git;
-use pqvcs_cli_git::git::sync::fault;
+use pqvcs_cli_git::git::sync::{fault, has_pending_export, resume_export_with_context};
 use pqvcs_cli_git::git::{config, index, refs};
 use std::fs;
 
@@ -344,5 +344,59 @@ fn export_honors_loose_and_packed_replacement_refs() {
     assert_eq!(
         String::from_utf8(scratch.git(&["show", "HEAD:a.txt"])).unwrap(),
         "beta\n"
+    );
+}
+
+#[test]
+fn resume_export_with_context_reuses_and_restores_cached_git_and_config() {
+    let mut scratch = Scratch::new();
+    scratch.save_empty(1);
+    scratch.export().unwrap();
+    scratch.save_empty(2);
+
+    fault::set(|point| matches!(point, fault::Point::MarkerWritten));
+    let interrupted = scratch.export();
+    fault::clear();
+    assert!(
+        interrupted.is_err(),
+        "export should stop at fault::Point::MarkerWritten"
+    );
+    assert!(
+        has_pending_export(&scratch.fixture.repo),
+        "interrupted export should leave .ord/git/export-pending on disk"
+    );
+
+    let root = scratch.fixture.repo.root().to_path_buf();
+    let git = Git::find(&root).unwrap();
+    let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
+    let mut ctx = BridgeContext::default();
+    ctx.set_git(git);
+    ctx.set_config(cfg);
+
+    config::reset_find_and_read_count();
+    resume_export_with_context(
+        &scratch.fixture.repo,
+        &mut scratch.fixture.idx,
+        &scratch.fixture.device,
+        &mut ctx,
+    )
+    .unwrap();
+
+    assert_eq!(
+        config::find_and_read_count(),
+        0,
+        "resume_export_with_context must reuse cached Git and GitConfig from BridgeContext"
+    );
+    assert!(
+        !has_pending_export(&scratch.fixture.repo),
+        "recovery should remove .ord/git/export-pending"
+    );
+    assert!(
+        ctx.git().is_some(),
+        "resume_export_with_context must restore Git onto BridgeContext"
+    );
+    assert!(
+        ctx.config().is_some(),
+        "resume_export_with_context must restore GitConfig onto BridgeContext"
     );
 }

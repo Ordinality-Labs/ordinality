@@ -13,11 +13,11 @@ pub use pqvcs_cli_inspect::commands::{
     bugreport, config, diff, doctor, file, gc, key, log, op, orphan, provenance, range_diff, show,
     status, tag, verify, version, who,
 };
-pub(crate) use pqvcs_cli_mutate::commands::stash;
 pub use pqvcs_cli_mutate::commands::{
     abandon, apply, branch, describe, duplicate, git, init, merge, rebase, resolve, restore,
     shelve, split, squash, switch, workspace,
 };
+pub(crate) use pqvcs_cli_mutate::commands::{absorb, stash};
 pub use pqvcs_cli_proof::commands::save;
 pub(crate) use pqvcs_cli_proof::commands::{proof_create, proof_protect, proof_show, proof_verify};
 pub(crate) use pqvcs_cli_rehearse::commands::pr;
