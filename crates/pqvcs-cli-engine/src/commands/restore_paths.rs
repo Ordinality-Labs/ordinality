@@ -514,15 +514,16 @@ pub fn apply_restore_paths(
             None => TreePatch::Remove,
             Some(entry) => {
                 if entry.kind == EntryKind::Directory {
-                    if let Some(sub) = cache.try_load(&entry.target)? {
-                        let depth = path.split(|&b| b == b'/').count();
-                        if cache.subtree_has_leaf(&sub, depth, EmptyDirs::Omit, &mut budget)? {
-                            TreePatch::Set(entry)
-                        } else {
-                            TreePatch::Remove
-                        }
-                    } else {
+                    let depth = path.split(|&b| b == b'/').count();
+                    if cache.dir_entry_has_leaf(
+                        &entry.target,
+                        depth,
+                        EmptyDirs::Omit,
+                        &mut budget,
+                    )? {
                         TreePatch::Set(entry)
+                    } else {
+                        TreePatch::Remove
                     }
                 } else {
                     TreePatch::Set(entry)

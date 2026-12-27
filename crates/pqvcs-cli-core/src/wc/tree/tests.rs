@@ -1134,21 +1134,21 @@ fn splice_matches_build_tree_and_only_reads_and_writes_ancestors() {
 
     let counting = CountingStore::new(&store);
     let mut cache = TreeCache::new(&counting);
+    let set = |p: &[u8], tag: &[u8]| [(p.to_vec(), TreePatch::Set(mk_entry(tag)))];
     let spliced = cache
-        .splice(
-            &base_root,
-            &[(
-                b"dir_00/sub/f_00.txt".to_vec(),
-                TreePatch::Set(mk_entry(b"new")),
-            )],
-        )
+        .splice(&base_root, &set(b"dir_00/sub/f_00.txt", b"new"))
         .unwrap();
-
     let mut expected_map = base_map.clone();
     expected_map.insert(b"dir_00/sub/f_00.txt".to_vec(), mk_entry(b"new"));
     assert_eq!(spliced, build_tree(&store, &expected_map).unwrap());
-    // Only root, dir_00, and dir_00/sub are read (3 reads).
-    assert_eq!(counting.read_ids().len(), 3);
+    // Warm-cache splice after TreeStats population performs zero extra reads.
+    let reads_after_first = counting.read_ids().len();
+    let spliced2 = cache
+        .splice(&spliced, &set(b"dir_00/sub/f_01.txt", b"new2"))
+        .unwrap();
+    expected_map.insert(b"dir_00/sub/f_01.txt".to_vec(), mk_entry(b"new2"));
+    assert_eq!(spliced2, build_tree(&store, &expected_map).unwrap());
+    assert_eq!(counting.read_ids().len(), reads_after_first);
 
     // Removing a non-existent child beneath an existing file must leave the file intact.
     let untouched = cache

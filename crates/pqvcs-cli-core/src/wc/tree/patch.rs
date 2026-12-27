@@ -354,7 +354,7 @@ impl TreeCache<'_> {
 
     /// Computes expanded DAG [`TreeStats`] for `root_id` under lenient
     /// [`super::flatten`] semantics (non-tree `Directory` targets return `None`).
-    fn subtree_stats_lenient(
+    pub(super) fn subtree_stats_lenient(
         &mut self,
         root_id: &ObjectId,
         initial_depth: usize,
