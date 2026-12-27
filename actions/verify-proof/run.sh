@@ -97,6 +97,7 @@ esac
 json_mode="${INPUT_JSON:-false}"
 cache_mode="${INPUT_CACHE:-true}"
 build_from_source="${INPUT_BUILD_FROM_SOURCE:-false}"
+build_profile="${INPUT_BUILD_PROFILE:-release-dist}"
 verify_attestation="${INPUT_VERIFY_ATTESTATION:-true}"
 repo_path="${INPUT_REPO-}"
 trust_anchors_raw="${INPUT_TRUST_ANCHORS-}"
@@ -107,6 +108,7 @@ evaluation_time="${INPUT_EVALUATION_TIME-}"
 case "$json_mode" in true | false) ;; *) fail "json must be true or false, not '$json_mode'" ;; esac
 case "$cache_mode" in true | false) ;; *) fail "cache must be true or false, not '$cache_mode'" ;; esac
 case "$build_from_source" in true | false) ;; *) fail "build-from-source must be true or false, not '$build_from_source'" ;; esac
+case "$build_profile" in release-dist | release) ;; *) fail "build-profile must be release-dist or release, not '$build_profile'" ;; esac
 case "$verify_attestation" in true | false) ;; *) fail "verify-attestation must be true or false, not '$verify_attestation'" ;; esac
 
 if [ -n "$evaluation_time" ]; then
