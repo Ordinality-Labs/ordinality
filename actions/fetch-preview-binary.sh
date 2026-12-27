@@ -5,11 +5,12 @@
 # Security rules:
 # - INPUT_KEY, PQVCS_SIGNING_KEY, and ACTIONS_ID_TOKEN_REQUEST_TOKEN are
 #   immediately unset and never used here.
-# - Checksum mismatches or missing SHA256SUMS entries abort immediately
-#   (exit 1, fail closed) and NEVER silently fall back to a source build.
+# - Checksum mismatches or missing SHA256SUMS / SHA256SUMS.txt entries abort
+#   immediately (exit 1, fail closed) and NEVER silently fall back to a source
+#   build.
 # - Clean fallback (`used-binary=false`, exit 0) happens only when:
 #     * `INPUT_BUILD_FROM_SOURCE=true`,
-#     * the runner OS/arch is not Linux x86_64,
+#     * the runner OS/arch is not one of the 5 supported release targets,
 #     * no `v0.1.0-preview.N` tag matches the action ref/commit, or
 #     * the prerelease asset returns HTTP 404 (not yet published).
 #
@@ -34,6 +35,17 @@ emit_output() {
             echo "bin=$bin_path"
             echo "release-tag=$tag_val"
         } >> "$GITHUB_OUTPUT"
+    fi
+}
+
+sha256_file() {
+    local file="$1"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum -- "$file" | awk '{print tolower($1)}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 -- "$file" | awk '{print tolower($1)}'
+    else
+        fail "neither sha256sum nor shasum is installed"
     fi
 }
 
@@ -75,25 +87,57 @@ if [ "$build_from_source" = "true" ]; then
     exit 0
 fi
 
-# Only Linux x86_64 prebuilt binaries are supported by the composite actions.
+# Map runner OS/arch to the 5 unified release targets.
 os_name="${RUNNER_OS:-$(uname -s)}"
 arch_name="${RUNNER_ARCH:-$(uname -m)}"
+target=""
+archive_ext=""
+exe_ext=""
 case "$os_name" in
-Linux | linux) ;;
-*)
-    echo "Prebuilt preview binaries in GitHub Actions are only supported on Linux x86_64 (got OS='$os_name'); falling back to source build."
-    emit_output "false" "" ""
-    exit 0
+Linux | linux)
+    case "$arch_name" in
+    X64 | x86_64 | amd64)
+        target="x86_64-unknown-linux-gnu"
+        archive_ext="tar.gz"
+        exe_ext=""
+        ;;
+    ARM64 | aarch64 | arm64)
+        target="aarch64-unknown-linux-gnu"
+        archive_ext="tar.gz"
+        exe_ext=""
+        ;;
+    esac
+    ;;
+Darwin | macOS | macos)
+    case "$arch_name" in
+    ARM64 | arm64 | aarch64)
+        target="aarch64-apple-darwin"
+        archive_ext="tar.gz"
+        exe_ext=""
+        ;;
+    esac
+    ;;
+Windows | windows | MINGW* | MSYS* | CYGWIN*)
+    case "$arch_name" in
+    X64 | x86_64 | amd64)
+        target="x86_64-pc-windows-msvc"
+        archive_ext="zip"
+        exe_ext=".exe"
+        ;;
+    ARM64 | aarch64 | arm64)
+        target="aarch64-pc-windows-msvc"
+        archive_ext="zip"
+        exe_ext=".exe"
+        ;;
+    esac
     ;;
 esac
-case "$arch_name" in
-X64 | x86_64 | amd64) ;;
-*)
-    echo "Prebuilt preview binaries in GitHub Actions are only supported on Linux x86_64 (got arch='$arch_name'); falling back to source build."
+
+if [ -z "$target" ]; then
+    echo "No prebuilt preview binary target for OS='$os_name' arch='$arch_name'; falling back to source build."
     emit_output "false" "" ""
     exit 0
-    ;;
-esac
+fi
 
 action_repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 action_repo_slug="${GITHUB_ACTION_REPOSITORY:-Ordinality-Labs/ordinality}"
@@ -107,6 +151,8 @@ tag=""
 
 if [ -n "${ORDINALITY_RELEASE_TAG-}" ]; then
     tag="$ORDINALITY_RELEASE_TAG"
+elif [[ "${INPUT_VERSION-}" =~ ^v0\.1\.0-preview\.[0-9]+$ ]]; then
+    tag="$INPUT_VERSION"
 elif [[ "${GITHUB_ACTION_REF-}" =~ ^v0\.1\.0-preview\.[0-9]+$ ]]; then
     tag="$GITHUB_ACTION_REF"
 elif [[ "${GITHUB_ACTION_REF-}" =~ ^[0-9a-f]{40}$ ]]; then
@@ -136,7 +182,6 @@ if [[ ! "$tag" =~ ^v0\.1\.0-preview\.[0-9]+$ ]]; then
     fail "resolved preview release tag '$tag' does not match v0.1.0-preview.<N>"
 fi
 
-archive_name="${binary_name}-${tag}-x86_64-unknown-linux-gnu.tar.gz"
 base_url="${ORDINALITY_RELEASE_BASE_URL:-${server_url}/${action_repo_slug}/releases/download/${tag}}"
 base_url="${base_url%/}"
 
@@ -146,9 +191,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-sums_file="$tmp_dir/SHA256SUMS"
-archive_file="$tmp_dir/$archive_name"
-
 fetch_file() {
     local url="$1"
     local out_path="$2"
@@ -157,15 +199,34 @@ fetch_file() {
     printf '%s' "$http_code"
 }
 
+# Prefer the unified SHA256SUMS manifest and per-binary archive layout, falling
+# back to legacy SHA256SUMS.txt + combined ordinality-* archives for already
+# published v0.1.0-preview.N tags.
+sums_name="SHA256SUMS"
+sums_file="$tmp_dir/SHA256SUMS"
+layout="unified"
 sums_code="$(fetch_file "${base_url}/SHA256SUMS" "$sums_file")"
 if [ "$sums_code" = "404" ]; then
-    echo "Preview release checksums not published yet at ${base_url}/SHA256SUMS (HTTP 404); falling back to source build."
-    emit_output "false" "" ""
-    exit 0
+    sums_name="SHA256SUMS.txt"
+    sums_file="$tmp_dir/SHA256SUMS.txt"
+    layout="legacy"
+    sums_code="$(fetch_file "${base_url}/SHA256SUMS.txt" "$sums_file")"
+    if [ "$sums_code" = "404" ]; then
+        echo "Preview release checksums not published yet at ${base_url}/SHA256SUMS or ${base_url}/SHA256SUMS.txt (HTTP 404); falling back to source build."
+        emit_output "false" "" ""
+        exit 0
+    fi
 fi
 if [ "$sums_code" != "200" ]; then
-    fail "failed to download ${base_url}/SHA256SUMS (HTTP $sums_code)"
+    fail "failed to download ${base_url}/${sums_name} (HTTP $sums_code)"
 fi
+
+if [ "$layout" = "unified" ]; then
+    archive_name="${binary_name}-${tag}-${target}.${archive_ext}"
+else
+    archive_name="ordinality-${tag}-${target}.${archive_ext}"
+fi
+archive_file="$tmp_dir/$archive_name"
 
 archive_code="$(fetch_file "${base_url}/${archive_name}" "$archive_file")"
 if [ "$archive_code" = "404" ]; then
@@ -177,7 +238,7 @@ if [ "$archive_code" != "200" ]; then
     fail "failed to download ${base_url}/${archive_name} (HTTP $archive_code)"
 fi
 
-# Strictly parse SHA256SUMS for the exact archive filename.
+# Strictly parse the checksum manifest for the exact archive filename.
 expected_sha="$(awk -v target="$archive_name" '
     {
         line = $0
@@ -196,10 +257,10 @@ expected_sha="$(awk -v target="$archive_name" '
 ' "$sums_file" || true)"
 
 if [ -z "$expected_sha" ]; then
-    fail "SHA256SUMS for $tag does not contain a valid SHA-256 entry for $archive_name"
+    fail "${sums_name} for $tag does not contain a valid SHA-256 entry for $archive_name"
 fi
 
-actual_sha="$(sha256sum -- "$archive_file" | awk '{print tolower($1)}')"
+actual_sha="$(sha256_file "$archive_file")"
 if [ "$actual_sha" != "$expected_sha" ]; then
     rm -f -- "$archive_file"
     fail "SHA-256 checksum mismatch for $archive_name (expected $expected_sha, got $actual_sha); refusing to execute or fall back"
@@ -207,16 +268,26 @@ fi
 
 extract_dir="$tmp_dir/extract"
 mkdir -p -- "$extract_dir"
-tar -xzf "$archive_file" -C "$extract_dir"
+if [ "$archive_ext" = "tar.gz" ]; then
+    tar -xzf "$archive_file" -C "$extract_dir"
+else
+    command -v unzip >/dev/null 2>&1 || fail "unzip is required to extract ${archive_name}"
+    unzip -q "$archive_file" -d "$extract_dir"
+fi
 
-extracted_bin="$extract_dir/${binary_name}"
+if [ "$layout" = "unified" ]; then
+    extracted_rel="${binary_name}${exe_ext}"
+else
+    extracted_rel="ordinality-${tag}-${target}/${binary_name}${exe_ext}"
+fi
+extracted_bin="$extract_dir/$extracted_rel"
 if [ -L "$extracted_bin" ] || [ ! -f "$extracted_bin" ]; then
-    fail "verified archive $archive_name did not contain expected regular file ${binary_name}"
+    fail "verified archive $archive_name did not contain expected regular file ${extracted_rel}"
 fi
 
 mkdir -p -- "$dest_dir"
-dest_bin="${dest_dir%/}/${binary_name}"
+dest_bin="${dest_dir%/}/${binary_name}${exe_ext}"
 install -m 0755 "$extracted_bin" "$dest_bin"
 
-echo "Verified and installed preview binary ${binary_name} (${tag}, sha256:${actual_sha}) to ${dest_bin}"
+echo "Verified and installed preview binary ${binary_name} (${tag}, ${target}, sha256:${actual_sha}) to ${dest_bin}"
 emit_output "true" "$dest_bin" "$tag"

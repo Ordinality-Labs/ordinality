@@ -122,7 +122,7 @@ replace Git, your forge, or your artifact-signing pipeline.
 
 Once `v0.1.0-preview.1` is published, tagged GitHub Releases publish `ord-<tag>-<target>.*` and `pqvcs-sign-<tag>-<target>.*` archives for Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`), Apple Silicon macOS (`aarch64-apple-darwin`, ad-hoc signed / unsigned and not Apple Developer notarized), and Windows (`x86_64-pc-windows-msvc` verified bit-identical across two isolated Windows build environments, and `aarch64-pc-windows-msvc`), together with a single `SHA256SUMS` manifest and GitHub build provenance attestations (`actions/attest-build-provenance`). Intel macOS (`x86_64-apple-darwin`) is not supported natively.
 
-### Collision-aware installer scripts (Linux, Apple Silicon macOS, and Windows)
+### Collision-aware installer scripts (Linux, macOS, and Windows — `x86_64` and ARM64)
 
 `ord` is a short name that may already be used by unrelated software. The
 installers verify `ord version --json` and refuse to overwrite or shadow an
@@ -206,10 +206,10 @@ Prerequisites:
 - Git 2.34 or newer for Git colocation.
 - Python 3 (`python3` or `python`) for the Linux quickstart JSON parsing,
   local validation scripts, and tracked Git hooks.
-- On Linux and Apple Silicon macOS, `cmake`, a C compiler (for example, `gcc`
-  or `clang`, required to build `aws-lc-sys`), and Bash (plus Xcode Command
-  Line Tools on macOS) for source builds, `scripts/install-ord.sh`, and
-  `scripts/check.sh`.
+- On Linux and Apple Silicon macOS, `cmake`, a C compiler (for
+  example, `gcc` or `clang`, required to build `aws-lc-sys`), and Bash (plus
+  Xcode Command Line Tools on macOS) for source builds,
+  `scripts/install-ord.sh`, and `scripts/check.sh`.
 - On native Windows, Visual Studio 2022 Build Tools with the **Desktop
   development with C++** workload, including the MSVC x64 compiler and linker,
   plus PowerShell 7 (`pwsh`) for `scripts/install-ord.ps1` and
@@ -300,7 +300,7 @@ targeted worker checks (`scripts/check.sh --worker` or
 paths change (set `ORD_FULL_PREPUSH=1` to run the full validation suite):
 
 ```console
-scripts/install-hooks.sh        # Linux
+scripts/install-hooks.sh        # Linux / macOS
 ```
 
 ```powershell

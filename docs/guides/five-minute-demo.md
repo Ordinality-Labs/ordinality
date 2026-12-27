@@ -5,10 +5,10 @@
 > landing service. File formats are drafts and not frozen, no FIPS-validated build
 > is shipped and no CNSA 2.0 compliance claim is offered, Git author and committer
 > identities remain unverified claims, Apple Silicon macOS
-> (`aarch64-apple-darwin`) is supported natively with ad-hoc signed preview
-> binaries (not Apple Developer notarized), and Intel macOS
-> (`x86_64-apple-darwin`) is not supported natively (use the Linux evaluation
-> container or Dev Container described in the
+> (`aarch64-apple-darwin`) is supported natively (preview binaries, once
+> published, are ad-hoc signed / unsigned and not Apple Developer notarized),
+> and Intel macOS (`x86_64-apple-darwin`) is not supported natively (use the
+> Linux evaluation container or Dev Container described in the
 > [repository overview](../../README.md)).
 
 This guide walks through the automated five-minute Ordinality Proof demo. In a
@@ -59,9 +59,10 @@ Key terms used in the walkthrough:
 
 - A clean Linux, Apple Silicon macOS (`aarch64-apple-darwin`), or native
   Windows checkout with Rust 1.100.1 (pinned in `rust-toolchain.toml`), Git
-  2.34 or newer, and Python 3 (`python3` or `python`), or a prebuilt
-  `v0.1.0-preview.N` binary passed via `--ord <path>` (Apple Silicon macOS
-  preview binaries are ad-hoc signed and not Apple Developer notarized).
+  2.34 or newer, and Python 3 (`python3` or `python`), or a locally compiled
+  `ord` binary passed via `--ord <path>` (prebuilt release binaries are not yet
+  published until `v0.1.0-preview.1` is tagged; Apple Silicon macOS preview
+  binaries will be ad-hoc signed / unsigned and not Apple Developer notarized).
 - On Linux, `unshare` is used automatically for network-isolated offline
   verification when available; you can also pass `--offline-runner` to select a
   site-approved isolation command.
