@@ -908,30 +908,30 @@ try {
         }
     }
 
-    function Record-CargoJsonUnits([string]$name, [scriptblock]$cmd, [switch]$NoExit) {
-        if ([string]::IsNullOrEmpty($ActiveUnitsFile)) {
-            Step $name $cmd -NoExit:$NoExit
-            return
+    $clippyWrapperArgs = @("--config", "build.rustc-wrapper=''")
+    function Invoke-WithoutRustcWrapper([scriptblock]$cmd) {
+        $prevW = Test-Path Env:RUSTC_WRAPPER; $origW = $env:RUSTC_WRAPPER
+        $prevBW = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER; $origBW = $env:CARGO_BUILD_RUSTC_WRAPPER
+        try {
+            $env:RUSTC_WRAPPER = ""; $env:CARGO_BUILD_RUSTC_WRAPPER = ""; & $cmd
+        } finally {
+            if ($prevW) { $env:RUSTC_WRAPPER = $origW } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
+            if ($prevBW) { $env:CARGO_BUILD_RUSTC_WRAPPER = $origBW } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
         }
+    }
+    function Record-CargoJsonUnits([string]$name, [scriptblock]$cmd, [switch]$NoExit) {
+        if ([string]::IsNullOrEmpty($ActiveUnitsFile)) { Step $name $cmd -NoExit:$NoExit; return }
         $script:lastStepExitCode = 0
         $activeUnitsParent = Split-Path -Parent $ActiveUnitsFile
-        if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) {
-            New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null
-        }
+        if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) { New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null }
         Write-Host "==> $name" -ForegroundColor Cyan
         $lines = @(& $cmd)
         $cmdExit = $LASTEXITCODE
-        if ($lines.Count -gt 0) {
-            [IO.File]::AppendAllLines($ActiveUnitsFile, [string[]]$lines, [Text.UTF8Encoding]::new($false))
-        } elseif (-not (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf)) {
-            [IO.File]::AppendAllText($ActiveUnitsFile, "", [Text.UTF8Encoding]::new($false))
-        }
+        if ($lines.Count -gt 0) { [IO.File]::AppendAllLines($ActiveUnitsFile, [string[]]$lines, [Text.UTF8Encoding]::new($false)) }
+        elseif (-not (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf)) { [IO.File]::AppendAllText($ActiveUnitsFile, "", [Text.UTF8Encoding]::new($false)) }
         if ($cmdExit -ne 0) {
-            $script:lastStepExitCode = $cmdExit
-            Write-Host "FAILED: $name" -ForegroundColor Red
-            if (-not $NoExit) {
-                exit $cmdExit
-            }
+            $script:lastStepExitCode = $cmdExit; Write-Host "FAILED: $name" -ForegroundColor Red
+            if (-not $NoExit) { exit $cmdExit }
         }
     }
 
@@ -1727,8 +1727,10 @@ try {
         Restore-SparseRegistryConfig
     }
 
-    # Check all interim-backend packages in one invocation to unify dependencies.
-    $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-bridge-api", "-p", "pqvcs-cli-runtime", "-p", "pqvcs-cli-hosted", "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli-engine", "-p", "pqvcs-cli-proof", "-p", "pqvcs-cli-rehearse", "-p", "pqvcs-cli-agent", "-p", "pqvcs-cli-inspect", "-p", "pqvcs-cli-mutate", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
+    # Active interim-backend crates (7 total: 5 --lib, 4 integration); $interim kept for single-archive builds.
+    $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-agent", "-p", "pqvcs-cli-engine", "-p", "pqvcs-cli", "--no-default-features")
+    $interimLib = @("-p", "pqvcs-sign", "-p", "pqvcs-keystore", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-agent", "-p", "pqvcs-cli-engine", "--no-default-features")
+    $interimTests = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "-p", "pqvcs-cli", "--no-default-features")
     # Pass 3 Clippy only lints the three crates with mldsa-context cfg gates; CLI crates
     # are guarded by scripts/check-cli-mldsa-cfg.py and still built/tested via $interim.
     $interimClippy = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "--no-default-features")
@@ -1741,15 +1743,15 @@ try {
         $ciStaticClippyFault = ($ScopeFault -ne "false")
         $ciStaticClippyNoDefault = ($ScopeNoDefault -ne "false")
 
-        Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings }
+        Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } }
         if ($ciStaticClippyFault) {
-            Record-CargoJsonUnits "cargo clippy (fault-injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings }
+            Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } }
         } else {
             Write-Host "==> cargo clippy (fault-injection) (skipped; outside fault closure)" -ForegroundColor Cyan
         }
         if ($ciStaticClippyNoDefault) {
-            Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings }
-            Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings }
+            Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } }
+            Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } }
         } else {
             Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
         }
@@ -1983,16 +1985,16 @@ try {
         $workerClippyExit = 0
         if ($workerScoped -and $workerClippyPkgArgs.Count -gt 0) {
             $clippyPkgArray = $workerClippyPkgArgs.ToArray()
-            Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked @clippyPkgArray --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
+            Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @clippyPkgArray --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
             if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
         } else {
-            Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
+            Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
             if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
         }
 
         if ($workerClippyExit -eq 0) {
             if ($workerClippyFault) {
-                Record-CargoJsonUnits "cargo clippy (fault-injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } -NoExit
+                Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } } -NoExit
                 if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
             } else {
                 Write-Host "==> cargo clippy (fault-injection) (skipped; outside fault closure)" -ForegroundColor Cyan
@@ -2001,9 +2003,9 @@ try {
 
         if ($workerClippyExit -eq 0) {
             if ($workerClippyNoDefault) {
-                Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } -NoExit
+                Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } } -NoExit
                 if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
-                if ($workerClippyExit -eq 0) { Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } -NoExit; if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode } }
+                if ($workerClippyExit -eq 0) { Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } } -NoExit; if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode } }
             } else {
                 Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
             }
@@ -2291,7 +2293,7 @@ try {
 
     $localClippyExit = 0
     if (Test-StepEnabled "ClippyDefault") {
-        Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
+        Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
         if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
     }
     # Scope secondary feature passes to feature-affected targets: fault-injection
@@ -2299,19 +2301,19 @@ try {
     # pqvcs-kernel/sign/keystore; CLI crates enforced by check-cli-mldsa-cfg.py),
     # and pqvcs-sign's opt-in https-transport feature.
     if ($localClippyExit -eq 0 -and (Test-StepEnabled "ClippyFaultHostedClient")) {
-        Record-CargoJsonUnits "cargo clippy (fault-injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } -NoExit
+        Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } } -NoExit
         if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
     }
     if ($localClippyExit -eq 0 -and (Test-StepEnabled "ClippyNoDefault")) {
-        Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } -NoExit
+        Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } } -NoExit
         if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
         if ($localClippyExit -eq 0) {
-            Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } -NoExit
+            Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } } -NoExit
             if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
         }
     }
     if ($localClippyExit -eq 0 -and (Test-StepEnabled "BuildFirewall")) {
-        Record-CargoJsonUnits "cargo clippy (pqvcs-build-firewall provenance)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-build-firewall --all-targets --features provenance @clippyMessageFormatArgs -- -D warnings } -NoExit
+        Record-CargoJsonUnits "cargo clippy (pqvcs-build-firewall provenance)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-build-firewall --all-targets --features provenance @clippyMessageFormatArgs -- -D warnings } } -NoExit
         if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
     }
 
@@ -2355,47 +2357,49 @@ try {
         exit $localClippyExit
     }
 
+    function Resolve-CargoTargetDir {
+        if ($env:CARGO_TARGET_DIR) {
+            if ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $env:CARGO_TARGET_DIR)) }
+        } else { Join-Path (Get-Location).Path "target" }
+    }
     function Invoke-BinaryConformanceSuites {
         $pythonCommand = Resolve-PythonCommand "the binary-dependent M8 conformance tests"
-        $hadReplayBin = Test-Path Env:ORD_M8_REPLAY_BIN
-        $originalReplayBin = $env:ORD_M8_REPLAY_BIN
+        $hadReplayBin = Test-Path Env:ORD_M8_REPLAY_BIN; $originalReplayBin = $env:ORD_M8_REPLAY_BIN
         try {
             if (-not $hadReplayBin -or [string]::IsNullOrEmpty($env:ORD_M8_REPLAY_BIN)) {
-                $targetDir = if ($env:CARGO_TARGET_DIR) {
-                    if ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $env:CARGO_TARGET_DIR)) }
-                } else {
-                    Join-Path (Get-Location).Path "target"
-                }
-                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                    Record-CargoJsonUnits "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-cli --bin ord }
-                } else {
-                    Step "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked -q -p pqvcs-cli --bin ord }
-                }
+                $targetDir = Resolve-CargoTargetDir
+                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-cli --bin ord } } else { Step "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked -q -p pqvcs-cli --bin ord } }
                 $ordExeName = if ($IsLinux -or $IsMacOS) { "ord" } else { "ord.exe" }
                 $ordCandidate = Join-Path (Join-Path $targetDir "debug") $ordExeName
-                if (-not (Test-Path -LiteralPath $ordCandidate -PathType Leaf)) {
-                    throw "Expected ord binary at $ordCandidate after cargo build -p pqvcs-cli --bin ord."
-                }
+                if (-not (Test-Path -LiteralPath $ordCandidate -PathType Leaf)) { throw "Expected ord binary at $ordCandidate after cargo build -p pqvcs-cli --bin ord." }
                 $env:ORD_M8_REPLAY_BIN = $ordCandidate
             }
             Step "conformance suites (docs/m8 binary)" { & $pythonCommand -m unittest docs/m8/test_qualification_cases.py }
-        } finally {
-            if ($hadReplayBin) {
-                $env:ORD_M8_REPLAY_BIN = $originalReplayBin
-            } else {
-                Remove-Item Env:ORD_M8_REPLAY_BIN -ErrorAction SilentlyContinue
-            }
-        }
+        } finally { if ($hadReplayBin) { $env:ORD_M8_REPLAY_BIN = $originalReplayBin } else { Remove-Item Env:ORD_M8_REPLAY_BIN -ErrorAction SilentlyContinue } }
     }
-    $localBgTmpDir = $null
-    $localStaticSteps = [System.Collections.Generic.List[object]]::new()
-    $localStaticPythonPurpose = $null
+    $localBgTmpDir = $null; $localStaticSteps = [System.Collections.Generic.List[object]]::new(); $localStaticPythonPurpose = $null
     if (Test-StepEnabled "WireTables") {
         $localStaticPythonPurpose = "the M4 and M7 wire table checks"
         $localStaticSteps.Add(@{ Name = "M4 wire table check"; Key = "wire_m4"; Weight = 1; Args = @("docs/m4/gen_wire_table.py", "--check") })
         $localStaticSteps.Add(@{ Name = "M7 wire table check"; Key = "wire_m7"; Weight = 1; Args = @("docs/m7/gen_wire_table.py", "--check") })
     }
+    $hadPrimitiveBoundary = Test-Path Env:PQVCS_PRIMITIVE_BOUNDARY; $originalPrimitiveBoundary = $env:PQVCS_PRIMITIVE_BOUNDARY
+    $localPrimitiveBoundary = $null
     if (Test-StepEnabled "ConformanceStatic") {
+        if (-not $hadPrimitiveBoundary -or [string]::IsNullOrEmpty($env:PQVCS_PRIMITIVE_BOUNDARY)) {
+            $boundaryTargetDir = Resolve-CargoTargetDir
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                Record-CargoJsonUnits "cargo build (aws_lc_primitive_boundary)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-bench --example aws_lc_primitive_boundary }
+            } else {
+                Step "cargo build (aws_lc_primitive_boundary)" { cargo build @cargoWrapperArgs --locked -q -p pqvcs-bench --example aws_lc_primitive_boundary }
+            }
+            $boundaryExeName = if ($IsLinux -or $IsMacOS) { "aws_lc_primitive_boundary" } else { "aws_lc_primitive_boundary.exe" }
+            $boundaryCandidate = Join-Path (Join-Path (Join-Path $boundaryTargetDir "debug") "examples") $boundaryExeName
+            if (-not (Test-Path -LiteralPath $boundaryCandidate -PathType Leaf)) { throw "Expected aws_lc_primitive_boundary binary at $boundaryCandidate after cargo build -p pqvcs-bench --example aws_lc_primitive_boundary." }
+            $boundaryEnvValue = $boundaryCandidate.Replace('\', '/')
+            if ($boundaryEnvValue -match '\s') { $boundaryEnvValue = '"' + $boundaryEnvValue.Replace('"', '\"') + '"' }
+            $localPrimitiveBoundary = $boundaryEnvValue
+        }
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the docs/m4..m8 static conformance suites" }
         foreach ($suiteDir in @("docs/m4", "docs/m5", "docs/m6", "docs/m7")) {
             $suiteKey = "conformance_" + ($suiteDir -replace '[^A-Za-z0-9_]', '_')
@@ -2477,18 +2481,16 @@ try {
                 $env:ORD_FMT_PARITY_RECEIPT = $localStaticFmtReceiptPath
                 Remove-Item Env:ORD_FMT_PARITY_RC_PATH -ErrorAction SilentlyContinue
             }
+            if ($localPrimitiveBoundary) { $env:PQVCS_PRIMITIVE_BOUNDARY = $localPrimitiveBoundary }
             Invoke-ParallelBgSteps (Get-Location).Path $scheduledSpecs (Get-BoundedBgJobLimit)
             $localStaticExit = 0
             foreach ($spec in $orderedSpecs) {
                 $stepExit = Write-BgStepResult $spec.Name $spec.Prefix
-                if ($stepExit -ne 0) {
-                    $localStaticExit = $stepExit
-                }
+                if ($stepExit -ne 0) { $localStaticExit = $stepExit }
             }
-            if ($localStaticExit -ne 0) {
-                exit $localStaticExit
-            }
+            if ($localStaticExit -ne 0) { exit $localStaticExit }
         } finally {
+            if ($localPrimitiveBoundary) { if ($hadPrimitiveBoundary) { $env:PQVCS_PRIMITIVE_BOUNDARY = $originalPrimitiveBoundary } else { Remove-Item Env:PQVCS_PRIMITIVE_BOUNDARY -ErrorAction SilentlyContinue } }
             if ($localBgTmpDir) {
                 Remove-Item -LiteralPath $localBgTmpDir -Recurse -Force -ErrorAction SilentlyContinue
                 $localBgTmpDir = $null
@@ -2604,9 +2606,7 @@ try {
             }
         } elseif ($CiLane -eq "NoDefaultTests") {
             Step "cargo nextest archive (no default features)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @interim --lib --test integration --test unit_backend --test backend_integration }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test unit_backend --test backend_integration }
-            }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test unit_backend --test backend_integration } }
         } elseif ($CiPrCore) {
             Step "cargo nextest archive (Windows PR core crates)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @prCorePackages @featureArgs }
             if ($TestListJson -ne "") {
@@ -2694,16 +2694,13 @@ try {
                 $noDefaultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
             }
             if ($ArchiveFile -ne "") {
-                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
-                    throw "Nextest archive not found: $ArchiveFile"
-                }
+                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
                 $workspaceRoot = (Get-Location).Path
                 Step-TestRun "cargo nextest run (archive, no default features, backend_ tests)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)' }
             } else {
-                Step-TestRun "cargo nextest run (no default features, backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interim --lib --test integration --test unit_backend --test backend_integration -E 'test(backend_)' }
-                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                    Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test unit_backend --test backend_integration }
-                }
+                Step-TestRun "cargo nextest run (no default features, lib backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimLib --lib -E 'test(backend_)' }
+                Step-TestRun "cargo nextest run (no default features, integration backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimTests --test integration --test unit_backend --test backend_integration -E 'test(backend_)' }
+                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (no default features, lib)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interimLib --lib }; Record-CargoJsonUnits "record active Cargo units (no default features, integration)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interimTests --test integration --test unit_backend --test backend_integration } }
             }
         }
         if (Test-StepEnabled "FaultTests") {
@@ -2904,7 +2901,8 @@ try {
         if ($Quick) {
             Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
         } else {
-            Step-TestRun "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs --locked @interim --lib --test integration --test unit_backend --test backend_integration backend_ }
+            Step-TestRun "cargo test (no default features, lib backend_ tests)" { cargo test @cargoWrapperArgs --locked @interimLib --lib backend_ }
+            Step-TestRun "cargo test (no default features, integration backend_ tests)" { cargo test @cargoWrapperArgs --locked @interimTests --test integration --test unit_backend --test backend_integration backend_ }
             Step-TestRun "cargo test (checkout, bridge and export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env }
             Step-TestRun "cargo test (pqvcs-sign https-transport)" { cargo test @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --test integration }
             Step-TestRun "cargo test (pqvcs-build-firewall provenance)" { cargo test @cargoWrapperArgs --locked -p pqvcs-build-firewall --features provenance --test integration -- at_c20_provenance provenance_bounded_reads }

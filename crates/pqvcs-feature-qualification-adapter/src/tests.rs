@@ -309,7 +309,7 @@ fn lane_run_env_with_override_sets_fault_default_and_preserves_caller_override()
     }
 }
 
-fn selector_tests(selector: &str) -> Vec<&'static str> {
+fn selector_tests(selector: &str, cmd: &[String]) -> Vec<&'static str> {
     use pqvcs_server_qualification::feature_qualification::{
         production_refusal_selector, DEFAULT_SELECTOR, FAULT_INJECTION_SELECTOR,
         NO_DEFAULT_BACKEND_SELECTOR, PRODUCTION_REFUSAL_TESTS,
@@ -318,7 +318,11 @@ fn selector_tests(selector: &str) -> Vec<&'static str> {
     if selector == DEFAULT_SELECTOR {
         vec!["pqvcs-server-core::pqvcs_server_core$feature_qualification_adapter_tests::default_selected"]
     } else if selector == NO_DEFAULT_BACKEND_SELECTOR {
-        vec!["pqvcs-kernel::pqvcs_kernel$backend_tests::selected"]
+        vec![if cmd.iter().any(|arg| arg == "--lib") {
+            "pqvcs-sign::pqvcs_sign$backend_tests::selected"
+        } else {
+            "pqvcs-kernel::integration$backend_tests::selected"
+        }]
     } else if selector == FAULT_INJECTION_SELECTOR {
         vec!["pqvcs-cli::integration$prop_checkout_safety::selected"]
     } else if selector == production_refusal_selector() {
@@ -409,7 +413,7 @@ fn run_mock_verification(
                     .find(|window| window[0] == "-E")
                     .map(|window| window[1].as_str())
                     .expect("list/run selector");
-                let tests = selector_tests(selector);
+                let tests = selector_tests(selector, &strings);
                 if strings[1] == "list" {
                     list_json(&tests)
                 } else {
@@ -436,8 +440,8 @@ fn direct_workspace_runs_execute_sequential_phases_without_archives() {
     let (verification, calls) = run_mock_verification(&cargo_args, false);
 
     assert_eq!(verification.runs, 4);
-    assert_eq!(verification.selectors, 14);
-    assert_eq!(verification.executable_tests, 14);
+    assert_eq!(verification.selectors, 15);
+    assert_eq!(verification.executable_tests, 15);
     assert_eq!(verification.ignored_tests, 0);
     assert_eq!(verification.feature_refusals, 9);
     assert_eq!(verification.startup_refusals, 2);
@@ -445,7 +449,7 @@ fn direct_workspace_runs_execute_sequential_phases_without_archives() {
     let commands: Vec<&str> = calls.iter().map(|call| call.args[1].as_str()).collect();
     assert_eq!(
         commands,
-        ["list", "run", "list", "run", "list", "run", "list", "run"]
+        ["list", "run", "list", "run", "list", "list", "run", "run", "list", "run"]
     );
 
     for call in &calls {
@@ -475,24 +479,13 @@ fn direct_workspace_runs_execute_sequential_phases_without_archives() {
         assert!(!call.iter().any(|arg| arg == "--lib"));
         assert!(!call.iter().any(|arg| arg == "--test"));
     }
-    // Phase 2: NoDefaultBackend.
-    for call in &calls[4..6] {
-        let call = &call.args;
-        assert!(!call.iter().any(|arg| arg == "--workspace"));
-        assert!(call.iter().any(|arg| arg == "--no-default-features"));
-        assert!(call
-            .windows(2)
-            .any(|window| window[0] == "-p" && window[1] == "pqvcs-kernel"));
-        assert!(call.iter().any(|arg| arg == "--lib"));
-        // Every interim backend test binary must be explicitly selected.
-        for target in ["integration", "unit_backend", "backend_integration"] {
-            assert!(call
-                .windows(2)
-                .any(|window| window[0] == "--test" && window[1] == target));
-        }
-    }
+    // Phase 2: NoDefaultBackend splits into --lib (5 crates) and integration targets (4 crates).
+    no_default::assert_no_default_split_calls(
+        &[&calls[4].args, &calls[6].args],
+        &[&calls[5].args, &calls[7].args],
+    );
     // Phase 3: FaultInjection.
-    for call in &calls[6..8] {
+    for call in &calls[8..10] {
         let call = &call.args;
         assert!(!call.iter().any(|arg| arg == "--workspace"));
         assert!(call
@@ -514,7 +507,7 @@ fn direct_workspace_runs_execute_sequential_phases_without_archives() {
 #[test]
 fn ci_profile_is_propagated_only_to_nextest_run_invocations() {
     let (_verification, calls) = run_mock_verification(&[], true);
-    assert_eq!(calls.len(), 8);
+    assert_eq!(calls.len(), 10);
     let mut fault_runs = 0;
     let mut standard_runs = 0;
     for call in &calls {
@@ -569,7 +562,7 @@ fn ci_profile_is_propagated_only_to_nextest_run_invocations() {
         }
     }
     assert_eq!(fault_runs, 1);
-    assert_eq!(standard_runs, 3);
+    assert_eq!(standard_runs, 4);
 }
 
 fn strings(items: &[&str]) -> Vec<String> {
@@ -1144,7 +1137,7 @@ fn emit_full_sharded_evidence(dir: &Path) {
                 .find(|w| w[0] == "-E")
                 .map(|w| w[1].as_str())
                 .unwrap();
-            let tests = selector_tests(selector);
+            let tests = selector_tests(selector, &cmd);
             let stdout = if cmd[1] == "list" {
                 list_json(&tests)
             } else {
@@ -1178,8 +1171,8 @@ fn sharded_default_workspace_and_secondary_lanes_verify_end_to_end() {
 
     let verified = verify_evidence_dir(&dir).unwrap();
     assert_eq!(verified.runs, 4);
-    assert_eq!(verified.selectors, 18);
-    assert_eq!(verified.executable_tests, 17);
+    assert_eq!(verified.selectors, 19);
+    assert_eq!(verified.executable_tests, 18);
     assert_eq!(verified.ignored_tests, 1);
     assert_eq!(verified.feature_refusals, 9);
     assert_eq!(verified.startup_refusals, 2);
@@ -1305,7 +1298,7 @@ fn sharded_compile_time_ignored_skips_collapse_across_shards_while_preserving_fa
     let verified = verify_evidence_dir(&dir).unwrap();
     assert_eq!(verified.runs, 4);
     assert_eq!(verified.ignored_tests, 1);
-    assert_eq!(verified.executable_tests, 17);
+    assert_eq!(verified.executable_tests, 18);
 
     // 2. If a shard reports `passed` for the compile-time ignored test while
     // other shards report `skipped`, promotion must still be refused.
@@ -1768,7 +1761,7 @@ fn sharded_default_workspace_includes_build_firewall_in_balanced_plan_and_verifi
                 .find(|w| w[0] == "-E")
                 .map(|w| w[1].as_str())
                 .unwrap();
-            let tests = selector_tests(selector);
+            let tests = selector_tests(selector, &cmd);
             let stdout = if cmd[1] == "list" {
                 list_json(&tests)
             } else {
@@ -1786,8 +1779,8 @@ fn sharded_default_workspace_includes_build_firewall_in_balanced_plan_and_verifi
 
     let verified = verify_evidence_dir(&dir).unwrap();
     assert_eq!(verified.runs, 4);
-    assert_eq!(verified.selectors, 20);
-    assert_eq!(verified.executable_tests, 19);
+    assert_eq!(verified.selectors, 21);
+    assert_eq!(verified.executable_tests, 20);
     assert_eq!(verified.ignored_tests, 1);
 
     let _ = fs::remove_dir_all(&dir);
