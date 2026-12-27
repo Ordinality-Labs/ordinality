@@ -10,14 +10,51 @@ use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
-use crate::wc::state::FlatEntries;
-use crate::wc::tree::{EmptyDirs, TreeCache};
+use crate::wc::state::{FlatEntries, WcState};
+use crate::wc::tree::{EmptyDirs, SnapshotTreeState, TreeCache};
 
 pub(super) struct ResolvedStatusSnapshot<'a> {
     pub(super) view: View,
     pub(super) change: Change,
     pub(super) cache: TreeCache<'a>,
     pub(super) current_entries: FlatEntries,
+}
+
+pub(super) fn read_only_bridge(
+    state: WcState,
+    snapshot_tree: Option<SnapshotTreeState>,
+) -> BridgeContext {
+    let mut bridge = BridgeContext::default();
+    if let Some(tree) = snapshot_tree {
+        bridge.set_snapshot_tree(tree);
+    }
+    bridge.set_wc_state(state);
+    bridge
+}
+
+fn finish_reused_snapshot<'a>(
+    store: &'a dyn ObjectStore,
+    snapshot: SnapshotTreeState,
+) -> Result<ResolvedStatusSnapshot<'a>, CliError> {
+    let mut cache = TreeCache::with_cached_trees(store, snapshot.cached_trees);
+    let mut entries = snapshot.entries;
+    // Preserve EmptyDirs::Omit semantics: filter out empty-directory
+    // markers that the snapshot scan retained under EmptyDirs::Keep.
+    let mut empty_dir_paths = Vec::new();
+    for (path, entry) in entries.iter() {
+        if entry.kind == EntryKind::Directory && cache.is_empty_dir_entry(entry)? {
+            empty_dir_paths.push(path.to_vec());
+        }
+    }
+    for path in &empty_dir_paths {
+        entries.remove(path);
+    }
+    Ok(ResolvedStatusSnapshot {
+        view: snapshot.view,
+        change: snapshot.working_copy,
+        cache,
+        current_entries: entries,
+    })
 }
 
 pub(super) fn resolve_status_snapshot<'a>(
@@ -28,7 +65,15 @@ pub(super) fn resolve_status_snapshot<'a>(
     bridge: &mut BridgeContext,
 ) -> Result<ResolvedStatusSnapshot<'a>, CliError> {
     let view = match view_override {
-        Some(view) => view,
+        Some(view) => {
+            if let Some(snapshot) = bridge
+                .take_snapshot_tree()
+                .filter(|snapshot| snapshot.view == view)
+            {
+                return finish_reused_snapshot(store, snapshot);
+            }
+            view
+        }
         None => {
             let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
                 "status needs the init operation first",
@@ -37,33 +82,23 @@ pub(super) fn resolve_status_snapshot<'a>(
                 .take_snapshot_tree()
                 .filter(|snapshot| snapshot.view_id == *view_id)
             {
-                let mut cache = TreeCache::with_cached_trees(store, snapshot.cached_trees);
-                let mut entries = snapshot.entries;
-                // Preserve EmptyDirs::Omit semantics: filter out empty-directory
-                // markers that the snapshot scan retained under EmptyDirs::Keep.
-                let mut empty_dir_paths = Vec::new();
-                for (path, entry) in entries.iter() {
-                    if entry.kind == EntryKind::Directory && cache.is_empty_dir_entry(entry)? {
-                        empty_dir_paths.push(path.to_vec());
-                    }
-                }
-                for path in &empty_dir_paths {
-                    entries.remove(path);
-                }
-                return Ok(ResolvedStatusSnapshot {
-                    view: snapshot.view,
-                    change: snapshot.working_copy,
-                    cache,
-                    current_entries: entries,
-                });
+                return finish_reused_snapshot(store, snapshot);
             }
             load_view(store, view_id)?
         }
     };
     let change = load_change(store, repo.workspace_working_copy(&view)?)?;
     let mut cache = TreeCache::new(store);
-    let mut current_entries = FlatEntries::new();
-    cache.flatten_entries(&change.tree, &mut current_entries, None, EmptyDirs::Omit)?;
+    let current_entries = if let Some(state) = bridge
+        .wc_state()
+        .filter(|state| state.can_derive_flat_entries(&change.tree))
+    {
+        FlatEntries::from_wc_records(&state.records)
+    } else {
+        let mut entries = FlatEntries::new();
+        cache.flatten_entries(&change.tree, &mut entries, None, EmptyDirs::Omit)?;
+        entries
+    };
     Ok(ResolvedStatusSnapshot {
         view,
         change,
