@@ -7,9 +7,11 @@ use cryptoki::context::Function;
 use cryptoki::error::{Error as CryptokiError, RvError};
 use cryptoki::slot::Limit;
 
+#[cfg(unix)]
+use super::canonical_module_key;
 use super::{
-    canonical_module_key, compute_session_pool_size, get_or_init_cached, is_fatal_session_error,
-    NativePkcs11Handle, Pkcs11Error, SessionOpener, SessionPool, DEFAULT_MAX_POOL_SIZE,
+    compute_session_pool_size, get_or_init_cached, is_fatal_session_error, NativePkcs11Handle,
+    Pkcs11Error, SessionOpener, SessionPool, DEFAULT_MAX_POOL_SIZE,
 };
 
 #[derive(Debug)]
