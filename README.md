@@ -213,7 +213,8 @@ may require clearing quarantine attributes or allowing execution in Privacy &
 Security.
 
 The container builds `pqvcs-cli` and `pqvcs-sign` with the pinned Rust 1.100.1
-toolchain and includes `ord`, `ordinality`, `pqvcs-sign`, `ord-demo`, `git`,
+toolchain (default features only, so `pqvcs-sign` is offline-only for HTTPS
+unless rebuilt with `--features https-transport`) and includes `ord`, `ordinality`, `pqvcs-sign`, `ord-demo`, `git`,
 `bash`, and `python3` ready for the disposable-repository quickstart. The
 bundled `ord-demo` wrapper runs the five-minute proof demo under
 `/opt/ordinality`; pass `--network=none` so Step 6's offline verification
@@ -338,7 +339,7 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ## Command reference
 
-The `ord` CLI ships 48 local commands covering everyday version control,
+The `ord` CLI ships 49 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -354,7 +355,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord save` | Describe the current change and start a new one (supports `--amend` and path-scoped saves). |
 | `ord branch` | Create, list, move, or delete signed branches synced with colocated Git `refs/heads/*` (`list`, `create`, `set`, `delete`); also aliased as `ord bookmark`. |
 | `ord switch` | Switch the working copy and local `.ord/head` to a branch or detached revision, syncing colocated Git `HEAD` (alias `checkout`). |
-| `ord stash` | Save, list, reapply, or drop uncommitted working-copy changes as signed stashes (`push`, `list`, `pop`, `drop`). |
+| `ord stash` | Save, list, inspect, reapply, or drop uncommitted working-copy changes as signed stashes (`push`, `list`, `show`, `pop`, `drop`). |
 | `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
 | `ord restore` | Take files back from another revision. |
 | `ord shelve` | Park and reapply uncommitted working-copy edits as named local shelves (`push`, `list`, `show`, `apply`, `pop`, `drop`). |
@@ -385,6 +386,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord rebase` | Rebase revisions onto a new destination, preserving conflicts. |
 | `ord merge` | Merge two or more revisions into a multi-parent change. |
 | `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
+| `ord cherry-pick` | Replay revisions linearly onto the active branch or working copy (alias `pick`). |
 | `ord resolve` | Inspect and resolve working-copy conflicts. |
 
 ### Agent control, proofs, and verification
@@ -435,11 +437,19 @@ history editing, agent attribution, portable proofs, and Git colocation.
   online/offline OIDC JWKS verification, signed revocation manifests
   (`--revocation-file`), RFC 3161 TSA verification (`--tsa-cert`), and opt-in
   transparency log proofs (`--tlog-url` / `--tlog-key`); no hosted public
-  transparency log service is operated by default in this preview. It ships no
+  transparency log service is operated by default in this preview. Published
+  release/preview archives, Homebrew packages, the GHCR evaluation container,
+  installer builds (`scripts/install-ord.sh` / `scripts/install-ord.ps1`),
+  GitHub Action builds, and default source builds compile `pqvcs-sign` with
+  default features only and are offline-only for HTTPS (`--tlog-url`, online
+  OIDC JWKS discovery, and `PQVCS_KMS_ENDPOINT` require rebuilding from source
+  with `--features https-transport`; for offline OIDC verification, pass
+  `--oidc-jwks` or `--offline`). It ships no
   native PKCS#11 HSM driver, no native cloud KMS SDK, and no native Windows OS
   keychain integration: PKCS#11 delegates to an external `PQVCS_PKCS11_HELPER`
   executable, cloud KMS delegates to an external `PQVCS_KMS_HELPER` executable
-  or a custom `PQVCS_KMS_ENDPOINT` HTTPS JSON proxy, and native OS keychain
+  or a custom `PQVCS_KMS_ENDPOINT` HTTPS JSON proxy (requires
+  `--features https-transport`), and native OS keychain
   lookup works on macOS and Linux only (Windows requires an external helper).
 - Neither the default composite profile nor the strict ML-DSA-87 profile is
   represented as CNSA 2.0 compliant, and no FIPS-validated build or
