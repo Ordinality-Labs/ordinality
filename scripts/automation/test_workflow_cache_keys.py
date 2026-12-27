@@ -431,7 +431,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         text = check_path.read_text(encoding="utf-8")
 
         for job_name in (
-            "windows_build", "windows_static", "windows_e5", "windows_pr_core_build",
+            "windows_build", "windows_static", "windows_pr_core_build", "windows_pr_e5",
             "windows_secondary_fault_build", "windows_secondary_no_default",
         ):
             with self.subTest(job=job_name):

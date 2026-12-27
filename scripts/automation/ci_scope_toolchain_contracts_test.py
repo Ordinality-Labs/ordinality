@@ -20,8 +20,8 @@ class CiScopeToolchainContractsMixin:
             "linux_sentry_sidecar",
             "windows_build",
             "windows_static",
-            "windows_e5",
             "windows_pr_core_build",
+            "windows_pr_e5",
             "windows_secondary_fault_build",
             "windows_secondary_no_default",
             "windows_sentry_sidecar",
@@ -53,7 +53,7 @@ class CiScopeToolchainContractsMixin:
 
     def test_prebuilt_shards_skip_toolchain_and_probe_cargo_nextest_directly(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        for job_name in ("linux_shard", "linux_refusals", "windows_shard", "windows_pr_core_shard", "macos_shard"):
+        for job_name in ("linux_shard", "linux_refusals", "windows_shard", "windows_e5", "windows_pr_core_shard", "macos_shard"):
             with self.subTest(job=job_name):
                 job_match = re.search(
                     rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",

@@ -64,8 +64,8 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
         for job_name in (
             "windows_build",
             "windows_static",
-            "windows_e5",
             "windows_pr_core_build",
+            "windows_pr_e5",
             "windows_secondary_fault_build",
             "windows_secondary_no_default",
         ):

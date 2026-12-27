@@ -155,6 +155,26 @@ class CheckPs1ActiveUnitsTest(
         )
         self.assertIn("$env:ORD_M8_REPLAY_BIN = $ordCandidate", text)
 
+    def test_check_ps1_supports_archive_only_e5_and_bundles_server_crates_in_ci_build(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertIn(
+            '$e5ExcludeArgs = @("--exclude", "pqvcs-e5-test-adapter", "--exclude", "pqvcs-feature-qualification-adapter")',
+            text,
+        )
+        self.assertIn(
+            'Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }',
+            text,
+        )
+        self.assertIn(
+            'Step "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter }',
+            text,
+        )
+        self.assertIn("function Invoke-E5TestAdapter([string[]]$AdapterArgs)", text)
+        self.assertIn("PQVCS_E5_TEST_ADAPTER_BIN", text)
+        self.assertIn('if ($featureArgs.Count -eq 0) { $e5AdapterArgs += "--e5-only" }', text)
+        self.assertIn('"--archive-file", $ArchiveFile, "--extract-to", $extractDir', text)
+        self.assertIn("$env:ORD_M8_REPLAY_BIN = $extractedOrdBin", text)
+
     def test_check_ps1_decouples_doctests_from_e5_via_ci_doctests(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         for needle in ("[switch]$CiDoctests", 'DocTests = "doctests"', 'if ($CiDoctests) { return ($owner -eq "doctests") }', '} elseif ($CiDoctests) {'):

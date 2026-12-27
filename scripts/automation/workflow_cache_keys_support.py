@@ -11,7 +11,7 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
     """Verify mtime restore steps are gated on cache-matched-key and use cmd on Windows."""
     check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
     windows_jobs = {
-        "windows_build", "windows_static", "windows_e5", "windows_pr_core_build",
+        "windows_build", "windows_static", "windows_pr_core_build", "windows_pr_e5",
         "windows_secondary_fault_build", "windows_secondary_no_default",
     }
     target_cache_jobs = (
@@ -21,8 +21,8 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
         "linux_verify_proof_action",
         "windows_build",
         "windows_static",
-        "windows_e5",
         "windows_pr_core_build",
+        "windows_pr_e5",
         "windows_secondary_fault_build",
         "windows_secondary_no_default",
         "macos_build",
@@ -100,7 +100,7 @@ def assert_secondary_jobs_restore_cargo_nextest_cache(
         "      - name: Check preinstalled cargo-nextest\n"
     )
     for job_name in (
-        "linux_secondary", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default",
+        "linux_secondary", "windows_e5", "windows_pr_e5", "windows_secondary_fault_build", "windows_secondary_no_default",
     ):
         with test_case.subTest(nextest_restore_job=job_name):
             match = re.search(

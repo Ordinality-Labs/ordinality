@@ -119,20 +119,51 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         )
         self.assertNotIn("-CiLane E5", windows_static)
         self.assertNotIn("cargo-nextest", windows_static)
+        windows_build = self._extract_check_workflow_job_body(
+            workflow_text, "windows_build"
+        )
+        self.assertIn("name: windows-e5-test-adapter", windows_build)
+        self.assertIn("path: target/debug/pqvcs-e5-test-adapter.exe", windows_build)
         windows_e5 = self._extract_check_workflow_job_body(
             workflow_text, "windows_e5"
         )
         for expected in (
             "name: check (windows E5)",
-            "needs: [scope]",
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'",
-            "python scripts/ci-scope-graph.py --repo-root . --lane-cache-hash E5",
-            "key: rust-target-E5-${{ runner.os }}-${{ runner.arch }}-",
-            "      - name: Run Windows E5 checks\n"
-            "        shell: pwsh\n"
-            '        run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
+            "needs: [scope, windows_build]",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "name: windows-nextest-archive",
+            "name: windows-e5-test-adapter",
+            "PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe",
+            'run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-nextest-archive.tar.zst"',
         ):
             self.assertIn(expected, windows_e5)
+        for forbidden in (
+            "uses: ./actions/setup-rust-toolchain",
+            "Restore sccache cache",
+            "Configure sccache",
+            "configure-windows-lld-link",
+            "cargo-registry-packed",
+            "aws-lc-prefix",
+            "rust-target-E5-",
+        ):
+            self.assertNotIn(forbidden, windows_e5)
+        windows_pr_core_build = self._extract_check_workflow_job_body(
+            workflow_text, "windows_pr_core_build"
+        )
+        self.assertIn("name: windows-pr-core-ord", windows_pr_core_build)
+        self.assertIn("path: target/debug/ord.exe", windows_pr_core_build)
+        windows_pr_e5 = self._extract_check_workflow_job_body(
+            workflow_text, "windows_pr_e5"
+        )
+        for expected in (
+            "name: check (windows pr E5)",
+            "needs: [scope, windows_pr_core_build]",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            "name: windows-pr-core-ord",
+            "ORD_M8_REPLAY_BIN: ${{ runner.temp }}\\ord\\ord.exe",
+            'run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
+        ):
+            self.assertIn(expected, windows_pr_e5)
         for removed_job in (
             "windows_fault_build",
             "windows_fault",
@@ -425,6 +456,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                 "WINDOWS_E5_RESULT": "skipped",
                 "WINDOWS_PR_CORE_BUILD_RESULT": "skipped",
                 "WINDOWS_PR_CORE_SHARD_RESULT": "skipped",
+                "WINDOWS_PR_E5_RESULT": "skipped",
                 "WINDOWS_SECONDARY_FAULT_BUILD_RESULT": "skipped",
                 "WINDOWS_SECONDARY_FAULT_SHARD_RESULT": "skipped",
                 "WINDOWS_SECONDARY_NO_DEFAULT_RESULT": "skipped",

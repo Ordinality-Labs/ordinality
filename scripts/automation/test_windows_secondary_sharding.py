@@ -398,7 +398,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
         self.assertNotIn("\n  windows_secondary_no_default_shard:\n", workflow_text)
 
         prune_body = _job_body(workflow_text, "prune_target_caches")
-        self.assertIn("windows_e5", prune_body)
+        self.assertNotIn("windows_e5", prune_body)
         self.assertIn("windows_secondary_fault_build", prune_body)
         self.assertIn("windows_secondary_no_default", prune_body)
         self.assertNotIn("windows_secondary_build", prune_body)
@@ -432,6 +432,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
             "WINDOWS_E5_RESULT": "skipped",
             "WINDOWS_PR_CORE_BUILD_RESULT": "skipped",
             "WINDOWS_PR_CORE_SHARD_RESULT": "skipped",
+            "WINDOWS_PR_E5_RESULT": "skipped",
             "WINDOWS_SECONDARY_FAULT_BUILD_RESULT": "skipped",
             "WINDOWS_SECONDARY_FAULT_SHARD_RESULT": "skipped",
             "WINDOWS_SECONDARY_NO_DEFAULT_RESULT": "skipped",
