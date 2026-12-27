@@ -840,11 +840,12 @@ class CiScopeWorkflowContractsTest(
     def test_check_workflow_jobs_map_in_ci_scope(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         expanded, unmapped = self._find_unmapped_check_workflow_jobs(workflow_text)
-        self.assertGreaterEqual(len(expanded), 51)
+        self.assertGreaterEqual(len(expanded), 52)
         for required_job in (
             "check (macos build)",
             "check (macos clippy)",
             "check (macos shard 1)",
+            "check (macos extra checks)",
             "check (macos FaultInjection)",
             "check (macos NoDefaultBackend)",
             "check (macos apple silicon)",

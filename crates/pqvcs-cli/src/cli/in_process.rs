@@ -8,11 +8,12 @@ use clap::CommandFactory;
 
 use super::{
     color, dispatch, expand_cli_aliases_from, finish_exit_code, help_topic_text, json_command,
-    match_fast_path, run_fast_path, run_with_sinks, write_cli_error, Cli, Command,
+    load_ui_preferences, match_fast_path, run_fast_path, run_with_sinks, write_cli_error, Cli,
+    Command, FastPath,
 };
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::{OutputBuffer, RunContext};
-use crate::term::{ColorChoice, Presentation, Verbosity};
+use crate::term::{Presentation, UiPreferences, Verbosity};
 use pqvcs_cli_core::helpers;
 
 /// Captured result of executing the `ord` CLI in-process via [`run_in_process`].
@@ -24,6 +25,50 @@ pub struct InProcessOutput {
     pub stdout: Vec<u8>,
     /// Captured standard error bytes.
     pub stderr: Vec<u8>,
+}
+
+fn execute_fast_path_in_process(
+    fast: &FastPath,
+    caller_cwd: &Path,
+    base_ctx: RunContext,
+    stdout_buf: &OutputBuffer,
+    stderr_buf: &OutputBuffer,
+) -> InProcessOutput {
+    let is_json = fast.is_json();
+    let ui_prefs = if is_json {
+        UiPreferences::default()
+    } else {
+        load_ui_preferences(
+            Some(caller_cwd),
+            &fast.change_dir,
+            fast.repository.as_deref(),
+        )
+    };
+    let presentation = Presentation::resolve_with_tty_probes_and_prefs(
+        fast.color,
+        fast.no_pager,
+        None,
+        is_json,
+        fast.verbosity(),
+        &ui_prefs,
+        || base_ctx.stdout_is_terminal(),
+        || base_ctx.stderr_is_terminal(),
+    );
+    let _stderr_color_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+    let result = run_fast_path(
+        fast,
+        Some(caller_cwd),
+        Some((stdout_buf.clone(), stderr_buf.clone())),
+        presentation,
+        ui_prefs.pager,
+    );
+    let finish_ctx = base_ctx.with_presentation(presentation);
+    let code = finish_exit_code(result, fast.json_command(), false, &finish_ctx);
+    InProcessOutput {
+        exit_code: i32::from(code),
+        stdout: stdout_buf.take_bytes(),
+        stderr: stderr_buf.take_bytes(),
+    }
 }
 
 /// Parses `args` (excluding `argv[0]`) and executes the `ord` CLI in-process
@@ -63,30 +108,13 @@ where
             };
         }
         if let Some(fast) = match_fast_path(rest) {
-            let is_json = fast.is_json();
-            let presentation = Presentation::resolve_with_tty_probes(
-                ColorChoice::Auto,
-                false,
-                None,
-                is_json,
-                Verbosity::Normal,
-                || base_ctx.stdout_is_terminal(),
-                || base_ctx.stderr_is_terminal(),
-            );
-            let _stderr_color_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
-            let result = run_fast_path(
+            return execute_fast_path_in_process(
                 &fast,
-                Some(caller_cwd),
-                Some((stdout_buf.clone(), stderr_buf.clone())),
-                presentation,
+                caller_cwd,
+                base_ctx,
+                &stdout_buf,
+                &stderr_buf,
             );
-            let finish_ctx = base_ctx.with_presentation(presentation);
-            let code = finish_exit_code(result, fast.json_command(), false, &finish_ctx);
-            return InProcessOutput {
-                exit_code: i32::from(code),
-                stdout: stdout_buf.take_bytes(),
-                stderr: stderr_buf.take_bytes(),
-            };
         }
     }
 
@@ -94,12 +122,13 @@ where
     let expanded_args = match expand_cli_aliases_from(Some(caller_cwd), raw_args) {
         Ok(args) => args,
         Err(e) => {
-            let presentation = Presentation::resolve_with_tty_probes(
+            let presentation = Presentation::resolve_with_tty_probes_and_prefs(
                 early_color,
                 false,
                 None,
                 early_json,
                 Verbosity::Normal,
+                &UiPreferences::default(),
                 || base_ctx.stdout_is_terminal(),
                 || base_ctx.stderr_is_terminal(),
             );
@@ -111,6 +140,11 @@ where
             };
         }
     };
+    if let Some(rest) = expanded_args.get(1..)
+        && let Some(fast) = match_fast_path(rest)
+    {
+        return execute_fast_path_in_process(&fast, caller_cwd, base_ctx, &stdout_buf, &stderr_buf);
+    }
 
     let cli = match dispatch::parse_cli_from(&expanded_args) {
         Ok(cli) => cli,
@@ -147,12 +181,22 @@ where
     }
     let verbosity =
         Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
-    let presentation = Presentation::resolve_with_tty_probes(
+    let ui_prefs = if json_cmd.is_some() {
+        UiPreferences::default()
+    } else {
+        load_ui_preferences(
+            Some(caller_cwd),
+            &cli.global.change_dir,
+            cli.global.repository.as_deref(),
+        )
+    };
+    let presentation = Presentation::resolve_with_tty_probes_and_prefs(
         cli.global.color,
         cli.global.no_pager,
         cli.global.time,
         json_cmd.is_some(),
         verbosity,
+        &ui_prefs,
         || base_ctx.stdout_is_terminal(),
         || base_ctx.stderr_is_terminal(),
     );
@@ -162,6 +206,7 @@ where
         Some(caller_cwd),
         Some((stdout_buf.clone(), stderr_buf.clone())),
         presentation,
+        ui_prefs.pager,
     );
     let finish_ctx = base_ctx.with_presentation(presentation);
     let code = finish_exit_code(result, json_cmd, is_proof_verify, &finish_ctx);

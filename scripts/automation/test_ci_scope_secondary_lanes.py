@@ -183,6 +183,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "LINUX_SECONDARY_RESULT": "skipped",
             "LINUX_SHARD_RESULT": "success",
             "LINUX_REFUSALS_RESULT": "success",
+            "LINUX_CLI_SMOKE_RESULT": "success",
             "LINUX_SIGN_ACTION_RESULT": "skipped",
             "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
         }
@@ -236,6 +237,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_REFUSALS_RESULT": "success",
+                    "LINUX_CLI_SMOKE_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
