@@ -39,7 +39,7 @@ use alias::expand_cli_aliases_from;
 #[cfg(test)]
 use alias::scan_leading_for_alias;
 use command_name::command_name;
-use fast_path::{match_fast_path, run_fast_path, FastPath, FastPathCommand};
+use fast_path::{execute_fast_path_binary, match_fast_path, run_fast_path, FastPath};
 
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::absorb::{self, AbsorbArgs};
@@ -175,39 +175,7 @@ struct GlobalArgs {
     verbose: bool,
 }
 
-fn parse_lock_timeout(raw: &str) -> Result<Duration, String> {
-    if raw.is_empty() {
-        return Err("lock timeout cannot be empty".to_owned());
-    }
-    if let Some(ms_str) = raw.strip_suffix("ms") {
-        let ms = parse_unsigned_digits(ms_str, raw)?;
-        return Ok(Duration::from_millis(ms));
-    }
-    if let Some(sec_str) = raw.strip_suffix('s') {
-        let secs = parse_unsigned_digits(sec_str, raw)?;
-        return Ok(Duration::from_secs(secs));
-    }
-    if let Some(min_str) = raw.strip_suffix('m') {
-        let mins = parse_unsigned_digits(min_str, raw)?;
-        let secs = mins
-            .checked_mul(60)
-            .ok_or_else(|| format!("lock timeout '{raw}' is too large"))?;
-        return Ok(Duration::from_secs(secs));
-    }
-    let ms = parse_unsigned_digits(raw, raw)?;
-    Ok(Duration::from_millis(ms))
-}
-
-fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!(
-            "invalid lock timeout '{raw}': expected milliseconds or a duration like 500ms, 10s, or 2m"
-        ));
-    }
-    digits
-        .parse::<u64>()
-        .map_err(|_| format!("lock timeout '{raw}' is too large"))
-}
+use dispatch::parse_lock_timeout;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -617,54 +585,6 @@ fn json_command(cli: &Cli) -> Option<&'static str> {
     is_json_mode(cli).then(|| command_name(&cli.command))
 }
 
-fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
-    if fast.command == FastPathCommand::Version
-        && fast.change_dir.is_empty()
-        && fast.repository.is_none()
-    {
-        let presentation = Presentation {
-            verbosity: fast.verbosity(),
-            ..if fast.is_json() {
-                Presentation::json()
-            } else {
-                Presentation::plain()
-            }
-        };
-        presentation.verbose("running command: version");
-        let ctx = RunContext::without_directory(presentation);
-        let result = version::version(&VersionArgs {}, &ctx);
-        return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
-    }
-    let is_json = fast.is_json();
-    let ui_prefs = if is_json {
-        UiPreferences::default()
-    } else {
-        load_ui_preferences(None, &fast.change_dir, fast.repository.as_deref())
-    };
-    let presentation = Presentation::resolve_with_prefs(
-        fast.color,
-        fast.no_pager,
-        None,
-        is_json,
-        fast.verbosity(),
-        &ui_prefs,
-    );
-    let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
-    let result = run_fast_path(fast, None, None, presentation, ui_prefs.pager);
-    if result.is_ok() {
-        return ExitCode::SUCCESS;
-    }
-    let ctx = match RunContext::current() {
-        Ok(ctx) => ctx.with_presentation(presentation),
-        Err(e) => {
-            let rendered = e.diagnostic().render_terminal();
-            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
-            return ExitCode::FAILURE;
-        }
-    };
-    ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx))
-}
-
 /// Parse command-line arguments and execute the requested `ord` subcommand,
 /// returning the process exit code (0 success, 1 failure, 2 usage error,
 /// 3 incomplete proof evidence).
@@ -676,7 +596,7 @@ pub fn run_binary() -> ExitCode {
     let raw_args: Vec<OsString> = std::env::args_os().collect();
     if let Some(rest) = raw_args.get(1..) {
         if let Some(topic_text) = help_topic_text(rest) {
-            let _ = std::io::Write::write_all(&mut std::io::stdout(), topic_text.as_bytes());
+            let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), topic_text.as_bytes());
             return ExitCode::SUCCESS;
         }
         if let Some(top_help) = help::resolve_top_level_help(
@@ -714,27 +634,28 @@ pub fn run_binary() -> ExitCode {
     let cli = match dispatch::parse_cli_from(&expanded_args) {
         Ok(cli) => cli,
         Err(err) => {
-            if dispatch::targets_proof_verify(&expanded_args)
+            let clap_color = color::resolve_clap_color_choice(&expanded_args);
+            let override_code = (dispatch::targets_proof_verify(&expanded_args)
                 && !matches!(
                     err.kind(),
                     clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
-                )
-            {
-                let _ = err.print();
-                return ExitCode::from(64);
-            }
-            err.exit();
+                ))
+            .then_some(64);
+            return color::exit_clap_error(&err, clap_color, override_code);
         }
     };
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli);
     if cli.global.quiet && json_cmd.is_some() {
-        let mut cmd = Cli::command();
-        cmd.error(
+        let mut cmd = color::apply_clap_color(
+            Cli::command(),
+            color::resolve_clap_color_choice(&expanded_args),
+        );
+        let err = cmd.error(
             ErrorKind::ArgumentConflict,
             "--json can't be combined with --quiet",
-        )
-        .exit();
+        );
+        return color::exit_clap_error(&err, clap::ColorChoice::Never, None);
     }
     let verbosity =
         Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);

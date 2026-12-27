@@ -237,6 +237,9 @@ pub enum CliError {
     /// `ord resolve` was given invalid arguments or an unsupported side operation.
     #[error("{0}")]
     Resolve(String),
+    /// `ord diff --tool` failed due to an invalid diff tool selector, launch failure, or non-zero exit.
+    #[error("{0}")]
+    DiffTool(String),
     /// `ord rebase`, `ord merge`, or `ord duplicate` failed.
     #[error("{0}")]
     Integrate(String),
@@ -553,6 +556,7 @@ impl CliError {
             Self::UndoRevision(_) => "undo_revision_error",
             Self::NotConflicted { .. } => "not_conflicted",
             Self::Resolve(_) => "resolve_error",
+            Self::DiffTool(_) => "diff_tool_error",
             Self::Integrate(_) => "integration_error",
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
@@ -915,6 +919,26 @@ mod tests {
         assert!(shown.contains("ord verify --repair --dry-run"), "{shown}");
         assert!(shown.contains("ord bugreport"), "{shown}");
         assert_eq!(err.stable_kind(), "verification_failed");
+    }
+
+    #[test]
+    fn diff_tool_diagnostic_hints_tool_and_env_without_resolve_list() {
+        let err = CliError::DiffTool("unknown diff tool 'bogus'".to_owned());
+        assert_eq!(err.stable_kind(), "diff_tool_error");
+        let diag = err.diagnostic();
+        assert_eq!(diag.summary, "unknown diff tool 'bogus'");
+        let hint = diag
+            .hint
+            .as_deref()
+            .expect("DiffTool error should have hint");
+        assert!(hint.contains("--tool"), "{hint}");
+        assert!(hint.contains("ORD_DIFFTOOL"), "{hint}");
+        assert!(
+            !hint.contains("ord resolve --list"),
+            "DiffTool error hint must not mention 'ord resolve --list': {hint}"
+        );
+        let rendered = diag.render_terminal();
+        assert!(!rendered.contains("ord resolve --list"), "{rendered}");
     }
 
     #[test]

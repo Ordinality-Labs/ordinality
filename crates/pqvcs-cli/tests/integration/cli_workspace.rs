@@ -17,6 +17,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_cli_test_support::git::{colocated_repo, git_ok, ok, ord_command};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
+mod git_sync;
+
 fn ord_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> Command {
     let mut cmd = ord_command(ord, args);
     cmd.current_dir(dir);
