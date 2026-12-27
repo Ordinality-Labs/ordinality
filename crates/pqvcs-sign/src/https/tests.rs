@@ -21,6 +21,50 @@ fn https_url_enforces_https_scheme_and_rejects_http() {
     assert_eq!(parsed.host_header, "127.0.0.1:8443");
 }
 
+#[test]
+fn https_url_rejects_shell_metacharacters_fragments_and_bad_percent_escapes() {
+    for bad in [
+        "https://example.com/auth\"&calc.exe",
+        "https://example.com/auth|calc",
+        "https://example.com/auth^&calc",
+        "https://example.com/auth<script>",
+        "https://example.com/auth>out.txt",
+        "https://example.com/auth\\evil",
+        "https://example.com/auth`id`",
+        "https://example.com/auth{a}",
+        "https://example.com/auth#fragment",
+        "https://example.com/auth with space",
+        "https://example.com/auth\twith\ttab",
+        "https://example.com/auth\r\nX-Injected: 1",
+        "https://example.com/auth?a=%",
+        "https://example.com/auth?a=%2",
+        "https://example.com/auth?a=%ZZ",
+        "https://example.com/auth?a=%2G",
+        "https://exam\"ple.com/auth",
+        "https://[::1\"bad]/auth",
+    ] {
+        assert!(
+            HttpsUrl::parse(bad).is_err(),
+            "expected HttpsUrl::parse to reject {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn https_url_accepts_standard_oauth2_query_strings_and_percent_escapes() {
+    let url = "https://idp.example.com/oauth2/authorize?response_type=code&client_id=pqvcs-cli&redirect_uri=http%3A%2F%2F127.0.0.1%3A8080%2Fcallback&scope=openid%20email&state=abc_123-XYZ~.&code_challenge_method=S256";
+    let parsed = HttpsUrl::parse(url).unwrap();
+    assert_eq!(parsed.host, "idp.example.com");
+    assert_eq!(parsed.port, 443);
+    assert!(parsed.path_and_query.starts_with("/oauth2/authorize?"));
+    assert!(parsed.path_and_query.contains("&scope=openid%20email"));
+
+    let ipv6 = HttpsUrl::parse("https://[::1]:8443/authorize?a=1&b=%2F").unwrap();
+    assert_eq!(ipv6.host, "::1");
+    assert_eq!(ipv6.port, 8443);
+    assert_eq!(ipv6.path_and_query, "/authorize?a=1&b=%2F");
+}
+
 #[cfg(feature = "https-transport")]
 #[test]
 fn parse_chunked_http_response_enforces_size_limit() {
