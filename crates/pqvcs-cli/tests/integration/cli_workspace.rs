@@ -473,6 +473,149 @@ fn workspace_add_and_rollback_succeed_with_ord_git_and_nonexistent_path() {
     );
 }
 
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[test]
+fn workspace_presentation_styling_time_quiet_escaping_and_json_parity() {
+    let ord = OrdHarness::new("ws-presentation");
+    ok(ord_command(&ord, &["init", "--no-git"]));
+
+    fs::write(ord.work().join("a.txt"), b"v1\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "base"]));
+    ok(ord_command(
+        &ord,
+        &["describe", "-m", "wc \x1b[31mhostile\ndesc"],
+    ));
+
+    let ws2 = ord.work().parent().unwrap().join("ws-pres-2");
+    let add_colored = ok(ord_command(
+        &ord,
+        &[
+            "--color=always",
+            "workspace",
+            "add",
+            ws2.to_str().unwrap(),
+            "--name",
+            "worker",
+        ],
+    ));
+    let add_text = stdout(&add_colored);
+    assert!(add_text.contains("\x1b[1;32madded\x1b[0m"), "{add_text:?}");
+    assert!(add_text.contains("\x1b[1;36mworker\x1b[0m"), "{add_text:?}");
+    assert!(
+        strip_ansi(&add_text).contains("added workspace worker at "),
+        "{add_text:?}"
+    );
+
+    // `workspace list` styled vs plain parity, timestamps, dim `(no description)`, escaping.
+    let colored = ok(ord_command(
+        &ord,
+        &[
+            "--color=always",
+            "--time=utc",
+            "--no-pager",
+            "workspace",
+            "list",
+        ],
+    ));
+    let plain = ok(ord_command(
+        &ord,
+        &[
+            "--color=never",
+            "--time=utc",
+            "--no-pager",
+            "workspace",
+            "list",
+        ],
+    ));
+    let colored_text = stdout(&colored);
+    let plain_text = stdout(&plain);
+    assert!(
+        colored_text.contains("\x1b[1;32m*\x1b[0m"),
+        "{colored_text:?}"
+    );
+    assert!(
+        colored_text.contains("\x1b[1;36mdefault\x1b[0m"),
+        "{colored_text:?}"
+    );
+    assert!(
+        colored_text.contains("\x1b[2m(no description)\x1b[0m"),
+        "{colored_text:?}"
+    );
+    assert!(colored_text.contains("\x1b[36m"), "{colored_text:?}");
+    assert!(!plain_text.contains('\x1b'), "{plain_text:?}");
+    assert_eq!(strip_ansi(&colored_text), plain_text);
+    assert!(
+        plain_text.contains("wc \\x1b[31mhostile\\x0adesc"),
+        "{plain_text}"
+    );
+
+    let rel = stdout(&ok(ord_command(
+        &ord,
+        &["--color=never", "--time=relative", "workspace", "list"],
+    )));
+    assert!(rel.contains("just now") || rel.contains("ago"), "{rel}");
+
+    let quiet_list = ok(ord_command(&ord, &["--quiet", "workspace", "list"]));
+    assert!(stdout(&quiet_list).is_empty(), "{}", stdout(&quiet_list));
+
+    // Snapshot warnings and mutation stdout suppressed by `--quiet`.
+    fs::create_dir_all(ord.work().join("nested")).unwrap();
+    fs::write(ord.work().join("nested/keep.txt"), b"x\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "track nested"]));
+    fs::create_dir_all(ord.work().join("nested/.git")).unwrap();
+    let ws3 = ord.work().parent().unwrap().join("ws-pres-3");
+    let warn_normal = ok(ord_command(
+        &ord,
+        &[
+            "workspace",
+            "add",
+            ws3.to_str().unwrap(),
+            "--name",
+            "warnws",
+        ],
+    ));
+    assert!(
+        stderr(&warn_normal).contains("ord: warning:"),
+        "{}",
+        stderr(&warn_normal)
+    );
+    let warn_quiet = ok(ord_command(
+        &ord,
+        &["--quiet", "workspace", "forget", "warnws"],
+    ));
+    assert!(stdout(&warn_quiet).is_empty(), "{}", stdout(&warn_quiet));
+    assert!(stderr(&warn_quiet).is_empty(), "{}", stderr(&warn_quiet));
+
+    // `--json` parity under `--color=always`.
+    let json_colored = stdout(&ok(ord_command(
+        &ord,
+        &["--color=always", "workspace", "list", "--json"],
+    )));
+    let json_plain = stdout(&ok(ord_command(
+        &ord,
+        &["--color=never", "workspace", "list", "--json"],
+    )));
+    assert!(!json_colored.contains('\x1b'), "{json_colored:?}");
+    assert_eq!(json_colored, json_plain);
+}
+
 #[test]
 fn linked_worktree_init_colocate_excludes_and_bridged_hooks() {
     let ord = OrdHarness::new("linked-wt-bridge");
