@@ -83,6 +83,7 @@ fn scan_revision_with_store_and_rules_inner(
         cached_wc_state,
         check_portability,
         retain_snapshot_tree,
+        base_tree,
         None,
         parallel::PARALLEL_MIN_ENTRIES,
     )
@@ -101,6 +102,7 @@ fn scan_revision_with_store_and_rules_configured(
     cached_wc_state: Option<WcState>,
     check_portability: bool,
     retain_snapshot_tree: bool,
+    base_tree: Option<&ObjectId>,
     worker_override: Option<usize>,
     parallel_min_entries: usize,
 ) -> Result<RevisionScan, CliError> {
