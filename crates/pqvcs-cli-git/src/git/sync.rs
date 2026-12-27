@@ -1194,12 +1194,13 @@ fn perform_index_update_with_barrier(
                         print_warning(&format!(
                             "left the Git index unchanged while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
                         ));
-                        marker.index = Some(PendingIndex {
-                            stage: PendingStage::Capture,
-                            target: Some(target.clone()),
-                            sparse: Vec::new(),
-                            staged: marker.index.take().and_then(|pending| pending.staged),
-                        });
+                        let staged =
+                            last_staged.or_else(|| marker.index.take().and_then(|p| p.staged));
+                        marker.index = Some(retry::pending_index_for_in_progress(
+                            resume_reset,
+                            &target,
+                            staged,
+                        ));
                         return Ok(true);
                     }
                 };
@@ -1289,12 +1290,11 @@ fn perform_index_update_with_barrier(
                         print_warning(&format!(
                             "left the Git index unchanged while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
                         ));
-                        marker.index = Some(PendingIndex {
-                            stage: PendingStage::Capture,
-                            target: Some(target.clone()),
-                            sparse: Vec::new(),
-                            staged: Some(captured.staged),
-                        });
+                        marker.index = Some(retry::pending_index_for_in_progress(
+                            resume_reset,
+                            &target,
+                            Some(captured.staged),
+                        ));
                         return Ok(true);
                     }
                 }
