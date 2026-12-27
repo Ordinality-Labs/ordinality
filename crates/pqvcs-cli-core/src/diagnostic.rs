@@ -11,9 +11,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use pqvcs_kernel::crypto::Profile;
-use pqvcs_kernel::error::{
-    ArtifactError, DecodeError, DelegationError, KernelError, ProofError, SigError,
-};
+use pqvcs_kernel::error::{DecodeError, DelegationError, KernelError, ProofError, SigError};
 use pqvcs_kernel::identity::KeyState;
 use pqvcs_keystore::KeyStoreError;
 
@@ -386,13 +384,29 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             "the agent run's delegation is not valid now",
             "start a new 'ord agent' session with a fresh delegation window",
         ),
+        CliError::AgentTimeout {
+            limit,
+            reason,
+            forced_kill,
+        } => {
+            let suffix = if *forced_kill {
+                "; terminated with SIGKILL after grace period"
+            } else {
+                ""
+            };
+            CliDiagnostic::with_hint(
+                format!("agent run timed out after {limit} ({reason}{suffix})"),
+                "increase '--timeout' or '--ttl' (or update 'agent.default_timeout' / 'agent.default_ttl') if the command needs more time",
+            )
+        }
         CliError::AgentScopeViolation {
             paths,
             allow_patterns,
             deny_patterns,
+            reverted,
         } => CliDiagnostic::with_hint(
             format_agent_scope_summary(paths, allow_patterns, deny_patterns),
-            format_agent_scope_hint(paths),
+            format_agent_scope_hint(paths, *reverted),
         ),
         CliError::BadAgentArgs(msg) => CliDiagnostic::with_hint(
             format!("invalid agent arguments: {msg}"),
@@ -578,7 +592,7 @@ pub(crate) fn format_kernel_diagnostic(error: &KernelError) -> CliDiagnostic {
             format!("secret key could not be loaded: {reason}"),
             "check your key file or 'ORD_KEY_DIR' setting; if the key is damaged, restore it from backup",
         ),
-        KernelError::Artifact(artifact) => format_artifact_diagnostic(artifact),
+        KernelError::Artifact(artifact) => artifact::format_artifact_diagnostic(artifact),
         KernelError::ContextUnavailable => CliDiagnostic::with_hint(
             "ML-DSA context-string signing is not available in this build",
             "use a full default build of 'ord' or a repository profile supported by this build",
@@ -776,93 +790,6 @@ fn format_proof_diagnostic(error: &ProofError) -> CliDiagnostic {
     }
 }
 
-fn format_artifact_diagnostic(error: &ArtifactError) -> CliDiagnostic {
-    match error {
-        ArtifactError::NoPins => CliDiagnostic::with_hint(
-            "no signer key ID is pinned for artifact verification",
-            "pin at least one trusted key ID and retry",
-        ),
-        ArtifactError::TooLarge => CliDiagnostic::with_hint(
-            "signature file exceeds the 64 KiB size limit",
-            "check that you passed the signature file rather than the artifact itself",
-        ),
-        ArtifactError::Malformed(decode) => CliDiagnostic::with_hint(
-            format!("signature file is malformed: {}", format_decode_reason(decode)),
-            "re-download or regenerate the signature file and retry",
-        ),
-        ArtifactError::KeyNotPinned { signer } => CliDiagnostic::with_hint(
-            format!(
-                "artifact signer key {} is not pinned as trusted",
-                hex::encode(signer.as_bytes())
-            ),
-            "verify the signer key ID out of band and pin it before retrying",
-        ),
-        ArtifactError::ProfileMismatch { expected, found } => CliDiagnostic::with_hint(
-            format!(
-                "signature profile mismatch: expected '{}' profile, found '{}'",
-                profile_label(*expected),
-                profile_label(*found)
-            ),
-            "verify using the matching cryptographic profile",
-        ),
-        ArtifactError::UnsupportedInThisBuild { alg } => CliDiagnostic::with_hint(
-            format!(
-                "signature algorithm '{}' is not supported in this build",
-                escape_truncated(alg.id())
-            ),
-            "use a default build of 'ord' that supports this signature algorithm",
-        ),
-        ArtifactError::BadSignature(_) => CliDiagnostic::with_hint(
-            "artifact signature verification failed",
-            "confirm the artifact and signature file match and were not modified",
-        ),
-        ArtifactError::LengthMismatch {
-            statement,
-            artifact,
-        } => CliDiagnostic::with_hint(
-            format!(
-                "artifact size mismatch: signature expects {statement} bytes, file has {artifact} bytes"
-            ),
-            "confirm you are verifying the exact file that was signed",
-        ),
-        ArtifactError::DigestMismatch => CliDiagnostic::with_hint(
-            "artifact digest does not match the signed statement",
-            "confirm the file was not modified or truncated since it was signed",
-        ),
-        ArtifactError::NameMismatch => CliDiagnostic::with_hint(
-            "artifact name does not match the signed statement",
-            "check the expected artifact name and retry",
-        ),
-        ArtifactError::RepoMismatch => CliDiagnostic::with_hint(
-            "source repository does not match the signed statement",
-            "check the expected repository identifier and retry",
-        ),
-        ArtifactError::RevisionMismatch => CliDiagnostic::with_hint(
-            "source revision does not match the signed statement",
-            "check the expected revision and retry",
-        ),
-        ArtifactError::TagMismatch => CliDiagnostic::with_hint(
-            "release tag does not match the signed statement",
-            "check the expected tag and retry",
-        ),
-        ArtifactError::RunMismatch => CliDiagnostic::with_hint(
-            "CI run does not match the signed statement",
-            "check the expected run identifier and retry",
-        ),
-        ArtifactError::DigestNotPinned => CliDiagnostic::with_hint(
-            "artifact digest does not match the pinned digest",
-            "verify the pinned digest value and confirm the artifact file",
-        ),
-        ArtifactError::Io(source) => CliDiagnostic::with_hint(
-            format!(
-                "could not read artifact or signature file: {}",
-                format_io_summary(source)
-            ),
-            io_recovery_hint(source),
-        ),
-    }
-}
-
 fn profile_label(profile: Profile) -> &'static str {
     match profile {
         Profile::Default => "default",
@@ -952,11 +879,18 @@ fn format_agent_scope_summary(
     format!("path(s) out of delegation scope: {rejected} ({details})")
 }
 
-fn format_agent_scope_hint(paths: &[String]) -> String {
+fn format_agent_scope_hint(paths: &[String], reverted: bool) -> String {
+    if reverted {
+        return "rejected path(s) were automatically reverted on disk to their pre-run state; pass '--on-scope-violation keep' to preserve them for inspection".to_owned();
+    }
     match paths.first() {
-        Some(first) if paths.len() == 1 => format!("run 'ord restore {first}'"),
-        Some(first) => format!("run 'ord restore {first}' (or restore each out-of-scope path)"),
-        None => "run 'ord restore <path>'".to_owned(),
+        Some(first) if paths.len() == 1 => {
+            format!("rejected path(s) were kept on disk; run 'ord restore {first}'")
+        }
+        Some(first) => format!(
+            "rejected path(s) were kept on disk; run 'ord restore {first}' (or restore each out-of-scope path)"
+        ),
+        None => "rejected path(s) were kept on disk; run 'ord restore <path>'".to_owned(),
     }
 }
 
@@ -981,6 +915,7 @@ fn io_recovery_hint(source: &std::io::Error) -> &'static str {
     }
 }
 
+mod artifact;
 #[cfg(test)]
 mod extra_tests;
 #[cfg(test)]
