@@ -808,6 +808,11 @@ impl Style {
         self.paint("32", text)
     }
 
+    /// Highlighted match span in search results (bold red).
+    pub fn search_match(self, text: &str) -> String {
+        self.paint("1;31", text)
+    }
+
     /// Styles an already-escaped signer string according to its role prefix.
     pub fn signer(self, text: &str) -> String {
         if !self.enabled {

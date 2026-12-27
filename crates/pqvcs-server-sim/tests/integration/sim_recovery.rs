@@ -7,6 +7,7 @@ mod at08_at21_trace_oracle;
 mod at08_request_index;
 mod at08_verifier_status;
 mod at09_group_hwm;
+mod at09_group_install_read_budget;
 mod at15_floor_custody;
 mod at18_proof_serving;
 mod at19_client_freshness;
