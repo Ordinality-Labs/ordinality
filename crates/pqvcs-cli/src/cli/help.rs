@@ -7,10 +7,26 @@ use std::fmt::Write as _;
 
 use clap::Command as ClapCommand;
 
+pub(super) const CLI_ABOUT: &str = "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification";
+
+pub(super) const CLI_LONG_ABOUT: &str = "\
+Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification.
+
+Early developer preview: runs locally with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`), and opt-in `--features hosted-client` sync. Every change is recorded as a signed operation, and `ord undo` takes it back.";
+
+pub(super) const CLI_SHORT_AFTER_HELP: &str =
+    "Run `ord --help` or `ord help --all` for all 46 commands and additional help topics.";
+
 pub(super) struct HelpCategory {
     pub(super) heading: &'static str,
     pub(super) commands: &'static [&'static str],
 }
+
+/// Core everyday commands shown in compact short help (`ord -h` and bare `ord`).
+pub(super) const CORE_COMMANDS: &[&str] = &[
+    "init", "clone", "pull", "status", "diff", "save", "branch", "switch", "log", "undo", "redo",
+    "agent", "git", "pr",
+];
 
 /// Top-level command categories matching `README.md`'s command reference.
 pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
@@ -33,6 +49,11 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "apply",
             "undo",
             "redo",
+        ],
+    },
+    HelpCategory {
+        heading: "Setup, maintenance, and diagnostics",
+        commands: &[
             "gc",
             "doctor",
             "config",
@@ -76,9 +97,33 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
     },
 ];
 
-/// Applies the four-category top-level command listing to `ord`'s root
-/// `clap::Command` while keeping all subcommand definitions, aliases, hidden
-/// commands, global options, and `CLI_AFTER_HELP` topics intact.
+fn format_command_list(
+    out: &mut String,
+    commands: &[&str],
+    subcommands: &BTreeMap<String, (String, Vec<String>)>,
+    name_width: usize,
+) {
+    for &name in commands {
+        let Some((about, aliases)) = subcommands.get(name) else {
+            continue;
+        };
+        if aliases.is_empty() {
+            let _ = writeln!(out, "  {name:<name_width$}  {about}");
+        } else {
+            let _ = writeln!(
+                out,
+                "  {name:<name_width$}  {about} [aliases: {}]",
+                aliases.join(", ")
+            );
+        }
+    }
+}
+
+/// Applies compact core-command short help (`-h` / bare `ord`) and the
+/// five-category full top-level command listing (`--help` / `help` /
+/// `help --all`) to `ord`'s root `clap::Command` while keeping all subcommand
+/// definitions, aliases, hidden commands, global options, and `CLI_AFTER_HELP`
+/// topics intact.
 pub(super) fn with_categorized_help(cmd: ClapCommand) -> ClapCommand {
     let subcommands: BTreeMap<String, (String, Vec<String>)> = cmd
         .get_subcommands()
@@ -90,44 +135,54 @@ pub(super) fn with_categorized_help(cmd: ClapCommand) -> ClapCommand {
         })
         .collect();
 
-    let name_width = COMMAND_CATEGORIES
+    let core_name_width = CORE_COMMANDS
+        .iter()
+        .filter(|&&name| subcommands.contains_key(name))
+        .map(|name| name.len())
+        .max()
+        .unwrap_or(0);
+    let mut compact_sections = String::from("Core commands:\n");
+    format_command_list(
+        &mut compact_sections,
+        CORE_COMMANDS,
+        &subcommands,
+        core_name_width,
+    );
+    let compact_sections = compact_sections.trim_end_matches('\n').to_owned();
+
+    let full_name_width = COMMAND_CATEGORIES
         .iter()
         .flat_map(|cat| cat.commands.iter())
         .filter(|&&name| subcommands.contains_key(name))
         .map(|name| name.len())
         .max()
         .unwrap_or(0);
-
-    let mut sections = String::new();
+    let mut full_sections = String::new();
     for (idx, category) in COMMAND_CATEGORIES.iter().enumerate() {
         if idx > 0 {
-            sections.push('\n');
+            full_sections.push('\n');
         }
-        let _ = writeln!(sections, "{}:", category.heading);
-        for &name in category.commands {
-            let Some((about, aliases)) = subcommands.get(name) else {
-                continue;
-            };
-            if aliases.is_empty() {
-                let _ = writeln!(sections, "  {name:<name_width$}  {about}");
-            } else {
-                let _ = writeln!(
-                    sections,
-                    "  {name:<name_width$}  {about} [aliases: {}]",
-                    aliases.join(", ")
-                );
-            }
-        }
+        let _ = writeln!(full_sections, "{}:", category.heading);
+        format_command_list(
+            &mut full_sections,
+            category.commands,
+            &subcommands,
+            full_name_width,
+        );
     }
+    let full_sections = full_sections.trim_end_matches('\n').to_owned();
 
-    let template = format!(
-        "{{before-help}}{{about-with-newline}}\n\
-         {{usage-heading}} {{usage}}\n\n\
-         {sections}\n\
-         Options:\n\
-         {{options}}{{after-help}}"
-    );
-    cmd.help_template(template)
+    cmd.before_help(compact_sections)
+        .before_long_help(full_sections)
+        .after_help(CLI_SHORT_AFTER_HELP)
+        .after_long_help(CLI_AFTER_HELP)
+        .help_template(
+            "{about-with-newline}\n\
+             {usage-heading} {usage}\n\n\
+             {before-help}\
+             Options:\n\
+             {options}{after-help}",
+        )
 }
 
 pub(super) const CLI_AFTER_HELP: &str = "\

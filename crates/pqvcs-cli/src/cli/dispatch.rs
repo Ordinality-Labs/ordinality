@@ -19,7 +19,7 @@ mod nested;
 pub(super) use nested::NestedChild;
 
 use super::color::{apply_clap_color, resolve_clap_color_choice};
-use super::help::{with_categorized_help, CLI_AFTER_HELP};
+use super::help::{with_categorized_help, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT};
 use super::{Cli, Command, GlobalArgs};
 use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
@@ -565,6 +565,19 @@ fn skip_global_flags(args: &[OsString], idx: usize) -> Option<usize> {
     }
 }
 
+fn is_help_all_at(args: &[OsString], idx: usize) -> bool {
+    args.get(idx).and_then(|arg| arg.to_str()) == Some("help")
+        && args.get(idx.saturating_add(1)).and_then(|arg| arg.to_str()) == Some("--all")
+        && idx.saturating_add(2) == args.len()
+}
+
+fn is_top_level_help_all_request(args: &[OsString]) -> bool {
+    matches!(
+        scan_leading_global_flags(args, 1),
+        LeadingScan::Token(idx) if is_help_all_at(args, idx)
+    )
+}
+
 pub(super) fn is_top_level_help_request(args: &[OsString]) -> bool {
     if args.len() <= 1 {
         return true;
@@ -573,7 +586,7 @@ pub(super) fn is_top_level_help_request(args: &[OsString]) -> bool {
         LeadingScan::HelpFlag => true,
         LeadingScan::Token(idx) => {
             args.get(idx).and_then(|arg| arg.to_str()) == Some("help")
-                && idx.saturating_add(1) == args.len()
+                && (idx.saturating_add(1) == args.len() || is_help_all_at(args, idx))
         }
         LeadingScan::EndOfArgs | LeadingScan::Fallback => false,
     }
@@ -709,10 +722,8 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
 
 pub(super) fn build_shallow_top_level_command() -> ClapCommand {
     let mut root = GlobalArgs::augment_args(ClapCommand::new("ord"))
-        .about("Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification")
-        .long_about(
-            "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification.\n\nEarly developer preview: runs locally with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`), and opt-in `--features hosted-client` sync. Every change is recorded as a signed operation, and `ord undo` takes it back.",
-        )
+        .about(CLI_ABOUT)
+        .long_about(CLI_LONG_ABOUT)
         .version(version::CLAP_VERSION)
         .arg_required_else_help(true)
         .subcommand_required(true)
@@ -836,7 +847,12 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
     }
     if is_top_level_help_request(args) {
         let cmd = apply_clap_color(build_shallow_top_level_command(), clap_color);
-        let _matches = cmd.try_get_matches_from(args)?;
+        let effective_args = if is_top_level_help_all_request(args) {
+            args.split_last().map_or(args, |(_, rest)| rest)
+        } else {
+            args
+        };
+        let _matches = cmd.try_get_matches_from(effective_args)?;
     }
     let matches =
         apply_clap_color(super::build_cli_command(), clap_color).try_get_matches_from(args)?;
