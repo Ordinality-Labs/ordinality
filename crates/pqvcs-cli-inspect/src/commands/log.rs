@@ -1310,23 +1310,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         Ok(out)
     }
 
-    /// `<Change_ID prefix> <Revision prefix> <time> <signer>[ [tag]]  <description>`
-    /// for a Revision.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn revision_row(
-        &mut self,
-        id: &ObjectId,
-        change: &Change,
-    ) -> Result<String, CliError> {
-        self.revision_row_with_prefixes(
-            id,
-            change,
-            RowDecorations::default(),
-            MIN_UNIQUE_PREFIX,
-            MIN_UNIQUE_PREFIX,
-        )
-    }
-
     /// Formats a revision row with optional escaped branch, remote-tracking,
     /// tag, and conflict decorations and precomputed shortest-unique prefix lengths.
     pub(crate) fn revision_row_with_prefixes(

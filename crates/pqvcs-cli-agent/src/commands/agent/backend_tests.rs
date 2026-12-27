@@ -394,10 +394,10 @@ fn assert_run_index_parity(repo: &Repo, idx: &OpIndex) {
         let legacy_open = idx.run_is_open(&legacy_start.op_id);
         assert_eq!(indexed_open, legacy_open);
 
-        let indexed_status =
-            classify_run_status_with_open(repo, entry.start, indexed_end, indexed_open).unwrap();
-        let legacy_status = classify_run_status(repo, idx, legacy_start, legacy_end).unwrap();
-        assert_eq!(indexed_status, legacy_status);
+        assert_eq!(
+            classify_run_status_with_open(repo, entry.start, indexed_end, indexed_open).unwrap(),
+            classify_run_status_with_open(repo, legacy_start, legacy_end, legacy_open).unwrap()
+        );
 
         let indexed_ops = run_index.operation_count(entry.start, indexed_end);
         let indexed_undone = run_index.is_undone(entry.start);
@@ -1013,11 +1013,11 @@ fn changed_summary_by_run_aggregates_multi_step_binary_symlink_and_oversized() {
     .unwrap();
 
     let start = resolve_run(&f.idx, &hex::encode(run)).unwrap();
-    let end = run_end(&f.idx, start);
+    let (end, s) = (run_end(&f.idx, start), f.repo.store());
     let summary = changed_summary_by_run(&f.repo, &f.idx, start, end).unwrap();
-    let legacy_paths = changed_by_run(&f.repo, &f.idx, start, end).unwrap();
+    let legacy = changed_by_run_with_cache(s, &f.idx, start, end, &mut TreeCache::new(s)).unwrap();
     let summary_paths: BTreeSet<Vec<u8>> = summary.iter().map(|s| s.path.clone()).collect();
-    assert_eq!(summary_paths, legacy_paths);
+    assert_eq!(summary_paths, legacy);
 
     let by_path: HashMap<&[u8], &FileChangeSummary> =
         summary.iter().map(|s| (s.path.as_slice(), s)).collect();

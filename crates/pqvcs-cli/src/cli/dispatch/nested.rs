@@ -460,6 +460,8 @@ impl NestedChild {
             Self::HostedDisableSync => "Disable the offline local transfer gate without contacting a host or changing policy or local proofs",
             Self::HostedEnableSync => "Re-enable the offline local transfer gate for the pinned enrollment without contacting a host",
             #[cfg(feature = "hosted-client")]
+            Self::HostedLogin => "Authenticate via OIDC and obtain short-lived per-user mTLS credentials from the pinned appliance",
+            #[cfg(feature = "hosted-client")]
             Self::HostedPolicyPull => "Fetch, verify, and activate the latest signed policy release from the pinned appliance over TLS",
             #[cfg(feature = "hosted-client")]
             Self::HostedProofPush => "Push a local `.ocp` change proof bundle to the pinned appliance over TLS",
