@@ -709,6 +709,10 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIn("steps.cache_keys.outputs.local-bin-hit != 'true'", text)
         self.assertIn("ord.cache-stamp", text)
         expected_bin_path = "${{ runner.temp }}/ord-verify-proof-target/release-dist/${{ steps.cache_keys.outputs.bin-name }}"
+        self.assertIn(
+            "key: ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-release-dist-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}",
+            text,
+        )
         for forbidden in (
             "~/.cargo/registry/index",
             "~/.cargo/registry/cache",
@@ -728,6 +732,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIsNotNone(restore_step)
         assert restore_step is not None
         self.assertIn(f"path: {expected_bin_path}", restore_step.group(1))
+        self.assertNotIn("ord-verify-proof-target/release-dist/ord", restore_step.group(1))
         self.assertNotIn("restore-keys:", restore_step.group(1))
         save_step = re.search(
             r"    - name: Save pqvcs-cli build cache\n(.*?)(?=    - name:|\Z)",
@@ -737,6 +742,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIsNotNone(save_step)
         assert save_step is not None
         self.assertIn(f"path: {expected_bin_path}", save_step.group(1))
+        self.assertNotIn("ord-verify-proof-target/release-dist/ord", save_step.group(1))
         self.assertIn(
             "(github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))",
             save_step.group(1),
@@ -793,15 +799,16 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         ):
             self.assertIn(token, cache_keys_step.run)
 
-        expected_target = "${{ runner.temp }}/ord-verify-proof-target/release-dist/${{ steps.cache_keys.outputs.bin-name }}"
+        expected_bin_path = "${{ runner.temp }}/ord-verify-proof-target/release-dist/${{ steps.cache_keys.outputs.bin-name }}"
         for step_name in ("Restore pqvcs-cli build cache", "Save pqvcs-cli build cache"):
             step = steps.get(step_name)
             self.assertIsNotNone(step, f"missing step {step_name!r}")
             assert step is not None
-            cache_path = step.with_inputs.get("path", "")
-            self.assertEqual(cache_path, expected_target)
+            cache_path = step.with_inputs.get("path", "").strip()
+            self.assertEqual(cache_path, expected_bin_path)
             self.assertNotIn("release-dist/ord", cache_path)
             self.assertNotIn("*", cache_path)
+            self.assertNotIn("restore-keys", step.with_inputs)
 
         build_step = steps.get("Build ord (pqvcs-cli, from source)")
         self.assertIsNotNone(build_step)
