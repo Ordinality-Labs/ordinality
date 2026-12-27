@@ -364,7 +364,7 @@ fn completions_command_generates_scripts_for_all_four_shells() {
         ("fish", "COMPLETE=fish"),
         ("powershell", "$env:COMPLETE = \"powershell\""),
     ] {
-        let dyn_out = ord.run(["completions", shell]);
+        let dyn_out = ord.run_in_process(["completions", shell]);
         assert_eq!(
             dyn_out.status.code(),
             Some(0),
@@ -382,7 +382,7 @@ fn completions_command_generates_scripts_for_all_four_shells() {
             "{shell} dynamic registration script missing `{expected_dynamic}`, got:\n{dyn_script}"
         );
 
-        let static_out = ord.run(["completions", shell, "--static"]);
+        let static_out = ord.run_in_process(["completions", shell, "--static"]);
         assert_eq!(
             static_out.status.code(),
             Some(0),
@@ -414,23 +414,13 @@ fn completions_command_generates_scripts_for_all_four_shells() {
         #[cfg(unix)]
         if shell == "bash" {
             for (label, bash_script) in [("dynamic", &dyn_script), ("static", &script)] {
-                let mut child = std::process::Command::new("bash")
-                    .arg("-n")
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
+                let script_path = ord.work().join(format!("ord-completions-{label}.bash"));
+                fs::write(&script_path, bash_script.as_bytes()).unwrap();
+                let check = std::process::Command::new("bash")
+                    .args(["--noprofile", "--norc", "-n"])
+                    .arg(&script_path)
+                    .output()
                     .unwrap();
-                {
-                    use std::io::Write;
-                    child
-                        .stdin
-                        .as_mut()
-                        .unwrap()
-                        .write_all(bash_script.as_bytes())
-                        .unwrap();
-                }
-                let check = child.wait_with_output().unwrap();
                 assert!(
                     check.status.success(),
                     "bash -n rejected generated {label} completion script: {}",
