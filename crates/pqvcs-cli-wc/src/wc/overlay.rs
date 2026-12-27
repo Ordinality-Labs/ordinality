@@ -12,16 +12,58 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::store::{FsStore, ObjectStore, PreparedObject};
 use pqvcs_kernel::KernelError;
 
+/// Maximum number of backing objects held in [`ScanOverlayStore`]'s read cache.
+const READ_CACHE_MAX_ENTRIES: usize = 256;
+/// Maximum encoded size of a single backing object cached in memory (256 KiB).
+const READ_CACHE_MAX_OBJECT_BYTES: usize = 256 * 1024;
+/// Maximum total encoded bytes held in [`ScanOverlayStore`]'s read cache (4 MiB).
+const READ_CACHE_MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Default)]
+struct ReadCache {
+    entries: HashMap<ObjectId, Vec<u8>>,
+    total_bytes: usize,
+}
+
+impl ReadCache {
+    fn get(&self, id: &ObjectId) -> Option<&[u8]> {
+        self.entries.get(id).map(Vec::as_slice)
+    }
+
+    fn contains(&self, id: &ObjectId) -> bool {
+        self.entries.contains_key(id)
+    }
+
+    fn insert(&mut self, id: ObjectId, bytes: Vec<u8>) {
+        let len = bytes.len();
+        if len > READ_CACHE_MAX_OBJECT_BYTES
+            || self.entries.len() >= READ_CACHE_MAX_ENTRIES
+            || self.entries.contains_key(&id)
+        {
+            return;
+        }
+        let Some(next_total) = self.total_bytes.checked_add(len) else {
+            return;
+        };
+        if next_total > READ_CACHE_MAX_TOTAL_BYTES {
+            return;
+        }
+        self.entries.insert(id, bytes);
+        self.total_bytes = next_total;
+    }
+}
+
 /// In-memory overlay over a backing [`ObjectStore`]. New objects written while
 /// scanning are validated and held once in memory as [`PreparedObject`]s unless
 /// [`Self::persist`], [`Self::persist_into`], or [`Self::persist_to_fs`] is
 /// called; objects already present in the backing store are validated and
 /// skipped without buffering, and existing repository objects are read through
-/// the backing store.
+/// the backing store with a bounded in-memory read cache for small objects.
 pub struct ScanOverlayStore<'a> {
     backing: &'a dyn ObjectStore,
     alg: HashAlgorithm,
     written: RefCell<HashMap<ObjectId, PreparedObject>>,
+    read_cache: RefCell<ReadCache>,
 }
 
 impl<'a> ScanOverlayStore<'a> {
@@ -31,6 +73,7 @@ impl<'a> ScanOverlayStore<'a> {
             backing,
             alg,
             written: RefCell::new(HashMap::new()),
+            read_cache: RefCell::new(ReadCache::default()),
         }
     }
 
@@ -107,6 +150,7 @@ impl fmt::Debug for ScanOverlayStore<'_> {
         f.debug_struct("ScanOverlayStore")
             .field("alg", &self.alg)
             .field("written", &self.written.borrow().len())
+            .field("read_cache", &self.read_cache.borrow().entries.len())
             .finish_non_exhaustive()
     }
 }
@@ -115,7 +159,7 @@ impl ObjectStore for ScanOverlayStore<'_> {
     fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
         let prepared = PreparedObject::prepare(self.alg, encoded.to_vec())?;
         let id = prepared.id().clone();
-        if self.written.borrow().contains_key(&id) {
+        if self.written.borrow().contains_key(&id) || self.read_cache.borrow().contains(&id) {
             return Ok(id);
         }
         if self.backing.contains(&id)? {
@@ -129,11 +173,20 @@ impl ObjectStore for ScanOverlayStore<'_> {
         if let Some(prepared) = self.written.borrow().get(id) {
             return Ok(prepared.as_bytes().to_vec());
         }
-        self.backing.get(id)
+        if let Some(bytes) = self.read_cache.borrow().get(id) {
+            return Ok(bytes.to_vec());
+        }
+        let bytes = self.backing.get(id)?;
+        if bytes.len() <= READ_CACHE_MAX_OBJECT_BYTES {
+            self.read_cache
+                .borrow_mut()
+                .insert(id.clone(), bytes.clone());
+        }
+        Ok(bytes)
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        if self.written.borrow().contains_key(id) {
+        if self.written.borrow().contains_key(id) || self.read_cache.borrow().contains(id) {
             return Ok(true);
         }
         self.backing.contains(id)
@@ -174,6 +227,7 @@ mod tests {
 
     struct BatchSpyStore {
         inner: MemoryStore,
+        gets: Cell<usize>,
         single_puts: Cell<usize>,
         batch_puts: Cell<usize>,
         batch_items: Cell<usize>,
@@ -185,6 +239,7 @@ mod tests {
         fn new(alg: HashAlgorithm) -> Self {
             Self {
                 inner: MemoryStore::new(alg),
+                gets: Cell::new(0),
                 single_puts: Cell::new(0),
                 batch_puts: Cell::new(0),
                 batch_items: Cell::new(0),
@@ -201,6 +256,7 @@ mod tests {
         }
 
         fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.gets.set(self.gets.get() + 1);
             self.inner.get(id)
         }
 
@@ -390,5 +446,76 @@ mod tests {
         assert_eq!(target.prepared_batch_puts.get(), 1);
         assert_eq!(target.batch_puts.get(), 0);
         assert_eq!(target.get(&detached_id).unwrap(), detached_bytes);
+    }
+
+    #[test]
+    fn read_cache_hits_backing_once_bypasses_oversized_and_excludes_from_persist() {
+        let backing = BatchSpyStore::new(HashAlgorithm::Sha384);
+        let small_bytes = encoded_blob(b"small-backing-object");
+        let small_id = backing.put(&small_bytes).unwrap();
+        let oversized_bytes = encoded_blob(&vec![b'x'; READ_CACHE_MAX_OBJECT_BYTES + 64]);
+        let oversized_id = backing.put(&oversized_bytes).unwrap();
+
+        let overlay = ScanOverlayStore::new(&backing, HashAlgorithm::Sha384);
+
+        // Repeated reads of a small backing object hit backing only once.
+        assert_eq!(overlay.get(&small_id).unwrap(), small_bytes);
+        assert_eq!(overlay.get(&small_id).unwrap(), small_bytes);
+        assert_eq!(overlay.get(&small_id).unwrap(), small_bytes);
+        assert_eq!(backing.gets.get(), 1);
+        assert!(overlay.contains(&small_id).unwrap());
+
+        // Oversized blobs bypass the read cache and hit backing every time.
+        assert_eq!(overlay.get(&oversized_id).unwrap(), oversized_bytes);
+        assert_eq!(overlay.get(&oversized_id).unwrap(), oversized_bytes);
+        assert_eq!(backing.gets.get(), 3);
+
+        // Newly staged objects live in `written`; persisting writes only `written`.
+        let staged_bytes = encoded_chunk(b"newly-staged-object");
+        let staged_id = overlay.put(&staged_bytes).unwrap();
+        let target = BatchSpyStore::new(HashAlgorithm::Sha384);
+        overlay.persist_into(&target).unwrap();
+        assert_eq!(target.prepared_batch_puts.get(), 1);
+        assert_eq!(target.prepared_batch_items.get(), 1);
+        assert!(target.contains(&staged_id).unwrap());
+        assert!(!target.contains(&small_id).unwrap());
+        assert!(!target.contains(&oversized_id).unwrap());
+
+        // `into_detached` also exports only `written`, never read-cached entries.
+        let detached = overlay.into_detached();
+        let target2 = BatchSpyStore::new(HashAlgorithm::Sha384);
+        detached.persist_into(&target2).unwrap();
+        assert_eq!(target2.prepared_batch_items.get(), 1);
+        assert!(target2.contains(&staged_id).unwrap());
+        assert!(!target2.contains(&small_id).unwrap());
+    }
+
+    #[test]
+    fn read_cache_enforces_total_byte_cap() {
+        let backing = BatchSpyStore::new(HashAlgorithm::Sha384);
+        let payload_len = READ_CACHE_MAX_OBJECT_BYTES - 128;
+        let max_objects = READ_CACHE_MAX_TOTAL_BYTES / READ_CACHE_MAX_OBJECT_BYTES;
+        let mut ids = Vec::new();
+        for idx in 0..(max_objects + 2) {
+            let mut payload = vec![b'a'; payload_len];
+            let tag = idx.to_le_bytes();
+            payload[..tag.len()].copy_from_slice(&tag);
+            let id = backing.put(&encoded_blob(&payload)).unwrap();
+            ids.push(id);
+        }
+
+        let overlay = ScanOverlayStore::new(&backing, HashAlgorithm::Sha384);
+        for id in &ids {
+            let _ = overlay.get(id).unwrap();
+        }
+        let cache = overlay.read_cache.borrow();
+        assert!(cache.total_bytes <= READ_CACHE_MAX_TOTAL_BYTES);
+        assert!(cache.entries.len() < ids.len());
+        drop(cache);
+
+        // The last object did not fit in the read cache, so reading it again hits backing.
+        let gets_before = backing.gets.get();
+        let _ = overlay.get(ids.last().unwrap()).unwrap();
+        assert_eq!(backing.gets.get(), gets_before + 1);
     }
 }
